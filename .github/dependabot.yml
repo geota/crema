@@ -12,8 +12,19 @@
 version: 2
 updates:
   # ── Rust core (Cargo workspace at /core) ─────────────────────────────
+  # The fuzz and model crates are excluded from the core workspace and keep
+  # their own lockfiles, so each is listed here too; otherwise nothing ever
+  # refreshes them (a stale de1-relay/fuzz lockfile carried an unmaintained
+  # chrono long after the manifest dropped it).
   - package-ecosystem: cargo
-    directory: /core
+    directories:
+      - /core
+      - /core/de1-relay/fuzz
+      - /core/de1-relay-app/fuzz
+      - /core/de1-grinder/fuzz
+      - /core/de1-model
+      - /core/de1-history-model
+      - /core/de1-relay-app-model
     schedule:
       interval: weekly
       day: monday
