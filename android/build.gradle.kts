@@ -1,6 +1,6 @@
 // Root build script. Plugin versions only; no configuration here.
 //
-// Toolchain: Gradle 9.5.1 / AGP 9.2.1 / Kotlin 2.4.0.
+// Toolchain: Gradle 9.9.2 / AGP 9.5.2 / Kotlin 2.4.21.
 // AGP 9 has built-in Kotlin support, so the `org.jetbrains.kotlin.android`
 // plugin is intentionally NOT declared here — AGP applies Kotlin itself. The
 // Kotlin version IS these plugin versions (the Compose compiler is lock-stepped
