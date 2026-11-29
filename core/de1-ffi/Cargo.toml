@@ -15,7 +15,7 @@ de1-app = { path = "../de1-app" }
 de1-domain = { path = "../de1-domain" }
 de1-protocol = { path = "../de1-protocol" }
 serde_json = { workspace = true }
-uniffi = { version = "0.32.0", features = ["cli"] }
+uniffi = { version = "0.33.0", features = ["cli"] }
 # Relay v4 (spec §3.5): the secure channel, OS entropy for its seeds (the
 # getrandom(2) syscall on Android; already in the lockfile through uuid), and
 # zeroize for the key and code buffers this bridge owns.
