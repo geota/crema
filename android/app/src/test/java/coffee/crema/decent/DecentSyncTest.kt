@@ -55,6 +55,13 @@ class DecentSyncTest {
         var loginToken: String? = "token-123456"
         var machines: suspend () -> List<DecentMachine> = { listOf(DecentMachine("6262", "DE1PRO")) }
 
+        val appLogs = mutableListOf<String>()
+        var appLogReply: coffee.crema.core.DecentAppLogReply = coffee.crema.core.DecentAppLogReply.Sent
+        override suspend fun uploadAppLog(email: String, token: String, bodyJson: String): coffee.crema.core.DecentAppLogReply {
+            appLogs += bodyJson
+            return appLogReply
+        }
+
         override suspend fun login(email: String, password: String) = loginToken
         override suspend fun fetchMachines(email: String, token: String) = machines()
         override suspend fun uploadShot(email: String, token: String, recordJson: String, replace: Boolean): DecentUploadResult {
@@ -817,5 +824,33 @@ class DecentSyncTest {
         h.sync.load()
         erase.join()
         assertNull(h.store.state.token)
+    }
+
+    @Test
+    fun `send logs shows its plan first, then posts once and says how it went`() = runTest {
+        val h = harness(emptyList())
+        val built = mutableListOf<String>()
+        val plan = h.sync.appLogPlan("line 1\nline 2\n", fromMs = 1_000L, appVersion = "0.13.0") { input ->
+            built += input
+            """{"json":"{\"app\":\"crema\"}","lines":2,"droppedLines":0,"logBytes":14}"""
+        }.getOrThrow()
+        assertEquals("6262", plan.serial)
+        assertEquals("a@b.c", plan.email)
+        assertTrue(built.single().contains("\"serial\":\"6262\""))
+        assertTrue(h.api.appLogs.isEmpty())
+        h.sync.sendAppLog(plan).join()
+        assertEquals(listOf("""{"app":"crema"}"""), h.api.appLogs)
+        assertEquals("Sent 2 log lines to Decent support.", h.sync.state.value.appLogResult)
+    }
+
+    @Test
+    fun `send logs needs a linked account and a serial`() = runTest {
+        val unlinked = harness(emptyList(), initial = DecentState())
+        assertEquals(
+            "Link your Decent account first.",
+            unlinked.sync.appLogPlan("x", null, "0.13.0") { error("not built") }.exceptionOrNull()?.message,
+        )
+        val two = harness(emptyList(), initial = linked.copy(serials = listOf("1", "2")))
+        assertTrue(two.sync.appLogPlan("x", null, "0.13.0") { error("not built") }.exceptionOrNull()!!.message!!.contains("Connect your DE1"))
     }
 }

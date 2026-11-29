@@ -1,5 +1,6 @@
 package coffee.crema.decent
 
+import coffee.crema.core.DecentAppLogReply
 import coffee.crema.core.DecentLoginReply
 import coffee.crema.core.DecentMachine
 import coffee.crema.core.DecentMachinesReply
@@ -132,6 +133,10 @@ interface DecentApi {
 
     /** POST one ShotRecord; `replace` re-uploads over the server's copy. */
     suspend fun uploadShot(email: String, token: String, recordJson: String, replace: Boolean = false): DecentUploadResult
+
+    /** POST the "Send logs to Decent support" body (de1app `applog_upload`); the core's classified reply. */
+    suspend fun uploadAppLog(email: String, token: String, bodyJson: String): DecentAppLogReply =
+        throw UnsupportedOperationException("uploadAppLog")
 }
 
 class DecentClient(
@@ -166,6 +171,7 @@ class DecentClient(
         body: String? = null,
         query: String = "",
         safeResend: ((HttpRequestBuilder) -> Unit)? = null,
+        gzipBody: Boolean = true,
     ): Reply =
         withContext(Dispatchers.IO) {
             try {
@@ -173,9 +179,11 @@ class DecentClient(
                     method = if (body != null) HttpMethod.Post else HttpMethod.Get
                     header(HttpHeaders.Authorization, basicAuth(user, secret))
                     header(HttpHeaders.UserAgent, "crema-android")
-                    if (body != null) {
+                    if (body != null && gzipBody) {
                         header(HttpHeaders.ContentEncoding, "gzip")
                         setBody(ByteArrayContent(gzip(body), JSON_UTF8))
+                    } else if (body != null) {
+                        setBody(ByteArrayContent(body.toByteArray(Charsets.UTF_8), JSON_UTF8))
                     }
                     if (safeResend != null) attributes.put(SafeResend, safeResend)
                 }
@@ -262,5 +270,18 @@ class DecentClient(
             is DecentUploadReply.Rejected -> throw DecentError.Rejected(reply.content.status.toInt(), reply.content.body)
             is DecentUploadReply.Retry -> throw DecentError.Network(reply.content.status.toInt(), reply.content.detail)
         }
+    }
+
+    /**
+     * The log upload, as de1app's `applog_upload` posts it (`plugin.tcl:199-243`):
+     * plain JSON, `Content-Type: application/json; charset=utf-8`, Basic
+     * email:token. Not gzipped: the plugin doesn't, and its 1 MB limit is on
+     * the body as sent. Not retried on ambiguity: a resend could store the log
+     * twice, which costs nothing but is no use either; the shared policy's
+     * retries on 5xx / transport stand.
+     */
+    override suspend fun uploadAppLog(email: String, token: String, bodyJson: String): DecentAppLogReply {
+        val r = call("/support/api/applog_upload", email, token, body = bodyJson, gzipBody = false)
+        return decode(DecentAppLogReply.serializer(), r.status) { core.appLogReplyJson(r.status, r.text) }
     }
 }

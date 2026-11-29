@@ -3578,6 +3578,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Start the connected scale's built-in timer. */
     fun startScaleTimer() = scaleController.startScaleTimer()
 
+    /**
+     * "Send logs to Decent support", step 1: what would go — the same text as
+     * Copy diagnostics (app, device, the recent event log, any Rust panic, the
+     * last shot's trail) in de1app's `applog_upload` body — or why it can't.
+     */
+    fun appLogPlan(): Result<DecentSync.AppLogPlan> = decent.appLogPlan(
+        log = coffee.crema.diag.CrashReporter.diagnostics(getApplication()),
+        fromMs = coffee.crema.diag.DiagLog.oldestAtMs(),
+        appVersion = coffee.crema.BuildConfig.VERSION_NAME,
+        buildBody = { coffee.crema.core.decentApplogBodyJson(it) },
+    )
+
+    /** Step 2, once the user confirmed what goes: one POST. */
+    fun sendAppLog(plan: DecentSync.AppLogPlan) = decent.sendAppLog(plan)
+
     private fun appendLog(line: String) {
         val stamped = fmt("%s  %s", 
             android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis()),

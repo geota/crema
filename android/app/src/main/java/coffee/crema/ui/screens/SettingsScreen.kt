@@ -1188,7 +1188,8 @@ fun SettingsScreen(
                                     CremaButton(onClick = { onNav("debug") }, variant = CremaButtonVariant.Text, icon = "bug", label = "Open full console")
                                 }
                             }
-                            CopyDiagnosticsRow(last = true)
+                            CopyDiagnosticsRow(last = false)
+                            coffee.crema.ui.components.SendLogsToDecentRow(vm, last = true)
                         }
                         SetGroup("Reconnects") { ReconnectTimelineList() }
                         // Live, no-restart picker (issue 13) — the same one the phone

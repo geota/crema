@@ -71,6 +71,8 @@ export interface LogLine {
 	readonly id: number;
 	/** The `HH:mm:ss` timestamp the line was logged at. */
 	readonly time: string;
+	/** When it was logged, Unix ms (the log upload's timestamps). */
+	readonly at?: number;
 	/** The log message. */
 	readonly text: string;
 }
@@ -868,8 +870,9 @@ export function machineErrorText(substate: string | null | undefined): string | 
  * key on a stable id rather than the shifting array index.
  */
 function appendLog(log: readonly LogLine[], text: string): readonly LogLine[] {
-	const time = new Date().toLocaleTimeString('en-GB', { hour12: false });
-	return [{ id: nextLogId++, time, text }, ...log].slice(0, MAX_LOG_LINES);
+	const now = new Date();
+	const time = now.toLocaleTimeString('en-GB', { hour12: false });
+	return [{ id: nextLogId++, time, at: now.getTime(), text }, ...log].slice(0, MAX_LOG_LINES);
 }
 
 /**

@@ -3311,6 +3311,34 @@ export interface De1Uuids {
 	fwMapRequest: string;
 }
 
+/** The body to POST, and what the user is shown before sending it. */
+export interface DecentAppLogBody {
+	/** The JSON body, the plugin's shape. */
+	json: string;
+	/** Lines in the log sent. */
+	lines: number;
+	/** Log lines left out to stay under the size limit (the oldest). */
+	droppedLines: number;
+	/** The log's size, bytes. */
+	logBytes: number;
+}
+
+/** What the shell knows when the user taps "Send logs". */
+export interface DecentAppLogInput {
+	/** The app's version, e.g. `"0.13.0"`. */
+	appVersion: string;
+	/** The DE1 serial ([`crate::decent_known_serial`]); the upload needs one. */
+	serial: string;
+	/** The DE1 firmware build, or empty when unknown. */
+	firmwareVersion: string;
+	/** The log, oldest line first. */
+	log: string;
+	/** Unix seconds of the first line, or `None` when unknown (then `toTs`). */
+	fromTs?: number;
+	/** Unix seconds now. */
+	nowS: number;
+}
+
 /** A DE1 registered on the linked account. */
 export interface DecentMachine {
 	/** The machine's serial number, as the server lists it. */
@@ -7383,6 +7411,23 @@ export enum Compare {
 	/** Exit when the metric falls below the threshold. */
 	Under = "under",
 }
+
+/** The `applog_upload` reply, classified as the plugin does (`:291-307`). */
+export type DecentAppLogReply = 
+	/** 2xx: the server took it. */
+	| { type: "Sent", content?: undefined }
+	/** 401 / 403: the linked account was refused; link it again. */
+	| { type: "Rejected", content: {
+	/** The HTTP status. */
+	status: number;
+}}
+	/** Anything else: try again later. */
+	| { type: "Failed", content: {
+	/** The HTTP status. */
+	status: number;
+	/** The reply body, trimmed and cut to 200 characters. */
+	detail: string;
+}};
 
 /** The `login_test` answer, classified. */
 export type DecentLoginReply = 

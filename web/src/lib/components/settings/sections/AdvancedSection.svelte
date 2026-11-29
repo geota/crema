@@ -46,6 +46,7 @@
 	import MainsConfirmModal from '../MainsConfirmModal.svelte';
 	import { onMount } from 'svelte';
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { appLogBody, appLogTarget, sendAppLog } from '#lib/decent/applog.js';
 	import { factoryResetLocalData } from '#lib/security/factory-reset.js';
 	import { stopHistoryDb } from '#lib/history-db/start.js';
 	import { isAllowedWebhookUrl } from '#lib/services/webhook-url.js';
@@ -61,6 +62,37 @@
 
 	/** The shared orchestrator, or `null` while the wasm core is still loading. */
 	let { app, snapshot }: { app: CremaApp | null; snapshot: UiSnapshot } = $props();
+
+	// ── Send logs to Decent support ───────────────────────────────────────
+	// de1app's applog_upload, on demand only: show what goes, then one POST.
+	let appLogBusy = $state(false);
+	let appLogResult = $state<string | null>(null);
+	async function sendLogsToDecent(): Promise<void> {
+		const target = appLogTarget();
+		if (!target.ok) {
+			appLogResult = target.reason;
+			return;
+		}
+		const body = appLogBody(snapshot.eventLog, target);
+		const kb = Math.max(1, Math.round(body.logBytes / 1024));
+		const dropped = body.droppedLines > 0 ? ` (the oldest ${body.droppedLines} left out)` : '';
+		const ok = await confirmDialog({
+			message:
+				`Send this session's event log to Decent support? It goes to decentespresso.com under ${target.email}, ` +
+				`with Crema ${__APP_VERSION__}, DE1 ${target.serial}${target.firmware ? ` (firmware ${target.firmware})` : ''} ` +
+				`and ${body.lines} log lines, ${kb} KB${dropped}. The log holds connection, machine, scale and shot events; ` +
+				`no shot history, notes or passwords.`,
+			confirmLabel: 'Send'
+		});
+		if (!ok) return;
+		appLogBusy = true;
+		appLogResult = null;
+		try {
+			appLogResult = await sendAppLog(body);
+		} finally {
+			appLogBusy = false;
+		}
+	}
 
 	const settings = getSettingsStore();
 	const prefs = $derived(settings.current);
@@ -438,6 +470,20 @@
 				on={prefs.showDebugPanel}
 				onChange={(v) => settings.set('showDebugPanel', v)}
 				label="Show debug / event-log panel"
+			/>
+		{/snippet}
+	</StRow>
+	<StRow
+		title="Send logs to Decent support"
+		sub={appLogResult ??
+			"Upload this session's event log to your Decent account, so Decent support can look at what the machine did. Shows what goes before it sends; never in the background."}
+	>
+		{#snippet control()}
+			<StButton
+				label={appLogBusy ? 'Sending…' : 'Send logs'}
+				icon="upload-simple"
+				disabled={appLogBusy}
+				onClick={() => void sendLogsToDecent()}
 			/>
 		{/snippet}
 	</StRow>

@@ -138,7 +138,17 @@ class DecentSync(
         val log: List<SyncLogEntry> = emptyList(),
         /** Shots the server refused for good — out of the backlog until re-uploaded by hand. */
         val rejectedShotIds: Set<String> = emptySet(),
+        /** True while "Send logs to Decent support" runs. */
+        val appLogBusy: Boolean = false,
+        /** The last log upload's result line, for the Diagnostics row. */
+        val appLogResult: String? = null,
     )
+
+    /** The log upload's core JSON (its input and body). */
+    private val decentJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    /** What "Send logs to Decent support" would send, shown before it goes. */
+    data class AppLogPlan(val email: String, val serial: String, val firmware: String, val body: coffee.crema.core.DecentAppLogBody)
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -172,6 +182,59 @@ class DecentSync(
     private var notReplacedNotified = false
 
     override var onUploadOutcome: ((shotId: String, outcome: UploadOutcome) -> Unit)? = null
+
+    /**
+     * "Send logs to Decent support", step 1: the plan the confirm shows, or
+     * why the logs can't go (no linked account, no serial). The serial is the
+     * connected DE1's, else the account's one registered machine — the
+     * plugin requires one (`plugin.tcl:258-262`).
+     */
+    fun appLogPlan(log: String, fromMs: Long?, appVersion: String, buildBody: (String) -> String): Result<AppLogPlan> {
+        val p = persisted
+        val email = p.email
+        if (!p.linked || email == null || p.token == null) return Result.failure(IllegalStateException("Link your Decent account first."))
+        if (p.needsReauth) return Result.failure(IllegalStateException("Sign in to your Decent account again first."))
+        val live = liveMachine()
+        val known = p.serials.mapNotNull { knownSerial(it) }
+        val serial = knownSerial(live?.serialNumber) ?: known.singleOrNull()
+            ?: return Result.failure(IllegalStateException("Connect your DE1 first, so the logs name its serial."))
+        val input = coffee.crema.core.DecentAppLogInput(
+            appVersion = appVersion, serial = serial, firmwareVersion = live?.firmwareVersion.orEmpty(),
+            log = log, fromTs = fromMs?.let { it / 1000 }, nowS = now() / 1000,
+        )
+        return runCatching {
+            val body = decentJson.decodeFromString(
+                coffee.crema.core.DecentAppLogBody.serializer(),
+                buildBody(decentJson.encodeToString(coffee.crema.core.DecentAppLogInput.serializer(), input)),
+            )
+            AppLogPlan(email, serial, live?.firmwareVersion.orEmpty(), body)
+        }
+    }
+
+    /** Step 2, after the user confirmed: one POST, and the result line. */
+    fun sendAppLog(plan: AppLogPlan) = scope.launch {
+        val token = persisted.token
+        if (token == null) {
+            _state.update { it.copy(appLogResult = "Link your Decent account first.") }
+            return@launch
+        }
+        _state.update { it.copy(appLogBusy = true, appLogResult = null) }
+        val line = try {
+            when (val r = client.uploadAppLog(plan.email, token, plan.body.json)) {
+                coffee.crema.core.DecentAppLogReply.Sent ->
+                    "Sent ${plan.body.lines} log line${if (plan.body.lines == 1u) "" else "s"} to Decent support."
+                is coffee.crema.core.DecentAppLogReply.Rejected ->
+                    "Decent refused the account (HTTP ${r.content.status}). Sign in again and retry."
+                is coffee.crema.core.DecentAppLogReply.Failed ->
+                    "Decent couldn't take the logs (HTTP ${r.content.status}). Try again later."
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: DecentError) {
+            e.message ?: "Couldn't reach decentespresso.com"
+        }
+        _state.update { it.copy(appLogBusy = false, appLogResult = line) }
+    }
 
     /** Hydrate from disk at startup (its own coroutine, so nothing in the row
      *  load can leave the account unread). */

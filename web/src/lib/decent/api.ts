@@ -33,6 +33,7 @@
 
 import { Data } from 'effect';
 import {
+	decentAppLogReplyJson,
 	decentKnownSerial as coreDecentKnownSerial,
 	decentLoginTokenJson,
 	decentMachinesJson,
@@ -40,6 +41,7 @@ import {
 	decentUploadReplyJson
 } from '#lib/wasm/de1_wasm.js';
 import type {
+	DecentAppLogReply,
 	DecentLoginReply,
 	DecentMachine,
 	DecentMachinesReply,
@@ -300,4 +302,25 @@ export async function decentUploadShot(
 		case 'Retry':
 			throw new DecentNetworkError({ status: reply.content.status, detail: reply.content.detail });
 	}
+}
+
+/**
+ * POST the "Send logs to Decent support" body (`decentAppLogBodyJson`, de1app's
+ * `applog_upload` shape) to `/support/api/applog_upload`, as the plugin does:
+ * plain JSON, Basic email:token. The API's preflight allows it (checked
+ * 2026-11-28: `access-control-allow-origin: *`, `Content-Type, Authorization`).
+ * Returns the core's classified reply; a transport failure throws
+ * {@link DecentNetworkError}.
+ */
+export async function decentUploadAppLog(
+	creds: DecentCredentials,
+	bodyJson: string,
+	fetchFn: FetchLike = fetch
+): Promise<DecentAppLogReply> {
+	const { status, body } = await call(fetchFn, '/support/api/applog_upload', creds.email, creds.token, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json; charset=utf-8' },
+		body: bodyJson
+	});
+	return parseReply<DecentAppLogReply>(decentAppLogReplyJson(status, body));
 }

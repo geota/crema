@@ -28,6 +28,13 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   due after 450 kg, set per grinder. Brew's maintenance card adds "Shower
   screen due" and "Burrs due". Counting starts with this version; a backup
   carries the counters. Android and web.
+- **Send logs to Decent support** — a new row under Settings → Diagnostics
+  uploads the app's recent log to your linked Decent account, in the shape
+  de1app's App Log Upload plugin sends, so Decent support can see what the
+  machine did. It shows what will go (the account, the DE1 serial, how many
+  lines and how big) and sends only when you confirm; the row then says how
+  it went. Never in the background. On Android the log is what Copy
+  diagnostics gives; on web, this session's event log. Android and web.
 
 ## [0.13.0] — 2026-11-27
 
