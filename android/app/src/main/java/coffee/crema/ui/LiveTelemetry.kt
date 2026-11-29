@@ -48,6 +48,13 @@ data class LiveTelemetry(
     val shotTelemetry: List<TelemetrySample> = emptyList(),
     /** Latest scale weight in grams, or null before the first reading. */
     val scaleWeightG: Float? = null,
+    /**
+     * The running shot's cup weight estimated from the DE1's flow, grams
+     * (`Event.Telemetry.estimated_weight`): only while no scale speaks for the
+     * cup. An estimate, never a scale weight; see [weightReadout]. Held after
+     * the shot, cleared on `ShotStarted`.
+     */
+    val estimatedWeightG: Float? = null,
     /** The connected grinder's latest reading (5 Hz), or null. */
     val grinderReading: coffee.crema.core.GrinderReading? = null,
     /**
@@ -70,6 +77,18 @@ data class LiveTelemetry(
     /** A rolling event log, newest first. */
     val eventLog: List<String> = emptyList(),
 )
+
+/**
+ * The WEIGHT readout: the scale's weight (floored at 0, a post-stop cup-lift
+ * would read crazy-negative), or with none the core's flow estimate, marked
+ * as one ("≈ 36.0", "g est.") so it is never read as a scale weight.
+ */
+fun LiveTelemetry.weightReadout(unit: String): Measurement {
+    val est = estimatedWeightG
+    if (scaleWeightG != null || est == null) return convertWeight(scaleWeightG?.coerceAtLeast(0f), unit)
+    val m = convertWeight(est, unit)
+    return Measurement("\u2248 ${m.value}", "${m.unit} est.")
+}
 
 /** The latest sample as the debug readout's line, or null before the first. */
 fun LiveTelemetry.debugLine(): String? = pressure?.let {

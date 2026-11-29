@@ -3,6 +3,7 @@ package coffee.crema.ui.phone
 import coffee.crema.ui.components.EmptyBagBanner
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
+import coffee.crema.ui.weightReadout
 import kotlinx.coroutines.flow.StateFlow
 import coffee.crema.ui.UNKNOWN_VALUE
 import coffee.crema.ui.awaitingHubValues
@@ -1029,7 +1030,8 @@ private fun RunningBody(ui: MainUiState, live: LiveTelemetry, active: CremaProfi
         val cVolume = convertVolume(live.dispensedVolume, ui.volumeUnit)
         val cCoffee = convertTemp(live.headTemp, ui.tempUnit)
         val cWater = convertTemp(live.mixTemp, ui.tempUnit)
-        val cWeight = convertWeight(live.scaleWeightG?.coerceAtLeast(0f), ui.weightUnit)
+        // The scale's weight, or with none the flow estimate, marked as one.
+        val cWeight = live.weightReadout(ui.weightUnit)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             DualChip(
                 Modifier.weight(1f),

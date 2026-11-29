@@ -765,6 +765,11 @@ export interface CremaCore {
 	 */
 	setVolumeStopWithScale(enabled: boolean): Promise<void>;
 	/**
+	 * Opt-in: with no scale connected, stop at the weight target on the
+	 * cup weight estimated from the DE1's flow. Default off.
+	 */
+	setFlowEstimateStop(enabled: boolean): Promise<void>;
+	/**
 	 * The learned SAW drip model as a JSON blob — persisted by the shell
 	 * (localStorage) and re-seeded at startup via {@link loadSawModelJson}.
 	 */
@@ -1450,6 +1455,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setVolumeStopWithScale(enabled) {
 			bridge.set_volume_stop_with_scale(enabled);
+		},
+		async setFlowEstimateStop(enabled) {
+			bridge.set_flow_estimate_stop(enabled);
 		},
 		async sawModelJson() {
 			return bridge.saw_model_json();

@@ -37,6 +37,7 @@
 		pourAveragesOf,
 		shotStamp,
 		yieldOf,
+		estimatedYieldOf,
 		flatSamplesOf,
 		effectiveGrindSetting,
 		grindLabel,
@@ -474,6 +475,11 @@
 	$effect(() => onSyncConfigChange((c) => (defaultPrivacy = c.privacy)));
 	/** Yield in the chosen weight unit. */
 	const yieldM = $derived(convertWeight(yieldOut, settings.current.weightUnit));
+	/** No scale weighed it: the flow estimate, marked as one, never the yield. */
+	const estimateM = $derived.by(() => {
+		const est = estimatedYieldOf(shot, peaks);
+		return est == null ? null : convertWeight(est, settings.current.weightUnit);
+	});
 	/** Peak weight in the chosen weight unit. */
 	const peakWeightM = $derived(convertWeight(peaks.peakWeight, settings.current.weightUnit));
 	/** Peak pressure in the chosen pressure unit. */
@@ -537,6 +543,7 @@
 		}
 		const parts: string[] = [`${(shot.record.duration / 1000).toFixed(0)} s`];
 		if (yieldOut != null) parts.push(`${yieldM.value} ${yieldM.unit}`, ratioLabel(shot));
+		else if (estimateM) parts.push(`≈ ${estimateM.value} ${estimateM.unit} est.`);
 		return parts.join(' · ');
 	});
 	const beanTitle = $derived.by(() => {
@@ -1305,8 +1312,8 @@
 						<span class="pshot-tile-l">Peak temp</span>
 					</div>
 					<div class="pshot-tile">
-						<span class="pshot-tile-v" style:color="var(--tel-weight)">{yieldOut != null ? `${yieldM.value}${yieldM.unit}` : '—'}</span>
-						<span class="pshot-tile-l">Yield</span>
+						<span class="pshot-tile-v" style:color="var(--tel-weight)">{yieldOut != null ? `${yieldM.value}${yieldM.unit}` : estimateM ? `≈${estimateM.value}${estimateM.unit}` : '—'}</span>
+						<span class="pshot-tile-l">{estimateM ? 'Yield est.' : 'Yield'}</span>
 					</div>
 				</div>
 				<!-- Figures the wide strip shows and Android's four tiles don't. -->

@@ -57,6 +57,12 @@ pub struct CommonSettings {
     /// null and a pre-existing `prefs.json` / older backup still decodes —
     /// `None` means "unset", which every consumer reads as `false`.
     pub volume_stop_with_scale: Option<bool>,
+    /// Opt-in: with no scale connected, stop at the weight target on the cup
+    /// weight estimated from the DE1's flow ([`crate::flow_weight`]). Default
+    /// off, like Decenza's "Enable virtual scale". `None` = never set, read as
+    /// off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_estimate_stop: Option<bool>,
     /// Opt-in: refuse to start an espresso shot when stop-at-weight would
     /// arm (a weight target resolves) but no scale is connected — the
     /// de1app `start_espresso_only_if_scale_connected` / reaprime
@@ -222,6 +228,7 @@ impl Default for CommonSettings {
             auto_tare: true,
             stop_on_weight: true,
             volume_stop_with_scale: None,
+            flow_estimate_stop: None,
             require_scale: None,
             steam_eco: false,
             steam_two_tap: None,
@@ -627,6 +634,26 @@ mod tests {
             let back: CommonSettings =
                 serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
             assert_eq!(back.grinder_in_devices, Some(on));
+        }
+    }
+
+    #[test]
+    fn flow_estimate_stop_is_off_until_chosen_and_travels_both_ways() {
+        let c: CommonSettings = serde_json::from_str(r#"{"themeMode":"light"}"#).unwrap();
+        assert_eq!(c.flow_estimate_stop, None);
+        assert!(
+            !serde_json::to_string(&c)
+                .unwrap()
+                .contains("flowEstimateStop")
+        );
+        for on in [true, false] {
+            let c = CommonSettings {
+                flow_estimate_stop: Some(on),
+                ..CommonSettings::default()
+            };
+            let back: CommonSettings =
+                serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+            assert_eq!(back.flow_estimate_stop, Some(on));
         }
     }
 

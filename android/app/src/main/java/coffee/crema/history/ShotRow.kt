@@ -19,6 +19,16 @@ import kotlinx.serialization.json.JsonObject
  * the same light fields.
  */
 
+/** The flow-estimated cup weight, grams, of a shot no scale weighed; null when
+ *  it has a yield. Shown marked as an estimate, never as the yield. */
+val ShotMeta.shownEstimateG: Float? get() = estimatedYieldG?.takeIf { yieldG == null && it > 0f }
+
+/** "≈36.0g est." for [ShotMeta.shownEstimateG], or null. */
+fun ShotMeta.estimateLabel(weightUnit: String): String? = shownEstimateG?.let {
+    val m = coffee.crema.ui.convertWeight(it, weightUnit)
+    "\u2248${m.value}${m.unit} est."
+}
+
 /** What a [StoredShot] and a [ShotRow] share: everything but the heavy parts. */
 interface ShotMeta {
     val id: String
@@ -48,6 +58,7 @@ interface ShotMeta {
     val autoTare: Boolean?
     val stopReason: String?
     val stopEstimated: Boolean
+    val estimatedYieldG: Float?
     val privacy: String?
     val visualizerId: String?
     val decentId: String?
@@ -100,6 +111,7 @@ data class ShotRow(
     override val autoTare: Boolean? = null,
     override val stopReason: String? = null,
     override val stopEstimated: Boolean = false,
+    override val estimatedYieldG: Float? = null,
     override val privacy: String? = null,
     override val visualizerId: String? = null,
     override val decentId: String? = null,
@@ -128,7 +140,8 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, bean = bean, rating = rating,
     notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker, grinderModel = grinderModel, grinderId = grinderId,
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
-    stopReason = stopReason, stopEstimated = stopEstimated, privacy = privacy, visualizerId = visualizerId,
+    stopReason = stopReason, stopEstimated = stopEstimated, estimatedYieldG = estimatedYieldG,
+    privacy = privacy, visualizerId = visualizerId,
     decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned, replay = replay, mirrorCopy = mirrorCopy,
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
@@ -152,6 +165,7 @@ fun ShotRow.withHeavy(
     rating = rating, notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker,
     grinderModel = grinderModel, grinderId = grinderId, samples = samples, tags = tags, preinfuseTargetS = preinfuseTargetS,
     stopOnWeight = stopOnWeight, autoTare = autoTare, stopReason = stopReason, stopEstimated = stopEstimated,
+    estimatedYieldG = estimatedYieldG,
     privacy = privacy, visualizerId = visualizerId, decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt,
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
     machineSerial = machineSerial, machineFirmware = machineFirmware, machineModel = machineModel,

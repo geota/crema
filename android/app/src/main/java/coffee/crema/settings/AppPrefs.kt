@@ -112,6 +112,10 @@ data class AppPrefs(
      *  competitor to stop-at-weight (reference-app consensus; the firmware's
      *  own tail volume stop is never uploaded either way). */
     val volumeStopWithScale: Boolean = CommonDefaults.common.volumeStopWithScale!!,
+    /** Opt-in: with no scale connected, stop at the weight target on the cup
+     *  weight the core estimates from the DE1's flow. Default OFF. Shared
+     *  ([CommonSettings.flowEstimateStop], unset when off). */
+    val flowEstimateStop: Boolean = false,
     /** Opt-in: refuse to start a shot when stop-at-weight would arm (a weight
      *  target resolves) but no scale is connected — the de1app
      *  `start_espresso_only_if_scale_connected` / reaprime `blockOnNoScale`
@@ -371,6 +375,8 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     autoTare = autoTare,
     stopOnWeight = stopOnWeight,
     volumeStopWithScale = volumeStopWithScale,
+    // Unset when off, like a setting never chosen.
+    flowEstimateStop = flowEstimateStop.takeIf { it },
     requireScale = requireScale,
     steamEco = steamEco,
     steamTwoTap = steamTwoTap,
@@ -426,6 +432,7 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     autoTare = c.autoTare,
     stopOnWeight = c.stopOnWeight,
     volumeStopWithScale = c.volumeStopWithScale!!,
+    flowEstimateStop = c.flowEstimateStop == true,
     requireScale = c.requireScale!!,
     steamEco = c.steamEco,
     steamTwoTap = c.steamTwoTap!!,

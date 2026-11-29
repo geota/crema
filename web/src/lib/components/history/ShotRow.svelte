@@ -13,7 +13,8 @@
 		methodOf,
 		ratioLabel,
 		peaksOf,
-		yieldOf
+		yieldOf,
+		estimatedYieldOf
 	} from '#lib/history/index.js';
 	import { shotTitle } from '#lib/brew/methods.js';
 	import StarRating from '#lib/components/common/StarRating.svelte';
@@ -132,6 +133,11 @@
 	/** The yield weight in the chosen weight unit (D1). */
 	const settings = getSettingsStore();
 	const yieldM = $derived(convertWeight(yieldOut, settings.current.weightUnit));
+	/** No scale weighed it: the flow estimate, marked as one. */
+	const estimateM = $derived.by(() => {
+		const est = estimatedYieldOf(shot, peaks);
+		return est == null ? null : convertWeight(est, settings.current.weightUnit);
+	});
 
 	/** Star rating (0..5); coerce undefined/null to 0 (unrated). */
 	const rating = $derived(shot.metadata.rating ?? 0);
@@ -202,10 +208,17 @@
 			</div>
 			<div class="hi-row-metric-l">water</div>
 		{:else}
-			<div class="hi-row-metric-val">
-				{yieldM.value}<em>{yieldM.unit}</em>
-			</div>
-			<div class="hi-row-metric-l">yield</div>
+			{#if estimateM}
+				<div class="hi-row-metric-val" title="Estimated from the machine's flow; no scale">
+					≈{estimateM.value}<em>{estimateM.unit}</em>
+				</div>
+				<div class="hi-row-metric-l">yield est.</div>
+			{:else}
+				<div class="hi-row-metric-val">
+					{yieldM.value}<em>{yieldM.unit}</em>
+				</div>
+				<div class="hi-row-metric-l">yield</div>
+			{/if}
 		{/if}
 	</div>
 	<div class="hi-row-stars" class:is-unrated={rating <= 0}>

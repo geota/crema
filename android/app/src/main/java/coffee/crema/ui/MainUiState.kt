@@ -279,6 +279,9 @@ data class MainUiState(
      *  connected (Settings → Shot behaviour). Default off — volume is a
      *  no-scale fallback, never a competitor to stop-at-weight. */
     val volumeStopWithScale: Boolean = DefaultPrefs.volumeStopWithScale,
+    /** Opt-in: with no scale, stop at the weight target on the core's flow
+     *  estimate (Settings → Shot behaviour). Default off. */
+    val flowEstimateStop: Boolean = DefaultPrefs.flowEstimateStop,
     /** Opt-in: refuse to start a shot with a weight target while no scale is
      *  connected (geota/crema#29 — de1app/reaprime's block pattern). */
     val requireScale: Boolean = DefaultPrefs.requireScale,

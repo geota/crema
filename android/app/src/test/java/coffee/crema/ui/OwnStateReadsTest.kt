@@ -63,7 +63,7 @@ class OwnStateReadsTest {
             // Holder writes: on a remote they never reach the machine.
             "seedMachineSettings" to setOf("activeProfileId", "connectSweepSettings()"),
             // Hub only (StartShot is relayed).
-            "applyStartShot" to setOf("activeProfileId", "autoTare", "brewParams", "stopOnWeight", "volumeStopWithScale"),
+            "applyStartShot" to setOf("activeProfileId", "autoTare", "brewParams", "stopOnWeight", "volumeStopWithScale", "flowEstimateStop"),
             // The holder's own machine reads.
             "readMachineInfo" to setOf("de1MachineInfo"),
         ),

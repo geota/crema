@@ -123,6 +123,7 @@ describe('HistoryStore reload', () => {
 			profile: { title: 'Test Profile', steps: [] },
 			stopReason: { kind: 'weight' },
 			stopEstimated: true,
+			estimatedYield: 35.2,
 			metadata,
 			// Persisted rows are stripped of samples (they live in IndexedDB).
 			record: { duration: 30_000, samples: [] },

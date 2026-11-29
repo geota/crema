@@ -3,6 +3,7 @@ package coffee.crema.ui.screens
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
+import coffee.crema.ui.weightReadout
 import coffee.crema.ui.BrewParams
 import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.quickSavePlan
@@ -2051,8 +2052,8 @@ private fun ChannelsRow(
     val water = convertVolume(live.dispensedVolume, ui.volumeUnit)
     val coffeeTemp = convertTemp(live.headTemp, ui.tempUnit)
     val mixTempM = convertTemp(live.mixTemp, ui.tempUnit)
-    // Floor at 0 (a post-stop cup-lift would read crazy-negative).
-    val weight = convertWeight(live.scaleWeightG?.coerceAtLeast(0f), ui.weightUnit)
+    // The scale's weight, or with none the flow estimate, marked as one.
+    val weight = live.weightReadout(ui.weightUnit)
     // The four telemetry cards as modifier-parameterised slots, so the same set
     // renders 4-across on a wide tablet (10") OR 2×2 on a narrow one (7"), where
     // four dual-value cards would starve each column and clip the labels/values.

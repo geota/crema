@@ -44,6 +44,10 @@
 		settings.set('volumeStopWithScale', on);
 		void app?.applyVolumeStopWithScale(on);
 	}
+	function setFlowEstimateStop(on: boolean): void {
+		settings.set('flowEstimateStop', on);
+		void app?.applyFlowEstimateStop(on);
+	}
 	function setMaxShotDuration(s: number): void {
 		settings.set('maxShotDurationS', s);
 		void app?.applyMaxShotDuration(s);
@@ -205,6 +209,18 @@
 				on={prefs.volumeStopWithScale}
 				onChange={setVolumeStopWithScale}
 				label="Volume stop with scale"
+			/>
+		{/snippet}
+	</StRow>
+	<StRow
+		title="Stop on estimated weight without a scale"
+		sub="With no scale connected, estimate the cup from the machine's flow (less what the puck and group hold back) and stop at the weight target. An estimate, shown as ≈ g est. The volume limit then follows Volume stop with scale."
+	>
+		{#snippet control()}
+			<StToggle
+				on={prefs.flowEstimateStop}
+				onChange={setFlowEstimateStop}
+				label="Stop on estimated weight without a scale"
 			/>
 		{/snippet}
 	</StRow>

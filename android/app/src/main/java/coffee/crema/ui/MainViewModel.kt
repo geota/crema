@@ -2994,6 +2994,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Opt into stopping on the core's flow-estimated cup weight while no scale
+     * is connected (Settings → Shot behaviour). Off (default). Core-side only;
+     * a mid-shot flip re-targets the armed AutoStop via the core's refresh.
+     */
+    fun setFlowEstimateStop(on: Boolean) {
+        editOwnSetting(Setting.FLOW_ESTIMATE_STOP) {
+            _ui.update { it.copy(flowEstimateStop = on) }
+            runCatching { bridge.setFlowEstimateStop(on) }.onFailure {
+                appendLog("Set flow-estimate stop failed: ${it.message}")
+            }
+            persistPrefs()
+        }
+    }
+
     // ── Auto-connect (per device) ─────────────────────────────────────────────
 
     /** "Forget" the remembered DE1: no more reconnects (after a dropout or on
@@ -3681,6 +3696,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     autoTare = autoTare,
     stopOnWeight = stopOnWeight,
     volumeStopWithScale = volumeStopWithScale,
+    flowEstimateStop = flowEstimateStop,
     requireScale = requireScale,
     steamEco = steamEco,
     steamTwoTap = steamTwoTap,

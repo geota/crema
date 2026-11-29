@@ -90,6 +90,7 @@ pub mod filter;
 pub mod firmware_builds;
 pub mod firmware_image;
 pub mod flow;
+pub mod flow_weight;
 pub mod grind_value;
 pub mod grinder;
 pub mod grinder_catalogue;

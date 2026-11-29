@@ -147,6 +147,7 @@ fn recorded_session_decodes_to_pinned_event_sequence() {
                 peak_temp: None,
                 peak_weight: None,
                 final_weight: None,
+                estimated_weight: None,
                 // Passed through un-stripped: the expected vec pins the
                 // classification (a 71 s espresso pull → `Record`) and
                 // whether an armed target went unstopped (this capture has
@@ -231,6 +232,7 @@ fn recorded_session_decodes_to_pinned_event_sequence() {
             peak_temp: None,
             peak_weight: None,
             final_weight: None,
+            estimated_weight: None,
             disposition: ShotDisposition::Record,
             // No scale / no configured targets in this capture — nothing was
             // armed, so nothing could have gone unstopped.

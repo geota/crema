@@ -419,6 +419,13 @@ pub struct StoredShot {
     /// older builds parse. Additive; absent means `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_estimated: bool,
+    /// The cup weight estimated from the DE1's flow at the shot's end, grams
+    /// ([`crate::flow_weight`]), for a shot no scale weighed. **Never a
+    /// measured yield**: `metadata.yield_out` stays `None`, and no upload
+    /// (Visualizer, Decent) or export sends it as the shot's weight. Shells
+    /// show it marked as an estimate. Omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_yield: Option<f32>,
     /// Barista journal metadata. `#[serde(default)]` so a legacy shot that
     /// predates this field (or a foreign import that omits it) still loads
     /// rather than failing the whole history read; `ShotMetadata` is all-Option
@@ -628,6 +635,7 @@ impl StoredShot {
             profile: None,
             stop_reason: None,
             stop_estimated: false,
+            estimated_yield: None,
             metadata: ShotMetadata::default(),
             record,
             bean: None,

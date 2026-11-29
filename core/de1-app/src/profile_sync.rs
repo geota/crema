@@ -640,7 +640,10 @@ impl CremaCore {
 /// would, without driving the sync.
 #[cfg(test)]
 impl CremaCore {
-    fn edit_test_desired(&mut self, edit: impl FnOnce(&mut CremaProfile, &mut BrewOverrides)) {
+    pub(crate) fn edit_test_desired(
+        &mut self,
+        edit: impl FnOnce(&mut CremaProfile, &mut BrewOverrides),
+    ) {
         let (mut profile, mut qc) = self.profile_sync.desired.as_ref().map_or_else(
             || {
                 let blank = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
