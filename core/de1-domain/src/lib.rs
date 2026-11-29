@@ -139,6 +139,7 @@ pub mod visualizer_error;
 pub mod visualizer_sync;
 pub mod visualizer_wire;
 pub mod volume;
+pub mod wake_schedule;
 pub mod water;
 pub mod weight_gate;
 

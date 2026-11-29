@@ -241,6 +241,12 @@ pub enum MmrReg {
     CupWarmerTemp,
     /// The Bengle firmware's own inactivity-sleep timeout, minutes.
     InactivitySleepTimeout,
+    /// The Bengle's clock, seconds since Sunday 00:00 local.
+    SetLocalTimeOfWeek,
+    /// One Bengle firmware wake window.
+    ScheduleEntry,
+    /// The Bengle wake-window table's control (0 clear, 1 enable).
+    ScheduleControl,
 }
 
 impl From<MmrReg> for MmrRegister {
@@ -273,6 +279,9 @@ impl From<MmrReg> for MmrRegister {
             MmrReg::SteamTwoTapStop => MmrRegister::SteamTwoTapStop,
             MmrReg::CupWarmerTemp => MmrRegister::CupWarmerTemp,
             MmrReg::InactivitySleepTimeout => MmrRegister::InactivitySleepTimeout,
+            MmrReg::SetLocalTimeOfWeek => MmrRegister::SetLocalTimeOfWeek,
+            MmrReg::ScheduleEntry => MmrRegister::ScheduleEntry,
+            MmrReg::ScheduleControl => MmrRegister::ScheduleControl,
         }
     }
 }
@@ -4093,6 +4102,27 @@ impl CremaBridge {
         json(self.state().core.idle_sleep_json(input_json, now_ms as u64))
     }
 
+    /// Set the wake / sleep schedule (a `MachineSchedule` JSON) at local
+    /// wall-clock `local_ms` (`Date.now()` minus `getTimezoneOffset()`
+    /// minutes). A Bengle gets its firmware windows now. See
+    /// `CremaCore::set_machine_schedule`.
+    pub fn set_machine_schedule(&self, schedule_json: &str, local_ms: f64) -> String {
+        json(
+            self.state()
+                .core
+                .set_machine_schedule_json(schedule_json, f64_to_ms(local_ms)),
+        )
+    }
+
+    /// Run the schedule at local wall-clock `local_ms` and the core clock
+    /// `now_ms` (the one `on_tick` takes). See `CremaCore::schedule_tick`.
+    pub fn schedule_tick(&self, local_ms: f64, now_ms: f64) -> String {
+        json(self.state().core.schedule_tick(
+            f64_to_ms(local_ms),
+            std::time::Duration::from_millis(now_ms.max(0.0) as u64),
+        ))
+    }
+
     /// The once-a-minute USB-charger check (Decenza `BatteryManager`):
     /// `mode` is the persisted `UsbChargingMode` spelling (`"alwaysOn"` /
     /// `"smart"` / `"smartHigh"`; anything else is `"alwaysOn"`); `battery_percent` is the tablet battery,
@@ -5834,6 +5864,9 @@ mod tests {
                     MmrRegister::SteamTwoTapStop => MmrReg::SteamTwoTapStop,
                     MmrRegister::CupWarmerTemp => MmrReg::CupWarmerTemp,
                     MmrRegister::InactivitySleepTimeout => MmrReg::InactivitySleepTimeout,
+                    MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
+                    MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
+                    MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
                 };
                 (mirror, core_reg)
             })

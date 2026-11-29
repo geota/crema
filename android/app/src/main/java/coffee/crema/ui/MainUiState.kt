@@ -316,6 +316,8 @@ data class MainUiState(
      *  Never. The core's idle-sleep timer owns the decision (see [IdleSleepRunner]);
      *  the same setting on phone, tablet and web (default 30). */
     val idleSleepMin: Int = DEFAULT_IDLE_SLEEP_MIN,
+    /** The scheduled wake / sleep (Settings → Machine sleep); null = off. */
+    val machineSchedule: coffee.crema.core.MachineSchedule? = null,
     /** Idle minutes before the screensaver shows; 0 = never. Display only —
      *  machine sleep is [idleSleepMin]'s. */
     val screensaverAfterMin: Int = 30,

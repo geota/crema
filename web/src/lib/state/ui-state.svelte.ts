@@ -1699,6 +1699,18 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			};
 		// The idle-sleep timer ("Sleep after") — log only; the Sleep state
 		// report that follows updates the machine readout as usual.
+		case 'ScheduleDue':
+			return {
+				...snapshot,
+				eventLog: appendLog(
+					snapshot.eventLog,
+					event.content.action === 'Wake' ? 'Schedule — wake time' : 'Schedule — sleep time'
+				)
+			};
+		case 'ScheduleWoke':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — waking the DE1') };
+		case 'ScheduleSlept':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — putting the DE1 to sleep') };
 		case 'IdleSleepRequested':
 			return {
 				...snapshot,

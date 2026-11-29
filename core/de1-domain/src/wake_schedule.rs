@@ -1,0 +1,688 @@
+//! Scheduled wake and sleep: per-weekday wake times, sleep times, and sleep a
+//! set time after the last shot.
+//!
+//! **Where it runs.** A Bengle runs wake windows in its own firmware, so it
+//! wakes with Crema closed. Crema pushes them as de1app and decaid do:
+//!
+//! - de1app `set_wake_schedule` (`de1plus/de1_comms.tcl:1502-1548`): clear,
+//!   then one entry per window, then enable, Bengle only (`:1503-1505`).
+//! - decaid `pushFirmwareWakeSchedule`
+//!   (`lib/src/models/device/impl/de1/unified_de1/wake_schedule_capability.dart:11-26`),
+//!   called for a `BengleInterface` only (`presence_controller.dart:386-389`).
+//!
+//! The registers are decaid `BengleMmr` (`bengle_mmr.dart:70-100`):
+//!
+//! | Register | Address | Meaning |
+//! |---|---|---|
+//! | `SetLocalTimeOfWeek` | `0x8038C0` | seconds since Sunday 00:00, local |
+//! | `ScheduleEntry` | `0x8038C4` | one window, `(dow << 22) \| (startMin << 11) \| endMin` |
+//! | `ScheduleControl` | `0x8038C8` | 0 clears and disables, 1 enables |
+//!
+//! `dow` is 0 = Sunday … 6 = Saturday. Minutes are after local midnight, the
+//! end exclusive, at most 1440. Up to 32 windows. The packing is decaid
+//! `FirmwareWakeWindow.pack` (`firmware_wake_window.dart:18`) and de1app's
+//! `(dow << 22) | (t << 11) | endm` (`de1_comms.tcl:1522`). A window lasts
+//! the wake's keep-awake minutes, or the firmware's 240-minute maximum sleep
+//! timeout when none is set, split at midnight into the next day's window
+//! (decaid `translateWakeSchedules`, `firmware_wake_window.dart:42-79`). The
+//! clock is re-sent every 30 minutes (de1app `machine_clock_resync`,
+//! `de1_comms.tcl:1476-1484`).
+//!
+//! A classic DE1 has no wake window, so the app wakes it: the shells tick
+//! [`ScheduleRunner`] while Crema runs, and it says when a wake or a sleep is
+//! due. That works only while Crema is open, or kept connected in the
+//! background, and the shells say so.
+//!
+//! **Times are local.** The shells pass local wall-clock milliseconds: Unix
+//! ms plus the zone's offset now. Days run ISO 1 = Monday … 7 = Sunday; an
+//! empty list is every day (decaid's rule, `firmware_wake_window.dart:57-59`).
+
+use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
+
+/// The firmware's window table size (decaid `kFirmwareMaxWakeWindows`,
+/// `firmware_wake_window.dart:3`; de1app `$count >= 32`, `de1_comms.tcl:1518`).
+pub const FIRMWARE_MAX_WAKE_WINDOWS: usize = 32;
+
+/// A window's length when the wake sets none, minutes (decaid
+/// `kFirmwareMaxSleepTimeoutMinutes`, `firmware_wake_window.dart:5`).
+pub const FIRMWARE_DEFAULT_WINDOW_MIN: u32 = 240;
+
+/// How late a wake or sleep may still fire, ms: a tick that arrives late (a
+/// throttled tab, a dozing phone, an alarm batched by the OS) still acts,
+/// but a machine the app reaches an hour later is not woken for a time long
+/// past.
+pub const SCHEDULE_GRACE_MS: i64 = 10 * 60_000;
+
+const MINUTE_MS: i64 = 60_000;
+const DAY_MS: i64 = 86_400_000;
+const WEEK_S: i64 = 7 * 86_400;
+
+/// One wake time.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeTime {
+    /// Hour, 0–23.
+    pub hour: u8,
+    /// Minute, 0–59.
+    pub minute: u8,
+    /// ISO weekdays, 1 = Monday … 7 = Sunday; empty = every day.
+    #[serde(default)]
+    pub days: Vec<u8>,
+    /// Whether this time is on.
+    pub enabled: bool,
+    /// Minutes to keep the machine awake after waking (Bengle window length;
+    /// the app holds off its idle sleep that long). `None` = the firmware
+    /// default, [`FIRMWARE_DEFAULT_WINDOW_MIN`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_awake_min: Option<u32>,
+}
+
+/// One sleep time.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SleepTime {
+    /// Hour, 0–23.
+    pub hour: u8,
+    /// Minute, 0–59.
+    pub minute: u8,
+    /// ISO weekdays; empty = every day.
+    #[serde(default)]
+    pub days: Vec<u8>,
+    /// Whether this time is on.
+    pub enabled: bool,
+}
+
+/// The user's schedule.
+#[typeshare]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineSchedule {
+    /// The master switch.
+    pub enabled: bool,
+    /// Wake times.
+    #[serde(default)]
+    pub wakes: Vec<WakeTime>,
+    /// Sleep times.
+    #[serde(default)]
+    pub sleeps: Vec<SleepTime>,
+    /// Sleep this many minutes after the last shot ends; `None` = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_after_shot_min: Option<u32>,
+}
+
+/// One firmware wake window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirmwareWakeWindow {
+    /// 0 = Sunday … 6 = Saturday.
+    pub dow: u8,
+    /// Start, minutes after local midnight.
+    pub start_min: u16,
+    /// End, minutes after local midnight, exclusive, at most 1440.
+    pub end_min: u16,
+}
+
+impl FirmwareWakeWindow {
+    /// The `ScheduleEntry` word: `(dow << 22) | (startMin << 11) | endMin`.
+    #[must_use]
+    pub fn pack(self) -> u32 {
+        (u32::from(self.dow) << 22) | (u32::from(self.start_min) << 11) | u32::from(self.end_min)
+    }
+}
+
+fn valid_time(hour: u8, minute: u8) -> bool {
+    hour < 24 && minute < 60
+}
+
+/// Each listed ISO day once, in the order given; every day when the list is
+/// empty. Out-of-range days are dropped, so a list of only those is no day
+/// (decaid `firmware_wake_window.dart:57-62`).
+fn days_or_all(days: &[u8]) -> Vec<u8> {
+    if days.is_empty() {
+        return (1..=7).collect();
+    }
+    let mut out = Vec::new();
+    for d in days.iter().copied().filter(|d| (1..=7).contains(d)) {
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// The schedule's firmware windows (decaid `translateWakeSchedules`): each
+/// enabled wake on each of its days, its keep-awake minutes long (240 when
+/// unset), carried past midnight into the next day's window. Nothing when the
+/// schedule is off. At most [`FIRMWARE_MAX_WAKE_WINDOWS`].
+#[must_use]
+pub fn firmware_wake_windows(schedule: &MachineSchedule) -> Vec<FirmwareWakeWindow> {
+    let mut windows = Vec::new();
+    if !schedule.enabled {
+        return windows;
+    }
+    for wake in schedule.wakes.iter().filter(|w| w.enabled) {
+        if !valid_time(wake.hour, wake.minute) {
+            continue;
+        }
+        let duration = wake
+            .keep_awake_min
+            .filter(|m| *m > 0)
+            .unwrap_or(FIRMWARE_DEFAULT_WINDOW_MIN);
+        let start = u32::from(wake.hour) * 60 + u32::from(wake.minute);
+        for iso in days_or_all(&wake.days) {
+            // ISO 7 (Sunday) is firmware 0, as decaid's `dartDay % 7`.
+            let mut dow = iso % 7;
+            let mut day_start = start;
+            let mut remaining = duration;
+            while remaining > 0 && windows.len() < FIRMWARE_MAX_WAKE_WINDOWS {
+                let end = (day_start + remaining).min(1440);
+                windows.push(FirmwareWakeWindow {
+                    dow,
+                    start_min: u16::try_from(day_start).unwrap_or(0),
+                    end_min: u16::try_from(end).unwrap_or(1440),
+                });
+                remaining -= end - day_start;
+                day_start = 0;
+                dow = (dow + 1) % 7;
+            }
+        }
+    }
+    windows
+}
+
+/// Seconds since Sunday 00:00 for local wall-clock `local_ms` (decaid
+/// `localSecondsSinceSunday`, `firmware_wake_window.dart:34-40`; de1app
+/// `set_machine_clock`, `de1_comms.tcl:1461-1474`).
+#[must_use]
+pub fn seconds_since_sunday(local_ms: i64) -> u32 {
+    // 1970-01-01 was a Thursday: day 0 is 4 days after a Sunday.
+    let s = local_ms.div_euclid(1000);
+    let since_sunday = (s + 4 * 86_400).rem_euclid(WEEK_S);
+    u32::try_from(since_sunday).unwrap_or(0)
+}
+
+/// The ISO weekday (1 = Monday … 7 = Sunday) of local `local_ms`.
+fn iso_weekday(local_ms: i64) -> u8 {
+    // Day 0 (1970-01-01) was a Thursday, ISO 4.
+    let day = local_ms.div_euclid(DAY_MS);
+    u8::try_from((day + 3).rem_euclid(7) + 1).unwrap_or(1)
+}
+
+/// The latest occurrence of `hour:minute` on one of `days` at or before
+/// `local_ms`, within the last week.
+fn last_occurrence(hour: u8, minute: u8, days: &[u8], local_ms: i64) -> Option<i64> {
+    if !valid_time(hour, minute) {
+        return None;
+    }
+    let days = days_or_all(days);
+    let midnight = local_ms.div_euclid(DAY_MS) * DAY_MS;
+    let at = (i64::from(hour) * 60 + i64::from(minute)) * MINUTE_MS;
+    (0..8)
+        .map(|back| midnight - back * DAY_MS + at)
+        .filter(|t| *t <= local_ms && days.contains(&iso_weekday(*t)))
+        .max()
+}
+
+/// The next occurrence after `local_ms`, within the next week.
+fn next_occurrence(hour: u8, minute: u8, days: &[u8], local_ms: i64) -> Option<i64> {
+    if !valid_time(hour, minute) {
+        return None;
+    }
+    let days = days_or_all(days);
+    let midnight = local_ms.div_euclid(DAY_MS) * DAY_MS;
+    let at = (i64::from(hour) * 60 + i64::from(minute)) * MINUTE_MS;
+    (0..8)
+        .map(|ahead| midnight + ahead * DAY_MS + at)
+        .filter(|t| *t > local_ms && days.contains(&iso_weekday(*t)))
+        .min()
+}
+
+/// What the schedule asks for now.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScheduleAction {
+    /// Wake the machine (a wake time came).
+    Wake,
+    /// Put the machine to sleep (a sleep time came, or the last shot was
+    /// long enough ago).
+    Sleep,
+}
+
+/// The clock-free runner: fires each due wake and sleep once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScheduleRunner {
+    /// The latest wake occurrence fired, local ms.
+    fired_wake: Option<i64>,
+    /// The latest sleep occurrence fired, local ms.
+    fired_sleep: Option<i64>,
+    /// The last shot's end, local ms, until its after-shot sleep fired.
+    last_shot_end: Option<i64>,
+    /// The end of the current keep-awake window, local ms.
+    awake_until: Option<i64>,
+}
+
+impl ScheduleRunner {
+    /// A shot ended at local `local_ms`.
+    pub fn shot_ended(&mut self, local_ms: i64) {
+        self.last_shot_end = Some(local_ms);
+    }
+
+    /// Start counting from `local_ms`: occurrences before it never fire.
+    /// Called when the schedule changes and when the runner first runs, so
+    /// turning a schedule on at 7:05 doesn't wake a machine for 7:00.
+    pub fn rebase(&mut self, local_ms: i64) {
+        self.fired_wake = Some(local_ms);
+        self.fired_sleep = Some(local_ms);
+        self.awake_until = None;
+    }
+
+    /// Whether a wake's keep-awake window is open: the app holds off its idle
+    /// sleep then.
+    #[must_use]
+    pub fn keeping_awake(&self, local_ms: i64) -> bool {
+        self.awake_until.is_some_and(|until| local_ms < until)
+    }
+
+    /// What is due at local `local_ms`, at most one action. A wake and a
+    /// sleep due together resolve to the later of the two occurrences.
+    pub fn tick(&mut self, schedule: &MachineSchedule, local_ms: i64) -> Option<ScheduleAction> {
+        if !schedule.enabled {
+            return None;
+        }
+        let due = |occ: Option<i64>, fired: Option<i64>| {
+            occ.filter(|t| local_ms - t <= SCHEDULE_GRACE_MS && fired.is_none_or(|f| *t > f))
+        };
+        let wake = schedule
+            .wakes
+            .iter()
+            .filter(|w| w.enabled)
+            .filter_map(|w| {
+                let occ = due(
+                    last_occurrence(w.hour, w.minute, &w.days, local_ms),
+                    self.fired_wake,
+                )?;
+                Some((occ, w.keep_awake_min.filter(|m| *m > 0)))
+            })
+            .max_by_key(|(occ, _)| *occ);
+        let sleep_at = schedule
+            .sleeps
+            .iter()
+            .filter(|s| s.enabled)
+            .filter_map(|s| {
+                due(
+                    last_occurrence(s.hour, s.minute, &s.days, local_ms),
+                    self.fired_sleep,
+                )
+            })
+            .max();
+        let after_shot = schedule
+            .sleep_after_shot_min
+            .filter(|m| *m > 0)
+            .and_then(|m| {
+                let end = self.last_shot_end?;
+                let at = end + i64::from(m) * MINUTE_MS;
+                (local_ms >= at).then_some(at)
+            });
+        match (wake, sleep_at.or(after_shot)) {
+            (Some((occ, keep)), sleep) if sleep.is_none_or(|s| occ >= s) => {
+                self.fired_wake = Some(occ);
+                if let Some(s) = sleep_at {
+                    self.fired_sleep = Some(s);
+                }
+                self.awake_until =
+                    Some(occ + i64::from(keep.unwrap_or(FIRMWARE_DEFAULT_WINDOW_MIN)) * MINUTE_MS);
+                Some(ScheduleAction::Wake)
+            }
+            (wake, Some(_)) => {
+                if let Some((occ, _)) = wake {
+                    self.fired_wake = Some(occ);
+                }
+                if let Some(s) = sleep_at {
+                    self.fired_sleep = Some(s);
+                }
+                if after_shot.is_some() {
+                    self.last_shot_end = None;
+                }
+                self.awake_until = None;
+                Some(ScheduleAction::Sleep)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The next local time a wake or a sleep time comes, local ms: what the
+/// Android alarm is set for. The after-shot sleep needs no alarm (the shot
+/// that started it means Crema is running).
+#[must_use]
+pub fn next_schedule_local_ms(schedule: &MachineSchedule, local_ms: i64) -> Option<i64> {
+    if !schedule.enabled {
+        return None;
+    }
+    let wakes = schedule
+        .wakes
+        .iter()
+        .filter(|w| w.enabled)
+        .filter_map(|w| next_occurrence(w.hour, w.minute, &w.days, local_ms));
+    let sleeps = schedule
+        .sleeps
+        .iter()
+        .filter(|s| s.enabled)
+        .filter_map(|s| next_occurrence(s.hour, s.minute, &s.days, local_ms));
+    wakes.chain(sleeps).min()
+}
+
+/// [`next_schedule_local_ms`] as JSON in — the FFI / wasm boundary.
+///
+/// # Errors
+///
+/// The JSON error string when the schedule doesn't parse.
+pub fn next_schedule_local_ms_json(
+    schedule_json: &str,
+    local_ms: i64,
+) -> Result<Option<i64>, String> {
+    let schedule: MachineSchedule =
+        serde_json::from_str(schedule_json).map_err(|e| e.to_string())?;
+    Ok(next_schedule_local_ms(&schedule, local_ms))
+}
+
+/// A schedule from de1app's built-in scheduler (`scheduler_enable`,
+/// `scheduler_wake`, `scheduler_sleep`, seconds after midnight, every day;
+/// `de1plus/machine.tcl:382-385`): one daily wake, kept awake until the sleep
+/// time, and one daily sleep. `None` when the file had no wake time.
+#[must_use]
+pub fn schedule_from_de1app(
+    enabled: Option<bool>,
+    wake_hour: Option<u8>,
+    wake_minute: Option<u8>,
+    keep_awake_minutes: Option<u32>,
+) -> Option<MachineSchedule> {
+    let (hour, minute) = (wake_hour?, wake_minute?);
+    let keep = keep_awake_minutes.filter(|m| *m > 0);
+    let sleep = keep.map(|m| {
+        let at = (u32::from(hour) * 60 + u32::from(minute) + m) % 1440;
+        SleepTime {
+            hour: u8::try_from(at / 60).unwrap_or(0),
+            minute: u8::try_from(at % 60).unwrap_or(0),
+            days: Vec::new(),
+            enabled: true,
+        }
+    });
+    Some(MachineSchedule {
+        enabled: enabled.unwrap_or(false),
+        wakes: vec![WakeTime {
+            hour,
+            minute,
+            days: Vec::new(),
+            enabled: true,
+            keep_awake_min: keep,
+        }],
+        sleeps: sleep.into_iter().collect(),
+        sleep_after_shot_min: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wake(hour: u8, minute: u8, days: &[u8], keep: Option<u32>) -> WakeTime {
+        WakeTime {
+            hour,
+            minute,
+            days: days.to_vec(),
+            enabled: true,
+            keep_awake_min: keep,
+        }
+    }
+
+    fn schedule(wakes: Vec<WakeTime>, sleeps: Vec<SleepTime>) -> MachineSchedule {
+        MachineSchedule {
+            enabled: true,
+            wakes,
+            sleeps,
+            sleep_after_shot_min: None,
+        }
+    }
+
+    /// Monday 2026-11-30 00:00, local.
+    const MONDAY: i64 = 1_795_996_800_000;
+    const H: i64 = 3_600_000;
+
+    #[test]
+    fn the_monday_fixture_is_a_monday() {
+        assert_eq!(iso_weekday(MONDAY), 1);
+        assert_eq!(seconds_since_sunday(MONDAY), 86_400);
+        assert_eq!(seconds_since_sunday(MONDAY - 1), 86_399);
+        assert_eq!(seconds_since_sunday(MONDAY + 6 * 86_400_000), 0, "Sunday");
+    }
+
+    /// decaid `firmware_wake_window.dart:18`: `(dow << 22) | (startMin << 11) | endMin`.
+    #[test]
+    fn packing_matches_decaid_and_de1app() {
+        // Monday 07:00 for 240 min: dow 1, 420..660.
+        let w = FirmwareWakeWindow {
+            dow: 1,
+            start_min: 420,
+            end_min: 660,
+        };
+        assert_eq!(w.pack(), (1 << 22) | (420 << 11) | 660);
+        assert_eq!(w.pack(), 0x004D_2294);
+        // de1app's D_Scheduler [t, t+1) window, Saturday 23:59.
+        let w = FirmwareWakeWindow {
+            dow: 6,
+            start_min: 1439,
+            end_min: 1440,
+        };
+        assert_eq!(w.pack(), (6 << 22) | (1439 << 11) | 1440);
+        assert_eq!(w.pack(), 0x01AC_FDA0);
+    }
+
+    /// decaid `translateWakeSchedules`: empty days = every day, 240 min by
+    /// default, ISO Sunday is firmware 0, a window past midnight splits.
+    #[test]
+    fn windows_translate_as_decaid_does() {
+        let w = firmware_wake_windows(&schedule(vec![wake(7, 0, &[], None)], vec![]));
+        assert_eq!(w.len(), 7);
+        assert_eq!(
+            w.iter().map(|w| w.dow).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6, 0]
+        );
+        assert!(w.iter().all(|w| (w.start_min, w.end_min) == (420, 660)));
+        // Sunday 23:00 for 120 min: Sunday 1380..1440, then Monday 0..60.
+        let w = firmware_wake_windows(&schedule(vec![wake(23, 0, &[7], Some(120))], vec![]));
+        assert_eq!(
+            w,
+            vec![
+                FirmwareWakeWindow {
+                    dow: 0,
+                    start_min: 1380,
+                    end_min: 1440
+                },
+                FirmwareWakeWindow {
+                    dow: 1,
+                    start_min: 0,
+                    end_min: 60
+                },
+            ]
+        );
+        // Off, disabled, bad times: nothing. The table holds 32.
+        let mut off = schedule(vec![wake(7, 0, &[], None)], vec![]);
+        off.enabled = false;
+        assert!(firmware_wake_windows(&off).is_empty());
+        assert!(firmware_wake_windows(&schedule(vec![wake(24, 0, &[], None)], vec![])).is_empty());
+        let many = (0..6).map(|h| wake(h * 4, 0, &[], Some(300))).collect();
+        assert_eq!(firmware_wake_windows(&schedule(many, vec![])).len(), 32);
+    }
+
+    /// decaid's own cases, `test/models/firmware_wake_window_test.dart:6-129`.
+    #[test]
+    fn decaids_translate_and_clock_cases() {
+        let win = |dow, start_min, end_min| FirmwareWakeWindow {
+            dow,
+            start_min,
+            end_min,
+        };
+        let one = |w: WakeTime| firmware_wake_windows(&schedule(vec![w], vec![]));
+        // :33-40
+        assert_eq!(one(wake(6, 0, &[1], Some(30))), vec![win(1, 360, 390)]);
+        // :42-50
+        assert_eq!(
+            one(wake(23, 0, &[1], None)),
+            vec![win(1, 1380, 1440), win(2, 0, 180)]
+        );
+        // :52-60
+        assert_eq!(
+            one(wake(23, 30, &[1], Some(120))),
+            vec![win(1, 1410, 1440), win(2, 0, 90)]
+        );
+        // :62-75
+        assert_eq!(
+            one(wake(0, 0, &[1], Some(2880))),
+            vec![win(1, 0, 1440), win(2, 0, 1440)]
+        );
+        // :77-84
+        let w = firmware_wake_windows(&schedule(
+            vec![
+                wake(6, 0, &[7], None),
+                wake(7, 0, &[1], None),
+                wake(8, 0, &[6], None),
+            ],
+            vec![],
+        ));
+        assert_eq!(w.iter().map(|w| w.dow).collect::<Vec<_>>(), vec![0, 1, 6]);
+        // :101-113
+        assert!(one(wake(25, 0, &[1], None)).is_empty());
+        assert!(one(wake(6, 60, &[1], None)).is_empty());
+        assert!(one(wake(6, 0, &[0, 8], None)).is_empty());
+        // :115-118
+        assert_eq!(win(3, 360, 390).pack(), (3 << 22) | (360 << 11) | 390);
+        // :120-129
+        let five = (0..5).map(|h| wake(6 + h, 0, &[], None)).collect();
+        assert_eq!(firmware_wake_windows(&schedule(five, vec![])).len(), 32);
+        // :7-15, local 2026-01-14 08:30:15 (a Wednesday) and Sunday 2026-01-11.
+        let sunday = 1_768_089_600_000_i64;
+        assert_eq!(seconds_since_sunday(sunday), 0);
+        assert_eq!(seconds_since_sunday(sunday + 86_399_000), 86_399);
+        assert_eq!(
+            seconds_since_sunday(sunday + 3 * 86_400_000 + (8 * 3600 + 30 * 60 + 15) * 1000),
+            3 * 86_400 + 8 * 3600 + 30 * 60 + 15
+        );
+    }
+
+    #[test]
+    fn a_wake_fires_once_in_its_grace_and_only_on_its_days() {
+        let s = schedule(vec![wake(7, 0, &[1, 2, 3, 4, 5], Some(60))], vec![]);
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY);
+        assert_eq!(r.tick(&s, MONDAY + 7 * H - 1), None);
+        assert_eq!(
+            r.tick(&s, MONDAY + 7 * H + 30_000),
+            Some(ScheduleAction::Wake)
+        );
+        assert_eq!(r.tick(&s, MONDAY + 7 * H + 60_000), None, "once");
+        assert!(r.keeping_awake(MONDAY + 7 * H + 59 * 60_000));
+        assert!(!r.keeping_awake(MONDAY + 8 * H));
+        // Saturday: not a wake day.
+        assert_eq!(r.tick(&s, MONDAY + 5 * 24 * H + 7 * H + 1000), None);
+        // Tuesday, 11 minutes late: past the grace.
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY + 24 * H);
+        assert_eq!(r.tick(&s, MONDAY + 24 * H + 7 * H + 11 * 60_000), None);
+    }
+
+    #[test]
+    fn turning_it_on_after_a_wake_time_does_not_wake_for_it() {
+        let s = schedule(vec![wake(7, 0, &[], None)], vec![]);
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY + 7 * H + 5 * 60_000);
+        assert_eq!(r.tick(&s, MONDAY + 7 * H + 6 * 60_000), None);
+        assert_eq!(
+            r.tick(&s, MONDAY + 31 * H + 1000),
+            Some(ScheduleAction::Wake),
+            "the next day"
+        );
+    }
+
+    #[test]
+    fn sleep_times_and_the_after_shot_sleep_fire() {
+        let mut s = schedule(
+            vec![],
+            vec![SleepTime {
+                hour: 22,
+                minute: 30,
+                days: vec![],
+                enabled: true,
+            }],
+        );
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY);
+        assert_eq!(
+            r.tick(&s, MONDAY + 22 * H + 31 * 60_000),
+            Some(ScheduleAction::Sleep)
+        );
+        assert_eq!(r.tick(&s, MONDAY + 22 * H + 32 * 60_000), None);
+        s.sleep_after_shot_min = Some(20);
+        r.shot_ended(MONDAY + 23 * H);
+        assert_eq!(r.tick(&s, MONDAY + 23 * H + 19 * 60_000), None);
+        assert_eq!(
+            r.tick(&s, MONDAY + 23 * H + 20 * 60_000),
+            Some(ScheduleAction::Sleep)
+        );
+        assert_eq!(
+            r.tick(&s, MONDAY + 23 * H + 25 * 60_000),
+            None,
+            "once per shot"
+        );
+    }
+
+    #[test]
+    fn the_next_time_is_the_nearest_wake_or_sleep() {
+        let s = schedule(
+            vec![wake(7, 0, &[6, 7], None)],
+            vec![SleepTime {
+                hour: 22,
+                minute: 0,
+                days: vec![],
+                enabled: true,
+            }],
+        );
+        assert_eq!(
+            next_schedule_local_ms(&s, MONDAY + 8 * H),
+            Some(MONDAY + 22 * H)
+        );
+        // Saturday 22:30: the next is Sunday 07:00.
+        let sat = MONDAY + 5 * 24 * H;
+        assert_eq!(
+            next_schedule_local_ms(&s, sat + 22 * H + H / 2),
+            Some(sat + 31 * H)
+        );
+        let mut off = s.clone();
+        off.enabled = false;
+        assert_eq!(next_schedule_local_ms(&off, MONDAY), None);
+    }
+
+    #[test]
+    fn de1apps_built_in_scheduler_imports_as_a_daily_wake_and_sleep() {
+        // scheduler_wake 25500 (07:05), scheduler_sleep 68700 (19:05): 720 min.
+        let s = schedule_from_de1app(Some(true), Some(7), Some(5), Some(720)).unwrap();
+        assert!(s.enabled);
+        assert_eq!(s.wakes, vec![wake(7, 5, &[], Some(720))]);
+        assert_eq!((s.sleeps[0].hour, s.sleeps[0].minute), (19, 5));
+        assert!(schedule_from_de1app(Some(true), None, None, None).is_none());
+    }
+
+    #[test]
+    fn the_schedule_round_trips_and_omits_what_is_unset() {
+        let s = schedule(vec![wake(7, 0, &[1], None)], vec![]);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(
+            !json.contains("keepAwakeMin") && !json.contains("sleepAfterShotMin"),
+            "{json}"
+        );
+        let back: MachineSchedule = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+    }
+}

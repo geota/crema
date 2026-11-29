@@ -1768,6 +1768,48 @@ export interface CatalogueRoasterPage {
 	pages: number;
 }
 
+/** One wake time. */
+export interface WakeTime {
+	/** Hour, 0–23. */
+	hour: number;
+	/** Minute, 0–59. */
+	minute: number;
+	/** ISO weekdays, 1 = Monday … 7 = Sunday; empty = every day. */
+	days?: number[];
+	/** Whether this time is on. */
+	enabled: boolean;
+	/**
+	 * Minutes to keep the machine awake after waking (Bengle window length;
+	 * the app holds off its idle sleep that long). `None` = the firmware
+	 * default, [`FIRMWARE_DEFAULT_WINDOW_MIN`].
+	 */
+	keepAwakeMin?: number;
+}
+
+/** One sleep time. */
+export interface SleepTime {
+	/** Hour, 0–23. */
+	hour: number;
+	/** Minute, 0–59. */
+	minute: number;
+	/** ISO weekdays; empty = every day. */
+	days?: number[];
+	/** Whether this time is on. */
+	enabled: boolean;
+}
+
+/** The user's schedule. */
+export interface MachineSchedule {
+	/** The master switch. */
+	enabled: boolean;
+	/** Wake times. */
+	wakes?: WakeTime[];
+	/** Sleep times. */
+	sleeps?: SleepTime[];
+	/** Sleep this many minutes after the last shot ends; `None` = off. */
+	sleepAfterShotMin?: number;
+}
+
 /** How the hot-water amount is set. */
 export enum HotWaterMode {
 	/** Pour for a number of seconds. */
@@ -1814,6 +1856,11 @@ export interface CommonSettings {
 	 * off.
 	 */
 	flowEstimateStop?: boolean;
+	/**
+	 * The scheduled wake and sleep ([`crate::wake_schedule`]). `None` =
+	 * never set, read as off. Shared so a backup restores it on either shell.
+	 */
+	machineSchedule?: MachineSchedule;
 	/**
 	 * Opt-in: refuse to start an espresso shot when stop-at-weight would
 	 * arm (a weight target resolves) but no scale is connected — the
@@ -2165,6 +2212,18 @@ export type Event =
 	 */
 	failure?: MaintenanceFailure;
 }}
+	/**
+	 * A scheduled wake or sleep came due ([`CremaCore::schedule_tick`](crate::CremaCore::schedule_tick)).
+	 * For the shells' logs; the write, if any, follows.
+	 */
+	| { type: "ScheduleDue", content: {
+	/** Which. */
+	action: ScheduleAction;
+}}
+	/** A scheduled wake woke the sleeping machine (an Idle write). */
+	| { type: "ScheduleWoke", content?: undefined }
+	/** A scheduled sleep put the idle machine to sleep (a Sleep write). */
+	| { type: "ScheduleSlept", content?: undefined }
 	/**
 	 * The idle-sleep timer ("Sleep after") sent Sleep — see
 	 * [`de1_domain::idle_sleep`]. `attempt` is 1 for the episode's send, 2
@@ -7961,6 +8020,27 @@ export enum MmrRegister {
 	 * `BengleMmr.inactivitySleepTimeout`.
 	 */
 	InactivitySleepTimeout = "InactivitySleepTimeout",
+	/**
+	 * The machine's clock, seconds since Sunday 00:00 local, `0..=604800`
+	 * (Bengle models only): de1app `set_machine_clock`
+	 * (`de1_comms.tcl:1461-1474`, `8038C0`), decaid
+	 * `BengleMmr.setLocalTimeOfWeek` (`bengle_mmr.dart:79-86`).
+	 */
+	SetLocalTimeOfWeek = "SetLocalTimeOfWeek",
+	/**
+	 * One firmware wake window, `(dow << 22) | (startMin << 11) | endMin`
+	 * (Bengle models only): de1app `set_wake_schedule`
+	 * (`de1_comms.tcl:1522-1523`, `8038C4`), decaid `BengleMmr.scheduleEntry`
+	 * (`bengle_mmr.dart:87-94`).
+	 */
+	ScheduleEntry = "ScheduleEntry",
+	/**
+	 * The wake-window table's control: `0` clears and disables it, `1`
+	 * enables it (Bengle models only): de1app `sched_clear` / `sched_enable`
+	 * (`de1_comms.tcl:1508`, `:1546`, `8038C8`), decaid
+	 * `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
+	 */
+	ScheduleControl = "ScheduleControl",
 }
 
 /** Why a run stopped before the end of its work, with the rows it applied kept. */
@@ -8372,6 +8452,17 @@ export enum ScaleRefusal {
 	StepNotPositive = "stepNotPositive",
 	/** "Step must fit between Lowest and Highest". */
 	StepTooLarge = "stepTooLarge",
+}
+
+/** What the schedule asks for now. */
+export enum ScheduleAction {
+	/** Wake the machine (a wake time came). */
+	Wake = "Wake",
+	/**
+	 * Put the machine to sleep (a sleep time came, or the last shot was
+	 * long enough ago).
+	 */
+	Sleep = "Sleep",
 }
 
 /**

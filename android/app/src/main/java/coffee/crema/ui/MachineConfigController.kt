@@ -59,6 +59,8 @@ internal class MachineConfigController(
     private val pushStartSettings: () -> Unit,
     /** The idle-sleep timer's "Sleep after", in minutes. */
     private val configureIdleSleep: (Int) -> Unit,
+    /** Hand the core the schedule and set its alarm ([PresenceController.pushSchedule]). */
+    private val pushSchedule: () -> Unit = {},
 ) {
     /**
      * Run [edit], the body of a read-only machine or session setter (§7.3),
@@ -201,6 +203,7 @@ internal class MachineConfigController(
         applySteamHotWater(state)
         pushStopTargets(state)
         configureIdleSleep(state.idleSleepMin)
+        pushSchedule()
     }
 
     // ── Quick-Controls steam / hot-water ──────────────────────────────────────

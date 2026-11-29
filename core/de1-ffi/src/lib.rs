@@ -196,6 +196,12 @@ pub enum MmrReg {
     CupWarmerTemp,
     /// The Bengle firmware's own inactivity-sleep timeout, minutes.
     InactivitySleepTimeout,
+    /// The Bengle's clock, seconds since Sunday 00:00 local.
+    SetLocalTimeOfWeek,
+    /// One Bengle firmware wake window.
+    ScheduleEntry,
+    /// The Bengle wake-window table's control (0 clear, 1 enable).
+    ScheduleControl,
 }
 
 impl From<MmrReg> for MmrRegister {
@@ -228,6 +234,9 @@ impl From<MmrReg> for MmrRegister {
             MmrReg::SteamTwoTapStop => MmrRegister::SteamTwoTapStop,
             MmrReg::CupWarmerTemp => MmrRegister::CupWarmerTemp,
             MmrReg::InactivitySleepTimeout => MmrRegister::InactivitySleepTimeout,
+            MmrReg::SetLocalTimeOfWeek => MmrRegister::SetLocalTimeOfWeek,
+            MmrReg::ScheduleEntry => MmrRegister::ScheduleEntry,
+            MmrReg::ScheduleControl => MmrRegister::ScheduleControl,
         }
     }
 }
@@ -3627,6 +3636,22 @@ pub fn import_beanconqueror_json(
     de1_domain::import_beanconqueror_json(&merged_main_json, now_unix_ms).map_err(crema_err)
 }
 
+/// The next local time a scheduled wake or sleep comes, local ms, or `null`:
+/// what the Android alarm is set for. See
+/// [`de1_domain::wake_schedule::next_schedule_local_ms`].
+///
+/// # Errors
+///
+/// The JSON error string when the schedule doesn't parse.
+#[uniffi::export]
+pub fn next_schedule_local_ms(
+    schedule_json: String,
+    local_ms: i64,
+) -> Result<Option<i64>, CremaError> {
+    de1_domain::wake_schedule::next_schedule_local_ms_json(&schedule_json, local_ms)
+        .map_err(crema_err)
+}
+
 /// Derive the maintenance readout (filter capacity %, litres since
 /// descale, hours since clean) from the persisted state. See
 /// [`de1_domain::maintenance_readout_json`].
@@ -3836,6 +3861,9 @@ fn mmr_reg_for(register: MmrRegister) -> Option<MmrReg> {
         MmrRegister::SteamTwoTapStop => MmrReg::SteamTwoTapStop,
         MmrRegister::CupWarmerTemp => MmrReg::CupWarmerTemp,
         MmrRegister::InactivitySleepTimeout => MmrReg::InactivitySleepTimeout,
+        MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
+        MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
+        MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
         #[allow(unreachable_patterns)]
         _ => return None,
     })
@@ -4330,6 +4358,27 @@ impl CremaBridge {
     /// activity. See `CremaCore::idle_sleep`.
     pub fn idle_sleep(&self, input_json: String, now_ms: u64) -> String {
         let out = self.core().idle_sleep_json(&input_json, now_ms);
+        self.emit(out)
+    }
+
+    /// Set the wake / sleep schedule (a `MachineSchedule` JSON) at local
+    /// wall-clock `local_ms` (Unix ms plus the zone's offset). A Bengle gets
+    /// its firmware windows now. See `CremaCore::set_machine_schedule`.
+    pub fn set_machine_schedule(&self, schedule_json: String, local_ms: i64) -> String {
+        let out = self
+            .core()
+            .set_machine_schedule_json(&schedule_json, local_ms);
+        self.emit(out)
+    }
+
+    /// Run the schedule at local wall-clock `local_ms` and the core clock
+    /// `now_ms` (the one `on_tick` takes): a due wake or sleep, the
+    /// keep-awake window, the Bengle clock re-sync. See
+    /// `CremaCore::schedule_tick`.
+    pub fn schedule_tick(&self, local_ms: i64, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .schedule_tick(local_ms, std::time::Duration::from_millis(now_ms));
         self.emit(out)
     }
 
@@ -5366,6 +5415,9 @@ mod tests {
                     MmrRegister::SteamTwoTapStop => MmrReg::SteamTwoTapStop,
                     MmrRegister::CupWarmerTemp => MmrReg::CupWarmerTemp,
                     MmrRegister::InactivitySleepTimeout => MmrReg::InactivitySleepTimeout,
+                    MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
+                    MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
+                    MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
                 };
                 (mirror, core_reg)
             })

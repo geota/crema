@@ -55,6 +55,10 @@ internal class PresenceController(
     private val disconnect: () -> Unit,
     /** The keep-alive's CDM background-start exemption. */
     private val setBackgroundStartAllowed: (Boolean) -> Unit,
+    /** The user's wake / sleep schedule as the core's `MachineSchedule` JSON. */
+    private val scheduleJson: () -> String = { """{"enabled":false}""" },
+    /** Set the schedule's alarm for the next time after now (see [ScheduleAlarm]). */
+    private val armScheduleAlarm: (String) -> Unit = {},
 ) {
     /** The idle-sleep timer's feed (see [IdleSleepRunner]): every input goes to
      *  the core with `elapsedRealtime`, and the output (the Sleep write, a
@@ -114,6 +118,35 @@ internal class PresenceController(
             )
         }
         lane.on<Event.IdleSleepUnconfirmed> { appendLog("Idle sleep: the DE1 never reported Sleep — timer re-armed") }
+        lane.on<Event.ScheduleDue> { event ->
+            appendLog(if (event.content.action == coffee.crema.core.ScheduleAction.Wake) "Schedule — wake time" else "Schedule — sleep time")
+        }
+        lane.on<Event.ScheduleWoke> { appendLog("Schedule — waking the DE1") }
+        lane.on<Event.ScheduleSlept> {
+            // An app sleep, like the power button: not idleness for the saver.
+            markAppSleepRequest()
+            appendLog("Schedule — putting the DE1 to sleep")
+        }
+    }
+
+    // ── The scheduled wake / sleep ───────────────────────────────────────────
+
+    /**
+     * Hand the core the user's schedule (a no-op there when unchanged) and set
+     * the alarm. Runs with every settings push and on every schedule edit.
+     */
+    fun pushSchedule() {
+        val schedule = scheduleJson()
+        lane.route("Schedule") { bridge.setMachineSchedule(schedule, ScheduleAlarm.localNowMs()) }
+        armScheduleAlarm(schedule)
+    }
+
+    /** One schedule check, then the alarm for the next time. */
+    fun scheduleTick() {
+        lane.route("Schedule") {
+            bridge.scheduleTick(ScheduleAlarm.localNowMs(), SystemClock.elapsedRealtime().toULong())
+        }
+        armScheduleAlarm(scheduleJson())
     }
 
     // ── The idle-sleep timer ─────────────────────────────────────────────────
@@ -210,6 +243,14 @@ internal class PresenceController(
      *  starts ticking here too. */
     fun startScreensaverClock() {
         idleSleep.start()
+        // The schedule: on the idle tick's cadence, and on its alarm.
+        scope.launch {
+            while (true) {
+                delay(IDLE_SLEEP_TICK_MS)
+                scheduleTick()
+            }
+        }
+        scope.launch { ScheduleAlarm.fired.collect { scheduleTick() } }
         scope.launch {
             while (true) {
                 delay(30_000)

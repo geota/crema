@@ -159,14 +159,28 @@ describe('common-settings mapping', () => {
 			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).flowEstimateStop).toBe(false);
 		});
 
-		it('the grinder Devices switch is shared: unset when off, and off restores off', () => {
-			expect(DEFAULT_SETTINGS.grinderInDevices).toBe(false);
-			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('grinderInDevices');
-			const on: Settings = { ...DEFAULT_SETTINGS, grinderInDevices: true };
-			expect(settingsToCommon(on).grinderInDevices).toBe(true);
-			expect(applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS).grinderInDevices).toBe(true);
-			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).grinderInDevices).toBe(false);
+		it('the wake / sleep schedule is shared, and unset reads as none', () => {
+			expect(DEFAULT_SETTINGS.machineSchedule).toBeNull();
+			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('machineSchedule');
+			const schedule = {
+				enabled: true,
+				wakes: [{ hour: 7, minute: 0, days: [1, 2, 3, 4, 5], enabled: true, keepAwakeMin: 60 }],
+				sleeps: [{ hour: 22, minute: 30, days: [], enabled: true }],
+				sleepAfterShotMin: 20
+			};
+			const on: Settings = { ...DEFAULT_SETTINGS, machineSchedule: schedule };
+			expect(applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS).machineSchedule).toEqual(schedule);
+			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).machineSchedule).toBeNull();
 		});
+
+		it('the grinder Devices switch is shared: unset when off, and off restores off', () => {
+		expect(DEFAULT_SETTINGS.grinderInDevices).toBe(false);
+		expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('grinderInDevices');
+		const on: Settings = { ...DEFAULT_SETTINGS, grinderInDevices: true };
+		expect(settingsToCommon(on).grinderInDevices).toBe(true);
+		expect(applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS).grinderInDevices).toBe(true);
+		expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).grinderInDevices).toBe(false);
+	});
 	});
 });
 

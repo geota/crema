@@ -48,6 +48,7 @@ mod scale_estimate_tests;
 mod scale_robustness_tests;
 #[cfg(test)]
 mod scale_trust_tests;
+mod schedule;
 pub mod shot_start;
 #[cfg(test)]
 mod steam_rinse_tests;
@@ -1052,6 +1053,23 @@ pub struct CremaCore {
     /// current idle episode, so it survives [`reset`](Self::reset) (with the
     /// link marked down).
     idle_sleep: de1_domain::idle_sleep::IdleSleepPolicy,
+    /// The user's wake / sleep schedule ([`schedule`](crate::schedule)).
+    /// User configuration: survives [`reset`](Self::reset).
+    schedule: de1_domain::wake_schedule::MachineSchedule,
+    /// What of the schedule has fired; survives [`reset`](Self::reset).
+    schedule_runner: de1_domain::wake_schedule::ScheduleRunner,
+    /// A due wake waiting for the link or the machine's state, until this
+    /// local time.
+    schedule_pending_wake_until: Option<i64>,
+    /// A wake's keep-awake window is open: pins the idle-sleep countdown.
+    schedule_keep_awake: bool,
+    /// The last shot's end on the core's clock, for the after-shot sleep,
+    /// until the next schedule tick hands it to the runner.
+    schedule_shot_ended: Option<Duration>,
+    /// The Bengle has this link's wake windows.
+    schedule_pushed: bool,
+    /// When the Bengle's clock was last sent.
+    machine_clock_synced_at: Option<Duration>,
 }
 
 /// In-flight state of one profile upload. Owned by
@@ -1284,6 +1302,13 @@ impl CremaCore {
             usb_discharging: false,
             de1_machine_model: None,
             idle_sleep: de1_domain::idle_sleep::IdleSleepPolicy::new(),
+            schedule: de1_domain::wake_schedule::MachineSchedule::default(),
+            schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
+            schedule_pending_wake_until: None,
+            schedule_keep_awake: false,
+            schedule_shot_ended: None,
+            schedule_pushed: false,
+            machine_clock_synced_at: None,
         }
     }
 
@@ -3863,6 +3888,10 @@ impl CremaCore {
         // machine asleep before the drop must not be re-slept after it).
         let mut idle_sleep = std::mem::take(&mut self.idle_sleep);
         idle_sleep.link(false);
+        // The schedule is user configuration; what fired stays fired. A
+        // Bengle gets its windows again on the next link.
+        let schedule = std::mem::take(&mut self.schedule);
+        let schedule_runner = std::mem::take(&mut self.schedule_runner);
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -3874,6 +3903,8 @@ impl CremaCore {
         self.unknown_substates_reported = unknown_substates_reported;
         self.starter.settings = start_settings;
         self.idle_sleep = idle_sleep;
+        self.schedule = schedule;
+        self.schedule_runner = schedule_runner;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.brew_session = brew_session;
@@ -6351,6 +6382,7 @@ impl CremaCore {
             ShotEvent::Completed(record) => {
                 self.shot_started = None;
                 self.flow_started = None;
+                self.schedule_on_shot_ended(now);
                 // Read BEFORE the reset two lines down: did this shot have a
                 // weight/volume/max-time target armed, yet the app never
                 // triggered its own stop? That means the DE1's own profile

@@ -954,6 +954,17 @@ export interface CremaCore {
 		input: import('./crema-core').IdleSleepInput,
 		nowMs: number
 	): Promise<CoreOutput>;
+	/**
+	 * Set the scheduled wake / sleep (`CremaCore::set_machine_schedule`) at
+	 * local wall-clock `localMs` ({@link localNowMs}). A Bengle gets its
+	 * firmware wake windows in the output.
+	 */
+	setMachineSchedule(
+		schedule: import('./crema-core').MachineSchedule,
+		localMs: number
+	): Promise<CoreOutput>;
+	/** Run the schedule (`CremaCore::schedule_tick`): local wall clock, core clock. */
+	scheduleTick(localMs: number, nowMs: number): Promise<CoreOutput>;
 	/** Tell the firmware whether the user is present (distinct from feature flags). */
 	setUserPresent(present: boolean): Promise<CoreOutput>;
 	/** Set the firmware feature-flag bitmask (distinct from user-present). */
@@ -1617,6 +1628,12 @@ async function createCore(): Promise<CremaCore> {
 		async idleSleep(input, nowMs) {
 			return parseOutput(bridge.idle_sleep(JSON.stringify(input), nowMs));
 		},
+		async setMachineSchedule(schedule, localMs) {
+			return parseOutput(bridge.set_machine_schedule(JSON.stringify(schedule), localMs));
+		},
+		async scheduleTick(localMs, nowMs) {
+			return parseOutput(bridge.schedule_tick(localMs, nowMs));
+		},
 		async setUserPresent(present) {
 			return parseOutput(bridge.set_user_present(present));
 		},
@@ -1718,3 +1735,8 @@ export type { HistoryStats, ShotStatInput, ModeTargetInputs, ModeTargets } from 
 // Visualizer shot-PATCH input shape (review #42) — the argument of the free
 // wasm fn `visualizerShotPatchJson`.
 export type { ShotPatchInputs } from './crema-core';
+
+/** Local wall-clock ms: Unix ms plus the zone's offset now (the schedule's clock). */
+export function localNowMs(now: Date = new Date()): number {
+	return now.getTime() - now.getTimezoneOffset() * 60_000;
+}

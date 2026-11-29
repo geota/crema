@@ -9,6 +9,15 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Scheduled wake and sleep** — Settings → Machine → Machine sleep gets a
+  schedule: wake times on the days you pick (each kept awake 30 min to 4 h),
+  sleep times, and "Sleep after the last shot". It works while Crema is open
+  or kept connected in the background: on Android an alarm wakes it on time
+  (allow "Alarms & reminders" for exact alarms, else it may run a minute or
+  two early), on the web only while the tab is open. A Bengle also gets the
+  wake times as its own firmware wake windows, so it wakes with Crema closed.
+  A wake never changes the selected profile. A backup carries the schedule.
+  Android and web.
 - **Weight estimate without a scale** — with no scale connected, the WEIGHT
   readout shows the cup weight estimated from the machine's flow, marked as an
   estimate ("≈ 36.0 g est."): the water that reached the puck, less what the

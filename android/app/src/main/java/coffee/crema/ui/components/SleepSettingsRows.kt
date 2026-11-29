@@ -2,6 +2,8 @@ package coffee.crema.ui.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.dp
+import coffee.crema.ui.fmt
 import coffee.crema.ui.idleSleepChoices
 import coffee.crema.ui.idleSleepIndex
 import coffee.crema.ui.idleSleepLabel
@@ -35,6 +37,124 @@ fun IdleSleepRow(minutes: Int, onChange: (Int) -> Unit, style: CremaStepperStyle
             fmt = { idleSleepLabel(choices[it.toInt().coerceIn(0, choices.size - 1)]) },
             style = style,
             onChange = { onChange(choices[it.toInt().coerceIn(0, choices.size - 1)]) },
+        )
+    }
+}
+
+/** The schedule rows' note: when it works, said plainly. */
+const val SCHEDULE_HINT =
+    "Works while Crema is open or kept connected in the background. A wake never changes the selected profile."
+
+/** ISO weekdays, Monday first. */
+private val SCHEDULE_DAYS = listOf("M", "T", "W", "T", "F", "S", "S")
+
+/** Every day reads as an empty list (the core's "every day"). */
+internal fun toggleScheduleDay(days: List<UByte>?, iso: Int): List<UByte> {
+    val all = if (days.isNullOrEmpty()) (1..7).toList() else days.map { it.toInt() }
+    val next = if (iso in all) all - iso else (all + iso).sorted()
+    return if (next.size == 7) emptyList() else next.map { it.toUByte() }
+}
+
+private fun dayOn(days: List<UByte>?, iso: Int) = days.isNullOrEmpty() || days.any { it.toInt() == iso }
+
+@Composable
+private fun ScheduleDayChips(days: List<UByte>?, onChange: (List<UByte>) -> Unit) {
+    androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)) {
+        SCHEDULE_DAYS.forEachIndexed { i, label ->
+            val iso = i + 1
+            androidx.compose.material3.FilterChip(
+                selected = dayOn(days, iso),
+                onClick = { onChange(toggleScheduleDay(days, iso)) },
+                label = { androidx.compose.material3.Text(label) },
+            )
+        }
+    }
+}
+
+/**
+ * The scheduled wake / sleep rows (Settings → Machine → Machine sleep), shared
+ * by the tablet and phone settings: the switch, each wake and sleep time with
+ * its days, "Sleep after the last shot", and — when Android won't let Crema
+ * set exact alarms — a way to allow them.
+ */
+@Composable
+fun MachineScheduleRows(
+    schedule: coffee.crema.core.MachineSchedule?,
+    isBengle: Boolean,
+    canScheduleExact: Boolean,
+    onChange: (coffee.crema.core.MachineSchedule) -> Unit,
+    gate: RowGate = RowGate.Open,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val onAllowExact = {
+        runCatching {
+            context.startActivity(
+                android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                    .setData(android.net.Uri.parse("package:${context.packageName}")),
+            )
+        }
+        Unit
+    }
+    val s = schedule ?: coffee.crema.core.MachineSchedule(enabled = false)
+    val wakes = s.wakes.orEmpty()
+    val sleeps = s.sleeps.orEmpty()
+    val hint = SCHEDULE_HINT + if (isBengle) " This Bengle also keeps the wake times itself, so it wakes with Crema closed." else ""
+    CremaSettingsRow("Wake and sleep on a schedule", hint, gate = gate) {
+        CremaSwitch(s.enabled, { onChange(s.copy(enabled = it)) })
+    }
+    if (s.enabled && !canScheduleExact) {
+        CremaSettingsRow("On-time alarms", "Android holds Crema's background alarms back a few minutes. Allow alarms & reminders to wake the machine on time.") {
+            CremaButton(onClick = onAllowExact, variant = CremaButtonVariant.Text, label = "Allow")
+        }
+    }
+    wakes.forEachIndexed { i, w ->
+        fun set(next: coffee.crema.core.WakeTime) = onChange(s.copy(wakes = wakes.mapIndexed { j, x -> if (j == i) next else x }))
+        CremaSettingsRow("Wake at ${fmt("%02d:%02d", w.hour.toInt(), w.minute.toInt())}", stacked = true, gate = gate) {
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+            ) {
+                CremaStepper(value = w.hour.toDouble(), unit = "h", step = 1.0, min = 0.0, max = 23.0, fmt = { fmt("%02.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { set(w.copy(hour = it.toInt().toUByte())) })
+                CremaStepper(value = w.minute.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 55.0, fmt = { fmt("%02.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { set(w.copy(minute = it.toInt().toUByte())) })
+                ScheduleDayChips(w.days) { set(w.copy(days = it)) }
+                CremaSegmentedButton(
+                    options = listOf(SegOption("", "4 h"), SegOption("30", "30 min"), SegOption("60", "1 h"), SegOption("120", "2 h")),
+                    value = w.keepAwakeMin?.toString() ?: "",
+                    onChange = { set(w.copy(keepAwakeMin = it.toUIntOrNull())) },
+                    compact = true,
+                )
+                CremaSwitch(w.enabled, { set(w.copy(enabled = it)) })
+                CremaButton(onClick = { onChange(s.copy(wakes = wakes.filterIndexed { j, _ -> j != i })) }, variant = CremaButtonVariant.Text, danger = true, label = "Remove")
+            }
+        }
+    }
+    sleeps.forEachIndexed { i, t ->
+        fun set(next: coffee.crema.core.SleepTime) = onChange(s.copy(sleeps = sleeps.mapIndexed { j, x -> if (j == i) next else x }))
+        CremaSettingsRow("Sleep at ${fmt("%02d:%02d", t.hour.toInt(), t.minute.toInt())}", stacked = true, gate = gate) {
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+            ) {
+                CremaStepper(value = t.hour.toDouble(), unit = "h", step = 1.0, min = 0.0, max = 23.0, fmt = { fmt("%02.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { set(t.copy(hour = it.toInt().toUByte())) })
+                CremaStepper(value = t.minute.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 55.0, fmt = { fmt("%02.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { set(t.copy(minute = it.toInt().toUByte())) })
+                ScheduleDayChips(t.days) { set(t.copy(days = it)) }
+                CremaSwitch(t.enabled, { set(t.copy(enabled = it)) })
+                CremaButton(onClick = { onChange(s.copy(sleeps = sleeps.filterIndexed { j, _ -> j != i })) }, variant = CremaButtonVariant.Text, danger = true, label = "Remove")
+            }
+        }
+    }
+    CremaSettingsRow("Add a time", gate = gate) {
+        androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
+            CremaButton(onClick = { onChange(s.copy(wakes = wakes + coffee.crema.core.WakeTime(hour = 7u.toUByte(), minute = 0u.toUByte(), enabled = true))) }, variant = CremaButtonVariant.Text, label = "Wake")
+            CremaButton(onClick = { onChange(s.copy(sleeps = sleeps + coffee.crema.core.SleepTime(hour = 22u.toUByte(), minute = 0u.toUByte(), enabled = true))) }, variant = CremaButtonVariant.Text, label = "Sleep")
+        }
+    }
+    CremaSettingsRow("Sleep after the last shot", "Put the DE1 to sleep this long after a shot ends.", gate = gate) {
+        CremaSegmentedButton(
+            options = listOf(SegOption("", "Off"), SegOption("10", "10 min"), SegOption("20", "20 min"), SegOption("30", "30 min"), SegOption("60", "1 h")),
+            value = s.sleepAfterShotMin?.toString() ?: "",
+            onChange = { onChange(s.copy(sleepAfterShotMin = it.toUIntOrNull())) },
+            compact = true,
         )
     }
 }
