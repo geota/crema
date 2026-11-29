@@ -1470,6 +1470,46 @@ export interface BrewTempRange {
 	anchor: number;
 }
 
+/** One grinder's burr readout. */
+export interface BurrReadout {
+	/** The grinder's library id. */
+	grinderId: string;
+	/** Kilograms ground since the last burr change. */
+	sinceKg: number;
+	/** The resolved burr life, kg. */
+	intervalKg: number;
+	/** Burr life used, 0–100 %. */
+	usedPercent: number;
+	/**
+	 * Whether the burrs are still inside their life (always `true` when the
+	 * reminder is off).
+	 */
+	ok: boolean;
+	/** The resolved enable flag. */
+	enabled: boolean;
+	/** Unix epoch ms of the last burr change, or of the first shot counted. */
+	changedAtMs: number;
+}
+
+/**
+ * One grinder's burr counter: like the filter's litres, a running total and
+ * the total at the last change.
+ */
+export interface BurrWear {
+	/** The grinder's library id ([`crate::grinder::Grinder::id`]). */
+	grinderId: string;
+	/** Grams of coffee ground through it, ever (since Crema started counting). */
+	groundG: number;
+	/** `ground_g` at the last burr change. */
+	baselineG: number;
+	/** Unix epoch ms of the last burr change, or of the first shot counted. */
+	changedAtMs: number;
+	/** Burr life, kg. `None` = [`DEFAULT_BURR_INTERVAL_KG`]. */
+	intervalKg?: number;
+	/** Whether this grinder's reminder is armed. `None` means enabled. */
+	enabled?: boolean;
+}
+
 /** A recorded BLE session file, as the Android shell lists it. */
 export interface CaptureSession {
 	name: string;
@@ -4775,6 +4815,23 @@ export interface MaintenanceReadout {
 	filterEnabled: boolean;
 	descaleEnabled: boolean;
 	cleanEnabled: boolean;
+	/** Espresso shots since the shower screen was last cleaned. */
+	screenSinceShots: number;
+	/** Whole days since the shower screen was last cleaned. */
+	screenSinceDays: number;
+	/** The resolved shower-screen intervals. */
+	screenIntervalShots: number;
+	screenIntervalDays: number;
+	/** Unix epoch ms of the last shower-screen clean (resolved). */
+	screenAtMs: number;
+	/**
+	 * Whether neither shower-screen interval has passed (always `true` when
+	 * the reminder is off).
+	 */
+	screenOk: boolean;
+	screenEnabled: boolean;
+	/** Each tracked grinder's burrs, in the order first counted. */
+	burrs: BurrReadout[];
 }
 
 /**
@@ -4810,6 +4867,30 @@ export interface MaintenanceState {
 	descaleEnabled?: boolean;
 	/** Whether the clean-cycle reminder is armed. `None` means enabled. */
 	cleanEnabled?: boolean;
+	/**
+	 * Espresso shots recorded on this device, ever — the shower-screen
+	 * counter. `None` (a save from before the field) reads as 0.
+	 */
+	shotCount?: number;
+	/** `shot_count` at the last shower-screen clean. `None` reads as 0. */
+	screenBaselineShots?: number;
+	/**
+	 * Unix epoch ms of the last shower-screen and gasket clean. `None` (a
+	 * save from before the field) reads as the filter's last change, the
+	 * nearest stamp the old save has.
+	 */
+	screenAtMs?: number;
+	/** Shower-screen interval, shots. `None` = [`DEFAULT_SCREEN_INTERVAL_SHOTS`]. */
+	screenIntervalShots?: number;
+	/** Shower-screen interval, days. `None` = [`DEFAULT_SCREEN_INTERVAL_DAYS`]. */
+	screenIntervalDays?: number;
+	/** Whether the shower-screen reminder is armed. `None` means enabled. */
+	screenEnabled?: boolean;
+	/**
+	 * Burr wear, one entry per grinder that has ground a shot here (or had
+	 * its burrs or interval set). Empty on a save from before the field.
+	 */
+	burrs?: BurrWear[];
 }
 
 /**
@@ -7633,6 +7714,53 @@ export enum MachineState {
 	 */
 	FwUpgrade = "FwUpgrade",
 }
+
+/** An edit to the maintenance state that both shells make the same way. */
+export type MaintenanceAction = 
+	/**
+	 * An espresso shot was recorded here and its dose ground
+	 * ([`ShotEffects::debit`](crate::ShotEffects::debit)): one more shot for
+	 * the shower screen, and the dose to its grinder's burrs.
+	 */
+	| { type: "shotRecorded", content: {
+	/** The shot's grinder ([`crate::StoredShot::grinder_id`]), if any. */
+	grinderId?: string;
+	/** The shot's dose, grams, if known. */
+	doseG?: number;
+}}
+	/** The shower screen and gasket were cleaned now. */
+	| { type: "screenCleaned", content?: undefined }
+	/** Set the shower-screen intervals. */
+	| { type: "screenInterval", content: {
+	/** Shots. */
+	shots: number;
+	/** Days. */
+	days: number;
+}}
+	/** Arm or disarm the shower-screen reminder. */
+	| { type: "screenReminder", content: {
+	/** Armed. */
+	enabled: boolean;
+}}
+	/** The grinder's burrs were replaced now. */
+	| { type: "burrsReplaced", content: {
+	/** The grinder. */
+	grinderId: string;
+}}
+	/** Set the grinder's burr life, kg. */
+	| { type: "burrInterval", content: {
+	/** The grinder. */
+	grinderId: string;
+	/** Burr life, kg. */
+	kg: number;
+}}
+	/** Arm or disarm the grinder's burr reminder. */
+	| { type: "burrReminder", content: {
+	/** The grinder. */
+	grinderId: string;
+	/** Armed. */
+	enabled: boolean;
+}};
 
 /**
  * Why a held cold-maintenance request ended [`MaintenancePhase::Failed`] —

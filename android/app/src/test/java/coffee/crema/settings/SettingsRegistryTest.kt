@@ -57,11 +57,12 @@ class SettingsRegistryTest {
         // record link and the beta switch, all personal (C). 101: the beta
         // switch went (owner 2026-11-25: connected grinders need no setting).
         // 102: "Show in Devices and the rail" for a Bluetooth grinder (C).
-        // 103: the stop on the flow-estimated weight without a scale (B).
-        assertEquals(103, Setting.entries.size)
+        // 106: the shower-screen intervals and reminder, and the burr lives (C).
+        // 107: the stop on the flow-estimated weight without a scale (B).
+        assertEquals(107, Setting.entries.size)
         assertEquals(25, Setting.entries.count { it.group == SettingGroup.A_MACHINE })
         assertEquals(14, Setting.entries.count { it.group == SettingGroup.B_SESSION })
-        assertEquals(64, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
+        assertEquals(68, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
         for (s in Setting.entries) {
             if (s.group == SettingGroup.C_PERSONAL) {
                 assertEquals(OnRemote.LOCAL, s.onRemote, "$s")

@@ -355,8 +355,9 @@ pub use library_edit::{
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
 };
 pub use maintenance::{
-    MAX_COUNTED_GAP_S, MaintenanceReadout, MaintenanceState, counts_toward_water,
-    default_maintenance_state_json, maintenance_readout, maintenance_readout_json,
+    BurrReadout, BurrWear, MAX_COUNTED_GAP_S, MaintenanceAction, MaintenanceReadout,
+    MaintenanceState, counts_toward_water, default_maintenance_state_json, maintenance_apply,
+    maintenance_apply_json, maintenance_readout, maintenance_readout_json,
 };
 pub use mode_targets::{
     ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,

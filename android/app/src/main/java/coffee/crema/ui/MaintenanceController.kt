@@ -1,8 +1,16 @@
 package coffee.crema.ui
 
 import coffee.crema.core.Event
+import coffee.crema.core.MaintenanceAction
+import coffee.crema.core.MaintenanceActionBurrIntervalInner
+import coffee.crema.core.MaintenanceActionBurrReminderInner
+import coffee.crema.core.MaintenanceActionBurrsReplacedInner
+import coffee.crema.core.MaintenanceActionScreenIntervalInner
+import coffee.crema.core.MaintenanceActionScreenReminderInner
+import coffee.crema.core.MaintenanceActionShotRecordedInner
 import coffee.crema.core.MaintenanceReadout
 import coffee.crema.core.MaintenanceState
+import coffee.crema.core.maintenanceApply
 import coffee.crema.core.maintenanceReadout
 import coffee.crema.maintenance.MaintenanceStore
 import coffee.crema.maintenance.defaultMaintenanceState
@@ -167,6 +175,47 @@ internal class MaintenanceController(
 
     fun setCleanReminderEnabled(on: Boolean) =
         save(uiState().maintenance.copy(cleanEnabled = on))
+
+    // ── Shower screen and burrs: edits through the core (`maintenance_apply`),
+    // the same as the web, so both count a shot the same way. On the lane, like
+    // the marks above, so a shot's count never races a mark.
+
+    /** A shot recorded here whose dose was ground: one more shot for the shower
+     *  screen, the dose to its grinder's burrs. */
+    fun recordShot(grinderId: String?, doseG: Float?) = apply(
+        MaintenanceAction.ShotRecorded(MaintenanceActionShotRecordedInner(grinderId, doseG?.toDouble())),
+    )
+
+    /** Mark the shower screen and gasket cleaned. */
+    fun markScreenCleaned() = apply(MaintenanceAction.ScreenCleaned)
+
+    /** Set the shower-screen intervals (the core clamps them). */
+    fun setScreenInterval(shots: Int, days: Int) = apply(
+        MaintenanceAction.ScreenInterval(MaintenanceActionScreenIntervalInner(shots.coerceAtLeast(0).toUInt(), days.coerceAtLeast(0).toUInt())),
+    )
+
+    fun setScreenReminderEnabled(on: Boolean) =
+        apply(MaintenanceAction.ScreenReminder(MaintenanceActionScreenReminderInner(on)))
+
+    /** Mark a grinder's burrs replaced. */
+    fun markBurrsReplaced(grinderId: String) =
+        apply(MaintenanceAction.BurrsReplaced(MaintenanceActionBurrsReplacedInner(grinderId)))
+
+    /** Set a grinder's burr life, kg (the core clamps it). */
+    fun setBurrInterval(grinderId: String, kg: Double) =
+        apply(MaintenanceAction.BurrInterval(MaintenanceActionBurrIntervalInner(grinderId, kg)))
+
+    fun setBurrReminderEnabled(grinderId: String, on: Boolean) =
+        apply(MaintenanceAction.BurrReminder(MaintenanceActionBurrReminderInner(grinderId, on)))
+
+    private fun apply(action: MaintenanceAction) = lane.post {
+        runCatching {
+            val stateJson = json.encodeToString(MaintenanceState.serializer(), uiState().maintenance.copy(totalLitres = totalLitres))
+            val actionJson = json.encodeToString(MaintenanceAction.serializer(), action)
+            json.decodeFromString(MaintenanceState.serializer(), maintenanceApply(stateJson, actionJson, System.currentTimeMillis()))
+        }.onSuccess { save(it) }
+            .onFailure { appendLog("Maintenance update failed: ${it.message}") }
+    }
 
     /**
      * Derive the filter / descale / clean readout from [state] via the pure core

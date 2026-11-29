@@ -20,6 +20,14 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   "Volume stop with scale". Espresso profiles only: the machine's flow reads
   poorly at the low resistance of a pour-over. A backup carries the switch.
   Android and web.
+- **Shower screen and burr reminders** — two more rows in Settings → Water →
+  Maintenance, with the same Mark done and armed switch as the filter and
+  descale. The shower screen and group gasket are due after 100 shots or 30
+  days, whichever comes first. Each grinder in your library counts the coffee
+  ground through it (the doses of the shots recorded with it) and its burrs are
+  due after 450 kg, set per grinder. Brew's maintenance card adds "Shower
+  screen due" and "Burrs due". Counting starts with this version; a backup
+  carries the counters. Android and web.
 
 ## [0.13.0] — 2026-11-27
 

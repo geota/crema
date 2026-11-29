@@ -33,6 +33,7 @@
 	 * same; the wire is the same.
 	 */
 	import { getMaintenanceStore } from '#lib/maintenance/index.js';
+	import { getBeanStore } from '#lib/bean/index.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { MachineState } from '#lib/core/crema-core.js';
 	import { maintenanceRequestAllowed } from '#lib/wasm/de1_wasm.js';
@@ -68,6 +69,32 @@
 	const readout = $derived(maintenance.readout);
 	/** The persisted maintenance state — for the intervals and last-done dates. */
 	const m = $derived(maintenance.current);
+	/**
+	 * One burr row per owned grinder: its readout, or a fresh one for a
+	 * grinder that hasn't ground a shot here yet.
+	 */
+	const burrRows = $derived(
+		getBeanStore().grinders.map((g) => {
+			const b = readout.burrs.find((r) => r.grinderId === g.id);
+			return {
+				id: g.id,
+				name: g.name,
+				sinceKg: b?.sinceKg ?? 0,
+				intervalKg: b?.intervalKg ?? 450,
+				usedPercent: b?.usedPercent ?? 0,
+				ok: b?.ok ?? true,
+				enabled: b?.enabled ?? true,
+				changedAtMs: b?.changedAtMs ?? null
+			};
+		})
+	);
+	/** The shower screen's progress: whichever interval is nearer. */
+	const screenPct = $derived(
+		Math.max(
+			readout.screenSinceShots / readout.screenIntervalShots,
+			readout.screenSinceDays / readout.screenIntervalDays
+		) * 100
+	);
 
 	/** Format a Unix-ms timestamp as a short `18 May` date. */
 	function shortDate(ms: number): string {
@@ -373,6 +400,28 @@
 		due={!readout.filterOk}
 		onComplete={() => maintenance.markFilterCleaned()}
 	/>
+	<StMaintenanceRow
+		icon="drop"
+		title="Shower screen & gasket"
+		note={`${readout.screenSinceShots} shots · ${readout.screenSinceDays} days since last cleaned · every ${readout.screenIntervalShots} shots or ${readout.screenIntervalDays} days · last cleaned ${shortDate(readout.screenAtMs)}`}
+		metric={`${readout.screenSinceShots}`}
+		unit="shots"
+		pct={screenPct}
+		due={!readout.screenOk}
+		onComplete={() => maintenance.markScreenCleaned()}
+	/>
+	{#each burrRows as b (b.id)}
+		<StMaintenanceRow
+			icon="coffee-bean"
+			title={`Burrs · ${b.name}`}
+			note={`${b.sinceKg.toFixed(1)} kg of ${b.intervalKg} kg ground${b.changedAtMs != null ? ` · counted since ${shortDate(b.changedAtMs)}` : ''}`}
+			metric={b.sinceKg.toFixed(1)}
+			unit="kg"
+			pct={b.usedPercent}
+			due={!b.ok}
+			onComplete={() => maintenance.markBurrsReplaced(b.id)}
+		/>
+	{/each}
 </StGroup>
 
 <StGroup
@@ -505,6 +554,60 @@
 			</span>
 		{/snippet}
 	</StRow>
+	<StRow
+		title="Shower screen interval"
+		sub="Clean the shower screen and group gasket after this many shots or days, whichever comes first."
+	>
+		{#snippet control()}
+			<span class="ws-armed-row">
+				<StToggle
+					on={readout.screenEnabled}
+					onChange={(v) => maintenance.setScreenEnabled(v)}
+					label="Shower screen reminder armed"
+				/>
+				<StStepper
+					value={readout.screenIntervalShots}
+					unit="shots"
+					step={10}
+					min={5}
+					max={2000}
+					onCommit={(v) => maintenance.setScreenInterval(v, readout.screenIntervalDays)}
+				/>
+				<StStepper
+					value={readout.screenIntervalDays}
+					unit="days"
+					step={1}
+					min={1}
+					max={365}
+					onCommit={(v) => maintenance.setScreenInterval(readout.screenIntervalShots, v)}
+				/>
+			</span>
+		{/snippet}
+	</StRow>
+	{#each burrRows as b (b.id)}
+		<StRow
+			title={`Burr life · ${b.name}`}
+			sub="Replace the burrs after this much coffee. Steel burrs often last around 450 kg; check your grinder's guidance."
+		>
+			{#snippet control()}
+				<span class="ws-armed-row">
+					<StToggle
+						on={b.enabled}
+						onChange={(v) => maintenance.setBurrEnabled(b.id, v)}
+						label={`Burr reminder armed for ${b.name}`}
+					/>
+					<StStepper
+						value={b.intervalKg}
+						unit="kg"
+						step={10}
+						min={10}
+						max={5000}
+						onCommit={(v) => maintenance.setBurrInterval(b.id, v)}
+					/>
+				</span>
+			{/snippet}
+		</StRow>
+	{/each}
 </StGroup>
 
 {#if pendingCycle != null && pendingSpec != null}

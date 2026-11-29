@@ -702,8 +702,17 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
-      - name: Install NDK + compileSdk platform (pinned to build.gradle.kts)
-        run: sdkmanager "ndk;30.0.14904198" "platforms;android-37.1"
+      # The NDK pinned in app/build.gradle.kts and the compileSdk platform are
+      # preinstalled on ubuntu-26.04; download them only if an image drops them.
+      - name: Check NDK + compileSdk platform (pinned to build.gradle.kts)
+        run: |
+          missing=()
+          [ -d "${ANDROID_HOME:?}/ndk/30.0.16248370" ] || missing+=("ndk;30.0.16248370")
+          [ -d "$ANDROID_HOME/platforms/android-37.1" ] || missing+=("platforms;android-37.1")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::warning::Not preinstalled, downloading: ${missing[*]}"
+            sdkmanager "${missing[@]}"
+          fi
 
       # Pinned (not `stable`) to match core/Cargo.toml's rust-version — F-Droid's
       # reproducible-build recipe needs a fixed compiler, not a floating channel.

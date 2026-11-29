@@ -58,11 +58,12 @@ android {
             minorApiLevel = 1
         }
     }
-    // Pinned to the NDK installed via the SDK Manager ("NDK (Side by side)").
-    // AGP's built-in default NDK version differs, so without an explicit pin
-    // Gradle looks for a version that isn't installed and fails with
-    // "NDK is not installed". Update this if you install a different NDK.
-    ndkVersion = "30.0.14904198"
+    // NDK r30 (stable), installed via the SDK Manager ("NDK (Side by side)")
+    // and preinstalled on the ubuntu-26.04 CI image. AGP's built-in default NDK
+    // version differs, so without an explicit pin Gradle looks for a version
+    // that isn't installed and fails with "NDK is not installed". Keep the CI
+    // workflows' NDK check (ci, nightly, release) in step when bumping this.
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         // Published app identity — permanent once on Play. Intentionally differs

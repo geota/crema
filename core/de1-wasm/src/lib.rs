@@ -3072,6 +3072,22 @@ pub fn maintenance_readout(state_json: &str, now_ms: f64) -> Result<String, Stri
     de1_domain::maintenance_readout_json(state_json, f64_to_ms(now_ms))
 }
 
+/// Apply a `MaintenanceAction` (a recorded shot, a shower-screen clean, a
+/// burr change or interval) to the persisted state. See
+/// `de1_domain::maintenance_apply_json`.
+///
+/// # Errors
+///
+/// The JSON error string when either input doesn't parse.
+#[wasm_bindgen(js_name = maintenanceApply)]
+pub fn maintenance_apply(
+    state_json: &str,
+    action_json: &str,
+    now_ms: f64,
+) -> Result<String, String> {
+    de1_domain::maintenance_apply_json(state_json, action_json, f64_to_ms(now_ms))
+}
+
 /// Classify a DE1 firmware build (MMR `0x800010`; `undefined` = not read
 /// yet) against crema's known-builds table, as a JSON-encoded
 /// `FirmwareBuildReport`. See `de1_domain::classify_firmware_build_json`.

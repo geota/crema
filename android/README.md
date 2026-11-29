@@ -92,15 +92,14 @@ model types — the two are complementary and intentionally co-located.
 |---|---|
 | **Android Studio** (Ladybug or newer) or the Android command-line tools | Provides the SDK + an APK install path |
 | **Android SDK** API 37.1 / 36 | `compileSdk` / `targetSdk` |
-| **Android NDK** r26+ | Install via the SDK Manager ("NDK (Side by side)"). Note the version. |
+| **Android NDK** r30 (`30.0.16248370`) | Install via the SDK Manager ("NDK (Side by side)"). `ndkVersion` in `app/build.gradle.kts` pins this exact version. |
 | **JDK 17** | Required by Android Gradle Plugin 9.x and Gradle 9.x |
 | **Rust** stable (≥ 1.95, edition 2024 — see `core/rust-toolchain`) | `rustup` |
 | **Android Rust target** | `rustup target add aarch64-linux-android` |
-| **Gradle 9.3+** | Only needed once, to generate the wrapper — see below |
 
-The build toolchain is **Gradle 9.3.1 / Android Gradle Plugin 9.1.1 /
-Kotlin 2.2.20**, and the Rust crate is built by the **Mullvad fork** of the
-rust-android plugin (`net.mullvad.rust-android` 0.10.1). A first successful
+The build toolchain is **Gradle 9.9.2 / Android Gradle Plugin 9.5.2 /
+Kotlin 2.4.21**, and the Rust crate is built by the **Mullvad fork** of the
+rust-android plugin (`net.mullvad.rust-android` 0.12.0). A first successful
 on-device build (`./gradlew :app:installFossDebug`) validates this toolchain
 migration end to end.
 
@@ -134,20 +133,10 @@ is **not** required — the plugin does that job.
 
 ## The Gradle wrapper
 
-The Gradle **wrapper JAR is binary** and is intentionally **not committed** in
-this scaffold. Generate it once, locally, before the first build:
-
-```sh
-cd android
-gradle wrapper --gradle-version 9.3.1
-```
-
-This produces `gradlew`, `gradlew.bat`, and `gradle/wrapper/gradle-wrapper.jar`.
-After that, use `./gradlew` for everything. (`gradle-wrapper.properties` *is*
-committed, so the wrapper version is already pinned.)
-
-If you open the project in Android Studio, it offers to generate the wrapper
-for you.
+The wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar` and
+`gradle-wrapper.properties`) is committed, so no local Gradle install is needed:
+use `./gradlew` for everything. `gradle-wrapper.properties` pins the Gradle
+version.
 
 ---
 
@@ -261,7 +250,7 @@ android/
   build.gradle.kts               — root: plugin versions
   gradle.properties              — JVM args, AndroidX
   gradle/wrapper/
-    gradle-wrapper.properties     — pinned Gradle 9.3.1 (jar generated locally)
+    gradle-wrapper.properties     — pinned Gradle 9.9.2
   app/
     build.gradle.kts             — Android + Compose + Rust/UniFFI integration
     src/main/
