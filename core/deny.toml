@@ -8,10 +8,17 @@ all-features = false
 [advisories]
 version = 2
 # Any RustSec advisory (vulnerability, unmaintained, unsound, notice) anywhere
-# in the workspace graph fails, as does a yanked version. The de1-relay tree
-# has no exception.
+# in the resolved graph fails, as does a yanked version. cargo-deny's default
+# scope for `unmaintained` and `unsound` is "workspace" (only crates the
+# workspace depends on directly), so both are set to "all" to cover
+# transitive and build-time crates too. The de1-relay tree has no exception.
 yanked = "deny"
+unmaintained = "all"
+unsound = "all"
 ignore = [
+    # basic-toml 0.1.10 is the final release. It reaches us only at build time:
+    # de1-ffi -> uniffi_bindgen -> askama_derive 0.16 (uniffi 0.33 keeps it).
+    # It is not in the de1-relay tree and is not linked into anything shipped.
     { id = "RUSTSEC-2026-0374", reason = "basic-toml (unmaintained, no safe upgrade) is a build-time dependency of uniffi_bindgen via askama in de1-ffi; it is not in the de1-relay tree and never ships" },
 ]
 
