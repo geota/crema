@@ -159,7 +159,7 @@ Stable and nightly are the **same app** (`dev.maceiras.crema`), signed with the 
 
 - **Rust** 1.95+ (`rust-version` in `core/Cargo.toml`; CI pins 1.95.0) with the `wasm32-unknown-unknown` target and `wasm-pack` (`cargo install wasm-pack`)
 - A **clang with a wasm32 backend** and `llvm-ar` for the history store's wasm (Apple's clang has none; see [`core/de1-history-wasm/README.md`](core/de1-history-wasm/README.md))
-- **Node.js** 24 (see `.nvmrc`)
+- **Node.js** 26 (see `.nvmrc`; CI reads it too)
 - **[pnpm](https://pnpm.io/)** 11: the repo pins `pnpm@11.29.0` via `packageManager`; run `corepack enable` and the matching version is used automatically
 - A browser with [Web Bluetooth](https://caniuse.com/web-bluetooth) support: Chrome / Edge / Opera. Brave works after enabling the flag (see below).
 
