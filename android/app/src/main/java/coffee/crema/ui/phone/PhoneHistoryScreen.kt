@@ -35,6 +35,8 @@ import coffee.crema.history.ShotMeta
 import coffee.crema.history.StoredShot
 import coffee.crema.history.ShotRow as HistoryRow
 import coffee.crema.history.hasBrewSeries
+import coffee.crema.history.estimateLabel
+import coffee.crema.history.shownEstimateG
 import coffee.crema.core.daysOffRoast as coreDaysOffRoast
 import coffee.crema.ui.freshnessColor
 import coffee.crema.brew.methodIcon
@@ -695,7 +697,7 @@ private fun PhoneShotRow(
                 } else {
                     shot.yieldG
                 }
-                RowMono(rowOut?.let { convertWeight(it, weightUnit).let { m -> "${m.value}${m.unit}" } } ?: "—")
+                RowMono(rowOut?.let { convertWeight(it, weightUnit).let { m -> "${m.value}${m.unit}" } } ?: shot.estimateLabel(weightUnit) ?: "—")
                 RowMono(if (shot.durationMs > 0) formatShotDuration(shot.durationMs).replace(" ", "") else "—")
             }
         }
@@ -930,7 +932,11 @@ private fun PhoneShotDetail(
                 DetailMetric(fmt("%.0fs", shot.durationMs / 1000.0), "Time", null, Modifier.weight(1f))
                 DetailMetric(shot.peakPressure?.let { dPeakP.value } ?: "—", "Peak ${dPeakP.unit}", tel.pressure, Modifier.weight(1f))
                 DetailMetric(shot.peakTemp?.let { "${dPeakT.value}${dPeakT.unit}" } ?: "—", "Peak temp", tel.temp, Modifier.weight(1f))
-                DetailMetric(shot.yieldG?.let { "${dYield.value}${dYield.unit}" } ?: "—", "Yield", tel.weight, Modifier.weight(1f))
+                val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
+                DetailMetric(
+                    shot.yieldG?.let { "${dYield.value}${dYield.unit}" } ?: est?.let { "\u2248${it.value}${it.unit}" } ?: "—",
+                    if (est != null) "Yield est." else "Yield", tel.weight, Modifier.weight(1f),
+                )
             }
             // The pour's averages (#299), beside the peaks; nothing without a pour.
             val pourAverages = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::pourAverages) }

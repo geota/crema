@@ -150,6 +150,15 @@ describe('common-settings mapping', () => {
 			expect(brewCueHapticsOn(back)).toBe(false);
 		});
 
+		it('the flow-estimate stop is shared: unset when off, and off restores off', () => {
+			expect(DEFAULT_SETTINGS.flowEstimateStop).toBe(false);
+			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('flowEstimateStop');
+			const on: Settings = { ...DEFAULT_SETTINGS, flowEstimateStop: true };
+			expect(settingsToCommon(on).flowEstimateStop).toBe(true);
+			expect(applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS).flowEstimateStop).toBe(true);
+			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).flowEstimateStop).toBe(false);
+		});
+
 		it('the grinder Devices switch is shared: unset when off, and off restores off', () => {
 			expect(DEFAULT_SETTINGS.grinderInDevices).toBe(false);
 			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('grinderInDevices');

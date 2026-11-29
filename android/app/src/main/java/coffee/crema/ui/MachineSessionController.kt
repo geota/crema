@@ -239,6 +239,7 @@ internal class MachineSessionController(
                 shotElapsedMs = 0,
                 dispensedVolume = 0f,
                 shotTelemetry = emptyList(),
+                estimatedWeightG = null,
             ) }
             updateUi { it.copy(
                 shotInProgress = true,
@@ -324,6 +325,8 @@ internal class MachineSessionController(
                     resistanceWeight = t.resistance_weight,
                     shotElapsedMs = t.elapsed.toLong(),
                     shotTelemetry = nextBuffer,
+                    // Held between shots, like the last shot's curve.
+                    estimatedWeightG = if (shot.shotInProgress) t.estimated_weight else prev.estimatedWeightG,
                 )
             }
         }
@@ -409,10 +412,10 @@ internal class MachineSessionController(
         }
         lane.on<Event.StopTriggered> { event ->
             appendLog(
-                if (event.content.reason == StopReason.EstimatedWeight) {
-                    "Auto-stop: on estimate, scale lost"
-                } else {
-                    "Auto-stop: ${event.content.reason.string}"
+                when (event.content.reason) {
+                    StopReason.EstimatedWeight -> "Auto-stop: on estimate, scale lost"
+                    StopReason.FlowEstimate -> "Auto-stop: on the flow estimate, no scale"
+                    else -> "Auto-stop: ${event.content.reason.string}"
                 },
             )
             // Attribute the stop ON the stop-conditions UI (the fired
@@ -730,6 +733,8 @@ internal class MachineSessionController(
             .onFailure { appendLog("Re-assert stop-on-weight failed: ${it.message}") }
         runCatching { bridge.setVolumeStopWithScale(s.volumeStopWithScale) }
             .onFailure { appendLog("Re-assert volume-stop-with-scale failed: ${it.message}") }
+        runCatching { bridge.setFlowEstimateStop(s.flowEstimateStop) }
+            .onFailure { appendLog("Re-assert flow-estimate stop failed: ${it.message}") }
         pushStartSettings(s)
         // The start's own push supersedes a dial push still settling.
         desiredPushJob?.cancel()

@@ -2049,6 +2049,12 @@ export class CremaApp {
 		await this.refreshStopTargets();
 	}
 
+	/** Opt into stopping on the flow-estimated weight with no scale. Core-side only. */
+	async applyFlowEstimateStop(enabled: boolean): Promise<void> {
+		await this.core.setFlowEstimateStop(enabled);
+		await this.refreshStopTargets();
+	}
+
 	/**
 	 * Clear the running scale-derived peaks (peak weight + final weight).
 	 * The Scale page's "Reset peak" button calls this when the user

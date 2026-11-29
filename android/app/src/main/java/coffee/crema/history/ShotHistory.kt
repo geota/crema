@@ -160,6 +160,10 @@ data class StoredShot(
     /** The `Weight` stop was the core's estimate, the scale lost mid-shot
      *  (core `StoredShot.stop_estimated`; older builds read it as `Weight`). */
     override val stopEstimated: Boolean = false,
+    /** The cup weight estimated from the DE1's flow, grams, for a shot no
+     *  scale weighed (core `StoredShot.estimated_yield`). Never the yield:
+     *  [yieldG] stays null and no upload sends it. */
+    override val estimatedYieldG: Float? = null,
     /**
      * Per-shot Visualizer privacy override — `"public" | "unlisted" |
      * "private"`, or null to inherit the Sharing default at upload/patch

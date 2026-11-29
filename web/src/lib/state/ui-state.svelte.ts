@@ -172,6 +172,9 @@ export interface CompletedShot {
 	readonly duration: number;
 	/** Final yield — scale weight at shot end, grams, or `null` if no scale. */
 	readonly yieldOut: number | null;
+	/** The flow-estimated cup weight at shot end when no scale weighed it,
+	 *  grams (`Event::ShotCompleted.estimated_weight`). Never the yield. */
+	readonly estimatedYield?: number | null;
 	/** Peak group pressure reached during the shot, bar. */
 	readonly peakPressure: number;
 	/** Peak group-head temperature reached during the shot, °C. */
@@ -248,6 +251,13 @@ export interface UiSnapshot {
 	readonly telemetry: string | null;
 	/** Latest scale weight in grams, or null before the first reading. */
 	readonly scaleWeight: number | null;
+	/**
+	 * The running shot's cup weight estimated from the DE1's flow, grams
+	 * (`Event::Telemetry.estimated_weight`): only while no scale speaks for
+	 * the cup. An estimate, never a scale weight — shown marked as one.
+	 * Cleared on `ShotStarted`.
+	 */
+	readonly estimatedWeight: number | null;
 	/** Latest scale-reported native mass-flow rate in g/s, or null. */
 	readonly scaleFlow: number | null;
 	/** Latest scale-reported built-in-timer reading in ms, or null. */
@@ -706,6 +716,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	shotPhase: null,
 	telemetry: null,
 	scaleWeight: null,
+	estimatedWeight: null,
 	scaleFlow: null,
 	scaleTimer: null,
 	scaleCapabilities: null,
@@ -973,6 +984,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				shotElapsed: 0,
 				dispensedVolume: 0,
 				shotFrame: 0,
+				estimatedWeight: null,
 				// Fresh shot — the previous stop attribution no longer applies.
 				lastStopReason: null,
 				completedShot: null,
@@ -1039,7 +1051,11 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				latestTelemetry: sample,
 				shotTelemetry: series,
 				shotElapsed: t.elapsed,
-				dispensedVolume: t.dispensed_volume
+				dispensedVolume: t.dispensed_volume,
+				// Held between samples outside a shot, like the last shot's curve.
+				estimatedWeight: snapshot.shotInProgress
+					? (t.estimated_weight ?? null)
+					: snapshot.estimatedWeight
 			};
 		}
 		case 'ScaleReading': {
@@ -1145,7 +1161,9 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 					snapshot.eventLog,
 					event.content.reason === StopReason.EstimatedWeight
 						? 'Auto-stop: on estimate, scale lost'
-						: `Auto-stop: ${event.content.reason}`
+						: event.content.reason === StopReason.FlowEstimate
+							? 'Auto-stop: on the flow estimate, no scale'
+							: `Auto-stop: ${event.content.reason}`
 				)
 			};
 		case 'ShotCompleted': {
@@ -1193,6 +1211,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				completedShot: {
 					duration: event.content.duration,
 					yieldOut: event.content.final_weight ?? null,
+					estimatedYield: event.content.estimated_weight ?? null,
 					peakPressure: event.content.peak_pressure ?? 0,
 					peakTemp: event.content.peak_temp ?? 0,
 					completedAt: performance.now()

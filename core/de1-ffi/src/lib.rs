@@ -4196,6 +4196,12 @@ impl CremaBridge {
         self.core().set_volume_stop_with_scale(enabled);
     }
 
+    /// Opt-in: with no scale connected, stop at the weight target on the cup
+    /// weight estimated from the DE1's flow. Default off.
+    pub fn set_flow_estimate_stop(&self, enabled: bool) {
+        self.core().set_flow_estimate_stop(enabled);
+    }
+
     /// The learned SAW drip model as a JSON blob — the shell persists it
     /// (a private file / localStorage) and re-seeds it at startup via
     /// [`load_saw_model_json`](Self::load_saw_model_json). See

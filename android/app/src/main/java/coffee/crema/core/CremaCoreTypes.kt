@@ -1653,6 +1653,11 @@ data class CommonSettings (
 	/// null and a pre-existing `prefs.json` / older backup still decodes —
 	/// `None` means "unset", which every consumer reads as `false`.
 	val volumeStopWithScale: Boolean? = null,
+	/// Opt-in: with no scale connected, stop at the weight target on the cup
+	/// weight estimated from the DE1's flow ([`crate::flow_weight`]). Default
+	/// off, like Decenza's "Enable virtual scale". `None` = never set, read as
+	/// off.
+	val flowEstimateStop: Boolean? = null,
 	/// Opt-in: refuse to start an espresso shot when stop-at-weight would
 	/// arm (a weight target resolves) but no scale is connected — the
 	/// de1app `start_espresso_only_if_scale_connected` / reaprime
@@ -2007,6 +2012,13 @@ data class EventTelemetryInner (
 	/// legacy de1app TCL computes the same metric — see
 	/// `de1plus/gui.tcl:3414-3416`.
 	val resistance_weight: Float? = null,
+	/// The cup weight estimated from the DE1's flow, grams
+	/// ([`de1_domain::flow_weight`]): the water that reached the puck less
+	/// what the puck and group keep. Only during a shot no scale speaks
+	/// for (none connected, or none has reported), seen from its start
+	/// and with a dose; `None` otherwise. **An estimate, never a scale
+	/// weight**: shells show it marked as one ("≈ 36 g est.").
+	val estimated_weight: Float? = null,
 	/// The water this sample adds to the filter / descale counters, ml —
 	/// the volume integrator's increment (gap-capped at
 	/// `MAX_COUNTED_GAP_S`), only in the states that count
@@ -2150,6 +2162,10 @@ data class EventShotCompletedInner (
 	/// the "shot yield". `None` when no scale was paired (no readings
 	/// arrived), or the shot began before the app saw it.
 	val final_weight: Float? = null,
+	/// The flow-estimated cup weight at the shot's end, grams, when no
+	/// scale weighed it (`final_weight` is `None`): an estimate, never the
+	/// yield. `serde(default)` so an older core's stream still decodes.
+	val estimated_weight: Float? = null,
 	/// What the shell should do with this shot — record it, discard it
 	/// as an aborted pull (behind an undo), or skip it entirely as a
 	/// cleaning run. Classified at the core boundary
@@ -6773,6 +6789,10 @@ enum class StartCheck(val string: String) {
 	/// off.
 	@SerialName("NoScale")
 	NoScale("NoScale"),
+	/// The shot stops on weight, no scale is connected, and the opt-in flow
+	/// estimate stops it instead.
+	@SerialName("FlowEstimate")
+	FlowEstimate("FlowEstimate"),
 	/// The pre-shot flush did not run (a group-head start).
 	@SerialName("PreFlushSkipped")
 	PreFlushSkipped("PreFlushSkipped"),
@@ -8862,6 +8882,13 @@ enum class StopReason(val string: String) {
 	/// model; a stored shot records it as `Weight` with `stop_estimated`.
 	@SerialName("EstimatedWeight")
 	EstimatedWeight("EstimatedWeight"),
+	/// No scale was connected, and the cup weight estimated from the DE1's
+	/// flow reached the weight target (the opt-in flow-estimate leg,
+	/// `crate::flow_weight`). Like [`EstimatedWeight`](Self::EstimatedWeight),
+	/// never trains the drip model, and a stored shot records it as `Weight`
+	/// with `stop_estimated`.
+	@SerialName("FlowEstimate")
+	FlowEstimate("FlowEstimate"),
 }
 
 /// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):

@@ -29,6 +29,7 @@ export {
 	peaksOf,
 	pourAveragesOf,
 	yieldOf,
+	estimatedYieldOf,
 	statsOf,
 	brewStatsOf,
 	methodOf,

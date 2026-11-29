@@ -23,6 +23,7 @@
 		peaksOf,
 		ratioLabel,
 		yieldOf,
+		estimatedYieldOf,
 		type ShotRow
 	} from '#lib/history/index.js';
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
@@ -65,7 +66,13 @@
 	const out = $derived.by(() => {
 		const water = method && method !== 'espresso' ? shot.metadata.waterG : null;
 		const grams = water != null && water > 0 ? water : yieldOf(shot, peaksOf(shot));
-		if (grams == null) return '—';
+		if (grams == null) {
+			// No scale weighed it: the flow estimate, marked as one.
+			const est = method && method !== 'espresso' ? null : estimatedYieldOf(shot);
+			if (est == null) return '—';
+			const m = convertWeight(est, settings.current.weightUnit);
+			return `≈${m.value}${m.unit} est.`;
+		}
 		const m = convertWeight(grams, settings.current.weightUnit);
 		return `${m.value}${m.unit}`;
 	});

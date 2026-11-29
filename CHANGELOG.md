@@ -9,6 +9,17 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Weight estimate without a scale** — with no scale connected, the WEIGHT
+  readout shows the cup weight estimated from the machine's flow, marked as an
+  estimate ("≈ 36.0 g est."): the water that reached the puck, less what the
+  puck and group hold back (0.95 × dose + 6 g, Decenza's model). The shot's
+  history row keeps it apart from the yield ("≈36.0g est."), and it is never
+  uploaded as the shot's weight. A new switch, "Stop on estimated weight
+  without a scale" in Settings → Shot behaviour, off by default, stops the
+  shot at the weight target on the estimate; the volume limit then follows
+  "Volume stop with scale". Espresso profiles only: the machine's flow reads
+  poorly at the low resistance of a pour-over. A backup carries the switch.
+  Android and web.
 - **Shower screen and burr reminders** — two more rows in Settings → Water →
   Maintenance, with the same Mark done and armed switch as the filter and
   descale. The shower screen and group gasket are due after 100 shots or 30

@@ -211,6 +211,9 @@ pub enum StartCheck {
     /// The shot stops on weight but no scale is connected: the weight stop is
     /// off.
     NoScale,
+    /// The shot stops on weight, no scale is connected, and the opt-in flow
+    /// estimate stops it instead.
+    FlowEstimate,
     /// The pre-shot flush did not run (a group-head start).
     PreFlushSkipped,
     /// The profile upload had not finished: the machine runs the profile it
@@ -224,6 +227,7 @@ impl StartCheck {
     pub fn message(self) -> &'static str {
         match self {
             Self::NoScale => "No scale connected, so the weight stop is off for this shot",
+            Self::FlowEstimate => "No scale. Stopping on the flow estimate",
             Self::PreFlushSkipped => "Started on the machine, so the pre-shot flush didn’t run",
             Self::ProfilePending => {
                 "The profile hadn’t finished loading, so the machine is running the previous one"
@@ -341,7 +345,7 @@ impl CremaCore {
         }
         if self.stops_on_weight(profile, qc) && !self.scale_link().is_fresh() {
             out.events.push(Event::StartNotice {
-                notice: StartCheck::NoScale.into(),
+                notice: self.no_scale_check().into(),
             });
         }
         self.starter.purge_at = None;
@@ -663,11 +667,21 @@ impl CremaCore {
         }
     }
 
+    /// The no-scale notice: the flow estimate's when its leg will stop the
+    /// shot, else that the weight stop is off.
+    fn no_scale_check(&self) -> StartCheck {
+        if self.resolved_legs().flow_weight.is_some() {
+            StartCheck::FlowEstimate
+        } else {
+            StartCheck::NoScale
+        }
+    }
+
     /// The checks a group-head start skipped that applied.
     fn group_head_banner(&self, out: &mut CoreOutput) {
         let mut notices = Vec::new();
         if self.weight_intent().is_some() && !self.scale_link().is_fresh() {
-            notices.push(StartCheck::NoScale.into());
+            notices.push(self.no_scale_check().into());
         }
         if self.starter.settings.pre_flush {
             notices.push(StartCheck::PreFlushSkipped.into());
@@ -1195,6 +1209,20 @@ mod tests {
         assert!(r.output.events.contains(&Event::StartNotice {
             notice: StartCheck::NoScale.into()
         }));
+        // With the flow estimate opted in, the notice says it stops the shot.
+        let mut core = connected(false);
+        core.set_stop_on_weight(true);
+        core.set_flow_estimate_stop(true);
+        core.set_test_profile_yield(Some(36.0));
+        let r = core.start_shot(&profile(36.0), &zero, Duration::from_millis(2_000));
+        assert!(r.accepted);
+        assert!(
+            r.output.events.contains(&Event::StartNotice {
+                notice: StartCheck::FlowEstimate.into()
+            }),
+            "{:?}",
+            r.output.events
+        );
         // No target anywhere: no check.
         let mut core = connected(false);
         core.set_stop_on_weight(true);

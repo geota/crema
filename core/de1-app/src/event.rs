@@ -247,6 +247,13 @@ pub enum Event {
         /// legacy de1app TCL computes the same metric — see
         /// `de1plus/gui.tcl:3414-3416`.
         resistance_weight: Option<f32>,
+        /// The cup weight estimated from the DE1's flow, grams
+        /// ([`de1_domain::flow_weight`]): the water that reached the puck less
+        /// what the puck and group keep. Only during a shot no scale speaks
+        /// for (none connected, or none has reported), seen from its start
+        /// and with a dose; `None` otherwise. **An estimate, never a scale
+        /// weight**: shells show it marked as one ("≈ 36 g est.").
+        estimated_weight: Option<f32>,
         /// The water this sample adds to the filter / descale counters, ml —
         /// the volume integrator's increment (gap-capped at
         /// `MAX_COUNTED_GAP_S`), only in the states that count
@@ -407,6 +414,11 @@ pub enum Event {
         /// the "shot yield". `None` when no scale was paired (no readings
         /// arrived), or the shot began before the app saw it.
         final_weight: Option<f32>,
+        /// The flow-estimated cup weight at the shot's end, grams, when no
+        /// scale weighed it (`final_weight` is `None`): an estimate, never the
+        /// yield. `serde(default)` so an older core's stream still decodes.
+        #[serde(default)]
+        estimated_weight: Option<f32>,
         /// What the shell should do with this shot — record it, discard it
         /// as an aborted pull (behind an undo), or skip it entirely as a
         /// cleaning run. Classified at the core boundary

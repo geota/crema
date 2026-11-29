@@ -301,6 +301,10 @@ export interface StoredShot {
 	/** The `Weight` stop was the core's estimate, the scale lost mid-shot
 	 *  (core `StoredShot.stop_estimated`; older builds read it as `Weight`). */
 	readonly stopEstimated?: boolean;
+	/** The cup weight estimated from the DE1's flow, grams, for a shot no
+	 *  scale weighed (core `StoredShot.estimated_yield`). Never the yield:
+	 *  `metadata.yieldOut` stays null and no upload sends it. */
+	readonly estimatedYield?: number;
 	/** Barista journal metadata (dose / yield / rating / notes …). */
 	metadata: ShotMetadata;
 	/**
@@ -652,6 +656,17 @@ export function pourAveragesOf(shot: StoredShot): PourAverages | null {
  * persisting `yieldOut`. Pass a precomputed `peaks` to avoid a redundant wasm
  * call at a site that already has it.
  */
+/**
+ * The flow-estimated cup weight of a shot no scale weighed, grams, or `null`
+ * when the shot has a measured yield (or no estimate). Shown marked as an
+ * estimate, never in place of {@link yieldOf} in sums or ratios.
+ */
+export function estimatedYieldOf(shot: AnyShot, peaks?: ShotPeaks): number | null {
+	if (yieldOf(shot, peaks) != null) return null;
+	const est = shot.estimatedYield;
+	return est != null && Number.isFinite(est) && est > 0 ? est : null;
+}
+
 export function yieldOf(shot: AnyShot, peaks?: ShotPeaks): number | null {
 	const settled = shot.metadata?.yieldOut;
 	if (settled != null && settled > 0) return settled;

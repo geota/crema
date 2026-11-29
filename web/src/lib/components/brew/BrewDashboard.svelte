@@ -1028,8 +1028,17 @@
 			: // floor at 0: a post-stop cup-lift flips live weight crazy-negative (null stays null)
 			ui.scaleWeight != null && ui.scaleWeight < 0 ? 0 : ui.scaleWeight);
 
-	/** Weight readout, in the chosen weight unit. */
-	const weightM = $derived(convertWeight(weight, prefs.weightUnit));
+	/**
+	 * Weight readout, in the chosen weight unit. With no scale weight, the
+	 * core's flow estimate (no scale connected) stands in, marked as an
+	 * estimate ("≈ 36.0 g est.") so it's never read as a scale weight.
+	 */
+	const weightM = $derived.by(() => {
+		const est = weight == null && !pinnedSample ? ui.estimatedWeight : null;
+		if (est == null) return convertWeight(weight, prefs.weightUnit);
+		const m = convertWeight(est, prefs.weightUnit);
+		return { value: `≈ ${m.value}`, unit: `${m.unit} est.` };
+	});
 	/**
 	 * The weight feeding the Yield / Ratio cards: live during a shot, then held
 	 * at the last shot's final yield once it completes — so those cards read as

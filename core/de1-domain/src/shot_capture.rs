@@ -146,6 +146,9 @@ pub struct CompletedShot {
     pub stop_reason: Option<StopReason>,
     /// The settled final weight, grams.
     pub final_weight: Option<f32>,
+    /// The flow-estimated cup weight, grams, when no scale weighed the shot
+    /// ([`crate::flow_weight`]).
+    pub estimated_weight: Option<f32>,
     /// Whether stop-on-weight was armed.
     pub stop_on_weight: bool,
     /// Whether auto-tare was armed.
@@ -203,14 +206,22 @@ pub fn assemble_stored_shot(shot: CompletedShot, ctx: ShotCaptureContext) -> Opt
     }
     // An estimated stop is stored as `Weight`, which older builds parse,
     // flagged `stop_estimated` (`DESIGN.md` §3.5).
-    s.stop_estimated = shot.stop_reason == Some(StopReason::EstimatedWeight);
+    s.stop_estimated = matches!(
+        shot.stop_reason,
+        Some(StopReason::EstimatedWeight | StopReason::FlowEstimate)
+    );
     s.stop_reason = shot.stop_reason.map(|reason| match reason {
-        StopReason::EstimatedWeight => StopReason::Weight,
+        StopReason::EstimatedWeight | StopReason::FlowEstimate => StopReason::Weight,
         other => other,
     });
     s.stop_on_weight = Some(shot.stop_on_weight);
     s.auto_tare = Some(shot.auto_tare);
     s.metadata.yield_out = shot.final_weight.filter(|w| w.is_finite() && *w > 0.0);
+    // Never the yield: a field of its own, so history, Visualizer and
+    // Decent never take it for a scale weight.
+    s.estimated_yield = shot
+        .estimated_weight
+        .filter(|w| s.metadata.yield_out.is_none() && w.is_finite() && *w > 0.0);
     // Brew's grind at the start is the shot's (it follows the grinder in
     // follow mode); with none, the grinder's own setting (§4.2, §5.2). The
     // observation is kept beside it either way, so a paused follow's typed
@@ -304,6 +315,7 @@ mod tests {
             profile_title: Some("Foreign".into()),
             stop_reason: None,
             final_weight: Some(36.4),
+            estimated_weight: None,
             stop_on_weight: true,
             auto_tare: false,
             selections: ShotSelections::default(),

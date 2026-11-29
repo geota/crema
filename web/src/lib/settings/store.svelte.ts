@@ -188,6 +188,13 @@ export interface Settings {
 	 */
 	volumeStopWithScale: boolean;
 	/**
+	 * Opt-in: with no scale connected, stop at the weight target on the cup
+	 * weight the core estimates from the DE1's flow. Off by default. Shared
+	 * (`CommonSettings.flowEstimateStop`, unset when off). Pushed to the core
+	 * via `setFlowEstimateStop`.
+	 */
+	flowEstimateStop: boolean;
+	/**
 	 * Opt-in: refuse to start a shot when stop-at-weight would arm (a
 	 * weight target resolves) but no scale is connected — the de1app
 	 * `start_espresso_only_if_scale_connected` / reaprime `blockOnNoScale`
@@ -428,6 +435,7 @@ const COMMON_KEYS = [
 	'autoTareOnShotStart',
 	'stopOnWeight',
 	'volumeStopWithScale',
+	'flowEstimateStop',
 	'requireScale',
 	'maxShotDurationS',
 	'idleSleepMin',
@@ -538,6 +546,8 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		autoTare: s.autoTareOnShotStart,
 		stopOnWeight: s.stopOnWeight,
 		volumeStopWithScale: s.volumeStopWithScale,
+		// Unset when off, like a setting never chosen.
+		flowEstimateStop: s.flowEstimateStop ? true : undefined,
 		requireScale: s.requireScale,
 		steamEco: s.steamEcoMode,
 		steamTwoTap: s.steamTwoTapStop,
@@ -627,6 +637,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		autoTareOnShotStart: c.autoTare,
 		stopOnWeight: c.stopOnWeight,
 		volumeStopWithScale: c.volumeStopWithScale,
+		flowEstimateStop: c.flowEstimateStop === true,
 		steamEcoMode: c.steamEco,
 		requireScale: c.requireScale,
 		steamTwoTapStop: c.steamTwoTap,

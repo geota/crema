@@ -63,6 +63,7 @@ import coffee.crema.ui.formatWeight
 import coffee.crema.ui.relativeAgo
 import coffee.crema.history.ShotMeta
 import coffee.crema.history.StoredShot
+import coffee.crema.history.shownEstimateG
 import coffee.crema.history.ShotRow as HistoryRow
 import coffee.crema.history.joined
 import coffee.crema.history.hasBrewSeries
@@ -906,8 +907,13 @@ private fun ShotRow(
             val rowWater = convertWeight(shot.waterG, weightUnit)
             RowMetric(rowWater.value, rowWater.unit, "Water")
         } else {
-            val rowYield = convertWeight(shot.yieldG, weightUnit)
-            RowMetric(rowYield.value, shot.yieldG?.let { rowYield.unit }, "Yield")
+            val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
+            if (est != null) {
+                RowMetric("\u2248${est.value}", est.unit, "Yield est.")
+            } else {
+                val rowYield = convertWeight(shot.yieldG, weightUnit)
+                RowMetric(rowYield.value, shot.yieldG?.let { rowYield.unit }, "Yield")
+            }
         }
         // Inline rating: compact stars, faint when unrated.
         CremaStarRating(
@@ -1350,7 +1356,12 @@ private fun ShotDetail(
             MetricCard("Peak pressure", mPeakP.value, shot.peakPressure?.let { mPeakP.unit }, Modifier.weight(1f))
             MetricCard("Peak temp", mPeakT.value, shot.peakTemp?.let { mPeakT.unit }, Modifier.weight(1f))
             MetricCard("Peak wt", mPeakWt.value, peakWt?.let { mPeakWt.unit }, Modifier.weight(1f))
-            MetricCard("Yield", mYield.value, shot.yieldG?.let { mYield.unit }, Modifier.weight(1f))
+            val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
+            if (est != null) {
+                MetricCard("Yield est.", "\u2248${est.value}", est.unit, Modifier.weight(1f))
+            } else {
+                MetricCard("Yield", mYield.value, shot.yieldG?.let { mYield.unit }, Modifier.weight(1f))
+            }
             MetricCard("Ratio", shotRatio(shot) ?: "—", null, Modifier.weight(1f), isText = true)
             MetricCard("Samples", shot.summary.sampleCount?.let { "$it" } ?: "—", null, Modifier.weight(1f))
         }
