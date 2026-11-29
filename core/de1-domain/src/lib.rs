@@ -81,6 +81,7 @@ pub mod cold_maintenance;
 pub mod connect_sweep;
 pub mod crema_jsonl;
 pub mod crema_profile;
+pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
 pub mod duration;
@@ -280,6 +281,10 @@ pub use crema_profile::{
     blank_profile, builtin_crema_profiles_json, crema_profile_from_wire_json,
     crema_profile_to_wire_json, default_brew_defaults_json, default_segments,
     default_segments_json, from_wire, to_wire,
+};
+pub use decent_applog::{
+    APPLOG_UPLOAD_PATH, DecentAppLogBody, DecentAppLogInput, DecentAppLogReply, decent_applog_body,
+    decent_applog_body_json, decent_applog_reply, decent_applog_reply_json,
 };
 pub use decent_shot_record::{
     BREW_LOG_NOT_UPLOADABLE, decent_shot_record, decent_shot_record_json, firmware_build_number,

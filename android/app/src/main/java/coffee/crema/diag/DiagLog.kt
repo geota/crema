@@ -13,15 +13,20 @@ import java.util.ArrayDeque
  */
 object DiagLog {
     private const val MAX_LINES = 300
-    private val lines = ArrayDeque<String>(MAX_LINES)
+    private val lines = ArrayDeque<Pair<Long, String>>(MAX_LINES)
 
     @Synchronized
-    fun add(line: String) {
+    fun add(line: String, atMs: Long = System.currentTimeMillis()) {
         if (lines.size >= MAX_LINES) lines.removeFirst()
-        lines.addLast(line)
+        lines.addLast(atMs to line)
     }
 
     /** Oldest → newest. */
     @Synchronized
-    fun snapshot(): List<String> = lines.toList()
+    fun snapshot(): List<String> = lines.map { it.second }
+
+    /** When the oldest line still held was logged, Unix ms; null when empty
+     *  (the log upload's `fromTs`). */
+    @Synchronized
+    fun oldestAtMs(): Long? = lines.firstOrNull()?.first
 }

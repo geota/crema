@@ -3407,6 +3407,28 @@ pub fn decent_upload_reply_json(
     de1_domain::decent_upload_reply_json(status, &body, replace).map_err(CremaError::from)
 }
 
+/// The "Send logs to Decent support" body; mirrors the wasm
+/// `decentAppLogBodyJson`. See [`de1_domain::decent_applog_body`].
+///
+/// # Errors
+///
+/// The JSON error string when the input doesn't parse.
+#[uniffi::export]
+pub fn decent_applog_body_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::decent_applog_body_json(&input_json).map_err(CremaError::from)
+}
+
+/// Classify an `applog_upload` reply; mirrors the wasm
+/// `decentAppLogReplyJson`. See [`de1_domain::decent_applog_reply`].
+///
+/// # Errors
+///
+/// The serialise error string (effectively never).
+#[uniffi::export]
+pub fn decent_applog_reply_json(status: u16, body: String) -> Result<String, CremaError> {
+    de1_domain::decent_applog_reply_json(status, &body).map_err(CremaError::from)
+}
+
 /// A machine serial worth sending to Decent, or `null` when it is unknown —
 /// blank, or the `0` some older DE1s answer the serial read with (Decenza
 /// `6c83ca06`). Mirrors the wasm `decentKnownSerial`; see

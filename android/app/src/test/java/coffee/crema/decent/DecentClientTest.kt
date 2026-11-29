@@ -416,4 +416,18 @@ class DecentClientTest {
         assertEquals("/support/api/sn", requests[2].url.encodedPath)
         assertEquals("onlyespressomachines=1&withskus=1", requests[2].url.encodedQuery)
     }
+
+    @Test
+    fun `the log upload posts plain JSON with Basic auth and reads the plugin's statuses`() = runTest {
+        reply(200, """{"ok":true}""")
+        assertEquals(coffee.crema.core.DecentAppLogReply.Sent, client.uploadAppLog("a@b.c", "token", """{"app":"crema"}"""))
+        val req = requests.single()
+        assertEquals("/support/api/applog_upload", req.url.encodedPath)
+        assertEquals(HttpMethod.Post, req.method)
+        assertNull("not gzipped, as the plugin sends it", req.headers[HttpHeaders.ContentEncoding])
+        assertEquals("""{"app":"crema"}""", bodies.single())
+        assertTrue(req.headers[HttpHeaders.Authorization]!!.startsWith("Basic "))
+        reply(403)
+        assertTrue(client.uploadAppLog("a@b.c", "token", "{}") is coffee.crema.core.DecentAppLogReply.Rejected)
+    }
 }

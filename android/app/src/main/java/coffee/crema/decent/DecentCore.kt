@@ -23,6 +23,10 @@ interface DecentCore {
      */
     fun uploadReplyJson(status: Int, body: String, replace: Boolean): String
 
+    /** `DecentAppLogReply` JSON for an `applog_upload` answer. */
+    fun appLogReplyJson(status: Int, body: String): String =
+        coffee.crema.core.decentApplogReplyJson(status.toUShort(), body)
+
     /** The serial to file a shot under, or null when unknown (blank, or the `0` older DE1s report). */
     fun knownSerial(serial: String?): String?
 

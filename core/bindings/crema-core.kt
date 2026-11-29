@@ -3287,6 +3287,36 @@ data class De1Uuids (
 	val fwMapRequest: String
 )
 
+/// The body to POST, and what the user is shown before sending it.
+@Serializable
+data class DecentAppLogBody (
+	/// The JSON body, the plugin's shape.
+	val json: String,
+	/// Lines in the log sent.
+	val lines: UInt,
+	/// Log lines left out to stay under the size limit (the oldest).
+	val droppedLines: UInt,
+	/// The log's size, bytes.
+	val logBytes: UInt
+)
+
+/// What the shell knows when the user taps "Send logs".
+@Serializable
+data class DecentAppLogInput (
+	/// The app's version, e.g. `"0.13.0"`.
+	val appVersion: String,
+	/// The DE1 serial ([`crate::decent_known_serial`]); the upload needs one.
+	val serial: String,
+	/// The DE1 firmware build, or empty when unknown.
+	val firmwareVersion: String,
+	/// The log, oldest line first.
+	val log: String,
+	/// Unix seconds of the first line, or `None` when unknown (then `toTs`).
+	val fromTs: Long? = null,
+	/// Unix seconds now.
+	val nowS: Long
+)
+
 /// A DE1 registered on the linked account.
 @Serializable
 data class DecentMachine (
@@ -7360,6 +7390,39 @@ enum class Compare(val string: String) {
 	/// Exit when the metric falls below the threshold.
 	@SerialName("under")
 	Under("under"),
+}
+
+/// Generated type representing the anonymous struct variant `Rejected` of the `DecentAppLogReply` Rust enum
+@Serializable
+data class DecentAppLogReplyRejectedInner (
+	/// The HTTP status.
+	val status: UShort
+)
+
+/// Generated type representing the anonymous struct variant `Failed` of the `DecentAppLogReply` Rust enum
+@Serializable
+data class DecentAppLogReplyFailedInner (
+	/// The HTTP status.
+	val status: UShort,
+	/// The reply body, trimmed and cut to 200 characters.
+	val detail: String
+)
+
+/// The `applog_upload` reply, classified as the plugin does (`:291-307`).
+@Serializable
+sealed class DecentAppLogReply {
+	/// 2xx: the server took it.
+	@Serializable
+	@SerialName("Sent")
+	object Sent: DecentAppLogReply()
+	/// 401 / 403: the linked account was refused; link it again.
+	@Serializable
+	@SerialName("Rejected")
+	data class Rejected(val content: DecentAppLogReplyRejectedInner): DecentAppLogReply()
+	/// Anything else: try again later.
+	@Serializable
+	@SerialName("Failed")
+	data class Failed(val content: DecentAppLogReplyFailedInner): DecentAppLogReply()
 }
 
 /// Generated type representing the anonymous struct variant `Token` of the `DecentLoginReply` Rust enum

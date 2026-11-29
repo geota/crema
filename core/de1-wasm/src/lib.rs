@@ -3289,6 +3289,29 @@ pub fn decent_upload_reply_json(status: u16, body: &str, replace: bool) -> Resul
     de1_domain::decent_upload_reply_json(status, body, replace)
 }
 
+/// The "Send logs to Decent support" body (a `DecentAppLogInput` JSON in, a
+/// `DecentAppLogBody` JSON out) — de1app's `applog_upload` shape. See
+/// `de1_domain::decent_applog_body`.
+///
+/// # Errors
+///
+/// The JSON error string when the input doesn't parse.
+#[wasm_bindgen(js_name = decentAppLogBodyJson)]
+pub fn decent_applog_body_json(input_json: &str) -> Result<String, String> {
+    de1_domain::decent_applog_body_json(input_json)
+}
+
+/// Classify an `applog_upload` reply as a `DecentAppLogReply` JSON. See
+/// `de1_domain::decent_applog_reply`.
+///
+/// # Errors
+///
+/// The serialise error string (effectively never).
+#[wasm_bindgen(js_name = decentAppLogReplyJson)]
+pub fn decent_applog_reply_json(status: u16, body: &str) -> Result<String, String> {
+    de1_domain::decent_applog_reply_json(status, body)
+}
+
 /// A machine serial worth sending to Decent, or `undefined` when it is
 /// unknown — blank, or the `0` some older DE1s answer the serial read with
 /// (Decenza `6c83ca06`). See `de1_domain::decent_known_serial`.

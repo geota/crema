@@ -26,6 +26,16 @@ class FakeDecentCore : DecentCore {
         return """{"app":{"version":"$appVersion"}}"""
     }
 
+    /** `decent_applog_reply`: 2xx sent, 401/403 rejected, else failed. */
+    override fun appLogReplyJson(status: Int, body: String): String = when {
+        status in 200..299 -> """{"type":"Sent"}"""
+        status == 401 || status == 403 -> """{"type":"Rejected","content":{"status":$status}}"""
+        else -> buildJsonObject {
+            put("type", "Failed")
+            put("content", buildJsonObject { put("status", status); put("detail", snippet(body)) })
+        }.toString()
+    }
+
     private fun snippet(s: String) = s.trim().take(200)
     private fun ok(status: Int) = status in 200..299
     private fun retry(status: Int, body: String) = buildJsonObject {

@@ -1262,7 +1262,8 @@ private fun AdvancedSection(
                 CremaButton(onClick = { onNav("debug") }, variant = CremaButtonVariant.Text, icon = "bug", label = "Open full console")
             }
         }
-        CopyDiagnosticsRow(last = true)
+        CopyDiagnosticsRow(last = false)
+        coffee.crema.ui.components.SendLogsToDecentRow(vm, last = true)
     }
     SettingsGroup("Reconnects") { ReconnectTimelineList() }
     SettingsGroup("Multi-device") {
