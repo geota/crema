@@ -1161,7 +1161,9 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 					snapshot.eventLog,
 					event.content.reason === StopReason.EstimatedWeight
 						? 'Auto-stop: on estimate, scale lost'
-						: `Auto-stop: ${event.content.reason}`
+						: event.content.reason === StopReason.FlowEstimate
+							? 'Auto-stop: on the flow estimate, no scale'
+							: `Auto-stop: ${event.content.reason}`
 				)
 			};
 		case 'ShotCompleted': {

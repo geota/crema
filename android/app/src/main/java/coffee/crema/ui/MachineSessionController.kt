@@ -412,10 +412,10 @@ internal class MachineSessionController(
         }
         lane.on<Event.StopTriggered> { event ->
             appendLog(
-                if (event.content.reason == StopReason.EstimatedWeight) {
-                    "Auto-stop: on estimate, scale lost"
-                } else {
-                    "Auto-stop: ${event.content.reason.string}"
+                when (event.content.reason) {
+                    StopReason.EstimatedWeight -> "Auto-stop: on estimate, scale lost"
+                    StopReason.FlowEstimate -> "Auto-stop: on the flow estimate, no scale"
+                    else -> "Auto-stop: ${event.content.reason.string}"
                 },
             )
             // Attribute the stop ON the stop-conditions UI (the fired

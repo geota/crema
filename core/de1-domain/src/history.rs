@@ -414,9 +414,10 @@ pub struct StoredShot {
     /// `serde(default)` — same tolerance rationale as `profile`.
     #[serde(default)]
     pub stop_reason: Option<StopReason>,
-    /// The weight stop was the estimate, with the scale lost
-    /// (`StopReason::EstimatedWeight`): `stop_reason` stays `Weight`, which
-    /// older builds parse. Additive; absent means `false`.
+    /// The weight stop was an estimate: the scale lost
+    /// (`StopReason::EstimatedWeight`), or no scale and the flow estimate
+    /// (`StopReason::FlowEstimate`). `stop_reason` stays `Weight`, which older
+    /// builds parse. Additive; absent means `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_estimated: bool,
     /// The cup weight estimated from the DE1's flow at the shot's end, grams

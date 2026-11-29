@@ -165,7 +165,7 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
         put("autoTare", shot.autoTare)
         shot.stopReason?.let { put("stopReason", it) }
         if (shot.stopEstimated) put("stopEstimated", true)
-        shot.estimatedYieldG?.let { put("estimatedYield", it) }
+        if (forBackup) shot.estimatedYieldG?.let { put("estimatedYield", it) }
         if (forBackup) shot.privacy?.let { put("privacy", it) }
         // Server-assigned on upload (rides as null); preserved for a backup so a
         // restore PATCHes the same Visualizer row instead of duplicating it.

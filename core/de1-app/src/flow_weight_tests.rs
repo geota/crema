@@ -64,7 +64,7 @@ fn the_estimate_stops_the_shot_only_on_the_opt_in() {
     );
     let (stop, est) = pour(&mut core, 200, 60_000);
     let (reason, _) = stop.expect("a stop on the estimate");
-    assert_eq!(reason, StopReason::EstimatedWeight);
+    assert_eq!(reason, StopReason::FlowEstimate);
     let est = est.unwrap_or_default();
     assert!(
         (32.0..36.5).contains(&est),
@@ -90,7 +90,7 @@ fn the_completed_shot_carries_the_estimate_beside_no_yield() {
     assert!(estimated.is_some_and(|g| g > 30.0), "{estimated:?}");
     let stored = core.pending_shot.take().expect("a pending shot");
     assert_eq!(stored.estimated_weight, estimated);
-    assert_eq!(stored.stop_reason, Some(StopReason::EstimatedWeight));
+    assert_eq!(stored.stop_reason, Some(StopReason::FlowEstimate));
 }
 
 #[test]
@@ -134,4 +134,65 @@ fn a_pour_over_profile_gets_no_estimate() {
     core.on_notification(Source::De1State, &[4, 5], 100);
     let (_, est) = pour(&mut core, 200, 20_000);
     assert_eq!(est, None);
+}
+
+/// B1: a pour-over gets no estimate, so the flow leg must not stand in and
+/// take its volume limit away.
+#[test]
+fn a_pour_over_with_the_opt_in_keeps_its_volume_limit() {
+    let mut core = CremaCore::new();
+    core.set_test_profile_yield(Some(36.0));
+    core.set_test_volume_limit(Some(36.0));
+    core.set_active_beverage_type(de1_domain::BeverageType::Pourover);
+    core.set_flow_estimate_stop(true);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    let (stop, est) = pour(&mut core, 200, 120_000);
+    assert_eq!(est, None);
+    assert_eq!(stop.map(|s| s.0), Some(StopReason::Volume));
+}
+
+/// B1: a shot that opened with no dose has no estimator; a dose dialled
+/// mid-shot doesn't make the flow leg stand in.
+#[test]
+fn a_dose_dialled_mid_shot_keeps_the_volume_limit() {
+    let mut core = CremaCore::new();
+    core.edit_test_desired(|p, _| {
+        p.dose = 0.0;
+        p.yield_out = 36.0;
+    });
+    core.set_test_volume_limit(Some(36.0));
+    core.set_flow_estimate_stop(true);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    pour(&mut core, 200, 2_000);
+    core.edit_test_desired(|p, _| p.dose = 18.0);
+    let (stop, est) = pour(&mut core, 2_000, 120_000);
+    assert_eq!(est, None);
+    assert_eq!(stop.map(|s| s.0), Some(StopReason::Volume));
+}
+
+/// S1: a scale connecting mid-shot doesn't drop the flow leg and bring the
+/// volume limit back live past what the cup holds.
+#[test]
+fn a_scale_connecting_mid_shot_keeps_the_flow_leg() {
+    let mut core = scale_less_shot(true);
+    core.set_test_volume_limit(Some(36.0));
+    let (stop, _) = pour(&mut core, 200, 20_000);
+    assert_eq!(stop, None, "50 ml in, 36 ml limit off");
+    core.connect_scale("BOOKOO_SC", &[]);
+    let mut t = 20_000;
+    let mut first = None;
+    while t < 60_000 && first.is_none() {
+        let o = core.on_notification(Source::De1ShotSample, &sample((t / 8) as u16), t);
+        first = stop_reasons(&o).first().copied().map(|r| (r, t));
+        // The scale reads the cup as it fills, from about what the estimate says.
+        let cup = 27.0 + (t - 20_000) as f32 * 0.0025;
+        let o = core.on_notification(Source::ScaleWeight, &bookoo(cup), t + 1);
+        first = first.or(stop_reasons(&o).first().copied().map(|r| (r, t)));
+        t += 100;
+    }
+    let (reason, at) = first.expect("a stop");
+    assert_ne!(reason, StopReason::Volume, "the limit stayed off");
+    assert!(at > 22_000, "not at once: {reason:?} at {at}");
 }

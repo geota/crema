@@ -6795,6 +6795,11 @@ export enum StartCheck {
 	 * off.
 	 */
 	NoScale = "NoScale",
+	/**
+	 * The shot stops on weight, no scale is connected, and the opt-in flow
+	 * estimate stops it instead.
+	 */
+	FlowEstimate = "FlowEstimate",
 	/** The pre-shot flush did not run (a group-head start). */
 	PreFlushSkipped = "PreFlushSkipped",
 	/**
@@ -8315,6 +8320,14 @@ export enum StopReason {
 	 * model; a stored shot records it as `Weight` with `stop_estimated`.
 	 */
 	EstimatedWeight = "EstimatedWeight",
+	/**
+	 * No scale was connected, and the cup weight estimated from the DE1's
+	 * flow reached the weight target (the opt-in flow-estimate leg,
+	 * `crate::flow_weight`). Like [`EstimatedWeight`](Self::EstimatedWeight),
+	 * never trains the drip model, and a stored shot records it as `Weight`
+	 * with `stop_estimated`.
+	 */
+	FlowEstimate = "FlowEstimate",
 }
 
 /**

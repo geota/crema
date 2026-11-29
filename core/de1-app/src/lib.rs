@@ -710,6 +710,9 @@ pub struct CremaCore {
     /// shots and for a shot with no dose. Shown and recorded only while no
     /// scale speaks for the cup, always marked as an estimate.
     flow_weight: Option<FlowWeightEstimator>,
+    /// The flow-estimate leg stood in this shot (see
+    /// `StopIntent::flow_estimate_latched`). Cleared on `ShotStarted`.
+    flow_leg_latched: bool,
     /// The global maximum shot duration, seconds. `None` = no max. Set
     /// via [`set_max_shot_duration`](Self::set_max_shot_duration); the
     /// shell binds this to a user-tunable Settings field (legacy default
@@ -1205,6 +1208,7 @@ impl CremaCore {
             volume_stop_with_scale: false,
             flow_estimate_stop: false,
             flow_weight: None,
+            flow_leg_latched: false,
             max_shot_duration: None,
             auto_stop: None,
             saw_model: SawLearningModel::default(),
@@ -1517,16 +1521,32 @@ impl CremaCore {
         self.refresh_auto_stop_targets();
     }
 
-    /// The running shot's flow-estimated cup weight, grams: only while no
-    /// scale speaks for the cup and the shot was seen from its start.
-    fn flow_estimate_g(&self) -> Option<f32> {
-        if self.shot_started.is_none()
-            || self.shot_began_unseen
-            || self.last_scale_estimate.is_some()
-        {
+    /// The running shot's flow-estimated cup weight, grams, as the stop leg
+    /// reads it: the shot was seen from its start and has an estimator.
+    fn flow_estimate_for_stop_g(&self) -> Option<f32> {
+        if self.shot_started.is_none() || self.shot_began_unseen {
             return None;
         }
         self.flow_weight.map(|e| e.cup_g())
+    }
+
+    /// The running shot's flow-estimated cup weight, grams, as shown and
+    /// recorded: also only while no scale speaks for the cup.
+    fn flow_estimate_g(&self) -> Option<f32> {
+        self.flow_estimate_for_stop_g()
+            .filter(|_| self.last_scale_estimate.is_none())
+    }
+
+    /// Whether this shot (or, between shots, the next one) can be estimated:
+    /// during a shot, it has an estimator; before one, the desired profile is
+    /// an espresso one with a dose. The flow-estimate leg is live only then,
+    /// so it never takes the volume limit away from a shot it can't stop.
+    fn flow_estimate_producible(&self) -> bool {
+        if self.shot_started.is_some() {
+            return self.flow_estimate_for_stop_g().is_some();
+        }
+        estimates_cup_weight(self.active_beverage_type)
+            && self.shot_dose_g().is_some_and(|d| d.is_finite() && d > 0.0)
     }
 
     /// Clear the running scale-derived peaks (peak weight + final
@@ -1618,8 +1638,8 @@ impl CremaCore {
             max_time: self.max_shot_duration,
             volume_stop_with_scale: self.volume_stop_with_scale,
             limit_from_ml: self.limit_from_ml,
-            flow_estimate: self.flow_estimate_stop
-                && self.shot_dose_g().is_some_and(|d| d.is_finite() && d > 0.0),
+            flow_estimate: self.flow_estimate_stop && self.flow_estimate_producible(),
+            flow_estimate_latched: self.flow_leg_latched,
         };
         let refused = self
             .session
@@ -4233,16 +4253,29 @@ impl CremaCore {
             self.last_state,
             self.shot_started.is_some(),
         ) {
-            estimator.add(increment_ml, counts_toward_cup(info.state, info.substate));
+            // Gap-capped like the water counters: a dropped link can't count
+            // phantom water into the cup.
+            let ml = increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S);
+            estimator.add(ml, counts_toward_cup(info.state, info.substate));
         }
         let estimated_weight = self.flow_estimate_g();
+        let estimate_for_stop = self.flow_estimate_for_stop_g();
         self.poll_scale_watch(now, out);
         self.refresh_auto_stop_targets();
         let reason = self.auto_stop.as_mut().and_then(|f| {
             f.stop.on_sample(&sample, now, pour_ml).or_else(|| {
-                estimated_weight.and_then(|g| f.stop.on_flow_estimate(g, sample.group_flow, now))
+                estimate_for_stop.and_then(|g| f.stop.on_flow_estimate(g, sample.group_flow, now))
             })
         });
+        // Once the leg has stood in, it stays for the shot while a scale that
+        // connects since isn't trusted (`StopIntent::flow_estimate_latched`).
+        if self
+            .auto_stop
+            .as_ref()
+            .is_some_and(|f| f.legs == StopLegs::Espresso && f.stop.flow_weight().is_some())
+        {
+            self.flow_leg_latched = true;
+        }
         self.push_stop(reason, now, out);
         self.enforce_owed_stop(now, out);
         self.report_stop_targets(out);
@@ -6054,7 +6087,7 @@ impl CremaCore {
             .flow_weight
             .take()
             .map(|e| e.cup_g())
-            .filter(|_| final_weight.is_none() && !began_unseen);
+            .filter(|_| peak_weight.is_none() && final_weight.is_none() && !began_unseen);
         out.events.push(Event::ShotCompleted {
             duration: duration_ms,
             sample_count,
@@ -6230,6 +6263,7 @@ impl CremaCore {
                 // an espresso profile: the DE1's flow is the pump's estimate,
                 // poor at the low resistance of a pour-over, cleaning or
                 // calibration profile.
+                self.flow_leg_latched = false;
                 self.flow_weight = estimates_cup_weight(self.active_beverage_type)
                     .then(|| FlowWeightEstimator::new(self.shot_dose_g(), DECENZA_RETENTION))
                     .flatten();

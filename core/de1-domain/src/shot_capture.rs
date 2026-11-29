@@ -206,9 +206,12 @@ pub fn assemble_stored_shot(shot: CompletedShot, ctx: ShotCaptureContext) -> Opt
     }
     // An estimated stop is stored as `Weight`, which older builds parse,
     // flagged `stop_estimated` (`DESIGN.md` §3.5).
-    s.stop_estimated = shot.stop_reason == Some(StopReason::EstimatedWeight);
+    s.stop_estimated = matches!(
+        shot.stop_reason,
+        Some(StopReason::EstimatedWeight | StopReason::FlowEstimate)
+    );
     s.stop_reason = shot.stop_reason.map(|reason| match reason {
-        StopReason::EstimatedWeight => StopReason::Weight,
+        StopReason::EstimatedWeight | StopReason::FlowEstimate => StopReason::Weight,
         other => other,
     });
     s.stop_on_weight = Some(shot.stop_on_weight);

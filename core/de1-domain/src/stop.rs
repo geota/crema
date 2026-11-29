@@ -133,9 +133,14 @@ pub struct StopIntent {
     /// backstop always counts every ml.
     pub limit_from_ml: f32,
     /// The user opted in to stopping on the flow-estimated cup weight when
-    /// no scale is connected (`crate::flow_weight`), and the shot has a dose
-    /// to estimate from.
+    /// no scale is connected (`crate::flow_weight`), and the estimate can be
+    /// made: during a session, the session has one; before it, the profile
+    /// is an espresso one with a dose.
     pub flow_estimate: bool,
+    /// The flow-estimate leg already stood in this session: it stays while a
+    /// scale that connected since isn't trusted, so the volume limit doesn't
+    /// come back live past what the cup already holds.
+    pub flow_estimate_latched: bool,
 }
 
 /// The estimated leg (`DESIGN.md` §3.5): with the scale lost after flow
@@ -205,6 +210,10 @@ impl ResolvedLegs {
     }
 }
 
+/// How far the flow-estimate leg looks ahead along the DE1's flow: the stop's
+/// own lead and the DE1's reaction, with no scale lag.
+pub const FLOW_ESTIMATE_LEAD: Duration = STOP_WEIGHT_BEFORE.saturating_add(DE1_LAG);
+
 /// The weight row's note while the flow-estimate leg stands in for a scale.
 pub const FLOW_ESTIMATE_NOTE: &str = "No scale. Stopping on the flow estimate";
 
@@ -252,7 +261,9 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
     // Decenza counts its virtual scale as a scale for SAV
     // (`machinestate.cpp:1150-1154`).
     let flow_weight = intent.weight.filter(|_| {
-        intent.flow_estimate && ctx.authority == WeightAuthority::Refused(Blocked::NoScale)
+        intent.flow_estimate
+            && (ctx.authority == WeightAuthority::Refused(Blocked::NoScale)
+                || (intent.flow_estimate_latched && ctx.authority != WeightAuthority::Trusted))
     });
     let limit_live = intent.weight.is_none()
         || intent.volume_stop_with_scale
@@ -287,11 +298,14 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
         (Some(_), WeightAuthority::Lost(_)) => Some(ctx.refused.unwrap_or(Blocked::ScaleLost)),
         _ => None,
     };
+    // The flow estimate never takes every volume bound away: a stalled or
+    // missing estimate still meets the backstop (114 ml at 36 g).
+    let flow_backstop = flow_weight.map(|target| espresso_backstop_ml(intent.volume_limit, target));
     ResolvedLegs {
         weight,
         estimated,
         flow_weight,
-        volume: limit.or(backstop),
+        volume: limit.or(backstop).or(flow_backstop),
         max_time: intent.max_time,
         blocked,
     }
@@ -336,6 +350,12 @@ pub enum StopReason {
     /// the weight target by estimate (`DESIGN.md` §3.5). Never trains the drip
     /// model; a stored shot records it as `Weight` with `stop_estimated`.
     EstimatedWeight,
+    /// No scale was connected, and the cup weight estimated from the DE1's
+    /// flow reached the weight target (the opt-in flow-estimate leg,
+    /// `crate::flow_weight`). Like [`EstimatedWeight`](Self::EstimatedWeight),
+    /// never trains the drip model, and a stored shot records it as `Weight`
+    /// with `stop_estimated`.
+    FlowEstimate,
 }
 
 /// Why a session owes a stop.
@@ -534,10 +554,11 @@ impl AutoStop {
     }
 
     /// Judge the flow-estimated cup weight, grams, against the flow-estimate
-    /// leg. It looks ahead along the DE1's flow by the weight leg's legacy
-    /// lead, the water still on its way when the stop lands, and fires
-    /// [`StopReason::EstimatedWeight`]: a stored shot records it as `Weight`
-    /// with `stop_estimated`, and it never trains the drip model.
+    /// leg. It looks ahead along the DE1's flow by [`FLOW_ESTIMATE_LEAD`], the
+    /// water still on its way when the stop lands — no scale lag, as there is
+    /// no scale — and fires [`StopReason::FlowEstimate`]: a stored shot
+    /// records it as `Weight` with `stop_estimated`, and it never trains the
+    /// drip model.
     pub fn on_flow_estimate(
         &mut self,
         cup_g: f32,
@@ -548,10 +569,10 @@ impl AutoStop {
         if self.triggered || !self.is_armed(now) || !cup_g.is_finite() {
             return None;
         }
-        let ahead = flow_ml_s.max(0.0) * self.config.weight_lead.as_secs_f32();
+        let ahead = flow_ml_s.max(0.0) * FLOW_ESTIMATE_LEAD.as_secs_f32();
         if cup_g + ahead >= target - self.config.weight_offset {
             self.triggered = true;
-            return Some(StopReason::EstimatedWeight);
+            return Some(StopReason::FlowEstimate);
         }
         None
     }
@@ -1135,6 +1156,7 @@ mod tests {
             volume_stop_with_scale: false,
             limit_from_ml: 0.0,
             flow_estimate: false,
+            flow_estimate_latched: false,
         }
     }
 
@@ -1211,7 +1233,11 @@ mod tests {
         let l = legs(i, no_scale, false);
         assert_eq!(l.flow_weight, Some(36.0));
         assert_eq!(l.weight, None);
-        assert_eq!(l.volume, None, "the limit is off, as with a scale");
+        assert_eq!(
+            l.volume,
+            Some(espresso_backstop_ml(Some(36.0), 36.0)),
+            "the limit is off, as with a scale, and the backstop stays"
+        );
         assert_eq!(l.blocked, Some(Blocked::NoScale));
         assert_eq!(l.note(), Some(FLOW_ESTIMATE_NOTE));
         let racing = StopIntent {
@@ -1227,6 +1253,24 @@ mod tests {
         // A scale that is connected but quiet is not "no scale".
         let silent = legs(i, WeightAuthority::Refused(Blocked::ScaleSilent), false);
         assert_eq!(silent.flow_weight, None);
+        // ... unless the leg already stood in this session: a scale that
+        // connected since keeps it until the scale is trusted.
+        let latched = StopIntent {
+            flow_estimate_latched: true,
+            ..i
+        };
+        assert_eq!(
+            legs(latched, WeightAuthority::Pending, false).flow_weight,
+            Some(36.0)
+        );
+        assert_eq!(
+            legs(latched, WeightAuthority::Pending, false).volume,
+            l.volume
+        );
+        assert_eq!(
+            legs(latched, WeightAuthority::Trusted, false).flow_weight,
+            None
+        );
         assert_eq!(legs(i, WeightAuthority::Trusted, false).flow_weight, None);
         // No target, nothing to stop at.
         let none = StopIntent {
@@ -1251,10 +1295,12 @@ mod tests {
         assert_eq!(stop.on_flow_estimate(40.0, 2.0, ms(1000)), None, "no leg");
         stop.set_flow_weight(Some(36.0));
         assert_eq!(stop.on_flow_estimate(33.0, 2.0, ms(2000)), None);
-        // 34 g + 2 ml/s × 1 s reaches 36 g.
+        // The lead is the stop's and the DE1's, never the config's scale lag:
+        // 35.4 g + 2 ml/s × 0.25 s reaches 35.9 g, not 36 g.
+        assert_eq!(stop.on_flow_estimate(35.4, 2.0, ms(2500)), None);
         assert_eq!(
-            stop.on_flow_estimate(34.0, 2.0, ms(3000)),
-            Some(StopReason::EstimatedWeight)
+            stop.on_flow_estimate(35.5, 2.0, ms(3000)),
+            Some(StopReason::FlowEstimate)
         );
         assert_eq!(stop.on_flow_estimate(40.0, 2.0, ms(4000)), None);
     }

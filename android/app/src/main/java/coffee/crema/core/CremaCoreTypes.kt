@@ -6718,6 +6718,10 @@ enum class StartCheck(val string: String) {
 	/// off.
 	@SerialName("NoScale")
 	NoScale("NoScale"),
+	/// The shot stops on weight, no scale is connected, and the opt-in flow
+	/// estimate stops it instead.
+	@SerialName("FlowEstimate")
+	FlowEstimate("FlowEstimate"),
 	/// The pre-shot flush did not run (a group-head start).
 	@SerialName("PreFlushSkipped")
 	PreFlushSkipped("PreFlushSkipped"),
@@ -8722,6 +8726,13 @@ enum class StopReason(val string: String) {
 	/// model; a stored shot records it as `Weight` with `stop_estimated`.
 	@SerialName("EstimatedWeight")
 	EstimatedWeight("EstimatedWeight"),
+	/// No scale was connected, and the cup weight estimated from the DE1's
+	/// flow reached the weight target (the opt-in flow-estimate leg,
+	/// `crate::flow_weight`). Like [`EstimatedWeight`](Self::EstimatedWeight),
+	/// never trains the drip model, and a stored shot records it as `Weight`
+	/// with `stop_estimated`.
+	@SerialName("FlowEstimate")
+	FlowEstimate("FlowEstimate"),
 }
 
 /// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):

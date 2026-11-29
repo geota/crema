@@ -68,7 +68,7 @@
 	const stopped = $derived(
 		stopReason === StopReason.Weight
 			? 'Yield'
-			: stopReason === StopReason.EstimatedWeight
+			: stopReason === StopReason.EstimatedWeight || stopReason === StopReason.FlowEstimate
 				? 'Yield, on estimate'
 			: stopReason === StopReason.Volume
 				? 'Volume'
@@ -80,7 +80,9 @@
 	 *  wears on the stop-conditions rows (Android `stopIcon`); the word
 	 *  survives as the aria-label. */
 	const stoppedIcon = $derived(
-		stopReason === StopReason.Weight || stopReason === StopReason.EstimatedWeight
+		stopReason === StopReason.Weight ||
+		stopReason === StopReason.EstimatedWeight ||
+		stopReason === StopReason.FlowEstimate
 			? 'scales'
 			: stopReason === StopReason.Volume
 				? 'drop-half'
