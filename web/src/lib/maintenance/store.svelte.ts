@@ -33,7 +33,11 @@
  * key; obtain the singleton with {@link getMaintenanceStore}.
  */
 
-import type { MaintenanceState, MaintenanceReadout } from '#lib/core/crema-core.js';
+import type {
+	MaintenanceAction,
+	MaintenanceState,
+	MaintenanceReadout
+} from '#lib/core/crema-core.js';
 import {
 	followOtherTabs,
 	isJsonObject,
@@ -43,6 +47,7 @@ import {
 } from '#lib/utils/storage.js';
 import {
 	defaultMaintenanceState as wasmDefaultMaintenanceState,
+	maintenanceApply as wasmMaintenanceApply,
 	maintenanceReadout as wasmMaintenanceReadout
 } from '#lib/wasm/de1_wasm.js';
 
@@ -253,6 +258,54 @@ export class MaintenanceStore {
 	setCleanEnabled(on: boolean): void {
 		this.state = { ...this.state, cleanEnabled: on };
 		this.persist();
+	}
+
+	/** Apply one core edit (`de1_domain::maintenance_apply`, shared with Android). */
+	private apply(action: MaintenanceAction): void {
+		const out = wasmMaintenanceApply(JSON.stringify(this.state), JSON.stringify(action), Date.now());
+		this.state = JSON.parse(out) as MaintenanceState;
+		this.persist();
+	}
+
+	/**
+	 * A shot recorded here whose dose was ground (`ShotEffects.debit`): one
+	 * more shot for the shower screen, and the dose to its grinder's burrs.
+	 */
+	recordShot(grinderId: string | null, doseG: number | null): void {
+		this.apply({
+			type: 'shotRecorded',
+			content: { grinderId: grinderId ?? undefined, doseG: doseG ?? undefined }
+		});
+	}
+
+	/** Mark the shower screen and gasket cleaned — reset its shot and day counts. */
+	markScreenCleaned(): void {
+		this.apply({ type: 'screenCleaned' });
+	}
+
+	/** Set the shower-screen intervals (shots, days; the core clamps them). */
+	setScreenInterval(shots: number, days: number): void {
+		if (!Number.isFinite(shots) || !Number.isFinite(days)) return;
+		this.apply({ type: 'screenInterval', content: { shots: Math.round(shots), days: Math.round(days) } });
+	}
+
+	setScreenEnabled(on: boolean): void {
+		this.apply({ type: 'screenReminder', content: { enabled: on } });
+	}
+
+	/** Mark a grinder's burrs replaced — rebaseline its kilogram counter. */
+	markBurrsReplaced(grinderId: string): void {
+		this.apply({ type: 'burrsReplaced', content: { grinderId } });
+	}
+
+	/** Set a grinder's burr life, kg (the core clamps it). */
+	setBurrInterval(grinderId: string, kg: number): void {
+		if (!Number.isFinite(kg)) return;
+		this.apply({ type: 'burrInterval', content: { grinderId, kg } });
+	}
+
+	setBurrEnabled(grinderId: string, on: boolean): void {
+		this.apply({ type: 'burrReminder', content: { grinderId, enabled: on } });
 	}
 }
 

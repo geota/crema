@@ -24,6 +24,7 @@ import type { CaptureEntry } from '#lib/capture/index.js';
 import { getCaptureStore } from '#lib/capture/index.js';
 import { getBeanStore } from '#lib/bean/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
+import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import { autoSaveShotGrind, DEFAULT_GRIND_SCALE, formatGrind } from '#lib/bean/grinder.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
@@ -204,6 +205,7 @@ export function commitShotCompletion(
 		// the webhook run now; the row, its auto-save and uploads wait for
 		// the Undo.
 		const bagDebit = debitShotBag(beanId, dose, effects.debit);
+		countShotUpkeep(captured, dose, effects.debit);
 		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx.snapshot, ctx.fireWebhook);
 		// Freeze everything the undo needs — by the time the user taps it
 		// the active-shot store is cleared and a new shot may be underway.
@@ -247,6 +249,7 @@ export function commitShotCompletion(
 
 	if (record) {
 		getHistoryStore().setBagDebit(record.id, debitShotBag(beanId, dose, effects.debit));
+		countShotUpkeep(captured, dose, effects.debit);
 		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx.snapshot, ctx.fireWebhook);
 		if (effects.autoSave) autoSaveGrind(record);
 		// Visualizer push — fire-and-forget; recoverable failures land in the
@@ -277,6 +280,21 @@ export function commitShotCompletion(
 /** What a completed shot does (`de1_domain::shot_effects`, REVIEW-CORE M4). */
 export function shotEffects(input: ShotEffectsInput): ShotEffects {
 	return JSON.parse(shotEffectsJson(JSON.stringify(input))) as ShotEffects;
+}
+
+/**
+ * The shower-screen and burr counters (`de1_domain::maintenance_apply`): a
+ * shot whose dose was ground here counts once, its dose to the grinder it
+ * was recorded with — the same rule as the bag debit.
+ */
+function countShotUpkeep(
+	captured: Record<string, unknown> | null,
+	dose: number | null,
+	ground: boolean
+): void {
+	if (!ground || !captured) return;
+	const grinderId = typeof captured.grinderId === 'string' ? captured.grinderId : null;
+	getMaintenanceStore().recordShot(grinderId, dose);
 }
 
 /** The bag the core recorded on the shot (`bean.beanId`, frozen at shot start), or `null`. */
@@ -335,6 +353,7 @@ function commitFrozenShotsNow(runtime: AppRuntime | null): void {
 		done.push(id);
 		if (!record) continue;
 		getHistoryStore().setBagDebit(record.id, debitShotBag(shot.beanId, shot.dose, shot.live));
+		countShotUpkeep(shot.captured, shot.dose, shot.live);
 		if (shot.live) autoSaveGrind(record);
 		if (runtime) {
 			registerUploadBatch(record.id, autoUploadDestinations());

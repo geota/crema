@@ -47,6 +47,41 @@ fun MaintenanceReadout.descaleRow(m: MaintenanceState) = MaintenanceRowReadout(
     due = !descaleOk,
 )
 
+/** The shower screen and gasket: shots since, progress by whichever interval is nearer. */
+fun MaintenanceReadout.screenRow() = MaintenanceRowReadout(
+    note = "$screenSinceShots shots · $screenSinceDays days since last cleaned · every $screenIntervalShots shots or $screenIntervalDays days",
+    value = "$screenSinceShots",
+    unit = "shots",
+    pct = maxOf(
+        if (screenIntervalShots > 0u) screenSinceShots.toFloat() / screenIntervalShots.toFloat() else 0f,
+        if (screenIntervalDays > 0u) screenSinceDays.toFloat() / screenIntervalDays.toFloat() else 0f,
+    ),
+    due = !screenOk,
+)
+
+/** One owned grinder's burrs: its readout, or a fresh one for a grinder that
+ *  hasn't ground a shot here yet. */
+data class BurrRow(val grinderId: String, val name: String, val intervalKg: Double, val enabled: Boolean, val row: MaintenanceRowReadout)
+
+fun MaintenanceReadout?.burrRows(grinders: List<coffee.crema.core.Grinder>): List<BurrRow> = grinders.map { g ->
+    val b = this?.burrs?.firstOrNull { it.grinderId == g.id }
+    val since = b?.sinceKg ?: 0.0
+    val interval = b?.intervalKg ?: DEFAULT_BURR_INTERVAL_KG
+    BurrRow(
+        grinderId = g.id, name = g.name, intervalKg = interval, enabled = b?.enabled ?: true,
+        row = MaintenanceRowReadout(
+            note = "${fmt("%.1f", since)} kg of ${interval.toInt()} kg ground",
+            value = fmt("%.1f", since),
+            unit = "kg",
+            pct = ((b?.usedPercent ?: 0.0) / 100.0).toFloat(),
+            due = b?.ok == false,
+        ),
+    )
+}
+
+/** The core's burr-life default (`DEFAULT_BURR_INTERVAL_KG`), for a grinder with no counter yet. */
+const val DEFAULT_BURR_INTERVAL_KG = 450.0
+
 fun MaintenanceReadout.cleanRow(m: MaintenanceState) = MaintenanceRowReadout(
     // cleanSinceHours is a Long — interpolate, never %f.
     note = "$cleanSinceHours h since last clean · every ${m.cleanIntervalHours.toInt()} h",

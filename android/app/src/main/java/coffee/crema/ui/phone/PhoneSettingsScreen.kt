@@ -56,6 +56,9 @@ import coffee.crema.ui.gate
 import coffee.crema.ui.resetPreferencesTitle
 import coffee.crema.ui.phone.components.*
 import coffee.crema.ui.screens.cleanRow
+import coffee.crema.ui.screens.screenRow
+import coffee.crema.ui.screens.burrRows
+import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.screens.SettingsConfirmDialogs
 import coffee.crema.ui.screens.cpuBoardLabel
 import coffee.crema.ui.screens.rememberSettingsConfirmState
@@ -712,8 +715,29 @@ private fun WaterSection(
             pct = clean?.pct ?: 0f,
             due = clean?.due ?: false,
             onMarkDone = { vm.markCleaned() },
-            last = true,
         )
+        val screen = ro?.screenRow()
+        val burrs = ro.burrRows(ui.liveGrinders)
+        PMaintRow(
+            title = "Shower screen & gasket",
+            note = screen?.note ?: "Awaiting data.",
+            value = screen?.let { "${it.value} ${it.unit}" } ?: "—",
+            pct = screen?.pct ?: 0f,
+            due = screen?.due ?: false,
+            onMarkDone = { vm.markScreenCleaned() },
+            last = burrs.isEmpty(),
+        )
+        burrs.forEachIndexed { i, b ->
+            PMaintRow(
+                title = "Burrs · ${b.name}",
+                note = b.row.note,
+                value = "${b.row.value} ${b.row.unit}",
+                pct = b.row.pct,
+                due = b.row.due,
+                onMarkDone = { vm.markBurrsReplaced(b.grinderId) },
+                last = i == burrs.lastIndex,
+            )
+        }
     }
     SettingsGroup("Maintenance intervals") {
         val m2 = ui.maintenance
@@ -730,10 +754,31 @@ private fun WaterSection(
                 CremaStepper(value = m2.descaleIntervalLitres, unit = "L", step = 10.0, min = 10.0, max = 1000.0, fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, enabled = m2.descaleEnabled ?: true, onChange = { vm.setDescaleInterval(it) })
             }
         }
-        CremaSettingsRow("Clean cycle interval", "Hours of machine-on time between cleans.", last = true) {
+        CremaSettingsRow("Clean cycle interval", "Hours of machine-on time between cleans.") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CremaSwitch(checked = m2.cleanEnabled ?: true, onCheckedChange = { vm.setCleanReminderEnabled(it) })
                 CremaStepper(value = m2.cleanIntervalHours, unit = "h", step = 1.0, min = 1.0, max = 500.0, fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, enabled = m2.cleanEnabled ?: true, onChange = { vm.setCleanInterval(it) })
+            }
+        }
+        val ro2 = ui.maintenanceReadout
+        val burrs2 = ro2.burrRows(ui.liveGrinders)
+        if (ro2 != null) {
+            val shots = ro2.screenIntervalShots.toInt()
+            val days = ro2.screenIntervalDays.toInt()
+            CremaSettingsRow("Shower screen interval", "Shots or days, whichever comes first.", last = burrs2.isEmpty()) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CremaSwitch(checked = ro2.screenEnabled, onCheckedChange = { vm.setScreenReminderEnabled(it) })
+                    CremaStepper(value = shots.toDouble(), unit = "shots", step = 10.0, min = 5.0, max = 2000.0, fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, enabled = ro2.screenEnabled, onChange = { vm.setScreenInterval(it.toInt(), days) })
+                    CremaStepper(value = days.toDouble(), unit = "days", step = 1.0, min = 1.0, max = 365.0, fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, enabled = ro2.screenEnabled, onChange = { vm.setScreenInterval(shots, it.toInt()) })
+                }
+            }
+        }
+        burrs2.forEachIndexed { i, b ->
+            CremaSettingsRow("Burr life · ${b.name}", "Kilograms before new burrs are due.", last = i == burrs2.lastIndex) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CremaSwitch(checked = b.enabled, onCheckedChange = { vm.setBurrReminderEnabled(b.grinderId, it) })
+                    CremaStepper(value = b.intervalKg, unit = "kg", step = 10.0, min = 10.0, max = 5000.0, fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, enabled = b.enabled, onChange = { vm.setBurrInterval(b.grinderId, it) })
+                }
             }
         }
     }

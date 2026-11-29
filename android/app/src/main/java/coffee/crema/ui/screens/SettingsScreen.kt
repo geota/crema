@@ -1,6 +1,7 @@
 package coffee.crema.ui.screens
 
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.liveGrinders
 import kotlinx.coroutines.launch
 import coffee.crema.visualizer.pullWaitingLine
 import coffee.crema.ui.LiveReadouts
@@ -610,8 +611,33 @@ fun SettingsScreen(
                                 pct = clean?.pct ?: 0f,
                                 due = clean?.due ?: false,
                                 onMarkDone = { vm.markCleaned() },
-                                last = true,
                             )
+                            val screen = ro?.screenRow()
+                            val burrs = ro.burrRows(ui.liveGrinders)
+                            MaintenanceRow(
+                                icon = "drop",
+                                title = "Shower screen & gasket",
+                                note = screen?.note ?: "Awaiting data.",
+                                value = screen?.value ?: "—",
+                                unit = screen?.unit,
+                                pct = screen?.pct ?: 0f,
+                                due = screen?.due ?: false,
+                                onMarkDone = { vm.markScreenCleaned() },
+                                last = burrs.isEmpty(),
+                            )
+                            burrs.forEachIndexed { i, b ->
+                                MaintenanceRow(
+                                    icon = "coffee-bean",
+                                    title = "Burrs · ${b.name}",
+                                    note = b.row.note,
+                                    value = b.row.value,
+                                    unit = b.row.unit,
+                                    pct = b.row.pct,
+                                    due = b.row.due,
+                                    onMarkDone = { vm.markBurrsReplaced(b.grinderId) },
+                                    last = i == burrs.lastIndex,
+                                )
+                            }
                         }
                         // Maintenance intervals — REAL (persisted MaintenanceState;
                         // the Reminders readouts above recompute immediately). Web
@@ -644,7 +670,7 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            CremaSettingsRow("Clean cycle interval", "Hours of machine-on time between cleans.", last = true) {
+                            CremaSettingsRow("Clean cycle interval", "Hours of machine-on time between cleans.") {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                     CremaSwitch(checked = m2.cleanEnabled ?: true, onCheckedChange = { vm.setCleanReminderEnabled(it) })
                                     CremaStepper(
@@ -653,6 +679,42 @@ fun SettingsScreen(
                                         enabled = m2.cleanEnabled ?: true,
                                         onChange = { vm.setCleanInterval(it) },
                                     )
+                                }
+                            }
+                            val ro2 = ui.maintenanceReadout
+                            val burrs2 = ro2.burrRows(ui.liveGrinders)
+                            if (ro2 != null) {
+                                val shots = ro2.screenIntervalShots.toInt()
+                                val days = ro2.screenIntervalDays.toInt()
+                                CremaSettingsRow("Shower screen interval", "Clean the shower screen and gasket after this many shots or days, whichever comes first.", last = burrs2.isEmpty()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        CremaSwitch(checked = ro2.screenEnabled, onCheckedChange = { vm.setScreenReminderEnabled(it) })
+                                        CremaStepper(
+                                            value = shots.toDouble(), unit = "shots", step = 10.0, min = 5.0, max = 2000.0,
+                                            fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.Bare,
+                                            enabled = ro2.screenEnabled,
+                                            onChange = { vm.setScreenInterval(it.toInt(), days) },
+                                        )
+                                        CremaStepper(
+                                            value = days.toDouble(), unit = "days", step = 1.0, min = 1.0, max = 365.0,
+                                            fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.Bare,
+                                            enabled = ro2.screenEnabled,
+                                            onChange = { vm.setScreenInterval(shots, it.toInt()) },
+                                        )
+                                    }
+                                }
+                            }
+                            burrs2.forEachIndexed { i, b ->
+                                CremaSettingsRow("Burr life · ${b.name}", "Kilograms of coffee before new burrs are due. Steel burrs often last around 450 kg.", last = i == burrs2.lastIndex) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        CremaSwitch(checked = b.enabled, onCheckedChange = { vm.setBurrReminderEnabled(b.grinderId, it) })
+                                        CremaStepper(
+                                            value = b.intervalKg, unit = "kg", step = 10.0, min = 10.0, max = 5000.0,
+                                            fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.Bare,
+                                            enabled = b.enabled,
+                                            onChange = { vm.setBurrInterval(b.grinderId, it) },
+                                        )
+                                    }
                                 }
                             }
                         }

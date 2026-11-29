@@ -194,6 +194,14 @@ enum class Setting(
     FILTER_REMINDER(C, LOC, SettingStore.MAINTENANCE, "filterEnabled", NONE, null, false, listOf("$VM.setFilterReminderEnabled(Boolean)"), uiField = "maintenance"),
     DESCALE_REMINDER(C, LOC, SettingStore.MAINTENANCE, "descaleEnabled", NONE, null, false, listOf("$VM.setDescaleReminderEnabled(Boolean)"), uiField = "maintenance"),
     CLEAN_REMINDER(C, LOC, SettingStore.MAINTENANCE, "cleanEnabled", NONE, null, false, listOf("$VM.setCleanReminderEnabled(Boolean)"), uiField = "maintenance"),
+    SCREEN_INTERVAL_SHOTS(C, LOC, SettingStore.MAINTENANCE, "screenIntervalShots", NONE, null, false, listOf("$VM.setScreenInterval(Int, Int)"), uiField = "maintenance"),
+    SCREEN_INTERVAL_DAYS(C, LOC, SettingStore.MAINTENANCE, "screenIntervalDays", NONE, null, false, emptyList(), uiField = "maintenance"),
+    SCREEN_REMINDER(C, LOC, SettingStore.MAINTENANCE, "screenEnabled", NONE, null, false, listOf("$VM.setScreenReminderEnabled(Boolean)"), uiField = "maintenance"),
+    /** Each grinder's burr life and reminder switch, in its burr counter. */
+    BURR_INTERVALS(
+        C, LOC, SettingStore.MAINTENANCE, "burrs", NONE, null, false,
+        listOf("$VM.setBurrInterval(String, Double)", "$VM.setBurrReminderEnabled(String, Boolean)"), uiField = "maintenance",
+    ),
     VISUALIZER_AUTO_UPLOAD(
         C, LOC, SettingStore.VISUALIZER, "autoUpload", NONE, null, false,
         listOf(
@@ -249,6 +257,9 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "MaintenanceState.cleanAtMs" to "a timestamp",
     "MaintenanceState.filterAtMs" to "a timestamp",
     "MaintenanceState.descaleAtMs" to "a timestamp",
+    "MaintenanceState.shotCount" to "a counter",
+    "MaintenanceState.screenBaselineShots" to "a counter baseline",
+    "MaintenanceState.screenAtMs" to "a timestamp",
     // Decent account credentials and logs.
     "DecentState.email" to "account credential",
     "DecentState.token" to "account credential",
