@@ -216,6 +216,9 @@ class LibraryController(
      *  the hub as ordinary profile, grinder (with the hub's grinder name
      *  before the pick) and grind commands. */
     private val relaySelectionUndo: (change: coffee.crema.core.SelectionChange, grinderNameBefore: String?) -> Unit = { _, _ -> },
+    /** A shot recorded here whose dose was ground (`ShotEffects.debit`): the
+     *  shower-screen and burr counters ([MaintenanceController.recordShot]). */
+    private val onShotGround: (grinderId: String?, doseG: Float?) -> Unit = { _, _ -> },
 ) {
 
     // ── Persistence (controller-owned stores) ────────────────────────────────
@@ -3672,6 +3675,9 @@ class LibraryController(
             (s.mirroredProfile?.takeIf { it.id == id } ?: s.profiles.firstOrNull { it.id == id })?.dose
         }
         val bagDebit = debitShot(captured.bean?.beanId, dose, effects.debit)
+        // The same rule counts the shot for the shower screen and its dose for
+        // the grinder's burrs.
+        if (effects.debit) onShotGround(captured.grinderId, dose)
         val shot = captured.copy(bagDebitG = bagDebit)
         // Aborted-shot auto-discard (Decenza abortedshotclassifier.h:19-25,
         // validated over 882 shots): under 10 s of flow AND under 5 g in the

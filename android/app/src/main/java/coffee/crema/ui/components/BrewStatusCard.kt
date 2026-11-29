@@ -75,8 +75,8 @@ fun brewStatusOf(
     shotStartError?.let { return BrewStatus.StartBlocked(startBlockerDetail(it)) }
     val due = dueMaintenance(readout) - maintenanceDismissed
     if (due.isEmpty()) return null
-    // The web's wording and order: "Filter due, Descale due, Clean due".
-    val detail = MAINTENANCE_ORDER.filter { it in due }.joinToString(", ") { "${it.replaceFirstChar(Char::uppercase)} due" }
+    // The web's wording and order: "Filter due, Descale due, Clean due, Shower screen due, Burrs due".
+    val detail = MAINTENANCE_ORDER.filter { it in due }.joinToString(", ") { "${MAINTENANCE_LABEL.getValue(it)} due" }
     return BrewStatus.MaintenanceDue(detail, due)
 }
 
@@ -87,10 +87,15 @@ fun dueMaintenance(readout: MaintenanceReadout?): Set<String> {
         if (!readout.filterOk) add("filter")
         if (!readout.descaleOk) add("descale")
         if (!readout.cleanOk) add("clean")
+        if (!readout.screenOk) add("screen")
+        if (readout.burrs.any { !it.ok }) add("burrs")
     }
 }
 
-private val MAINTENANCE_ORDER = listOf("filter", "descale", "clean")
+private val MAINTENANCE_ORDER = listOf("filter", "descale", "clean", "screen", "burrs")
+private val MAINTENANCE_LABEL = mapOf(
+    "filter" to "Filter", "descale" to "Descale", "clean" to "Clean", "screen" to "Shower screen", "burrs" to "Burrs",
+)
 
 /**
  * A start refusal's reason as the card's detail line: the card's title already

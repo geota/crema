@@ -1875,7 +1875,9 @@
 	 * Re-derives the visible banner from the live readout minus this
 	 * set so a re-tripped counter after dismiss still surfaces.
 	 */
-	let maintDismissed = $state(new Set<'filter' | 'descale' | 'clean'>());
+	let maintDismissed = $state(new Set<'filter' | 'descale' | 'clean' | 'screen' | 'burrs'>());
+	/** Some tracked grinder's burrs are past their life. */
+	const burrsDue = $derived(maintReadout.burrs.some((b) => !b.ok));
 	/**
 	 * The subset of due categories the user has not dismissed this
 	 * session — joined into a comma-separated banner body. Empty string
@@ -1888,6 +1890,8 @@
 		if (!maintReadout.descaleOk && !maintDismissed.has('descale')) parts.push('Descale due');
 		if (!maintReadout.cleanOk && !maintDismissed.has('clean'))
 			parts.push('Clean due');
+		if (!maintReadout.screenOk && !maintDismissed.has('screen')) parts.push('Shower screen due');
+		if (burrsDue && !maintDismissed.has('burrs')) parts.push('Burrs due');
 		return parts.join(', ');
 	});
 	/** Dismiss every currently-due maintenance category for this session. */
@@ -1896,6 +1900,8 @@
 		if (!maintReadout.filterOk) next.add('filter');
 		if (!maintReadout.descaleOk) next.add('descale');
 		if (!maintReadout.cleanOk) next.add('clean');
+		if (!maintReadout.screenOk) next.add('screen');
+		if (burrsDue) next.add('burrs');
 		maintDismissed = next;
 	}
 	/** Route to Settings → Water & maintenance — the cards' canonical home. */

@@ -1314,6 +1314,44 @@ data class BrewTempRange (
 	val anchor: Float
 )
 
+/// One grinder's burr readout.
+@Serializable
+data class BurrReadout (
+	/// The grinder's library id.
+	val grinderId: String,
+	/// Kilograms ground since the last burr change.
+	val sinceKg: Double,
+	/// The resolved burr life, kg.
+	val intervalKg: Double,
+	/// Burr life used, 0–100 %.
+	val usedPercent: Double,
+	/// Whether the burrs are still inside their life (always `true` when the
+	/// reminder is off).
+	val ok: Boolean,
+	/// The resolved enable flag.
+	val enabled: Boolean,
+	/// Unix epoch ms of the last burr change, or of the first shot counted.
+	val changedAtMs: Long
+)
+
+/// One grinder's burr counter: like the filter's litres, a running total and
+/// the total at the last change.
+@Serializable
+data class BurrWear (
+	/// The grinder's library id ([`crate::grinder::Grinder::id`]).
+	val grinderId: String,
+	/// Grams of coffee ground through it, ever (since Crema started counting).
+	val groundG: Double,
+	/// `ground_g` at the last burr change.
+	val baselineG: Double,
+	/// Unix epoch ms of the last burr change, or of the first shot counted.
+	val changedAtMs: Long,
+	/// Burr life, kg. `None` = [`DEFAULT_BURR_INTERVAL_KG`].
+	val intervalKg: Double? = null,
+	/// Whether this grinder's reminder is armed. `None` means enabled.
+	val enabled: Boolean? = null
+)
+
 /// A recorded BLE session file, as the Android shell lists it.
 @Serializable
 data class CaptureSession (
@@ -4842,7 +4880,22 @@ data class MaintenanceReadout (
 	/// with no shell-side special-casing.
 	val filterEnabled: Boolean,
 	val descaleEnabled: Boolean,
-	val cleanEnabled: Boolean
+	val cleanEnabled: Boolean,
+	/// Espresso shots since the shower screen was last cleaned.
+	val screenSinceShots: UInt,
+	/// Whole days since the shower screen was last cleaned.
+	val screenSinceDays: UInt,
+	/// The resolved shower-screen intervals.
+	val screenIntervalShots: UInt,
+	val screenIntervalDays: UInt,
+	/// Unix epoch ms of the last shower-screen clean (resolved).
+	val screenAtMs: Long,
+	/// Whether neither shower-screen interval has passed (always `true` when
+	/// the reminder is off).
+	val screenOk: Boolean,
+	val screenEnabled: Boolean,
+	/// Each tracked grinder's burrs, in the order first counted.
+	val burrs: List<BurrReadout>
 )
 
 /// The persisted maintenance state — counters, baselines, and
@@ -4874,7 +4927,25 @@ data class MaintenanceState (
 	/// Whether the descale reminder is armed. `None` means enabled.
 	val descaleEnabled: Boolean? = null,
 	/// Whether the clean-cycle reminder is armed. `None` means enabled.
-	val cleanEnabled: Boolean? = null
+	val cleanEnabled: Boolean? = null,
+	/// Espresso shots recorded on this device, ever — the shower-screen
+	/// counter. `None` (a save from before the field) reads as 0.
+	val shotCount: UInt? = null,
+	/// `shot_count` at the last shower-screen clean. `None` reads as 0.
+	val screenBaselineShots: UInt? = null,
+	/// Unix epoch ms of the last shower-screen and gasket clean. `None` (a
+	/// save from before the field) reads as the filter's last change, the
+	/// nearest stamp the old save has.
+	val screenAtMs: Long? = null,
+	/// Shower-screen interval, shots. `None` = [`DEFAULT_SCREEN_INTERVAL_SHOTS`].
+	val screenIntervalShots: UInt? = null,
+	/// Shower-screen interval, days. `None` = [`DEFAULT_SCREEN_INTERVAL_DAYS`].
+	val screenIntervalDays: UInt? = null,
+	/// Whether the shower-screen reminder is armed. `None` means enabled.
+	val screenEnabled: Boolean? = null,
+	/// Burr wear, one entry per grinder that has ground a shot here (or had
+	/// its burrs or interval set). Empty on a save from before the field.
+	val burrs: List<BurrWear>? = null
 )
 
 /// Whether the migration's inputs were read (REVIEW-CORE H5). A shell
@@ -7776,6 +7847,91 @@ enum class MachineState(val string: String) {
 	/// the state display behind a decode error.
 	@SerialName("FwUpgrade")
 	FwUpgrade("FwUpgrade"),
+}
+
+/// Generated type representing the anonymous struct variant `ShotRecorded` of the `MaintenanceAction` Rust enum
+@Serializable
+data class MaintenanceActionShotRecordedInner (
+	/// The shot's grinder ([`crate::StoredShot::grinder_id`]), if any.
+	val grinderId: String? = null,
+	/// The shot's dose, grams, if known.
+	val doseG: Double? = null
+)
+
+/// Generated type representing the anonymous struct variant `ScreenInterval` of the `MaintenanceAction` Rust enum
+@Serializable
+data class MaintenanceActionScreenIntervalInner (
+	/// Shots.
+	val shots: UInt,
+	/// Days.
+	val days: UInt
+)
+
+/// Generated type representing the anonymous struct variant `ScreenReminder` of the `MaintenanceAction` Rust enum
+@Serializable
+data class MaintenanceActionScreenReminderInner (
+	/// Armed.
+	val enabled: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `BurrsReplaced` of the `MaintenanceAction` Rust enum
+@Serializable
+data class MaintenanceActionBurrsReplacedInner (
+	/// The grinder.
+	val grinderId: String
+)
+
+/// Generated type representing the anonymous struct variant `BurrInterval` of the `MaintenanceAction` Rust enum
+@Serializable
+data class MaintenanceActionBurrIntervalInner (
+	/// The grinder.
+	val grinderId: String,
+	/// Burr life, kg.
+	val kg: Double
+)
+
+/// Generated type representing the anonymous struct variant `BurrReminder` of the `MaintenanceAction` Rust enum
+@Serializable
+data class MaintenanceActionBurrReminderInner (
+	/// The grinder.
+	val grinderId: String,
+	/// Armed.
+	val enabled: Boolean
+)
+
+/// An edit to the maintenance state that both shells make the same way.
+@Serializable
+sealed class MaintenanceAction {
+	/// An espresso shot was recorded here and its dose ground
+	/// ([`ShotEffects::debit`](crate::ShotEffects::debit)): one more shot for
+	/// the shower screen, and the dose to its grinder's burrs.
+	@Serializable
+	@SerialName("shotRecorded")
+	data class ShotRecorded(val content: MaintenanceActionShotRecordedInner): MaintenanceAction()
+	/// The shower screen and gasket were cleaned now.
+	@Serializable
+	@SerialName("screenCleaned")
+	object ScreenCleaned: MaintenanceAction()
+	/// Set the shower-screen intervals.
+	@Serializable
+	@SerialName("screenInterval")
+	data class ScreenInterval(val content: MaintenanceActionScreenIntervalInner): MaintenanceAction()
+	/// Arm or disarm the shower-screen reminder.
+	@Serializable
+	@SerialName("screenReminder")
+	data class ScreenReminder(val content: MaintenanceActionScreenReminderInner): MaintenanceAction()
+	/// The grinder's burrs were replaced now.
+	@Serializable
+	@SerialName("burrsReplaced")
+	data class BurrsReplaced(val content: MaintenanceActionBurrsReplacedInner): MaintenanceAction()
+	/// Set the grinder's burr life, kg.
+	@Serializable
+	@SerialName("burrInterval")
+	data class BurrInterval(val content: MaintenanceActionBurrIntervalInner): MaintenanceAction()
+	/// Arm or disarm the grinder's burr reminder.
+	@Serializable
+	@SerialName("burrReminder")
+	data class BurrReminder(val content: MaintenanceActionBurrReminderInner): MaintenanceAction()
 }
 
 /// Why a held cold-maintenance request ended [`MaintenancePhase::Failed`] —

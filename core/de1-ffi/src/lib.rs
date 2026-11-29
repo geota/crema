@@ -3618,6 +3618,22 @@ pub fn maintenance_readout(state_json: String, now_ms: i64) -> Result<String, Cr
     de1_domain::maintenance_readout_json(&state_json, now_ms).map_err(crema_err)
 }
 
+/// Apply a `MaintenanceAction` (a recorded shot, a shower-screen clean, a
+/// burr change or interval) to the persisted state. See
+/// [`de1_domain::maintenance_apply_json`].
+///
+/// # Errors
+///
+/// The JSON error string when either input doesn't parse.
+#[uniffi::export]
+pub fn maintenance_apply(
+    state_json: String,
+    action_json: String,
+    now_ms: i64,
+) -> Result<String, CremaError> {
+    de1_domain::maintenance_apply_json(&state_json, &action_json, now_ms).map_err(crema_err)
+}
+
 /// Classify a DE1 firmware build (MMR `0x800010`; `None` = not read yet)
 /// against crema's known-builds table, as a JSON-encoded
 /// `FirmwareBuildReport`. See [`de1_domain::classify_firmware_build_json`].

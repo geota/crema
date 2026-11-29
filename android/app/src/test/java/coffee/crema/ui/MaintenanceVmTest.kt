@@ -60,4 +60,30 @@ class MaintenanceVmTest {
         assertEquals(counted, m.filterBaselineLitres)
         assertEquals(counted, m.totalLitres)
     }
+
+    @Test
+    fun `a ground shot counts for the screen and its grinder's burrs, and the marks reset them`() {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        VmHarness.awaitStartupLoaded(vm)
+        settle(vm)
+        val m = VmHarness.maintenance(vm)
+        m.recordShot("grinder:niche", 18f)
+        m.recordShot("grinder:niche", 20f)
+        m.recordShot(null, 18f)
+        settle(vm)
+        val r = vm.ui.value.maintenanceReadout!!
+        assertEquals(3u, r.screenSinceShots)
+        assertEquals("grinder:niche", r.burrs.single().grinderId)
+        assertEquals(0.038, r.burrs.single().sinceKg, 1e-6)
+
+        vm.setScreenInterval(5, 30)
+        vm.markBurrsReplaced("grinder:niche")
+        vm.markScreenCleaned()
+        settle(vm)
+        val after = vm.ui.value.maintenanceReadout!!
+        assertEquals(0u, after.screenSinceShots)
+        assertEquals(5u, after.screenIntervalShots)
+        assertEquals(0.0, after.burrs.single().sinceKg)
+    }
 }

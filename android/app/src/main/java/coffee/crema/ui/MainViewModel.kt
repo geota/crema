@@ -524,6 +524,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             change.grinderId?.let { to -> machine.execute(MachineCommand.SetActiveGrinder(to.value, to.value?.let { grinderName })) }
             change.grind?.value?.let { machine.execute(MachineCommand.SetGrind(it)) }
         },
+        onShotGround = { grinderId, dose -> maintenance.recordShot(grinderId, dose) },
     )
 
     // ── Guided brew sessions, recipes, custom methods and the Brew Log ────
@@ -3229,6 +3230,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Mark the water filter cleaned (rebaseline to the current total). */
     fun markFilterCleaned() = maintenance.markFilterCleaned()
+    fun markScreenCleaned() = maintenance.markScreenCleaned()
+    fun markBurrsReplaced(grinderId: String) = maintenance.markBurrsReplaced(grinderId)
 
     /** Mark a descale done (rebaseline to the current total). */
     fun markDescaled() = maintenance.markDescaled()
@@ -3377,6 +3380,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Set the water-filter capacity (litres). Persisted + readout recomputed. */
     fun setFilterCapacity(litres: Double) = maintenance.setFilterCapacity(litres)
+    fun setScreenInterval(shots: Int, days: Int) = maintenance.setScreenInterval(shots, days)
+    fun setScreenReminderEnabled(on: Boolean) = maintenance.setScreenReminderEnabled(on)
+    fun setBurrInterval(grinderId: String, kg: Double) = maintenance.setBurrInterval(grinderId, kg)
+    fun setBurrReminderEnabled(grinderId: String, on: Boolean) = maintenance.setBurrReminderEnabled(grinderId, on)
 
     /** Set the descale interval (litres). Persisted + readout recomputed. */
     fun setDescaleInterval(litres: Double) = maintenance.setDescaleInterval(litres)

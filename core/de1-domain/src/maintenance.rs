@@ -1,5 +1,7 @@
 //! Pure derivation of the Settings → Water maintenance readouts
-//! (filter capacity %, litres since descale, hours since clean).
+//! (filter capacity %, litres since descale, hours since clean, shots and
+//! days since the shower screen was cleaned, kilograms through each
+//! grinder's burrs).
 //!
 //! The DE1 has no cumulative water-volume counter; the shell integrates
 //! `group_flow × Δt` into a persisted `total_litres` field. From that
@@ -9,7 +11,23 @@
 //! cannot drift between web and Android.
 //!
 //! Persistence stays shell-side (the baselines, intervals, and
-//! v1→v2 migration are shell concerns); only the derivation moves.
+//! v1→v2 migration are shell concerns); only the derivation moves, with the
+//! shot counters and the shower-screen and burr edits
+//! ([`maintenance_apply`]), so both shells count a shot the same way.
+//!
+//! **Shower screen and group gasket.** Coffee oils and fines build up behind
+//! the screen and on the gasket with every shot, and between shots with time,
+//! so the reminder counts both: due after [`DEFAULT_SCREEN_INTERVAL_SHOTS`]
+//! espresso shots or [`DEFAULT_SCREEN_INTERVAL_DAYS`] days, whichever comes
+//! first. Crema's defaults, user-set.
+//!
+//! **Burrs.** Each grinder in the library counts the doses of the shots
+//! recorded with it ([`StoredShot::grinder_id`](crate::StoredShot::grinder_id))
+//! from the day Crema starts tracking it, and a "Burrs replaced" sets its
+//! baseline. Due after [`DEFAULT_BURR_INTERVAL_KG`], which follows the usual
+//! maker guidance for steel burrs (Baratza: about 1,000 lb, ~450 kg);
+//! user-set per grinder, since burr life differs widely by burr set and
+//! coffee.
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -52,6 +70,85 @@ pub struct MaintenanceState {
     /// Whether the clean-cycle reminder is armed. `None` means enabled.
     #[serde(default)]
     pub clean_enabled: Option<bool>,
+    /// Espresso shots recorded on this device, ever — the shower-screen
+    /// counter. `None` (a save from before the field) reads as 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot_count: Option<u32>,
+    /// `shot_count` at the last shower-screen clean. `None` reads as 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_baseline_shots: Option<u32>,
+    /// Unix epoch ms of the last shower-screen and gasket clean. `None` (a
+    /// save from before the field) reads as the filter's last change, the
+    /// nearest stamp the old save has.
+    #[typeshare(serialized_as = "Option<I64>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_at_ms: Option<i64>,
+    /// Shower-screen interval, shots. `None` = [`DEFAULT_SCREEN_INTERVAL_SHOTS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_interval_shots: Option<u32>,
+    /// Shower-screen interval, days. `None` = [`DEFAULT_SCREEN_INTERVAL_DAYS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_interval_days: Option<u32>,
+    /// Whether the shower-screen reminder is armed. `None` means enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_enabled: Option<bool>,
+    /// Burr wear, one entry per grinder that has ground a shot here (or had
+    /// its burrs or interval set). Empty on a save from before the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub burrs: Vec<BurrWear>,
+}
+
+/// One grinder's burr counter: like the filter's litres, a running total and
+/// the total at the last change.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BurrWear {
+    /// The grinder's library id ([`crate::grinder::Grinder::id`]).
+    pub grinder_id: String,
+    /// Grams of coffee ground through it, ever (since Crema started counting).
+    pub ground_g: f64,
+    /// `ground_g` at the last burr change.
+    pub baseline_g: f64,
+    /// Unix epoch ms of the last burr change, or of the first shot counted.
+    #[typeshare(serialized_as = "I64")]
+    pub changed_at_ms: i64,
+    /// Burr life, kg. `None` = [`DEFAULT_BURR_INTERVAL_KG`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_kg: Option<f64>,
+    /// Whether this grinder's reminder is armed. `None` means enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// Shower-screen default interval, shots.
+pub const DEFAULT_SCREEN_INTERVAL_SHOTS: u32 = 100;
+/// Shower-screen default interval, days.
+pub const DEFAULT_SCREEN_INTERVAL_DAYS: u32 = 30;
+/// Burr-life default, kg (steel burrs, maker guidance; see the module docs).
+pub const DEFAULT_BURR_INTERVAL_KG: f64 = 450.0;
+
+/// One grinder's burr readout.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BurrReadout {
+    /// The grinder's library id.
+    pub grinder_id: String,
+    /// Kilograms ground since the last burr change.
+    pub since_kg: f64,
+    /// The resolved burr life, kg.
+    pub interval_kg: f64,
+    /// Burr life used, 0–100 %.
+    pub used_percent: f64,
+    /// Whether the burrs are still inside their life (always `true` when the
+    /// reminder is off).
+    pub ok: bool,
+    /// The resolved enable flag.
+    pub enabled: bool,
+    /// Unix epoch ms of the last burr change, or of the first shot counted.
+    #[typeshare(serialized_as = "I64")]
+    pub changed_at_ms: i64,
 }
 
 /// A derived maintenance readout — counters, percentages, and due/ok
@@ -83,6 +180,22 @@ pub struct MaintenanceReadout {
     pub filter_enabled: bool,
     pub descale_enabled: bool,
     pub clean_enabled: bool,
+    /// Espresso shots since the shower screen was last cleaned.
+    pub screen_since_shots: u32,
+    /// Whole days since the shower screen was last cleaned.
+    pub screen_since_days: u32,
+    /// The resolved shower-screen intervals.
+    pub screen_interval_shots: u32,
+    pub screen_interval_days: u32,
+    /// Unix epoch ms of the last shower-screen clean (resolved).
+    #[typeshare(serialized_as = "I64")]
+    pub screen_at_ms: i64,
+    /// Whether neither shower-screen interval has passed (always `true` when
+    /// the reminder is off).
+    pub screen_ok: bool,
+    pub screen_enabled: bool,
+    /// Each tracked grinder's burrs, in the order first counted.
+    pub burrs: Vec<BurrReadout>,
 }
 
 /// Group flow is integrated over at most this many seconds per telemetry
@@ -121,8 +234,167 @@ impl MaintenanceState {
             filter_enabled: None,
             descale_enabled: None,
             clean_enabled: None,
+            shot_count: None,
+            screen_baseline_shots: None,
+            screen_at_ms: Some(now_ms),
+            screen_interval_shots: None,
+            screen_interval_days: None,
+            screen_enabled: None,
+            burrs: Vec::new(),
         }
     }
+
+    /// The burr counter for `grinder_id`, created at `now_ms` if new.
+    fn burrs_mut(&mut self, grinder_id: &str, now_ms: i64) -> &mut BurrWear {
+        let i = match self.burrs.iter().position(|b| b.grinder_id == grinder_id) {
+            Some(i) => i,
+            None => {
+                self.burrs.push(BurrWear {
+                    grinder_id: grinder_id.to_owned(),
+                    ground_g: 0.0,
+                    baseline_g: 0.0,
+                    changed_at_ms: now_ms,
+                    interval_kg: None,
+                    enabled: None,
+                });
+                self.burrs.len() - 1
+            }
+        };
+        &mut self.burrs[i]
+    }
+}
+
+/// An edit to the maintenance state that both shells make the same way.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content", rename_all = "camelCase")]
+pub enum MaintenanceAction {
+    /// An espresso shot was recorded here and its dose ground
+    /// ([`ShotEffects::debit`](crate::ShotEffects::debit)): one more shot for
+    /// the shower screen, and the dose to its grinder's burrs.
+    #[serde(rename_all = "camelCase")]
+    ShotRecorded {
+        /// The shot's grinder ([`crate::StoredShot::grinder_id`]), if any.
+        grinder_id: Option<String>,
+        /// The shot's dose, grams, if known.
+        dose_g: Option<f64>,
+    },
+    /// The shower screen and gasket were cleaned now.
+    ScreenCleaned,
+    /// Set the shower-screen intervals.
+    ScreenInterval {
+        /// Shots.
+        shots: u32,
+        /// Days.
+        days: u32,
+    },
+    /// Arm or disarm the shower-screen reminder.
+    ScreenReminder {
+        /// Armed.
+        enabled: bool,
+    },
+    /// The grinder's burrs were replaced now.
+    #[serde(rename_all = "camelCase")]
+    BurrsReplaced {
+        /// The grinder.
+        grinder_id: String,
+    },
+    /// Set the grinder's burr life, kg.
+    #[serde(rename_all = "camelCase")]
+    BurrInterval {
+        /// The grinder.
+        grinder_id: String,
+        /// Burr life, kg.
+        kg: f64,
+    },
+    /// Arm or disarm the grinder's burr reminder.
+    #[serde(rename_all = "camelCase")]
+    BurrReminder {
+        /// The grinder.
+        grinder_id: String,
+        /// Armed.
+        enabled: bool,
+    },
+}
+
+/// The shower-screen interval bounds: shots, days.
+pub const SCREEN_INTERVAL_SHOTS_RANGE: (u32, u32) = (5, 2000);
+/// See [`SCREEN_INTERVAL_SHOTS_RANGE`].
+pub const SCREEN_INTERVAL_DAYS_RANGE: (u32, u32) = (1, 365);
+/// The burr-life bounds, kg.
+pub const BURR_INTERVAL_KG_RANGE: (f64, f64) = (10.0, 5000.0);
+
+/// Apply `action` at `now_ms`. Bad inputs (a blank grinder id, a
+/// non-finite or non-positive dose) change nothing; intervals are clamped to
+/// their ranges.
+#[must_use]
+pub fn maintenance_apply(
+    mut state: MaintenanceState,
+    action: &MaintenanceAction,
+    now_ms: i64,
+) -> MaintenanceState {
+    let grinder = |id: &str| {
+        Some(id.trim())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    };
+    match action {
+        MaintenanceAction::ShotRecorded { grinder_id, dose_g } => {
+            state.shot_count = Some(state.shot_count.unwrap_or(0).saturating_add(1));
+            let dose = dose_g.filter(|d| d.is_finite() && *d > 0.0);
+            if let (Some(id), Some(dose)) = (grinder_id.as_deref().and_then(grinder), dose) {
+                state.burrs_mut(&id, now_ms).ground_g += dose;
+            }
+        }
+        MaintenanceAction::ScreenCleaned => {
+            state.screen_baseline_shots = state.shot_count;
+            state.screen_at_ms = Some(now_ms);
+        }
+        MaintenanceAction::ScreenInterval { shots, days } => {
+            let (s_lo, s_hi) = SCREEN_INTERVAL_SHOTS_RANGE;
+            let (d_lo, d_hi) = SCREEN_INTERVAL_DAYS_RANGE;
+            state.screen_interval_shots = Some((*shots).clamp(s_lo, s_hi));
+            state.screen_interval_days = Some((*days).clamp(d_lo, d_hi));
+        }
+        MaintenanceAction::ScreenReminder { enabled } => state.screen_enabled = Some(*enabled),
+        MaintenanceAction::BurrsReplaced { grinder_id } => {
+            if let Some(id) = grinder(grinder_id) {
+                let b = state.burrs_mut(&id, now_ms);
+                b.baseline_g = b.ground_g;
+                b.changed_at_ms = now_ms;
+            }
+        }
+        MaintenanceAction::BurrInterval { grinder_id, kg } => {
+            if let (Some(id), true) = (grinder(grinder_id), kg.is_finite()) {
+                let (lo, hi) = BURR_INTERVAL_KG_RANGE;
+                state.burrs_mut(&id, now_ms).interval_kg = Some(kg.clamp(lo, hi));
+            }
+        }
+        MaintenanceAction::BurrReminder {
+            grinder_id,
+            enabled,
+        } => {
+            if let Some(id) = grinder(grinder_id) {
+                state.burrs_mut(&id, now_ms).enabled = Some(*enabled);
+            }
+        }
+    }
+    state
+}
+
+/// [`maintenance_apply`] as JSON in and out — the FFI / wasm boundary.
+///
+/// # Errors
+///
+/// The JSON error string when either input doesn't parse.
+pub fn maintenance_apply_json(
+    state_json: &str,
+    action_json: &str,
+    now_ms: i64,
+) -> Result<String, String> {
+    let state: MaintenanceState = serde_json::from_str(state_json).map_err(|e| e.to_string())?;
+    let action: MaintenanceAction = serde_json::from_str(action_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&maintenance_apply(state, &action, now_ms)).map_err(|e| e.to_string())
 }
 
 /// [`MaintenanceState::default_at`] as JSON — the FFI / wasm boundary shape.
@@ -155,6 +427,39 @@ pub fn maintenance_readout(state: &MaintenanceState, now_ms: i64) -> Maintenance
     let filter_enabled = state.filter_enabled.unwrap_or(true);
     let descale_enabled = state.descale_enabled.unwrap_or(true);
     let clean_enabled = state.clean_enabled.unwrap_or(true);
+    let shots = state.shot_count.unwrap_or(0);
+    let screen_since_shots = shots.saturating_sub(state.screen_baseline_shots.unwrap_or(0));
+    let screen_at_ms = state.screen_at_ms.unwrap_or(state.filter_at_ms);
+    let screen_since_days =
+        u32::try_from(now_ms.saturating_sub(screen_at_ms).max(0) / 86_400_000).unwrap_or(u32::MAX);
+    let screen_interval_shots = state
+        .screen_interval_shots
+        .unwrap_or(DEFAULT_SCREEN_INTERVAL_SHOTS);
+    let screen_interval_days = state
+        .screen_interval_days
+        .unwrap_or(DEFAULT_SCREEN_INTERVAL_DAYS);
+    let screen_enabled = state.screen_enabled.unwrap_or(true);
+    let burrs = state
+        .burrs
+        .iter()
+        .map(|b| {
+            let since_kg = (b.ground_g - b.baseline_g).max(0.0) / 1000.0;
+            let interval_kg = b
+                .interval_kg
+                .filter(|kg| kg.is_finite() && *kg > 0.0)
+                .unwrap_or(DEFAULT_BURR_INTERVAL_KG);
+            let enabled = b.enabled.unwrap_or(true);
+            BurrReadout {
+                grinder_id: b.grinder_id.clone(),
+                since_kg,
+                interval_kg,
+                used_percent: (since_kg / interval_kg * 100.0).clamp(0.0, 100.0),
+                ok: !enabled || since_kg < interval_kg,
+                enabled,
+                changed_at_ms: b.changed_at_ms,
+            }
+        })
+        .collect();
     MaintenanceReadout {
         filter_used_litres,
         filter_percent,
@@ -166,6 +471,16 @@ pub fn maintenance_readout(state: &MaintenanceState, now_ms: i64) -> Maintenance
         filter_enabled,
         descale_enabled,
         clean_enabled,
+        screen_since_shots,
+        screen_since_days,
+        screen_interval_shots,
+        screen_interval_days,
+        screen_at_ms,
+        screen_ok: !screen_enabled
+            || (screen_since_shots < screen_interval_shots
+                && screen_since_days < screen_interval_days),
+        screen_enabled,
+        burrs,
     }
 }
 
@@ -228,7 +543,158 @@ mod tests {
             filter_enabled: None,
             descale_enabled: None,
             clean_enabled: None,
+            shot_count: None,
+            screen_baseline_shots: None,
+            screen_at_ms: Some(1_700_000_000_000),
+            screen_interval_shots: None,
+            screen_interval_days: None,
+            screen_enabled: None,
+            burrs: Vec::new(),
         }
+    }
+
+    const NOW: i64 = 1_700_000_000_000;
+    const DAY: i64 = 86_400_000;
+
+    fn shot(grinder: Option<&str>, dose: Option<f64>) -> MaintenanceAction {
+        MaintenanceAction::ShotRecorded {
+            grinder_id: grinder.map(str::to_owned),
+            dose_g: dose,
+        }
+    }
+
+    #[test]
+    fn the_screen_is_due_after_its_shots_or_its_days_whichever_first() {
+        let mut s = fresh_state();
+        for _ in 0..99 {
+            s = maintenance_apply(s, &shot(None, None), NOW);
+        }
+        let r = maintenance_readout(&s, NOW);
+        assert_eq!(r.screen_since_shots, 99);
+        assert!(r.screen_ok);
+        s = maintenance_apply(s, &shot(None, None), NOW);
+        assert!(!maintenance_readout(&s, NOW).screen_ok, "100 shots");
+        s = maintenance_apply(s, &MaintenanceAction::ScreenCleaned, NOW + DAY);
+        let r = maintenance_readout(&s, NOW + DAY);
+        assert_eq!((r.screen_since_shots, r.screen_since_days), (0, 0));
+        assert!(r.screen_ok);
+        let r = maintenance_readout(&s, NOW + 31 * DAY);
+        assert_eq!(r.screen_since_days, 30);
+        assert!(!r.screen_ok, "30 days");
+        s = maintenance_apply(
+            s,
+            &MaintenanceAction::ScreenReminder { enabled: false },
+            NOW,
+        );
+        assert!(maintenance_readout(&s, NOW + 31 * DAY).screen_ok, "off");
+    }
+
+    #[test]
+    fn screen_intervals_are_clamped() {
+        let s = maintenance_apply(
+            fresh_state(),
+            &MaintenanceAction::ScreenInterval {
+                shots: 0,
+                days: 999,
+            },
+            NOW,
+        );
+        assert_eq!(s.screen_interval_shots, Some(5));
+        assert_eq!(s.screen_interval_days, Some(365));
+    }
+
+    #[test]
+    fn each_grinder_counts_its_own_doses_until_its_burrs_are_replaced() {
+        let mut s = fresh_state();
+        s = maintenance_apply(s, &shot(Some("grinder:niche"), Some(18.0)), NOW);
+        s = maintenance_apply(s, &shot(Some("grinder:niche"), Some(20.0)), NOW);
+        s = maintenance_apply(s, &shot(Some("grinder:df64"), Some(15.0)), NOW);
+        // No grinder, no dose, a bad dose: counted for the screen only.
+        s = maintenance_apply(s, &shot(None, Some(18.0)), NOW);
+        s = maintenance_apply(s, &shot(Some("grinder:niche"), None), NOW);
+        s = maintenance_apply(s, &shot(Some("grinder:niche"), Some(f64::NAN)), NOW);
+        s = maintenance_apply(s, &shot(Some("  "), Some(18.0)), NOW);
+        assert_eq!(s.shot_count, Some(7));
+        let r = maintenance_readout(&s, NOW);
+        assert_eq!(r.burrs.len(), 2);
+        assert_eq!(r.burrs[0].grinder_id, "grinder:niche");
+        assert!((r.burrs[0].since_kg - 0.038).abs() < 1e-9);
+        assert!((r.burrs[1].since_kg - 0.015).abs() < 1e-9);
+        assert!((r.burrs[0].interval_kg - DEFAULT_BURR_INTERVAL_KG).abs() < f64::EPSILON);
+        assert!(r.burrs[0].ok);
+        s = maintenance_apply(
+            s,
+            &MaintenanceAction::BurrsReplaced {
+                grinder_id: "grinder:niche".into(),
+            },
+            NOW + DAY,
+        );
+        let r = maintenance_readout(&s, NOW + DAY);
+        assert_eq!(r.burrs[0].since_kg, 0.0);
+        assert_eq!(r.burrs[0].changed_at_ms, NOW + DAY);
+        assert!(
+            (r.burrs[1].since_kg - 0.015).abs() < 1e-9,
+            "the other's own"
+        );
+    }
+
+    #[test]
+    fn burrs_are_due_past_their_life_unless_off() {
+        let mut s = maintenance_apply(
+            fresh_state(),
+            &MaintenanceAction::BurrInterval {
+                grinder_id: "g".into(),
+                kg: 0.0,
+            },
+            NOW,
+        );
+        assert_eq!(s.burrs[0].interval_kg, Some(10.0), "clamped");
+        for _ in 0..500 {
+            s = maintenance_apply(s, &shot(Some("g"), Some(20.0)), NOW);
+        }
+        let r = maintenance_readout(&s, NOW);
+        assert!((r.burrs[0].since_kg - 10.0).abs() < 1e-9);
+        assert_eq!(r.burrs[0].used_percent, 100.0);
+        assert!(!r.burrs[0].ok);
+        s = maintenance_apply(
+            s,
+            &MaintenanceAction::BurrReminder {
+                grinder_id: "g".into(),
+                enabled: false,
+            },
+            NOW,
+        );
+        assert!(maintenance_readout(&s, NOW).burrs[0].ok);
+    }
+
+    #[test]
+    fn a_save_from_before_the_screen_and_burrs_reads_as_never_counted() {
+        let legacy = r#"{"totalLitres":10.0,"filterBaselineLitres":0.0,
+            "descaleBaselineLitres":0.0,"cleanAtMs":0,"filterAtMs":5,
+            "descaleAtMs":0,"filterCapacityLitres":50.0,
+            "descaleIntervalLitres":120.0,"cleanIntervalHours":48.0}"#;
+        let s: MaintenanceState = serde_json::from_str(legacy).unwrap();
+        let r = maintenance_readout(&s, 5);
+        assert_eq!(r.screen_since_shots, 0);
+        assert_eq!(r.screen_at_ms, 5, "the filter's stamp");
+        assert!(r.burrs.is_empty());
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(
+            !json.contains("burrs") && !json.contains("screen"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn the_apply_adapter_reads_the_shells_json() {
+        let state = serde_json::to_string(&fresh_state()).unwrap();
+        let action = r#"{"type":"shotRecorded","content":{"grinderId":"g","doseG":18}}"#;
+        let out = maintenance_apply_json(&state, action, NOW).unwrap();
+        let s: MaintenanceState = serde_json::from_str(&out).unwrap();
+        assert_eq!(s.shot_count, Some(1));
+        assert!((s.burrs[0].ground_g - 18.0).abs() < f64::EPSILON);
+        assert!(maintenance_apply_json(&state, r#"{"type":"screenCleaned"}"#, NOW).is_ok());
+        assert!(maintenance_apply_json(&state, "{}", NOW).is_err());
     }
 
     #[test]
