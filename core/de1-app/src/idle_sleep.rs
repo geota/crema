@@ -127,7 +127,6 @@ impl CremaCore {
                 )
             })
             || self.maintenance.is_some()
-            || self.schedule_keep_awake
     }
 
     /// The Bengle firmware's own inactivity timeout, set to the same minutes

@@ -44,11 +44,26 @@
 		{ iso: 7, label: 'S' }
 	];
 	const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+	/** A wake always ends in sleep (decision B1-sleep): after its last use,
+	 *  30 min by default, and by its cap, 2 h by default. Unset = the default. */
+	const afterUseOptions = [
+		{ value: '15', label: 'Sleep 15 min after use' },
+		{ value: '', label: 'Sleep 30 min after use' },
+		{ value: '60', label: 'Sleep 1 h after use' },
+		{ value: '90', label: 'Sleep 90 min after use' }
+	];
+	const capOptions = [
+		{ value: '60', label: 'at most 1 h' },
+		{ value: '', label: 'at most 2 h' },
+		{ value: '180', label: 'at most 3 h' },
+		{ value: '240', label: 'at most 4 h' }
+	];
+	/** A Bengle's own firmware window, ending sooner at the next sleep. */
 	const keepAwakeOptions = [
-		{ value: '', label: 'Awake 4 h' },
-		{ value: '30', label: 'Awake 30 min' },
-		{ value: '60', label: 'Awake 1 h' },
-		{ value: '120', label: 'Awake 2 h' }
+		{ value: '', label: 'Bengle awake 4 h' },
+		{ value: '30', label: 'Bengle awake 30 min' },
+		{ value: '60', label: 'Bengle awake 1 h' },
+		{ value: '120', label: 'Bengle awake 2 h' }
 	];
 	const afterShotOptions = [
 		{ value: '', label: 'Off' },
@@ -85,7 +100,7 @@
 		<StToggle on={current.enabled} onChange={(v) => set({ enabled: v })} label="Wake and sleep on a schedule" />
 	</div>
 	<p class="sched-note">
-		Works while Crema is open in this tab.{#if isBengle}
+		Works while Crema is open in this tab. Each wake sleeps the machine again after use.{#if isBengle}
 			This Bengle also keeps the wake times itself, so it wakes with Crema closed.{/if} A wake never changes the
 		selected profile.
 	</p>
@@ -117,10 +132,22 @@
 				{/each}
 			</div>
 			<StSelect
-				value={w.keepAwakeMin != null ? String(w.keepAwakeMin) : ''}
-				options={keepAwakeOptions}
-				onChange={(v) => setWake(i, { keepAwakeMin: v ? Number(v) : undefined })}
+				value={w.sleepAfterUseMin != null && w.sleepAfterUseMin !== 30 ? String(w.sleepAfterUseMin) : ''}
+				options={afterUseOptions}
+				onChange={(v) => setWake(i, { sleepAfterUseMin: v ? Number(v) : undefined })}
 			/>
+			<StSelect
+				value={w.sleepCapMin != null && w.sleepCapMin !== 120 ? String(w.sleepCapMin) : ''}
+				options={capOptions}
+				onChange={(v) => setWake(i, { sleepCapMin: v ? Number(v) : undefined })}
+			/>
+			{#if isBengle}
+				<StSelect
+					value={w.keepAwakeMin != null ? String(w.keepAwakeMin) : ''}
+					options={keepAwakeOptions}
+					onChange={(v) => setWake(i, { keepAwakeMin: v ? Number(v) : undefined })}
+				/>
+			{/if}
 			<StToggle on={w.enabled} onChange={(v) => setWake(i, { enabled: v })} label="Wake time on" />
 			<button type="button" class="st-btn st-btn-secondary" onclick={() => set({ wakes: current.wakes.filter((_, j) => j !== i) })}>
 				Remove

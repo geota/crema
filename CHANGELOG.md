@@ -10,13 +10,14 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **Scheduled wake and sleep** — Settings → Machine → Machine sleep gets a
-  schedule: wake times on the days you pick (each kept awake 30 min to 4 h),
-  sleep times, and "Sleep after the last shot". It works while Crema is open
-  or kept connected in the background: on Android an exact alarm wakes it on
-  time (allow "Alarms & reminders"; without it, only while Crema is open), on
-  the web only while the tab is open. A wake uses the machine's scheduled
-  wake (SchedIdle) on firmware 1293 and later, and a scheduled sleep ends the
-  wake's keep-awake. A Bengle also gets the
+  schedule: wake times on the days you pick, sleep times, and "Sleep after
+  the last shot". Every wake ends in sleep: 30 min after the machine's last
+  use (or after the wake, if it isn't used), and 2 h after it at most, both
+  set per wake. It works while Crema is open
+  or, on Android, kept connected in the background while plugged in; on the
+  web only while the tab is open. A wake uses the machine's scheduled
+  wake (SchedIdle) on firmware 1293 and later. On a remote it reads "Set on
+  the machine's device". A Bengle also gets the
   wake times as its own firmware wake windows, so it wakes with Crema closed.
   A wake never changes the selected profile. A backup carries the schedule.
   Android and web.

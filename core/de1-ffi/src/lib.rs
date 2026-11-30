@@ -3636,22 +3636,6 @@ pub fn import_beanconqueror_json(
     de1_domain::import_beanconqueror_json(&merged_main_json, now_unix_ms).map_err(crema_err)
 }
 
-/// The next local time a scheduled wake or sleep comes, local ms, or `null`:
-/// what the Android alarm is set for. See
-/// [`de1_domain::wake_schedule::next_schedule_local_ms`].
-///
-/// # Errors
-///
-/// The JSON error string when the schedule doesn't parse.
-#[uniffi::export]
-pub fn next_schedule_local_ms(
-    schedule_json: String,
-    local_ms: i64,
-) -> Result<Option<i64>, CremaError> {
-    de1_domain::wake_schedule::next_schedule_local_ms_json(&schedule_json, local_ms)
-        .map_err(crema_err)
-}
-
 /// Derive the maintenance readout (filter capacity %, litres since
 /// descale, hours since clean) from the persisted state. See
 /// [`de1_domain::maintenance_readout_json`].

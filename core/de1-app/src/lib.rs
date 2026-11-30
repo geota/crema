@@ -1061,8 +1061,6 @@ pub struct CremaCore {
     /// A due wake waiting for the link or the machine's state, until this
     /// local time.
     schedule_pending_wake_until: Option<i64>,
-    /// A wake's keep-awake window is open: pins the idle-sleep countdown.
-    schedule_keep_awake: bool,
     /// The last shot's end on the core's clock, for the after-shot sleep,
     /// until the next schedule tick hands it to the runner.
     schedule_shot_ended: Option<Duration>,
@@ -1308,7 +1306,6 @@ impl CremaCore {
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
             schedule_pending_wake_until: None,
-            schedule_keep_awake: false,
             schedule_shot_ended: None,
             schedule_pending_sleep_until: None,
             schedule_activity_at: None,

@@ -45,12 +45,6 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Guided-brew cue vibration (issue #10): a normal permission, no prompt. -->
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Scheduled wake / sleep (ui/ScheduleAlarm.kt): an on-time alarm while
-         Crema runs in the background. Android 14+ denies it by default; the
-         user can allow it in Settings → Apps → Alarms & reminders, and without
-         it the schedule runs only while Crema is open. USE_EXACT_ALARM is not
-         declared: Play reserves it for alarm-clock and calendar apps. -->
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <!-- Companion-device presence (optional, user-approved per device): the
          system watches for an associated DE1 / scale and binds
@@ -124,16 +118,6 @@
              — the only signal the platform offers for "quit" (backgrounding
              delivers onStop; a swipe delivers nothing to activities). The
              handler puts an idle DE1 to sleep before the process goes. -->
-        <!-- The scheduled wake / sleep's alarm: pings a running Crema only; and
-             the exact-alarm permission changing, to re-arm. -->
-        <receiver
-            android:name=".ui.ScheduleAlarmReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
-            </intent-filter>
-        </receiver>
-
         <service
             android:name=".ui.QuitSleepService"
             android:exported="false" />

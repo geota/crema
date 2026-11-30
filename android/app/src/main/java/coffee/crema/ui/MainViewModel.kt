@@ -1094,21 +1094,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.value.machineSchedule ?: coffee.crema.core.MachineSchedule(enabled = false),
             )
         },
-        armScheduleAlarm = { schedule ->
-            val next = runCatching { coffee.crema.core.nextScheduleLocalMs(schedule, ScheduleAlarm.localNowMs()) }.getOrNull()
-            val exact = ScheduleAlarm.canScheduleExact(app)
-            // Only when the time (or the permission) changed: the tick asks
-            // every 30 s, and no schedule on means nothing to set.
-            if (lastArmed != (next to exact)) {
-                lastArmed = next to exact
-                ScheduleAlarm.arm(app, next)
-            }
-        },
     )
-
-    /** The schedule alarm last set (local ms) and whether exact alarms were
-     *  allowed then, so the 30 s tick re-arms only on a change. */
-    @Volatile private var lastArmed: Pair<Long?, Boolean>? = null
 
     /** One store reload at a time: a double tap, or both banner buttons. */
     private val storeReload = kotlinx.coroutines.sync.Mutex()
@@ -3338,8 +3324,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * The scheduled wake / sleep (Settings → Machine sleep). Persisted and
-     * handed to the core, which runs it while Crema is open or kept connected
-     * in the background (a Bengle also keeps the wake times in its firmware).
+     * handed to the core, which runs it while Crema is open, or kept connected
+     * in the background while plugged in (a Bengle also keeps the wake times
+     * in its firmware, so it wakes with Crema closed).
      * A wake never changes the selected profile.
      */
     fun setMachineSchedule(schedule: coffee.crema.core.MachineSchedule) {
@@ -3349,9 +3336,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             presence.pushSchedule()
         }
     }
-
-    /** Whether Android lets Crema set exact alarms (on-time wakes in the background). */
-    fun canScheduleExactAlarms(): Boolean = ScheduleAlarm.canScheduleExact(getApplication())
 
     /** Sleep the machine when Crema is quit (swiped from recents) — the
      *  [QuitSleep] handler consumes this at fire time. */

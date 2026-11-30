@@ -11,13 +11,16 @@
 //!   An unchanged table is not pushed again (`:396-401`). The clock is
 //!   re-sent every 30 minutes.
 //! - **Every machine** is also driven from [`CremaCore::schedule_tick`], which
-//!   the shells call while Crema runs (with their idle-sleep tick, and on
-//!   Android's alarm). A wake writes SchedIdle (Idle below firmware 1293) to a
+//!   the shells call while Crema runs (with their idle-sleep tick): open, or
+//!   on Android kept connected in the background while plugged in. A wake
+//!   writes SchedIdle (Idle below firmware 1293) to a
 //!   sleeping machine, as de1app does (`de1plus/machine.tcl:1243-1258`) and
 //!   decaid (`presence_controller.dart:515`); it never pushes or changes the
-//!   profile, so the user's selection stays. A sleep writes Sleep to an idle
-//!   machine with nothing in progress, and ends the wake's keep-awake. Both
-//!   wait out a busy or unreachable machine within the grace.
+//!   profile, so the user's selection stays. A wake always ends in sleep
+//!   (decision B1-sleep): 30 minutes after the machine's last use, or after
+//!   the wake if it isn't used, and by 2 hours after it at most, both set per
+//!   wake. A sleep writes Sleep to an idle machine with nothing in progress.
+//!   Both wait out a busy or unreachable machine within the grace.
 //!
 //! Only an authoritative core runs it, like the idle sleep.
 
@@ -106,7 +109,6 @@ impl CremaCore {
         self.schedule_runner.rebase(local_ms);
         self.schedule_pending_wake_until = None;
         self.schedule_pending_sleep_until = None;
-        self.schedule_keep_awake = false;
         self.schedule = schedule;
         // New windows get their own attempts.
         self.bengle_schedule.attempts = 0;
@@ -160,12 +162,9 @@ impl CremaCore {
                 ScheduleAction::Sleep => {
                     self.schedule_pending_wake_until = None;
                     self.schedule_pending_sleep_until = Some(local_ms + SCHEDULE_GRACE_MS);
-                    // A scheduled sleep ends the wake's keep-awake.
-                    self.schedule_runner.end_keep_awake();
                 }
             }
         }
-        self.schedule_keep_awake = self.schedule_runner.keeping_awake(local_ms);
         self.schedule_wake_if_due(local_ms, &mut out);
         self.schedule_sleep_if_due(local_ms, &mut out);
         self.bengle_push_timeout();
@@ -450,6 +449,8 @@ mod tests {
                 days: vec![1],
                 enabled: true,
                 keep_awake_min: Some(30),
+                sleep_after_use_min: None,
+                sleep_cap_min: None,
             }],
             sleeps: vec![SleepTime {
                 hour: 22,
@@ -561,20 +562,23 @@ mod tests {
         assert_eq!(wake_byte(None), idle);
     }
 
+    /// B1-sleep through the core: a classic wake with no use sleeps the
+    /// machine 30 minutes later, whatever the Bengle window length.
     #[test]
-    fn a_sleep_inside_the_keep_awake_window_ends_it_and_sleeps() {
+    fn a_classic_wake_sleeps_30_minutes_after_if_unused() {
         let mut core = linked(0);
         let mut s = schedule();
-        s.wakes[0].keep_awake_min = None; // 4 h
-        s.sleeps[0].hour = 9;
+        s.wakes[0].keep_awake_min = None; // the Bengle window: 4 h
+        s.sleeps.clear();
         core.set_machine_schedule(s, MONDAY);
         core.schedule_tick(MONDAY + 7 * H + 1000, secs(2));
         core.on_notification(Source::De1State, &[2, 0], 3_000); // awake
-        assert!(core.schedule_keep_awake);
-        let out = core.schedule_tick(MONDAY + 9 * H + 1000, secs(4));
-        assert_eq!(state_writes(&out).len(), 1, "the 09:00 sleep");
+        assert!(
+            state_writes(&core.schedule_tick(MONDAY + 7 * H + 29 * 60_000, secs(1740))).is_empty()
+        );
+        let out = core.schedule_tick(MONDAY + 7 * H + 30 * 60_000, secs(1800));
+        assert_eq!(state_writes(&out).len(), 1);
         assert!(out.events.contains(&Event::ScheduleSlept));
-        assert!(!core.schedule_keep_awake);
     }
 
     /// A 22:00 sleep during a shot sleeps once the machine is idle again.

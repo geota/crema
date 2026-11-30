@@ -21,9 +21,6 @@ private const val NEARBY_SETUP_DELAY_MS = 5_000L
  *  (BLE write → firmware → notify, plus a GoingToSleep dwell). */
 private const val APP_SLEEP_WINDOW_MS = 15_000L
 
-/** How long after an alarm's tick the receiver keeps the CPU, for its writes. */
-private const val SCHEDULE_ALARM_SETTLE_MS = 3_000L
-
 /**
  * Presence (MainViewModel breakup step 5): whether someone is at the machine
  * and what follows from it — the screensaver and its coupling to machine
@@ -60,8 +57,6 @@ internal class PresenceController(
     private val setBackgroundStartAllowed: (Boolean) -> Unit,
     /** The user's wake / sleep schedule as the core's `MachineSchedule` JSON. */
     private val scheduleJson: () -> String = { """{"enabled":false}""" },
-    /** Set the schedule's alarm for the next time after now (see [ScheduleAlarm]). */
-    private val armScheduleAlarm: (String) -> Unit = {},
 ) {
     /** The idle-sleep timer's feed (see [IdleSleepRunner]): every input goes to
      *  the core with `elapsedRealtime`, and the output (the Sleep write, a
@@ -150,16 +145,14 @@ internal class PresenceController(
      */
     fun pushSchedule() {
         val schedule = scheduleJson()
-        lane.route("Schedule") { bridge.setMachineSchedule(schedule, ScheduleAlarm.localNowMs()) }
-        armScheduleAlarm(schedule)
+        lane.route("Schedule") { bridge.setMachineSchedule(schedule, ScheduleClock.localNowMs()) }
     }
 
     /** One schedule check, then the alarm for the next time. */
     fun scheduleTick() {
         lane.route("Schedule") {
-            bridge.scheduleTick(ScheduleAlarm.localNowMs(), SystemClock.elapsedRealtime().toULong())
+            bridge.scheduleTick(ScheduleClock.localNowMs(), SystemClock.elapsedRealtime().toULong())
         }
-        armScheduleAlarm(scheduleJson())
     }
 
     // ── The idle-sleep timer ─────────────────────────────────────────────────
@@ -190,8 +183,8 @@ internal class PresenceController(
     fun noteForegroundReturn() {
         lastInteractionAtMs = SystemClock.elapsedRealtime()
         idleSleep.activity(IdleActivity.Foreground)
-        // Exact alarms may have been allowed or revoked meanwhile.
-        armScheduleAlarm(scheduleJson())
+        // A foreground return is when a throttled tick catches up.
+        scheduleTick()
     }
 
     // ── Sleep & screensaver ───────────────────────────────────────────────────
@@ -266,25 +259,13 @@ internal class PresenceController(
      *  starts ticking here too. */
     fun startScreensaverClock() {
         idleSleep.start()
-        // The schedule: on the idle tick's cadence, and on its alarm.
+        // The schedule: on the idle tick's cadence while Crema runs.
         scope.launch {
             while (true) {
                 delay(IDLE_SLEEP_TICK_MS)
                 scheduleTick()
             }
         }
-        scope.launch {
-            ScheduleAlarm.fired.collect { done ->
-                scheduleTick()
-                // The tick's writes are queued on the lane and the GATT queue;
-                // give them a moment before the receiver lets the CPU sleep.
-                scope.launch {
-                    delay(SCHEDULE_ALARM_SETTLE_MS)
-                    done()
-                }
-            }
-        }
-        scope.launch { ScheduleAlarm.permissionChanged.collect { armScheduleAlarm(scheduleJson()) } }
         scope.launch {
             while (true) {
                 delay(30_000)

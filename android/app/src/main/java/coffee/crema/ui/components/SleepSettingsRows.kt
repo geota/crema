@@ -1,9 +1,7 @@
 package coffee.crema.ui.components
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import coffee.crema.ui.fmt
 import coffee.crema.ui.idleSleepChoices
@@ -45,7 +43,7 @@ fun IdleSleepRow(minutes: Int, onChange: (Int) -> Unit, style: CremaStepperStyle
 
 /** The schedule rows' note: when it works, said plainly. */
 const val SCHEDULE_HINT =
-    "Works while Crema is open or kept connected in the background. A wake never changes the selected profile."
+    "Works while Crema is open, or kept connected in the background while plugged in. A wake never changes the selected profile."
 
 /** ISO weekdays, Monday first. */
 private val SCHEDULE_DAYS = listOf("M", "T", "W", "T", "F", "S", "S")
@@ -84,32 +82,21 @@ private fun ScheduleDayChips(days: List<UByte>?, onChange: (List<UByte>) -> Unit
 /**
  * The scheduled wake / sleep rows (Settings → Machine → Machine sleep), shared
  * by the tablet and phone settings: the switch, each wake and sleep time with
- * its days, "Sleep after the last shot", and — when Android won't let Crema
- * set exact alarms — a way to allow them.
+ * its days, and "Sleep after the last shot".
  */
 @Composable
 fun MachineScheduleRows(
     schedule: coffee.crema.core.MachineSchedule?,
     isBengle: Boolean,
-    canScheduleExact: () -> Boolean,
     onChange: (coffee.crema.core.MachineSchedule) -> Unit,
     gate: RowGate = RowGate.Open,
+    /** This device is a remote: only the device holding the DE1 arms a
+     *  schedule (decision B1-remote). */
+    remote: Boolean = false,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val onAllowExact = {
-        runCatching {
-            context.startActivity(
-                android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
-                    .setData(android.net.Uri.parse("package:${context.packageName}")),
-            )
-        }
-        Unit
-    }
-    // Re-checked on resume: the user may have just allowed it in Settings.
-    var exact by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(canScheduleExact()) }
-    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
-        exact = canScheduleExact()
-        onPauseOrDispose {}
+    if (remote) {
+        CremaSettingsRow("Wake and sleep on a schedule", "Set on the machine's device.") {}
+        return
     }
     val s = schedule ?: coffee.crema.core.MachineSchedule(enabled = false)
     val wakes = s.wakes.orEmpty()
@@ -117,11 +104,6 @@ fun MachineScheduleRows(
     val hint = SCHEDULE_HINT + if (isBengle) " This Bengle also keeps the wake times itself, so it wakes with Crema closed." else ""
     CremaSettingsRow("Wake and sleep on a schedule", hint, gate = gate) {
         CremaSwitch(s.enabled, { onChange(s.copy(enabled = it)) })
-    }
-    if (s.enabled && !exact) {
-        CremaSettingsRow("Wakes only while Crema is open", "Allow exact alarms (Alarms & reminders) to wake and sleep on time with Crema in the background.") {
-            CremaButton(onClick = onAllowExact, variant = CremaButtonVariant.Text, label = "Allow exact alarms")
-        }
     }
     wakes.forEachIndexed { i, w ->
         fun set(next: coffee.crema.core.WakeTime) = onChange(s.copy(wakes = wakes.mapIndexed { j, x -> if (j == i) next else x }))
@@ -133,12 +115,32 @@ fun MachineScheduleRows(
                 CremaStepper(value = w.hour.toDouble(), unit = "h", step = 1.0, min = 0.0, max = 23.0, fmt = { fmt("%02.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { set(w.copy(hour = it.toInt().toUByte())) })
                 CremaStepper(value = w.minute.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 55.0, fmt = { fmt("%02.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { set(w.copy(minute = it.toInt().toUByte())) })
                 ScheduleDayChips(w.days) { set(w.copy(days = it)) }
+                // A wake always ends in sleep (decision B1-sleep): after its
+                // last use, 30 min by default, and by its cap, 2 h by default.
+                androidx.compose.material3.Text("Sleep after use", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
                 CremaSegmentedButton(
-                    options = listOf(SegOption("", "4 h"), SegOption("30", "30 min"), SegOption("60", "1 h"), SegOption("120", "2 h")),
-                    value = w.keepAwakeMin?.toString() ?: "",
-                    onChange = { set(w.copy(keepAwakeMin = it.toUIntOrNull())) },
+                    options = listOf(SegOption("15", "15 min"), SegOption("", "30 min"), SegOption("60", "1 h"), SegOption("90", "90 min")),
+                    value = w.sleepAfterUseMin?.takeIf { it != 30u }?.toString() ?: "",
+                    onChange = { set(w.copy(sleepAfterUseMin = it.toUIntOrNull())) },
                     compact = true,
                 )
+                androidx.compose.material3.Text("at most", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+                CremaSegmentedButton(
+                    options = listOf(SegOption("60", "1 h"), SegOption("", "2 h"), SegOption("180", "3 h"), SegOption("240", "4 h")),
+                    value = w.sleepCapMin?.takeIf { it != 120u }?.toString() ?: "",
+                    onChange = { set(w.copy(sleepCapMin = it.toUIntOrNull())) },
+                    compact = true,
+                )
+                if (isBengle) {
+                    // The Bengle's own firmware window, ending sooner at the next sleep.
+                    androidx.compose.material3.Text("Bengle awake", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+                    CremaSegmentedButton(
+                        options = listOf(SegOption("", "4 h"), SegOption("30", "30 min"), SegOption("60", "1 h"), SegOption("120", "2 h")),
+                        value = w.keepAwakeMin?.toString() ?: "",
+                        onChange = { set(w.copy(keepAwakeMin = it.toUIntOrNull())) },
+                        compact = true,
+                    )
+                }
                 CremaSwitch(w.enabled, { set(w.copy(enabled = it)) })
                 CremaButton(onClick = { onChange(s.copy(wakes = wakes.filterIndexed { j, _ -> j != i })) }, variant = CremaButtonVariant.Text, danger = true, label = "Remove")
             }

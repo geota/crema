@@ -1779,11 +1779,22 @@ export interface WakeTime {
 	/** Whether this time is on. */
 	enabled: boolean;
 	/**
-	 * Minutes to keep the machine awake after waking (Bengle window length;
-	 * the app holds off its idle sleep that long). `None` = the firmware
-	 * default, [`FIRMWARE_DEFAULT_WINDOW_MIN`].
+	 * A Bengle's firmware window length, minutes, ending earlier at the
+	 * next scheduled sleep. `None` = the firmware default,
+	 * [`FIRMWARE_DEFAULT_WINDOW_MIN`].
 	 */
 	keepAwakeMin?: number;
+	/**
+	 * After this wake the machine sleeps this many minutes after its last
+	 * use (or after the wake, if it isn't used). `None` =
+	 * [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
+	 */
+	sleepAfterUseMin?: number;
+	/**
+	 * ... and no later than this many minutes after the wake. `None` =
+	 * [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
+	 */
+	sleepCapMin?: number;
 }
 
 /** One sleep time. */

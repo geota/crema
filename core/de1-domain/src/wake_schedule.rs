@@ -30,8 +30,8 @@
 //!
 //! A classic DE1 has no wake window, so the app wakes it: the shells tick
 //! [`ScheduleRunner`] while Crema runs, and it says when a wake or a sleep is
-//! due. That works only while Crema is open, or kept connected in the
-//! background, and the shells say so.
+//! due. That works only while Crema is open (on Android, also kept connected
+//! in the background while plugged in), and the shells say so.
 //!
 //! **Times are local.** The shells pass local wall-clock milliseconds: Unix
 //! ms plus the zone's offset now. Days run ISO 1 = Monday … 7 = Sunday; an
@@ -49,7 +49,7 @@ pub const FIRMWARE_MAX_WAKE_WINDOWS: usize = 32;
 pub const FIRMWARE_DEFAULT_WINDOW_MIN: u32 = 240;
 
 /// How late a wake or sleep may still fire, ms: a tick that arrives late (a
-/// throttled tab, a dozing phone, an alarm batched by the OS) still acts,
+/// throttled tab, a dozing phone) still acts,
 /// but a machine the app reaches an hour later is not woken for a time long
 /// past.
 pub const SCHEDULE_GRACE_MS: i64 = 10 * 60_000;
@@ -72,11 +72,43 @@ pub struct WakeTime {
     pub days: Vec<u8>,
     /// Whether this time is on.
     pub enabled: bool,
-    /// Minutes to keep the machine awake after waking (Bengle window length;
-    /// the app holds off its idle sleep that long). `None` = the firmware
-    /// default, [`FIRMWARE_DEFAULT_WINDOW_MIN`].
+    /// A Bengle's firmware window length, minutes, ending earlier at the
+    /// next scheduled sleep. `None` = the firmware default,
+    /// [`FIRMWARE_DEFAULT_WINDOW_MIN`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake_min: Option<u32>,
+    /// After this wake the machine sleeps this many minutes after its last
+    /// use (or after the wake, if it isn't used). `None` =
+    /// [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_after_use_min: Option<u32>,
+    /// ... and no later than this many minutes after the wake. `None` =
+    /// [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_cap_min: Option<u32>,
+}
+
+/// A wake's sleep rule (decision B1-sleep: a scheduled wake on a classic DE1
+/// always ends in sleep): 30 minutes after the last use, or after the wake.
+pub const DEFAULT_WAKE_SLEEP_AFTER_USE_MIN: u32 = 30;
+/// ... capped at 2 hours after the wake.
+pub const DEFAULT_WAKE_SLEEP_CAP_MIN: u32 = 120;
+
+/// One wake's sleep rule in force: the last use and the cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WakeEpisode {
+    /// The wake, or the last use since, local ms.
+    last_use: i64,
+    /// Sleep this long after `last_use`, ms.
+    after_use_ms: i64,
+    /// Sleep by this local time.
+    cap_at: i64,
+}
+
+impl WakeEpisode {
+    fn sleep_at(self) -> i64 {
+        (self.last_use + self.after_use_ms).min(self.cap_at)
+    }
 }
 
 /// One sleep time.
@@ -251,20 +283,6 @@ fn last_occurrence(hour: u8, minute: u8, days: &[u8], local_ms: i64) -> Option<i
         .max()
 }
 
-/// The next occurrence after `local_ms`, within the next week.
-fn next_occurrence(hour: u8, minute: u8, days: &[u8], local_ms: i64) -> Option<i64> {
-    if !valid_time(hour, minute) {
-        return None;
-    }
-    let days = days_or_all(days);
-    let midnight = local_ms.div_euclid(DAY_MS) * DAY_MS;
-    let at = (i64::from(hour) * 60 + i64::from(minute)) * MINUTE_MS;
-    (0..8)
-        .map(|ahead| midnight + ahead * DAY_MS + at)
-        .filter(|t| *t > local_ms && days.contains(&iso_weekday(*t)))
-        .min()
-}
-
 /// What the schedule asks for now.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,8 +303,8 @@ pub struct ScheduleRunner {
     fired_sleep: Option<i64>,
     /// The last shot's end, local ms, until its after-shot sleep fired.
     last_shot_end: Option<i64>,
-    /// The end of the current keep-awake window, local ms.
-    awake_until: Option<i64>,
+    /// The sleep rule of the last wake, until it sleeps the machine.
+    episode: Option<WakeEpisode>,
     /// The last tick's (local, monotonic) ms: a local clock that jumps ahead
     /// of the monotonic one (a spring-forward, a zone change) widens the
     /// grace by the jump, so a time inside the skipped hour still fires.
@@ -300,15 +318,29 @@ impl ScheduleRunner {
     /// A shot ended at local `local_ms`.
     pub fn shot_ended(&mut self, local_ms: i64) {
         self.last_shot_end = Some(local_ms);
+        self.note_use(local_ms);
     }
 
     /// Someone used the machine at local `local_ms` (steam, hot water, a
-    /// flush, a tap on it): a pending after-shot sleep counts from now, so it
-    /// never sleeps a machine in use.
+    /// flush, a tap on it): a pending after-shot or after-wake sleep counts
+    /// from now, so it never sleeps a machine in use.
     pub fn activity(&mut self, local_ms: i64) {
         if self.last_shot_end.is_some() {
             self.last_shot_end = Some(local_ms);
         }
+        self.note_use(local_ms);
+    }
+
+    fn note_use(&mut self, local_ms: i64) {
+        if let Some(e) = self.episode.as_mut() {
+            e.last_use = e.last_use.max(local_ms);
+        }
+    }
+
+    /// When the last wake's sleep rule sleeps the machine, local ms.
+    #[must_use]
+    pub fn wake_sleep_at(&self) -> Option<i64> {
+        self.episode.map(WakeEpisode::sleep_at)
     }
 
     /// An after-shot sleep is counting down.
@@ -317,25 +349,13 @@ impl ScheduleRunner {
         self.last_shot_end.is_some()
     }
 
-    /// End the keep-awake window: a scheduled sleep came.
-    pub fn end_keep_awake(&mut self) {
-        self.awake_until = None;
-    }
-
     /// Start counting from `local_ms`: occurrences before it never fire.
     /// Called when the schedule changes and when the runner first runs, so
     /// turning a schedule on at 7:05 doesn't wake a machine for 7:00.
     pub fn rebase(&mut self, local_ms: i64) {
         self.fired_wake = Some(local_ms);
         self.fired_sleep = Some(local_ms);
-        self.awake_until = None;
-    }
-
-    /// Whether a wake's keep-awake window is open: the app holds off its idle
-    /// sleep then.
-    #[must_use]
-    pub fn keeping_awake(&self, local_ms: i64) -> bool {
-        self.awake_until.is_some_and(|until| local_ms < until)
+        self.episode = None;
     }
 
     /// What is due at local `local_ms` (monotonic `mono_ms`), at most one
@@ -367,7 +387,15 @@ impl ScheduleRunner {
                     last_occurrence(w.hour, w.minute, &w.days, local_ms),
                     self.fired_wake,
                 )?;
-                Some((occ, w.keep_awake_min.filter(|m| *m > 0)))
+                let after_use = w
+                    .sleep_after_use_min
+                    .filter(|m| *m > 0)
+                    .unwrap_or(DEFAULT_WAKE_SLEEP_AFTER_USE_MIN);
+                let cap = w
+                    .sleep_cap_min
+                    .filter(|m| *m > 0)
+                    .unwrap_or(DEFAULT_WAKE_SLEEP_CAP_MIN);
+                Some((occ, (after_use, cap)))
             })
             .max_by_key(|(occ, _)| *occ);
         let sleep_at = schedule
@@ -389,14 +417,25 @@ impl ScheduleRunner {
                 let at = end + i64::from(m) * MINUTE_MS;
                 (local_ms >= at).then_some(at)
             });
-        match (wake, sleep_at.or(after_shot)) {
-            (Some((occ, keep)), sleep) if sleep.is_none_or(|s| occ >= s) => {
+        let after_wake = self
+            .episode
+            .map(WakeEpisode::sleep_at)
+            .filter(|at| local_ms >= *at);
+        let sleep = [sleep_at, after_shot, after_wake]
+            .into_iter()
+            .flatten()
+            .max();
+        match (wake, sleep) {
+            (Some((occ, (after_use, cap))), sleep) if sleep.is_none_or(|s| occ >= s) => {
                 self.fired_wake = Some(occ);
                 if let Some(s) = sleep_at {
                     self.fired_sleep = Some(s);
                 }
-                self.awake_until =
-                    Some(occ + i64::from(keep.unwrap_or(FIRMWARE_DEFAULT_WINDOW_MIN)) * MINUTE_MS);
+                self.episode = Some(WakeEpisode {
+                    last_use: occ,
+                    after_use_ms: i64::from(after_use) * MINUTE_MS,
+                    cap_at: occ + i64::from(cap) * MINUTE_MS,
+                });
                 Some(ScheduleAction::Wake)
             }
             (wake, Some(_)) => {
@@ -409,47 +448,13 @@ impl ScheduleRunner {
                 if after_shot.is_some() {
                     self.last_shot_end = None;
                 }
-                self.awake_until = None;
+                // Any sleep ends the wake's rule.
+                self.episode = None;
                 Some(ScheduleAction::Sleep)
             }
             _ => None,
         }
     }
-}
-
-/// The next local time a wake or a sleep time comes, local ms: what the
-/// Android alarm is set for. The after-shot sleep needs no alarm (the shot
-/// that started it means Crema is running).
-#[must_use]
-pub fn next_schedule_local_ms(schedule: &MachineSchedule, local_ms: i64) -> Option<i64> {
-    if !schedule.enabled {
-        return None;
-    }
-    let wakes = schedule
-        .wakes
-        .iter()
-        .filter(|w| w.enabled)
-        .filter_map(|w| next_occurrence(w.hour, w.minute, &w.days, local_ms));
-    let sleeps = schedule
-        .sleeps
-        .iter()
-        .filter(|s| s.enabled)
-        .filter_map(|s| next_occurrence(s.hour, s.minute, &s.days, local_ms));
-    wakes.chain(sleeps).min()
-}
-
-/// [`next_schedule_local_ms`] as JSON in — the FFI / wasm boundary.
-///
-/// # Errors
-///
-/// The JSON error string when the schedule doesn't parse.
-pub fn next_schedule_local_ms_json(
-    schedule_json: &str,
-    local_ms: i64,
-) -> Result<Option<i64>, String> {
-    let schedule: MachineSchedule =
-        serde_json::from_str(schedule_json).map_err(|e| e.to_string())?;
-    Ok(next_schedule_local_ms(&schedule, local_ms))
 }
 
 /// A schedule from de1app's built-in scheduler (`scheduler_enable`,
@@ -482,6 +487,8 @@ pub fn schedule_from_de1app(
             days: Vec::new(),
             enabled: true,
             keep_awake_min: keep,
+            sleep_after_use_min: None,
+            sleep_cap_min: None,
         }],
         sleeps: sleep.into_iter().collect(),
         sleep_after_shot_min: None,
@@ -499,6 +506,8 @@ mod tests {
             days: days.to_vec(),
             enabled: true,
             keep_awake_min: keep,
+            sleep_after_use_min: None,
+            sleep_cap_min: None,
         }
     }
 
@@ -652,8 +661,15 @@ mod tests {
             Some(ScheduleAction::Wake)
         );
         assert_eq!(tick(&mut r, &s, MONDAY + 7 * H + 60_000), None, "once");
-        assert!(r.keeping_awake(MONDAY + 7 * H + 59 * 60_000));
-        assert!(!r.keeping_awake(MONDAY + 8 * H));
+        assert_eq!(
+            r.wake_sleep_at(),
+            Some(MONDAY + 7 * H + 30 * 60_000),
+            "30 min after an unused wake"
+        );
+        assert_eq!(
+            tick(&mut r, &s, MONDAY + 7 * H + 30 * 60_000),
+            Some(ScheduleAction::Sleep)
+        );
         // Saturday: not a wake day.
         assert_eq!(tick(&mut r, &s, MONDAY + 5 * 24 * H + 7 * H + 1000), None);
         // Tuesday, 11 minutes late: past the grace.
@@ -708,32 +724,6 @@ mod tests {
             None,
             "once per shot"
         );
-    }
-
-    #[test]
-    fn the_next_time_is_the_nearest_wake_or_sleep() {
-        let s = schedule(
-            vec![wake(7, 0, &[6, 7], None)],
-            vec![SleepTime {
-                hour: 22,
-                minute: 0,
-                days: vec![],
-                enabled: true,
-            }],
-        );
-        assert_eq!(
-            next_schedule_local_ms(&s, MONDAY + 8 * H),
-            Some(MONDAY + 22 * H)
-        );
-        // Saturday 22:30: the next is Sunday 07:00.
-        let sat = MONDAY + 5 * 24 * H;
-        assert_eq!(
-            next_schedule_local_ms(&s, sat + 22 * H + H / 2),
-            Some(sat + 31 * H)
-        );
-        let mut off = s.clone();
-        off.enabled = false;
-        assert_eq!(next_schedule_local_ms(&off, MONDAY), None);
     }
 
     #[test]
@@ -839,5 +829,56 @@ mod tests {
         // No shot pending: activity starts nothing.
         r.activity(MONDAY + 13 * H);
         assert!(!r.after_shot_pending());
+    }
+
+    /// B1-sleep: a wake always ends in sleep: 30 min after the wake if
+    /// unused, 30 min after the last use, and by 2 h after the wake at most.
+    #[test]
+    fn a_wake_always_ends_in_sleep() {
+        let s = schedule(vec![wake(7, 0, &[], None)], vec![]);
+        let m = 60_000;
+        // Unused: 07:30.
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY);
+        assert_eq!(
+            tick(&mut r, &s, MONDAY + 7 * H + 1000),
+            Some(ScheduleAction::Wake)
+        );
+        assert_eq!(tick(&mut r, &s, MONDAY + 7 * H + 29 * m), None);
+        assert_eq!(
+            tick(&mut r, &s, MONDAY + 7 * H + 30 * m),
+            Some(ScheduleAction::Sleep)
+        );
+        assert_eq!(r.wake_sleep_at(), None, "the rule ends with the sleep");
+        // A shot at 07:20 moves it to 07:50.
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY);
+        tick(&mut r, &s, MONDAY + 7 * H + 1000);
+        r.shot_ended(MONDAY + 7 * H + 20 * m);
+        assert_eq!(tick(&mut r, &s, MONDAY + 7 * H + 49 * m), None);
+        assert_eq!(
+            tick(&mut r, &s, MONDAY + 7 * H + 50 * m),
+            Some(ScheduleAction::Sleep)
+        );
+        // Used on and on: the 2 h cap.
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY);
+        tick(&mut r, &s, MONDAY + 7 * H + 1000);
+        for k in 1..8 {
+            r.activity(MONDAY + 7 * H + k * 20 * m);
+        }
+        assert_eq!(tick(&mut r, &s, MONDAY + 9 * H - m), None);
+        assert_eq!(
+            tick(&mut r, &s, MONDAY + 9 * H),
+            Some(ScheduleAction::Sleep)
+        );
+        // The user's own rule.
+        let mut own = wake(7, 0, &[], None);
+        own.sleep_after_use_min = Some(60);
+        own.sleep_cap_min = Some(90);
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY);
+        tick(&mut r, &schedule(vec![own], vec![]), MONDAY + 7 * H + 1000);
+        assert_eq!(r.wake_sleep_at(), Some(MONDAY + 8 * H));
     }
 }
