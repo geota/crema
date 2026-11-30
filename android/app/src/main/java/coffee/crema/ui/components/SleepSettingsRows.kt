@@ -89,12 +89,12 @@ fun MachineScheduleRows(
     schedule: coffee.crema.core.MachineSchedule?,
     isBengle: Boolean,
     onChange: (coffee.crema.core.MachineSchedule) -> Unit,
+    /** From `MainUiState.gate(Setting.MACHINE_SCHEDULE)`. The schedule is
+     *  read-only on a remote: only the device holding the DE1 arms one, so a
+     *  row that doesn't take edits collapses to one line. */
     gate: RowGate = RowGate.Open,
-    /** This device is a remote: only the device holding the DE1 arms a
-     *  schedule (decision B1-remote). */
-    remote: Boolean = false,
 ) {
-    if (remote) {
+    if (!gate.editable) {
         CremaSettingsRow("Wake and sleep on a schedule", "Set on the machine's device.") {}
         return
     }

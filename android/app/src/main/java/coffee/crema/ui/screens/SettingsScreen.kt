@@ -315,7 +315,6 @@ fun SettingsScreen(
                                 schedule = ui.machineSchedule,
                                 isBengle = hasCupWarmerPlate(ui.de1MachineInfo),
                                 onChange = vm::setMachineSchedule,
-                                remote = ui.mirror != null,
                                 gate = ui.gate(Setting.MACHINE_SCHEDULE),
                             )
                             // Quit ≠ background: the swipe-away signal rides a tiny
