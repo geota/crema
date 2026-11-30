@@ -94,6 +94,8 @@ import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.SegOption
 import coffee.crema.ui.components.commitPendingTag
+import coffee.crema.ui.components.rememberConfirmLeave
+import coffee.crema.ui.components.rememberDirty
 import kotlin.math.roundToInt
 
 /*
@@ -119,9 +121,9 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
 
     // Any back-out discards an unsaved new / duplicated draft.
     val back: () -> Unit = { vm.cancelProfileEdit(); onBack() }
-    BackHandler(onBack = back)
 
     if (profile == null) {
+        BackHandler(onBack = back)
         Column(
             Modifier.fillMaxSize().padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -163,6 +165,16 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
     // The profile's brew temperature is its first step's: it follows a direct
     // edit of segment 0's temperature live, and its own field shifts every step.
     val brewTemp = segs.firstOrNull()?.temp?.toDouble() ?: profile.brewTemp.toDouble()
+    val draft = {
+        ProfileEditDraft(
+            name = name, roast = roast, tags = tags.toList(), pendingTag = tagPending.value.trim(),
+            pinned = pinned, notes = notes, author = author, beverageType = beverage,
+            dose = dose, yieldG = yieldG, maxTotalVolumeMl = maxVol, preinfuseStepCount = preinfuse,
+            tankTemperatureC = tankTemp, brewTemp = brewTemp, segments = segs.toList(),
+        )
+    }
+    // Back, the back arrow and "Discard changes" ask first when there are edits (#609).
+    val confirmLeave = rememberConfirmLeave(dirty = rememberDirty(profile.id, draft()), onLeave = back)
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
@@ -170,12 +182,12 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CremaIconButton(icon = "arrow-left", onClick = back)
+            CremaIconButton(icon = "arrow-left", onClick = confirmLeave)
             Eyebrow(
                 if (isNew) "Profiles › New profile" else "Profiles › Edit profile",
                 Modifier.weight(1f),
             )
-            CremaButton(onClick = back, variant = CremaButtonVariant.Text, label = "Discard changes")
+            CremaButton(onClick = confirmLeave, variant = CremaButtonVariant.Text, label = "Discard changes")
             CremaButton(
                 onClick = { vm.duplicateProfile(profile.id) },
                 variant = CremaButtonVariant.Tonal,
@@ -185,23 +197,7 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
             CremaButton(
                 onClick = {
                     commitPendingTag(tags, tagPending)
-                    vm.saveProfile(
-                        id = profile.id,
-                        name = name,
-                        roast = roast,
-                        tags = tags.toList(),
-                        pinned = pinned,
-                        notes = notes,
-                        author = author,
-                        beverageType = beverage,
-                        dose = dose.toFloat(),
-                        yieldOut = yieldG.toFloat(),
-                        brewTemp = brewTemp.toFloat(),
-                        maxTotalVolumeMl = maxVol.toInt(),
-                        preinfuseStepCount = preinfuse.toInt(),
-                        tankTemperatureC = tankTemp.toFloat(),
-                        segments = segs.toList(),
-                    )
+                    draft().save(vm, profile.id)
                     onBack()
                 },
                 icon = "check",

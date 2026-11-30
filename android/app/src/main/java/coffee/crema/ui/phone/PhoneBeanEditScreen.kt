@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import coffee.crema.beans.BAG_PRESETS
+import coffee.crema.beans.BagEditDraft
 import coffee.crema.beans.BeanDraft
 import coffee.crema.beans.CatalogueClashGate
 import coffee.crema.beans.CatalogueFields
@@ -186,25 +187,37 @@ fun PhoneBeanEditScreen(vm: MainViewModel, onBack: () -> Unit) {
 
     val datesValid = roasted.isBlank() || opened.isBlank() || opened >= roasted
 
+    // The form as one value: what Save writes, and what the unsaved-changes
+    // guard compares with the form as opened (#609).
+    val beanDraft = {
+        BeanDraft(
+            name = name, roast = roast, mixSel = mixSel, roastTypeSel = roastTypeSel,
+            roasted = roasted, opened = opened, frozen = frozen, archived = archived,
+            decaf = decaf, pinned = pinned, bagSize = bagSize, remaining = remaining, remainingTouched = remainingTouched,
+            country = country, region = region, farm = farm, farmer = farmer, variety = variety,
+            elevation = elevation, processing = processing, harvestTime = harvestTime,
+            grinds = if (bean.grinds == null && grinds.isEmpty()) null else grinds.toList(),
+            linkedProfileId = linkedProfileId, rating = rating, qualityScore = qualityScore,
+            tastingNotes = tastingNotes, placeOfPurchase = placeOfPurchase, cost = cost,
+            url = url, notes = notes, tags = tags.toList(),
+            canonicalCoffeeBagId = canonicalCoffeeBagId, canonicalRoasterId = canonicalRoasterId,
+        )
+    }
+    val dirty = rememberDirty(
+        bean.id,
+        BagEditDraft(beanDraft(), roaster, pickedRoaster, active, stagedGrinders.toList(), tagPending.value.trim()),
+    )
+    // Back, the back arrow and Cancel ask first when there are edits (#609).
+    val confirmLeave = rememberConfirmLeave(dirty = dirty, onLeave = onBack)
+
     val save: () -> Unit = save@{
         // A row with no grind can't be saved: "Enter a grind or remove this row".
-        val draftGrinds = if (bean.grinds == null && grinds.isEmpty()) null else grinds.toList()
-        grindsToFix = coffee.crema.beans.bagGrindsToFix(bean.copy(grinds = draftGrinds)).toSet()
+        grindsToFix = coffee.crema.beans.bagGrindsToFix(bean.copy(grinds = beanDraft().grinds)).toSet()
         if (grindsToFix.isNotEmpty()) return@save
         commitPendingTag(tags, tagPending)
+        val draft = beanDraft()
         vm.updateBean(bean.id, roaster, pickedRoaster?.takeIf { it.stillNamedBy(roaster) }, asOpened) { b ->
-            applyBeanEdits(b, BeanDraft(
-                name = name, roast = roast, mixSel = mixSel, roastTypeSel = roastTypeSel,
-                roasted = roasted, opened = opened, frozen = frozen, archived = archived,
-                decaf = decaf, pinned = pinned, bagSize = bagSize, remaining = remaining, remainingTouched = remainingTouched,
-                country = country, region = region, farm = farm, farmer = farmer, variety = variety,
-                elevation = elevation, processing = processing, harvestTime = harvestTime,
-                grinds = draftGrinds,
-                linkedProfileId = linkedProfileId, rating = rating, qualityScore = qualityScore,
-                tastingNotes = tastingNotes, placeOfPurchase = placeOfPurchase, cost = cost,
-                url = url, notes = notes, tags = tags.toList(),
-                canonicalCoffeeBagId = canonicalCoffeeBagId, canonicalRoasterId = canonicalRoasterId,
-            ))
+            applyBeanEdits(b, draft)
         }
         // Before the bag pick below: its starred grinder may be one staged here.
         vm.saveStagedGrinders(bean.id, stagedGrinders.toList())
@@ -222,7 +235,7 @@ fun PhoneBeanEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                 breadcrumb = "Beans",
                 title = if (isNew) "New bean" else "Edit bean",
                 saveEnabled = datesValid && name.isNotBlank(),
-                onCancel = onBack,
+                onCancel = confirmLeave,
                 onSave = save,
             )
         },

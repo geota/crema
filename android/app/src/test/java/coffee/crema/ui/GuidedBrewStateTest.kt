@@ -162,6 +162,18 @@ class GuidedBrewStateTest {
         assertEquals("Hario 02 paper", creating.toRecipe().notes)
     }
 
+    @Test fun draftIsDirtyOnlyWhenItDiffersFromTheOpenedRecipe() {
+        val d = RecipeEditDraft.of(RecipeEditOwner.BREW, recipe("a"), isNew = false)
+        assertFalse(d.dirty)
+        for (edited in listOf(
+            d.copy(name = "Other"), d.copy(dose = 16.0), d.copy(water = 300.0), d.copy(temp = 93.0),
+            d.copy(notes = "Paper"), d.withMethod("aeropress", template), d.addStep(), d.removeStep(0),
+            d.updateStep(0) { it.copy(durationS = 30) },
+        )) assertTrue(edited.toString(), edited.dirty)
+        // Changing a field back is no change.
+        assertFalse(d.copy(name = "Other").copy(name = d.name).dirty)
+    }
+
     @Test fun blankNameKeepsTheOriginalAndZeroTempClears() {
         val out = RecipeEditDraft.of(RecipeEditOwner.PROFILES, recipe("a"), false).copy(name = " ", temp = 0.0).toRecipe()
         assertEquals("R a", out.name)
