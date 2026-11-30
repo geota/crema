@@ -59,6 +59,21 @@ data class BeanDraft(
     val canonicalRoasterId: String? = null,
 )
 
+/**
+ * Everything a bag editor's Save writes beyond [BeanDraft]: the roaster name
+ * (and the catalogue roaster it may name), the Active flag, the grinders
+ * staged by "Add a grinder", and a typed-but-uncommitted tag. The
+ * unsaved-changes guard compares it with the editor as opened (#609).
+ */
+data class BagEditDraft(
+    val bean: BeanDraft,
+    val roaster: String,
+    val pickedRoaster: coffee.crema.core.CataloguePickRoaster?,
+    val active: Boolean,
+    val stagedGrinders: List<coffee.crema.core.Grinder>,
+    val pendingTag: String,
+)
+
 private val remainingJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
 /**

@@ -165,6 +165,9 @@ data class RecipeEditDraft(
 ) {
     val heading: String get() = if (isNew) "New recipe" else "Edit recipe"
 
+    /** Unsaved edits: this draft differs from the one [of] opened on [base] (#649). */
+    val dirty: Boolean get() = coffee.crema.ui.components.draftChanged(of(owner, base, isNew), this)
+
     /** The cumulative water the steps plan to reach — the core's
      *  `planned_pour_total_g` (largest finite target; 0 when none). [core]
      *  is the FFI call, injectable for JVM unit tests. */

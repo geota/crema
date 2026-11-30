@@ -53,6 +53,8 @@ fun PhoneRoasterEditScreen(vm: MainViewModel, onBack: () -> Unit) {
     var catalogueStatus by remember(editing?.id) { mutableStateOf<String?>(null) }
     val clashGate = remember { CatalogueClashGate() }
     val fields = { RoasterFields(name, website, city, country, notes, catalogueRoasterId) }
+    // Back, the back arrow and Cancel ask first when there are edits (#609).
+    val confirmLeave = rememberConfirmLeave(dirty = rememberDirty(editing?.id, fields()), onLeave = onBack)
     val applyCatalogue: (CatalogueRoaster) -> Unit = { entry ->
         offerRoasterPick(
             gate = clashGate,
@@ -74,7 +76,7 @@ fun PhoneRoasterEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                 breadcrumb = "Roasters",
                 title = if (editing == null) "New roaster" else editing.name,
                 saveEnabled = name.isNotBlank(),
-                onCancel = onBack,
+                onCancel = confirmLeave,
                 onSave = {
                     if (editing == null) vm.addRoaster(name, website, city, country, notes, catalogueRoasterId)
                     else vm.updateRoaster(editing.id, name, website, city, country, notes, catalogueRoasterId)

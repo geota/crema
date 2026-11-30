@@ -1,6 +1,5 @@
 package coffee.crema.ui.brewlog
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +54,7 @@ import coffee.crema.ui.components.CremaTextField
 import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.SortKey
+import coffee.crema.ui.components.rememberConfirmLeave
 import coffee.crema.ui.fmt
 import coffee.crema.ui.phone.components.CremaPhoneBackBar
 import coffee.crema.ui.theme.CremaTheme
@@ -293,9 +293,17 @@ fun RecipeEditorSheet(vm: MainViewModel, owner: String) {
     val draft by vm.recipeEdit.collectAsStateWithLifecycle()
     val d = draft ?: return
     if (d.owner != owner) return
-    val dismiss = vm::closeRecipeEdit
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        BoxWithConstraints(Modifier.fillMaxSize().clickable(onClick = dismiss), contentAlignment = Alignment.CenterEnd) {
+    // Back, × and Cancel ask first when there are edits; a tap on the scrim
+    // closes only an unchanged recipe (#649).
+    val confirmLeave = rememberConfirmLeave(dirty = d.dirty, handleBack = false, onLeave = vm::closeRecipeEdit)
+    Dialog(
+        onDismissRequest = confirmLeave,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = !d.dirty),
+    ) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().clickable(enabled = !d.dirty, onClick = confirmLeave).testTag("recipe-editor-scrim"),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
             val sheetWidth = if (maxWidth < EDITOR_SHEET_WIDTH) maxWidth else EDITOR_SHEET_WIDTH
             Surface(
                 modifier = Modifier
@@ -316,7 +324,7 @@ fun RecipeEditorSheet(vm: MainViewModel, owner: String) {
                             Eyebrow("Recipe · ${methodLabel(d.method)}")
                             Text(d.heading, style = MaterialTheme.typography.titleLarge)
                         }
-                        IconButton(onClick = dismiss, modifier = Modifier.semantics { contentDescription = "Close" }) {
+                        IconButton(onClick = confirmLeave, modifier = Modifier.semantics { contentDescription = "Close" }) {
                             PhIcon("x", sizeDp = 18, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -330,7 +338,7 @@ fun RecipeEditorSheet(vm: MainViewModel, owner: String) {
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    RecipeEditorFooter(onCancel = dismiss, onSave = vm::saveRecipeEdit)
+                    RecipeEditorFooter(onCancel = confirmLeave, onSave = vm::saveRecipeEdit)
                 }
             }
         }
@@ -346,21 +354,21 @@ fun RecipeEditorSheet(vm: MainViewModel, owner: String) {
 @Composable
 fun RecipeEditorScreen(vm: MainViewModel, onBack: () -> Unit) {
     val draft by vm.recipeEdit.collectAsStateWithLifecycle()
-    val close = vm::closeRecipeEdit
-    BackHandler { close() }
+    // Back, the back arrow and Cancel ask first when there are edits (#649).
+    val confirmLeave = rememberConfirmLeave(dirty = draft?.dirty == true, onLeave = vm::closeRecipeEdit)
     val d = draft
     if (d == null) {
         LaunchedEffect(Unit) { onBack() }
         return
     }
     Scaffold(
-        topBar = { CremaPhoneBackBar(title = d.heading, subtitle = "Recipe · ${methodLabel(d.method)}", onBack = close) },
+        topBar = { CremaPhoneBackBar(title = d.heading, subtitle = "Recipe · ${methodLabel(d.method)}", onBack = confirmLeave) },
         bottomBar = {
             Column(Modifier.imePadding().navigationBarsPadding()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     Box(Modifier.widthIn(max = EDITOR_MAX_WIDTH).fillMaxWidth()) {
-                        RecipeEditorFooter(onCancel = close, onSave = vm::saveRecipeEdit)
+                        RecipeEditorFooter(onCancel = confirmLeave, onSave = vm::saveRecipeEdit)
                     }
                 }
             }
