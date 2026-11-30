@@ -963,8 +963,12 @@ export interface CremaCore {
 		schedule: import('./crema-core').MachineSchedule,
 		localMs: number
 	): Promise<CoreOutput>;
-	/** Run the schedule (`CremaCore::schedule_tick`): local wall clock, core clock. */
-	scheduleTick(localMs: number, nowMs: number): Promise<CoreOutput>;
+	/**
+	 * Run the schedule (`CremaCore::schedule_tick`): the local wall clock and
+	 * `Date.now()` of the same instant (only their difference, the zone
+	 * offset, widens the grace), and the core clock.
+	 */
+	scheduleTick(localMs: number, utcMs: number, nowMs: number): Promise<CoreOutput>;
 	/**
 	 * Report one DE1 MMR write's delivery (`CremaCore::on_mmr_write_result`):
 	 * a Bengle's wake-schedule push lands once all its writes did.
@@ -1636,8 +1640,8 @@ async function createCore(): Promise<CremaCore> {
 		async setMachineSchedule(schedule, localMs) {
 			return parseOutput(bridge.set_machine_schedule(JSON.stringify(schedule), localMs));
 		},
-		async scheduleTick(localMs, nowMs) {
-			return parseOutput(bridge.schedule_tick(localMs, nowMs));
+		async scheduleTick(localMs, utcMs, nowMs) {
+			return parseOutput(bridge.schedule_tick(localMs, utcMs, nowMs));
 		},
 		async onMmrWriteResult(data, ok) {
 			return parseOutput(bridge.on_mmr_write_result(data, ok));

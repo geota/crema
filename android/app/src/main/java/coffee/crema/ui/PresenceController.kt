@@ -140,18 +140,21 @@ internal class PresenceController(
     // ── The scheduled wake / sleep ───────────────────────────────────────────
 
     /**
-     * Hand the core the user's schedule (a no-op there when unchanged) and set
-     * the alarm. Runs with every settings push and on every schedule edit.
+     * Hand the core the user's schedule (a no-op there when unchanged). Runs
+     * with every settings push and on every schedule edit.
      */
     fun pushSchedule() {
         val schedule = scheduleJson()
         lane.route("Schedule") { bridge.setMachineSchedule(schedule, ScheduleClock.localNowMs()) }
     }
 
-    /** One schedule check, then the alarm for the next time. */
+    /** One schedule check: local and UTC time of the same instant (their
+     *  difference is the zone offset, which the core watches for DST), and
+     *  the core clock. */
     fun scheduleTick() {
         lane.route("Schedule") {
-            bridge.scheduleTick(ScheduleClock.localNowMs(), SystemClock.elapsedRealtime().toULong())
+            val utc = System.currentTimeMillis()
+            bridge.scheduleTick(ScheduleClock.localNowMs(utc), utc, SystemClock.elapsedRealtime().toULong())
         }
     }
 

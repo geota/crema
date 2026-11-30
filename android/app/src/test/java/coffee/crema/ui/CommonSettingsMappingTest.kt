@@ -34,7 +34,13 @@ class CommonSettingsMappingTest {
         qcHotWaterMode = HotWaterMode.Time, qcHotWaterTimeS = 45f, qcHotWaterTimeNoLimit = true, qcHotWaterRatio = 2.5f,
         qcFlushTimeS = 6f, qcFlushTempC = 93f, grindAutoSave = true, grinderInDevices = true, flowEstimateStop = true,
         machineSchedule = coffee.crema.core.MachineSchedule(
-            enabled = true, wakes = listOf(coffee.crema.core.WakeTime(hour = 7u.toUByte(), minute = 0u.toUByte(), days = listOf(1u.toUByte()), enabled = true)),
+            enabled = true,
+            wakes = listOf(
+                coffee.crema.core.WakeTime(
+                    hour = 7u.toUByte(), minute = 0u.toUByte(), days = listOf(1u.toUByte()), enabled = true,
+                    keepAwakeMin = 60u, sleepAfterUseMin = 45u, sleepCapMin = 150u,
+                ),
+            ),
         ),
     )
 

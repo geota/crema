@@ -164,7 +164,9 @@ describe('common-settings mapping', () => {
 			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('machineSchedule');
 			const schedule = {
 				enabled: true,
-				wakes: [{ hour: 7, minute: 0, days: [1, 2, 3, 4, 5], enabled: true, keepAwakeMin: 60 }],
+				wakes: [
+					{ hour: 7, minute: 0, days: [1, 2, 3, 4, 5], enabled: true, keepAwakeMin: 60, sleepAfterUseMin: 45, sleepCapMin: 150 }
+				],
 				sleeps: [{ hour: 22, minute: 30, days: [], enabled: true }],
 				sleepAfterShotMin: 20
 			};

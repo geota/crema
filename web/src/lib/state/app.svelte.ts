@@ -2005,7 +2005,10 @@ export class CremaApp {
 
 	/** One schedule check: the idle-sleep tick and a tab turning visible run it. */
 	async scheduleTick(): Promise<void> {
-		this.applyCoreOutput(await this.core.scheduleTick(localNowMs(), performance.now()));
+		// Local and UTC of one instant: `performance.now()` pauses while the
+		// laptop sleeps, so it can't tell a DST jump from a long nap.
+		const now = new Date();
+		this.applyCoreOutput(await this.core.scheduleTick(localNowMs(now), now.getTime(), performance.now()));
 	}
 
 	/**

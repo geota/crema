@@ -4363,14 +4363,14 @@ impl CremaBridge {
         self.emit(out)
     }
 
-    /// Run the schedule at local wall-clock `local_ms` and the core clock
-    /// `now_ms` (the one `on_tick` takes): a due wake or sleep, the
-    /// keep-awake window, the Bengle clock re-sync. See
+    /// Run the schedule at local wall-clock `local_ms`, Unix `utc_ms` (the
+    /// same instant) and the core clock `now_ms` (the one `on_tick` takes):
+    /// a due wake or sleep, the Bengle push and clock re-sync. See
     /// `CremaCore::schedule_tick`.
-    pub fn schedule_tick(&self, local_ms: i64, now_ms: u64) -> String {
-        let out = self
-            .core()
-            .schedule_tick(local_ms, std::time::Duration::from_millis(now_ms));
+    pub fn schedule_tick(&self, local_ms: i64, utc_ms: i64, now_ms: u64) -> String {
+        let out =
+            self.core()
+                .schedule_tick(local_ms, utc_ms, std::time::Duration::from_millis(now_ms));
         self.emit(out)
     }
 

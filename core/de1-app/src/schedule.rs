@@ -4,30 +4,40 @@
 //!
 //! - **A Bengle** gets the schedule as firmware wake windows, and keeps it
 //!   with Crema closed. A push goes out only while the machine is Idle or
-//!   asleep, so it never queues ahead of a user's Stop; it counts as landed
-//!   once the shell reports every write delivered
-//!   ([`CremaCore::on_mmr_write_result`]), and a failed one is rewritten whole
-//!   after 2 s, up to 3 times (decaid `presence_controller.dart:353-382`).
-//!   An unchanged table is not pushed again (`:396-401`). The clock is
-//!   re-sent every 30 minutes.
+//!   asleep and no clock write is unanswered, so it never queues ahead of a
+//!   user's Stop; it counts as landed once the shell reports every write
+//!   delivered ([`CremaCore::on_mmr_write_result`]), and a failed one is
+//!   rewritten whole after 2 s, up to 3 times (decaid
+//!   `presence_controller.dart:353-382`). Each push and each clock write is
+//!   its own batch: an answer for a batch that timed out or was replaced is
+//!   ignored. An unchanged table is not pushed again (`:396-401`). The clock
+//!   is re-sent every 30 minutes, also up to 3 tries 2 s apart. The firmware
+//!   window is the Bengle's keep-awake: Crema's after-use sleep rule doesn't
+//!   run on one, its sleep times do.
 //! - **Every machine** is also driven from [`CremaCore::schedule_tick`], which
 //!   the shells call while Crema runs (with their idle-sleep tick): open, or
 //!   on Android kept connected in the background while plugged in. A wake
 //!   writes SchedIdle (Idle below firmware 1293) to a
 //!   sleeping machine, as de1app does (`de1plus/machine.tcl:1243-1258`) and
 //!   decaid (`presence_controller.dart:515`); it never pushes or changes the
-//!   profile, so the user's selection stays. A wake always ends in sleep
-//!   (decision B1-sleep): 30 minutes after the machine's last use, or after
-//!   the wake if it isn't used, and by 2 hours after it at most, both set per
-//!   wake. A sleep writes Sleep to an idle machine with nothing in progress.
-//!   Both wait out a busy or unreachable machine within the grace.
+//!   profile, so the user's selection stays. A wake that woke a classic DE1
+//!   always ends in sleep (decision B1-sleep): 30 minutes after the
+//!   machine's last use (a state change, leaving sleep, a touch in Crema),
+//!   or after the wake if it isn't used, and by 2 hours after it at most,
+//!   both set per wake. Any sleep, by any hand, ends that rule. A sleep
+//!   writes Sleep to an idle machine with nothing in progress. A wake and a
+//!   sleep time wait out a busy or unreachable machine within the grace; a
+//!   sleep rule (after the wake, after the last shot) waits until the
+//!   machine is free, across a reconnect.
 //!
 //! Only an authoritative core runs it, like the idle sleep.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use de1_domain::wake_schedule::{
-    MachineSchedule, SCHEDULE_GRACE_MS, ScheduleAction, firmware_wake_windows, seconds_since_sunday,
+    Due, MachineSchedule, SCHEDULE_GRACE_MS, ScheduleAction, firmware_wake_windows,
+    seconds_since_sunday,
 };
 use de1_protocol::{MachineState, MmrRegister, is_bengle_model};
 
@@ -38,8 +48,9 @@ use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
 /// `de1plus/de1_comms.tcl:1476-1484`: every 30 minutes).
 pub(crate) const MACHINE_CLOCK_RESYNC: Duration = Duration::from_secs(30 * 60);
 
-/// Pushes before giving up until the schedule or the link changes (decaid
-/// `_maxFirmwareSyncAttempts`, `presence_controller.dart:353`).
+/// Pushes (and clock writes) before giving up until the schedule or the
+/// link changes (decaid `_maxFirmwareSyncAttempts`,
+/// `presence_controller.dart:353`).
 pub(crate) const BENGLE_PUSH_ATTEMPTS: u8 = 3;
 
 /// The wait before rewriting a failed push (decaid `_firmwareSyncRetryDelay`,
@@ -54,22 +65,29 @@ pub(crate) const BENGLE_PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 /// `machine.tcl:1248-1251`).
 pub(crate) const SCHED_IDLE_MIN_FIRMWARE: u32 = 1293;
 
-/// The schedule registers, by address.
-const SCHEDULE_REGISTERS: [MmrRegister; 3] = [
-    MmrRegister::SetLocalTimeOfWeek,
-    MmrRegister::ScheduleEntry,
-    MmrRegister::ScheduleControl,
-];
+/// The most unanswered schedule writes remembered: three full tables.
+const MAX_UNANSWERED: usize = 3 * 40;
 
 /// A Bengle push in flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InFlight {
+    /// Its batch.
+    batch: u32,
     /// The packed windows it writes.
     windows: Vec<u32>,
     /// Writes not yet answered.
     pending: u32,
     /// One of them failed.
     failed: bool,
+    /// When it went out.
+    sent_at: Duration,
+}
+
+/// A clock-only write in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClockInFlight {
+    /// Its batch.
+    batch: u32,
     /// When it went out.
     sent_at: Duration,
 }
@@ -88,10 +106,58 @@ pub(crate) struct BengleScheduleSync {
     retry_at: Option<Duration>,
     /// When the clock last landed.
     clock_synced_at: Option<Duration>,
-    /// Clock-only writes not yet answered.
-    clock_pending: u32,
-    /// When the last clock-only write went out.
-    clock_sent_at: Option<Duration>,
+    /// A clock-only write in flight.
+    clock: Option<ClockInFlight>,
+    /// Failed clock-only writes since the clock last landed.
+    clock_attempts: u8,
+    /// No clock-only write before this.
+    clock_retry_at: Option<Duration>,
+    /// The last batch's number.
+    batch: u32,
+    /// Every schedule write the shell hasn't answered, oldest first, with its
+    /// batch: an answer is matched to its write, so one for a batch that
+    /// timed out or was replaced never counts for the current one.
+    unanswered: VecDeque<(Vec<u8>, u32)>,
+}
+
+impl BengleScheduleSync {
+    /// Start a batch of `frames`; its number.
+    fn send(&mut self, frames: impl IntoIterator<Item = Vec<u8>>) -> u32 {
+        self.batch = self.batch.wrapping_add(1);
+        for frame in frames {
+            self.unanswered.push_back((frame, self.batch));
+        }
+        while self.unanswered.len() > MAX_UNANSWERED {
+            self.unanswered.pop_front();
+        }
+        self.batch
+    }
+
+    /// A push failed: retry it whole after the wait.
+    fn push_failed(&mut self, now: Duration) {
+        self.in_flight = None;
+        self.attempts = self.attempts.saturating_add(1);
+        self.retry_at = Some(now + BENGLE_PUSH_RETRY);
+    }
+
+    /// A clock-only write failed: retry it after the wait.
+    fn clock_failed(&mut self, now: Duration) {
+        self.clock = None;
+        self.clock_attempts = self.clock_attempts.saturating_add(1);
+        self.clock_retry_at = Some(now + BENGLE_PUSH_RETRY);
+    }
+
+    /// The clock landed at `now`.
+    fn clock_landed(&mut self, now: Duration) {
+        self.clock_synced_at = Some(now);
+        self.clock_attempts = 0;
+        self.clock_retry_at = None;
+    }
+}
+
+/// Asleep or going to sleep.
+fn asleep(state: MachineState) -> bool {
+    matches!(state, MachineState::Sleep | MachineState::GoingToSleep)
 }
 
 impl CremaCore {
@@ -133,10 +199,12 @@ impl CremaCore {
         }
     }
 
-    /// Run the schedule at local wall-clock `local_ms` and the core's clock
-    /// `now`: a due wake or sleep, the keep-awake window, and the Bengle push
-    /// and clock re-sync. Empty on a read-only mirror.
-    pub fn schedule_tick(&mut self, local_ms: i64, now: Duration) -> CoreOutput {
+    /// Run the schedule at local wall-clock `local_ms`, UTC `utc_ms` (Unix
+    /// ms: only their difference, the zone's offset, is read, so a clock that
+    /// merely ran on while the device slept widens no grace) and the core's
+    /// clock `now`: a due wake or sleep, and the Bengle push and clock
+    /// re-sync. Empty on a read-only mirror.
+    pub fn schedule_tick(&mut self, local_ms: i64, utc_ms: i64, now: Duration) -> CoreOutput {
         let mut out = CoreOutput::default();
         if self.read_only {
             return out;
@@ -151,16 +219,21 @@ impl CremaCore {
         if let Some(at) = self.schedule_activity_at.take() {
             self.schedule_runner.activity(to_local(at));
         }
-        let mono_ms = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
-        if let Some(action) = self.schedule_runner.tick(&self.schedule, local_ms, mono_ms) {
-            out.events.push(Event::ScheduleDue { action });
-            match action {
-                ScheduleAction::Wake => {
-                    self.schedule_pending_sleep_until = None;
-                    self.schedule_pending_wake_until = Some(local_ms + SCHEDULE_GRACE_MS);
+        if std::mem::take(&mut self.schedule_touched) {
+            self.schedule_runner.activity(local_ms);
+        }
+        if let Some(due) = self.schedule_runner.tick(&self.schedule, local_ms, utc_ms) {
+            out.events.push(Event::ScheduleDue {
+                action: due.action(),
+            });
+            if due.action() == ScheduleAction::Wake {
+                self.schedule_pending_sleep_until = None;
+                self.schedule_pending_wake_until = Some(local_ms + SCHEDULE_GRACE_MS);
+            } else {
+                if self.schedule_pending_wake_until.take().is_some() {
+                    self.schedule_runner.wake_missed();
                 }
-                ScheduleAction::Sleep => {
-                    self.schedule_pending_wake_until = None;
+                if due == Due::ClockSleep {
                     self.schedule_pending_sleep_until = Some(local_ms + SCHEDULE_GRACE_MS);
                 }
             }
@@ -174,13 +247,15 @@ impl CremaCore {
     }
 
     /// A wake waiting for the link or the machine's state goes out once it
-    /// can, within the grace.
+    /// can, within the grace. Its sleep rule starts only if it woke the
+    /// machine, and on a classic DE1 only.
     fn schedule_wake_if_due(&mut self, local_ms: i64, out: &mut CoreOutput) {
         let Some(until) = self.schedule_pending_wake_until else {
             return;
         };
         if local_ms > until {
             self.schedule_pending_wake_until = None;
+            self.schedule_runner.wake_missed();
             return;
         }
         let Some(state) = self.last_state.map(|info| info.state) else {
@@ -200,21 +275,32 @@ impl CremaCore {
         } else {
             MachineState::Idle
         };
-        if matches!(state, MachineState::Sleep | MachineState::GoingToSleep)
-            && self.request_state(target, Initiator::Core, out)
-        {
+        let bengle = self.de1_machine_model.is_some_and(is_bengle_model);
+        if asleep(state) && self.request_state(target, Initiator::Core, out) {
             out.events.push(Event::ScheduleWoke);
+            if !bengle {
+                self.schedule_runner.woke(local_ms);
+                return;
+            }
         }
+        self.schedule_runner.wake_missed();
     }
 
-    /// A due sleep goes out once the machine is idle with nothing in
-    /// progress, within the grace.
+    /// A due sleep goes out once the machine is free: idle, with nothing in
+    /// progress. A sleep time waits within the grace; a sleep rule as long as
+    /// it stays due.
     fn schedule_sleep_if_due(&mut self, local_ms: i64, out: &mut CoreOutput) {
-        let Some(until) = self.schedule_pending_sleep_until else {
-            return;
-        };
-        if local_ms > until {
+        if self
+            .schedule_pending_sleep_until
+            .is_some_and(|until| local_ms > until)
+        {
             self.schedule_pending_sleep_until = None;
+        }
+        if self.schedule_pending_sleep_until.is_none()
+            && !self
+                .schedule_runner
+                .rule_sleep_due(&self.schedule, local_ms)
+        {
             return;
         }
         let idle = matches!(
@@ -231,6 +317,7 @@ impl CremaCore {
         self.schedule_pending_sleep_until = None;
         if self.request_state(MachineState::Sleep, Initiator::Core, out) {
             out.events.push(Event::ScheduleSlept);
+            self.schedule_runner.machine_slept();
         }
     }
 
@@ -239,26 +326,46 @@ impl CremaCore {
         self.schedule_shot_ended = Some(now);
     }
 
-    /// A machine state report: entering or leaving anything but idle or
-    /// asleep is someone using the machine, so a pending after-shot sleep
-    /// starts over.
+    /// Someone used Crema (a touch, a key, a route change, a relayed
+    /// mirror's touch): the after-use sleep counts from the next tick.
+    pub(crate) fn schedule_on_user_activity(&mut self) {
+        self.schedule_touched = true;
+    }
+
+    /// A machine state report. Going to sleep, by any hand, ends the sleep
+    /// rules and any sleep waiting. Leaving sleep, or entering or leaving
+    /// anything but idle or asleep, is someone using the machine, so a
+    /// pending after-shot or after-wake sleep starts over.
     pub(crate) fn schedule_on_machine_state(
         &mut self,
         prev: Option<MachineState>,
         state: MachineState,
         now: Duration,
     ) {
+        if asleep(state) {
+            if !prev.is_some_and(asleep) {
+                self.schedule_runner.machine_slept();
+                self.schedule_pending_sleep_until = None;
+                self.schedule_shot_ended = None;
+                self.schedule_activity_at = None;
+                self.schedule_touched = false;
+            }
+            return;
+        }
         let resting = |s: MachineState| {
-            matches!(
-                s,
-                MachineState::Idle
-                    | MachineState::SchedIdle
-                    | MachineState::Sleep
-                    | MachineState::GoingToSleep
-            )
+            matches!(s, MachineState::Idle | MachineState::SchedIdle) || asleep(s)
         };
-        if !resting(state) || prev.is_some_and(|p| !resting(p)) {
+        let woke = prev.is_some_and(asleep);
+        if woke || !resting(state) || prev.is_some_and(|p| !resting(p)) {
             self.schedule_activity_at = Some(now);
+        }
+    }
+
+    /// The machine model read: a Bengle keeps its own firmware window, so
+    /// Crema's after-wake sleep rule doesn't run on one.
+    pub(crate) fn schedule_on_machine_model(&mut self, model: u32) {
+        if is_bengle_model(model) {
+            self.schedule_runner.end_wake_rule();
         }
     }
 
@@ -282,46 +389,49 @@ impl CremaCore {
     }
 
     /// The shell's answer for one MMR write it sent (`data` as the core
-    /// emitted it, `ok` = delivered). Only the schedule registers are
-    /// tracked: a push lands when all its writes did, and fails if any
-    /// didn't.
+    /// emitted it, `ok` = delivered). Only the schedule writes are tracked,
+    /// each against its batch: a push lands when all its writes did, and
+    /// fails if any didn't; an answer for a batch that timed out or was
+    /// replaced is ignored.
     pub fn on_mmr_write_result(&mut self, data: &[u8], ok: bool) -> CoreOutput {
-        let Some(address) = data
-            .get(1..4)
-            .map(|a| u32::from_be_bytes([0, a[0], a[1], a[2]]))
+        let now = self.clock;
+        let sync = &mut self.bengle_schedule;
+        let Some(i) = sync
+            .unanswered
+            .iter()
+            .position(|(frame, _)| frame.as_slice() == data)
         else {
             return CoreOutput::default();
         };
-        if !SCHEDULE_REGISTERS.iter().any(|r| r.address() == address) {
+        let Some((_, batch)) = sync.unanswered.remove(i) else {
             return CoreOutput::default();
-        }
-        let now = self.clock;
-        let sync = &mut self.bengle_schedule;
-        if let Some(flight) = sync.in_flight.as_mut() {
+        };
+        if let Some(flight) = sync.in_flight.as_mut().filter(|f| f.batch == batch) {
             flight.pending = flight.pending.saturating_sub(1);
             flight.failed |= !ok;
             if flight.pending == 0 {
                 let flight = sync.in_flight.take().expect("checked above");
                 if flight.failed {
-                    sync.attempts = sync.attempts.saturating_add(1);
-                    sync.retry_at = Some(now + BENGLE_PUSH_RETRY);
+                    sync.push_failed(now);
                 } else {
                     sync.confirmed = Some(flight.windows);
                     sync.attempts = 0;
                     sync.retry_at = None;
-                    sync.clock_synced_at = Some(now);
+                    sync.clock_landed(now);
                 }
             }
-        } else if sync.clock_pending > 0 {
-            sync.clock_pending -= 1;
+        } else if sync.clock.is_some_and(|c| c.batch == batch) {
             if ok {
-                sync.clock_synced_at = Some(now);
+                sync.clock = None;
+                sync.clock_landed(now);
+            } else {
+                sync.clock_failed(now);
             }
         }
         CoreOutput::default()
     }
 
-    /// A push the shell never answered counts as failed.
+    /// A push or clock write the shell never answered counts as failed.
     fn bengle_push_timeout(&mut self) {
         let now = self.clock;
         let sync = &mut self.bengle_schedule;
@@ -330,16 +440,13 @@ impl CremaCore {
             .as_ref()
             .is_some_and(|f| now.saturating_sub(f.sent_at) >= BENGLE_PUSH_TIMEOUT)
         {
-            sync.in_flight = None;
-            sync.attempts = sync.attempts.saturating_add(1);
-            sync.retry_at = Some(now + BENGLE_PUSH_RETRY);
+            sync.push_failed(now);
         }
-        if sync.clock_pending > 0
-            && sync
-                .clock_sent_at
-                .is_some_and(|at| now.saturating_sub(at) >= BENGLE_PUSH_TIMEOUT)
+        if sync
+            .clock
+            .is_some_and(|c| now.saturating_sub(c.sent_at) >= BENGLE_PUSH_TIMEOUT)
         {
-            sync.clock_pending = 0;
+            sync.clock_failed(now);
         }
     }
 
@@ -348,7 +455,8 @@ impl CremaCore {
     /// and de1app `set_wake_schedule` (`de1_comms.tcl:1502-1548`) do:
     /// `ScheduleControl = 0` (clear and disable), the clock, one
     /// `ScheduleEntry` per window, then `ScheduleControl = 1` when there is
-    /// any. A retry rewrites the whole table.
+    /// any. A retry rewrites the whole table. Not while a clock write is
+    /// unanswered.
     fn maybe_push_bengle_schedule(&mut self, local_ms: i64, out: &mut CoreOutput) {
         if !self.bengle_link_ready() || !self.bengle_idle() || self.firmware_locks_writes() {
             return;
@@ -360,6 +468,7 @@ impl CremaCore {
         let now = self.clock;
         let sync = &self.bengle_schedule;
         if sync.in_flight.is_some()
+            || sync.clock.is_some()
             || sync.confirmed.as_ref() == Some(&windows)
             || sync.attempts >= BENGLE_PUSH_ATTEMPTS
             || sync.retry_at.is_some_and(|at| now < at)
@@ -382,11 +491,13 @@ impl CremaCore {
         if !windows.is_empty() {
             writes.push(mmr_write_command(MmrRegister::ScheduleControl, 1, 4));
         }
-        let pending = u32::try_from(writes.len()).unwrap_or(u32::MAX);
-        for w in writes {
-            out.commands.extend(w.commands);
-        }
+        let commands: Vec<_> = writes.into_iter().flat_map(|w| w.commands).collect();
+        let frames: Vec<Vec<u8>> = commands.iter().filter_map(mmr_frame).collect();
+        let pending = u32::try_from(frames.len()).unwrap_or(u32::MAX);
+        let batch = self.bengle_schedule.send(frames);
+        out.commands.extend(commands);
         self.bengle_schedule.in_flight = Some(InFlight {
+            batch,
             windows,
             pending,
             failed: false,
@@ -395,7 +506,8 @@ impl CremaCore {
     }
 
     /// Re-send the clock to an idle Bengle every 30 minutes, once its table
-    /// landed (de1app `machine_clock_resync`, `de1_comms.tcl:1476-1484`).
+    /// landed (de1app `machine_clock_resync`, `de1_comms.tcl:1476-1484`). A
+    /// failed write is retried after 2 s, up to 3 times.
     fn maybe_resync_bengle_clock(&mut self, local_ms: i64, out: &mut CoreOutput) {
         let now = self.clock;
         let sync = &self.bengle_schedule;
@@ -404,23 +516,40 @@ impl CremaCore {
             || self.firmware_locks_writes()
             || sync.confirmed.is_none()
             || sync.in_flight.is_some()
-            || sync.clock_pending > 0
+            || sync.clock.is_some()
+            || sync.clock_attempts >= BENGLE_PUSH_ATTEMPTS
+            || sync.clock_retry_at.is_some_and(|at| now < at)
             || sync
                 .clock_synced_at
                 .is_some_and(|at| now.saturating_sub(at) < MACHINE_CLOCK_RESYNC)
         {
             return;
         }
-        out.commands.extend(
-            mmr_write_command(
-                MmrRegister::SetLocalTimeOfWeek,
-                seconds_since_sunday(local_ms),
-                4,
-            )
-            .commands,
-        );
-        self.bengle_schedule.clock_pending = 1;
-        self.bengle_schedule.clock_sent_at = Some(now);
+        let commands = mmr_write_command(
+            MmrRegister::SetLocalTimeOfWeek,
+            seconds_since_sunday(local_ms),
+            4,
+        )
+        .commands;
+        let batch = self
+            .bengle_schedule
+            .send(commands.iter().filter_map(mmr_frame).collect::<Vec<_>>());
+        out.commands.extend(commands);
+        self.bengle_schedule.clock = Some(ClockInFlight {
+            batch,
+            sent_at: now,
+        });
+    }
+}
+
+/// An MMR write command's frame, as the shell answers it.
+fn mmr_frame(command: &crate::Command) -> Option<Vec<u8>> {
+    match command {
+        crate::Command::WriteCharacteristic {
+            target: crate::WriteTarget::De1MmrWrite,
+            data,
+        } => Some(data.clone()),
+        _ => None,
     }
 }
 
@@ -429,6 +558,8 @@ mod tests {
     use std::time::Duration;
 
     use de1_domain::wake_schedule::{MachineSchedule, SleepTime, WakeTime};
+
+    use de1_domain::idle_sleep::{IdleActivity, IdleSleepInput};
 
     use crate::{Command, CoreOutput, CremaCore, Event, Source, WriteTarget};
 
@@ -527,8 +658,15 @@ mod tests {
     fn a_wake_time_wakes_a_sleeping_machine_once_and_leaves_the_profile() {
         let mut core = linked(0); // Sleep
         core.set_machine_schedule(schedule(), MONDAY);
-        assert!(state_writes(&core.schedule_tick(MONDAY + 7 * H - 1000, secs(1))).is_empty());
-        let out = core.schedule_tick(MONDAY + 7 * H + 1000, secs(2));
+        assert!(
+            state_writes(&core.schedule_tick(
+                MONDAY + 7 * H - 1000,
+                MONDAY + 7 * H - 1000,
+                secs(1)
+            ))
+            .is_empty()
+        );
+        let out = core.schedule_tick(MONDAY + 7 * H + 1000, MONDAY + 7 * H + 1000, secs(2));
         assert_eq!(state_writes(&out).len(), 1, "one state write");
         assert!(out.events.contains(&Event::ScheduleWoke));
         assert!(
@@ -541,7 +679,14 @@ mod tests {
             )),
             "no profile push"
         );
-        assert!(state_writes(&core.schedule_tick(MONDAY + 7 * H + 60_000, secs(3))).is_empty());
+        assert!(
+            state_writes(&core.schedule_tick(
+                MONDAY + 7 * H + 60_000,
+                MONDAY + 7 * H + 60_000,
+                secs(3)
+            ))
+            .is_empty()
+        );
     }
 
     /// de1app `machine.tcl:1248-1254`: SchedIdle from firmware 1293, Idle
@@ -552,7 +697,8 @@ mod tests {
             let mut core = linked(0);
             core.de1_firmware_build = build;
             core.set_machine_schedule(schedule(), MONDAY);
-            state_writes(&core.schedule_tick(MONDAY + 7 * H + 1000, secs(2)))[0][0]
+            state_writes(&core.schedule_tick(MONDAY + 7 * H + 1000, MONDAY + 7 * H + 1000, secs(2)))
+                [0][0]
         };
         let sched_idle = de1_protocol::MachineState::SchedIdle as u8;
         let idle = de1_protocol::MachineState::Idle as u8;
@@ -571,12 +717,22 @@ mod tests {
         s.wakes[0].keep_awake_min = None; // the Bengle window: 4 h
         s.sleeps.clear();
         core.set_machine_schedule(s, MONDAY);
-        core.schedule_tick(MONDAY + 7 * H + 1000, secs(2));
+        core.schedule_tick(MONDAY + 7 * H + 1000, MONDAY + 7 * H + 1000, secs(2));
         core.on_notification(Source::De1State, &[2, 0], 3_000); // awake
         assert!(
-            state_writes(&core.schedule_tick(MONDAY + 7 * H + 29 * 60_000, secs(1740))).is_empty()
+            state_writes(&core.schedule_tick(
+                MONDAY + 7 * H + 29 * 60_000,
+                MONDAY + 7 * H + 29 * 60_000,
+                secs(1740)
+            ))
+            .is_empty()
         );
-        let out = core.schedule_tick(MONDAY + 7 * H + 30 * 60_000, secs(1800));
+        // 30 min after it woke (07:00:03).
+        let out = core.schedule_tick(
+            MONDAY + 7 * H + 31 * 60_000,
+            MONDAY + 7 * H + 31 * 60_000,
+            secs(1860),
+        );
         assert_eq!(state_writes(&out).len(), 1);
         assert!(out.events.contains(&Event::ScheduleSlept));
     }
@@ -586,7 +742,7 @@ mod tests {
     fn a_sleep_blocked_by_a_shot_goes_out_when_it_ends() {
         let mut core = linked(4); // Espresso
         core.set_machine_schedule(schedule(), MONDAY);
-        let out = core.schedule_tick(MONDAY + 22 * H + 1000, secs(1));
+        let out = core.schedule_tick(MONDAY + 22 * H + 1000, MONDAY + 22 * H + 1000, secs(1));
         assert!(
             out.events
                 .iter()
@@ -595,17 +751,26 @@ mod tests {
         assert!(state_writes(&out).is_empty(), "not during the shot");
         core.on_notification(Source::De1State, &[2, 0], 100_000);
         core.post_shot_settle = None;
-        let out = core.schedule_tick(MONDAY + 22 * H + 4 * 60_000, secs(240));
+        let out = core.schedule_tick(
+            MONDAY + 22 * H + 4 * 60_000,
+            MONDAY + 22 * H + 4 * 60_000,
+            secs(240),
+        );
         assert_eq!(state_writes(&out).len(), 1);
         assert!(out.events.contains(&Event::ScheduleSlept));
         // Past the grace it is dropped.
         let mut late = linked(4);
         late.set_machine_schedule(schedule(), MONDAY);
-        late.schedule_tick(MONDAY + 22 * H + 1000, secs(1));
+        late.schedule_tick(MONDAY + 22 * H + 1000, MONDAY + 22 * H + 1000, secs(1));
         late.on_notification(Source::De1State, &[2, 0], 100_000);
         late.post_shot_settle = None;
         assert!(
-            state_writes(&late.schedule_tick(MONDAY + 22 * H + 11 * 60_000, secs(660))).is_empty()
+            state_writes(&late.schedule_tick(
+                MONDAY + 22 * H + 11 * 60_000,
+                MONDAY + 22 * H + 11 * 60_000,
+                secs(660)
+            ))
+            .is_empty()
         );
     }
 
@@ -614,7 +779,7 @@ mod tests {
         let mut core = linked(0);
         core.set_read_only(true);
         core.set_machine_schedule(schedule(), MONDAY);
-        let out = core.schedule_tick(MONDAY + 7 * H + 1000, secs(1));
+        let out = core.schedule_tick(MONDAY + 7 * H + 1000, MONDAY + 7 * H + 1000, secs(1));
         assert!(out.commands.is_empty());
     }
 
@@ -639,7 +804,7 @@ mod tests {
         );
         answer(&mut core, &out, None);
         assert!(
-            mmr_writes(&core.schedule_tick(MONDAY + 9 * H, secs(5))).is_empty(),
+            mmr_writes(&core.schedule_tick(MONDAY + 9 * H, MONDAY + 9 * H, secs(5))).is_empty(),
             "held"
         );
         // A classic DE1 gets no window writes.
@@ -666,15 +831,17 @@ mod tests {
         assert_eq!(mmr_frames(&first).len(), 5);
         answer(&mut core, &first, Some(3)); // the second entry fails
         assert!(
-            mmr_frames(&core.schedule_tick(MONDAY + 1000, secs(1))).is_empty(),
+            mmr_frames(&core.schedule_tick(MONDAY + 1000, MONDAY + 1000, secs(1))).is_empty(),
             "2 s wait"
         );
-        let retry = core.schedule_tick(MONDAY + 3000, secs(3));
+        let retry = core.schedule_tick(MONDAY + 3000, MONDAY + 3000, secs(3));
         let w = mmr_writes(&retry);
         assert_eq!(w.len(), 5, "the whole table again");
         assert_eq!((w[0], w[4]), ((0x80_38C8, 0), (0x80_38C8, 1)));
         answer(&mut core, &retry, None);
-        assert!(mmr_frames(&core.schedule_tick(MONDAY + 10_000, secs(10))).is_empty());
+        assert!(
+            mmr_frames(&core.schedule_tick(MONDAY + 10_000, MONDAY + 10_000, secs(10))).is_empty()
+        );
     }
 
     #[test]
@@ -687,13 +854,17 @@ mod tests {
         core.on_notification(Source::De1State, &[2, 0], 20_000);
         let mut t = 21;
         for _ in 0..3 {
-            let out = core.schedule_tick(MONDAY + i64::try_from(t).unwrap() * 1000, secs(t));
+            let out = core.schedule_tick(
+                MONDAY + i64::try_from(t).unwrap() * 1000,
+                MONDAY + i64::try_from(t).unwrap() * 1000,
+                secs(t),
+            );
             assert!(!mmr_frames(&out).is_empty());
             answer(&mut core, &out, Some(0));
             t += 3;
         }
         assert!(
-            mmr_frames(&core.schedule_tick(MONDAY + 60_000, secs(60))).is_empty(),
+            mmr_frames(&core.schedule_tick(MONDAY + 60_000, MONDAY + 60_000, secs(60))).is_empty(),
             "gave up"
         );
     }
@@ -706,20 +877,283 @@ mod tests {
         s.sleep_after_shot_min = Some(10);
         core.set_machine_schedule(s, MONDAY);
         core.schedule_on_shot_ended(secs(100));
-        assert!(state_writes(&core.schedule_tick(MONDAY + 12 * H, secs(100 + 9 * 60))).is_empty());
+        assert!(
+            state_writes(&core.schedule_tick(MONDAY + 12 * H, MONDAY + 12 * H, secs(100 + 9 * 60)))
+                .is_empty()
+        );
         // Steam at the machine, 9.5 min after the shot: the count starts over.
         core.on_notification(Source::De1State, &[5, 0], 100_000 + 570_000);
         core.on_notification(Source::De1State, &[2, 0], 100_000 + 600_000);
         assert!(
-            state_writes(&core.schedule_tick(MONDAY + 12 * H + 60_000, secs(100 + 10 * 60)))
-                .is_empty()
+            state_writes(&core.schedule_tick(
+                MONDAY + 12 * H + 60_000,
+                MONDAY + 12 * H + 60_000,
+                secs(100 + 10 * 60)
+            ))
+            .is_empty()
         );
         // 10 min after the steam ended (local runs with the core's clock).
         assert!(
-            state_writes(&core.schedule_tick(MONDAY + 12 * H + 10 * 60_000, secs(100 + 19 * 60)))
-                .is_empty()
+            state_writes(&core.schedule_tick(
+                MONDAY + 12 * H + 10 * 60_000,
+                MONDAY + 12 * H + 10 * 60_000,
+                secs(100 + 19 * 60)
+            ))
+            .is_empty()
         );
-        let out = core.schedule_tick(MONDAY + 12 * H + 11 * 60_000, secs(100 + 20 * 60));
+        let out = core.schedule_tick(
+            MONDAY + 12 * H + 11 * 60_000,
+            MONDAY + 12 * H + 11 * 60_000,
+            secs(100 + 20 * 60),
+        );
         assert_eq!(state_writes(&out).len(), 1);
+    }
+
+    const M: i64 = 60_000;
+
+    /// One tick at local `local` with the core's clock in step (local 0 =
+    /// core 0 at `MONDAY`).
+    fn tick_at(core: &mut CremaCore, local: i64) -> CoreOutput {
+        let since = u64::try_from(local - MONDAY).unwrap();
+        core.schedule_tick(local, local, Duration::from_millis(since))
+    }
+
+    /// A machine state report at local `local`.
+    fn state_at(core: &mut CremaCore, state: u8, local: i64) {
+        let since = u64::try_from(local - MONDAY).unwrap();
+        core.on_notification(Source::De1State, &[state, 0], since);
+    }
+
+    /// A 07:00 wake every day with the default rule, no sleep times.
+    fn wake_only() -> MachineSchedule {
+        let mut s = schedule();
+        s.wakes[0].days.clear();
+        s.wakes[0].keep_awake_min = None;
+        s.sleeps.clear();
+        s
+    }
+
+    /// S1: the user woke the machine at 06:50, so the 07:00 wake writes
+    /// nothing, starts no rule, and nothing is slept at 07:30.
+    #[test]
+    fn a_wake_that_woke_nothing_sleeps_nothing() {
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        state_at(&mut core, 2, MONDAY + 6 * H + 50 * M); // the user wakes it
+        let out = tick_at(&mut core, MONDAY + 7 * H);
+        assert!(state_writes(&out).is_empty());
+        assert!(!out.events.contains(&Event::ScheduleWoke));
+        for k in 1..=12 {
+            let out = tick_at(&mut core, MONDAY + 7 * H + k * 5 * M);
+            assert!(
+                state_writes(&out).is_empty(),
+                "nothing slept at +{} min",
+                k * 5
+            );
+        }
+    }
+
+    /// S1: the wake woke it, the user put it to sleep at 07:05 and woke it
+    /// at 07:25: that sleep ended the rule, and it isn't slept at 07:30.
+    #[test]
+    fn a_users_sleep_ends_the_wakes_rule() {
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        let out = tick_at(&mut core, MONDAY + 7 * H);
+        assert!(out.events.contains(&Event::ScheduleWoke));
+        state_at(&mut core, 21, MONDAY + 7 * H + 2_000);
+        state_at(&mut core, 0, MONDAY + 7 * H + 5 * M);
+        tick_at(&mut core, MONDAY + 7 * H + 6 * M);
+        state_at(&mut core, 2, MONDAY + 7 * H + 25 * M);
+        for k in 26..=60 {
+            let out = tick_at(&mut core, MONDAY + 7 * H + k * M);
+            assert!(state_writes(&out).is_empty(), "not slept at 07:{k}");
+        }
+        // Going to sleep on the machine's own timer ends it too, even when
+        // someone brings it straight back up.
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        tick_at(&mut core, MONDAY + 7 * H);
+        state_at(&mut core, 21, MONDAY + 7 * H + 2_000);
+        state_at(&mut core, 1, MONDAY + 7 * H + 10 * M); // going to sleep...
+        state_at(&mut core, 2, MONDAY + 7 * H + 10 * M + 5_000); // ... no, back up
+        tick_at(&mut core, MONDAY + 7 * H + 11 * M);
+        assert!(state_writes(&tick_at(&mut core, MONDAY + 7 * H + 30 * M)).is_empty());
+    }
+
+    /// S2: a descale from 08:55 to 09:20 with the 2 h cap at 09:00: the cap
+    /// waits past the 10-minute grace and sleeps the machine once it's done.
+    #[test]
+    fn the_cap_waits_out_a_descale_and_sleeps_after_it() {
+        let mut core = linked(0);
+        let mut s = wake_only();
+        s.wakes[0].sleep_after_use_min = Some(60);
+        core.set_machine_schedule(s, MONDAY);
+        tick_at(&mut core, MONDAY + 7 * H);
+        state_at(&mut core, 21, MONDAY + 7 * H + 2_000);
+        for k in 1..=3 {
+            // Steam at 07:30, 08:00, 08:30.
+            state_at(&mut core, 5, MONDAY + 7 * H + k * 30 * M);
+            state_at(&mut core, 2, MONDAY + 7 * H + k * 30 * M + 60_000);
+            tick_at(&mut core, MONDAY + 7 * H + k * 30 * M + 90_000);
+        }
+        state_at(&mut core, 10, MONDAY + 8 * H + 55 * M); // descale
+        let out = tick_at(&mut core, MONDAY + 9 * H);
+        assert!(
+            out.events.contains(&Event::ScheduleDue {
+                action: de1_domain::wake_schedule::ScheduleAction::Sleep
+            }),
+            "the cap"
+        );
+        assert!(state_writes(&out).is_empty(), "not mid-descale");
+        for k in 1..20 {
+            let out = tick_at(&mut core, MONDAY + 9 * H + k * M);
+            assert!(state_writes(&out).is_empty());
+        }
+        state_at(&mut core, 2, MONDAY + 9 * H + 20 * M);
+        core.maintenance = None;
+        let out = tick_at(&mut core, MONDAY + 9 * H + 20 * M + 30_000);
+        assert_eq!(state_writes(&out).len(), 1, "slept once it's done");
+        assert!(out.events.contains(&Event::ScheduleSlept));
+        assert!(
+            state_writes(&tick_at(&mut core, MONDAY + 9 * H + 21 * M)).is_empty(),
+            "once"
+        );
+    }
+
+    /// S2: a wake due while the DE1 is dropping waits across the reset and
+    /// goes out on the next link, within the grace.
+    #[test]
+    fn a_pending_wake_waits_across_a_de1_drop() {
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        core.idle_sleep(IdleSleepInput::Link { ready: false }, 0);
+        assert!(
+            state_writes(&tick_at(&mut core, MONDAY + 7 * H)).is_empty(),
+            "no link"
+        );
+        core.reset();
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 0);
+        state_at(&mut core, 0, MONDAY + 7 * H + 2 * M);
+        let out = tick_at(&mut core, MONDAY + 7 * H + 3 * M);
+        assert_eq!(state_writes(&out).len(), 1);
+        assert!(out.events.contains(&Event::ScheduleWoke));
+    }
+
+    /// S6: a touch in Crema is use: the after-use sleep counts from it.
+    #[test]
+    fn a_touch_in_crema_restarts_the_after_use_sleep() {
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        tick_at(&mut core, MONDAY + 7 * H);
+        state_at(&mut core, 21, MONDAY + 7 * H + 2_000);
+        tick_at(&mut core, MONDAY + 7 * H + 20 * M);
+        core.idle_sleep(
+            IdleSleepInput::Activity {
+                kind: IdleActivity::Touch,
+            },
+            0,
+        );
+        tick_at(&mut core, MONDAY + 7 * H + 20 * M + 30_000);
+        assert!(state_writes(&tick_at(&mut core, MONDAY + 7 * H + 45 * M)).is_empty());
+        let out = tick_at(&mut core, MONDAY + 7 * H + 51 * M);
+        assert_eq!(state_writes(&out).len(), 1, "30 min after the touch");
+    }
+
+    /// S4: a Bengle keeps its firmware window, so the wake's after-use rule
+    /// doesn't run on it; its sleep times still do.
+    #[test]
+    fn a_bengle_runs_no_after_use_rule_but_keeps_sleep_times() {
+        let mut core = bengle(0);
+        let mut s = wake_only();
+        s.sleeps.push(SleepTime {
+            hour: 8,
+            minute: 0,
+            days: vec![],
+            enabled: true,
+        });
+        let push = core.set_machine_schedule(s, MONDAY);
+        answer(&mut core, &push, None);
+        let out = tick_at(&mut core, MONDAY + 7 * H);
+        assert!(out.events.contains(&Event::ScheduleWoke));
+        state_at(&mut core, 21, MONDAY + 7 * H + 2_000);
+        for k in 1..60 {
+            let out = tick_at(&mut core, MONDAY + 7 * H + k * M);
+            assert!(state_writes(&out).is_empty(), "07:{k}");
+        }
+        let out = tick_at(&mut core, MONDAY + 8 * H);
+        assert_eq!(state_writes(&out).len(), 1, "the 08:00 sleep time");
+    }
+
+    /// S3: a clock re-sync in flight holds back the push of an edit until
+    /// it's answered.
+    #[test]
+    fn a_push_waits_for_an_unanswered_clock_write() {
+        let mut core = bengle(2);
+        let push = core.set_machine_schedule(schedule(), MONDAY);
+        answer(&mut core, &push, None);
+        let clock = core.schedule_tick(MONDAY + 31 * M, MONDAY + 31 * M, secs(31 * 60));
+        assert_eq!(mmr_writes(&clock).len(), 1, "the 30-minute clock");
+        let mut edit = schedule();
+        edit.wakes[0].hour = 6;
+        let out = core.set_machine_schedule(edit, MONDAY + 31 * M + 1000);
+        assert!(
+            mmr_frames(&out).is_empty(),
+            "not while the clock is unanswered"
+        );
+        answer(&mut core, &clock, None);
+        let out = core.schedule_tick(MONDAY + 32 * M, MONDAY + 32 * M, secs(32 * 60));
+        assert_eq!(mmr_frames(&out).len(), 4, "the edit goes out");
+    }
+
+    /// S3: answers for a push that timed out don't count for its retry.
+    #[test]
+    fn a_late_answer_after_a_timeout_does_not_land_the_retry() {
+        let mut core = bengle(2);
+        let first = core.set_machine_schedule(schedule(), MONDAY);
+        assert_eq!(mmr_frames(&first).len(), 4);
+        // No answer for 10 s: failed; the retry goes out 2 s later.
+        assert!(
+            mmr_frames(&core.schedule_tick(MONDAY + 11_000, MONDAY + 11_000, secs(11))).is_empty()
+        );
+        let retry = core.schedule_tick(MONDAY + 13_000, MONDAY + 13_000, secs(13));
+        assert_eq!(mmr_frames(&retry).len(), 4);
+        // The first push's answers arrive late, all delivered: ignored.
+        answer(&mut core, &first, None);
+        // The retry's own answers: its third write failed.
+        answer(&mut core, &retry, Some(2));
+        assert!(
+            mmr_frames(&core.schedule_tick(MONDAY + 14_000, MONDAY + 14_000, secs(14))).is_empty()
+        );
+        let again = core.schedule_tick(MONDAY + 16_000, MONDAY + 16_000, secs(16));
+        assert_eq!(
+            mmr_frames(&again).len(),
+            4,
+            "the retry failed, so it's rewritten"
+        );
+        answer(&mut core, &again, None);
+        assert!(
+            mmr_frames(&core.schedule_tick(MONDAY + 20_000, MONDAY + 20_000, secs(20))).is_empty()
+        );
+    }
+
+    /// N2: a failing clock re-sync is retried 2 s apart, 3 times at most.
+    #[test]
+    fn clock_resyncs_give_up_after_three_failures() {
+        let mut core = bengle(2);
+        let push = core.set_machine_schedule(schedule(), MONDAY);
+        answer(&mut core, &push, None);
+        let mut t = 31 * 60;
+        let mut sent = 0;
+        for _ in 0..10 {
+            let local = MONDAY + i64::try_from(t).unwrap() * 1000;
+            let out = core.schedule_tick(local, local, secs(t));
+            if !mmr_frames(&out).is_empty() {
+                sent += 1;
+                answer(&mut core, &out, Some(0));
+            }
+            t += 3;
+        }
+        assert_eq!(sent, 3);
     }
 }

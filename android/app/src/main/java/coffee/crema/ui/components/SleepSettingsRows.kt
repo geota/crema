@@ -101,7 +101,12 @@ fun MachineScheduleRows(
     val s = schedule ?: coffee.crema.core.MachineSchedule(enabled = false)
     val wakes = s.wakes.orEmpty()
     val sleeps = s.sleeps.orEmpty()
-    val hint = SCHEDULE_HINT + if (isBengle) " This Bengle also keeps the wake times itself, so it wakes with Crema closed." else ""
+    val hint = SCHEDULE_HINT +
+        if (isBengle) {
+            " This Bengle also keeps the wake times itself, so it wakes with Crema closed, and stays awake for its window."
+        } else {
+            " Each wake sleeps the machine again after use."
+        }
     CremaSettingsRow("Wake and sleep on a schedule", hint, gate = gate) {
         CremaSwitch(s.enabled, { onChange(s.copy(enabled = it)) })
     }
@@ -115,29 +120,33 @@ fun MachineScheduleRows(
                 CremaStepper(value = w.hour.toDouble(), unit = "h", step = 1.0, min = 0.0, max = 23.0, fmt = { fmt("%02.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { set(w.copy(hour = it.toInt().toUByte())) })
                 CremaStepper(value = w.minute.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 55.0, fmt = { fmt("%02.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { set(w.copy(minute = it.toInt().toUByte())) })
                 ScheduleDayChips(w.days) { set(w.copy(days = it)) }
-                // A wake always ends in sleep (decision B1-sleep): after its
-                // last use, 30 min by default, and by its cap, 2 h by default.
-                androidx.compose.material3.Text("Sleep after use", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
-                CremaSegmentedButton(
-                    options = listOf(SegOption("15", "15 min"), SegOption("", "30 min"), SegOption("60", "1 h"), SegOption("90", "90 min")),
-                    value = w.sleepAfterUseMin?.takeIf { it != 30u }?.toString() ?: "",
-                    onChange = { set(w.copy(sleepAfterUseMin = it.toUIntOrNull())) },
-                    compact = true,
-                )
-                androidx.compose.material3.Text("at most", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
-                CremaSegmentedButton(
-                    options = listOf(SegOption("60", "1 h"), SegOption("", "2 h"), SegOption("180", "3 h"), SegOption("240", "4 h")),
-                    value = w.sleepCapMin?.takeIf { it != 120u }?.toString() ?: "",
-                    onChange = { set(w.copy(sleepCapMin = it.toUIntOrNull())) },
-                    compact = true,
-                )
                 if (isBengle) {
-                    // The Bengle's own firmware window, ending sooner at the next sleep.
+                    // The Bengle's own firmware window, ending sooner at the
+                    // next sleep. It is the keep-awake: the core runs no
+                    // after-use sleep on a Bengle.
                     androidx.compose.material3.Text("Bengle awake", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
                     CremaSegmentedButton(
                         options = listOf(SegOption("", "4 h"), SegOption("30", "30 min"), SegOption("60", "1 h"), SegOption("120", "2 h")),
                         value = w.keepAwakeMin?.toString() ?: "",
                         onChange = { set(w.copy(keepAwakeMin = it.toUIntOrNull())) },
+                        compact = true,
+                    )
+                } else {
+                    // A classic DE1's wake always ends in sleep (decision
+                    // B1-sleep): after its last use, 30 min by default, and by
+                    // its cap, 2 h by default.
+                    androidx.compose.material3.Text("Sleep after use", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+                    CremaSegmentedButton(
+                        options = listOf(SegOption("15", "15 min"), SegOption("", "30 min"), SegOption("60", "1 h"), SegOption("90", "90 min")),
+                        value = w.sleepAfterUseMin?.takeIf { it != 30u }?.toString() ?: "",
+                        onChange = { set(w.copy(sleepAfterUseMin = it.toUIntOrNull())) },
+                        compact = true,
+                    )
+                    androidx.compose.material3.Text("at most", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+                    CremaSegmentedButton(
+                        options = listOf(SegOption("60", "1 h"), SegOption("", "2 h"), SegOption("180", "3 h"), SegOption("240", "4 h")),
+                        value = w.sleepCapMin?.takeIf { it != 120u }?.toString() ?: "",
+                        onChange = { set(w.copy(sleepCapMin = it.toUIntOrNull())) },
                         compact = true,
                     )
                 }

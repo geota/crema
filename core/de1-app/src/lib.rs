@@ -1069,6 +1069,8 @@ pub struct CremaCore {
     /// The machine was last in use (steam, hot water, a flush, a tap on it)
     /// on the core's clock, until the next schedule tick hands it on.
     schedule_activity_at: Option<Duration>,
+    /// Someone used Crema since the last schedule tick, which stamps it.
+    schedule_touched: bool,
     /// What this link's Bengle holds of the schedule, and a push in flight.
     bengle_schedule: crate::schedule::BengleScheduleSync,
 }
@@ -1309,6 +1311,7 @@ impl CremaCore {
             schedule_shot_ended: None,
             schedule_pending_sleep_until: None,
             schedule_activity_at: None,
+            schedule_touched: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
     }
@@ -3889,10 +3892,19 @@ impl CremaCore {
         // machine asleep before the drop must not be re-slept after it).
         let mut idle_sleep = std::mem::take(&mut self.idle_sleep);
         idle_sleep.link(false);
-        // The schedule is user configuration; what fired stays fired. A
-        // Bengle gets its windows again on the next link.
+        // The schedule is user configuration; what fired stays fired, and a
+        // wake or sleep waiting for the link, and the uses not yet counted,
+        // wait on across the drop. A Bengle gets its windows again on the
+        // next link.
         let schedule = std::mem::take(&mut self.schedule);
         let schedule_runner = std::mem::take(&mut self.schedule_runner);
+        let schedule_pending = (
+            self.schedule_pending_wake_until,
+            self.schedule_pending_sleep_until,
+            self.schedule_shot_ended,
+            self.schedule_activity_at,
+            self.schedule_touched,
+        );
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
@@ -3906,6 +3918,13 @@ impl CremaCore {
         self.idle_sleep = idle_sleep;
         self.schedule = schedule;
         self.schedule_runner = schedule_runner;
+        (
+            self.schedule_pending_wake_until,
+            self.schedule_pending_sleep_until,
+            self.schedule_shot_ended,
+            self.schedule_activity_at,
+            self.schedule_touched,
+        ) = schedule_pending;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
         self.brew_session = brew_session;
@@ -5986,6 +6005,7 @@ impl CremaCore {
             }
             if register == MmrRegister::MachineModel {
                 self.de1_machine_model = Some(value);
+                self.schedule_on_machine_model(value);
             }
             if matches!(
                 register,

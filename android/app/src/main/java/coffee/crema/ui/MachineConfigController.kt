@@ -59,7 +59,7 @@ internal class MachineConfigController(
     private val pushStartSettings: () -> Unit,
     /** The idle-sleep timer's "Sleep after", in minutes. */
     private val configureIdleSleep: (Int) -> Unit,
-    /** Hand the core the schedule and set its alarm ([PresenceController.pushSchedule]). */
+    /** Hand the core the schedule ([PresenceController.pushSchedule]). */
     private val pushSchedule: () -> Unit = {},
 ) {
     /**

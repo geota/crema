@@ -1785,8 +1785,9 @@ export interface WakeTime {
 	 */
 	keepAwakeMin?: number;
 	/**
-	 * After this wake the machine sleeps this many minutes after its last
-	 * use (or after the wake, if it isn't used). `None` =
+	 * After this wake woke a classic DE1, it sleeps this many minutes
+	 * after its last use (or after the wake, if it isn't used). A Bengle
+	 * keeps its firmware window instead. `None` =
 	 * [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
 	 */
 	sleepAfterUseMin?: number;
