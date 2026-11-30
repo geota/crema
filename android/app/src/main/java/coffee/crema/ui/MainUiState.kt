@@ -225,6 +225,12 @@ data class MainUiState(
      * picker opens for it; nothing is deleted until the file is written.
      */
     val freeUpSave: String? = null,
+    /**
+     * The restore report's "Back up first" file is built and waits for the
+     * user to pick where to save it (#608): the suggested file name. The save
+     * picker opens for it; the report says whether it was saved.
+     */
+    val restoreSave: String? = null,
     /** Free up space is backing up or deleting: the dialog's Delete stays disarmed. */
     val freeUpRunning: Boolean = false,
     /**
@@ -760,4 +766,6 @@ data class RestoreReportUi(
     val offerBringBack: Boolean,
     /** Replace: offer a backup first, to Drive when it's connected, else to a file. */
     val offerBackUpFirst: Boolean,
+    /** Its "Back up first" is running: Replace stays disarmed until it's done. */
+    val backingUp: Boolean = false,
 )

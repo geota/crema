@@ -20,7 +20,6 @@ import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaConfirmDialog
 import coffee.crema.ui.components.ConfirmGates
-import coffee.crema.ui.components.rememberBackUpAction
 import coffee.crema.core.ConfirmLevel
 import coffee.crema.ui.components.DriveBackupPicker
 import coffee.crema.ui.components.backupDate
@@ -173,7 +172,9 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
             title = "Apply flow calibration?",
             body = "Every flow and volume estimate scales by this multiplier (×${fmt("%.2f",  mult)}). Calibrate only against a known reference. Type flow to confirm.",
             confirmLabel = "Apply ×${fmt("%.2f",  mult)}",
-            level = ConfirmGates.FlowCalibration,
+            // A deliberate input, not a destructive one: no danger styling, any case (as web).
+            requireTyped = ConfirmGates.FLOW_WORD,
+            typedIgnoreCase = true,
             onConfirm = {
                 vm.setFlowMultiplier(mult)
                 state.pendingFlowMultiplier = null
@@ -241,13 +242,15 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     // connected, else a file through the save picker.
     ui.restoreReport?.let { report ->
         val wipes = report.confirm is ConfirmLevel.Typed
-        val (backUp, backingUp) = rememberBackUpAction(vm, ui, state.launchSaveFile)
+        // A wipe waits for every backup, its own Back up first and any other (#608 review).
+        val backupRunning = report.backingUp || ui.backupProgress.isNotEmpty() || ui.drive.busy
         CremaConfirmDialog(
             title = report.title,
             body = report.message,
             confirmLabel = if (wipes) "Replace everything" else "Restore",
             icon = if (wipes) "trash" else null,
             level = report.confirm,
+            armed = !(wipes && backupRunning),
             onConfirm = vm::confirmRestore,
             onDismiss = vm::dismissRestore,
             extra = if (report.offerBringBack || report.offerBackUpFirst) {
@@ -257,11 +260,15 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
                     }
                     if (report.offerBackUpFirst) {
                         CremaButton(
-                            onClick = backUp,
-                            enabled = !backingUp,
+                            onClick = { vm.restoreBackUpFirst() },
+                            enabled = !backupRunning,
                             variant = CremaButtonVariant.Outlined,
                             icon = if (ui.drive.connected) "cloud-arrow-up" else "download-simple",
-                            label = if (ui.drive.connected) "Back up to Drive first" else "Back up to a file first",
+                            label = when {
+                                report.backingUp -> "Backing up…"
+                                ui.drive.connected -> "Back up to Drive first"
+                                else -> "Back up to a file first"
+                            },
                         )
                     }
                 }

@@ -770,8 +770,14 @@ fun CremaConfirmDialog(
     icon: String? = null,
     /** The gate, from the core where it decides one (the restore plan's `confirm`) or [ConfirmGates]. */
     level: ConfirmLevel = ConfirmLevel.Ask,
-    /** A typed value the user chose; a fixed word comes from [level]. */
+    /**
+     * A word typed as a deliberate input, not a destructive gate: a value the
+     * user chose (mains voltage / frequency), or one of [ConfirmGates]' words.
+     * A destructive gate's word comes from [level].
+     */
     requireTyped: String? = null,
+    /** Match [requireTyped] in any case (the flow-calibration word, as web does). */
+    typedIgnoreCase: Boolean = false,
     /** Optional extra content under the body (e.g. an "also delete on Visualizer" option). */
     extra: (@Composable () -> Unit)? = null,
     /** The second button's action; defaults to [onDismiss]. */
@@ -782,7 +788,7 @@ fun CremaConfirmDialog(
     val word = requireTyped ?: level.typedWord()
     val isDanger = danger || level is ConfirmLevel.Typed
     var typed by remember { mutableStateOf("") }
-    val confirmEnabled = confirmArmed(armed, word, typed)
+    val confirmEnabled = confirmArmed(armed, word, typed, ignoreCase = typedIgnoreCase && requireTyped != null)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -825,8 +831,8 @@ fun CremaConfirmDialog(
 fun ConfirmLevel.typedWord(): String? = (this as? ConfirmLevel.Typed)?.content
 
 /** Whether [CremaConfirmDialog]'s confirm is enabled: armed, and the word typed where one is asked. */
-internal fun confirmArmed(armed: Boolean, requireTyped: String?, typed: String): Boolean =
-    armed && (requireTyped == null || typed.trim() == requireTyped)
+internal fun confirmArmed(armed: Boolean, requireTyped: String?, typed: String, ignoreCase: Boolean = false): Boolean =
+    armed && (requireTyped == null || typed.trim().equals(requireTyped, ignoreCase = ignoreCase))
 
 /**
  * Gates for actions the core's per-action table (#602) doesn't carry yet. They
@@ -835,8 +841,13 @@ internal fun confirmArmed(armed: Boolean, requireTyped: String?, typed: String):
 object ConfirmGates {
     /** Settings › Erase all data. */
     val EraseAll: ConfirmLevel = ConfirmLevel.Typed("ERASE")
-    /** The flow-calibration write, as web gates it. */
-    val FlowCalibration: ConfirmLevel = ConfirmLevel.Typed("flow")
+
+    /**
+     * The flow-calibration write's word: a deliberate input, not a destructive
+     * gate, so it goes as `requireTyped` (no danger styling), matched in any
+     * case as web's Calibration section does.
+     */
+    const val FLOW_WORD = "flow"
 }
 
 // ── Overflow (⋮) menu — circular tonal kebab + bordered anchored popup ───────

@@ -810,6 +810,33 @@ describe('the confirm gate comes from the plan (#608)', () => {
 		expect(got.runs).toEqual([]);
 	});
 
+	it('a backup that failed or made nothing says so in the report Replace is decided in', async () => {
+		for (const line of ['Backup failed: nothing was saved.', 'Nothing to back up yet.']) {
+			const messages: string[] = [];
+			let choices = 0;
+			const got = await wipe({
+				choice: 'primary',
+				typed: false,
+				more: {
+					backUp: async () => line,
+					choose: async (c) => {
+						messages.push(c.message);
+						return choices++ === 0 ? 'primary' : 'secondary';
+					},
+					confirm: async (c) => {
+						messages.push(c.message);
+						return false;
+					}
+				}
+			});
+			expect(messages, line).toHaveLength(3);
+			expect(messages[0], line).not.toContain(line);
+			expect(messages[1].startsWith(`${line}\n\n`), line).toBe(true);
+			expect(messages[2].startsWith(`${line}\n\n`), 'and at the typed gate').toBe(true);
+			expect(got.runs).toEqual([]);
+		}
+	});
+
 	it('with Drive connected, Back up first goes to Drive', async () => {
 		const got = await wipe({ choice: null, typed: false, more: { backUpTo: () => 'drive' } });
 		expect(got.dialogs).toEqual(['choose:Back up to Drive first|Replace']);

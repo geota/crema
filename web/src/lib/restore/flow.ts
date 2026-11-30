@@ -97,13 +97,18 @@ export async function restoreFlow(
 	let revive = false;
 	let plan = await deps.plan(false);
 	let ask = plan.confirm.type !== 'none';
+	/** How "Back up first" went, leading the report it comes back to (#608 review). */
+	let backedUp: string | null = null;
 	for (;;) {
 		if (plan.verdict === Verdict.Refused) return { line: refusalMessage(plan), outcome: null };
 		deps.reported?.();
 		// Its dialog would preempt the newer pick's, and its run go under it (#425).
 		if (deps.superseded?.()) return { line: OLDER_PICK, outcome: null };
 		if (ask) {
-			const { title, message } = confirmText(plan);
+			const report = confirmText(plan);
+			const { title } = report;
+			// Shown where Replace is decided: no one types ERASE thinking they have a backup they don't.
+			const message = backedUp ? `${backedUp}\n\n${report.message}` : report.message;
 			if (mode === 'wipe') {
 				const choice = await deps.choose({
 					title,
@@ -113,7 +118,8 @@ export async function restoreFlow(
 				});
 				if (choice === null) return { line: 'Nothing was changed.', outcome: null };
 				if (choice === 'primary') {
-					deps.say(await deps.backUp());
+					backedUp = await deps.backUp();
+					deps.say(backedUp);
 					plan = await deps.plan(revive);
 					continue;
 				}
@@ -146,6 +152,7 @@ export async function restoreFlow(
 			if (deps.superseded?.()) return { line: PICK_AGAIN, outcome: null };
 			plan = outcome.plan;
 			ask = true;
+			backedUp = null;
 			deps.say(outcomeMessage(outcome));
 			continue;
 		}
