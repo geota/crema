@@ -9,6 +9,21 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Scheduled wake and sleep** — Settings → Machine → Machine sleep gets a
+  schedule: wake times on the days you pick, sleep times, and "Sleep after
+  the last shot". On a classic DE1 every wake that woke the machine ends in
+  sleep: 30 min after its last use (using the machine or touching Crema), or
+  after the wake if it isn't used, and 2 h after it at most, both set per
+  wake. A machine busy at that time (a shot, a descale) sleeps once it's
+  done; putting it to sleep yourself ends the rule. It works while Crema is open
+  or, on Android, kept connected in the background while plugged in; on the
+  web only while the tab is open. A wake uses the machine's scheduled
+  wake (SchedIdle) on firmware 1293 and later. On a remote it reads "Set on
+  the machine's device". A Bengle also gets the
+  wake times as its own firmware wake windows, so it wakes with Crema closed
+  and stays awake for the window; its sleep times still apply.
+  A wake never changes the selected profile. A backup carries the schedule.
+  Android and web.
 - **Weight estimate without a scale** — with no scale connected, the WEIGHT
   readout shows the cup weight estimated from the machine's flow, marked as an
   estimate ("≈ 36.0 g est."): the water that reached the puck, less what the

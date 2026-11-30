@@ -21,14 +21,16 @@ import { ScaleFlashPause } from '#lib/ble/scale-flash-pause.js';
 import { refreshStopTargetsProjection, setHotWaterTarget } from './ui-state.svelte';
 import {
 	loadCore,
+	localNowMs,
 	type Command,
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import { FollowStatus, MachineState, MmrRegister } from '#lib/core/crema-core.js';
+import { FollowStatus, MachineState, MmrRegister, WriteTarget } from '#lib/core/crema-core.js';
 import type {
 	BrewRecipe,
 	GrindSession,
+	MachineSchedule,
 	MaintenanceFailure,
 	ShotBean as CoreShotBean,
 	ShotSelections,
@@ -589,7 +591,9 @@ export class CremaApp {
 		this.idleSleep = new IdleSleepRunner({
 			core,
 			apply: (out) => this.applyCoreOutput(out),
-			minutes: () => getSettingsStore().current.idleSleepMin
+			minutes: () => getSettingsStore().current.idleSleepMin,
+			// The scheduled wake / sleep: only while this tab is open.
+			onTick: () => void this.scheduleTick()
 		});
 		this.de1 = new De1Manager(core, {
 			onCoreOutput: (output) => this.applyCoreOutput(output),
@@ -1390,6 +1394,10 @@ export class CremaApp {
 					guard,
 					settled
 				);
+				// A Bengle's wake-schedule push lands once all its writes did.
+				if (command.content.target === WriteTarget.De1MmrWrite) {
+					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
+				}
 				if (profileBatch !== null) {
 					if (skipped) break;
 					// A skip before the queue (no link, firmware lock) never reached
@@ -1981,6 +1989,26 @@ export class CremaApp {
 		void this.pushSteamHotwater();
 		void this.core.setLineFrequencyOverride(s.lineFrequencyHz === 50 || s.lineFrequencyHz === 60 ? s.lineFrequencyHz : 0);
 		this.idleSleep.configure(s.idleSleepMin);
+		void this.applyMachineSchedule(s.machineSchedule);
+	}
+
+	/**
+	 * The scheduled wake / sleep (`de1_domain::wake_schedule`). The web runs
+	 * it only while this tab is open; a Bengle also gets firmware wake
+	 * windows, which work with Crema closed. A wake never changes the
+	 * selected profile.
+	 */
+	async applyMachineSchedule(schedule: MachineSchedule | null): Promise<void> {
+		const off: MachineSchedule = { enabled: false, wakes: [], sleeps: [] };
+		this.applyCoreOutput(await this.core.setMachineSchedule(schedule ?? off, localNowMs()));
+	}
+
+	/** One schedule check: the idle-sleep tick and a tab turning visible run it. */
+	async scheduleTick(): Promise<void> {
+		// Local and UTC of one instant: `performance.now()` pauses while the
+		// laptop sleeps, so it can't tell a DST jump from a long nap.
+		const now = new Date();
+		this.applyCoreOutput(await this.core.scheduleTick(localNowMs(now), now.getTime(), performance.now()));
 	}
 
 	/**

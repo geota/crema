@@ -311,6 +311,12 @@ fun SettingsScreen(
                         // down after", Decenza autoSleepMinutes) and sleep-on-quit.
                         SetGroup("Machine sleep") {
                             IdleSleepRow(ui.idleSleepMin, vm::setIdleSleepMin, CremaStepperStyle.Bare, ui.gate(Setting.IDLE_SLEEP))
+                            coffee.crema.ui.components.MachineScheduleRows(
+                                schedule = ui.machineSchedule,
+                                isBengle = hasCupWarmerPlate(ui.de1MachineInfo),
+                                onChange = vm::setMachineSchedule,
+                                gate = ui.gate(Setting.MACHINE_SCHEDULE),
+                            )
                             // Quit ≠ background: the swipe-away signal rides a tiny
                             // service's onTaskRemoved (see QuitSleep) — best-effort,
                             // idle-only, primary-only.

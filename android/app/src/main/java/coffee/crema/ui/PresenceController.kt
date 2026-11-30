@@ -55,6 +55,8 @@ internal class PresenceController(
     private val disconnect: () -> Unit,
     /** The keep-alive's CDM background-start exemption. */
     private val setBackgroundStartAllowed: (Boolean) -> Unit,
+    /** The user's wake / sleep schedule as the core's `MachineSchedule` JSON. */
+    private val scheduleJson: () -> String = { """{"enabled":false}""" },
 ) {
     /** The idle-sleep timer's feed (see [IdleSleepRunner]): every input goes to
      *  the core with `elapsedRealtime`, and the output (the Sleep write, a
@@ -90,6 +92,11 @@ internal class PresenceController(
     @Volatile
     private var appSleepRequestedAtMs: Long = 0L
 
+    /** Monotonic ms of the schedule's last wake, or 0: the machine waking
+     *  right after it doesn't dismiss the saver (it's no one at the machine). */
+    @Volatile
+    private var scheduledWakeAtMs: Long = 0L
+
     /** This instance's sleep-on-quit registration ([installQuitSleep]). */
     private var quitSleepRegistration: Any? = null
 
@@ -114,6 +121,41 @@ internal class PresenceController(
             )
         }
         lane.on<Event.IdleSleepUnconfirmed> { appendLog("Idle sleep: the DE1 never reported Sleep — timer re-armed") }
+        lane.on<Event.ScheduleDue> { event ->
+            appendLog(if (event.content.action == coffee.crema.core.ScheduleAction.Wake) "Schedule — wake time" else "Schedule — sleep time")
+        }
+        lane.on<Event.ScheduleWoke> {
+            // de1app `sent_scheduled_idle` (`machine.tcl:1255-1257`): the wake
+            // that follows isn't someone at the machine.
+            scheduledWakeAtMs = SystemClock.elapsedRealtime()
+            appendLog("Schedule — waking the DE1")
+        }
+        lane.on<Event.ScheduleSlept> {
+            // An app sleep, like the power button: not idleness for the saver.
+            markAppSleepRequest()
+            appendLog("Schedule — putting the DE1 to sleep")
+        }
+    }
+
+    // ── The scheduled wake / sleep ───────────────────────────────────────────
+
+    /**
+     * Hand the core the user's schedule (a no-op there when unchanged). Runs
+     * with every settings push and on every schedule edit.
+     */
+    fun pushSchedule() {
+        val schedule = scheduleJson()
+        lane.route("Schedule") { bridge.setMachineSchedule(schedule, ScheduleClock.localNowMs()) }
+    }
+
+    /** One schedule check: local and UTC time of the same instant (their
+     *  difference is the zone offset, which the core watches for DST), and
+     *  the core clock. */
+    fun scheduleTick() {
+        lane.route("Schedule") {
+            val utc = System.currentTimeMillis()
+            bridge.scheduleTick(ScheduleClock.localNowMs(utc), utc, SystemClock.elapsedRealtime().toULong())
+        }
     }
 
     // ── The idle-sleep timer ─────────────────────────────────────────────────
@@ -144,6 +186,8 @@ internal class PresenceController(
     fun noteForegroundReturn() {
         lastInteractionAtMs = SystemClock.elapsedRealtime()
         idleSleep.activity(IdleActivity.Foreground)
+        // A foreground return is when a throttled tick catches up.
+        scheduleTick()
     }
 
     // ── Sleep & screensaver ───────────────────────────────────────────────────
@@ -180,13 +224,21 @@ internal class PresenceController(
         // The flash's own Sleep is not the user walking away (audit L8).
         if (!firmwareHolds() && shouldRaiseSaver(prevState, state, ::appAskedForSleep)) {
             updateUi { it.copy(saverVisible = true) }
-        } else if (!asleep && wasAsleep && uiState().saverVisible) {
+        } else if (!asleep && wasAsleep && uiState().saverVisible && !scheduledWake()) {
             updateUi { it.copy(saverVisible = false) }
             lastInteractionAtMs = SystemClock.elapsedRealtime()
         }
         // The saver's idle clock only — the core's idle-sleep timer sees
         // every machine state itself.
         if (mode || state == MachineState.Espresso) lastInteractionAtMs = SystemClock.elapsedRealtime()
+    }
+
+    /** The machine just woke on the schedule, not by someone's hand. */
+    private fun scheduledWake(): Boolean {
+        if (scheduledWakeAtMs == 0L) return false
+        val fresh = SystemClock.elapsedRealtime() - scheduledWakeAtMs < APP_SLEEP_WINDOW_MS
+        scheduledWakeAtMs = 0L
+        return fresh
     }
 
     /** True while a Sleep state report can still be attributed to our own
@@ -210,6 +262,13 @@ internal class PresenceController(
      *  starts ticking here too. */
     fun startScreensaverClock() {
         idleSleep.start()
+        // The schedule: on the idle tick's cadence while Crema runs.
+        scope.launch {
+            while (true) {
+                delay(IDLE_SLEEP_TICK_MS)
+                scheduleTick()
+            }
+        }
         scope.launch {
             while (true) {
                 delay(30_000)

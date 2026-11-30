@@ -149,6 +149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
+        mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         faults = faults,
     )
 
@@ -185,6 +186,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshStopTargetProjection = { session.refreshStopTargetProjection() },
         pushStartSettings = { session.pushStartSettings() },
         configureIdleSleep = { presence.configureIdleSleep(it) },
+        pushSchedule = { presence.pushSchedule() },
     )
 
     /**
@@ -1086,6 +1088,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         connectTo = { connection.connectTo(it) },
         disconnect = { disconnect() },
         setBackgroundStartAllowed = { bgConnection.setBackgroundStartAllowed(it) },
+        scheduleJson = {
+            json.encodeToString(
+                coffee.crema.core.MachineSchedule.serializer(),
+                _ui.value.machineSchedule ?: coffee.crema.core.MachineSchedule(enabled = false),
+            )
+        },
     )
 
     /** One store reload at a time: a double tap, or both banner buttons. */
@@ -3314,6 +3322,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * The scheduled wake / sleep (Settings → Machine sleep). Persisted and
+     * handed to the core, which runs it while Crema is open, or kept connected
+     * in the background while plugged in (a Bengle also keeps the wake times
+     * in its firmware, so it wakes with Crema closed).
+     * A wake never changes the selected profile.
+     */
+    fun setMachineSchedule(schedule: coffee.crema.core.MachineSchedule) {
+        editOwnSetting(Setting.MACHINE_SCHEDULE) {
+            _ui.update { it.copy(machineSchedule = schedule) }
+            persistPrefs()
+            presence.pushSchedule()
+        }
+    }
+
     /** Sleep the machine when Crema is quit (swiped from recents) — the
      *  [QuitSleep] handler consumes this at fire time. */
     fun setSleepOnQuit(on: Boolean) = settings.setSleepOnQuit(on)
@@ -3740,6 +3763,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     grindAutoSave = grindAutoSave,
     grinderInDevices = grinderInDevices,
     idleSleepMin = idleSleepMin,
+    machineSchedule = machineSchedule,
     grinderModel = grinderModel,
     baristaName = baristaName,
     showDebugPanel = showDebugPanel,

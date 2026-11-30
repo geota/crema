@@ -196,6 +196,12 @@ pub enum MmrReg {
     CupWarmerTemp,
     /// The Bengle firmware's own inactivity-sleep timeout, minutes.
     InactivitySleepTimeout,
+    /// The Bengle's clock, seconds since Sunday 00:00 local.
+    SetLocalTimeOfWeek,
+    /// One Bengle firmware wake window.
+    ScheduleEntry,
+    /// The Bengle wake-window table's control (0 clear, 1 enable).
+    ScheduleControl,
 }
 
 impl From<MmrReg> for MmrRegister {
@@ -228,6 +234,9 @@ impl From<MmrReg> for MmrRegister {
             MmrReg::SteamTwoTapStop => MmrRegister::SteamTwoTapStop,
             MmrReg::CupWarmerTemp => MmrRegister::CupWarmerTemp,
             MmrReg::InactivitySleepTimeout => MmrRegister::InactivitySleepTimeout,
+            MmrReg::SetLocalTimeOfWeek => MmrRegister::SetLocalTimeOfWeek,
+            MmrReg::ScheduleEntry => MmrRegister::ScheduleEntry,
+            MmrReg::ScheduleControl => MmrRegister::ScheduleControl,
         }
     }
 }
@@ -3836,6 +3845,9 @@ fn mmr_reg_for(register: MmrRegister) -> Option<MmrReg> {
         MmrRegister::SteamTwoTapStop => MmrReg::SteamTwoTapStop,
         MmrRegister::CupWarmerTemp => MmrReg::CupWarmerTemp,
         MmrRegister::InactivitySleepTimeout => MmrReg::InactivitySleepTimeout,
+        MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
+        MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
+        MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
         #[allow(unreachable_patterns)]
         _ => return None,
     })
@@ -4330,6 +4342,35 @@ impl CremaBridge {
     /// activity. See `CremaCore::idle_sleep`.
     pub fn idle_sleep(&self, input_json: String, now_ms: u64) -> String {
         let out = self.core().idle_sleep_json(&input_json, now_ms);
+        self.emit(out)
+    }
+
+    /// Set the wake / sleep schedule (a `MachineSchedule` JSON) at local
+    /// wall-clock `local_ms` (Unix ms plus the zone's offset). A Bengle gets
+    /// its firmware windows now. See `CremaCore::set_machine_schedule`.
+    pub fn set_machine_schedule(&self, schedule_json: String, local_ms: i64) -> String {
+        let out = self
+            .core()
+            .set_machine_schedule_json(&schedule_json, local_ms);
+        self.emit(out)
+    }
+
+    /// The shell's answer for one DE1 MMR write it sent (`data` as the core
+    /// emitted it, `ok` = delivered): a Bengle's wake-schedule push lands
+    /// once all its writes did. See `CremaCore::on_mmr_write_result`.
+    pub fn on_mmr_write_result(&self, data: Vec<u8>, ok: bool) -> String {
+        let out = self.core().on_mmr_write_result(&data, ok);
+        self.emit(out)
+    }
+
+    /// Run the schedule at local wall-clock `local_ms`, Unix `utc_ms` (the
+    /// same instant) and the core clock `now_ms` (the one `on_tick` takes):
+    /// a due wake or sleep, the Bengle push and clock re-sync. See
+    /// `CremaCore::schedule_tick`.
+    pub fn schedule_tick(&self, local_ms: i64, utc_ms: i64, now_ms: u64) -> String {
+        let out =
+            self.core()
+                .schedule_tick(local_ms, utc_ms, std::time::Duration::from_millis(now_ms));
         self.emit(out)
     }
 
@@ -5366,6 +5407,9 @@ mod tests {
                     MmrRegister::SteamTwoTapStop => MmrReg::SteamTwoTapStop,
                     MmrRegister::CupWarmerTemp => MmrReg::CupWarmerTemp,
                     MmrRegister::InactivitySleepTimeout => MmrReg::InactivitySleepTimeout,
+                    MmrRegister::SetLocalTimeOfWeek => MmrReg::SetLocalTimeOfWeek,
+                    MmrRegister::ScheduleEntry => MmrReg::ScheduleEntry,
+                    MmrRegister::ScheduleControl => MmrReg::ScheduleControl,
                 };
                 (mirror, core_reg)
             })
