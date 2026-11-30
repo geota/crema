@@ -5814,6 +5814,18 @@ export enum Verdict {
 	Refused = "refused",
 }
 
+/** The gate an action needs before it runs. */
+export type ConfirmLevel = 
+	/** Runs at once. */
+	| { type: "none", content?: undefined }
+	/** A yes in a dialog. */
+	| { type: "ask", content?: undefined }
+	/**
+	 * A danger dialog whose confirm stays disabled until the user types this
+	 * word.
+	 */
+	| { type: "typed", content: string };
+
 /** One row store's part of a plan. */
 export interface StorePlan {
 	/** Ids in the backup and not here. */
@@ -5871,6 +5883,12 @@ export interface SettingsPlan {
 export interface RestorePlan {
 	mode: RestoreMode;
 	verdict: Verdict;
+	/**
+	 * The gate the report puts on running it, which the shells render and
+	 * never pick ([`confirm_level`]): Replace asks for the typed word, a
+	 * Merge with something to say asks, a clean Merge runs at once.
+	 */
+	confirm: ConfirmLevel;
 	refusals: PlanNote[];
 	warnings: PlanNote[];
 	source: PlanSource;

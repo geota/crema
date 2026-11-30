@@ -5897,6 +5897,24 @@ enum class Verdict(val string: String) {
 	Refused("refused"),
 }
 
+/// The gate an action needs before it runs.
+@Serializable
+sealed class ConfirmLevel {
+	/// Runs at once.
+	@Serializable
+	@SerialName("none")
+	object None: ConfirmLevel()
+	/// A yes in a dialog.
+	@Serializable
+	@SerialName("ask")
+	object Ask: ConfirmLevel()
+	/// A danger dialog whose confirm stays disabled until the user types this
+	/// word.
+	@Serializable
+	@SerialName("typed")
+	data class Typed(val content: String): ConfirmLevel()
+}
+
 /// One row store's part of a plan.
 @Serializable
 data class StorePlan (
@@ -5955,6 +5973,10 @@ data class SettingsPlan (
 data class RestorePlan (
 	val mode: RestoreMode,
 	val verdict: Verdict,
+	/// The gate the report puts on running it, which the shells render and
+	/// never pick ([`confirm_level`]): Replace asks for the typed word, a
+	/// Merge with something to say asks, a clean Merge runs at once.
+	val confirm: ConfirmLevel,
 	val refusals: List<PlanNote>,
 	val warnings: List<PlanNote>,
 	val source: PlanSource,

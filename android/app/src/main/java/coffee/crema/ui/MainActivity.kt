@@ -621,6 +621,19 @@ class MainActivity : ComponentActivity() {
                         freeUpSaveLauncher.launch(name)
                     }
                 }
+                // The restore report's "Back up first" file, the same way (#608).
+                val restoreSaveLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/zip"),
+                ) { uri -> viewModel.restoreSaved(uri) }
+                var restoreSaveAsked by rememberSaveable { mutableStateOf<String?>(null) }
+                LaunchedEffect(ui.restoreSave) {
+                    val name = ui.restoreSave
+                    if (name == null) restoreSaveAsked = null
+                    else if (restoreSaveAsked != name) {
+                        restoreSaveAsked = name
+                        restoreSaveLauncher.launch(name)
+                    }
+                }
                 Box(
                     Modifier
                         .weight(1f)

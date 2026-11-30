@@ -4,7 +4,7 @@
  * dialogs and the run are passed in, so the Settings section and the tests
  * drive the same steps.
  */
-import { Verdict, type RestorePlan } from '#lib/core/crema-core.js';
+import { Verdict, type ConfirmLevel, type RestorePlan } from '#lib/core/crema-core.js';
 import type { RestoreOutcome, WebMode } from './engine';
 import { confirmText, deletedHere, outcomeMessage, refusalMessage } from './report';
 
@@ -16,9 +16,16 @@ export interface RestoreFlowDeps {
 	choose: (o: { title: string; message: string; primaryLabel: string; secondaryLabel: string }) => Promise<
 		'primary' | 'secondary' | null
 	>;
-	confirm: (o: { title: string; message: string; confirmLabel: string }) => Promise<boolean>;
+	/**
+	 * A yes at the plan's gate, `level` from the core plan
+	 * ({@link RestorePlan.confirm}): the confirm adapter renders it, so a
+	 * Replace's typed word comes from the core, never from here (#608).
+	 */
+	confirm: (o: { title: string; message: string; confirmLabel: string; level: ConfirmLevel }) => Promise<boolean>;
 	/** Run a backup and say how it went: Replace's "Back up first". */
 	backUp: () => Promise<string>;
+	/** Where {@link backUp} goes, for its button: Drive when connected, else a file. */
+	backUpTo?: () => 'drive' | 'file';
 	/** A line for the user while it runs. */
 	say: (line: string) => void;
 	/**
@@ -67,8 +74,15 @@ export class RestorePicks {
 	}
 }
 
+/** The "Back up first" button, by where the backup goes. */
+export function backUpLabel(to: 'drive' | 'file'): string {
+	return to === 'drive' ? 'Back up to Drive first' : 'Back up to a file first';
+}
+
 /**
- * A clean Merge runs at once. Replace offers Back up first. A Merge whose
+ * The plan's gate says whether to ask ({@link RestorePlan.confirm}): a clean
+ * Merge runs at once. Replace offers Back up first, and then asks for the
+ * plan's typed word before it runs (#608). A Merge whose
  * backup has shots deleted here offers to bring them back, and then shows
  * the numbers that would bring before running them. A device that changed
  * while the report was open shows the new numbers and asks again. The
@@ -82,22 +96,38 @@ export async function restoreFlow(
 ): Promise<{ line: string; outcome: RestoreOutcome | null }> {
 	let revive = false;
 	let plan = await deps.plan(false);
-	let ask = plan.verdict === Verdict.Confirm || deletedHere(plan) > 0;
+	let ask = plan.confirm.type !== 'none';
+	/** How "Back up first" went, leading the report it comes back to (#608 review). */
+	let backedUp: string | null = null;
 	for (;;) {
 		if (plan.verdict === Verdict.Refused) return { line: refusalMessage(plan), outcome: null };
 		deps.reported?.();
 		// Its dialog would preempt the newer pick's, and its run go under it (#425).
 		if (deps.superseded?.()) return { line: OLDER_PICK, outcome: null };
 		if (ask) {
-			const { title, message } = confirmText(plan);
+			const report = confirmText(plan);
+			const { title } = report;
+			// Shown where Replace is decided: no one types ERASE thinking they have a backup they don't.
+			const message = backedUp ? `${backedUp}\n\n${report.message}` : report.message;
 			if (mode === 'wipe') {
-				const choice = await deps.choose({ title, message, primaryLabel: 'Back up first', secondaryLabel: 'Replace' });
+				const choice = await deps.choose({
+					title,
+					message,
+					primaryLabel: backUpLabel(deps.backUpTo?.() ?? 'file'),
+					secondaryLabel: 'Replace'
+				});
 				if (choice === null) return { line: 'Nothing was changed.', outcome: null };
 				if (choice === 'primary') {
-					deps.say(await deps.backUp());
+					backedUp = await deps.backUp();
+					deps.say(backedUp);
 					plan = await deps.plan(revive);
 					continue;
 				}
+				// Replace wipes this device: the plan's gate (typed ERASE) before it runs.
+				const yes = await deps.confirm({ title, message, confirmLabel: 'Replace everything', level: plan.confirm });
+				if (!yes) return { line: 'Nothing was changed.', outcome: null };
+				// A newer pick's report opened over the gate (#425).
+				if (deps.superseded?.()) return { line: OLDER_PICK, outcome: null };
 			} else if (deletedHere(plan) > 0 && !revive) {
 				const choice = await deps.choose({
 					title,
@@ -112,7 +142,7 @@ export async function restoreFlow(
 					plan = await deps.plan(true);
 					continue;
 				}
-			} else if (!(await deps.confirm({ title, message, confirmLabel: 'Restore' }))) {
+			} else if (!(await deps.confirm({ title, message, confirmLabel: 'Restore', level: plan.confirm }))) {
 				return { line: 'Nothing was changed.', outcome: null };
 			}
 		}
@@ -122,6 +152,7 @@ export async function restoreFlow(
 			if (deps.superseded?.()) return { line: PICK_AGAIN, outcome: null };
 			plan = outcome.plan;
 			ask = true;
+			backedUp = null;
 			deps.say(outcomeMessage(outcome));
 			continue;
 		}

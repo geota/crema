@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
+import coffee.crema.core.ConfirmLevel
 import coffee.crema.core.Verdict
 import coffee.crema.history.StoredShot
 import coffee.crema.persist.SafeFile
@@ -156,6 +157,126 @@ class StreamedRestoreVmTest {
         assertEquals((0 until 20).map { "s$it" }.sorted(), VmHarness.rows(vm).map { it.id }.sorted())
     }
 
+    /** #608: the report's gate is the plan's; the VM picks no typed word. */
+    @Test
+    fun aReplaceReportCarriesThePlansTypedWordAndDismissingItRunsNothing() {
+        val vm = vm()
+        restoreAll(vm, backupWithShots(2, 1_700_000_000_000), MainViewModel.RestoreMode.MERGE)
+        val rows = VmHarness.rows(vm).map { it.id }.toSet()
+        assertEquals(setOf("s0", "s1"), rows)
+
+        val file = backupWithShots(3, 1_790_000_000_000)
+        val prepared = prepareBackupFile(file, "three", File(app.cacheDir, "stage-gate"))
+        val plan = onMain(vm, "the plan") { vm.restoreEngine.plan(prepared, RestoreKind.REPLACE) }
+        assertEquals(ConfirmLevel.Typed("ERASE"), plan.confirm)
+
+        val before = vm.ui.value.userMessages.size
+        vm.startRestoreFile(file, "three", MainViewModel.RestoreMode.WIPE)
+        VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
+        val report = vm.ui.value.restoreReport!!
+        assertEquals(plan.confirm, report.confirm)
+        assertTrue(report.offerBackUpFirst, "Replace offers a backup first, Drive or not")
+        vm.dismissRestore()
+        VmHarness.idle()
+        assertEquals(null, vm.ui.value.restoreReport)
+        assertEquals(rows, VmHarness.rows(vm).map { it.id }.toSet(), "nothing ran")
+        assertEquals(before, vm.ui.value.userMessages.size)
+    }
+
+    /** #608 review: a Replace confirmed while a backup runs waits, report open, and runs once it's done. */
+    @Test
+    fun aReplaceConfirmedWhileABackupRunsWaits() {
+        val land = java.util.concurrent.CountDownLatch(1)
+        val uploading = java.util.concurrent.CountDownLatch(1)
+        coffee.crema.drive.DriveSync.uploadForTest = { _, _ ->
+            uploading.countDown()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { land.await(60, java.util.concurrent.TimeUnit.SECONDS) }
+        }
+        try {
+            val vm = vm()
+            restoreAll(vm, backupWithShots(2, 1_700_000_000_000), MainViewModel.RestoreMode.MERGE)
+            val rows = VmHarness.rows(vm).map { it.id }.toSet()
+            val file = backupWithShots(3, 1_790_000_000_000)
+            vm.startRestoreFile(file, "three", MainViewModel.RestoreMode.WIPE)
+            VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
+
+            vm.drive.backupNow()
+            VmHarness.idleUntil("the upload", 120_000) { uploading.count == 0L }
+            assertNotNull(VmHarness.library(vm).backupRunning())
+            val before = vm.ui.value.userMessages.size
+            vm.confirmRestore()
+            VmHarness.idle()
+            val report = assertNotNull(vm.ui.value.restoreReport, "the report stays open")
+            assertTrue(report.message.startsWith("Replace waits while"), report.message)
+            assertEquals(rows, VmHarness.rows(vm).map { it.id }.toSet(), "nothing ran")
+            assertEquals(before, vm.ui.value.userMessages.size)
+
+            land.countDown()
+            VmHarness.idleUntil("the upload lands", 120_000) { VmHarness.library(vm).backupRunning() == null }
+            vm.confirmRestore()
+            VmHarness.idleUntil("the restore", 60_000) { vm.ui.value.userMessages.size > before + 1 }
+            assertEquals(setOf("s0", "s1", "s2"), VmHarness.rows(vm).map { it.id }.toSet(), vm.ui.value.userMessages.last())
+        } finally {
+            land.countDown()
+            coffee.crema.drive.DriveSync.uploadForTest = null
+        }
+    }
+
+    /**
+     * #608 review: Back up first to a file runs in the VM, Replace waits while
+     * it does, and the report says how it went: a closed save picker, then a
+     * saved file.
+     */
+    @Test
+    fun backUpFirstToAFileSaysInTheReportWhetherItWasSaved() {
+        val vm = vm()
+        restoreAll(vm, backupWithShots(2, 1_700_000_000_000), MainViewModel.RestoreMode.MERGE)
+        val rows = VmHarness.rows(vm).map { it.id }.toSet()
+        vm.startRestoreFile(backupWithShots(3, 1_790_000_000_000), "three", MainViewModel.RestoreMode.WIPE)
+        VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
+
+        vm.restoreBackUpFirst(toDrive = false)
+        assertTrue(vm.ui.value.restoreReport!!.backingUp)
+        VmHarness.idleUntil("the save picker", 120_000) { vm.ui.value.restoreSave != null }
+        vm.confirmRestore()
+        VmHarness.idle()
+        assertTrue(vm.ui.value.restoreReport!!.message.startsWith("Replace waits while a backup is being made"), vm.ui.value.restoreReport!!.message)
+        assertTrue(vm.ui.value.restoreReport!!.backingUp, "still backing up")
+        assertEquals(rows, VmHarness.rows(vm).map { it.id }.toSet(), "nothing ran")
+
+        vm.restoreSaved(null)
+        VmHarness.idleUntil("the report again") { vm.ui.value.restoreReport?.backingUp == false }
+        assertTrue(vm.ui.value.restoreReport!!.message.startsWith("The backup wasn't saved"), vm.ui.value.restoreReport!!.message)
+        assertEquals(null, vm.ui.value.restoreSave)
+
+        vm.restoreBackUpFirst(toDrive = false)
+        VmHarness.idleUntil("the save picker", 120_000) { vm.ui.value.restoreSave != null }
+        val target = File(app.cacheDir, "saved.crema.zip")
+        vm.restoreSaved(android.net.Uri.fromFile(target))
+        VmHarness.idleUntil("the report again", 60_000) { vm.ui.value.restoreReport?.backingUp == false }
+        assertTrue(vm.ui.value.restoreReport!!.message.startsWith("Backed up to a file."), vm.ui.value.restoreReport!!.message)
+        assertTrue(target.length() > 0)
+        assertEquals(rows, VmHarness.rows(vm).map { it.id }.toSet(), "still nothing ran")
+    }
+
+    /** #608 review: a Drive backup that fails says so in the report, where Replace is decided. */
+    @Test
+    fun aFailedDriveBackUpFirstSaysSoInTheReport() {
+        coffee.crema.drive.DriveSync.uploadForTest = { _, _ -> throw java.io.IOException("offline") }
+        try {
+            val vm = vm()
+            vm.startRestoreFile(backupWithShots(3, 1_790_000_000_000), "three", MainViewModel.RestoreMode.WIPE)
+            VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
+            vm.restoreBackUpFirst(toDrive = true)
+            VmHarness.idleUntil("the report again", 120_000) { vm.ui.value.restoreReport?.backingUp == false }
+            val report = vm.ui.value.restoreReport!!
+            assertTrue(report.message.startsWith("The Drive backup didn't finish"), report.message)
+            assertEquals(ConfirmLevel.Typed("ERASE"), report.confirm)
+        } finally {
+            coffee.crema.drive.DriveSync.uploadForTest = null
+        }
+    }
+
     @Test
     fun aPlanThatGrowsBeforeTheRunReadsTheShotsItNowWrites() {
         // On the legacy backend (shots.json, with the cap), which runs when the move to shots.db fails (#310 P3a).
@@ -257,8 +378,10 @@ class StreamedRestoreVmTest {
         vm.startRestoreFile(file, "three", MainViewModel.RestoreMode.MERGE)
         VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
         assertTrue(vm.ui.value.restoreReport!!.offerBringBack)
+        assertEquals(ConfirmLevel.Ask, vm.ui.value.restoreReport!!.confirm, "the plan asks: a shot deleted here")
         vm.restoreBringBack()
         VmHarness.idleUntil("the bring-back report") { vm.ui.value.restoreReport?.offerBringBack == false }
+        assertEquals(ConfirmLevel.None, vm.ui.value.restoreReport!!.confirm, "the bring-back plan has nothing to ask")
         vm.confirmRestore()
         VmHarness.idleUntil("the restore", 60_000) { vm.ui.value.userMessages.size > before }
         assertEquals(setOf("s0", "s1", "s2"), VmHarness.rows(vm).map { it.id }.toSet(), vm.ui.value.userMessages.last())

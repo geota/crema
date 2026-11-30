@@ -31,8 +31,8 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::{
-    Bean, BrewRecipe, CustomBrewMethod, Roaster, STORED_SHOT_FORMAT_VERSION, StoredShot,
-    app_settings::CommonSettings, crema_jsonl::BackupImportPlan, grinder::Grinder,
+    Bean, BrewRecipe, ConfirmLevel, CustomBrewMethod, Roaster, STORED_SHOT_FORMAT_VERSION,
+    StoredShot, app_settings::CommonSettings, crema_jsonl::BackupImportPlan, grinder::Grinder,
     is_builtin_recipe, is_custom_method_id, visualizer_sync::VisualizerSyncPrefs,
 };
 
@@ -1387,6 +1387,10 @@ fn live_counts(
 pub struct RestorePlan {
     pub mode: RestoreMode,
     pub verdict: Verdict,
+    /// The gate the report puts on running it, which the shells render and
+    /// never pick ([`confirm_level`]): Replace asks for the typed word, a
+    /// Merge with something to say asks, a clean Merge runs at once.
+    pub confirm: ConfirmLevel,
     pub refusals: Vec<PlanNote>,
     pub warnings: Vec<PlanNote>,
     pub source: PlanSource,
@@ -1728,6 +1732,7 @@ pub fn plan_restore(
     } else {
         Verdict::Ok
     };
+    let confirm = confirm_level(mode, verdict, &shots);
     let source = m
         .header
         .as_ref()
@@ -1741,6 +1746,7 @@ pub fn plan_restore(
     RestorePlan {
         mode,
         verdict,
+        confirm,
         refusals,
         warnings,
         source,
@@ -1763,6 +1769,21 @@ pub fn plan_restore(
         recipe_meta,
         clear_active_bean,
         clear_active_grinder,
+    }
+}
+
+/// The gate on running a plan (#608). Replace wipes the stores it carries, so
+/// it always asks for [`crate::REPLACE_TYPED_WORD`], refused or not: a shell
+/// that missed the verdict still can't wipe on one tap. A Merge asks when its
+/// verdict does, or when it has shots deleted here to offer back; a clean
+/// Merge, or one that won't run, asks nothing.
+fn confirm_level(mode: RestoreMode, verdict: Verdict, shots: &ShotPlan) -> ConfirmLevel {
+    match (mode, verdict) {
+        (RestoreMode::Replace, _) => ConfirmLevel::replace(),
+        (RestoreMode::Merge, Verdict::Refused) => ConfirmLevel::None,
+        (RestoreMode::Merge, Verdict::Confirm) => ConfirmLevel::Ask,
+        (RestoreMode::Merge, Verdict::Ok) if !shots.deleted_here.is_empty() => ConfirmLevel::Ask,
+        (RestoreMode::Merge, Verdict::Ok) => ConfirmLevel::None,
     }
 }
 
