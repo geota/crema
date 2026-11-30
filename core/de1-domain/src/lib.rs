@@ -78,6 +78,7 @@ pub mod capture_retention;
 /// Lenient number-or-string deserialization shared by the JSON importers.
 mod coerce;
 pub mod cold_maintenance;
+pub mod confirm;
 pub mod connect_sweep;
 pub mod crema_jsonl;
 pub mod crema_profile;
@@ -139,6 +140,7 @@ pub mod visualizer_error;
 pub mod visualizer_sync;
 pub mod visualizer_wire;
 pub mod volume;
+pub mod wake_schedule;
 pub mod water;
 pub mod weight_gate;
 
@@ -268,6 +270,7 @@ pub use cold_maintenance::{
     firmware_drops_cold_requests, is_machine_heating, is_maintenance_state, is_run_now_state,
     maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
 };
+pub use confirm::{ConfirmLevel, REPLACE_TYPED_WORD};
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,
 };

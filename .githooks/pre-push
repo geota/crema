@@ -35,6 +35,10 @@ fail() {
 
 START_TS=$(date +%s)
 
+# Typed confirm words only in the confirm adapters (#602 G5; ci.yml web job).
+step "check-confirm-gates"
+scripts/check-confirm-gates.sh || fail "a typed confirm word outside the confirm adapters"
+
 # ─────────────────────────────────────────────────────────────────────
 # Rust gates (mirrors `rust (core)` job in ci.yml)
 # ─────────────────────────────────────────────────────────────────────

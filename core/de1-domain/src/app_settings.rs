@@ -63,6 +63,10 @@ pub struct CommonSettings {
     /// off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flow_estimate_stop: Option<bool>,
+    /// The scheduled wake and sleep ([`crate::wake_schedule`]). `None` =
+    /// never set, read as off. Shared so a backup restores it on either shell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_schedule: Option<crate::wake_schedule::MachineSchedule>,
     /// Opt-in: refuse to start an espresso shot when stop-at-weight would
     /// arm (a weight target resolves) but no scale is connected — the
     /// de1app `start_espresso_only_if_scale_connected` / reaprime
@@ -229,6 +233,7 @@ impl Default for CommonSettings {
             stop_on_weight: true,
             volume_stop_with_scale: None,
             flow_estimate_stop: None,
+            machine_schedule: None,
             require_scale: None,
             steam_eco: false,
             steam_two_tap: None,

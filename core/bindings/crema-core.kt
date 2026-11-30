@@ -1615,6 +1615,57 @@ data class CatalogueRoasterPage (
 	val pages: UInt
 )
 
+/// One wake time.
+@Serializable
+data class WakeTime (
+	/// Hour, 0–23.
+	val hour: UByte,
+	/// Minute, 0–59.
+	val minute: UByte,
+	/// ISO weekdays, 1 = Monday … 7 = Sunday; empty = every day.
+	val days: List<UByte>? = null,
+	/// Whether this time is on.
+	val enabled: Boolean,
+	/// A Bengle's firmware window length, minutes, ending earlier at the
+	/// next scheduled sleep. `None` = the firmware default,
+	/// [`FIRMWARE_DEFAULT_WINDOW_MIN`].
+	val keepAwakeMin: UInt? = null,
+	/// After this wake woke a classic DE1, it sleeps this many minutes
+	/// after its last use (or after the wake, if it isn't used). A Bengle
+	/// keeps its firmware window instead. `None` =
+	/// [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
+	val sleepAfterUseMin: UInt? = null,
+	/// ... and no later than this many minutes after the wake. `None` =
+	/// [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
+	val sleepCapMin: UInt? = null
+)
+
+/// One sleep time.
+@Serializable
+data class SleepTime (
+	/// Hour, 0–23.
+	val hour: UByte,
+	/// Minute, 0–59.
+	val minute: UByte,
+	/// ISO weekdays; empty = every day.
+	val days: List<UByte>? = null,
+	/// Whether this time is on.
+	val enabled: Boolean
+)
+
+/// The user's schedule.
+@Serializable
+data class MachineSchedule (
+	/// The master switch.
+	val enabled: Boolean,
+	/// Wake times.
+	val wakes: List<WakeTime>? = null,
+	/// Sleep times.
+	val sleeps: List<SleepTime>? = null,
+	/// Sleep this many minutes after the last shot ends; `None` = off.
+	val sleepAfterShotMin: UInt? = null
+)
+
 /// How the hot-water amount is set.
 @Serializable
 enum class HotWaterMode(val string: String) {
@@ -1658,6 +1709,9 @@ data class CommonSettings (
 	/// off, like Decenza's "Enable virtual scale". `None` = never set, read as
 	/// off.
 	val flowEstimateStop: Boolean? = null,
+	/// The scheduled wake and sleep ([`crate::wake_schedule`]). `None` =
+	/// never set, read as off. Shared so a backup restores it on either shell.
+	val machineSchedule: MachineSchedule? = null,
 	/// Opt-in: refuse to start an espresso shot when stop-at-weight would
 	/// arm (a weight target resolves) but no scale is connected — the
 	/// de1app `start_espresso_only_if_scale_connected` / reaprime
@@ -1928,6 +1982,13 @@ data class EventMaintenanceProgressInner (
 	/// Why the cycle never started; set only on
 	/// [`MaintenancePhase::Failed`].
 	val failure: MaintenanceFailure? = null
+)
+
+/// Generated type representing the anonymous struct variant `ScheduleDue` of the `Event` Rust enum
+@Serializable
+data class EventScheduleDueInner (
+	/// Which.
+	val action: ScheduleAction
 )
 
 /// Generated type representing the anonymous struct variant `IdleSleepRequested` of the `Event` Rust enum
@@ -2671,6 +2732,19 @@ sealed class Event {
 	@Serializable
 	@SerialName("MaintenanceProgress")
 	data class MaintenanceProgress(val content: EventMaintenanceProgressInner): Event()
+	/// A scheduled wake or sleep came due ([`CremaCore::schedule_tick`](crate::CremaCore::schedule_tick)).
+	/// For the shells' logs; the write, if any, follows.
+	@Serializable
+	@SerialName("ScheduleDue")
+	data class ScheduleDue(val content: EventScheduleDueInner): Event()
+	/// A scheduled wake woke the sleeping machine (an Idle write).
+	@Serializable
+	@SerialName("ScheduleWoke")
+	object ScheduleWoke: Event()
+	/// A scheduled sleep put the idle machine to sleep (a Sleep write).
+	@Serializable
+	@SerialName("ScheduleSlept")
+	object ScheduleSlept: Event()
 	/// The idle-sleep timer ("Sleep after") sent Sleep — see
 	/// [`de1_domain::idle_sleep`]. `attempt` is 1 for the episode's send, 2
 	/// for the one retry of a send the machine never confirmed. The shells
@@ -5823,6 +5897,24 @@ enum class Verdict(val string: String) {
 	Refused("refused"),
 }
 
+/// The gate an action needs before it runs.
+@Serializable
+sealed class ConfirmLevel {
+	/// Runs at once.
+	@Serializable
+	@SerialName("none")
+	object None: ConfirmLevel()
+	/// A yes in a dialog.
+	@Serializable
+	@SerialName("ask")
+	object Ask: ConfirmLevel()
+	/// A danger dialog whose confirm stays disabled until the user types this
+	/// word.
+	@Serializable
+	@SerialName("typed")
+	data class Typed(val content: String): ConfirmLevel()
+}
+
 /// One row store's part of a plan.
 @Serializable
 data class StorePlan (
@@ -5881,6 +5973,10 @@ data class SettingsPlan (
 data class RestorePlan (
 	val mode: RestoreMode,
 	val verdict: Verdict,
+	/// The gate the report puts on running it, which the shells render and
+	/// never pick ([`confirm_level`]): Replace asks for the typed word, a
+	/// Merge with something to say asks, a clean Merge runs at once.
+	val confirm: ConfirmLevel,
 	val refusals: List<PlanNote>,
 	val warnings: List<PlanNote>,
 	val source: PlanSource,
@@ -8179,6 +8275,24 @@ enum class MmrRegister(val string: String) {
 	/// `BengleMmr.inactivitySleepTimeout`.
 	@SerialName("InactivitySleepTimeout")
 	InactivitySleepTimeout("InactivitySleepTimeout"),
+	/// The machine's clock, seconds since Sunday 00:00 local, `0..=604800`
+	/// (Bengle models only): de1app `set_machine_clock`
+	/// (`de1_comms.tcl:1461-1474`, `8038C0`), decaid
+	/// `BengleMmr.setLocalTimeOfWeek` (`bengle_mmr.dart:79-86`).
+	@SerialName("SetLocalTimeOfWeek")
+	SetLocalTimeOfWeek("SetLocalTimeOfWeek"),
+	/// One firmware wake window, `(dow << 22) | (startMin << 11) | endMin`
+	/// (Bengle models only): de1app `set_wake_schedule`
+	/// (`de1_comms.tcl:1522-1523`, `8038C4`), decaid `BengleMmr.scheduleEntry`
+	/// (`bengle_mmr.dart:87-94`).
+	@SerialName("ScheduleEntry")
+	ScheduleEntry("ScheduleEntry"),
+	/// The wake-window table's control: `0` clears and disables it, `1`
+	/// enables it (Bengle models only): de1app `sched_clear` / `sched_enable`
+	/// (`de1_comms.tcl:1508`, `:1546`, `8038C8`), decaid
+	/// `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
+	@SerialName("ScheduleControl")
+	ScheduleControl("ScheduleControl"),
 }
 
 /// Why a run stopped before the end of its work, with the rows it applied kept.
@@ -8781,6 +8895,18 @@ enum class ScaleRefusal(val string: String) {
 	/// "Step must fit between Lowest and Highest".
 	@SerialName("stepTooLarge")
 	StepTooLarge("stepTooLarge"),
+}
+
+/// What the schedule asks for now.
+@Serializable
+enum class ScheduleAction(val string: String) {
+	/// Wake the machine (a wake time came).
+	@SerialName("Wake")
+	Wake("Wake"),
+	/// Put the machine to sleep (a sleep time came, or the last shot was
+	/// long enough ago).
+	@SerialName("Sleep")
+	Sleep("Sleep"),
 }
 
 /// Where an espresso shot is in its lifecycle.

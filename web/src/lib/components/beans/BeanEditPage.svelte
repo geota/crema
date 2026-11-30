@@ -80,6 +80,8 @@
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { DISCARD_CHANGES, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
+	import { guidedBrewRunning } from '#lib/brew/selection.svelte.js';
+	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 
 	let {
 		bean,
@@ -200,7 +202,12 @@
 
 	// ── Derived display values ─────────────────────────────────────────
 	const days = $derived(daysOffRoast(current.roastedOn));
-	const isActive = $derived(library.activeBeanId === current.id);
+
+	// ── Active (#624) ─────────────────────────────────────────────────
+	/** The bag was Brew's when the editor opened. */
+	const wasActive = untrack(() => !isNew && library.activeBeanId === bean.id);
+	/** The Active toggle: part of the draft, applied on Save like every other field. */
+	let activeDraft = $state(wasActive);
 
 	// ── Patch the draft ───────────────────────────────────────────────
 	function patch(p: Partial<Bean>): void {
@@ -279,7 +286,7 @@
 	}
 
 	/** Anything here Save would write (Cancel and leaving ask only then). */
-	const dirty = $derived(!sameRecord(draftRecord, base) || roasterTouched);
+	const dirty = $derived(!sameRecord(draftRecord, base) || roasterTouched || activeDraft !== wasActive);
 
 	function resolveRoasterOrCreate(name: string): Roaster | null {
 		const trimmed = name.trim();
@@ -445,7 +452,28 @@
 	const urlInputId = 'be-url-input';
 	const urlErrorId = 'be-url-error';
 
-	async function save(activate: boolean): Promise<void> {
+	/**
+	 * What a bag pick reads (brew modes §4), as on Brew: a shot or a guided
+	 * brew on this device holds the linked profile back.
+	 */
+	const pickBusy = {
+		shotInProgress: () => appCtx().app?.state.current.shotInProgress ?? false,
+		brewInProgress: () => guidedBrewRunning(getGuidedBrewStore().phase)
+	};
+
+	/**
+	 * At Save, after the bag: the Active toggle, if it was flipped here. On
+	 * goes through the normal bag pick (its message and Undo); off clears
+	 * Brew's bag, unless another bag was picked meanwhile.
+	 */
+	function saveActive(id: string): void {
+		if (activeDraft === wasActive) return;
+		const activeNow = library.activeBeanId === id;
+		if (activeDraft && !activeNow) void activateBean(id, pickBusy);
+		else if (!activeDraft && activeNow) library.setActiveBean(null);
+	}
+
+	async function save(): Promise<void> {
 		// A photo still being stored: saving now would drop it and orphan its
 		// blob (REVIEW-497 follow-up 3). Save is off until it lands.
 		if (photoUploading) return;
@@ -504,7 +532,7 @@
 			saveStaged(persisted);
 			saved = true;
 			dropUnusedPhotos(pickedPhotoRefs);
-			if (activate) activateBean(persisted.id);
+			saveActive(persisted.id);
 			guard.release();
 			leaveEditor(returnTo());
 		} else {
@@ -537,7 +565,7 @@
 			saved = true;
 			// The photos this Save replaced or removed, and those picked and dropped.
 			dropUnusedPhotos([...pickedPhotoRefs, base.imageRef, stored.imageRef]);
-			if (activate && !isActive) activateBean(current.id);
+			saveActive(merged.id);
 			guard.release();
 			leaveEditor(returnTo());
 		}
@@ -569,7 +597,7 @@
 							text: 'Save',
 							primary: true,
 							disabled: photoUploading,
-							onclick: () => void save(false)
+							onclick: () => void save()
 						}
 					]
 				}
@@ -656,7 +684,7 @@
 		</div>
 		<div class="be-bar-actions">
 			<button class="be-btn be-btn-ghost" onclick={discard}>Cancel</button>
-			<button class="be-btn be-btn-primary" onclick={() => save(false)} disabled={photoUploading}>
+			<button class="be-btn be-btn-primary" onclick={() => save()} disabled={photoUploading}>
 				<CheckIcon aria-hidden="true" />
 				Save
 			</button>
@@ -870,20 +898,12 @@
 						</div>
 						<div class="be-frow-r">
 							<div class="be-flagrow" role="group" aria-labelledby={`${uid}-flags-label`}>
-								<!-- Active toggle drives the library's activeBeanId pointer.
-								     Effectively replaces the "& make active" half of the
-								     prior Save button. -->
-								<div class="be-flag" class:is-on={isActive}>
+								<!-- Active is part of the draft: Save selects the bag on Brew
+								     (or clears it); Cancel changes nothing (#624). -->
+								<div class="be-flag" class:is-on={activeDraft}>
 									<CheckCircleIcon weight="fill" aria-hidden="true" />
 									<span>Active</span>
-									<StToggle
-										on={isActive}
-										onChange={(v) => {
-											if (v) activateBean(current.id);
-											else if (isActive) library.setActiveBean(null);
-										}}
-										label="Active"
-									/>
+									<StToggle on={activeDraft} onChange={(v) => (activeDraft = v)} label="Active" />
 								</div>
 								<div class="be-flag" class:is-on={current.favourite}>
 									<StarIcon weight="fill" aria-hidden="true" />
@@ -1572,7 +1592,7 @@
 					</div>
 				{/if}
 				<button class="be-btn be-btn-ghost" onclick={discard}>Cancel</button>
-				<button class="be-btn be-btn-primary be-btn-lg" onclick={() => save(false)} disabled={photoUploading}>
+				<button class="be-btn be-btn-primary be-btn-lg" onclick={() => save()} disabled={photoUploading}>
 					<CheckIcon aria-hidden="true" />
 					Save
 				</button>

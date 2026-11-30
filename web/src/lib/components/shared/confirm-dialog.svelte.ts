@@ -19,7 +19,13 @@
  * first resolves as cancelled, so its awaiter never hangs. The host traps Tab
  * inside the panel, focuses the primary button (or the input) on open and
  * restores focus to the opener on close.
+ *
+ * `await confirmAt(level, { message })` is the confirm adapter (#602): a core
+ * `ConfirmLevel` picks the gate, so a call site never writes a typed word.
+ * `scripts/check-confirm-gates.sh` fails CI on a `requireTyped` literal
+ * anywhere else.
  */
+import type { ConfirmLevel } from '#lib/core/crema-core.js';
 
 /** Shared options for a confirm or prompt dialog. */
 export interface ConfirmOptions {
@@ -37,8 +43,30 @@ export interface ConfirmOptions {
 	 * Type-to-confirm gate (GitHub delete-repo pattern): the confirm button
 	 * stays disabled until the user types this exact string. For the
 	 * highest-blast-radius actions (erase-all); plain confirms stay frictionless.
+	 * Set it through {@link confirmAt}, from a `ConfirmLevel`, not by hand.
 	 */
 	requireTyped?: string;
+}
+
+/**
+ * Reset app's gate. The core's per-action table (#602) doesn't carry it yet,
+ * so it lives here, in the adapter, the one place a typed word may be written.
+ */
+export const RESET_APP_CONFIRM: ConfirmLevel = { type: 'typed', content: 'ERASE' };
+
+/**
+ * The dialog options for `level`: `typed` is a danger confirm that stays
+ * disabled until its word is typed; `ask` and `none` are a plain confirm
+ * (a caller that shows one has decided to ask).
+ */
+export function gatedOptions(level: ConfirmLevel, options: Omit<ConfirmOptions, 'requireTyped'>): ConfirmOptions {
+	if (level.type !== 'typed') return { ...options };
+	return { ...options, danger: true, requireTyped: level.content };
+}
+
+/** {@link confirmDialog} at the gate `level` gives (see {@link gatedOptions}). */
+export function confirmAt(level: ConfirmLevel, options: Omit<ConfirmOptions, 'requireTyped'>): Promise<boolean> {
+	return confirmDialog(gatedOptions(level, options));
 }
 
 /** Prompt-only extras. */

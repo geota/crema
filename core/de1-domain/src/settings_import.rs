@@ -42,6 +42,13 @@ pub struct ImportedDe1AppSettings {
     /// derived from `scheduler_sleep − scheduler_wake` (wrapped at
     /// 24 h if sleep is the next day).
     pub keep_awake_minutes: Option<u32>,
+    /// The wake schedule above as Crema's [`MachineSchedule`]
+    /// ([`schedule_from_de1app`]): a daily wake kept until the sleep time, and
+    /// a daily sleep. `None` when the file had no wake time.
+    ///
+    /// [`MachineSchedule`]: crate::wake_schedule::MachineSchedule
+    /// [`schedule_from_de1app`]: crate::wake_schedule::schedule_from_de1app
+    pub machine_schedule: Option<crate::wake_schedule::MachineSchedule>,
 
     // ── Screensaver / scale ────────────────────────────────────────────
     /// `keep_scale_on` — whether the scale should stay awake while
@@ -168,8 +175,15 @@ pub fn import_settings_tdb(content: &str) -> Result<ImportedDe1AppSettings, Impo
         .get_f32("screen_saver_delay")
         .map(|m| snap_to_sleep_option(round_clamped_i32(m)));
 
+    let wake_schedule_enabled = parse_bool(&dict, "scheduler_enable");
     Ok(ImportedDe1AppSettings {
-        wake_schedule_enabled: parse_bool(&dict, "scheduler_enable"),
+        wake_schedule_enabled,
+        machine_schedule: crate::wake_schedule::schedule_from_de1app(
+            wake_schedule_enabled,
+            wake_hour,
+            wake_minute,
+            keep_awake_minutes,
+        ),
         wake_hour,
         wake_minute,
         keep_awake_minutes,
@@ -292,6 +306,17 @@ mod tests {
         assert_eq!(r.wake_hour, Some(7));
         assert_eq!(r.wake_minute, Some(5));
         assert_eq!(r.keep_awake_minutes, Some(720));
+        let m = r.machine_schedule.expect("a schedule");
+        assert!(m.enabled);
+        assert_eq!(
+            (
+                m.wakes[0].hour,
+                m.wakes[0].minute,
+                m.wakes[0].keep_awake_min
+            ),
+            (7, 5, Some(720))
+        );
+        assert_eq!((m.sleeps[0].hour, m.sleeps[0].minute), (19, 5));
     }
 
     #[test]

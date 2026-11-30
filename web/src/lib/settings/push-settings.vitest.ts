@@ -36,6 +36,7 @@ async function makeApp() {
 						return { events: [], commands: [] };
 					};
 				if (key === 'hotWaterTarget') return async () => null;
+				if (key === 'setMachineSchedule') return async () => ({ events: [], commands: [] });
 				return async () => ({});
 			}
 		}

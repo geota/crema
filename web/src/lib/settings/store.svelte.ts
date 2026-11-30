@@ -41,6 +41,7 @@ import type {
 	CommonSettings,
 	HotWaterDose,
 	HotWaterMode,
+	MachineSchedule,
 	SettingsReset,
 	StoredHotWater
 } from '#lib/core/crema-core.js';
@@ -232,6 +233,12 @@ export interface Settings {
 	 * a stock DE1.
 	 */
 	idleSleepMin: number;
+	/**
+	 * The scheduled wake / sleep (`CommonSettings.machineSchedule`, unset =
+	 * off). Pushed to the core via `applyMachineSchedule`. On the web it runs
+	 * only while the tab is open; a Bengle also keeps the wake times itself.
+	 */
+	machineSchedule: MachineSchedule | null;
 	/**
 	 * DE1 firmware two-tap steam stop (MMR `SteamTwoTapStop`): first stop
 	 * tap ends steam without the wand auto-purge; a second tap purges.
@@ -439,6 +446,7 @@ const COMMON_KEYS = [
 	'requireScale',
 	'maxShotDurationS',
 	'idleSleepMin',
+	'machineSchedule',
 	'steamTwoTapStop',
 	'fanThresholdC',
 	'usbChargingMode',
@@ -580,6 +588,7 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		// written because older versions require the field in a backup.
 		suppressDe1Sleep: true,
 		idleSleepMin: s.idleSleepMin,
+		machineSchedule: s.machineSchedule ?? undefined,
 		qcSteamTimeS: s.qcSteamTimeS,
 		qcSteamFlowMlS: s.qcSteamFlowMlS,
 		qcSteamTempC: s.qcSteamTempC,
@@ -674,6 +683,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		baristaName: c.baristaName ?? '',
 		// A blob from before the idle timer carries none: keep this device's.
 		idleSleepMin: c.idleSleepMin ?? s.idleSleepMin,
+		machineSchedule: c.machineSchedule ?? null,
 		qcSteamTimeS: c.qcSteamTimeS,
 		qcSteamFlowMlS: c.qcSteamFlowMlS,
 		qcSteamTempC: c.qcSteamTempC,

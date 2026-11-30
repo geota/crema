@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use de1_domain::app_settings::CommonSettings;
 use de1_domain::backup_plan::{LineError, LineIssue, PlanCode, RowStore, Verdict};
 use de1_domain::{
-    BackupImport, BackupLine, BackupRecord, BackupScan, LocalState, MAX_BACKUP_LINE_BYTES,
-    RestoreMode, RestoreOpts, common_is_pristine, export_backup_jsonl_from_json,
-    import_backup_bytes, parse_backup_jsonl, parse_backup_line, plan_restore, scan_backup_bytes,
+    BackupImport, BackupLine, BackupRecord, BackupScan, ConfirmLevel, LocalState,
+    MAX_BACKUP_LINE_BYTES, REPLACE_TYPED_WORD, RestoreMode, RestoreOpts, RestorePlan,
+    common_is_pristine, export_backup_jsonl_from_json, import_backup_bytes, parse_backup_jsonl,
+    parse_backup_line, plan_restore, scan_backup_bytes,
 };
 use serde_json::{Value, json};
 
@@ -1079,4 +1080,129 @@ fn merge_room_counts_unpinned_rows_only() {
     // One unpinned row here leaves room for one more: the newest, and the pinned one besides.
     assert_eq!(plan.shots.add, vec!["n1".to_owned(), "np".to_owned()]);
     assert_eq!(plan.shots.not_added, 1);
+}
+
+// ── The confirm gate (#608) ────────────────────────────────────────────────
+
+fn plan_of(bytes: &[u8], local: &LocalState, mode: RestoreMode, revive: bool) -> RestorePlan {
+    plan_restore(
+        &scan_backup_bytes(bytes),
+        local,
+        mode,
+        RestoreOpts {
+            revive_deleted: revive,
+        },
+    )
+}
+
+fn erase() -> ConfirmLevel {
+    ConfirmLevel::Typed("ERASE".to_owned())
+}
+
+#[test]
+fn replace_asks_for_the_typed_word() {
+    assert_eq!(REPLACE_TYPED_WORD, "ERASE");
+    for bytes in [WEB, ANDROID] {
+        for local in [device_with_rows(), LocalState::default()] {
+            let plan = plan_of(bytes, &local, RestoreMode::Replace, false);
+            assert_eq!(plan.verdict, Verdict::Confirm);
+            assert_eq!(plan.confirm, erase(), "{local:?}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_replace_still_asks_for_the_typed_word() {
+    // A shell that missed the verdict still can't wipe on one tap.
+    let plan = plan_of(
+        &WEB[..WEB.len() / 2],
+        &device_with_rows(),
+        RestoreMode::Replace,
+        false,
+    );
+    assert_eq!(plan.verdict, Verdict::Refused);
+    assert_eq!(plan.confirm, erase());
+}
+
+#[test]
+fn a_clean_merge_asks_nothing() {
+    for bytes in [WEB, ANDROID] {
+        let plan = plan_of(bytes, &LocalState::default(), RestoreMode::Merge, false);
+        assert_eq!(plan.verdict, Verdict::Ok, "{:?}", plan.warnings);
+        assert_eq!(plan.confirm, ConfirmLevel::None);
+    }
+}
+
+#[test]
+fn a_merge_whose_warnings_ask_asks() {
+    let mut lines = lines_of(WEB);
+    lines[0]["beanCount"] = json!(2);
+    let plan = plan_of(
+        &to_bytes(&lines),
+        &LocalState::default(),
+        RestoreMode::Merge,
+        false,
+    );
+    assert_eq!(plan.verdict, Verdict::Confirm);
+    assert_eq!(plan.confirm, ConfirmLevel::Ask);
+}
+
+#[test]
+fn a_merge_with_shots_deleted_here_asks_and_bringing_them_back_does_not() {
+    let local: LocalState = serde_json::from_value(json!({
+        "shell": "web",
+        "shots": [{ "id": "shot:web-1", "hasSamples": true, "deleted": true }],
+    }))
+    .unwrap();
+    let plan = plan_of(WEB, &local, RestoreMode::Merge, false);
+    assert_eq!(plan.shots.deleted_here, vec!["shot:web-1".to_owned()]);
+    // Only noted, so the verdict alone would run it at once.
+    assert_eq!(plan.verdict, Verdict::Ok);
+    assert_eq!(plan.confirm, ConfirmLevel::Ask);
+
+    let revived = plan_of(WEB, &local, RestoreMode::Merge, true);
+    assert!(revived.shots.deleted_here.is_empty());
+    assert_eq!(revived.verdict, Verdict::Ok);
+    assert_eq!(revived.confirm, ConfirmLevel::None);
+
+    let replace = plan_of(WEB, &local, RestoreMode::Replace, false);
+    assert_eq!(replace.confirm, erase());
+}
+
+#[test]
+fn a_refused_merge_asks_nothing() {
+    let plan = plan_of(
+        b"hello\n",
+        &LocalState::default(),
+        RestoreMode::Merge,
+        false,
+    );
+    assert_eq!(plan.verdict, Verdict::Refused);
+    assert_eq!(plan.confirm, ConfirmLevel::None);
+}
+
+/// Every matrix case, both modes: Replace always asks for the word, a Merge
+/// never does, and a Merge runs at once only when nothing needs saying.
+#[test]
+fn every_matrix_plan_has_the_gate_its_mode_and_report_need() {
+    let matrix: Value = serde_json::from_str(MATRIX).unwrap();
+    for case in matrix["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let (bytes, _) = backup_of(&case["backup"]);
+        let local: LocalState = serde_json::from_value(case["local"].clone()).unwrap();
+        for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+            for revive in [false, true] {
+                let plan = plan_of(&bytes, &local, mode, revive);
+                let quiet = plan.verdict == Verdict::Ok && plan.shots.deleted_here.is_empty();
+                let want = match mode {
+                    RestoreMode::Replace => erase(),
+                    RestoreMode::Merge if plan.verdict == Verdict::Refused || quiet => {
+                        ConfirmLevel::None
+                    }
+                    RestoreMode::Merge => ConfirmLevel::Ask,
+                };
+                assert_eq!(plan.confirm, want, "{name}: {mode:?}, revive {revive}");
+            }
+        }
+    }
 }

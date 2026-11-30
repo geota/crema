@@ -59,6 +59,7 @@
 	import { firmwareBuildReport, firmwareCardCopy } from '#lib/firmware/build-copy.js';
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { devicesHref } from '#lib/components/grinders/devices-link.js';
+	import ScheduleEditor from '../ScheduleEditor.svelte';
 
 	let {
 		app,
@@ -519,6 +520,14 @@
 			/>
 		{/snippet}
 	</StRow>
+	<ScheduleEditor
+		schedule={prefs.machineSchedule}
+		{isBengle}
+		onChange={(next) => {
+			settings.set('machineSchedule', next);
+			void app?.applyMachineSchedule(next);
+		}}
+	/>
 </StGroup>
 
 {#if isBengle}

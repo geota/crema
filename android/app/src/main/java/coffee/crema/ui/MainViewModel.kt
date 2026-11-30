@@ -149,6 +149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
+        mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         faults = faults,
     )
 
@@ -185,6 +186,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshStopTargetProjection = { session.refreshStopTargetProjection() },
         pushStartSettings = { session.pushStartSettings() },
         configureIdleSleep = { presence.configureIdleSleep(it) },
+        pushSchedule = { presence.pushSchedule() },
     )
 
     /**
@@ -1086,6 +1088,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         connectTo = { connection.connectTo(it) },
         disconnect = { disconnect() },
         setBackgroundStartAllowed = { bgConnection.setBackgroundStartAllowed(it) },
+        scheduleJson = {
+            json.encodeToString(
+                coffee.crema.core.MachineSchedule.serializer(),
+                _ui.value.machineSchedule ?: coffee.crema.core.MachineSchedule(enabled = false),
+            )
+        },
     )
 
     /** One store reload at a time: a double tap, or both banner buttons. */
@@ -2143,7 +2151,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 when {
-                    plan.verdict == coffee.crema.core.Verdict.Ok && plan.shots.deletedHere.isEmpty() -> runPending(pending)
+                    // The plan's gate says whether to ask (#608).
+                    plan.confirm is coffee.crema.core.ConfirmLevel.None -> runPending(pending)
                     else -> showReport(pending)
                 }
             } finally {
@@ -2152,7 +2161,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun showReport(pending: PendingRestore, lead: String? = null) {
+    private fun showReport(pending: PendingRestore, lead: String? = null, backingUp: Boolean = false) {
         pendingRestore = pending
         val (title, message) = coffee.crema.restore.confirmText(pending.plan)
         _ui.update {
@@ -2160,19 +2169,90 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 restoreReport = RestoreReportUi(
                     title = title,
                     message = listOfNotNull(lead, message).joinToString(" "),
-                    replace = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
+                    confirm = pending.plan.confirm,
                     offerBringBack = pending.plan.shots.deletedHere.isNotEmpty() && !pending.revive,
-                    offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE && drive.state.value.connected,
+                    offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
+                    backingUp = backingUp,
                 ),
             )
         }
     }
 
-    /** The report's Restore / Replace: run what it showed. */
+    /**
+     * The report's Restore / Replace: run what it showed. A Replace waits while
+     * any backup runs, its own "Back up first" or another: it would wipe what
+     * that backup is reading (#608 review). The report stays open and says so.
+     */
     fun confirmRestore() {
         val pending = pendingRestore ?: return
+        if (pending.kind == coffee.crema.restore.RestoreKind.REPLACE) {
+            val backingUp = _ui.value.restoreReport?.backingUp == true
+            val busy = if (backingUp) "a backup is being made" else library.backupRunning()
+            if (busy != null) {
+                showReport(pending, lead = "Replace waits while $busy.", backingUp = backingUp)
+                return
+            }
+        }
         _ui.update { it.copy(restoreReport = null) }
         viewModelScope.launch { runPending(pending) }
+    }
+
+    /** Replace's file backup waits for the save picker's answer here. */
+    @Volatile private var restoreSaveReply: kotlinx.coroutines.CompletableDeferred<Uri?>? = null
+
+    /**
+     * The report's "Back up first" (#608): to Drive when it's connected, else a
+     * `.crema.zip` through the save picker. It runs in the VM's scope, so
+     * closing the picker or the dialog cancels nothing. The report stays open,
+     * its Replace disarmed, until it's done, then says how it went, so no one
+     * types ERASE thinking they have a backup they don't.
+     */
+    fun restoreBackUpFirst(toDrive: Boolean = drive.state.value.connected) {
+        val pending = pendingRestore ?: return
+        if (_ui.value.restoreReport?.backingUp != false) return
+        _ui.update { it.copy(restoreReport = it.restoreReport?.copy(backingUp = true)) }
+        viewModelScope.launch {
+            val line = try {
+                backUpBeforeRestore(toDrive)
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                appendLog("Back up first failed: ${e.message}")
+                "The backup failed, so nothing was saved."
+            } finally {
+                restoreSaveReply = null
+                _ui.update { it.copy(restoreSave = null) }
+            }
+            // Only the report still open says it; one dismissed or replaced has had its notices.
+            if (pendingRestore === pending && _ui.value.restoreReport != null) showReport(pending, lead = line)
+        }
+    }
+
+    /** The save picker's answer for Replace's file backup: where to write it, or null when dismissed. */
+    fun restoreSaved(uri: Uri?) {
+        restoreSaveReply?.complete(uri)
+    }
+
+    /** [restoreBackUpFirst]'s backup: the line the report leads with. */
+    private suspend fun backUpBeforeRestore(toDrive: Boolean): String {
+        if (toDrive) {
+            return if (drive.backupNowAwait() != null) "Backed up to Google Drive."
+            else "The Drive backup didn't finish, so nothing was saved there."
+        }
+        val zip = library.buildBackupZip(BackupKind.FILE) ?: return "No backup was made, so nothing was saved."
+        val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { restoreSaveReply = it }
+        _ui.update { it.copy(restoreSave = library.backupFileName()) }
+        val uri = try {
+            reply.await()
+        } finally {
+            _ui.update { it.copy(restoreSave = null) }
+        }
+        if (uri == null) {
+            coffee.crema.ui.releaseBackupFile(zip.file)
+            return "The backup wasn't saved: the save picker was closed."
+        }
+        if (!library.saveBackupFile(uri, zip.file)) return "The backup couldn't be written, so nothing was saved."
+        return "Backed up to a file."
     }
 
     /** The report's "Bring them back too": show what that would do first. */
@@ -2195,9 +2275,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             showReport(pending)
         }
     }
-
-    /** The report's "Back up first": a Drive backup now; the report stays. */
-    fun restoreBackUpFirst() = drive.backupNow()
 
     /** The interrupted-restore notice's Dismiss: its marker finishes, so its deletes still run. */
     fun dismissInterruptedRestore() {
@@ -3314,6 +3391,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * The scheduled wake / sleep (Settings → Machine sleep). Persisted and
+     * handed to the core, which runs it while Crema is open, or kept connected
+     * in the background while plugged in (a Bengle also keeps the wake times
+     * in its firmware, so it wakes with Crema closed).
+     * A wake never changes the selected profile.
+     */
+    fun setMachineSchedule(schedule: coffee.crema.core.MachineSchedule) {
+        editOwnSetting(Setting.MACHINE_SCHEDULE) {
+            _ui.update { it.copy(machineSchedule = schedule) }
+            persistPrefs()
+            presence.pushSchedule()
+        }
+    }
+
     /** Sleep the machine when Crema is quit (swiped from recents) — the
      *  [QuitSleep] handler consumes this at fire time. */
     fun setSleepOnQuit(on: Boolean) = settings.setSleepOnQuit(on)
@@ -3740,6 +3832,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     grindAutoSave = grindAutoSave,
     grinderInDevices = grinderInDevices,
     idleSleepMin = idleSleepMin,
+    machineSchedule = machineSchedule,
     grinderModel = grinderModel,
     baristaName = baristaName,
     showDebugPanel = showDebugPanel,

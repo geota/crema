@@ -225,6 +225,12 @@ data class MainUiState(
      * picker opens for it; nothing is deleted until the file is written.
      */
     val freeUpSave: String? = null,
+    /**
+     * The restore report's "Back up first" file is built and waits for the
+     * user to pick where to save it (#608): the suggested file name. The save
+     * picker opens for it; the report says whether it was saved.
+     */
+    val restoreSave: String? = null,
     /** Free up space is backing up or deleting: the dialog's Delete stays disarmed. */
     val freeUpRunning: Boolean = false,
     /**
@@ -316,6 +322,8 @@ data class MainUiState(
      *  Never. The core's idle-sleep timer owns the decision (see [IdleSleepRunner]);
      *  the same setting on phone, tablet and web (default 30). */
     val idleSleepMin: Int = DEFAULT_IDLE_SLEEP_MIN,
+    /** The scheduled wake / sleep (Settings → Machine sleep); null = off. */
+    val machineSchedule: coffee.crema.core.MachineSchedule? = null,
     /** Idle minutes before the screensaver shows; 0 = never. Display only —
      *  machine sleep is [idleSleepMin]'s. */
     val screensaverAfterMin: Int = 30,
@@ -752,10 +760,12 @@ data class MainUiState(
 data class RestoreReportUi(
     val title: String,
     val message: String,
-    /** Replace: gated behind typing ERASE. */
-    val replace: Boolean,
+    /** The plan's gate ([coffee.crema.core.RestorePlan.confirm]): Replace asks for the core's typed word. */
+    val confirm: coffee.crema.core.ConfirmLevel,
     /** Shots in the backup were deleted here: offer to bring them back. */
     val offerBringBack: Boolean,
-    /** Replace with Drive connected: offer a Drive backup first. */
+    /** Replace: offer a backup first, to Drive when it's connected, else to a file. */
     val offerBackUpFirst: Boolean,
+    /** Its "Back up first" is running: Replace stays disarmed until it's done. */
+    val backingUp: Boolean = false,
 )

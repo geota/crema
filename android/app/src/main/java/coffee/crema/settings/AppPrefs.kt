@@ -185,6 +185,9 @@ data class AppPrefs(
      *  (`CommonSettings.idleSleepMin`). Null = never set: [SettingsStore.load]
      *  migrates it from the old screensaver coupling, or uses the default (30). */
     val idleSleepMin: Int? = null,
+    /** The scheduled wake / sleep ([CommonSettings.machineSchedule]); null =
+     *  never set, read as off. Shared, so a backup restores it on either shell. */
+    val machineSchedule: coffee.crema.core.MachineSchedule? = null,
     // ── Screensaver (platform extras — deliberately NOT in CommonSettings; the
     // backup design keeps screensaver per-shell) ───────────────────────────────
     /** Idle minutes before the screensaver shows; 0 = never. Display only — the
@@ -409,6 +412,7 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     // because older versions require the field when reading a backup.
     suppressDe1Sleep = true,
     idleSleepMin = idleSleepMin?.toUInt(),
+    machineSchedule = machineSchedule,
     qcSteamTimeS = qcSteamTimeS,
     qcSteamFlowMlS = qcSteamFlowMlS,
     qcSteamTempC = qcSteamTempC,
@@ -462,6 +466,7 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     baristaName = c.baristaName.orEmpty(),
     // A backup from before the idle timer carries none: keep this device's.
     idleSleepMin = c.idleSleepMin?.toInt() ?: idleSleepMin,
+    machineSchedule = c.machineSchedule,
     qcSteamTimeS = c.qcSteamTimeS,
     qcSteamFlowMlS = c.qcSteamFlowMlS,
     qcSteamTempC = c.qcSteamTempC,

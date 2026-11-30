@@ -51,6 +51,10 @@ impl CremaCore {
                 }
             }
             IdleSleepInput::Activity { .. } => {
+                // The same use resets the schedule's after-use sleep.
+                if !self.read_only {
+                    self.schedule_on_user_activity();
+                }
                 // No presence poke into a DE1 a firmware flash holds (its
                 // transfer, erase hold or reboot window): the activity still
                 // counts, but the write would be refused anyway.

@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coffee.crema.ui.components.rememberConfirmLeave
+import coffee.crema.ui.components.rememberDirty
 import coffee.crema.ui.components.CremaTextField
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
@@ -867,7 +870,7 @@ private fun RoasterCard(
 }
 
 @Composable
-private fun RoasterDialog(
+internal fun RoasterDialog(
     initial: Roaster?,
     /** The catalogue roaster search, or null when no Visualizer account is linked. */
     searchCatalogue: (suspend (String) -> List<CatalogueRoaster>)?,
@@ -884,6 +887,10 @@ private fun RoasterDialog(
     var catalogueStatus by remember { mutableStateOf<String?>(null) }
     val clashGate = remember { CatalogueClashGate() }
     val fields = { RoasterFields(name, website, city, country, notes, catalogueRoasterId) }
+    // Back and Cancel ask first when there are edits; a tap outside closes
+    // only an unchanged dialog (#609).
+    val dirty = rememberDirty(initial?.id, fields())
+    val confirmLeave = rememberConfirmLeave(dirty = dirty, handleBack = false, onLeave = onDismiss)
     val applyCatalogue: (CatalogueRoaster) -> Unit = { entry ->
         offerRoasterPick(
             gate = clashGate,
@@ -898,7 +905,7 @@ private fun RoasterDialog(
             onError = { catalogueStatus = "Couldn't apply the catalogue entry." },
         )
     }
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = confirmLeave, properties = DialogProperties(dismissOnClickOutside = !dirty)) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
@@ -938,7 +945,7 @@ private fun RoasterDialog(
                 CremaTextField(notes, { notes = it }, label = "Notes", placeholder = "Tasting style, subscription…", singleLine = false, minLines = 2)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Spacer(Modifier.weight(1f))
-                    CremaButton(onClick = onDismiss, variant = CremaButtonVariant.Text, label = "Cancel")
+                    CremaButton(onClick = confirmLeave, variant = CremaButtonVariant.Text, label = "Cancel")
                     CremaButton(
                         onClick = { onSave(fields()); onDismiss() },
                         enabled = name.isNotBlank(),

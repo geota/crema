@@ -23,7 +23,10 @@
         "/beans/keep": 1,
         "/beans/overwrite": [],
         "/beans/remove": [],
-        "/verdict": "ok"
+        "/verdict": "ok",
+        "/confirm": {
+          "type": "none"
+        }
       }
     },
     {
@@ -72,7 +75,11 @@
         "/beans/remove": [
           "b3"
         ],
-        "/verdict": "confirm"
+        "/verdict": "confirm",
+        "/confirm": {
+          "type": "typed",
+          "content": "ERASE"
+        }
       }
     },
     {
@@ -251,7 +258,10 @@
         ],
         "/shots/notAdded": 1,
         "/shots/remove": [],
-        "/verdict": "confirm"
+        "/verdict": "confirm",
+        "/confirm": {
+          "type": "ask"
+        }
       }
     },
     {
@@ -280,7 +290,10 @@
         ],
         "/shots/add": [],
         "/tombstones/cancel": [],
-        "/verdict": "ok"
+        "/verdict": "ok",
+        "/confirm": {
+          "type": "ask"
+        }
       }
     },
     {
@@ -314,7 +327,10 @@
         ],
         "/tombstones/cancel": [
           "s1"
-        ]
+        ],
+        "/confirm": {
+          "type": "none"
+        }
       }
     },
     {

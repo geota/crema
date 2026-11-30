@@ -255,6 +255,21 @@ pub enum MmrRegister {
     /// `set_sleep_timeout_minutes` (`de1_comms.tcl:1431-1446`), decaid
     /// `BengleMmr.inactivitySleepTimeout`.
     InactivitySleepTimeout,
+    /// The machine's clock, seconds since Sunday 00:00 local, `0..=604800`
+    /// (Bengle models only): de1app `set_machine_clock`
+    /// (`de1_comms.tcl:1461-1474`, `8038C0`), decaid
+    /// `BengleMmr.setLocalTimeOfWeek` (`bengle_mmr.dart:79-86`).
+    SetLocalTimeOfWeek,
+    /// One firmware wake window, `(dow << 22) | (startMin << 11) | endMin`
+    /// (Bengle models only): de1app `set_wake_schedule`
+    /// (`de1_comms.tcl:1522-1523`, `8038C4`), decaid `BengleMmr.scheduleEntry`
+    /// (`bengle_mmr.dart:87-94`).
+    ScheduleEntry,
+    /// The wake-window table's control: `0` clears and disables it, `1`
+    /// enables it (Bengle models only): de1app `sched_clear` / `sched_enable`
+    /// (`de1_comms.tcl:1508`, `:1546`, `8038C8`), decaid
+    /// `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
+    ScheduleControl,
 }
 
 impl MmrRegister {
@@ -288,6 +303,9 @@ impl MmrRegister {
             MmrRegister::SteamTwoTapStop => 0x80_3850,
             MmrRegister::CupWarmerTemp => 0x80_3874,
             MmrRegister::InactivitySleepTimeout => 0x80_38BC,
+            MmrRegister::SetLocalTimeOfWeek => 0x80_38C0,
+            MmrRegister::ScheduleEntry => 0x80_38C4,
+            MmrRegister::ScheduleControl => 0x80_38C8,
         }
     }
 
@@ -340,7 +358,10 @@ impl MmrRegister {
             | MmrRegister::UserPresent
             | MmrRegister::SteamTwoTapStop
             | MmrRegister::CupWarmerTemp
-            | MmrRegister::InactivitySleepTimeout => 1.0,
+            | MmrRegister::InactivitySleepTimeout
+            | MmrRegister::SetLocalTimeOfWeek
+            | MmrRegister::ScheduleEntry
+            | MmrRegister::ScheduleControl => 1.0,
         }
     }
 
@@ -348,7 +369,7 @@ impl MmrRegister {
     /// [`from_address`](Self::from_address) and a useful read-set for callers
     /// that want to poll the whole diagnostic window. Order is not significant;
     /// the `all_covers_every_variant` test pins this list to the enum.
-    pub const ALL: [MmrRegister; 27] = [
+    pub const ALL: [MmrRegister; 30] = [
         MmrRegister::CpuBoardVersion,
         MmrRegister::MachineModel,
         MmrRegister::FirmwareVersion,
@@ -376,6 +397,9 @@ impl MmrRegister {
         MmrRegister::SteamTwoTapStop,
         MmrRegister::CupWarmerTemp,
         MmrRegister::InactivitySleepTimeout,
+        MmrRegister::SetLocalTimeOfWeek,
+        MmrRegister::ScheduleEntry,
+        MmrRegister::ScheduleControl,
     ];
 
     /// The register at the raw 24-bit MMR `address`, or `None` if `address` is
@@ -461,6 +485,11 @@ mod tests {
         assert_eq!(MmrRegister::SteamTwoTapStop.address(), 0x80_3850);
         assert_eq!(MmrRegister::CupWarmerTemp.address(), 0x80_3874);
         assert_eq!(MmrRegister::InactivitySleepTimeout.address(), 0x80_38BC);
+        // The Bengle wake schedule: de1app `de1_comms.tcl:1473`, `:1508`,
+        // `:1523`; decaid `bengle_mmr.dart:79-102`.
+        assert_eq!(MmrRegister::SetLocalTimeOfWeek.address(), 0x80_38C0);
+        assert_eq!(MmrRegister::ScheduleEntry.address(), 0x80_38C4);
+        assert_eq!(MmrRegister::ScheduleControl.address(), 0x80_38C8);
     }
 
     #[test]
@@ -519,7 +548,10 @@ mod tests {
                 | MmrRegister::UserPresent
                 | MmrRegister::SteamTwoTapStop
                 | MmrRegister::CupWarmerTemp
-                | MmrRegister::InactivitySleepTimeout => covers(reg),
+                | MmrRegister::InactivitySleepTimeout
+                | MmrRegister::SetLocalTimeOfWeek
+                | MmrRegister::ScheduleEntry
+                | MmrRegister::ScheduleControl => covers(reg),
             }
         }
         // No two variants share an address, so `ALL` has no duplicates.
@@ -564,6 +596,9 @@ mod tests {
             (MmrRegister::SteamTwoTapStop, 1.0),
             (MmrRegister::CupWarmerTemp, 1.0),
             (MmrRegister::InactivitySleepTimeout, 1.0),
+            (MmrRegister::SetLocalTimeOfWeek, 1.0),
+            (MmrRegister::ScheduleEntry, 1.0),
+            (MmrRegister::ScheduleControl, 1.0),
         ] {
             let got = reg.scale();
             assert!(

@@ -20,6 +20,14 @@ ignore = [
     # de1-ffi -> uniffi_bindgen -> askama_derive 0.16 (uniffi 0.33 keeps it).
     # It is not in the de1-relay tree and is not linked into anything shipped.
     { id = "RUSTSEC-2026-0374", reason = "basic-toml (unmaintained, no safe upgrade) is a build-time dependency of uniffi_bindgen via askama in de1-ffi; it is not in the de1-relay tree and never ships" },
+    # curve25519-dalek 4.1.3 (de1-relay, snow, spake2): the bug is only in the
+    # AVX-512 backend. On 4.0.0-4.1.3 that backend exists only on a nightly
+    # compiler running on an AVX-512 CPU. Every shipped build uses stable 1.95.0
+    # (ci.yml, release workflows) and nothing sets curve25519_dalek_backend.
+    # Only the nightly fuzz job, which never ships, is on nightly. The fix is in
+    # 5.x, which snow 0.10 and spake2 0.4 do not allow (^4.1.3). Remove this
+    # when they do.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug; on 4.1.3 that backend needs nightly + AVX-512, and every shipped build is stable; the 5.x fix is blocked by snow 0.10 and spake2 0.4" },
 ]
 
 [bans]

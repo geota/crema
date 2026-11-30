@@ -30,6 +30,8 @@ vi.mock('#lib/shell/app-context.js', () => ({
 }));
 // The core merge, as it is, unless a test makes it refuse the stored row.
 const merge = vi.hoisted(() => ({ fail: false }));
+// Every bag pick the editor makes, run through to the real one.
+const picks = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock('#lib/bean/index.js', async (importOriginal) => {
 	const real = await importOriginal<typeof import('#lib/bean/index.js')>();
 	return {
@@ -37,6 +39,10 @@ vi.mock('#lib/bean/index.js', async (importOriginal) => {
 		mergeBeanEdit: (...args: Parameters<typeof real.mergeBeanEdit>) => {
 			if (merge.fail) throw new Error('a row the core cannot read');
 			return real.mergeBeanEdit(...args);
+		},
+		activateBean: (...args: Parameters<typeof real.activateBean>) => {
+			picks.calls.push(args);
+			return real.activateBean(...args);
 		}
 	};
 });
@@ -50,7 +56,9 @@ import {
 	type Bean
 } from '#lib/bean/index.js';
 import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
-import { getToasts } from '#lib/components/shared/toast.svelte.js';
+import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
+import { getProfileStore } from '#lib/profiles/index.js';
+import { changeEveryField } from '#lib/testing/edit-every-field.js';
 import BeanEditPage from './BeanEditPage.svelte';
 import RoasterEditor from './RoasterEditor.svelte';
 
@@ -115,6 +123,8 @@ beforeEach(() => {
 	localStorage.clear();
 	library.clearAll();
 	merge.fail = false;
+	picks.calls.length = 0;
+	for (const t of getToasts()) dismissToast(t.id);
 	nav.hooks.length = 0;
 	nav.goto.mockClear();
 });
@@ -437,5 +447,115 @@ describe('the roaster editor keeps a draft', () => {
 		answer(true);
 		await tick();
 		expect(library.getRoaster('roaster:onyx')).toEqual(before);
+	});
+});
+
+describe('the Active toggle is part of the draft (#624)', () => {
+	const profiles = getProfileStore();
+	/** Everything an editor could write to: the stored rows and Brew's picks. */
+	function stores(): string {
+		return JSON.stringify({
+			storage: Object.fromEntries(Object.keys(localStorage).sort().map((k) => [k, localStorage.getItem(k)])),
+			beans: library.allBeans,
+			roasters: library.allRoasters,
+			grinders: library.allGrinders,
+			activeBeanId: library.activeBeanId,
+			activeGrinderId: library.activeGrinderId,
+			activeProfileId: profiles.activeId
+		});
+	}
+
+	/** A bag linked to a profile other than Brew's. */
+	async function linkedBag(): Promise<Bean> {
+		await profiles.ensureLoaded();
+		const [first, second] = profiles.all;
+		profiles.setActive(first.id);
+		library.upsertBean({ ...bag(), linkedProfileId: second.id });
+		return library.getBean('bean:a')!;
+	}
+
+	function activeToggle(root: HTMLElement): HTMLButtonElement {
+		return root.querySelector<HTMLButtonElement>('button[aria-label="Active"]')!;
+	}
+
+	it('switching Active on writes nothing; Cancel asks and leaves the bag and its profile unpicked', async () => {
+		const b = await linkedBag();
+		const before = stores();
+		const root = mountEditor(BeanEditPage, { bean: b });
+		activeToggle(root).click();
+		flushSync();
+		expect(activeToggle(root).getAttribute('aria-pressed'), 'shown on').toBe('true');
+		expect(library.activeBeanId, 'not picked yet').toBeNull();
+		expect(picks.calls).toEqual([]);
+
+		button(root, 'Cancel').click();
+		await tick();
+		expect(getActiveDialog()?.options.message, 'the toggle counts as a change').toBe('Discard unsaved changes?');
+		answer(true);
+		await tick();
+		expect(stores()).toBe(before);
+		expect(getToasts()).toEqual([]);
+	});
+
+	it('switching Active on, then Save, picks the bag once, with its Undo', async () => {
+		const b = await linkedBag();
+		const root = mountEditor(BeanEditPage, { bean: b });
+		activeToggle(root).click();
+		flushSync();
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(getToasts().some((t) => t.action?.label === 'Undo')).toBe(true));
+		expect(picks.calls.length).toBe(1);
+		expect(picks.calls[0][0]).toBe('bean:a');
+		expect(picks.calls[0][1], 'the pick reads the shot and the guided brew').toMatchObject({
+			shotInProgress: expect.any(Function),
+			brewInProgress: expect.any(Function)
+		});
+		expect(library.activeBeanId).toBe('bean:a');
+		expect(profiles.activeId, 'the linked profile came with it').toBe(b.linkedProfileId);
+	});
+
+	it('switching Active off for the active bag clears it only on Save', async () => {
+		bag();
+		library.setActiveBean('bean:a');
+		const root = mountEditor(BeanEditPage, { bean: library.getBean('bean:a')! });
+		activeToggle(root).click();
+		flushSync();
+		expect(library.activeBeanId, 'still active while editing').toBe('bean:a');
+		button(root, 'Save').click();
+		await tick();
+		await tick();
+		expect(library.activeBeanId).toBeNull();
+		expect(picks.calls).toEqual([]);
+	});
+
+	it('every field changed, then Cancel and Discard: the stores are unchanged', async () => {
+		const b = await linkedBag();
+		const before = stores();
+		const root = mountEditor(BeanEditPage, { bean: b });
+		const changed = changeEveryField(root);
+		expect(changed, 'the bag fields, flags and Active').toBeGreaterThanOrEqual(15);
+		expect(stores(), 'nothing written while editing').toBe(before);
+		button(root, 'Cancel').click();
+		await tick();
+		expect(getActiveDialog()?.options.message).toBe('Discard unsaved changes?');
+		answer(true);
+		await tick();
+		await tick();
+		expect(stores()).toBe(before);
+	});
+});
+
+describe('the roaster editor writes nothing before Save', () => {
+	it('every field changed, then Cancel and Discard: the stores are unchanged', async () => {
+		library.upsertRoaster({ ...blankRoaster('Onyx'), id: 'roaster:onyx' });
+		const before = JSON.stringify({ roasters: library.allRoasters, storage: { ...localStorage } });
+		const root = mountEditor(RoasterEditor, { roaster: library.getRoaster('roaster:onyx')! });
+		expect(changeEveryField(root)).toBeGreaterThanOrEqual(3);
+		button(root, 'Cancel').click();
+		await tick();
+		expect(getActiveDialog()?.options.message).toBe('Discard unsaved changes?');
+		answer(true);
+		await tick();
+		expect(JSON.stringify({ roasters: library.allRoasters, storage: { ...localStorage } })).toBe(before);
 	});
 });

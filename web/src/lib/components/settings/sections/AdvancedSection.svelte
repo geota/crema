@@ -45,7 +45,7 @@
 	import StButton from '../StButton.svelte';
 	import MainsConfirmModal from '../MainsConfirmModal.svelte';
 	import { onMount } from 'svelte';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAt, confirmDialog, RESET_APP_CONFIRM } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { appLogBody, appLogTarget, sendAppLog } from '#lib/decent/applog.js';
 	import { factoryResetLocalData } from '#lib/security/factory-reset.js';
 	import { stopHistoryDb } from '#lib/history-db/start.js';
@@ -296,7 +296,8 @@
 	let resetting = $state(false);
 	async function factoryReset(): Promise<void> {
 		if (typeof window === 'undefined' || resetting) return;
-		const ok = await confirmDialog({
+		// The highest-blast-radius action: a typed word, as on Android.
+		const ok = await confirmAt(RESET_APP_CONFIRM, {
 			title: 'Reset the Crema app on this device?',
 			message:
 				'This permanently erases from this browser:\n' +
@@ -309,11 +310,7 @@
 				'Backups you saved to files or Google Drive are not deleted.\n' +
 				'Your DE1 is NOT affected — uploaded profiles, calibration, and\n' +
 				'machine settings stay on the firmware. The page will reload.',
-			confirmLabel: 'Reset app',
-			danger: true,
-			// Tablet-parity: the highest-blast-radius action gets the GitHub
-			// type-to-confirm gate (the Android shell shipped this first).
-			requireTyped: 'ERASE'
+			confirmLabel: 'Reset app'
 		});
 		if (!ok) return;
 		resetting = true;
