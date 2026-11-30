@@ -2151,7 +2151,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 when {
-                    plan.verdict == coffee.crema.core.Verdict.Ok && plan.shots.deletedHere.isEmpty() -> runPending(pending)
+                    // The plan's gate says whether to ask (#608).
+                    plan.confirm is coffee.crema.core.ConfirmLevel.None -> runPending(pending)
                     else -> showReport(pending)
                 }
             } finally {
@@ -2168,9 +2169,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 restoreReport = RestoreReportUi(
                     title = title,
                     message = listOfNotNull(lead, message).joinToString(" "),
-                    replace = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
+                    confirm = pending.plan.confirm,
                     offerBringBack = pending.plan.shots.deletedHere.isNotEmpty() && !pending.revive,
-                    offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE && drive.state.value.connected,
+                    offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
                 ),
             )
         }
@@ -2203,9 +2204,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             showReport(pending)
         }
     }
-
-    /** The report's "Back up first": a Drive backup now; the report stays. */
-    fun restoreBackUpFirst() = drive.backupNow()
 
     /** The interrupted-restore notice's Dismiss: its marker finishes, so its deletes still run. */
     fun dismissInterruptedRestore() {

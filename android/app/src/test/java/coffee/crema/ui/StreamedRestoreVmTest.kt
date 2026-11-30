@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
+import coffee.crema.core.ConfirmLevel
 import coffee.crema.core.Verdict
 import coffee.crema.history.StoredShot
 import coffee.crema.persist.SafeFile
@@ -156,6 +157,32 @@ class StreamedRestoreVmTest {
         assertEquals((0 until 20).map { "s$it" }.sorted(), VmHarness.rows(vm).map { it.id }.sorted())
     }
 
+    /** #608: the report's gate is the plan's; the VM picks no typed word. */
+    @Test
+    fun aReplaceReportCarriesThePlansTypedWordAndDismissingItRunsNothing() {
+        val vm = vm()
+        restoreAll(vm, backupWithShots(2, 1_700_000_000_000), MainViewModel.RestoreMode.MERGE)
+        val rows = VmHarness.rows(vm).map { it.id }.toSet()
+        assertEquals(setOf("s0", "s1"), rows)
+
+        val file = backupWithShots(3, 1_790_000_000_000)
+        val prepared = prepareBackupFile(file, "three", File(app.cacheDir, "stage-gate"))
+        val plan = onMain(vm, "the plan") { vm.restoreEngine.plan(prepared, RestoreKind.REPLACE) }
+        assertEquals(ConfirmLevel.Typed("ERASE"), plan.confirm)
+
+        val before = vm.ui.value.userMessages.size
+        vm.startRestoreFile(file, "three", MainViewModel.RestoreMode.WIPE)
+        VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
+        val report = vm.ui.value.restoreReport!!
+        assertEquals(plan.confirm, report.confirm)
+        assertTrue(report.offerBackUpFirst, "Replace offers a backup first, Drive or not")
+        vm.dismissRestore()
+        VmHarness.idle()
+        assertEquals(null, vm.ui.value.restoreReport)
+        assertEquals(rows, VmHarness.rows(vm).map { it.id }.toSet(), "nothing ran")
+        assertEquals(before, vm.ui.value.userMessages.size)
+    }
+
     @Test
     fun aPlanThatGrowsBeforeTheRunReadsTheShotsItNowWrites() {
         // On the legacy backend (shots.json, with the cap), which runs when the move to shots.db fails (#310 P3a).
@@ -257,8 +284,10 @@ class StreamedRestoreVmTest {
         vm.startRestoreFile(file, "three", MainViewModel.RestoreMode.MERGE)
         VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
         assertTrue(vm.ui.value.restoreReport!!.offerBringBack)
+        assertEquals(ConfirmLevel.Ask, vm.ui.value.restoreReport!!.confirm, "the plan asks: a shot deleted here")
         vm.restoreBringBack()
         VmHarness.idleUntil("the bring-back report") { vm.ui.value.restoreReport?.offerBringBack == false }
+        assertEquals(ConfirmLevel.None, vm.ui.value.restoreReport!!.confirm, "the bring-back plan has nothing to ask")
         vm.confirmRestore()
         VmHarness.idleUntil("the restore", 60_000) { vm.ui.value.userMessages.size > before }
         assertEquals(setOf("s0", "s1", "s2"), VmHarness.rows(vm).map { it.id }.toSet(), vm.ui.value.userMessages.last())

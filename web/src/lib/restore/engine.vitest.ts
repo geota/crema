@@ -22,7 +22,16 @@ import {
 	type RestoreMessage
 } from './tab-safety';
 import { decodeRows, planNow, prepareBackup, runRestore, type RestoreDeps } from './engine';
-import { OLDER_PICK, PICK_AGAIN, RestorePicks, restoreFlow, type RestorePick } from './flow';
+import {
+	OLDER_PICK,
+	PICK_AGAIN,
+	RestorePicks,
+	restoreFlow,
+	type RestoreFlowDeps,
+	type RestorePick
+} from './flow';
+import { gatedOptions, RESET_APP_CONFIRM } from '#lib/components/shared/confirm-dialog.svelte.js';
+import type { ConfirmLevel } from '#lib/core/crema-core.js';
 import { readStore } from '#lib/utils/storage.js';
 import { coerceBean } from '#lib/bean/model.js';
 import { DELETE_AFTER_MS, MARKER_KEY, beginMarker, checkMarkerAtBoot, readMarker } from './marker';
@@ -626,6 +635,8 @@ describe('the #363 review', () => {
 		} = {}
 	) {
 		const asked: string[] = [];
+		/** Replace's typed gates, apart from the reports. */
+		const gates: ConfirmLevel[] = [];
 		let runs = 0;
 		const result = await restoreFlow(mode, {
 			plan: (revive) => planNow(prepared, mode, revive, new FakeLocks()),
@@ -639,7 +650,8 @@ describe('the #363 review', () => {
 				return o.answer?.(asked.length) ?? null;
 			},
 			confirm: async (c) => {
-				asked.push(c.title);
+				if (c.level.type === 'typed') gates.push(c.level);
+				else asked.push(c.title);
 				return true;
 			},
 			backUp: async () => {
@@ -651,7 +663,7 @@ describe('the #363 review', () => {
 			reported: pick.reported
 		});
 		pick.end();
-		return { ...result, asked, runs };
+		return { ...result, asked, gates, runs };
 	}
 
 	it('an older pick never opens its first report, or runs, over a newer pick’s (#425)', async () => {
@@ -708,6 +720,7 @@ describe('the #363 review', () => {
 			run: () => (newer = picks.start())
 		});
 		expect(got.asked).toHaveLength(2);
+		expect(got.gates).toEqual([{ type: 'typed', content: 'ERASE' }]);
 		expect(got.runs).toBe(1);
 		expect(got.line).toBe('Nothing was changed.');
 
@@ -720,6 +733,138 @@ describe('the #363 review', () => {
 		expect(newest.superseded()).toBe(false);
 		newest.end();
 		expect(later.superseded()).toBe(false);
+	});
+});
+
+describe('the confirm gate comes from the plan (#608)', () => {
+	/** A wipe flow over a real plan, every dialog recorded; `typed` answers the typed gate. */
+	async function wipe(o: { choice: 'primary' | 'secondary' | null; typed: boolean; more?: Partial<RestoreFlowDeps> }) {
+		const prepared = await backupOf(['b1'], ['s1']);
+		// Rows here for Replace to wipe.
+		getBeanStore().bulkAdd([{ ...blankBean('here'), name: 'Here' }], []);
+		const dialogs: string[] = [];
+		const gates: { level: ConfirmLevel; confirmLabel: string }[] = [];
+		const runs: boolean[] = [];
+		let backUps = 0;
+		let choices = 0;
+		const result = await restoreFlow('wipe', {
+			plan: (revive) => planNow(prepared, 'wipe', revive, new FakeLocks()),
+			run: (revive, expected) => {
+				runs.push(revive);
+				captureMessages(new FakeLocks());
+				return runRestore(prepared, 'wipe', { reviveDeleted: revive, expected }, deps(new FakeLocks()));
+			},
+			choose: async (c) => {
+				dialogs.push(`choose:${c.primaryLabel}|${c.secondaryLabel}`);
+				// Back up first answers once; then Replace.
+				return choices++ === 0 ? o.choice : o.choice === 'primary' ? 'secondary' : o.choice;
+			},
+			confirm: async (c) => {
+				dialogs.push(`confirm:${c.confirmLabel}`);
+				gates.push({ level: c.level, confirmLabel: c.confirmLabel });
+				return o.typed;
+			},
+			backUp: async () => {
+				backUps++;
+				return 'Backed up.';
+			},
+			say: () => {},
+			...o.more
+		});
+		return { ...result, dialogs, gates, runs, backUps };
+	}
+
+	it('Replace asks for the plan’s typed word after Replace is chosen, and runs once it is typed', async () => {
+		const got = await wipe({ choice: 'secondary', typed: true });
+		expect(got.dialogs).toEqual(['choose:Back up to a file first|Replace', 'confirm:Replace everything']);
+		expect(got.gates.map((g) => g.level)).toEqual([{ type: 'typed', content: 'ERASE' }]);
+		expect(got.runs).toEqual([false]);
+		expect(got.outcome?.kind).toBe('done');
+		expect(getBeanStore().beans.map((b) => b.id)).toEqual(['b1']);
+	});
+
+	it('cancelling the typed gate runs nothing and changes nothing', async () => {
+		const got = await wipe({ choice: 'secondary', typed: false });
+		expect(got.gates.map((g) => g.level)).toEqual([{ type: 'typed', content: 'ERASE' }]);
+		expect(got.runs).toEqual([]);
+		expect(got.outcome).toBeNull();
+		expect(got.line).toBe('Nothing was changed.');
+		expect(getBeanStore().beans.map((b) => b.id)).toEqual(['here']);
+	});
+
+	it('dismissing the report asks nothing more and runs nothing', async () => {
+		const got = await wipe({ choice: null, typed: true });
+		expect(got.dialogs).toEqual(['choose:Back up to a file first|Replace']);
+		expect(got.runs).toEqual([]);
+		expect(getBeanStore().beans.map((b) => b.id)).toEqual(['here']);
+	});
+
+	it('Back up first backs up, reports again, and Replace is still gated', async () => {
+		const got = await wipe({ choice: 'primary', typed: false });
+		expect(got.backUps).toBe(1);
+		expect(got.dialogs).toEqual([
+			'choose:Back up to a file first|Replace',
+			'choose:Back up to a file first|Replace',
+			'confirm:Replace everything'
+		]);
+		expect(got.runs).toEqual([]);
+	});
+
+	it('with Drive connected, Back up first goes to Drive', async () => {
+		const got = await wipe({ choice: null, typed: false, more: { backUpTo: () => 'drive' } });
+		expect(got.dialogs).toEqual(['choose:Back up to Drive first|Replace']);
+	});
+
+	it('a newer pick whose report opened over the gate ends this one (#425)', async () => {
+		let newer = false;
+		const got = await wipe({
+			choice: 'secondary',
+			typed: true,
+			more: {
+				superseded: () => newer,
+				confirm: async () => {
+					newer = true;
+					return true;
+				}
+			}
+		});
+		expect(got.runs).toEqual([]);
+		expect(got.line).toBe(OLDER_PICK);
+	});
+
+	it('a clean Merge asks nothing and runs at once', async () => {
+		const prepared = await backupOf(['b1'], ['s1']);
+		const asked: string[] = [];
+		const { outcome } = await restoreFlow('merge', {
+			plan: (revive) => planNow(prepared, 'merge', revive, new FakeLocks()),
+			run: (revive, expected) => {
+				captureMessages(new FakeLocks());
+				return runRestore(prepared, 'merge', { reviveDeleted: revive, expected }, deps(new FakeLocks()));
+			},
+			choose: async () => {
+				asked.push('choose');
+				return null;
+			},
+			confirm: async () => {
+				asked.push('confirm');
+				return false;
+			},
+			backUp: async () => '',
+			say: () => {}
+		});
+		expect(asked).toEqual([]);
+		expect(outcome?.kind).toBe('done');
+	});
+
+	it('the adapter turns a typed level into a danger confirm that needs the word, and nothing else into one', () => {
+		const base = { title: 't', message: 'm', confirmLabel: 'Go' };
+		expect(gatedOptions({ type: 'typed', content: 'ERASE' }, base)).toEqual({ ...base, danger: true, requireTyped: 'ERASE' });
+		for (const level of [{ type: 'ask' }, { type: 'none' }] as ConfirmLevel[]) {
+			const got = gatedOptions(level, base);
+			expect(got.requireTyped, level.type).toBeUndefined();
+			expect(got.danger, level.type).toBeUndefined();
+		}
+		expect(gatedOptions(RESET_APP_CONFIRM, base).requireTyped).toBe('ERASE');
 	});
 });
 

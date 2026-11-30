@@ -19,6 +19,9 @@ import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaConfirmDialog
+import coffee.crema.ui.components.ConfirmGates
+import coffee.crema.ui.components.rememberBackUpAction
+import coffee.crema.core.ConfirmLevel
 import coffee.crema.ui.components.DriveBackupPicker
 import coffee.crema.ui.components.backupDate
 import kotlinx.coroutines.launch
@@ -126,8 +129,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
         body = "Every bean, bag photo, roaster, shot, recipe and custom profile, all preferences, Bluetooth session captures, and your Visualizer, Decent and Google Drive sign-ins with their sync settings and activity will be permanently deleted from this device. Built-in profiles and backups you saved remain. This can't be undone.",
         confirmLabel = "Erase everything",
         icon = "trash",
-        danger = true,
-        requireTyped = "ERASE",
+        level = ConfirmGates.EraseAll,
         onConfirm = { vm.eraseAll(); state.confirmErase = false },
         onDismiss = { state.confirmErase = false },
     )
@@ -171,7 +173,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
             title = "Apply flow calibration?",
             body = "Every flow and volume estimate scales by this multiplier (×${fmt("%.2f",  mult)}). Calibrate only against a known reference. Type flow to confirm.",
             confirmLabel = "Apply ×${fmt("%.2f",  mult)}",
-            requireTyped = "flow",
+            level = ConfirmGates.FlowCalibration,
             onConfirm = {
                 vm.setFlowMultiplier(mult)
                 state.pendingFlowMultiplier = null
@@ -233,16 +235,19 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
         )
     }
     // The restore report: what a picked backup will do, before it does it.
-    // Replace is gated behind typing ERASE; a Merge with shots deleted here
-    // can bring them back, which shows its own numbers first.
+    // Its gate is the plan's (#608): Replace asks for the core's typed word; a
+    // Merge with shots deleted here can bring them back, which shows its own
+    // numbers first. Replace offers a backup first: to Drive when it's
+    // connected, else a file through the save picker.
     ui.restoreReport?.let { report ->
+        val wipes = report.confirm is ConfirmLevel.Typed
+        val (backUp, backingUp) = rememberBackUpAction(vm, ui, state.launchSaveFile)
         CremaConfirmDialog(
             title = report.title,
             body = report.message,
-            confirmLabel = if (report.replace) "Replace everything" else "Restore",
-            icon = if (report.replace) "trash" else null,
-            danger = report.replace,
-            requireTyped = if (report.replace) "ERASE" else null,
+            confirmLabel = if (wipes) "Replace everything" else "Restore",
+            icon = if (wipes) "trash" else null,
+            level = report.confirm,
             onConfirm = vm::confirmRestore,
             onDismiss = vm::dismissRestore,
             extra = if (report.offerBringBack || report.offerBackUpFirst) {
@@ -251,7 +256,13 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
                         CremaButton(onClick = vm::restoreBringBack, variant = CremaButtonVariant.Outlined, label = "Bring them back too")
                     }
                     if (report.offerBackUpFirst) {
-                        CremaButton(onClick = { vm.restoreBackUpFirst() }, variant = CremaButtonVariant.Outlined, icon = "cloud-arrow-up", label = "Back up to Drive first")
+                        CremaButton(
+                            onClick = backUp,
+                            enabled = !backingUp,
+                            variant = CremaButtonVariant.Outlined,
+                            icon = if (ui.drive.connected) "cloud-arrow-up" else "download-simple",
+                            label = if (ui.drive.connected) "Back up to Drive first" else "Back up to a file first",
+                        )
                     }
                 }
             } else {

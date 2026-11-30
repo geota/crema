@@ -71,6 +71,12 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Restore Replace asks you to type ERASE on the web too** — on the web,
+  Replace ran on one click; now, after you choose Replace, it asks you to type
+  ERASE first, as Android does. The core restore plan decides how much to ask,
+  so both apps ask the same way. Both offer a backup first: to Google Drive
+  when it's connected, else to a file (Android used to offer only Drive)
+  (#608). Android and web.
 - **A damaged shot history log, damaged pairing keys and old damaged
   recordings** — follow-ups to #576. When a hard kill damages the shot
   history's write-ahead log, SQLite throws its contents away, and shots saved

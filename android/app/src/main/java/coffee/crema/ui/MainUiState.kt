@@ -754,10 +754,10 @@ data class MainUiState(
 data class RestoreReportUi(
     val title: String,
     val message: String,
-    /** Replace: gated behind typing ERASE. */
-    val replace: Boolean,
+    /** The plan's gate ([coffee.crema.core.RestorePlan.confirm]): Replace asks for the core's typed word. */
+    val confirm: coffee.crema.core.ConfirmLevel,
     /** Shots in the backup were deleted here: offer to bring them back. */
     val offerBringBack: Boolean,
-    /** Replace with Drive connected: offer a Drive backup first. */
+    /** Replace: offer a backup first, to Drive when it's connected, else to a file. */
     val offerBackUpFirst: Boolean,
 )
