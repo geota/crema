@@ -164,6 +164,16 @@ pub enum Event {
         /// [`MaintenancePhase::Failed`].
         failure: Option<MaintenanceFailure>,
     },
+    /// A scheduled wake or sleep came due ([`CremaCore::schedule_tick`](crate::CremaCore::schedule_tick)).
+    /// For the shells' logs; the write, if any, follows.
+    ScheduleDue {
+        /// Which.
+        action: de1_domain::wake_schedule::ScheduleAction,
+    },
+    /// A scheduled wake woke the sleeping machine (an Idle write).
+    ScheduleWoke,
+    /// A scheduled sleep put the idle machine to sleep (a Sleep write).
+    ScheduleSlept,
     /// The idle-sleep timer ("Sleep after") sent Sleep — see
     /// [`de1_domain::idle_sleep`]. `attempt` is 1 for the episode's send, 2
     /// for the one retry of a send the machine never confirmed. The shells

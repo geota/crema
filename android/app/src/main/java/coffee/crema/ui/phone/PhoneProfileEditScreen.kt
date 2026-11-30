@@ -46,6 +46,7 @@ import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.CremaEdge
 import coffee.crema.ui.phone.components.CremaPhoneBackBar
 import coffee.crema.ui.screens.ProfileCurveChart
+import coffee.crema.ui.screens.ProfileEditDraft
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
 import kotlin.math.roundToInt
@@ -73,9 +74,9 @@ fun PhoneProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
         ?: ui.draftProfile?.takeIf { it.id == ui.editingProfileId }
 
     val back: () -> Unit = { vm.cancelProfileEdit(); onBack() }
-    BackHandler(onBack = back)
 
     if (profile == null) {
+        BackHandler(onBack = back)
         Scaffold(
             topBar = { CremaPhoneBackBar(title = "Profile editor", onBack = back) },
             containerColor = MaterialTheme.colorScheme.background,
@@ -113,6 +114,16 @@ fun PhoneProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
     val brewTemp = segs.firstOrNull()?.temp?.toDouble() ?: profile.brewTemp.toDouble()
     var openPhase by remember(profile.id) { mutableStateOf(-1) }
     val tagPending = remember(profile.id) { mutableStateOf("") }
+    val draft = {
+        ProfileEditDraft(
+            name = name, roast = roast, tags = tags.toList(), pendingTag = tagPending.value.trim(),
+            pinned = pinned, notes = notes, author = author, beverageType = beverage,
+            dose = dose, yieldG = yieldG, maxTotalVolumeMl = maxVol, preinfuseStepCount = preinfuse,
+            tankTemperatureC = tankTemp, brewTemp = brewTemp, segments = segs.toList(),
+        )
+    }
+    // Back, the back arrow and Cancel ask first when there are edits (#609).
+    val confirmLeave = rememberConfirmLeave(dirty = rememberDirty(profile.id, draft()), onLeave = back)
 
     Scaffold(
         topBar = {
@@ -120,26 +131,10 @@ fun PhoneProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                 breadcrumb = "Profiles",
                 title = if (isNew) "New profile" else "Edit profile",
                 saveEnabled = name.isNotBlank(),
-                onCancel = back,
+                onCancel = confirmLeave,
                 onSave = {
                     commitPendingTag(tags, tagPending)
-                    vm.saveProfile(
-                        id = profile.id,
-                        name = name,
-                        roast = roast,
-                        tags = tags.toList(),
-                        pinned = pinned,
-                        notes = notes,
-                        author = author,
-                        beverageType = beverage,
-                        dose = dose.toFloat(),
-                        yieldOut = yieldG.toFloat(),
-                        brewTemp = brewTemp.toFloat(),
-                        maxTotalVolumeMl = maxVol.toInt(),
-                        preinfuseStepCount = preinfuse.toInt(),
-                        tankTemperatureC = tankTemp.toFloat(),
-                        segments = segs.toList(),
-                    )
+                    draft().save(vm, profile.id)
                     onBack()
                 },
             )

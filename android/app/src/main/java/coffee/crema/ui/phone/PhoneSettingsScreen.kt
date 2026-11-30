@@ -417,6 +417,12 @@ private fun MachineSection(
     // Decenza autoSleepMinutes) and sleep-on-quit — same setting as the tablet.
     SettingsGroup("Machine sleep") {
         IdleSleepRow(ui.idleSleepMin, vm::setIdleSleepMin, CremaStepperStyle.BareCompact, ui.gate(Setting.IDLE_SLEEP))
+        coffee.crema.ui.components.MachineScheduleRows(
+            schedule = ui.machineSchedule,
+            isBengle = coffee.crema.ui.screens.hasCupWarmerPlate(ui.de1MachineInfo),
+            onChange = vm::setMachineSchedule,
+            gate = ui.gate(Setting.MACHINE_SCHEDULE),
+        )
         // Quit ≠ background: the swipe-away signal rides a tiny service's
         // onTaskRemoved (see QuitSleep) — best-effort, idle-only, primary-only.
         CremaSettingsRow("Sleep the DE1 when you quit Crema", "Swiping Crema out of recents puts an idle machine to sleep straight away (best effort). Just switching apps never sleeps it.", last = true) {

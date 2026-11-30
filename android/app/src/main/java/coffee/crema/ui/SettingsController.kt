@@ -72,6 +72,7 @@ internal class SettingsController(
             brewCueHaptics = p.brewCueHaptics,
             grindAutoSave = p.grindAutoSave,
             idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
+            machineSchedule = p.machineSchedule,
             screensaverAfterMin = p.screensaverAfterMin,
             wakeMachineWithSaver = p.wakeMachineWithSaver,
             sleepOnQuit = p.sleepOnQuit,
@@ -144,6 +145,7 @@ internal class SettingsController(
         val hwDose = p.hotWaterDose()
         updateUi { it.withHotWaterDose(hwDose).copy(
             idleSleepMin = p.idleSleepMin ?: it.idleSleepMin,
+            machineSchedule = p.machineSchedule,
             themeMode = p.themeMode,
             maxShotDurationS = p.maxShotDurationS,
             autoTare = p.autoTare,
@@ -212,6 +214,7 @@ internal class SettingsController(
         brewCueHaptics = uiState().brewCueHaptics,
         grindAutoSave = uiState().grindAutoSave,
         idleSleepMin = uiState().idleSleepMin,
+        machineSchedule = uiState().machineSchedule,
         screensaverAfterMin = uiState().screensaverAfterMin,
         wakeMachineWithSaver = uiState().wakeMachineWithSaver,
         sleepOnQuit = uiState().sleepOnQuit,

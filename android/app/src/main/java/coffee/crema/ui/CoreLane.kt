@@ -50,6 +50,9 @@ internal class CoreLane(
     private val readState: suspend () -> Unit = {},
     /** The core's output for a failed profile write of upload [UInt]. */
     private val profileWriteFailed: (UInt) -> String,
+    /** The core's output for one MMR write's delivery (a Bengle's
+     *  wake-schedule push lands once all its writes did). */
+    private val mmrWriteResult: ((ByteArray, Boolean) -> String)? = null,
     /** Debug-build fault injection (DESIGN.md §7): whether to drop a Stop
      *  or a plain requested-state write. [NoFaults] in a shipped build. */
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
@@ -292,7 +295,11 @@ internal class CoreLane(
                     return@executeInOrder
                 }
                 if (profile == null) {
-                    deliverDe1Write(c, stopWrite = false)
+                    val delivered = deliverDe1Write(c, stopWrite = false)
+                    if (c.content.target == WriteTarget.De1MmrWrite) {
+                        val bytes = c.content.data.map { it.toByte() }.toByteArray()
+                        mmrWriteResult?.let { deliver(it(bytes, delivered)) }
+                    }
                     return@executeInOrder
                 }
                 // Superseded, or an earlier write of this upload failed:

@@ -39,6 +39,9 @@ class OwnStateReadsTest {
             // pick stores over its own keys, never the hub's projected profile.
             "leaveManualFor" to setOf("storedBrewSelection()"),
             "pickRecipe" to setOf("storedBrewSelection()"),
+            // The schedule this core runs is this device's own: a remote's core
+            // is read-only and never acts on it (the hub's runs the machine).
+            "presence" to setOf("machineSchedule"),
         ),
         "FirmwareController.kt" to mapOf(
             // The holder's own machine reads.

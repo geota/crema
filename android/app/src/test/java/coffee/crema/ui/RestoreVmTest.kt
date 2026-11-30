@@ -66,7 +66,8 @@ class RestoreVmTest {
         vm.startRestore(fixture.readBytes(), "fixture", MainViewModel.RestoreMode.WIPE)
         VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
         val report = assertNotNull(vm.ui.value.restoreReport)
-        assertTrue(report.replace)
+        assertEquals(coffee.crema.core.ConfirmLevel.Typed("ERASE"), report.confirm, "the plan's gate")
+        assertTrue(report.offerBackUpFirst)
         assertEquals("Replace everything on this device?", report.title)
         assertTrue("Deletes 1 shot" in report.message, report.message)
         assertTrue(VmHarness.rows(vm).none { it.id == "shot:android-1" }, "nothing ran yet")

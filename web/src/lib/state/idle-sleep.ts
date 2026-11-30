@@ -58,6 +58,8 @@ export interface IdleSleepDeps {
 	minutes?: () => number;
 	/** Wall clock, ms (default `Date.now`). */
 	now?: () => number;
+	/** Run with every tick: the scheduled wake / sleep rides the same cadence. */
+	onTick?: () => void;
 }
 
 /** The DOM surface the runner listens on (a `Document` in the app). */
@@ -102,6 +104,7 @@ export class IdleSleepRunner {
 	tick(): void {
 		if (this.deps.minutes) this.configure(this.deps.minutes());
 		this.feed({ type: 'Tick' });
+		this.deps.onTick?.();
 	}
 
 	/** The user did something. Touches / keys are throttled; the rest pass. */
