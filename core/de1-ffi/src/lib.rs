@@ -4371,6 +4371,14 @@ impl CremaBridge {
         self.emit(out)
     }
 
+    /// The shell's answer for one DE1 MMR write it sent (`data` as the core
+    /// emitted it, `ok` = delivered): a Bengle's wake-schedule push lands
+    /// once all its writes did. See `CremaCore::on_mmr_write_result`.
+    pub fn on_mmr_write_result(&self, data: Vec<u8>, ok: bool) -> String {
+        let out = self.core().on_mmr_write_result(&data, ok);
+        self.emit(out)
+    }
+
     /// Run the schedule at local wall-clock `local_ms` and the core clock
     /// `now_ms` (the one `on_tick` takes): a due wake or sleep, the
     /// keep-awake window, the Bengle clock re-sync. See

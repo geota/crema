@@ -149,6 +149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
+        mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
         faults = faults,
     )
 
@@ -1094,12 +1095,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         },
         armScheduleAlarm = { schedule ->
-            ScheduleAlarm.arm(
-                app,
-                runCatching { coffee.crema.core.nextScheduleLocalMs(schedule, ScheduleAlarm.localNowMs()) }.getOrNull(),
-            )
+            val next = runCatching { coffee.crema.core.nextScheduleLocalMs(schedule, ScheduleAlarm.localNowMs()) }.getOrNull()
+            val exact = ScheduleAlarm.canScheduleExact(app)
+            // Only when the time (or the permission) changed: the tick asks
+            // every 30 s, and no schedule on means nothing to set.
+            if (lastArmed != (next to exact)) {
+                lastArmed = next to exact
+                ScheduleAlarm.arm(app, next)
+            }
         },
     )
+
+    /** The schedule alarm last set (local ms) and whether exact alarms were
+     *  allowed then, so the 30 s tick re-arms only on a change. */
+    @Volatile private var lastArmed: Pair<Long?, Boolean>? = null
 
     /** One store reload at a time: a double tap, or both banner buttons. */
     private val storeReload = kotlinx.coroutines.sync.Mutex()

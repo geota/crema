@@ -4114,6 +4114,12 @@ impl CremaBridge {
         )
     }
 
+    /// The shell's answer for one DE1 MMR write it sent (`data` as the core
+    /// emitted it, `ok` = delivered). See `CremaCore::on_mmr_write_result`.
+    pub fn on_mmr_write_result(&self, data: &[u8], ok: bool) -> String {
+        json(self.state().core.on_mmr_write_result(data, ok))
+    }
+
     /// Run the schedule at local wall-clock `local_ms` and the core clock
     /// `now_ms` (the one `on_tick` takes). See `CremaCore::schedule_tick`.
     pub fn schedule_tick(&self, local_ms: f64, now_ms: f64) -> String {

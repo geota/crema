@@ -5,57 +5,84 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import kotlinx.coroutines.channels.BufferOverflow
+import android.os.PowerManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
-import java.util.TimeZone
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 
 /**
- * The scheduled wake / sleep's alarm (`de1_domain::wake_schedule`): set for
- * the next wake or sleep time, it ticks the core's schedule on time even
- * when the app is in the background and its 30 s tick is throttled.
+ * The scheduled wake / sleep's alarm (`de1_domain::wake_schedule`): an exact
+ * alarm for the next wake or sleep time ticks the core's schedule on time
+ * while Crema runs in the background and its 30 s tick is throttled.
  *
- * It reaches only a running Crema: the receiver pings [fired], which the
- * live [PresenceController] collects. With Crema swiped away or killed there
- * is no machine session to act, so nothing happens; the settings say so
- * ("works while Crema is open or kept connected in the background"). A
- * Bengle needs none of this: it keeps its wake windows in its firmware.
+ * It reaches only a running Crema: the receiver hands [fired] a completion,
+ * which the live [PresenceController] runs the tick for; with no session
+ * listening it completes at once. With Crema swiped away or killed nothing
+ * happens; the settings say so ("works while Crema is open or kept connected
+ * in the background"). A Bengle needs none of this: it keeps its wake windows
+ * in its firmware.
  *
- * **Exact or not.** `setExactAndAllowWhileIdle` needs `SCHEDULE_EXACT_ALARM`,
+ * **Exact only.** `setExactAndAllowWhileIdle` needs `SCHEDULE_EXACT_ALARM`,
  * which Android 14+ denies by default for apps that aren't alarm clocks
  * (`USE_EXACT_ALARM` is reserved for those by Play policy, so Crema doesn't
- * declare it). When it isn't granted, `setAndAllowWhileIdle` fires up to a
- * few minutes late, so the alarm is set [INEXACT_LEAD_MS] early and the
- * core's 10-minute grace window (`SCHEDULE_GRACE_MS`) absorbs the rest;
- * an early tick does nothing, and the 30 s tick then lands on time.
+ * declare it). Without it no alarm is set: an inexact one can be an hour late
+ * and can't start anything in the background, so the schedule then runs only
+ * while Crema is open, and the settings offer "Allow exact alarms". The
+ * permission is re-checked when it changes ([ACTION_PERMISSION_CHANGED]) and
+ * when Crema returns to the foreground.
  */
 object ScheduleAlarm {
-    /** How early an inexact alarm is set. */
-    const val INEXACT_LEAD_MS = 2 * 60_000L
-
     private const val REQUEST_CODE = 0x5C4E
 
-    private val _fired = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    /** How long the receiver keeps the CPU for the tick's writes. */
+    const val HOLD_MS = 10_000L
 
-    /** Each alarm, for the running session to tick the schedule on. */
-    val fired: SharedFlow<Unit> = _fired
+    /** The platform's exact-alarm permission broadcast. */
+    const val ACTION_PERMISSION_CHANGED = AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
+
+    private val _fired = MutableSharedFlow<() -> Unit>(extraBufferCapacity = 4)
+
+    /** Each alarm, with the completion to call once its tick's writes are out. */
+    val fired: SharedFlow<() -> Unit> = _fired
+
+    private val _permissionChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** The exact-alarm permission changed: re-arm. */
+    val permissionChanged: SharedFlow<Unit> = _permissionChanged
 
     /** Local wall-clock ms: Unix ms plus the zone's offset now (the schedule's clock). */
-    fun localNowMs(nowUtcMs: Long = System.currentTimeMillis()): Long =
-        nowUtcMs + TimeZone.getDefault().getOffset(nowUtcMs)
+    fun localNowMs(nowUtcMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): Long =
+        nowUtcMs + zone.rules.getOffset(Instant.ofEpochMilli(nowUtcMs)).totalSeconds * 1000L
 
-    /** The Unix ms of local wall-clock [localMs], in the zone's offset at that time. */
-    fun utcOf(localMs: Long): Long {
-        val tz = TimeZone.getDefault()
-        val guess = localMs - tz.getOffset(localMs)
-        return localMs - tz.getOffset(guess)
+    /**
+     * The Unix ms of local wall-clock [localMs]: its next valid instant after
+     * [nowUtcMs]. A time the clock skips (spring forward) is the instant the
+     * clock jumps; a time it repeats (fall back) is its first instance unless
+     * that is past, then its second.
+     */
+    fun utcOf(localMs: Long, nowUtcMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): Long {
+        val ldt = LocalDateTime.ofEpochSecond(
+            Math.floorDiv(localMs, 1000L),
+            (Math.floorMod(localMs, 1000L) * 1_000_000L).toInt(),
+            ZoneOffset.UTC,
+        )
+        val transition = zone.rules.getTransition(ldt)
+        if (transition != null && transition.isGap) return transition.instant.toEpochMilli()
+        val zdt = ZonedDateTime.ofLocal(ldt, zone, null)
+        val early = zdt.withEarlierOffsetAtOverlap().toInstant().toEpochMilli()
+        return if (early > nowUtcMs) early else zdt.withLaterOffsetAtOverlap().toInstant().toEpochMilli()
     }
 
     /** Whether exact alarms are allowed (Settings → Apps → Alarms & reminders). */
     fun canScheduleExact(context: Context): Boolean =
         context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
 
-    /** Set the alarm for local [nextLocalMs], or cancel it when there's none. */
+    /** Set the alarm for local [nextLocalMs]; cancel it when there's none or
+     *  exact alarms aren't allowed. */
     fun arm(context: Context, nextLocalMs: Long?) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         val pi = PendingIntent.getBroadcast(
@@ -64,31 +91,41 @@ object ScheduleAlarm {
             Intent(context, ScheduleAlarmReceiver::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        if (nextLocalMs == null) {
+        if (nextLocalMs == null || !am.canScheduleExactAlarms()) {
             am.cancel(pi)
             return
         }
-        val at = utcOf(nextLocalMs)
-        runCatching {
-            if (am.canScheduleExactAlarms()) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-            } else {
-                // Early, unless that is already past (an early tick re-arms here):
-                // then the time itself.
-                val early = at - INEXACT_LEAD_MS
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, if (early > System.currentTimeMillis()) early else at, pi)
-            }
-        }
+        runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, utcOf(nextLocalMs), pi) }
     }
 
-    internal fun ping() {
-        _fired.tryEmit(Unit)
+    /** Hand the alarm to the running session; complete at once when none listens. */
+    internal fun fire(done: () -> Unit) {
+        if (_fired.subscriptionCount.value == 0 || !_fired.tryEmit(done)) done()
+    }
+
+    internal fun notePermissionChanged() {
+        _permissionChanged.tryEmit(Unit)
     }
 }
 
-/** The alarm's receiver: wakes the running session's schedule tick. */
+/** The alarm's receiver: keeps the CPU (a short wake lock and `goAsync`) until
+ *  the running session's tick has sent its writes, or [ScheduleAlarm.HOLD_MS]. */
 class ScheduleAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        ScheduleAlarm.ping()
+        if (intent?.action == ScheduleAlarm.ACTION_PERMISSION_CHANGED) {
+            ScheduleAlarm.notePermissionChanged()
+            return
+        }
+        val pending = goAsync()
+        val lock = context.getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "crema:schedule")
+            ?.apply { acquire(ScheduleAlarm.HOLD_MS) }
+        val once = java.util.concurrent.atomic.AtomicBoolean(false)
+        ScheduleAlarm.fire {
+            if (once.compareAndSet(false, true)) {
+                runCatching { if (lock?.isHeld == true) lock.release() }
+                pending.finish()
+            }
+        }
     }
 }

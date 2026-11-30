@@ -965,6 +965,11 @@ export interface CremaCore {
 	): Promise<CoreOutput>;
 	/** Run the schedule (`CremaCore::schedule_tick`): local wall clock, core clock. */
 	scheduleTick(localMs: number, nowMs: number): Promise<CoreOutput>;
+	/**
+	 * Report one DE1 MMR write's delivery (`CremaCore::on_mmr_write_result`):
+	 * a Bengle's wake-schedule push lands once all its writes did.
+	 */
+	onMmrWriteResult(data: Uint8Array, ok: boolean): Promise<CoreOutput>;
 	/** Tell the firmware whether the user is present (distinct from feature flags). */
 	setUserPresent(present: boolean): Promise<CoreOutput>;
 	/** Set the firmware feature-flag bitmask (distinct from user-present). */
@@ -1633,6 +1638,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async scheduleTick(localMs, nowMs) {
 			return parseOutput(bridge.schedule_tick(localMs, nowMs));
+		},
+		async onMmrWriteResult(data, ok) {
+			return parseOutput(bridge.on_mmr_write_result(data, ok));
 		},
 		async setUserPresent(present) {
 			return parseOutput(bridge.set_user_present(present));

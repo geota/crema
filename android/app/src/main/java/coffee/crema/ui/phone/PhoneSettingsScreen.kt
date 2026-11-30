@@ -420,7 +420,7 @@ private fun MachineSection(
         coffee.crema.ui.components.MachineScheduleRows(
             schedule = ui.machineSchedule,
             isBengle = coffee.crema.ui.screens.hasCupWarmerPlate(ui.de1MachineInfo),
-            canScheduleExact = vm.canScheduleExactAlarms(),
+            canScheduleExact = vm::canScheduleExactAlarms,
             onChange = vm::setMachineSchedule,
             gate = ui.gate(Setting.MACHINE_SCHEDULE),
         )

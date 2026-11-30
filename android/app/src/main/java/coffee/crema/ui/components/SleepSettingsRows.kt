@@ -1,7 +1,9 @@
 package coffee.crema.ui.components
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import coffee.crema.ui.fmt
 import coffee.crema.ui.idleSleepChoices
@@ -48,8 +50,15 @@ const val SCHEDULE_HINT =
 /** ISO weekdays, Monday first. */
 private val SCHEDULE_DAYS = listOf("M", "T", "W", "T", "F", "S", "S")
 
-/** Every day reads as an empty list (the core's "every day"). */
+/** Whether toggling [iso] is allowed: never the last day left, which would
+ *  turn the entry into every day. */
+internal fun canToggleScheduleDay(days: List<UByte>?, iso: Int): Boolean =
+    !(days != null && days.size == 1 && days[0].toInt() == iso)
+
+/** Every day reads as an empty list (the core's "every day"); the last day
+ *  left stays. */
 internal fun toggleScheduleDay(days: List<UByte>?, iso: Int): List<UByte> {
+    if (!canToggleScheduleDay(days, iso)) return days.orEmpty()
     val all = if (days.isNullOrEmpty()) (1..7).toList() else days.map { it.toInt() }
     val next = if (iso in all) all - iso else (all + iso).sorted()
     return if (next.size == 7) emptyList() else next.map { it.toUByte() }
@@ -64,6 +73,7 @@ private fun ScheduleDayChips(days: List<UByte>?, onChange: (List<UByte>) -> Unit
             val iso = i + 1
             androidx.compose.material3.FilterChip(
                 selected = dayOn(days, iso),
+                enabled = canToggleScheduleDay(days, iso),
                 onClick = { onChange(toggleScheduleDay(days, iso)) },
                 label = { androidx.compose.material3.Text(label) },
             )
@@ -81,7 +91,7 @@ private fun ScheduleDayChips(days: List<UByte>?, onChange: (List<UByte>) -> Unit
 fun MachineScheduleRows(
     schedule: coffee.crema.core.MachineSchedule?,
     isBengle: Boolean,
-    canScheduleExact: Boolean,
+    canScheduleExact: () -> Boolean,
     onChange: (coffee.crema.core.MachineSchedule) -> Unit,
     gate: RowGate = RowGate.Open,
 ) {
@@ -95,6 +105,12 @@ fun MachineScheduleRows(
         }
         Unit
     }
+    // Re-checked on resume: the user may have just allowed it in Settings.
+    var exact by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(canScheduleExact()) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        exact = canScheduleExact()
+        onPauseOrDispose {}
+    }
     val s = schedule ?: coffee.crema.core.MachineSchedule(enabled = false)
     val wakes = s.wakes.orEmpty()
     val sleeps = s.sleeps.orEmpty()
@@ -102,9 +118,9 @@ fun MachineScheduleRows(
     CremaSettingsRow("Wake and sleep on a schedule", hint, gate = gate) {
         CremaSwitch(s.enabled, { onChange(s.copy(enabled = it)) })
     }
-    if (s.enabled && !canScheduleExact) {
-        CremaSettingsRow("On-time alarms", "Android holds Crema's background alarms back a few minutes. Allow alarms & reminders to wake the machine on time.") {
-            CremaButton(onClick = onAllowExact, variant = CremaButtonVariant.Text, label = "Allow")
+    if (s.enabled && !exact) {
+        CremaSettingsRow("Wakes only while Crema is open", "Allow exact alarms (Alarms & reminders) to wake and sleep on time with Crema in the background.") {
+            CremaButton(onClick = onAllowExact, variant = CremaButtonVariant.Text, label = "Allow exact alarms")
         }
     }
     wakes.forEachIndexed { i, w ->

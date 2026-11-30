@@ -21,6 +21,9 @@ private const val NEARBY_SETUP_DELAY_MS = 5_000L
  *  (BLE write → firmware → notify, plus a GoingToSleep dwell). */
 private const val APP_SLEEP_WINDOW_MS = 15_000L
 
+/** How long after an alarm's tick the receiver keeps the CPU, for its writes. */
+private const val SCHEDULE_ALARM_SETTLE_MS = 3_000L
+
 /**
  * Presence (MainViewModel breakup step 5): whether someone is at the machine
  * and what follows from it — the screensaver and its coupling to machine
@@ -94,6 +97,11 @@ internal class PresenceController(
     @Volatile
     private var appSleepRequestedAtMs: Long = 0L
 
+    /** Monotonic ms of the schedule's last wake, or 0: the machine waking
+     *  right after it doesn't dismiss the saver (it's no one at the machine). */
+    @Volatile
+    private var scheduledWakeAtMs: Long = 0L
+
     /** This instance's sleep-on-quit registration ([installQuitSleep]). */
     private var quitSleepRegistration: Any? = null
 
@@ -121,7 +129,12 @@ internal class PresenceController(
         lane.on<Event.ScheduleDue> { event ->
             appendLog(if (event.content.action == coffee.crema.core.ScheduleAction.Wake) "Schedule — wake time" else "Schedule — sleep time")
         }
-        lane.on<Event.ScheduleWoke> { appendLog("Schedule — waking the DE1") }
+        lane.on<Event.ScheduleWoke> {
+            // de1app `sent_scheduled_idle` (`machine.tcl:1255-1257`): the wake
+            // that follows isn't someone at the machine.
+            scheduledWakeAtMs = SystemClock.elapsedRealtime()
+            appendLog("Schedule — waking the DE1")
+        }
         lane.on<Event.ScheduleSlept> {
             // An app sleep, like the power button: not idleness for the saver.
             markAppSleepRequest()
@@ -177,6 +190,8 @@ internal class PresenceController(
     fun noteForegroundReturn() {
         lastInteractionAtMs = SystemClock.elapsedRealtime()
         idleSleep.activity(IdleActivity.Foreground)
+        // Exact alarms may have been allowed or revoked meanwhile.
+        armScheduleAlarm(scheduleJson())
     }
 
     // ── Sleep & screensaver ───────────────────────────────────────────────────
@@ -213,13 +228,21 @@ internal class PresenceController(
         // The flash's own Sleep is not the user walking away (audit L8).
         if (!firmwareHolds() && shouldRaiseSaver(prevState, state, ::appAskedForSleep)) {
             updateUi { it.copy(saverVisible = true) }
-        } else if (!asleep && wasAsleep && uiState().saverVisible) {
+        } else if (!asleep && wasAsleep && uiState().saverVisible && !scheduledWake()) {
             updateUi { it.copy(saverVisible = false) }
             lastInteractionAtMs = SystemClock.elapsedRealtime()
         }
         // The saver's idle clock only — the core's idle-sleep timer sees
         // every machine state itself.
         if (mode || state == MachineState.Espresso) lastInteractionAtMs = SystemClock.elapsedRealtime()
+    }
+
+    /** The machine just woke on the schedule, not by someone's hand. */
+    private fun scheduledWake(): Boolean {
+        if (scheduledWakeAtMs == 0L) return false
+        val fresh = SystemClock.elapsedRealtime() - scheduledWakeAtMs < APP_SLEEP_WINDOW_MS
+        scheduledWakeAtMs = 0L
+        return fresh
     }
 
     /** True while a Sleep state report can still be attributed to our own
@@ -250,7 +273,18 @@ internal class PresenceController(
                 scheduleTick()
             }
         }
-        scope.launch { ScheduleAlarm.fired.collect { scheduleTick() } }
+        scope.launch {
+            ScheduleAlarm.fired.collect { done ->
+                scheduleTick()
+                // The tick's writes are queued on the lane and the GATT queue;
+                // give them a moment before the receiver lets the CPU sleep.
+                scope.launch {
+                    delay(SCHEDULE_ALARM_SETTLE_MS)
+                    done()
+                }
+            }
+        }
+        scope.launch { ScheduleAlarm.permissionChanged.collect { armScheduleAlarm(scheduleJson()) } }
         scope.launch {
             while (true) {
                 delay(30_000)

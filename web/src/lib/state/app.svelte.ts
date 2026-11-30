@@ -26,7 +26,7 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import { FollowStatus, MachineState, MmrRegister } from '#lib/core/crema-core.js';
+import { FollowStatus, MachineState, MmrRegister, WriteTarget } from '#lib/core/crema-core.js';
 import type {
 	BrewRecipe,
 	GrindSession,
@@ -1394,6 +1394,10 @@ export class CremaApp {
 					guard,
 					settled
 				);
+				// A Bengle's wake-schedule push lands once all its writes did.
+				if (command.content.target === WriteTarget.De1MmrWrite) {
+					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
+				}
 				if (profileBatch !== null) {
 					if (skipped) break;
 					// A skip before the queue (no link, firmware lock) never reached

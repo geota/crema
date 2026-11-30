@@ -6,6 +6,7 @@
 	 * already past never fires.
 	 */
 	import type { MachineSchedule, SleepTime, WakeTime } from '#lib/core/crema-core.js';
+	import { canToggleDay, dayOn, toggleDay } from '#lib/settings/schedule-days.js';
 	import StSelect from './StSelect.svelte';
 	import StToggle from './StToggle.svelte';
 
@@ -67,16 +68,6 @@
 		const minute = Number(m[2]);
 		return hour < 24 && minute < 60 ? { hour, minute } : null;
 	}
-	/** Every day reads as an empty list (the core's "every day"). */
-	function toggleDay(days: readonly number[], iso: number): number[] {
-		const all = days.length === 0 ? [1, 2, 3, 4, 5, 6, 7] : [...days];
-		const next = all.includes(iso) ? all.filter((d) => d !== iso) : [...all, iso].sort();
-		return next.length === 7 ? [] : next;
-	}
-	function dayOn(days: readonly number[], iso: number): boolean {
-		return days.length === 0 || days.includes(iso);
-	}
-
 	function set(patch: Partial<MachineSchedule>): void {
 		onChange({ ...current, ...patch });
 	}
@@ -119,6 +110,8 @@
 						class:is-on={dayOn(w.days, d.iso)}
 						aria-pressed={dayOn(w.days, d.iso)}
 						aria-label={DAY_NAMES[k]}
+						disabled={!canToggleDay(w.days, d.iso)}
+						title={canToggleDay(w.days, d.iso) ? undefined : 'The last day stays: turn the time off instead'}
 						onclick={() => setWake(i, { days: toggleDay(w.days, d.iso) })}>{d.label}</button
 					>
 				{/each}
@@ -154,6 +147,8 @@
 						class:is-on={dayOn(s.days, d.iso)}
 						aria-pressed={dayOn(s.days, d.iso)}
 						aria-label={DAY_NAMES[k]}
+						disabled={!canToggleDay(s.days, d.iso)}
+						title={canToggleDay(s.days, d.iso) ? undefined : 'The last day stays: turn the time off instead'}
 						onclick={() => setSleep(i, { days: toggleDay(s.days, d.iso) })}>{d.label}</button
 					>
 				{/each}

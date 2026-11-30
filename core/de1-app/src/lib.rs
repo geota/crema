@@ -1066,10 +1066,13 @@ pub struct CremaCore {
     /// The last shot's end on the core's clock, for the after-shot sleep,
     /// until the next schedule tick hands it to the runner.
     schedule_shot_ended: Option<Duration>,
-    /// The Bengle has this link's wake windows.
-    schedule_pushed: bool,
-    /// When the Bengle's clock was last sent.
-    machine_clock_synced_at: Option<Duration>,
+    /// A due sleep waiting for an idle machine, until this local time.
+    schedule_pending_sleep_until: Option<i64>,
+    /// The machine was last in use (steam, hot water, a flush, a tap on it)
+    /// on the core's clock, until the next schedule tick hands it on.
+    schedule_activity_at: Option<Duration>,
+    /// What this link's Bengle holds of the schedule, and a push in flight.
+    bengle_schedule: crate::schedule::BengleScheduleSync,
 }
 
 /// In-flight state of one profile upload. Owned by
@@ -1307,8 +1310,9 @@ impl CremaCore {
             schedule_pending_wake_until: None,
             schedule_keep_awake: false,
             schedule_shot_ended: None,
-            schedule_pushed: false,
-            machine_clock_synced_at: None,
+            schedule_pending_sleep_until: None,
+            schedule_activity_at: None,
+            bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
     }
 
@@ -4041,6 +4045,7 @@ impl CremaCore {
             let prev_state = prev_info.map(|s| s.state);
             self.last_state = Some(info);
             self.idle_sleep.machine_state(info.state, info.substate);
+            self.schedule_on_machine_state(prev_state, info.state, now);
             self.descale.on_state(prev_info, info, now);
             self.advance_maintenance(info, now, out);
             out.events.push(Event::MachineStateChanged {
