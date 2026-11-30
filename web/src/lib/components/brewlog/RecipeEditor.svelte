@@ -6,6 +6,11 @@
 	 * running "250 g planned · matches water" check against the recipe's
 	 * water total. Saving hands the recipe back to the caller (the panel
 	 * upserts it into the RecipeStore).
+	 *
+	 * The fields are a draft until Save (#649): the scrim, Escape, × and
+	 * Cancel all go through `requestClose()`, which asks "Discard unsaved
+	 * changes?" first when the draft differs from the recipe it opened on.
+	 * A link or a tab change while it is open is held the same way.
 	 */
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -18,6 +23,8 @@
 		recipeId
 	} from '#lib/brew/recipes.svelte.js';
 	import { brewMethodPresets, methodLabel } from '#lib/brew/methods.js';
+	import { DISCARD_CHANGES, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
+	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import RecipeCredit from './RecipeCredit.svelte';
 	import CustomMethodDialog from './CustomMethodDialog.svelte';
 
@@ -120,37 +127,88 @@
 		steps = steps.filter((_, idx) => idx !== i);
 	}
 
-	function save(): void {
-		const trimmed = name.trim();
-		onSave({
+	/** The draft's fields, as the inputs hold them. */
+	interface Fields {
+		method: string;
+		name: string;
+		doseG: number;
+		waterG: number;
+		tempC: number | null;
+		steps: BrewStep[];
+		notes: string;
+	}
+
+	/** The recipe Save writes for `f` (the id aside): trimmed text, blank numbers dropped. */
+	function recipeFrom(f: Fields): BrewRecipe {
+		return {
 			...base,
-			id: base.id || recipeId(),
-			method,
-			name: trimmed || base.name,
-			doseG,
-			waterG,
-			tempC: tempC ?? undefined,
-			notes: cleanRecipeNotes(notes),
-			steps: steps.map((s) => ({
+			method: f.method,
+			name: f.name.trim() || base.name,
+			doseG: f.doseG,
+			waterG: f.waterG,
+			tempC: f.tempC ?? undefined,
+			notes: cleanRecipeNotes(f.notes),
+			steps: f.steps.map((s) => ({
 				...s,
 				label: s.label?.trim() ? s.label.trim() : undefined,
 				targetWaterG: s.targetWaterG != null && s.targetWaterG > 0 ? s.targetWaterG : undefined,
 				durationS: s.durationS != null && s.durationS > 0 ? s.durationS : undefined
 			}))
+		};
+	}
+
+	/** The recipe as the editor opened on it: what "unsaved" measures from. */
+	const opened = recipeFrom({
+		method: base.method,
+		name: base.name,
+		doseG: base.doseG,
+		waterG: base.waterG,
+		tempC: base.tempC ?? null,
+		steps: base.steps ?? [],
+		notes: base.notes ?? ''
+	});
+
+	/** Save would write something other than the opened recipe. */
+	const dirty = $derived(
+		!sameRecord(recipeFrom({ method, name, doseG, waterG, tempC, steps, notes }), opened)
+	);
+
+	// A link or a tab change while the modal is open asks too.
+	const guard = guardUnsavedChanges(() => dirty);
+
+	function save(): void {
+		guard.release();
+		onSave({
+			...recipeFrom({ method, name, doseG, waterG, tempC, steps, notes }),
+			id: base.id || recipeId()
 		});
+	}
+
+	/** Every way out but Save: at once when clean, after "Discard unsaved changes?" when dirty. */
+	let asking = false;
+	async function requestClose(): Promise<void> {
+		if (asking) return;
+		if (dirty) {
+			asking = true;
+			const discard = await confirmDialog(DISCARD_CHANGES);
+			asking = false;
+			if (!discard) return;
+		}
+		guard.release();
+		onClose();
 	}
 
 	function onKey(e: KeyboardEvent): void {
 		if (e.key === 'Escape') {
 			e.preventDefault();
-			onClose();
+			void requestClose();
 		}
 	}
 </script>
 
 <div
 	class="re-scrim"
-	onclick={onClose}
+	onclick={() => void requestClose()}
 	onkeydown={onKey}
 	role="button"
 	tabindex="-1"
@@ -168,7 +226,7 @@
 				</div>
 			{/if}
 		</div>
-		<button class="re-x" onclick={onClose} aria-label="Close">
+		<button class="re-x" onclick={() => void requestClose()} aria-label="Close">
 			<XIcon aria-hidden="true" />
 		</button>
 	</header>
@@ -293,7 +351,7 @@
 	</div>
 
 	<footer class="re-foot">
-		<button class="re-btn" onclick={onClose}>Cancel</button>
+		<button class="re-btn" onclick={() => void requestClose()}>Cancel</button>
 		<button class="re-btn re-btn-primary" onclick={save}>Save recipe</button>
 	</footer>
 </div>
