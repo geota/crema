@@ -18,6 +18,7 @@ import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import ProfileEditor from './ProfileEditor.svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { changeEveryField } from '#lib/testing/edit-every-field.js';
 
 describe('ProfileEditor Brew temp', () => {
 	let component: ReturnType<typeof mount> | null = null;
@@ -218,5 +219,59 @@ describe('ProfileEditor Save of a profile deleted elsewhere', () => {
 		expect(getToasts().map((t) => t.message)).toContain(
 			'This profile was deleted on another tab or device, so these changes can’t be saved.'
 		);
+	});
+});
+
+describe('ProfileEditor writes nothing before Save (#649)', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	beforeEach(() => {
+		nav.hooks.length = 0;
+		nav.goto.mockClear();
+	});
+
+	afterEach(() => {
+		const open = getActiveDialog();
+		if (open) dismissConfirm(open.options);
+		if (component) unmount(component);
+		component = null;
+		document.body.innerHTML = '';
+	});
+
+	it('every field changed, then Back and Leave: the stores are unchanged', async () => {
+		const store = getProfileStore();
+		await store.ensureLoaded();
+		const { blankProfile } = await import('#lib/profiles/index.js');
+		const mine = { ...blankProfile(), name: 'Mine', pinned: false };
+		store.save(mine);
+		const snapshot = () =>
+			JSON.stringify({
+				profiles: store.all,
+				activeId: store.activeId,
+				storage: Object.fromEntries(Object.keys(localStorage).sort().map((k) => [k, localStorage.getItem(k)]))
+			});
+		const before = snapshot();
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		component = mount(WithAppContext, {
+			target,
+			props: { app: null, component: ProfileEditor, props: { mode: 'edit', sourceId: mine.id } }
+		});
+		flushSync();
+		await tick();
+		const changed = changeEveryField(target);
+		expect(changed, 'the profile fields').toBeGreaterThanOrEqual(5);
+		expect(snapshot(), 'nothing written while editing').toBe(before);
+
+		(target.querySelector('button.pe-back') as HTMLButtonElement).click();
+		await tick();
+		const d = getActiveDialog();
+		expect(d?.options.message).toBe('Leave the editor? Unsaved changes will be lost.');
+		d!.resolve(true);
+		dismissConfirm(d!.options);
+		await tick();
+		await tick();
+		expect(nav.goto).toHaveBeenCalled();
+		expect(snapshot()).toBe(before);
 	});
 });
