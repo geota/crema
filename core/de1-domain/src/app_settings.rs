@@ -68,11 +68,11 @@ pub struct CommonSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_schedule: Option<crate::wake_schedule::MachineSchedule>,
     /// Opt-in: refuse to start an espresso shot when stop-at-weight would
-/// arm (a weight target resolves) but no scale is connected — the
-/// de1app `start_espresso_only_if_scale_connected` / reaprime
-/// `blockOnNoScale` pattern, both also default-off (geota/crema#29).
-/// Off = warn non-blockingly instead. `None` means "unset", read as
-/// `false`.
+    /// arm (a weight target resolves) but no scale is connected — the
+    /// de1app `start_espresso_only_if_scale_connected` / reaprime
+    /// `blockOnNoScale` pattern, both also default-off (geota/crema#29).
+    /// Off = warn non-blockingly instead. `None` means "unset", read as
+    /// `false`.
     pub require_scale: Option<bool>,
     /// Steam eco mode. Web `steamEcoMode`.
     pub steam_eco: bool,
