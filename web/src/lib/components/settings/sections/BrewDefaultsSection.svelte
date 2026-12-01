@@ -13,6 +13,7 @@
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { brewDefaultsBounds, quickControlBounds } from '#lib/core/bounds.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
+	import { steamEcoSub } from '#lib/settings/steam-eco.js';
 	import StSectionHead from '../StSectionHead.svelte';
 	import StGroup from '../StGroup.svelte';
 	import StRow from '../StRow.svelte';
@@ -321,10 +322,7 @@
 			/>
 		{/snippet}
 	</StRow>
-	<StRow
-		title="Steam eco mode"
-		sub="Lower-flow, lower-temp steam — gentler on small milk jugs and easier to texture. Off uses the default full-power steam profile."
-	>
+	<StRow title="Steam eco mode" sub={steamEcoSub(prefs.tempUnit)}>
 		{#snippet control()}
 			<StToggle
 				on={prefs.steamEcoMode}

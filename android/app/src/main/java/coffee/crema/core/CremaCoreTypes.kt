@@ -2303,8 +2303,11 @@ data class EventBrewSessionCompletedInner (
 /// Generated type representing the anonymous struct variant `SteamSessionCompleted` of the `Event` Rust enum
 @Serializable
 data class EventSteamSessionCompletedInner (
-	/// Total session duration, milliseconds.
+	/// Total session duration, milliseconds: the whole `Steam` state.
 	val duration: UInt,
+	/// Time steam flowed, milliseconds: only the `Steaming` and `Pouring`
+	/// substates count (`de1_domain::steam_is_flowing`).
+	val steaming_duration: UInt,
 	/// Number of steam telemetry samples recorded.
 	val sample_count: UInt
 )

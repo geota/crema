@@ -202,9 +202,6 @@ const UNTARED_STABLE_MIN: Duration = Duration::from_secs(1);
 /// and falls back to suppressing SAW (the reading never stopped moving — a
 /// hand, a bump, a cup still being lowered).
 const UNTARED_SETTLE_WINDOW: Duration = Duration::from_secs(2);
-/// The legacy `steam_eco_temperature` default (°C): the lower steam target the
-/// machine drops to after a long idle period (`machine.tcl:33`).
-const STEAM_ECO_TEMPERATURE_C: f32 = 136.0;
 
 /// Convert a shell-supplied `now_ms` (the FFI-friendly `u64` ms) to the
 /// internal [`Duration`] every monitor and helper uses. Centralised here so
@@ -1257,7 +1254,7 @@ impl CremaCore {
             shot_settings_written: None,
             foreign_restore_used: false,
             last_hot_water_target: None,
-            steam_eco_temp: STEAM_ECO_TEMPERATURE_C,
+            steam_eco_temp: de1_domain::STEAM_ECO_TEMPERATURE_C,
             last_state: None,
             shot_started: None,
             flow_started: None,
@@ -2109,6 +2106,18 @@ impl CremaCore {
         // Espresso group target: 0..=105 °C (TCL range_check_shot_variables).
         settings.group_temp_c = settings.group_temp_c.clamp(0.0, 105.0);
         settings
+    }
+
+    /// How long steam has flowed in the open steam session at `now_ms`, ms:
+    /// only the `Steaming` and `Pouring` substates count
+    /// ([`de1_domain::steam_is_flowing`]), so warm-up, pauses and the puff
+    /// hold the clock. `None` with no steam session. Every shell's live steam
+    /// clock reads this on its tick.
+    #[must_use]
+    pub fn steam_steaming_elapsed_ms(&self, now_ms: u64) -> Option<u32> {
+        self.steam
+            .steaming_elapsed(ms_to_duration(now_ms))
+            .map(duration_to_u32_ms)
     }
 
     /// Enable or disable steam eco mode (the legacy `eco_steam` setting). When
@@ -6788,6 +6797,7 @@ impl CremaCore {
             SteamEvent::Completed(record) => {
                 out.events.push(Event::SteamSessionCompleted {
                     duration: duration_to_u32_ms(record.duration),
+                    steaming_duration: duration_to_u32_ms(record.steaming_duration),
                     sample_count: u32::try_from(record.samples.len()).unwrap_or(u32::MAX),
                 });
                 // The post-steam auto-purge (the `steam_purge` setting).
@@ -11633,8 +11643,28 @@ mod tests {
         let out = core.on_notification(Source::De1State, &[2, 0], 6_000);
         assert!(out.events.contains(&Event::SteamSessionCompleted {
             duration: 5_000,
+            steaming_duration: 5_000,
             sample_count: 0,
         }));
+    }
+
+    #[test]
+    fn steam_session_completed_carries_the_steaming_duration() {
+        let mut core = CremaCore::new();
+        // Steam (5): Heating (1) 3 s, Steaming (7) 20 s, Puffing (20) 4 s.
+        core.on_notification(Source::De1State, &[5, 1], 0);
+        assert_eq!(core.steam_steaming_elapsed_ms(2_000), Some(0));
+        core.on_notification(Source::De1State, &[5, 7], 3_000);
+        assert_eq!(core.steam_steaming_elapsed_ms(13_000), Some(10_000));
+        core.on_notification(Source::De1State, &[5, 20], 23_000);
+        assert_eq!(core.steam_steaming_elapsed_ms(25_000), Some(20_000));
+        let out = core.on_notification(Source::De1State, &[2, 0], 27_000);
+        assert!(out.events.contains(&Event::SteamSessionCompleted {
+            duration: 27_000,
+            steaming_duration: 20_000,
+            sample_count: 0,
+        }));
+        assert_eq!(core.steam_steaming_elapsed_ms(28_000), None);
     }
 
     #[test]
@@ -11647,6 +11677,7 @@ mod tests {
         let out = core.on_notification(Source::De1State, &[2, 0], 3_000);
         assert!(out.events.contains(&Event::SteamSessionCompleted {
             duration: 3_000,
+            steaming_duration: 3_000,
             sample_count: 2,
         }));
     }

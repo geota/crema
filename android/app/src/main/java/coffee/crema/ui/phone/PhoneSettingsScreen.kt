@@ -9,6 +9,7 @@ import coffee.crema.ui.RelayPairingRows
 import coffee.crema.ui.maintenanceRunText
 import coffee.crema.ui.maintenanceRunAllowed
 import coffee.crema.ui.fmt
+import coffee.crema.ui.steamEcoSub
 import coffee.crema.ui.relativeAgo
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -596,7 +597,7 @@ private fun BrewDefaultsSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiSta
         }
         CremaSettingsRow("Group flush after steam", "Rinse the group head after steaming — keeps the brew path fresh if you steam before the shot. The wand's own quick purge is the machine's — see two-tap steam stop.", gate = ui.gate(Setting.STEAM_PURGE)) { CremaSwitch(ui.steamPurge, vm::setSteamPurge) }
         CremaSettingsRow("Two-tap steam stop", "First stop tap ends steaming without the wand's auto-purge; tap again to purge. Written to the machine.", gate = ui.gate(Setting.STEAM_TWO_TAP)) { CremaSwitch(ui.steamTwoTap, vm::setSteamTwoTap) }
-        CremaSettingsRow("Steam eco", "Idle the steam boiler cooler between sessions to save power.", last = true, gate = ui.gate(Setting.STEAM_ECO)) { CremaSwitch(ui.steamEco, vm::setSteamEco) }
+        CremaSettingsRow("Steam eco", steamEcoSub(ui.tempUnit), last = true, gate = ui.gate(Setting.STEAM_ECO)) { CremaSwitch(ui.steamEco, vm::setSteamEco) }
     }
 }
 

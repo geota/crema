@@ -2647,8 +2647,13 @@ export type Event =
 	| { type: "SteamSessionStarted", content?: undefined }
 	/** A steam session finished. */
 	| { type: "SteamSessionCompleted", content: {
-	/** Total session duration, milliseconds. */
+	/** Total session duration, milliseconds: the whole `Steam` state. */
 	duration: number;
+	/**
+	 * Time steam flowed, milliseconds: only the `Steaming` and `Pouring`
+	 * substates count (`de1_domain::steam_is_flowing`).
+	 */
+	steaming_duration: number;
 	/** Number of steam telemetry samples recorded. */
 	sample_count: number;
 }}

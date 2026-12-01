@@ -62,6 +62,16 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   scale ignored the reset while it ran), and if it doesn't start with the
   shot Crema restarts it once and notes it in the event log (#654). Android
   and web.
+- **The steam clock counts only flowing steam** — the Brew steam timers
+  counted the whole steam session, warm-up and puff included. They now count
+  only while steam flows (the machine's Steaming and Pouring stages, as
+  Decenza does), so the clock reads 0.0 s until steam flows and holds through
+  a pause or the puff. The event log gives the steaming time (#655). Android
+  and web.
+- **Steam eco mode says what it does** — the setting's text described a
+  gentler steam profile. Eco mode lowers the idle steam heater to 136 °C
+  (277 °F) after 10 minutes without steaming; steaming or using Crema brings
+  it back to your steam temperature (#655). Android and web.
 
 ## [0.13.0] — 2026-11-27
 
