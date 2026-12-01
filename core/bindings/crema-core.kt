@@ -7883,8 +7883,8 @@ enum class GrinderLinkDeadReason(val string: String) {
 	/// Too many malformed frames in a row.
 	@SerialName("Malformed")
 	Malformed("Malformed"),
-	/// A request got no reply within 6.5 s. A late reply couldn't be told
-	/// from the answer to a new request, so the session ends.
+	/// A setting write got no reply within 6.5 s. A late reply couldn't be
+	/// told from the answer to a new write, so the session ends.
 	@SerialName("WriteUnanswered")
 	WriteUnanswered("WriteUnanswered"),
 }

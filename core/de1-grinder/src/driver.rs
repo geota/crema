@@ -43,8 +43,8 @@ pub enum GrinderLinkDeadReason {
     Silent,
     /// Too many malformed frames in a row.
     Malformed,
-    /// A request got no reply within 6.5 s. A late reply couldn't be told
-    /// from the answer to a new request, so the session ends.
+    /// A setting write got no reply within 6.5 s. A late reply couldn't be
+    /// told from the answer to a new write, so the session ends.
     WriteUnanswered,
 }
 
@@ -352,9 +352,10 @@ impl GrinderDriver {
 
     /// The preset export's frames, once per session: `Some` the first time
     /// the grinder is idle on confirmed firmware with nothing in flight, then
-    /// `None` for good. It takes the single request slot and the 6.5 s reply
-    /// deadline like a write; its reply is a
-    /// [`Presets`](GrinderEvent::Presets), and a failed export is not retried.
+    /// `None` for good. It takes the single request slot like a write; its
+    /// reply is a [`Presets`](GrinderEvent::Presets). A failed, unreadable or
+    /// unanswered export (6.5 s) frees the slot, keeps the session and is not
+    /// retried.
     pub fn preset_export_writes(&mut self, now_ms: u64) -> Option<Vec<Vec<u8>>> {
         match &mut self.model {
             Model::Motto80(m) => m.preset_export_writes(now_ms),

@@ -1239,18 +1239,58 @@ fn a_failed_export_is_not_retried() {
 }
 
 #[test]
-fn an_unanswered_export_ends_the_session() {
+fn an_unanswered_export_keeps_the_session_and_frees_the_slot() {
     let mut driver = ready_idle();
     driver.preset_export_writes(200).expect("export");
     // A geneSetting reply is not the export's answer.
     assert!(feed(&mut driver, &set_reply("{}"), 20, 300).is_empty());
     feed(&mut driver, PERIOD, 20, 4_000);
     assert_eq!(
-        driver.tick(200 + REPLY_TIMEOUT_MS),
-        [GrinderEvent::LinkDead {
-            reason: GrinderLinkDeadReason::WriteUnanswered
+        driver.set_grind_rpm(1_200, 4_000),
+        Err(GrinderWriteRefused::Busy)
+    );
+    // The deadline frees the slot and says nothing.
+    assert!(driver.tick(200 + REPLY_TIMEOUT_MS).is_empty());
+    assert_eq!(driver.preset_export_writes(7_000), None);
+    // The session goes on: readings, and a write that a late export reply
+    // can't answer.
+    assert_eq!(readings(&feed(&mut driver, PERIOD, 20, 7_000)).len(), 1);
+    driver.set_grind_rpm(1_200, 7_100).expect("sent");
+    assert!(feed(&mut driver, EXPORT_REPLY, 20, 7_200).is_empty());
+    assert_eq!(
+        feed(&mut driver, &set_reply(r#"{"grindRpm":1200}"#), 20, 7_300),
+        [GrinderEvent::WriteDone {
+            write: GrinderWrite::GrindRpm { rpm: 1_200 }
         }]
     );
+}
+
+#[test]
+fn an_export_reply_without_a_list_keeps_the_session_and_frees_the_slot() {
+    for data in ["{}", r#"{"uid":"x"}"#, "7", "null"] {
+        let mut driver = ready_idle();
+        driver.preset_export_writes(200).expect("export");
+        let reply =
+            format!(r#"{{"response":{{"grindPreset":{{"result":"success","data":{data}}}}}}}"#);
+        assert!(feed(&mut driver, &reply, 20, 300).is_empty(), "{data}");
+        assert_eq!(driver.diagnostics().unreadable_messages, 1);
+        assert_eq!(driver.preset_export_writes(400), None);
+        assert!(driver.set_grind_rpm(1_200, 400).is_ok(), "{data}");
+    }
+    // No `data` at all.
+    let mut driver = ready_idle();
+    driver.preset_export_writes(200).expect("export");
+    feed(
+        &mut driver,
+        r#"{"response":{"grindPreset":{"result":"success"}}}"#,
+        20,
+        300,
+    );
+    assert!(driver.set_feed_rpm(30, 400).is_ok());
+    // Past the export's deadline nothing ends the session.
+    feed(&mut driver, &set_reply(r#"{"feedingRpm":30}"#), 20, 500);
+    feed(&mut driver, PERIOD, 20, 4_000);
+    assert!(driver.tick(7_000).is_empty());
 }
 
 #[test]

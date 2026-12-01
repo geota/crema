@@ -7757,8 +7757,8 @@ export enum GrinderLinkDeadReason {
 	/** Too many malformed frames in a row. */
 	Malformed = "Malformed",
 	/**
-	 * A request got no reply within 6.5 s. A late reply couldn't be told
-	 * from the answer to a new request, so the session ends.
+	 * A setting write got no reply within 6.5 s. A late reply couldn't be
+	 * told from the answer to a new write, so the session ends.
 	 */
 	WriteUnanswered = "WriteUnanswered",
 }

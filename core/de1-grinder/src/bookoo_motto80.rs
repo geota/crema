@@ -32,8 +32,10 @@
 //! has no request id (official §5.1 forbids matching by `sequence`), so a late
 //! one couldn't be told from the answer to a new request. `bladeGap` is never
 //! written: it doesn't move the burrs (official §8.1). The preset export
-//! (`grindPreset` `get` `all`, official §10.2) is the official request; it
-//! takes the same single slot and deadline, once per session.
+//! (`grindPreset` `get` `all`, official §10.2) is the official request; no
+//! field driver sends it. It takes the same single slot, once per session,
+//! but a missing or unreadable answer only frees the slot after 6.5 s: the
+//! session goes on.
 //!
 //! Never read: Sofronio's driver (no licence) and GaggiMate's (CC BY-NC-SA).
 
@@ -676,16 +678,26 @@ impl Motto80 {
         self.reassembler = FrameReassembler::default();
     }
 
-    /// End the session when the request in flight has waited 6.5 s.
+    /// The request in flight has waited 6.5 s. An unanswered write ends the
+    /// session. An unanswered preset export only frees the slot: no field
+    /// driver sends it, so a firmware that ignores it must not cost the link,
+    /// and a late `grindPreset` reply can't answer a `geneSetting` write
+    /// (replies are taken by business object). It is not sent again.
     fn poll_reply(&mut self, now_ms: u64, events: &mut Vec<GrinderEvent>) {
-        if self
+        let Some(pending) = self
             .pending
-            .is_some_and(|p| now_ms.saturating_sub(p.sent_at) >= REPLY_TIMEOUT_MS)
-        {
-            self.stop();
-            events.push(GrinderEvent::LinkDead {
-                reason: GrinderLinkDeadReason::WriteUnanswered,
-            });
+            .filter(|p| now_ms.saturating_sub(p.sent_at) >= REPLY_TIMEOUT_MS)
+        else {
+            return;
+        };
+        match pending.request {
+            Request::PresetExport => self.pending = None,
+            Request::Write(_) => {
+                self.stop();
+                events.push(GrinderEvent::LinkDead {
+                    reason: GrinderLinkDeadReason::WriteUnanswered,
+                });
+            }
         }
     }
 
@@ -809,10 +821,13 @@ impl Motto80 {
             // A failed export is not retried this session.
             (Request::PresetExport, Some("fail")) => self.pending = None,
             (Request::PresetExport, Some("success")) => {
+                self.pending = None;
+                // Unreadable presets: the export is over, the session goes on.
                 let Some(items) = result.get("data").and_then(Value::as_array) else {
+                    self.diagnostics.unreadable_messages =
+                        self.diagnostics.unreadable_messages.saturating_add(1);
                     return;
                 };
-                self.pending = None;
                 let presets: Vec<GrinderPreset> = items.iter().filter_map(decode_preset).collect();
                 let dropped = u32::try_from(items.len() - presets.len()).unwrap_or(u32::MAX);
                 self.diagnostics.out_of_range_fields =

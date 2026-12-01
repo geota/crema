@@ -701,18 +701,25 @@ fn the_preset_export_goes_out_once_idle_and_its_answer_is_an_event() {
 }
 
 #[test]
-fn an_unanswered_export_drops_the_link() {
+fn an_unanswered_export_keeps_the_link() {
     let mut core = connected();
     feed(&mut core, &base(), 100);
     assert!(!grinder_writes(&feed_out(&mut core, &period("IDLE", 1), 200)).is_empty());
     let mut events = Vec::new();
-    for t in (1_000..7_000).step_by(1_000) {
+    for t in (1_000..9_000).step_by(1_000) {
         events.extend(feed(&mut core, &period("IDLE", 1), t));
+        events.extend(core.on_tick(t + 500).events);
     }
-    events.extend(core.on_tick(6_700).events);
-    assert!(events.contains(&Event::GrinderLinkDead {
-        reason: GrinderLinkDeadReason::WriteUnanswered
-    }));
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, Event::GrinderLinkDead { .. })),
+        "{events:?}"
+    );
+    // Not sent again, and the slot is free for a write.
+    assert!(grinder_writes(&feed_out(&mut core, &period("IDLE", 1), 9_100)).is_empty());
+    let driver = core.grinder.driver.as_mut().expect("driver");
+    assert!(driver.set_grind_rpm(1_200, 9_200).is_ok());
 }
 
 #[test]
