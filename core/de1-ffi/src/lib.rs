@@ -1457,6 +1457,20 @@ pub fn reset_settings_json(current_json: String, line_frequency_hz: f32) -> Stri
     de1_domain::app_settings::reset_settings_json(&current_json, line_frequency_hz)
 }
 
+/// What importing a de1app `settings.tdb` would change (#656): the file's text
+/// and the current `CommonSettings` JSON in, a `SettingsImportPlan` JSON out.
+/// See [`de1_domain::settings_import_plan`].
+///
+/// # Errors
+/// When the file doesn't parse ("This isn't a de1app settings.tdb file.").
+#[uniffi::export]
+pub fn plan_settings_tdb_import(
+    content: String,
+    current_common_json: String,
+) -> Result<String, CremaError> {
+    de1_domain::plan_settings_tdb_import(&content, &current_common_json).map_err(crema_err)
+}
+
 /// Resolve the Brew screen's service-mode display targets (steam /
 /// hot-water / flush) — machine value → Quick-Controls dial → legacy
 /// default, per field. Takes `ModeTargetInputs` JSON, returns

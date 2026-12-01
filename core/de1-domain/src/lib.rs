@@ -120,6 +120,7 @@ pub mod saw_learning;
 pub mod scale_trust;
 pub mod session;
 pub mod settings_import;
+pub mod settings_import_plan;
 pub mod shot;
 pub mod shot_capture;
 pub mod shot_effects;
@@ -402,6 +403,9 @@ pub use quick_save::{
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
 pub use session::SessionTimer;
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};
+pub use settings_import_plan::{
+    SettingsImportChange, SettingsImportPlan, plan_settings_tdb_import,
+};
 pub use shot::{
     ABORTED_MAX_DURATION_MS, ABORTED_MAX_WEIGHT_G, MAX_SHOT_SAMPLES, STORAGE_SAMPLE_CAP,
     SampleOverlays, ShotDisposition, ShotEvent, ShotMetrics, ShotMonitor, ShotPeaks, ShotPhase,
