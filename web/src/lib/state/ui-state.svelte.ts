@@ -1661,6 +1661,11 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// shell's Brew follow-mode UI and grind application come with G3 shells.
 		case 'GrinderFollowChanged':
 		case 'FollowGrind':
+		// Grinder write replies and presets: no screen shows them yet, and preset
+		// names (the user's own) stay out of the log.
+		case 'GrinderWriteDone':
+		case 'GrinderWriteFailed':
+		case 'GrinderPresets':
 			return snapshot;
 		case 'UnknownMachineByte':
 			return {

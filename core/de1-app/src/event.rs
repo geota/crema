@@ -10,7 +10,10 @@ use de1_protocol::{CalCommand, CalTarget, MachineState, MmrRegister, SubState};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
-use de1_grinder::{GrindSession, GrinderInfo, GrinderLinkDeadReason, GrinderReading};
+use de1_grinder::{
+    GrindSession, GrinderInfo, GrinderLinkDeadReason, GrinderPreset, GrinderReading, GrinderWrite,
+    GrinderWriteError,
+};
 
 use crate::error::AppError;
 
@@ -566,6 +569,24 @@ pub enum Event {
         firmware: String,
         /// The oldest firmware that works, for display.
         minimum: String,
+    },
+    /// The grinder accepted a setting write (its reply echoed the value).
+    /// Readings show the change; this event changes none.
+    GrinderWriteDone {
+        /// What was written.
+        write: GrinderWrite,
+    },
+    /// The grinder rejected a setting write. The link stays up.
+    GrinderWriteFailed {
+        /// What was sent.
+        write: GrinderWrite,
+        /// Why the grinder said no.
+        error: GrinderWriteError,
+    },
+    /// The grinder's stored presets, read once per connection.
+    GrinderPresets {
+        /// The presets that decoded, in the grinder's order.
+        presets: Vec<GrinderPreset>,
     },
     /// Follow mode changed (SPEC grinder-ble §5): what Brew's Grind cell
     /// shows — following, paused, stale, the "Use ‹grinder›" chip.
@@ -1128,8 +1149,8 @@ pub enum Command {
     },
     /// Write `data` to the connected grinder's write characteristic
     /// (`GrinderUuids::write`), with or without response as
-    /// `GrinderUuids::write_with_response` says, in the order given. Today
-    /// only the connect handshake.
+    /// `GrinderUuids::write_with_response` says, in the order given: the
+    /// connect handshake, then the once-per-connection preset export.
     WriteGrinder {
         /// The bytes to write.
         data: Vec<u8>,

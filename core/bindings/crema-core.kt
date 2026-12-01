@@ -2367,6 +2367,29 @@ data class EventGrinderUnsupportedInner (
 	val minimum: String
 )
 
+/// Generated type representing the anonymous struct variant `GrinderWriteDone` of the `Event` Rust enum
+@Serializable
+data class EventGrinderWriteDoneInner (
+	/// What was written.
+	val write: GrinderWrite
+)
+
+/// Generated type representing the anonymous struct variant `GrinderWriteFailed` of the `Event` Rust enum
+@Serializable
+data class EventGrinderWriteFailedInner (
+	/// What was sent.
+	val write: GrinderWrite,
+	/// Why the grinder said no.
+	val error: GrinderWriteError
+)
+
+/// Generated type representing the anonymous struct variant `GrinderPresets` of the `Event` Rust enum
+@Serializable
+data class EventGrinderPresetsInner (
+	/// The presets that decoded, in the grinder's order.
+	val presets: List<GrinderPreset>
+)
+
 /// Generated type representing the anonymous struct variant `GrinderFollowChanged` of the `Event` Rust enum
 @Serializable
 data class EventGrinderFollowChangedInner (
@@ -2942,6 +2965,19 @@ sealed class Event {
 	@Serializable
 	@SerialName("GrinderUnsupported")
 	data class GrinderUnsupported(val content: EventGrinderUnsupportedInner): Event()
+	/// The grinder accepted a setting write (its reply echoed the value).
+	/// Readings show the change; this event changes none.
+	@Serializable
+	@SerialName("GrinderWriteDone")
+	data class GrinderWriteDone(val content: EventGrinderWriteDoneInner): Event()
+	/// The grinder rejected a setting write. The link stays up.
+	@Serializable
+	@SerialName("GrinderWriteFailed")
+	data class GrinderWriteFailed(val content: EventGrinderWriteFailedInner): Event()
+	/// The grinder's stored presets, read once per connection.
+	@Serializable
+	@SerialName("GrinderPresets")
+	data class GrinderPresets(val content: EventGrinderPresetsInner): Event()
 	/// Follow mode changed (SPEC grinder-ble §5): what Brew's Grind cell
 	/// shows — following, paused, stale, the "Use ‹grinder›" chip.
 	@Serializable
@@ -3243,8 +3279,8 @@ sealed class Command {
 	data class WriteScale(val content: CommandWriteScaleInner): Command()
 	/// Write `data` to the connected grinder's write characteristic
 	/// (`GrinderUuids::write`), with or without response as
-	/// `GrinderUuids::write_with_response` says, in the order given. Today
-	/// only the connect handshake.
+	/// `GrinderUuids::write_with_response` says, in the order given: the
+	/// connect handshake, then the once-per-connection preset export.
 	@Serializable
 	@SerialName("WriteGrinder")
 	data class WriteGrinder(val content: CommandWriteGrinderInner): Command()
@@ -4331,7 +4367,8 @@ data class GrinderRange (
 	val max: UInt
 )
 
-/// What a grinder accepts. Nothing yet: every grinder is read-only in Crema.
+/// What a grinder accepts. Empty until the connected grinder has shown it
+/// can take writes (the Motto 80: a confirmed firmware).
 @Serializable
 data class GrinderCommands (
 	/// Starting and stopping a grind. Never true without the vendor's own
@@ -4347,7 +4384,8 @@ data class GrinderCommands (
 	val select_preset: UByte? = null
 )
 
-/// What a connected grinder reports and accepts. Static per model.
+/// What a connected grinder reports and accepts. Static per model, except
+/// `commands`, which fills once the grinder's firmware is confirmed.
 @Serializable
 data class GrinderCapabilities (
 	/// What it says about its dial.
@@ -4525,6 +4563,27 @@ data class GrinderPickRow (
 	/// catalogue's exact aliases, so "Niche" finds the Niche Zero, but never
 	/// the "Niche Zero 2").
 	val lastShot: String? = null
+)
+
+/// One of the grinder's stored presets, as its preset export reported it
+/// (Motto 80: official README §10.1–10.2). Names are the user's own and are
+/// redacted from captures.
+@Serializable
+data class GrinderPreset (
+	/// The preset's id on the grinder (32 ASCII bytes).
+	val uid: String,
+	/// The preset's name, up to 32 UTF-8 bytes.
+	val name: String,
+	/// Its slot (0-based), as [`PresetSlot::Slot`] selects it.
+	val index: UByte,
+	/// The stored burr gap, μm.
+	val blade_gap: UShort,
+	/// The stored grinding speed, rpm.
+	val grind_rpm: UInt,
+	/// The stored bean-feeder speed, rpm.
+	val feed_rpm: UInt,
+	/// How many grinds the grinder has counted on this preset.
+	val total_grinds: Long
 )
 
 /// What the grinder is doing.
@@ -7839,6 +7898,71 @@ enum class GrinderLinkDeadReason(val string: String) {
 	/// Too many malformed frames in a row.
 	@SerialName("Malformed")
 	Malformed("Malformed"),
+	/// A setting write got no reply within 6.5 s. A late reply couldn't be
+	/// told from the answer to a new write, so the session ends.
+	@SerialName("WriteUnanswered")
+	WriteUnanswered("WriteUnanswered"),
+}
+
+/// Generated type representing the anonymous struct variant `GrindRpm` of the `GrinderWrite` Rust enum
+@Serializable
+data class GrinderWriteGrindRpmInner (
+	/// rpm.
+	val rpm: UInt
+)
+
+/// Generated type representing the anonymous struct variant `FeedRpm` of the `GrinderWrite` Rust enum
+@Serializable
+data class GrinderWriteFeedRpmInner (
+	/// rpm.
+	val rpm: UInt
+)
+
+/// Generated type representing the anonymous struct variant `Preset` of the `GrinderWrite` Rust enum
+@Serializable
+data class GrinderWritePresetInner (
+	/// Which.
+	val slot: PresetSlot
+)
+
+/// One setting write a grinder accepts, with its value.
+@Serializable
+sealed class GrinderWrite {
+	/// The grinding speed.
+	@Serializable
+	@SerialName("GrindRpm")
+	data class GrindRpm(val content: GrinderWriteGrindRpmInner): GrinderWrite()
+	/// The bean-feeder speed.
+	@Serializable
+	@SerialName("FeedRpm")
+	data class FeedRpm(val content: GrinderWriteFeedRpmInner): GrinderWrite()
+	/// The selected preset, or manual mode.
+	@Serializable
+	@SerialName("Preset")
+	data class Preset(val content: GrinderWritePresetInner): GrinderWrite()
+}
+
+/// Why a grinder rejected a write it received (Motto 80: the `error.code` of
+/// a `fail` reply, official README §11).
+@Serializable
+sealed class GrinderWriteError {
+	/// The value is outside the grinder's range (`OUT_OF_RANGE`).
+	@Serializable
+	@SerialName("OutOfRange")
+	object OutOfRange: GrinderWriteError()
+	/// The grinder can't take it now (`INVALID_STATE`: busy, or the data is
+	/// unavailable).
+	@Serializable
+	@SerialName("InvalidState")
+	object InvalidState: GrinderWriteError()
+	/// The grinder doesn't know the setting (`GENE_SETTING_KEY_UNSUPPORTED`).
+	@Serializable
+	@SerialName("KeyUnsupported")
+	object KeyUnsupported: GrinderWriteError()
+	/// Any other code, as sent (at most 80 bytes; empty when none came).
+	@Serializable
+	@SerialName("Other")
+	data class Other(val content: String): GrinderWriteError()
 }
 
 /// What the shell saw the user do. Every kind restarts the countdown the

@@ -8,8 +8,10 @@
 //! 2. subscribe to [`GrinderUuids::notify`], then
 //!    [`grinder_subscribed`](CremaCore::grinder_subscribed) and write its
 //!    `Command::WriteGrinder` bytes in order;
-//! 3. feed every notification as `Source::GrinderNotify`; the core's tick
-//!    drives the first-reading and silence deadlines;
+//! 3. feed every notification as `Source::GrinderNotify`, and write any
+//!    `Command::WriteGrinder` it returns (the preset export, once the grinder
+//!    is idle); the core's tick drives the first-reading, silence and reply
+//!    deadlines;
 //! 4. on `Event::GrinderLinkDead`, drop the link and reconnect (a fresh
 //!    driver); on `Event::GrinderUnsupported`, drop it and don't retry;
 //! 5. on any drop, [`disconnect_grinder`](CremaCore::disconnect_grinder).
@@ -463,6 +465,23 @@ impl CremaCore {
             None => return,
         };
         self.map_grinder_events(events, out);
+        self.request_preset_export(now_ms, out);
+    }
+
+    /// The preset export, once per connection, at `Ready` if the grinder is
+    /// idle, else at its first idle reading. Not while writes are held back
+    /// (a read-only mirror or a firmware flash): frames that never go out
+    /// would end the link 6.5 s later.
+    fn request_preset_export(&mut self, now_ms: u64, out: &mut CoreOutput) {
+        if self.is_read_only() || self.firmware_locks_writes() {
+            return;
+        }
+        let Some(driver) = &mut self.grinder.driver else {
+            return;
+        };
+        for data in driver.preset_export_writes(now_ms).unwrap_or_default() {
+            out.commands.push(Command::WriteGrinder { data });
+        }
     }
 
     pub(crate) fn tick_grinder(&mut self, now_ms: u64, out: &mut CoreOutput) {
@@ -512,6 +531,15 @@ impl CremaCore {
                     self.grinder.live = false;
                     out.events.push(Event::GrinderLinkDead { reason });
                     self.drive_follow(out);
+                }
+                GrinderEvent::WriteDone { write } => {
+                    out.events.push(Event::GrinderWriteDone { write });
+                }
+                GrinderEvent::WriteFailed { write, error } => {
+                    out.events.push(Event::GrinderWriteFailed { write, error });
+                }
+                GrinderEvent::Presets(presets) => {
+                    out.events.push(Event::GrinderPresets { presets });
                 }
                 // A driver event this core doesn't surface yet.
                 _ => {}

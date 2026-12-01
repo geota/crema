@@ -238,7 +238,10 @@ class GrinderBleManagerTest {
             override fun getExternalFilesDir(type: String?): java.io.File = dir
         }
         val statuses = CopyOnWriteArrayList<String>()
-        val r = rig(recorder = BleSessionRecorder(context), status = { statuses += it })
+        // Unanswered preset export: the capture holds only what is scripted
+        // (the test ends long before the 6.5 s reply deadline).
+        val fake = FakeGrinder().apply { answersPresetExport = false }
+        val r = rig(fake = fake, recorder = BleSessionRecorder(context), status = { statuses += it })
         connected(r)
         val t0 = r.fake.clock.get()
         r.fake.send(FakeGrinder.base(), seq = 1, atMs = t0 + 100)

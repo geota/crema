@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.filter
  * writes and streams the notifications a test scripts, framed the way the
  * grinder frames them at the default MTU (BOOKOO README §5: an 8-byte
  * header, 12 JSON bytes per 20-byte notification). Its clock is [clock];
- * each notification is stamped with it.
+ * each notification is stamped with it. It answers the core's preset export
+ * (README §10.2) as a grinder with no presets would, so the core's 6.5 s
+ * reply deadline never drops the link.
  */
 class FakeGrinder(
     /** The services discovery reports (the Motto's by default). */
@@ -37,6 +39,12 @@ class FakeGrinder(
     private val notifications = MutableSharedFlow<BleTransport.Notification>(extraBufferCapacity = 4096)
     @Volatile var subscribers = 0
         private set
+    /** Whether it answers the preset export (off: the request goes unanswered). */
+    @Volatile var answersPresetExport = true
+    /** The request being written, reassembled from its frames. */
+    private val request = ByteArrayOutputStream()
+    /** When the last scripted notification was stamped. */
+    @Volatile private var lastAtMs = clock.get()
 
     object Handle : BleTransport.DeviceHandle {
         override val name: String = NAME
@@ -64,6 +72,22 @@ class FakeGrinder(
         check(characteristic == UUID.fromString(RX)) { "write to $characteristic" }
         writes += data
         writeTypes += withoutResponse
+        answer(data)
+    }
+
+    /** Reassemble the app's request frames; answer a complete preset export. */
+    private fun answer(frame: ByteArray) {
+        if (frame.size <= 8) return
+        fun u16(i: Int) = (frame[i].toInt() and 0xFF) or ((frame[i + 1].toInt() and 0xFF) shl 8)
+        val total = u16(4)
+        if (u16(6) == 0) request.reset()
+        request.write(frame, 8, frame.size - 8)
+        if (request.size() != total) return
+        val message = request.toString(Charsets.UTF_8.name())
+        request.reset()
+        if (answersPresetExport && message.contains("\"grindPreset\"")) {
+            send(PRESETS_NONE, seq = 99, atMs = lastAtMs)
+        }
     }
     override suspend fun read(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): ByteArray = error("no reads")
     override fun discoveredServices(device: BleTransport.DeviceHandle): List<String> = services
@@ -77,6 +101,7 @@ class FakeGrinder(
     /** Send one message as the grinder would: 20-byte frames, all at [atMs].
      *  The frames at [lost] never arrive. */
     fun send(json: String, seq: Int = 1, atMs: Long = clock.get(), lost: Set<Int> = emptySet()) {
+        lastAtMs = atMs
         for ((i, frame) in frames(json.toByteArray(Charsets.UTF_8), seq).withIndex()) {
             if (i in lost) continue
             check(notifications.tryEmit(BleTransport.Notification(UUID.fromString(TX), frame, atMs)))
@@ -95,6 +120,8 @@ class FakeGrinder(
         const val TX = "4d543830-0003-4b80-8f00-424f4f4b4f4f"
         const val SERIAL = "SN0000000MT12355"
         const val SSID = "BK-WIFI"
+        /** The answer to the preset export: no presets stored. */
+        const val PRESETS_NONE = """{"response":{"grindPreset":{"result":"success","data":[]}}}"""
 
         fun frames(message: ByteArray, seq: Int, packet: Int = 20): List<ByteArray> {
             val cap = packet - 8

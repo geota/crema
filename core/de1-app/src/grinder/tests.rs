@@ -40,6 +40,40 @@ fn feed(core: &mut CremaCore, message: &str, now: u64) -> Vec<Event> {
         .collect()
 }
 
+/// The grinder's answer to the preset export: no presets stored.
+const PRESETS_NONE: &str = r#"{"response":{"grindPreset":{"result":"success","data":[]}}}"#;
+
+fn grinder_writes(out: &CoreOutput) -> Vec<&[u8]> {
+    out.commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteGrinder { data } => Some(data.as_slice()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Feed one message as 20-byte notifications at `now`, keeping the commands.
+fn feed_out(core: &mut CremaCore, message: &str, now: u64) -> CoreOutput {
+    let mut all = CoreOutput::default();
+    for f in encode(message.as_bytes(), 1, 20) {
+        let out = core.on_notification(Source::GrinderNotify, &f, now);
+        all.events.extend(out.events);
+        all.commands.extend(out.commands);
+    }
+    all
+}
+
+/// The logical message in a run of frames.
+fn message(frames: &[&[u8]]) -> String {
+    let mut r = bookoo_motto80::FrameReassembler::default();
+    let mut done = None;
+    for f in frames {
+        done = r.feed(f, 0).expect("valid");
+    }
+    String::from_utf8(done.expect("complete")).expect("utf8")
+}
+
 fn grinds(events: &[Event]) -> Vec<&GrindSession> {
     events
         .iter()
@@ -195,6 +229,8 @@ fn readings_flow_and_a_grind_is_detected() {
         panic!("{events:?}");
     };
     assert_eq!(reading.state, GrinderState::Idle);
+    // The grinder answers the preset export the core sent at Ready.
+    feed(&mut core, PRESETS_NONE, 350);
     let mut t = 500;
     while t <= 8_500 {
         assert!(grinds(&feed(&mut core, &period("GRINDING", 10), t)).is_empty());
@@ -628,4 +664,125 @@ fn a_discarded_shot_gives_its_grind_back() {
         after.source,
         de1_domain::shot_grinder::ObservationSource::AtShotStart
     );
+}
+
+#[test]
+fn the_preset_export_goes_out_once_idle_and_its_answer_is_an_event() {
+    let mut core = connected();
+    // Firmware known, but grinding at Ready: nothing yet.
+    assert!(grinder_writes(&feed_out(&mut core, &base(), 100)).is_empty());
+    let out = feed_out(&mut core, &period("GRINDING", 1), 200);
+    assert!(matches!(out.events[0], Event::GrinderReady { .. }));
+    assert!(grinder_writes(&out).is_empty());
+    // The first idle reading sends it, once.
+    let out = feed_out(&mut core, &period("IDLE", 2), 400);
+    assert_eq!(
+        message(&grinder_writes(&out)),
+        r#"{"request":{"grindPreset":{"op":"get","selector":{"type":"all"}}}}"#
+    );
+    assert!(grinder_writes(&feed_out(&mut core, &period("IDLE", 2), 600)).is_empty());
+    let reply = r#"{"response":{"grindPreset":{"result":"success","data":[{"uid":"5f2c8a0b9d6e4f31a7c2b8d4e1f6a903","name":"French Press","note":"","bladeGap":350,"feedingRpm":55,"grindRpm":600,"totalGrinds":27,"index":0}]}}}"#;
+    let events = feed(&mut core, reply, 800);
+    let [Event::GrinderPresets { presets }] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0].name, "French Press");
+    // Answered: the link outlives the reply deadline.
+    for t in (1_000..9_000).step_by(1_000) {
+        feed(&mut core, &period("IDLE", 2), t);
+    }
+    assert!(
+        core.on_tick(9_000)
+            .events
+            .iter()
+            .all(|e| !matches!(e, Event::GrinderLinkDead { .. }))
+    );
+}
+
+#[test]
+fn an_unanswered_export_keeps_the_link() {
+    let mut core = connected();
+    feed(&mut core, &base(), 100);
+    assert!(!grinder_writes(&feed_out(&mut core, &period("IDLE", 1), 200)).is_empty());
+    let mut events = Vec::new();
+    for t in (1_000..9_000).step_by(1_000) {
+        events.extend(feed(&mut core, &period("IDLE", 1), t));
+        events.extend(core.on_tick(t + 500).events);
+    }
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, Event::GrinderLinkDead { .. })),
+        "{events:?}"
+    );
+    // Not sent again, and the slot is free for a write.
+    assert!(grinder_writes(&feed_out(&mut core, &period("IDLE", 1), 9_100)).is_empty());
+    let driver = core.grinder.driver.as_mut().expect("driver");
+    assert!(driver.set_grind_rpm(1_200, 9_200).is_ok());
+}
+
+#[test]
+fn no_export_while_writes_are_held_back() {
+    let mut core = CremaCore::new();
+    core.set_read_only(true);
+    core.connect_grinder(NAME, &[]);
+    core.grinder_subscribed(20, 0);
+    feed(&mut core, &base(), 100);
+    assert!(grinder_writes(&feed_out(&mut core, &period("IDLE", 1), 200)).is_empty());
+    // Not sent and not used up: nothing waits for a reply.
+    let mut events = Vec::new();
+    for t in (1_000..8_000).step_by(1_000) {
+        events.extend(feed(&mut core, &period("IDLE", 1), t));
+    }
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, Event::GrinderLinkDead { .. }))
+    );
+    // A firmware flash holds it back too, and it goes out once the lock lifts.
+    let mut core = connected();
+    core.firmware_lock_override = true;
+    feed(&mut core, &base(), 100);
+    assert!(grinder_writes(&feed_out(&mut core, &period("IDLE", 1), 200)).is_empty());
+    core.firmware_lock_override = false;
+    assert!(!grinder_writes(&feed_out(&mut core, &period("IDLE", 1), 400)).is_empty());
+}
+
+#[test]
+fn write_replies_become_events() {
+    let mut core = connected();
+    feed(&mut core, &base(), 100);
+    feed(&mut core, &period("IDLE", 1), 200);
+    feed(&mut core, PRESETS_NONE, 300);
+    let driver = core.grinder.driver.as_mut().expect("driver");
+    driver.set_grind_rpm(1_200, 400).expect("sent");
+    let events = feed(
+        &mut core,
+        r#"{"response":{"geneSetting":{"result":"success","data":{"grindRpm":1200}}}}"#,
+        500,
+    );
+    assert_eq!(
+        events,
+        [Event::GrinderWriteDone {
+            write: de1_grinder::GrinderWrite::GrindRpm { rpm: 1_200 }
+        }]
+    );
+    let driver = core.grinder.driver.as_mut().expect("driver");
+    driver.set_feed_rpm(65, 600).expect("sent");
+    let events = feed(
+        &mut core,
+        r#"{"response":{"geneSetting":{"result":"fail","error":{"code":"INVALID_STATE"}}}}"#,
+        700,
+    );
+    assert_eq!(
+        events,
+        [Event::GrinderWriteFailed {
+            write: de1_grinder::GrinderWrite::FeedRpm { rpm: 65 },
+            error: de1_grinder::GrinderWriteError::InvalidState
+        }]
+    );
+    // The firmware is confirmed: the commands show.
+    let caps = core.grinder_capabilities().expect("caps");
+    assert_eq!(caps.commands.select_preset, Some(10));
 }

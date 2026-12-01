@@ -21,14 +21,35 @@
 //!   accepts any `periodInfo` object): a grinder reporting `grindRpm: 0` at
 //!   idle still becomes ready.
 //!
+//! Writes (`geneSetting` `set` for `grindRpm`, `feedingRpm` and
+//! `selectPreset`, official §8.1 and §8.4) follow Sabotage1's `configure`
+//! (`plugin.js:132-178`) and its reply handling (`:218-233`): one request in
+//! flight, only on confirmed firmware and only while `devState` is `IDLE`,
+//! values range-checked before anything is sent, success only when the reply
+//! echoes every key with the value sent (a `success` that doesn't is ignored),
+//! a `fail` ends the request with its `error.code` (truncated to 80 bytes),
+//! and no reply within 6.5 s ends the session, never retried in it: a reply
+//! has no request id (official §5.1 forbids matching by `sequence`), so a late
+//! one couldn't be told from the answer to a new request. `bladeGap` is never
+//! written: it doesn't move the burrs (official §8.1). The preset export
+//! (`grindPreset` `get` `all`, official §10.2) is the official request; no
+//! field driver sends it. It takes the same single slot, once per session,
+//! but a missing or unreadable answer only frees the slot after 6.5 s: the
+//! session goes on.
+//!
 //! Never read: Sofronio's driver (no licence) and GaggiMate's (CC BY-NC-SA).
 
 use de1_device::{FirmwareVersion, LinkVerdict, LinkWatch};
 use serde_json::{Map, Value};
 
-use crate::driver::{GrinderDiagnostics, GrinderEvent, GrinderLinkDeadReason, UnsupportedReason};
+use crate::capabilities::{GrinderCommands, GrinderRange};
+use crate::driver::{
+    GrinderDiagnostics, GrinderEvent, GrinderLinkDeadReason, GrinderWrite, GrinderWriteRefused,
+    UnsupportedReason,
+};
 use crate::reading::{
-    GrinderInfo, GrinderReading, GrinderSettings, GrinderState, ObservedSetting, PresetSlot,
+    GrinderInfo, GrinderPreset, GrinderReading, GrinderSettings, GrinderState, GrinderWriteError,
+    ObservedSetting, PresetSlot,
 };
 
 /// The grinder catalogue's id for the Motto 80 (`de1_domain::grinder_catalogue`).
@@ -84,6 +105,116 @@ const MAX_SERIAL_LEN: usize = 32;
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 /// [`MAX_SAFE_INTEGER`] as a float (exact: it is below 2^53).
 const MAX_SAFE_FLOAT: f64 = 9_007_199_254_740_991.0;
+/// No reply to a request within 6.5 s ends the session (Sabotage1's
+/// `configure` timer).
+pub const REPLY_TIMEOUT_MS: u64 = 6_500;
+/// Longest `error.code` kept from a `fail` reply (Sabotage1's
+/// `code.slice(0, 80)`).
+const MAX_ERROR_CODE_LEN: usize = 80;
+/// The settable ranges (official §8.1; Sabotage1's `limits`).
+const GRIND_RPM: (u32, u32) = (500, 1_500);
+const FEED_RPM: (u32, u32) = (10, 65);
+/// Preset slots the grinder keeps (official §10: up to 10, `selectPreset`
+/// 0–9; −1 is N mode).
+pub const PRESET_SLOTS: u8 = 10;
+/// Longest preset name, UTF-8 bytes (official §10.1).
+const MAX_PRESET_NAME_LEN: usize = 32;
+/// A preset `uid` is exactly 32 ASCII bytes (official §10.1).
+const PRESET_UID_LEN: usize = 32;
+/// The preset export, compact (official §10.2).
+const PRESET_EXPORT: &[u8] =
+    br#"{"request":{"grindPreset":{"op":"get","selector":{"type":"all"}}}}"#;
+
+/// A write's `geneSetting` key and value (official §8.1).
+fn wire(write: GrinderWrite) -> (&'static str, i64) {
+    match write {
+        GrinderWrite::GrindRpm { rpm } => ("grindRpm", i64::from(rpm)),
+        GrinderWrite::FeedRpm { rpm } => ("feedingRpm", i64::from(rpm)),
+        GrinderWrite::Preset { slot } => (
+            "selectPreset",
+            match slot {
+                PresetSlot::Manual => -1,
+                PresetSlot::Slot { index } => i64::from(index),
+            },
+        ),
+    }
+}
+
+/// Whether the grinder accepts this value (official §8.1).
+fn in_range(write: GrinderWrite) -> bool {
+    match write {
+        GrinderWrite::GrindRpm { rpm } => (GRIND_RPM.0..=GRIND_RPM.1).contains(&rpm),
+        GrinderWrite::FeedRpm { rpm } => (FEED_RPM.0..=FEED_RPM.1).contains(&rpm),
+        GrinderWrite::Preset { slot } => match slot {
+            PresetSlot::Manual => true,
+            PresetSlot::Slot { index } => index < PRESET_SLOTS,
+        },
+    }
+}
+
+/// One `geneSetting` `set` of one key, compact (official §8.4).
+fn set_request(key: &str, value: i64) -> Vec<u8> {
+    format!(r#"{{"request":{{"geneSetting":{{"op":"set","data":{{"{key}":{value}}}}}}}}}"#)
+        .into_bytes()
+}
+
+/// A `fail` reply's `error.code` (official §11).
+fn write_error(result: &Map<String, Value>) -> GrinderWriteError {
+    let code = result
+        .get("error")
+        .and_then(Value::as_object)
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match code {
+        "OUT_OF_RANGE" => GrinderWriteError::OutOfRange,
+        "INVALID_STATE" => GrinderWriteError::InvalidState,
+        "GENE_SETTING_KEY_UNSUPPORTED" => GrinderWriteError::KeyUnsupported,
+        other => GrinderWriteError::Other(truncated(other, MAX_ERROR_CODE_LEN).to_owned()),
+    }
+}
+
+/// One exported preset (official §10.1), or `None` when any field is
+/// missing, mistyped or out of range. `note` is ignored: the device keeps
+/// none.
+fn decode_preset(item: &Value) -> Option<GrinderPreset> {
+    let o = item.as_object()?;
+    let int = |key: &str, min: i64, max: i64| {
+        o.get(key)
+            .and_then(integer)
+            .filter(|v| (min..=max).contains(v))
+    };
+    let uid = o
+        .get("uid")?
+        .as_str()
+        .filter(|u| u.len() == PRESET_UID_LEN && u.is_ascii())?;
+    let name = o
+        .get("name")?
+        .as_str()
+        .filter(|n| n.len() <= MAX_PRESET_NAME_LEN)?;
+    Some(GrinderPreset {
+        uid: uid.to_owned(),
+        name: name.to_owned(),
+        index: u8::try_from(int("index", 0, i64::from(PRESET_SLOTS) - 1)?).ok()?,
+        blade_gap: u16::try_from(int("bladeGap", 0, 999)?).ok()?,
+        grind_rpm: u32::try_from(int("grindRpm", 500, 1_500)?).ok()?,
+        feed_rpm: u32::try_from(int("feedingRpm", 10, 65)?).ok()?,
+        total_grinds: u64::try_from(int("totalGrinds", 0, MAX_SAFE_INTEGER)?).ok()?,
+    })
+}
+
+/// The request waiting for its reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Write(GrinderWrite),
+    PresetExport,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    request: Request,
+    sent_at: u64,
+}
 
 /// Split one logical JSON message into fragment frames of at most
 /// `max_packet` bytes, every one carrying the same `seq` and total length
@@ -410,6 +541,16 @@ pub(crate) struct Motto80 {
     serial: Option<String>,
     stopped: bool,
     diagnostics: GrinderDiagnostics,
+    /// The packet size from [`connect_writes`](Self::connect_writes), for
+    /// requests.
+    max_packet: usize,
+    /// The latest reading's state: requests go out only at
+    /// [`GrinderState::Idle`].
+    state: Option<GrinderState>,
+    /// The one request in flight.
+    pending: Option<Pending>,
+    /// The preset export went out this session (it is never sent again).
+    exported: bool,
 }
 
 impl Motto80 {
@@ -426,7 +567,85 @@ impl Motto80 {
             serial: None,
             stopped: false,
             diagnostics: GrinderDiagnostics::default(),
+            max_packet: SAFE_PACKET,
+            state: None,
+            pending: None,
+            exported: false,
         }
+    }
+
+    /// The grinder reported a firmware that takes writes.
+    fn firmware_confirmed(&self) -> bool {
+        self.firmware.is_some_and(|v| v >= min_firmware())
+    }
+
+    /// What it accepts now: nothing until the firmware is confirmed.
+    pub(crate) fn commands(&self) -> GrinderCommands {
+        if !self.firmware_confirmed() {
+            return GrinderCommands::default();
+        }
+        GrinderCommands {
+            start_stop: false,
+            // `bladeGap` writes don't move the burrs (official §8.1).
+            set_setting: None,
+            set_grind_rpm: Some(GrinderRange {
+                min: GRIND_RPM.0,
+                max: GRIND_RPM.1,
+            }),
+            set_feed_rpm: Some(GrinderRange {
+                min: FEED_RPM.0,
+                max: FEED_RPM.1,
+            }),
+            select_preset: Some(PRESET_SLOTS),
+        }
+    }
+
+    /// Whether a request may go out now (Sabotage1's `configure` gates).
+    fn may_send(&self) -> Result<(), GrinderWriteRefused> {
+        if !self.firmware_confirmed() {
+            return Err(GrinderWriteRefused::FirmwareUnconfirmed);
+        }
+        if self.stopped || !self.handshake_sent {
+            return Err(GrinderWriteRefused::SessionEnded);
+        }
+        if self.pending.is_some() {
+            return Err(GrinderWriteRefused::Busy);
+        }
+        if self.state != Some(GrinderState::Idle) {
+            return Err(GrinderWriteRefused::NotIdle);
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, message: &[u8], request: Request, now_ms: u64) -> Vec<Vec<u8>> {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.pending = Some(Pending {
+            request,
+            sent_at: now_ms,
+        });
+        encode(message, seq, self.max_packet)
+    }
+
+    pub(crate) fn write(
+        &mut self,
+        write: GrinderWrite,
+        now_ms: u64,
+    ) -> Result<Vec<Vec<u8>>, GrinderWriteRefused> {
+        if !in_range(write) {
+            return Err(GrinderWriteRefused::OutOfRange);
+        }
+        self.may_send()?;
+        let (key, value) = wire(write);
+        Ok(self.send(&set_request(key, value), Request::Write(write), now_ms))
+    }
+
+    pub(crate) fn preset_export_writes(&mut self, now_ms: u64) -> Option<Vec<Vec<u8>>> {
+        if self.exported || self.may_send().is_err() {
+            return None;
+        }
+        self.exported = true;
+        Some(self.send(PRESET_EXPORT, Request::PresetExport, now_ms))
     }
 
     pub(crate) fn info(&self) -> GrinderInfo {
@@ -447,14 +666,39 @@ impl Motto80 {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
         self.handshake_sent = true;
+        self.max_packet = max_packet;
         self.link.start(now_ms);
         encode(HANDSHAKE, seq, max_packet)
     }
 
     fn stop(&mut self) {
         self.stopped = true;
+        self.pending = None;
         self.link.finish();
         self.reassembler = FrameReassembler::default();
+    }
+
+    /// The request in flight has waited 6.5 s. An unanswered write ends the
+    /// session. An unanswered preset export only frees the slot: no field
+    /// driver sends it, so a firmware that ignores it must not cost the link,
+    /// and a late `grindPreset` reply can't answer a `geneSetting` write
+    /// (replies are taken by business object). It is not sent again.
+    fn poll_reply(&mut self, now_ms: u64, events: &mut Vec<GrinderEvent>) {
+        let Some(pending) = self
+            .pending
+            .filter(|p| now_ms.saturating_sub(p.sent_at) >= REPLY_TIMEOUT_MS)
+        else {
+            return;
+        };
+        match pending.request {
+            Request::PresetExport => self.pending = None,
+            Request::Write(_) => {
+                self.stop();
+                events.push(GrinderEvent::LinkDead {
+                    reason: GrinderLinkDeadReason::WriteUnanswered,
+                });
+            }
+        }
     }
 
     fn poll_link(&mut self, now_ms: u64, events: &mut Vec<GrinderEvent>) {
@@ -473,6 +717,9 @@ impl Motto80 {
         if !self.stopped {
             self.poll_link(now_ms, &mut events);
         }
+        if !self.stopped {
+            self.poll_reply(now_ms, &mut events);
+        }
         events
     }
 
@@ -483,6 +730,10 @@ impl Motto80 {
             return events;
         }
         self.poll_link(now_ms, &mut events);
+        if !self.stopped {
+            // A reply after the deadline is never taken.
+            self.poll_reply(now_ms, &mut events);
+        }
         if self.stopped {
             return events;
         }
@@ -519,10 +770,80 @@ impl Motto80 {
                 self.diagnostics.unreadable_messages.saturating_add(1);
             return;
         };
-        // `response` is ignored: Crema sends no requests but the handshake.
-        let Some(broadcast) = document.get("broadcast").and_then(Value::as_object) else {
+        // Broadcasts first, then the reply (Sabotage1's order).
+        if let Some(broadcast) = document.get("broadcast").and_then(Value::as_object) {
+            self.on_broadcast(broadcast, now_ms, events);
+        }
+        if self.stopped {
+            return;
+        }
+        if let Some(response) = document.get("response").and_then(Value::as_object) {
+            self.on_response(response, events);
+        }
+    }
+
+    /// A reply under the pending request's business object (official §6.2).
+    /// Anything else (no request in flight, another object) is ignored.
+    fn on_response(&mut self, response: &Map<String, Value>, events: &mut Vec<GrinderEvent>) {
+        let Some(pending) = self.pending else {
             return;
         };
+        let object = match pending.request {
+            Request::Write(_) => "geneSetting",
+            Request::PresetExport => "grindPreset",
+        };
+        let Some(result) = response.get(object).and_then(Value::as_object) else {
+            return;
+        };
+        let outcome = result.get("result").and_then(Value::as_str);
+        match (pending.request, outcome) {
+            (Request::Write(write), Some("fail")) => {
+                self.pending = None;
+                events.push(GrinderEvent::WriteFailed {
+                    write,
+                    error: write_error(result),
+                });
+            }
+            (Request::Write(write), Some("success")) => {
+                let (key, value) = wire(write);
+                let echoed = result
+                    .get("data")
+                    .and_then(Value::as_object)
+                    .and_then(|data| data.get(key))
+                    .and_then(integer)
+                    == Some(value);
+                // Not an echo of what was sent: not this request's answer.
+                if echoed {
+                    self.pending = None;
+                    events.push(GrinderEvent::WriteDone { write });
+                }
+            }
+            // A failed export is not retried this session.
+            (Request::PresetExport, Some("fail")) => self.pending = None,
+            (Request::PresetExport, Some("success")) => {
+                self.pending = None;
+                // Unreadable presets: the export is over, the session goes on.
+                let Some(items) = result.get("data").and_then(Value::as_array) else {
+                    self.diagnostics.unreadable_messages =
+                        self.diagnostics.unreadable_messages.saturating_add(1);
+                    return;
+                };
+                let presets: Vec<GrinderPreset> = items.iter().filter_map(decode_preset).collect();
+                let dropped = u32::try_from(items.len() - presets.len()).unwrap_or(u32::MAX);
+                self.diagnostics.out_of_range_fields =
+                    self.diagnostics.out_of_range_fields.saturating_add(dropped);
+                events.push(GrinderEvent::Presets(presets));
+            }
+            _ => {}
+        }
+    }
+
+    fn on_broadcast(
+        &mut self,
+        broadcast: &Map<String, Value>,
+        now_ms: u64,
+        events: &mut Vec<GrinderEvent>,
+    ) {
         if let Some(base) = broadcast.get("baseInfo").and_then(Value::as_object) {
             let before = self.info();
             if let Some(version) = base
@@ -565,6 +886,7 @@ impl Motto80 {
                     if self.link.seen(now_ms) {
                         events.push(GrinderEvent::Ready { info: self.info() });
                     }
+                    self.state = Some(reading.state);
                     events.push(GrinderEvent::Reading(reading));
                 }
                 None => {
@@ -588,7 +910,8 @@ impl Motto80 {
 ///   notifications, 105 a second, which would crowd the DE1's bytes out of
 ///   the rolling buffer). Replay reassembles it the same way.
 /// - Any `snCode` is rewritten to `"REDACTED"` and any `wifiName` to `null`,
-///   wherever they appear, before anything is recorded.
+///   wherever they appear, and every `name` inside a `grindPreset` (the
+///   user's preset names) to `"REDACTED"`, before anything is recorded.
 /// - A message that is only `periodInfo` and repeats the last one recorded is
 ///   kept at most once a second (the 5 s silence watchdog still sees it).
 /// - A fragment that never became part of a complete, readable message (bad,
@@ -629,8 +952,26 @@ fn redact_base_info(object: &mut Map<String, Value>) {
     }
 }
 
+/// Rewrite every `name` at any depth inside a `grindPreset` (preset names).
+fn redact_preset_names(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, item) in object.iter_mut() {
+                if key == "name" {
+                    *item = Value::String("REDACTED".to_owned());
+                } else {
+                    redact_preset_names(item);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_preset_names),
+        _ => {}
+    }
+}
+
 /// Rewrite private fields anywhere in `value`: `snCode` and `wifiName` at
-/// any depth, and a `baseInfo` by its allow-list. Returns whether it changed.
+/// any depth, a `baseInfo` by its allow-list, and preset names in a
+/// `grindPreset`. Returns whether it changed.
 fn redact(value: &mut Value) -> bool {
     let mut changed = false;
     match value {
@@ -646,6 +987,10 @@ fn redact(value: &mut Value) -> bool {
                     changed = true;
                 } else if key == "wifiName" {
                     *item = Value::Null;
+                    changed = true;
+                } else if key == "grindPreset" {
+                    redact_preset_names(item);
+                    redact(item);
                     changed = true;
                 } else {
                     changed |= redact(item);

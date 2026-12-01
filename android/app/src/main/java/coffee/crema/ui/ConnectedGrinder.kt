@@ -87,6 +87,7 @@ object GrinderMessages {
                 "The grinder didn't answer. Close the BOOKOO app, turn the grinder off and on, and try again."
             GrinderLinkDeadReason.Silent -> "The grinder stopped answering. Reconnecting…"
             GrinderLinkDeadReason.Malformed -> "The grinder sent data Crema can't read. Reconnecting…"
+            GrinderLinkDeadReason.WriteUnanswered -> "The grinder didn't answer a request. Reconnecting…"
         }
         return withRestartHint(base, earlyDrops)
     }
