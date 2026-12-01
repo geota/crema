@@ -2405,6 +2405,13 @@ data class EventSawSuppressedUntaredCupInner (
 	val weight_g: Float
 )
 
+/// Generated type representing the anonymous struct variant `ScaleTimerUnresponsive` of the `Event` Rust enum
+@Serializable
+data class EventScaleTimerUnresponsiveInner (
+	/// Which check failed.
+	val stage: ScaleTimerStage
+)
+
 /// Generated type representing the anonymous struct variant `ScaleButtonPressed` of the `Event` Rust enum
 @Serializable
 data class EventScaleButtonPressedInner (
@@ -2982,6 +2989,14 @@ sealed class Event {
 	@Serializable
 	@SerialName("TareRefusedMidShot")
 	object TareRefusedMidShot: Event()
+	/// The scale's timer did not follow Crema's timer commands this shot
+	/// (#654): a Bookoo ignores a reset while its timer runs, and a Mini
+	/// outside Timer mode ignores them all. Diagnostic only; the shells log
+	/// it. Emitted at most once per stage per shot, never on a read-only
+	/// mirror or for a shot first seen mid-pour.
+	@Serializable
+	@SerialName("ScaleTimerUnresponsive")
+	data class ScaleTimerUnresponsive(val content: EventScaleTimerUnresponsiveInner): Event()
 	/// The user pressed a button on the scale itself (today only the
 	/// Skale II's button characteristic). Surfaced for the shells to log or
 	/// map to an action; de1app likewise subscribes and logs the press
@@ -8895,6 +8910,21 @@ enum class ScaleRefusal(val string: String) {
 	/// "Step must fit between Lowest and Highest".
 	@SerialName("stepTooLarge")
 	StepTooLarge("stepTooLarge"),
+}
+
+/// Which check [`Event::ScaleTimerUnresponsive`] reports.
+@Serializable
+enum class ScaleTimerStage(val string: String) {
+	/// The first reading at least 1 s after the shot-start reset, before
+	/// the timer was started, still showed a non-zero timer. Nothing more
+	/// was sent.
+	@SerialName("AfterReset")
+	AfterReset("AfterReset"),
+	/// The first reading at least 1 s after the shot's timer start showed
+	/// the timer not running (at 0, or not past its value at the start).
+	/// Crema sent stop, reset and start once more.
+	@SerialName("AfterStart")
+	AfterStart("AfterStart"),
 }
 
 /// What the schedule asks for now.

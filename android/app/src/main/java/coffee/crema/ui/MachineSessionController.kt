@@ -17,6 +17,7 @@ import coffee.crema.core.MaintenancePhase
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.ProfileSyncOutput
 import coffee.crema.core.ProfileSyncStatus
+import coffee.crema.core.ScaleTimerStage
 import coffee.crema.core.ShotDisposition
 import coffee.crema.core.StartPhase
 import coffee.crema.core.StartRefusal
@@ -371,6 +372,13 @@ internal class MachineSessionController(
             // Project into UI state: the mode chips + steam / hot-water
             // timers read the machine's own targets (web de1ShotSettings parity).
             updateUi { it.copy(de1ShotSettings = event.content) }
+        }
+        lane.on<Event.ScaleTimerUnresponsive> { event ->
+            // Diagnostic (#654): the scale's timer didn't follow the shot.
+            appendLog(
+                if (event.content.stage == ScaleTimerStage.AfterReset) "Scale timer did not reset"
+                else "Scale timer did not start: restarted it",
+            )
         }
         lane.on<Event.SawAutoZeroed> { event ->
             val w = fmt("%.0f", event.content.offset_g)

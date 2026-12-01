@@ -36,7 +36,7 @@ import type {
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import type { GrinderProblem } from '#lib/ble/grinder.js';
 import { StopReason, SubState } from '#lib/core/crema-core.js';
-import { MaintenanceFailure, ScaleLinkDeadReason } from '#lib/core/crema-core.js';
+import { MaintenanceFailure, ScaleLinkDeadReason, ScaleTimerStage } from '#lib/core/crema-core.js';
 import type { De1State, De1Diagnostics } from '#lib/ble/de1.js';
 import { EMPTY_DE1_DIAGNOSTICS } from '#lib/ble/de1.js';
 import type { ScaleState } from '#lib/ble/scale.js';
@@ -1327,6 +1327,17 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return {
 				...snapshot,
 				eventLog: appendLog(snapshot.eventLog, 'Tare refused — a shot is pouring')
+			};
+		case 'ScaleTimerUnresponsive':
+			// Diagnostic (#654): the scale's timer didn't follow the shot.
+			return {
+				...snapshot,
+				eventLog: appendLog(
+					snapshot.eventLog,
+					event.content.stage === ScaleTimerStage.AfterReset
+						? 'Scale timer did not reset'
+						: 'Scale timer did not start: restarted it'
+				)
 			};
 		case 'ScaleButtonPressed':
 			// Logged like de1app (bluetooth.tcl:2825-2828) — no hard-wired

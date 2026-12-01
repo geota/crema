@@ -51,6 +51,18 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   it went. Never in the background. On Android the log is what Copy
   diagnostics gives; on web, this session's event log. Android and web.
 
+### Fixed
+
+- **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
+  Crema sent "tare and start" after every tare, which in Auto starts the
+  scale's extraction on an empty cup. Now a Mini in Auto gets a plain tare,
+  and "tare and start" only when that tare didn't zero the scale (firmware
+  1.4.2 and later). An Ultra gets it only right after it reported its
+  automatic run stopped. The scale's timer is stopped before each reset (the
+  scale ignored the reset while it ran), and if it doesn't start with the
+  shot Crema restarts it once and notes it in the event log (#654). Android
+  and web.
+
 ## [0.13.0] — 2026-11-27
 
 • The grinder in Devices and the rail, opt-in (beta).

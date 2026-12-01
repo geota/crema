@@ -146,7 +146,7 @@
 //! 0x04 TIMER_START            start the timer
 //! 0x05 TIMER_STOP             stop the timer
 //! 0x06 TIMER_RESET            reset the timer
-//! 0x07 TARE_AND_START         tare and start (sent instead of 0x01 in Auto)
+//! 0x07 TARE_AND_START         tare and start (Auto done only; see the const)
 //! 0x08 set_flow_smoothing    flow smoothing on/off, p1 = 0|1
 //! 0x0A QUERY_SERIAL           query serial number (scale replies 03 0c …)
 //! 0x0B set_auto_stop_mode     auto-stop, Mini / Ultra <= V3.1.2 format
@@ -218,10 +218,18 @@ pub const TIMER_STOP: [u8; 6] = command(0x05, 0x00, 0x00);
 pub const TIMER_RESET: [u8; 6] = command(0x06, 0x00, 0x00);
 /// Command `0x07`: tare and start (the doc's "recommend" tare).
 ///
-/// [`BookooScale::tare_frames`] adds it to [`TARE`] only where the scale may be
-/// in automatic *done*, the one documented state where `0x01` is ignored but
-/// `0x07` tares (Mini ≥ V1.4.2, Ultra ≥ V4.0.0). What `0x07` does in Auto, per
-/// the doc:
+/// Sent only where the scale is, or may be, in automatic *done*, the one
+/// documented state where `0x01` is ignored but `0x07` tares (Mini ≥ V1.4.2,
+/// Ultra ≥ V4.0.0), because in Auto *ready* it starts the scale's own
+/// extraction (#654):
+///
+/// - **Ultra:** [`BookooScale::tare_frames`] puts it before [`TARE`] on a
+///   *fresh* done only — a Stopped event with nothing newer since.
+/// - **Mini in Auto:** never in the tare itself. The phase is unknown, so the
+///   core sends [`TARE`] and, only when that does not zero the scale,
+///   [`BookooScale::tare_fallback_frame`] once.
+///
+/// What `0x07` does in Auto, per the doc:
 ///
 /// - **Mini V1.0.0–V1.0.1:** nothing in Auto (ready or done).
 /// - **Mini V1.0.2–V1.4.1:** in Auto *ready*, starts the extraction at once;
@@ -827,31 +835,76 @@ impl BookooScale {
         self.firmware
     }
 
-    /// The frames for one tare, in order. The aim is a tare that lands in
-    /// every documented state (owner decision 2026-11-24, refined in the #571
-    /// review): `0x01` tares everywhere except automatic running and done,
-    /// and `0x07` tares in done only (Mini ≥ V1.4.2, Ultra ≥ V4.0.0; see
-    /// [`TARE_AND_START`]).
+    /// The frames for one tare, in order, recorded as sent. `0x01` tares
+    /// everywhere except automatic running and done; `0x07` tares in done
+    /// only (Mini ≥ V1.4.2, Ultra ≥ V4.0.0) and starts an extraction in ready
+    /// (see [`TARE_AND_START`]), so it goes out only where done is known
+    /// (#654, refining the owner decision of 2026-11-24 and the #571 review):
     ///
-    /// - **Ultra, by the phase its `03 0D` events report:** ready → `01`;
-    ///   done → `07` then `01` (`07` tares done and leaves it, then `01`
-    ///   tares the idle that follows — or the weight mode or manual submode
-    ///   of a stale phase); idle, running or unknown → `01`.
-    /// - **Mini in Auto** (its `03 0e` index; the phase is unknown): `01`
-    ///   then `07`. `01` tares in ready; in done it is ignored and `07` tares
-    ///   on V1.4.2+.
-    /// - **Anything else** (another mode, firmware unknown): `01`.
+    /// - **Ultra ≥ V4.0.0 on a fresh done** (a Stopped event on this link with
+    ///   no later `03 0D` event, no settings reply with a new mode index, no
+    ///   reconnect and no `0x07` since): `07` then `01`. `07` tares done and
+    ///   leaves it, so sending it clears the phase; `01` tares the idle that
+    ///   follows.
+    /// - **Everything else** (an Ultra in any other phase or on older
+    ///   firmware, a Mini in any mode, firmware unknown): `01`. A Mini in Auto
+    ///   may be in done, where `01` is ignored; the core watches for the
+    ///   landing and sends [`tare_fallback_frame`](Self::tare_fallback_frame)
+    ///   when it does not land.
+    pub fn tare_frames(&mut self) -> &'static [[u8; 6]] {
+        let frames = self.tare_plan();
+        if frames.len() > 1 {
+            // `07` leaves done: the phase is no longer fresh.
+            self.auto_phase = None;
+        }
+        frames
+    }
+
+    /// The frames [`tare_frames`](Self::tare_frames) would send, without
+    /// recording them as sent.
     #[must_use]
-    pub fn tare_frames(&self) -> &'static [[u8; 6]] {
+    pub(crate) fn tare_plan(&self) -> &'static [[u8; 6]] {
         const PLAIN: [[u8; 6]; 1] = [TARE];
         const ULTRA_DONE: [[u8; 6]; 2] = [TARE_AND_START, TARE];
-        const MINI_AUTO: [[u8; 6]; 2] = [TARE, TARE_AND_START];
-        match self.firmware.and_then(BookooFirmware::model) {
-            Some(BookooModel::Ultra) if self.auto_phase == Some(AutoPhase::Done) => &ULTRA_DONE,
-            Some(BookooModel::Mini) if self.active_mode == Some(BookooMode::Auto.index()) => {
-                &MINI_AUTO
+        match self.firmware {
+            Some(fw)
+                if fw.model() == Some(BookooModel::Ultra)
+                    && fw.0 >= ULTRA_V4_0_0
+                    && self.auto_phase == Some(AutoPhase::Done) =>
+            {
+                &ULTRA_DONE
             }
             _ => &PLAIN,
+        }
+    }
+
+    /// The frame to send, once, when a tare did not zero the scale: `0x07`
+    /// for a Mini in Auto on firmware ≥ V1.4.2, where the `0x01` was ignored
+    /// because the scale was in Auto *done* and `0x07` tares it there and
+    /// returns it to ready without starting. `None` everywhere else: older
+    /// Minis never tare with `0x07` in done, an Ultra gets `0x07` up front
+    /// only on a fresh done ([`tare_frames`](Self::tare_frames)), and other
+    /// modes tare with `0x01`.
+    #[must_use]
+    pub fn tare_fallback_frame(&self) -> Option<[u8; 6]> {
+        let fw = self.firmware?;
+        (fw.model() == Some(BookooModel::Mini)
+            && fw.0 >= MINI_V1_4_2
+            && self.active_mode == Some(BookooMode::Auto.index()))
+        .then_some(TARE_AND_START)
+    }
+
+    /// Whether the scale's timer is known to follow `0x04`–`0x06`, so the
+    /// core can check that it started (#654): an Ultra in any mode (Crema
+    /// can't read its mode), and a Mini whose reported mode is Timer (its
+    /// timer ignores the commands in Flow-Rate and Auto). Not while the
+    /// firmware, or a Mini's mode, is unknown.
+    #[must_use]
+    pub fn timer_follows_commands(&self) -> bool {
+        match self.firmware.and_then(BookooFirmware::model) {
+            Some(BookooModel::Ultra) => true,
+            Some(BookooModel::Mini) => self.active_mode == Some(BookooMode::Timer.index()),
+            None => false,
         }
     }
 
@@ -1804,38 +1857,68 @@ mod tests {
     }
 
     #[test]
-    fn a_mini_tares_with_tare_then_tare_and_start_in_auto_and_tare_elsewhere() {
+    fn a_mini_in_auto_tares_with_tare_alone() {
         let tare = hex6("030a01000008");
-        let tare_and_start = hex6("030a0700000e");
-        // Mode unknown, Flow-Rate, Timer: 01.
-        for mode in [None, Some(0), Some(1)] {
-            assert_eq!(
-                bookoo_with(Some(143), mode).tare_frames(),
-                &[tare],
-                "mode {mode:?}"
-            );
-        }
-        // A Mini in Auto (index 2), phase unknown: 01 (ready) then 07 (done,
-        // V1.4.2+). The same on older Minis, where 07 in done is ignored.
+        // Every mode, known or not, on every Mini: 01 alone. In Auto the
+        // phase is unknown, and 07 would start an extraction in ready (#654);
+        // the core sends the fallback only when the 01 did not land.
         for fw in [100, 101, 141, 142, 143] {
-            assert_eq!(
-                bookoo_with(Some(fw), Some(2)).tare_frames(),
-                &[tare, tare_and_start],
-                "fw {fw}"
-            );
+            for mode in [None, Some(0), Some(1), Some(2)] {
+                assert_eq!(
+                    bookoo_with(Some(fw), mode).tare_frames(),
+                    &[tare],
+                    "fw {fw}, mode {mode:?}"
+                );
+            }
         }
-        // Index 2 means Auto only on a Mini: not with the firmware unknown,
-        // and not on an Ultra, whose modes the index doesn't describe.
+        // And with the firmware unknown, or on an Ultra.
         for fw in [None, Some(312), Some(403)] {
             assert_eq!(bookoo_with(fw, Some(2)).tare_frames(), &[tare], "fw {fw:?}");
         }
-        // Leaving Auto goes back to 01.
+    }
+
+    #[test]
+    fn the_tare_fallback_is_tare_and_start_only_for_a_mini_in_auto_from_1_4_2() {
+        let tare_and_start = hex6("030a0700000e");
+        // A Mini in Auto (index 2) on V1.4.2 and later: 07, which tares done.
+        for fw in [142, 143, 150] {
+            assert_eq!(
+                bookoo_with(Some(fw), Some(2)).tare_fallback_frame(),
+                Some(tare_and_start),
+                "fw {fw}"
+            );
+        }
+        // Older Minis ignore 07 in done: no fallback.
+        for fw in [100, 101, 102, 141] {
+            assert_eq!(
+                bookoo_with(Some(fw), Some(2)).tare_fallback_frame(),
+                None,
+                "fw {fw}"
+            );
+        }
+        // Another mode, or the mode unknown: 01 tares, no fallback.
+        for mode in [None, Some(0), Some(1)] {
+            assert_eq!(
+                bookoo_with(Some(143), mode).tare_fallback_frame(),
+                None,
+                "mode {mode:?}"
+            );
+        }
+        // Never with the firmware unknown, nor on an Ultra, whatever its phase.
+        assert_eq!(bookoo_with(None, Some(2)).tare_fallback_frame(), None);
+        for fw in [312, 400, 403] {
+            let mut ultra = bookoo_with(Some(fw), Some(2));
+            assert_eq!(ultra.tare_fallback_frame(), None, "fw {fw}");
+            ultra.absorb_frame(&auto_event(0));
+            assert_eq!(ultra.tare_fallback_frame(), None, "fw {fw}: done");
+        }
+        // Leaving Auto drops the fallback.
         let mut scale = bookoo_with(Some(143), Some(2));
         scale.absorb(&CommandResponse::Settings {
             active_mode: 1,
             enabled_modes: 0b010,
         });
-        assert_eq!(scale.tare_frames(), &[tare]);
+        assert_eq!(scale.tare_fallback_frame(), None);
     }
 
     /// An Ultra `03 0D` automatic-mode event frame for event byte `event`.
@@ -1888,7 +1971,7 @@ mod tests {
     fn an_ultra_tares_by_the_phase_its_events_report() {
         let tare = hex6("030a01000008");
         let tare_and_start = hex6("030a0700000e");
-        for fw in [324, 400, 403] {
+        for fw in [400, 403] {
             let mut ultra = bookoo_with(Some(fw), None);
             assert_eq!(ultra.tare_frames(), &[tare], "fw {fw}: phase unknown");
             for (event, expected, phase) in [
@@ -1903,11 +1986,71 @@ mod tests {
                 assert_eq!(ultra.tare_frames(), expected, "fw {fw}: {phase}");
             }
         }
+        // Before V4.0.0 the doc doesn't say 07 tares done: 01 alone.
+        for fw in [312, 324] {
+            let mut ultra = bookoo_with(Some(fw), None);
+            ultra.absorb_frame(&auto_event(0));
+            assert_eq!(ultra.tare_frames(), &[tare], "fw {fw}: done");
+        }
         // The same events on a Mini don't move its tare: it never sends them,
         // and its Auto comes from the mode index.
         let mut mini = bookoo_with(Some(143), Some(1));
         mini.absorb_frame(&auto_event(0));
         assert_eq!(mini.tare_frames(), &[tare]);
+    }
+
+    #[test]
+    fn a_stale_done_tares_with_tare_alone() {
+        let tare = hex6("030a01000008");
+        // Any 03 0D event after the Stopped one makes the done stale.
+        for later in [0x01, 0x02, 0x03, 0x04] {
+            let mut ultra = bookoo_with(Some(403), None);
+            ultra.absorb_frame(&auto_event(0));
+            ultra.absorb_frame(&auto_event(later));
+            assert_eq!(ultra.tare_frames(), &[tare], "event {later:02x} after done");
+        }
+        // A reconnect starts a new link with no phase.
+        let mut ultra = bookoo_with(Some(403), None);
+        ultra.absorb_frame(&auto_event(0));
+        ultra = bookoo_with(Some(403), None);
+        assert_eq!(ultra.tare_frames(), &[tare], "reconnected");
+        // A Stopped event again is fresh again.
+        ultra.absorb_frame(&auto_event(0));
+        assert_eq!(ultra.tare_frames().len(), 2);
+    }
+
+    #[test]
+    fn tare_and_start_clears_the_done_phase() {
+        let tare = hex6("030a01000008");
+        let tare_and_start = hex6("030a0700000e");
+        let mut ultra = bookoo_with(Some(403), None);
+        ultra.absorb_frame(&auto_event(0));
+        // The plan doesn't consume the phase; sending the tare does.
+        assert_eq!(ultra.tare_plan(), &[tare_and_start, tare]);
+        assert_eq!(ultra.tare_frames(), &[tare_and_start, tare]);
+        // 07 left done: the next tare is 01 alone, until a new Stopped event.
+        assert_eq!(ultra.tare_frames(), &[tare]);
+        assert_eq!(ultra.tare_frames(), &[tare]);
+        ultra.absorb_frame(&auto_event(0));
+        assert_eq!(ultra.tare_frames(), &[tare_and_start, tare]);
+    }
+
+    #[test]
+    fn the_timer_check_runs_on_an_ultra_and_a_mini_in_timer_mode() {
+        for fw in [312, 400, 403] {
+            assert!(
+                bookoo_with(Some(fw), None).timer_follows_commands(),
+                "fw {fw}"
+            );
+        }
+        assert!(bookoo_with(Some(143), Some(1)).timer_follows_commands());
+        for mode in [None, Some(0), Some(2)] {
+            assert!(
+                !bookoo_with(Some(143), mode).timer_follows_commands(),
+                "mini mode {mode:?}"
+            );
+        }
+        assert!(!bookoo_with(None, Some(1)).timer_follows_commands());
     }
 
     #[test]
@@ -1917,13 +2060,13 @@ mod tests {
         // stale, so the tare goes back to 01 alone.
         let mut ultra = bookoo_with(Some(403), Some(1));
         ultra.absorb_frame(&auto_event(0));
-        assert_eq!(ultra.tare_frames().len(), 2);
+        assert_eq!(ultra.tare_plan().len(), 2);
         // The same index again changes nothing.
         ultra.absorb(&CommandResponse::Settings {
             active_mode: 1,
             enabled_modes: 0b111,
         });
-        assert_eq!(ultra.tare_frames().len(), 2);
+        assert_eq!(ultra.tare_plan().len(), 2);
         ultra.absorb(&CommandResponse::Settings {
             active_mode: 0,
             enabled_modes: 0b111,

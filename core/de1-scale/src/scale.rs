@@ -1618,16 +1618,44 @@ impl Scale {
     /// twice to a Decent Scale that may drop commands (see
     /// [`DecentScale::drops_commands`](decent_scale::DecentScale::drops_commands);
     /// the copy is the same frame, so the tare counter advances once). A
-    /// Bookoo's tare is one or two frames by mode and phase
-    /// ([`bookoo::BookooScale::tare_frames`]). Empty when the scale has no
-    /// tare write.
+    /// Bookoo's tare is one or two frames by model and phase, recorded as
+    /// sent ([`bookoo::BookooScale::tare_frames`]). Empty when the scale has
+    /// no tare write.
     pub fn tare_writes(&mut self) -> Vec<Vec<u8>> {
-        if let Inner::Bookoo(state) = &self.inner {
+        if let Inner::Bookoo(state) = &mut self.inner {
             return state.tare_frames().iter().map(|f| f.to_vec()).collect();
         }
         let copies = self.command_copies();
         self.tare()
             .map_or_else(Vec::new, |frame| vec![frame; copies])
+    }
+
+    /// The writes to send, once, after a [`tare_writes`](Self::tare_writes)
+    /// that did not zero the scale: a Bookoo Mini in Auto on V1.4.2 or later
+    /// gets `0x07`, which tares the Auto *done* state its `0x01` was ignored
+    /// in ([`bookoo::BookooScale::tare_fallback_frame`], #654). Empty for
+    /// every other scale, mode and firmware.
+    #[must_use]
+    pub fn tare_fallback_writes(&self) -> Vec<Vec<u8>> {
+        match &self.inner {
+            Inner::Bookoo(state) => state
+                .tare_fallback_frame()
+                .map(|f| vec![f.to_vec()])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the core should check that this scale's timer started after
+    /// a start command (#654): a Bookoo whose timer is known to follow the
+    /// commands ([`bookoo::BookooScale::timer_follows_commands`]). `false`
+    /// for every other scale.
+    #[must_use]
+    pub fn checks_timer(&self) -> bool {
+        match &self.inner {
+            Inner::Bookoo(state) => state.timer_follows_commands(),
+            _ => false,
+        }
     }
 
     /// The writes for one timer command: [`timer`](Self::timer)'s frame
@@ -1636,13 +1664,22 @@ impl Scale {
     /// start/reset frame, as both de1app (`bluetooth.tcl:100-101`) and
     /// reaprime (`difluid_scale.dart:221-233`) do, so the on-scale timer is
     /// left reset rather than stopped (cohort review 2026-10-25, scales
-    /// appendix F-12). Empty when the scale has no such command.
+    /// appendix F-12). A Bookoo reset is preceded by a stop: the scale
+    /// ignores `0x06` while its timer runs (#654). Empty when the scale has
+    /// no such command.
     #[must_use]
     pub fn timer_writes(&self, command: TimerCommand) -> Vec<Vec<u8>> {
         let Some(frame) = self.timer(command) else {
             return Vec::new();
         };
-        let mut writes = vec![frame; self.command_copies()];
+        let mut writes = Vec::new();
+        if matches!(
+            (&self.inner, command),
+            (Inner::Bookoo(_), TimerCommand::Reset)
+        ) {
+            writes.push(bookoo::TIMER_STOP.to_vec());
+        }
+        writes.extend(std::iter::repeat_n(frame, self.command_copies()));
         if matches!(
             (&self.inner, command),
             (Inner::Difluid { .. }, TimerCommand::Stop)
@@ -1691,9 +1728,9 @@ impl Scale {
     /// reading without any BLE write. Every other scale returns the wire
     /// bytes the shell should write to [`ScaleUuids::command_write`].
     ///
-    /// A Bookoo in its automatic mode tares with two frames; this returns the
-    /// first. Send a tare with [`tare_writes`](Self::tare_writes), as Crema
-    /// does everywhere.
+    /// A Bookoo Ultra on a fresh automatic *done* tares with two frames; this
+    /// returns the first without recording it as sent. Send a tare with
+    /// [`tare_writes`](Self::tare_writes), as Crema does everywhere.
     pub fn tare(&mut self) -> Option<Vec<u8>> {
         Some(match &mut self.inner {
             Inner::Decent(state) => state.next_tare().to_vec(),
@@ -1701,7 +1738,7 @@ impl Scale {
             Inner::Felicita => vec![felicita::TARE],
             // The first of the per-phase frames; `tare_writes` sends them
             // all — see `bookoo::BookooScale::tare_frames`.
-            Inner::Bookoo(state) => state.tare_frames()[0].to_vec(),
+            Inner::Bookoo(state) => state.tare_plan()[0].to_vec(),
             Inner::AcaiaGen1(_) | Inner::AcaiaPyxis(_) => acaia::TARE.to_vec(),
             Inner::AtomheartEclair => atomheart_eclair::TARE.to_vec(),
             Inner::EurekaPrecisa | Inner::SoloBarista => eureka_precisa::TARE.to_vec(),
@@ -2299,11 +2336,18 @@ mod tests {
         let mut ultra = bookoo_on(403);
         // On the command characteristic: done -> 07 then 01.
         ultra.absorb_command_notification(&event(0));
-        assert_eq!(ultra.tare_writes(), vec![tare_and_start, tare.clone()]);
-        // On the weight characteristic (not a weight frame): exit done.
-        assert_eq!(ultra.parse_reading(&event(4)), None);
+        assert_eq!(
+            ultra.tare_writes(),
+            vec![tare_and_start.clone(), tare.clone()]
+        );
+        // On the weight characteristic (not a weight frame): done again,
+        // then exit done.
+        assert_eq!(ultra.parse_reading(&event(0)), None);
+        ultra.absorb_unmatched_frame(&event(0));
         ultra.absorb_unmatched_frame(&event(4));
         assert_eq!(ultra.tare_writes(), vec![tare.clone()]);
+        // No fallback on an Ultra.
+        assert!(ultra.tare_fallback_writes().is_empty());
         // A Mini's 03 0e Auto index on an Ultra means nothing.
         ultra.absorb_command_notification(&bookoo_settings_frame(2));
         assert_eq!(ultra.tare_writes(), vec![tare]);
@@ -2340,20 +2384,64 @@ mod tests {
     }
 
     #[test]
-    fn bookoo_mini_tare_is_tare_then_tare_and_start_while_the_scale_reports_auto() {
+    fn bookoo_mini_in_auto_tares_with_tare_and_falls_back_to_tare_and_start() {
         let tare = vec![0x03, 0x0A, 0x01, 0x00, 0x00, 0x08];
         let tare_and_start = vec![0x03, 0x0A, 0x07, 0x00, 0x00, 0x0E];
         let mut bookoo = bookoo_on(143);
         assert_eq!(bookoo.tare_writes(), vec![tare.clone()]);
+        assert!(bookoo.tare_fallback_writes().is_empty());
         bookoo.absorb_command_notification(&bookoo_settings_frame(2));
-        assert_eq!(bookoo.tare_writes(), vec![tare.clone(), tare_and_start]);
-        assert_eq!(
-            bookoo.tare(),
-            Some(tare.clone()),
-            "tare() is the first frame"
-        );
+        assert_eq!(bookoo.tare_writes(), vec![tare.clone()]);
+        assert_eq!(bookoo.tare(), Some(tare.clone()));
+        assert_eq!(bookoo.tare_fallback_writes(), vec![tare_and_start]);
         bookoo.absorb_command_notification(&bookoo_settings_frame(1));
         assert_eq!(bookoo.tare_writes(), vec![tare]);
+        assert!(bookoo.tare_fallback_writes().is_empty());
+        // Every other scale: no fallback.
+        assert!(
+            Scale::from_label("Decent Scale")
+                .unwrap()
+                .tare_fallback_writes()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_bookoo_reset_stops_the_timer_first() {
+        let stop = vec![0x03, 0x0A, 0x05, 0x00, 0x00, 0x0C];
+        let reset = vec![0x03, 0x0A, 0x06, 0x00, 0x00, 0x0F];
+        let start = vec![0x03, 0x0A, 0x04, 0x00, 0x00, 0x0D];
+        for fw in [None, Some(143), Some(403)] {
+            let bookoo = fw.map_or_else(|| Scale::from_label("Bookoo").unwrap(), bookoo_on);
+            assert_eq!(
+                bookoo.timer_writes(TimerCommand::Reset),
+                vec![stop.clone(), reset.clone()],
+                "fw {fw:?}"
+            );
+            assert_eq!(
+                bookoo.timer_writes(TimerCommand::Start),
+                vec![start.clone()]
+            );
+            assert_eq!(bookoo.timer_writes(TimerCommand::Stop), vec![stop.clone()]);
+        }
+        // Another scale's reset is the reset alone.
+        let felicita = Scale::from_label("Felicita Arc").unwrap();
+        assert_eq!(
+            felicita.timer_writes(TimerCommand::Reset),
+            vec![felicita.timer(TimerCommand::Reset).unwrap()]
+        );
+    }
+
+    #[test]
+    fn only_a_bookoo_whose_timer_follows_commands_is_checked() {
+        assert!(bookoo_on(403).checks_timer());
+        let mut mini = bookoo_on(143);
+        assert!(!mini.checks_timer(), "mode unknown");
+        mini.absorb_command_notification(&bookoo_settings_frame(1));
+        assert!(mini.checks_timer(), "Timer mode");
+        mini.absorb_command_notification(&bookoo_settings_frame(2));
+        assert!(!mini.checks_timer(), "Auto mode");
+        assert!(!Scale::from_label("Felicita Arc").unwrap().checks_timer());
     }
 
     #[test]
