@@ -12,6 +12,8 @@
 
 #[cfg(test)]
 mod auto_stop_tests;
+#[cfg(test)]
+mod bookoo_tare_tests;
 pub mod calibration_guard;
 mod capture;
 mod cup_trust;
@@ -68,7 +70,8 @@ pub use de1_uuids::{
 };
 pub use error::AppError;
 pub use event::{
-    Command, CoreOutput, Event, ProfileUploadFailure, ScaleLinkDeadReason, Source, WriteTarget,
+    Command, CoreOutput, Event, ProfileUploadFailure, ScaleLinkDeadReason, ScaleTimerStage, Source,
+    WriteTarget,
 };
 pub use firmware_flash::{
     FLASHABLE_MODELS, FirmwareFlash, FlashAction, FlashBlocker, FlashFailure, FlashPhase,
@@ -645,6 +648,27 @@ pub struct CremaCore {
     /// `on_tare_seen`, which zeroes its weight shift-registers when a sub-0.04 g
     /// reading arrives within 1 s of the tare request (`device_scale.tcl`).
     tare_gate: Option<Duration>,
+    /// Whether the open [`tare_gate`](Self::tare_gate) is the extra window
+    /// after the scale's fallback tare (#654): a tare that did not land by
+    /// the timeout gets [`Scale::tare_fallback_writes`] once and one more
+    /// window, never a second fallback.
+    tare_fallback_sent: bool,
+    /// When this shot's last tare wait that ran a fallback window ended
+    /// (#654). The untared-cup guard's flow window counts from it when it
+    /// ended after first flow: the readings it held are readings the guard
+    /// never saw, so a cup the tare never zeroed is still caught.
+    tare_fallback_wait_ended: Option<Duration>,
+    /// A manual tare's watch for its landing (#654), so a tare that did not
+    /// zero the scale gets its fallback too. Unlike
+    /// [`tare_gate`](Self::tare_gate) it never holds the reported weight.
+    /// Any later tare supersedes it.
+    tare_watch: Option<TareWatch>,
+    /// The check that the scale's timer followed this shot's reset and start
+    /// (#654). `None` outside a shot and wherever the check doesn't run.
+    timer_check: Option<TimerCheck>,
+    /// The scale timer the last reading showed, ms — the start check's
+    /// baseline.
+    last_device_timer_ms: Option<u32>,
     /// The last reading the tare's wait held back, raw, and when. A wait that
     /// times out with a load on judges its reading against it, less the
     /// load, so the load is a step for the disturbance check (REVIEW-451 S1).
@@ -1083,6 +1107,38 @@ pub struct CremaCore {
 /// shell submits them serially. The orchestrator only walks
 /// [`expected_acks`](Self::expected_acks) as `Source::De1FrameAck`
 /// notifications arrive.
+/// A tare counts as landed when a reading within this many grams of zero
+/// arrives (de1app uses 0.04 g; loosened for scale noise so the wait ends
+/// promptly once the tare lands).
+const TARE_SETTLE_G: f32 = 0.3;
+/// How long a tare may take to land before the wait gives up (de1app's
+/// confirmation window is 1 s; a touch more so a failed tare never zeroes
+/// forever), and the length of the one extra window after a fallback tare.
+const TARE_SETTLE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long after a timer reset or start the scale's timer is checked.
+const TIMER_CHECK_AFTER: Duration = Duration::from_secs(1);
+
+/// A manual tare waiting for its landing (#654) — see
+/// [`CremaCore::tare_watch`].
+#[derive(Debug, Clone, Copy)]
+struct TareWatch {
+    /// When the tare (or its fallback) was sent: the window's start.
+    sent: Duration,
+    /// Whether this is the window after the fallback.
+    fallback_sent: bool,
+}
+
+/// The pending scale-timer check of a shot (#654) — see
+/// [`CremaCore::timer_check`].
+#[derive(Debug, Clone, Copy)]
+enum TimerCheck {
+    /// The shot-start reset went out at `at`; no start yet.
+    AfterReset { at: Duration },
+    /// The start went out at `at`, when the last reading's timer read
+    /// `from_ms`.
+    AfterStart { at: Duration, from_ms: Option<u32> },
+}
+
 /// The untared-cup guard's settle window (virtual-zero with a stability
 /// gate, user-confirmed 2026-07-07): a heavy reading right after first flow
 /// is watched until it either holds still — a cup at rest, safe to latch as
@@ -1215,6 +1271,11 @@ impl CremaCore {
             weight_gate: WeightSpikeGate::new(),
             auto_tare: true,
             tare_gate: None,
+            tare_fallback_sent: false,
+            tare_fallback_wait_ended: None,
+            tare_watch: None,
+            timer_check: None,
+            last_device_timer_ms: None,
             tare_held: None,
             tare_load: None,
             stop_on_weight: true,
@@ -1404,6 +1465,10 @@ impl CremaCore {
         discovered_services: &[String],
     ) -> Option<String> {
         self.scale = Scale::identify(advertised_name, discovered_services);
+        // A tare's watch and the timer check were for the last link.
+        self.tare_watch = None;
+        self.timer_check = None;
+        self.last_device_timer_ms = None;
         if let Some(scale) = &mut self.scale {
             scale.seed_decent_tare_counter(self.decent_tare_counter);
         }
@@ -1456,6 +1521,9 @@ impl CremaCore {
     pub fn disconnect_scale(&mut self) {
         self.scale = None;
         self.last_reading_g = None;
+        self.tare_watch = None;
+        self.timer_check = None;
+        self.last_device_timer_ms = None;
         self.hds = None;
         self.flow = FlowEstimator::new(FlowAlgorithm::default());
         self.scale_watch.disconnect();
@@ -2706,6 +2774,14 @@ impl CremaCore {
             return out;
         }
         self.push_tare_command(&mut out);
+        // Watch for the landing, so a tare that didn't zero the scale gets
+        // its fallback (#654). The watch never holds the weight.
+        if self.scale.is_some() {
+            self.tare_watch = Some(TareWatch {
+                sent: self.clock,
+                fallback_sent: false,
+            });
+        }
         out
     }
 
@@ -2871,6 +2947,8 @@ impl CremaCore {
     fn push_tare_command(&mut self, out: &mut CoreOutput) {
         // Any tare moves the zero — a captured pre-shot offset no longer applies.
         self.pre_shot_zero_offset_g = 0.0;
+        // And supersedes a manual tare's watch.
+        self.tare_watch = None;
         if let Some(scale) = &mut self.scale {
             // A Decent Scale that may drop commands gets the frame twice
             // (scales appendix F-03); its counter is carried across reconnects.
@@ -2879,6 +2957,83 @@ impl CremaCore {
             }
             if let Some(counter) = scale.decent_tare_counter() {
                 self.decent_tare_counter = counter;
+            }
+        }
+    }
+
+    /// Append the connected scale's fallback tare to `out`, for a tare that
+    /// did not land (#654; [`Scale::tare_fallback_writes`]). Returns whether
+    /// there was one.
+    fn push_tare_fallback(&self, out: &mut CoreOutput) -> bool {
+        let writes = self
+            .scale
+            .as_ref()
+            .map(Scale::tare_fallback_writes)
+            .unwrap_or_default();
+        let sent = !writes.is_empty();
+        for data in writes {
+            out.commands.push(Command::WriteScale { data });
+        }
+        sent
+    }
+
+    /// Follow a manual tare's watch on a reading (#654): a reading near zero
+    /// ends it; a timeout without one sends the scale's fallback tare once and
+    /// watches one more window, or ends it.
+    fn watch_manual_tare(&mut self, weight_g: f32, now: Duration, out: &mut CoreOutput) {
+        let Some(watch) = self.tare_watch else {
+            return;
+        };
+        if weight_g.abs() <= TARE_SETTLE_G {
+            self.tare_watch = None;
+        } else if now.saturating_sub(watch.sent) >= TARE_SETTLE_TIMEOUT {
+            self.tare_watch =
+                (!watch.fallback_sent && self.push_tare_fallback(out)).then_some(TareWatch {
+                    sent: now,
+                    fallback_sent: true,
+                });
+        }
+    }
+
+    /// Whether this shot's scale timer is checked (#654): on the primary,
+    /// with a scale whose timer is known to follow the commands
+    /// ([`Scale::checks_timer`]).
+    fn timer_check_applies(&self) -> bool {
+        !self.read_only && self.scale.as_ref().is_some_and(Scale::checks_timer)
+    }
+
+    /// Run the pending scale-timer check on a reading's timer (#654), on
+    /// the first reading at least [`TIMER_CHECK_AFTER`] after the command:
+    ///
+    /// - after the reset, a timer not at 0 is reported;
+    /// - after the start, a timer at 0 or not past its value at the start is
+    ///   restarted once (stop, reset, start) and reported.
+    fn check_scale_timer(&mut self, timer_ms: Option<u32>, now: Duration, out: &mut CoreOutput) {
+        self.last_device_timer_ms = timer_ms;
+        let (Some(check), Some(timer)) = (self.timer_check, timer_ms) else {
+            return;
+        };
+        let (TimerCheck::AfterReset { at } | TimerCheck::AfterStart { at, .. }) = check;
+        if now.saturating_sub(at) < TIMER_CHECK_AFTER {
+            return;
+        }
+        self.timer_check = None;
+        match check {
+            TimerCheck::AfterReset { .. } => {
+                if timer != 0 {
+                    out.events.push(Event::ScaleTimerUnresponsive {
+                        stage: ScaleTimerStage::AfterReset,
+                    });
+                }
+            }
+            TimerCheck::AfterStart { from_ms, .. } => {
+                if timer == 0 || from_ms.is_some_and(|from| timer <= from) {
+                    Self::push_timer_command(&self.scale, TimerCommand::Reset, out);
+                    Self::push_timer_command(&self.scale, TimerCommand::Start, out);
+                    out.events.push(Event::ScaleTimerUnresponsive {
+                        stage: ScaleTimerStage::AfterStart,
+                    });
+                }
             }
         }
     }
@@ -4468,6 +4623,9 @@ impl CremaCore {
         self.scale_returning |= !self.scale_watch.link(now, self.scale_dormant()).is_fresh();
         // A fresh reading re-arms the lost-scale watchdog.
         self.scale_watch.reading(now);
+        // A manual tare's landing, and the shot's scale-timer check (#654).
+        self.watch_manual_tare(reading.weight_g, now, out);
+        self.check_scale_timer(reading.timer_ms, now, out);
         // The first weight notification stands in for a scale-connected hook:
         // fire the one-shot serial / settings queries so the anti-mistouch
         // state and active mode are fetched as soon as the scale is reporting.
@@ -4499,13 +4657,16 @@ impl CremaCore {
         // zeroes its weight shift-registers when a sub-0.04 g reading arrives
         // within 1 s of the tare request (`device_scale.tcl`).
         if let Some(tare_sent) = self.tare_gate {
-            // de1app uses 0.04 g; loosened for scale noise so the gate clears
-            // promptly once the tare lands.
-            const TARE_SETTLE_G: f32 = 0.3;
-            // de1app's confirmation window is 1 s; allow a touch more before
-            // giving up and resuming so a failed tare never zeroes forever.
-            const TARE_SETTLE_TIMEOUT: Duration = Duration::from_millis(1500);
             let landed = reading.weight_g.abs() <= TARE_SETTLE_G;
+            let mut timed_out = now.saturating_sub(tare_sent) >= TARE_SETTLE_TIMEOUT;
+            // A tare that didn't land gets the scale's fallback once, and the
+            // wait one more window (#654): a Bookoo Mini in Auto *done*
+            // ignores `01` but tares on `07`.
+            if timed_out && !landed && !self.tare_fallback_sent && self.push_tare_fallback(out) {
+                self.tare_fallback_sent = true;
+                self.tare_gate = Some(now);
+                timed_out = false;
+            }
             // The disturbance band from the last reading held, while a session
             // weighs: what a step to this reading may be before it's a load.
             let edge = self.tare_held.and_then(|(_, at)| {
@@ -4515,12 +4676,15 @@ impl CremaCore {
                             * now.saturating_sub(at).as_secs_f32()
                 })
             });
-            if landed || now.saturating_sub(tare_sent) >= TARE_SETTLE_TIMEOUT {
+            if landed || timed_out {
                 // Tare landed (or we gave up): start the post-tare series clean
                 // and let this reading flow through normally below.
                 // Only an OBSERVED landing qualifies the pre-shot zero capture.
                 self.tare_gate = None;
                 self.tare_observed = landed;
+                if self.tare_fallback_sent {
+                    self.tare_fallback_wait_ended = Some(now);
+                }
                 // A tare that landed zeroed whatever the step detector saw
                 // set down in preheat, so a virtual zero it latched would
                 // count the load twice. One that never landed leaves the
@@ -4792,7 +4956,14 @@ impl CremaCore {
         self.last_auto_tare = Some(now);
         self.tare_observed = false;
         self.push_tare_command(out);
+        self.open_tare_gate(now);
+    }
+
+    /// Open the tare-settling gate for a tare just sent at `now` (see
+    /// [`tare_gate`](Self::tare_gate)), with its fallback unsent.
+    fn open_tare_gate(&mut self, now: Duration) {
         self.tare_gate = Some(now);
+        self.tare_fallback_sent = false;
         self.tare_held = None;
         self.tare_load = None;
     }
@@ -4906,9 +5077,12 @@ impl CremaCore {
         // already at/over the target cannot be trusted — a genuine pour
         // crosses it gradually.
         let weight_target = self.effective_stop_targets().and_then(|t| t.weight);
-        let in_flow_window = self
-            .flow_started
-            .is_some_and(|fs| now.saturating_sub(fs) < UNTARED_CUP_WINDOW);
+        // From first flow, or from the end of a fallback tare's wait that
+        // held readings past it (#654).
+        let in_flow_window = self.flow_started.is_some_and(|fs| {
+            let from = self.tare_fallback_wait_ended.map_or(fs, |end| end.max(fs));
+            now.saturating_sub(from) < UNTARED_CUP_WINDOW
+        });
         let threshold = if in_flow_window {
             UNTARED_CUP_THRESHOLD_G
         } else {
@@ -6330,6 +6504,7 @@ impl CremaCore {
                 self.saw_zero_offset_g = 0.0;
                 self.untared_settle = None;
                 self.untared_window_reopened = false;
+                self.tare_fallback_wait_ended = None;
                 self.gate_since = None;
                 // Re-arm the "did the app stop this shot" latch — see the
                 // field doc.
@@ -6369,8 +6544,15 @@ impl CremaCore {
                 // the inbuilt shot clock instead of counting the pre-pour
                 // heating (user report: the Bookoo's timer ran from shot
                 // init and over-read every shot).
+                // A Bookoo's reset is stop then reset: it ignores a reset
+                // while its timer runs (#654). The check that it took
+                // follows on the readings.
+                self.timer_check = None;
                 if !self.shot_began_unseen {
                     Self::push_timer_command(&self.scale, TimerCommand::Reset, out);
+                    if self.timer_check_applies() {
+                        self.timer_check = Some(TimerCheck::AfterReset { at: now });
+                    }
                 }
                 out.events.push(Event::ShotStarted);
             }
@@ -6444,6 +6626,8 @@ impl CremaCore {
                 // Close any tare gate that never saw its confirmation reading.
                 self.tare_gate = None;
                 self.auto_tare_pending = false;
+                // The shot's timer check ends with it.
+                self.timer_check = None;
                 // Stop the scale's built-in timer alongside the auto-stop.
                 if !self.shot_began_unseen {
                     Self::push_timer_command(&self.scale, TimerCommand::Stop, out);
@@ -6516,6 +6700,13 @@ impl CremaCore {
         // the command can beep.
         if !self.shot_began_unseen {
             Self::push_timer_command(&self.scale, TimerCommand::Start, out);
+            // Check that it runs (#654): this replaces the reset's check.
+            self.timer_check = self
+                .timer_check_applies()
+                .then_some(TimerCheck::AfterStart {
+                    at: now,
+                    from_ms: self.last_device_timer_ms,
+                });
         }
         self.arm_espresso_stop(now);
     }
@@ -6568,9 +6759,7 @@ impl CremaCore {
                     self.arm_hot_water_stop(now);
                     if self.auto_tare && self.hot_water_stop_target_g().is_some() {
                         self.push_tare_command(out);
-                        self.tare_gate = Some(now);
-                        self.tare_held = None;
-                        self.tare_load = None;
+                        self.open_tare_gate(now);
                     }
                 }
                 out.events.push(Event::WaterSessionStarted { kind });
@@ -7962,39 +8151,11 @@ mod tests {
         assert_eq!(scale_writes(&core.tare_scale()), vec![tare], "reconnected");
     }
 
-    #[test]
-    fn a_bookoo_mini_in_auto_mode_is_tared_with_tare_then_tare_and_start() {
-        let tare = bookoo::TARE.as_slice();
-        let tare_and_start = bookoo::TARE_AND_START.as_slice();
-        let mut core = bookoo_core_on(143);
-        assert_eq!(scale_writes(&core.tare_scale()), vec![tare]);
-        core.on_notification(Source::ScaleCommand, &bookoo_settings(2), 1_000);
-        assert_eq!(scale_writes(&core.tare_scale()), vec![tare, tare_and_start]);
-        // The shot-start tare too, counted once by the helper.
-        core.on_notification(Source::De1State, &[2, 0], 1_100);
-        let out = core.on_notification(Source::De1State, &[4, 5], 1_200);
-        assert!(out.events.contains(&Event::ShotStarted));
-        let mut writes: Vec<Vec<u8>> = scale_writes(&out).iter().map(|w| w.to_vec()).collect();
-        let mut tares = tare_writes(&out);
-        let mut t = 1_300;
-        for _ in 0..6 {
-            let out = core.on_notification(Source::ScaleWeight, &bookoo_grams(250.0), t);
-            writes.extend(scale_writes(&out).iter().map(|w| w.to_vec()));
-            tares += tare_writes(&out);
-            t += 100;
-        }
-        assert_eq!(tares, 1);
-        let at = writes
-            .iter()
-            .position(|w| w == tare)
-            .expect("the shot-start tare");
-        assert_eq!(writes[at + 1], tare_and_start);
-    }
-
     /// The events of a shot whose tare never zeroes the scale: `cup_cg`
     /// stays on it through the tare window, then the weight climbs 1 g per
     /// 100 ms. `mode` is the Mini's reported mode index (2 = Auto, so the
-    /// tare is `01` then `07`; 1 = Timer, so it is `01`).
+    /// tare is `01` and, when that does not land, `07` with one more wait —
+    /// #654; 1 = Timer, so it is `01`).
     fn untared_shot_events(mode: u8, cup_cg: u32) -> Vec<Vec<Event>> {
         let mut core = bookoo_core_on(143);
         core.on_notification(Source::ScaleCommand, &bookoo_settings(mode), 100);
@@ -8023,23 +8184,46 @@ mod tests {
 
     #[test]
     fn a_tare_and_start_that_does_not_zero_leaves_the_weight_stop_guard_as_before() {
-        // Under and over the untared guard's 50 g threshold: a 40 g glass
-        // (the guard doesn't trip; the weight stop runs on the un-zeroed
-        // weight) and a 300 g cup (virtual zero). Whatever the guard does,
-        // it does the same whether the tare was 01 or 01 + 07.
+        // A 40 g glass and a 300 g cup the tare never zeroes. What is
+        // compared is what the guard and the weight stop did.
+        let acted = |steps: Vec<Vec<Event>>| -> Vec<Event> {
+            steps
+                .into_iter()
+                .flatten()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Event::StopTriggered { .. }
+                            | Event::SawAutoZeroed { .. }
+                            | Event::SawSuppressedUntaredCup { .. }
+                    )
+                })
+                .collect()
+        };
+        let weight_stop = Event::StopTriggered {
+            reason: StopReason::Weight,
+        };
+        // With 01 alone, as before: the glass is under the guard's 50 g
+        // threshold, so the weight stop runs on the un-zeroed weight; the cup
+        // is latched as a virtual zero.
+        assert_eq!(
+            acted(untared_shot_events(1, 4_000)),
+            vec![weight_stop.clone()]
+        );
+        assert_eq!(
+            acted(untared_shot_events(1, 30_000)),
+            vec![Event::SawAutoZeroed { offset_g: 300.0 }, weight_stop]
+        );
+        // In Auto the 07 and its extra wait (#654) hold the readings at zero
+        // until the pour is under way. The guard's window counts from the
+        // end of that wait, so it still sees the un-zeroed weight, now
+        // moving, and keeps the weight stop off for the shot: never a stop
+        // on the glass's or the cup's weight.
         for cup_cg in [4_000, 30_000] {
-            let auto = untared_shot_events(2, cup_cg);
-            let timer = untared_shot_events(1, cup_cg);
-            assert_eq!(auto, timer, "cup {cup_cg} cg");
+            let auto = acted(untared_shot_events(2, cup_cg));
             assert!(
-                auto.iter().flatten().any(|e| matches!(
-                    e,
-                    Event::StopTriggered {
-                        reason: StopReason::Weight
-                    } | Event::SawAutoZeroed { .. }
-                        | Event::SawSuppressedUntaredCup { .. }
-                )),
-                "cup {cup_cg} cg: the guard or the weight stop acted"
+                matches!(auto.as_slice(), [Event::SawSuppressedUntaredCup { .. }]),
+                "cup {cup_cg} cg: {auto:?}"
             );
         }
     }
@@ -9130,7 +9314,7 @@ mod tests {
     /// Set the steam / hot-water targets of `s` on a settled link, with the
     /// machine's state known (Idle unless one was reported): the packet
     /// sync waits out an unknown state.
-    fn set_packet(core: &mut CremaCore, s: ShotSettings) -> CoreOutput {
+    pub(crate) fn set_packet(core: &mut CremaCore, s: ShotSettings) -> CoreOutput {
         settle(core);
         if core.last_state.is_none() {
             let _ = core.on_notification(Source::De1State, &[2, 0], 0);
@@ -11008,7 +11192,7 @@ mod tests {
 
     /// A `ShotSettings` with a placeholder hot-water volume; other fields are
     /// representative defaults.
-    fn hotwater_settings(hot_water_volume_ml: f32) -> de1_protocol::ShotSettings {
+    pub(crate) fn hotwater_settings(hot_water_volume_ml: f32) -> de1_protocol::ShotSettings {
         de1_protocol::ShotSettings {
             steam_flags: 0,
             steam_temp_c: 150.0,
@@ -12025,14 +12209,15 @@ mod tests {
         core.connect_scale("BOOKOO_SC", &[]);
         let stop = core.stop_timer();
         let reset = core.reset_timer();
-        let Some(Command::WriteScale { data: stop_data }) = stop.commands.first() else {
-            panic!("expected stop WriteScale");
-        };
-        let Some(Command::WriteScale { data: reset_data }) = reset.commands.first() else {
-            panic!("expected reset WriteScale");
-        };
-        assert_eq!(stop_data.as_slice(), bookoo::TIMER_STOP.as_slice());
-        assert_eq!(reset_data.as_slice(), bookoo::TIMER_RESET.as_slice());
+        assert_eq!(scale_writes(&stop), vec![bookoo::TIMER_STOP.as_slice()]);
+        // A Bookoo ignores a reset while its timer runs: stop first (#654).
+        assert_eq!(
+            scale_writes(&reset),
+            vec![
+                bookoo::TIMER_STOP.as_slice(),
+                bookoo::TIMER_RESET.as_slice()
+            ]
+        );
     }
 
     #[test]

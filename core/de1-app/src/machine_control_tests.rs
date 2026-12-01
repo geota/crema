@@ -182,7 +182,8 @@ fn an_unseen_shot_never_stops_on_weight() {
     assert_eq!(state_writes(&o), [MachineState::Idle as u8]);
 }
 
-/// The bytes of the scale timer's start, stop and reset, on a Bookoo.
+/// The bytes of the scale timer's start, stop and reset, on a Bookoo (its
+/// reset is a stop then the reset, #654).
 fn timer_commands(core: &CremaCore) -> Vec<Command> {
     [core.start_timer(), core.stop_timer(), core.reset_timer()]
         .into_iter()
@@ -199,7 +200,7 @@ fn timer_writes(o: &CoreOutput, timer: &[Command]) -> usize {
 /// then a drop and its end, counting every timer command on the way.
 fn timer_writes_across_a_shot(core: &mut CremaCore) -> usize {
     let timer = timer_commands(core);
-    assert_eq!(timer.len(), 3, "a Bookoo has a timer");
+    assert_eq!(timer.len(), 4, "a Bookoo has a timer");
     let mut outs = vec![core.on_notification(Source::De1State, &[4, 5], 100)];
     outs.push(core.on_notification(Source::ScaleWeight, &bookoo(25.0), 200));
     outs.push(core.de1_link_lost());
@@ -217,13 +218,13 @@ fn an_unseen_shot_leaves_the_scale_timer_alone() {
 }
 
 /// The same run on a shot the app saw from its start sends all of them, so the
-/// test above can't pass for want of a timer. Reset, start, the drop's stop
-/// and the end's stop.
+/// test above can't pass for want of a timer. Reset (a stop then the reset),
+/// start, the drop's stop and the end's stop.
 #[test]
 fn a_seen_shot_drives_the_scale_timer() {
     let mut core = core_with_cup();
     core.on_notification(Source::De1State, &[2, 0], 10);
-    assert_eq!(timer_writes_across_a_shot(&mut core), 4);
+    assert_eq!(timer_writes_across_a_shot(&mut core), 5);
 }
 
 /// Run an unseen shot past 30 s with a heavy cup on the scale, to its end.

@@ -2794,6 +2794,17 @@ export type Event =
 	 */
 	| { type: "TareRefusedMidShot", content?: undefined }
 	/**
+	 * The scale's timer did not follow Crema's timer commands this shot
+	 * (#654): a Bookoo ignores a reset while its timer runs, and a Mini
+	 * outside Timer mode ignores them all. Diagnostic only; the shells log
+	 * it. Emitted at most once per stage per shot, never on a read-only
+	 * mirror or for a shot first seen mid-pour.
+	 */
+	| { type: "ScaleTimerUnresponsive", content: {
+	/** Which check failed. */
+	stage: ScaleTimerStage;
+}}
+	/**
 	 * The user pressed a button on the scale itself (today only the
 	 * Skale II's button characteristic). Surfaced for the shells to log or
 	 * map to an action; de1app likewise subscribes and logs the press
@@ -8482,6 +8493,22 @@ export enum ScaleRefusal {
 	StepNotPositive = "stepNotPositive",
 	/** "Step must fit between Lowest and Highest". */
 	StepTooLarge = "stepTooLarge",
+}
+
+/** Which check [`Event::ScaleTimerUnresponsive`] reports. */
+export enum ScaleTimerStage {
+	/**
+	 * The first reading at least 1 s after the shot-start reset, before
+	 * the timer was started, still showed a non-zero timer. Nothing more
+	 * was sent.
+	 */
+	AfterReset = "AfterReset",
+	/**
+	 * The first reading at least 1 s after the shot's timer start showed
+	 * the timer not running (at 0, or not past its value at the start).
+	 * Crema sent stop, reset and start once more.
+	 */
+	AfterStart = "AfterStart",
 }
 
 /** What the schedule asks for now. */
