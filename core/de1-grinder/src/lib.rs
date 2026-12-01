@@ -28,9 +28,10 @@ pub use capabilities::{
 };
 pub use driver::{
     GRINDERS, GrinderDiagnostics, GrinderDriver, GrinderEvent, GrinderLinkDeadReason, GrinderUuids,
-    UnsupportedReason,
+    GrinderWrite, GrinderWriteRefused, UnsupportedReason,
 };
 pub use reading::{
-    GrinderInfo, GrinderReading, GrinderSettings, GrinderState, ObservedSetting, PresetSlot,
+    GrinderInfo, GrinderPreset, GrinderReading, GrinderSettings, GrinderState, GrinderWriteError,
+    ObservedSetting, PresetSlot,
 };
 pub use tracker::{GrindEnd, GrindSession, GrindTracker, MIN_RUN_MS, RunKind};

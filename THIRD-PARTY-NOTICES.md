@@ -157,7 +157,9 @@ SOFTWARE.
 The driver also follows the decaid Motto 80 plugin by Roy Ackerman
 (<https://github.com/Sabotage1/decaid-bookoo-motto80>, v0.1.0, commit `6a09335`,
 Copyright (C) 2026 Roy Ackerman, GPL-3.0-or-later) for its name match, firmware gate,
-field ranges and timeouts. GPL-3.0-or-later, like Crema.
+field ranges and timeouts, and its rules for setting writes (one request in flight,
+idle only, a reply that echoes the value, a 6.5 s reply timeout). GPL-3.0-or-later,
+like Crema.
 
 ## Built-in brew recipes — credits
 

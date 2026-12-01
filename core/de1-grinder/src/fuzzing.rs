@@ -6,7 +6,9 @@ use crate::bookoo_motto80::{self, FrameReassembler};
 
 /// Arbitrary bytes as a stream of notifications to a connected Motto 80
 /// (each chunk led by its length byte, then a time step byte), through the
-/// decoder, the capture redactor and the timers. Panics only on a bug.
+/// decoder, the capture redactor and the timers. After each chunk the preset
+/// export is asked for, and an odd step also asks for a write, so replies
+/// have a request to answer. Panics only on a bug.
 pub fn motto_notifications(data: &[u8]) {
     let Some(mut driver) = GrinderDriver::from_model(bookoo_motto80::MODEL) else {
         return;
@@ -23,6 +25,11 @@ pub fn motto_notifications(data: &[u8]) {
             assert!(frame.len() <= bookoo_motto80::MAX_PACKET);
         }
         driver.tick(now);
+        // Refusals are expected; only a panic is a bug.
+        let _ = driver.preset_export_writes(now);
+        if step & 1 == 1 {
+            let _ = driver.set_grind_rpm(1_200, now);
+        }
         rest = next;
     }
 }

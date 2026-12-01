@@ -115,3 +115,43 @@ impl GrinderState {
         matches!(self, GrinderState::Grinding)
     }
 }
+
+/// One of the grinder's stored presets, as its preset export reported it
+/// (Motto 80: official README §10.1–10.2). Names are the user's own and are
+/// redacted from captures.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrinderPreset {
+    /// The preset's id on the grinder (32 ASCII bytes).
+    pub uid: String,
+    /// The preset's name, up to 32 UTF-8 bytes.
+    pub name: String,
+    /// Its slot (0-based), as [`PresetSlot::Slot`] selects it.
+    pub index: u8,
+    /// The stored burr gap, μm.
+    pub blade_gap: u16,
+    /// The stored grinding speed, rpm.
+    pub grind_rpm: u32,
+    /// The stored bean-feeder speed, rpm.
+    pub feed_rpm: u32,
+    /// How many grinds the grinder has counted on this preset.
+    #[typeshare(serialized_as = "U64")]
+    pub total_grinds: u64,
+}
+
+/// Why a grinder rejected a write it received (Motto 80: the `error.code` of
+/// a `fail` reply, official README §11).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content")]
+pub enum GrinderWriteError {
+    /// The value is outside the grinder's range (`OUT_OF_RANGE`).
+    OutOfRange,
+    /// The grinder can't take it now (`INVALID_STATE`: busy, or the data is
+    /// unavailable).
+    InvalidState,
+    /// The grinder doesn't know the setting (`GENE_SETTING_KEY_UNSUPPORTED`).
+    KeyUnsupported,
+    /// Any other code, as sent (at most 80 bytes; empty when none came).
+    Other(String),
+}

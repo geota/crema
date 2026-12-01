@@ -2727,6 +2727,26 @@ export type Event =
 	minimum: string;
 }}
 	/**
+	 * The grinder accepted a setting write (its reply echoed the value).
+	 * Readings show the change; this event changes none.
+	 */
+	| { type: "GrinderWriteDone", content: {
+	/** What was written. */
+	write: GrinderWrite;
+}}
+	/** The grinder rejected a setting write. The link stays up. */
+	| { type: "GrinderWriteFailed", content: {
+	/** What was sent. */
+	write: GrinderWrite;
+	/** Why the grinder said no. */
+	error: GrinderWriteError;
+}}
+	/** The grinder's stored presets, read once per connection. */
+	| { type: "GrinderPresets", content: {
+	/** The presets that decoded, in the grinder's order. */
+	presets: GrinderPreset[];
+}}
+	/**
 	 * Follow mode changed (SPEC grinder-ble §5): what Brew's Grind cell
 	 * shows — following, paused, stale, the "Use ‹grinder›" chip.
 	 */
@@ -3216,8 +3236,8 @@ export type Command =
 	/**
 	 * Write `data` to the connected grinder's write characteristic
 	 * (`GrinderUuids::write`), with or without response as
-	 * `GrinderUuids::write_with_response` says, in the order given. Today
-	 * only the connect handshake.
+	 * `GrinderUuids::write_with_response` says, in the order given: the
+	 * connect handshake, then the once-per-connection preset export.
 	 */
 	| { type: "WriteGrinder", content: {
 	/** The bytes to write. */
@@ -4208,7 +4228,10 @@ export interface GrinderRange {
 	max: number;
 }
 
-/** What a grinder accepts. Nothing yet: every grinder is read-only in Crema. */
+/**
+ * What a grinder accepts. Empty until the connected grinder has shown it
+ * can take writes (the Motto 80: a confirmed firmware).
+ */
 export interface GrinderCommands {
 	/**
 	 * Starting and stopping a grind. Never true without the vendor's own
@@ -4225,7 +4248,10 @@ export interface GrinderCommands {
 	select_preset?: number;
 }
 
-/** What a connected grinder reports and accepts. Static per model. */
+/**
+ * What a connected grinder reports and accepts. Static per model, except
+ * `commands`, which fills once the grinder's firmware is confirmed.
+ */
 export interface GrinderCapabilities {
 	/** What it says about its dial. */
 	setting?: SettingObservation;
@@ -4411,6 +4437,28 @@ export interface GrinderPickRow {
 	 * the "Niche Zero 2").
 	 */
 	lastShot?: string;
+}
+
+/**
+ * One of the grinder's stored presets, as its preset export reported it
+ * (Motto 80: official README §10.1–10.2). Names are the user's own and are
+ * redacted from captures.
+ */
+export interface GrinderPreset {
+	/** The preset's id on the grinder (32 ASCII bytes). */
+	uid: string;
+	/** The preset's name, up to 32 UTF-8 bytes. */
+	name: string;
+	/** Its slot (0-based), as [`PresetSlot::Slot`] selects it. */
+	index: number;
+	/** The stored burr gap, μm. */
+	blade_gap: number;
+	/** The stored grinding speed, rpm. */
+	grind_rpm: number;
+	/** The stored bean-feeder speed, rpm. */
+	feed_rpm: number;
+	/** How many grinds the grinder has counted on this preset. */
+	total_grinds: number;
 }
 
 /** What the grinder is doing. */
@@ -7708,7 +7756,47 @@ export enum GrinderLinkDeadReason {
 	Silent = "Silent",
 	/** Too many malformed frames in a row. */
 	Malformed = "Malformed",
+	/**
+	 * A request got no reply within 6.5 s. A late reply couldn't be told
+	 * from the answer to a new request, so the session ends.
+	 */
+	WriteUnanswered = "WriteUnanswered",
 }
+
+/** One setting write a grinder accepts, with its value. */
+export type GrinderWrite = 
+	/** The grinding speed. */
+	| { type: "GrindRpm", content: {
+	/** rpm. */
+	rpm: number;
+}}
+	/** The bean-feeder speed. */
+	| { type: "FeedRpm", content: {
+	/** rpm. */
+	rpm: number;
+}}
+	/** The selected preset, or manual mode. */
+	| { type: "Preset", content: {
+	/** Which. */
+	slot: PresetSlot;
+}};
+
+/**
+ * Why a grinder rejected a write it received (Motto 80: the `error.code` of
+ * a `fail` reply, official README §11).
+ */
+export type GrinderWriteError = 
+	/** The value is outside the grinder's range (`OUT_OF_RANGE`). */
+	| { type: "OutOfRange", content?: undefined }
+	/**
+	 * The grinder can't take it now (`INVALID_STATE`: busy, or the data is
+	 * unavailable).
+	 */
+	| { type: "InvalidState", content?: undefined }
+	/** The grinder doesn't know the setting (`GENE_SETTING_KEY_UNSUPPORTED`). */
+	| { type: "KeyUnsupported", content?: undefined }
+	/** Any other code, as sent (at most 80 bytes; empty when none came). */
+	| { type: "Other", content: string };
 
 /**
  * What the shell saw the user do. Every kind restarts the countdown the

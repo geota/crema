@@ -6,7 +6,7 @@ use typeshare::typeshare;
 
 use crate::bookoo_motto80::{self, Motto80};
 use crate::capabilities::{GrinderCapabilities, RpmObservation, SettingKind, SettingObservation};
-use crate::reading::{GrinderInfo, GrinderReading};
+use crate::reading::{GrinderInfo, GrinderPreset, GrinderReading, GrinderWriteError, PresetSlot};
 
 /// Every grinder Crema can identify, in match order.
 pub const GRINDERS: &[RegistryRow] = &[RegistryRow {
@@ -43,7 +43,63 @@ pub enum GrinderLinkDeadReason {
     Silent,
     /// Too many malformed frames in a row.
     Malformed,
+    /// A request got no reply within 6.5 s. A late reply couldn't be told
+    /// from the answer to a new request, so the session ends.
+    WriteUnanswered,
 }
+
+/// One setting write a grinder accepts, with its value.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content")]
+pub enum GrinderWrite {
+    /// The grinding speed.
+    GrindRpm {
+        /// rpm.
+        rpm: u32,
+    },
+    /// The bean-feeder speed.
+    FeedRpm {
+        /// rpm.
+        rpm: u32,
+    },
+    /// The selected preset, or manual mode.
+    Preset {
+        /// Which.
+        slot: PresetSlot,
+    },
+}
+
+/// Why a driver sent nothing for a write. Nothing is queued: the caller asks
+/// again when the reason is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GrinderWriteRefused {
+    /// The value is outside the range the grinder accepts.
+    OutOfRange,
+    /// The grinder hasn't reported a firmware that takes writes.
+    FirmwareUnconfirmed,
+    /// The grinder isn't idle (or hasn't reported its state yet).
+    NotIdle,
+    /// Another request is waiting for its reply.
+    Busy,
+    /// The session has ended, or hasn't started.
+    SessionEnded,
+}
+
+impl std::fmt::Display for GrinderWriteRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            GrinderWriteRefused::OutOfRange => "the value is out of range",
+            GrinderWriteRefused::FirmwareUnconfirmed => "the grinder's firmware is not confirmed",
+            GrinderWriteRefused::NotIdle => "the grinder is not idle",
+            GrinderWriteRefused::Busy => "another grinder request is in flight",
+            GrinderWriteRefused::SessionEnded => "the grinder session has ended",
+        })
+    }
+}
+
+impl std::error::Error for GrinderWriteRefused {}
 
 /// Why Crema won't use a grinder. The shell disconnects and does not retry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +138,21 @@ pub enum GrinderEvent {
         /// Why.
         reason: GrinderLinkDeadReason,
     },
+    /// The grinder accepted a write: its reply echoed the value. The next
+    /// readings show it; this changes no reading.
+    WriteDone {
+        /// What was written.
+        write: GrinderWrite,
+    },
+    /// The grinder rejected a write. The session goes on.
+    WriteFailed {
+        /// What was sent.
+        write: GrinderWrite,
+        /// Why the grinder said no.
+        error: GrinderWriteError,
+    },
+    /// The grinder's stored presets (the once-per-session export).
+    Presets(Vec<GrinderPreset>),
 }
 
 /// Counters for the Devices page and bug reports.
@@ -156,11 +227,12 @@ impl GrinderDriver {
         }
     }
 
-    /// What it reports and accepts.
+    /// What it reports and accepts. `commands` stays empty until the grinder
+    /// has reported a firmware that takes writes.
     #[must_use]
     pub fn capabilities(&self) -> GrinderCapabilities {
-        match self.model {
-            Model::Motto80(_) => GrinderCapabilities {
+        match &self.model {
+            Model::Motto80(m) => GrinderCapabilities {
                 setting: Some(SettingObservation {
                     kind: SettingKind::Numeric {
                         min: 0.0,
@@ -187,7 +259,7 @@ impl GrinderDriver {
                 reports_grind_count: true,
                 reports_humidity: true,
                 reports_weight: false,
-                commands: crate::capabilities::GrinderCommands::default(),
+                commands: m.commands(),
             },
         }
     }
@@ -224,7 +296,72 @@ impl GrinderDriver {
         }
     }
 
-    /// Advance the timers (first reading, silence).
+    /// Set the grinding speed: the frames to write, in order, or why nothing
+    /// was sent. Only while the grinder is idle, on confirmed firmware, with
+    /// no other request in flight; the reply is a
+    /// [`WriteDone`](GrinderEvent::WriteDone) or
+    /// [`WriteFailed`](GrinderEvent::WriteFailed), and none within 6.5 s
+    /// ends the session.
+    ///
+    /// # Errors
+    ///
+    /// [`GrinderWriteRefused`] when nothing was sent.
+    pub fn set_grind_rpm(
+        &mut self,
+        rpm: u32,
+        now_ms: u64,
+    ) -> Result<Vec<Vec<u8>>, GrinderWriteRefused> {
+        self.write(GrinderWrite::GrindRpm { rpm }, now_ms)
+    }
+
+    /// Set the bean-feeder speed, as [`set_grind_rpm`](Self::set_grind_rpm).
+    ///
+    /// # Errors
+    ///
+    /// [`GrinderWriteRefused`] when nothing was sent.
+    pub fn set_feed_rpm(
+        &mut self,
+        rpm: u32,
+        now_ms: u64,
+    ) -> Result<Vec<Vec<u8>>, GrinderWriteRefused> {
+        self.write(GrinderWrite::FeedRpm { rpm }, now_ms)
+    }
+
+    /// Select a preset or manual mode, as [`set_grind_rpm`](Self::set_grind_rpm).
+    ///
+    /// # Errors
+    ///
+    /// [`GrinderWriteRefused`] when nothing was sent.
+    pub fn select_preset(
+        &mut self,
+        slot: PresetSlot,
+        now_ms: u64,
+    ) -> Result<Vec<Vec<u8>>, GrinderWriteRefused> {
+        self.write(GrinderWrite::Preset { slot }, now_ms)
+    }
+
+    fn write(
+        &mut self,
+        write: GrinderWrite,
+        now_ms: u64,
+    ) -> Result<Vec<Vec<u8>>, GrinderWriteRefused> {
+        match &mut self.model {
+            Model::Motto80(m) => m.write(write, now_ms),
+        }
+    }
+
+    /// The preset export's frames, once per session: `Some` the first time
+    /// the grinder is idle on confirmed firmware with nothing in flight, then
+    /// `None` for good. It takes the single request slot and the 6.5 s reply
+    /// deadline like a write; its reply is a
+    /// [`Presets`](GrinderEvent::Presets), and a failed export is not retried.
+    pub fn preset_export_writes(&mut self, now_ms: u64) -> Option<Vec<Vec<u8>>> {
+        match &mut self.model {
+            Model::Motto80(m) => m.preset_export_writes(now_ms),
+        }
+    }
+
+    /// Advance the timers (first reading, silence, the reply deadline).
     pub fn tick(&mut self, now_ms: u64) -> Vec<GrinderEvent> {
         match &mut self.model {
             Model::Motto80(m) => m.tick(now_ms),

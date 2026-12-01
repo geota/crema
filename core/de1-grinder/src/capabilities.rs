@@ -68,7 +68,8 @@ pub struct GrinderRange {
     pub max: u32,
 }
 
-/// What a grinder accepts. Nothing yet: every grinder is read-only in Crema.
+/// What a grinder accepts. Empty until the connected grinder has shown it
+/// can take writes (the Motto 80: a confirmed firmware).
 #[typeshare]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GrinderCommands {
@@ -85,7 +86,8 @@ pub struct GrinderCommands {
     pub select_preset: Option<u8>,
 }
 
-/// What a connected grinder reports and accepts. Static per model.
+/// What a connected grinder reports and accepts. Static per model, except
+/// `commands`, which fills once the grinder's firmware is confirmed.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GrinderCapabilities {

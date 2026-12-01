@@ -5,6 +5,7 @@
 //! produces for sequence 1.
 
 use super::*;
+use crate::capabilities::{GrinderCommands, GrinderRange};
 use crate::driver::GrinderDriver;
 
 const PERIOD: &str = r#"{"broadcast":{"periodInfo":{"feedingRpm":65,"bladeGap":500,"grindRpm":700,"humidity":25,"devState":"IDLE","netState":"CONNECTED","totalGrinds":120,"cupDetect":true,"autoStop":true,"fastClean":true,"brightness":5,"standbySec":60,"selectPreset":-1}}}"#;
@@ -745,4 +746,528 @@ fn a_duplicate_key_cannot_smuggle_a_serial_into_the_capture() {
     );
     let out = captured(&mut driver, &encode(nested.as_bytes(), 1, 20), 50_000);
     assert!(!leaks(&out));
+}
+
+// Writes and the preset export (official §8, §10.2, §11; Sabotage1
+// `plugin.js:132-178`, `:218-233`).
+
+const EXPORT_REPLY: &str = r#"{"response":{"grindPreset":{"result":"success","data":[{"uid":"5f2c8a0b9d6e4f31a7c2b8d4e1f6a903","name":"French Press","note":"","bladeGap":350,"feedingRpm":55,"grindRpm":600,"totalGrinds":27,"index":0},{"uid":"7a1e4c9d2b6f45c8a0d3e7f9b2c4d615","name":"Pour Over","note":"","bladeGap":520,"feedingRpm":48,"grindRpm":720,"totalGrinds":14,"index":1}]}}}"#;
+
+/// A connected driver that has confirmed firmware and seen one reading in
+/// `dev_state` at t = 100. The preset export is left unsent.
+fn ready_in(dev_state: &str) -> GrinderDriver {
+    let mut driver = connected();
+    feed(&mut driver, &base(MIN_RELEASE), 20, 50);
+    let events = feed(&mut driver, &period(dev_state), 20, 100);
+    assert!(
+        matches!(events[0], GrinderEvent::Ready { .. }),
+        "{events:?}"
+    );
+    driver
+}
+
+fn ready_idle() -> GrinderDriver {
+    ready_in("IDLE")
+}
+
+/// The one logical message `frames` carry.
+fn request(frames: &[Vec<u8>]) -> String {
+    let mut r = FrameReassembler::default();
+    let mut out = None;
+    for f in frames {
+        out = r.feed(f, 0).expect("own frames are valid");
+    }
+    String::from_utf8(out.expect("complete")).expect("utf8")
+}
+
+fn set_reply(data: &str) -> String {
+    format!(r#"{{"response":{{"geneSetting":{{"result":"success","data":{data}}}}}}}"#)
+}
+
+fn fail_reply(object: &str, code: &str) -> String {
+    format!(
+        r#"{{"response":{{"{object}":{{"result":"fail","error":{{"code":"{code}","message":"x","field":"f"}}}}}}}}"#
+    )
+}
+
+#[test]
+fn a_write_before_the_firmware_is_known_is_refused() {
+    let mut driver = connected();
+    feed(&mut driver, PERIOD, 20, 100);
+    assert_eq!(
+        driver.set_grind_rpm(1_200, 200),
+        Err(GrinderWriteRefused::FirmwareUnconfirmed)
+    );
+    assert_eq!(driver.preset_export_writes(200), None);
+    // Firmware confirmed later: the same write goes out.
+    feed(&mut driver, &base(MIN_RELEASE), 20, 300);
+    assert!(driver.set_grind_rpm(1_200, 400).is_ok());
+}
+
+#[test]
+fn a_write_on_old_firmware_is_refused() {
+    let mut driver = connected();
+    feed(&mut driver, PERIOD, 20, 100);
+    feed(&mut driver, &base(MIN_RELEASE - 1), 20, 200);
+    assert_eq!(
+        driver.set_grind_rpm(1_200, 300),
+        Err(GrinderWriteRefused::FirmwareUnconfirmed)
+    );
+    assert_eq!(driver.capabilities().commands, GrinderCommands::default());
+}
+
+#[test]
+fn a_write_while_grinding_is_refused() {
+    for state in [
+        "GRINDING",
+        "HighSpeedClean",
+        "SETTING",
+        "UPDATING",
+        "WARNING",
+        "SOMETHING_NEW",
+    ] {
+        let mut driver = ready_in(state);
+        assert_eq!(
+            driver.set_grind_rpm(1_200, 200),
+            Err(GrinderWriteRefused::NotIdle),
+            "{state}"
+        );
+        assert_eq!(
+            driver.select_preset(PresetSlot::Manual, 200),
+            Err(GrinderWriteRefused::NotIdle)
+        );
+        assert_eq!(driver.preset_export_writes(200), None, "{state}");
+    }
+    // Idle, then grinding: the latest reading decides.
+    let mut driver = ready_idle();
+    feed(&mut driver, &period("GRINDING"), 20, 200);
+    assert_eq!(
+        driver.set_feed_rpm(30, 300),
+        Err(GrinderWriteRefused::NotIdle)
+    );
+    feed(&mut driver, &period("IDLE"), 20, 400);
+    assert!(driver.set_feed_rpm(30, 500).is_ok());
+}
+
+#[test]
+fn no_reading_yet_is_not_idle() {
+    let mut driver = connected();
+    feed(&mut driver, &base(MIN_RELEASE), 20, 100);
+    assert_eq!(
+        driver.set_grind_rpm(1_200, 200),
+        Err(GrinderWriteRefused::NotIdle)
+    );
+}
+
+#[test]
+fn out_of_range_values_send_nothing() {
+    let mut driver = ready_idle();
+    for refused in [
+        driver.set_grind_rpm(499, 200),
+        driver.set_grind_rpm(1_501, 200),
+        driver.set_feed_rpm(9, 200),
+        driver.set_feed_rpm(66, 200),
+        driver.select_preset(PresetSlot::Slot { index: 10 }, 200),
+    ] {
+        assert_eq!(refused, Err(GrinderWriteRefused::OutOfRange));
+    }
+    // Nothing went out, so the slot is free and the edges are accepted.
+    let frames = driver.set_grind_rpm(500, 300).expect("sent");
+    assert_eq!(
+        request(&frames),
+        r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":500}}}}"#
+    );
+    feed(&mut driver, &set_reply(r#"{"grindRpm":500}"#), 20, 400);
+    let frames = driver.set_feed_rpm(65, 500).expect("sent");
+    assert_eq!(
+        request(&frames),
+        r#"{"request":{"geneSetting":{"op":"set","data":{"feedingRpm":65}}}}"#
+    );
+    // Out of range is checked before anything else.
+    let mut fresh = connected();
+    assert_eq!(
+        fresh.set_grind_rpm(0, 0),
+        Err(GrinderWriteRefused::OutOfRange)
+    );
+}
+
+#[test]
+fn a_write_is_framed_at_the_connect_packet_size_with_the_next_sequence() {
+    let mut driver = GrinderDriver::from_model(MODEL).expect("motto");
+    driver.connect_writes(182, 0);
+    feed(&mut driver, &base(MIN_RELEASE), 182, 50);
+    feed(&mut driver, PERIOD, 182, 100);
+    let frames = driver.set_grind_rpm(1_200, 200).expect("sent");
+    // 66 bytes fit one 182-byte packet; the handshake was seq 1.
+    assert_eq!(frames.len(), 1);
+    assert_eq!(&frames[0][2..4], &2_u16.to_le_bytes());
+    assert_eq!(
+        request(&frames),
+        r#"{"request":{"geneSetting":{"op":"set","data":{"grindRpm":1200}}}}"#
+    );
+    // At 20-byte packets every frame is 20 bytes or fewer.
+    let mut small = ready_idle();
+    let frames = small.set_grind_rpm(1_200, 200).expect("sent");
+    assert!(frames.len() > 1 && frames.iter().all(|f| f.len() <= SAFE_PACKET));
+    assert!(frames.iter().all(|f| f[2..4] == 2_u16.to_le_bytes()));
+}
+
+#[test]
+fn a_second_request_in_flight_is_refused() {
+    let mut driver = ready_idle();
+    assert!(driver.set_grind_rpm(1_200, 200).is_ok());
+    assert_eq!(driver.set_feed_rpm(30, 300), Err(GrinderWriteRefused::Busy));
+    assert_eq!(
+        driver.set_grind_rpm(1_200, 300),
+        Err(GrinderWriteRefused::Busy)
+    );
+    assert_eq!(driver.preset_export_writes(300), None);
+    feed(&mut driver, &set_reply(r#"{"grindRpm":1200}"#), 20, 400);
+    assert!(driver.set_feed_rpm(30, 500).is_ok());
+    // The export holds the slot the same way.
+    let mut driver = ready_idle();
+    assert!(driver.preset_export_writes(200).is_some());
+    assert_eq!(
+        driver.set_grind_rpm(1_200, 300),
+        Err(GrinderWriteRefused::Busy)
+    );
+}
+
+#[test]
+fn an_echo_of_every_key_completes_the_write() {
+    let mut driver = ready_idle();
+    driver.set_grind_rpm(1_200, 200).expect("sent");
+    // Other keys alongside, and `1200.0`, still echo the value sent.
+    let events = feed(
+        &mut driver,
+        &set_reply(r#"{"cupDetect":true,"grindRpm":1200.0}"#),
+        20,
+        300,
+    );
+    assert_eq!(
+        events,
+        [GrinderEvent::WriteDone {
+            write: GrinderWrite::GrindRpm { rpm: 1_200 }
+        }]
+    );
+    // A second copy of the reply finds no request: ignored.
+    assert!(feed(&mut driver, &set_reply(r#"{"grindRpm":1200}"#), 20, 400).is_empty());
+    // The write changes no reading: readings still come from broadcasts.
+    let r = feed(&mut driver, PERIOD, 20, 500);
+    assert_eq!(readings(&r)[0].grind_rpm, Some(700));
+}
+
+#[test]
+fn a_mismatched_echo_is_ignored_and_times_out() {
+    let mut driver = ready_idle();
+    driver.set_grind_rpm(1_200, 200).expect("sent");
+    for reply in [
+        set_reply(r#"{"grindRpm":1100}"#),
+        set_reply(r#"{"feedingRpm":1200}"#),
+        set_reply(r#"{"grindRpm":"1200"}"#),
+        set_reply("{}"),
+        set_reply("[1200]"),
+        r#"{"response":{"geneSetting":{"result":"ok","data":{"grindRpm":1200}}}}"#.to_owned(),
+        r#"{"response":{"grindPreset":{"result":"success","data":{"grindRpm":1200}}}}"#.to_owned(),
+        r#"{"response":{"grindPreset":{"result":"fail","error":{"code":"OUT_OF_RANGE"}}}}"#
+            .to_owned(),
+    ] {
+        assert!(feed(&mut driver, &reply, 20, 300).is_empty(), "{reply}");
+    }
+    assert_eq!(
+        driver.set_grind_rpm(1_200, 400),
+        Err(GrinderWriteRefused::Busy)
+    );
+    // Keep the stream alive so only the reply deadline can end it.
+    feed(&mut driver, PERIOD, 20, 4_000);
+    assert_eq!(
+        driver.tick(200 + REPLY_TIMEOUT_MS),
+        [GrinderEvent::LinkDead {
+            reason: GrinderLinkDeadReason::WriteUnanswered
+        }]
+    );
+}
+
+#[test]
+fn a_fail_reply_maps_its_error_code_and_frees_the_slot() {
+    let long = "X".repeat(100);
+    for (code, error) in [
+        ("OUT_OF_RANGE", GrinderWriteError::OutOfRange),
+        ("INVALID_STATE", GrinderWriteError::InvalidState),
+        (
+            "GENE_SETTING_KEY_UNSUPPORTED",
+            GrinderWriteError::KeyUnsupported,
+        ),
+        (
+            "MISSING_FIELD",
+            GrinderWriteError::Other("MISSING_FIELD".to_owned()),
+        ),
+        (long.as_str(), GrinderWriteError::Other("X".repeat(80))),
+    ] {
+        let mut driver = ready_idle();
+        driver.set_feed_rpm(30, 200).expect("sent");
+        let events = feed(&mut driver, &fail_reply("geneSetting", code), 20, 300);
+        assert_eq!(
+            events,
+            [GrinderEvent::WriteFailed {
+                write: GrinderWrite::FeedRpm { rpm: 30 },
+                error
+            }]
+        );
+        // The session goes on and the slot is free.
+        assert!(driver.set_feed_rpm(31, 400).is_ok());
+    }
+    // A fail with no code at all.
+    let mut driver = ready_idle();
+    driver.set_feed_rpm(30, 200).expect("sent");
+    let events = feed(
+        &mut driver,
+        r#"{"response":{"geneSetting":{"result":"fail"}}}"#,
+        20,
+        300,
+    );
+    assert!(matches!(
+        &events[..],
+        [GrinderEvent::WriteFailed { error: GrinderWriteError::Other(code), .. }] if code.is_empty()
+    ));
+}
+
+#[test]
+fn no_reply_in_6_5_s_ends_the_session() {
+    let mut driver = ready_idle();
+    driver.set_grind_rpm(1_200, 1_000).expect("sent");
+    // The stream stays alive; only the reply is missing.
+    for t in (1_200..7_500).step_by(1_000) {
+        assert!(!feed(&mut driver, PERIOD, 20, t).is_empty());
+    }
+    assert!(driver.tick(1_000 + REPLY_TIMEOUT_MS - 1).is_empty());
+    assert_eq!(
+        driver.tick(1_000 + REPLY_TIMEOUT_MS),
+        [GrinderEvent::LinkDead {
+            reason: GrinderLinkDeadReason::WriteUnanswered
+        }]
+    );
+    // Never retried in this session.
+    assert_eq!(
+        driver.set_grind_rpm(1_200, 8_000),
+        Err(GrinderWriteRefused::SessionEnded)
+    );
+    assert!(driver.tick(20_000).is_empty());
+}
+
+#[test]
+fn nothing_after_the_timeout_is_accepted() {
+    let mut driver = ready_idle();
+    driver.set_grind_rpm(1_200, 1_000).expect("sent");
+    feed(&mut driver, PERIOD, 20, 4_000);
+    // The reply lands after the deadline, before any tick: the deadline wins.
+    let events = feed(
+        &mut driver,
+        &set_reply(r#"{"grindRpm":1200}"#),
+        20,
+        1_000 + REPLY_TIMEOUT_MS,
+    );
+    assert_eq!(
+        events,
+        [GrinderEvent::LinkDead {
+            reason: GrinderLinkDeadReason::WriteUnanswered
+        }]
+    );
+    assert!(feed(&mut driver, &set_reply(r#"{"grindRpm":1200}"#), 20, 8_000).is_empty());
+    assert!(feed(&mut driver, PERIOD, 20, 8_100).is_empty());
+    // A reply just inside the deadline completes.
+    let mut driver = ready_idle();
+    driver.set_grind_rpm(1_200, 1_000).expect("sent");
+    feed(&mut driver, PERIOD, 20, 4_000);
+    assert!(matches!(
+        feed(
+            &mut driver,
+            &set_reply(r#"{"grindRpm":1200}"#),
+            20,
+            1_000 + REPLY_TIMEOUT_MS - 1
+        )[..],
+        [GrinderEvent::WriteDone { .. }]
+    ));
+}
+
+#[test]
+fn select_preset_manual_sends_minus_one() {
+    let mut driver = ready_idle();
+    let frames = driver.select_preset(PresetSlot::Manual, 200).expect("sent");
+    assert_eq!(
+        request(&frames),
+        r#"{"request":{"geneSetting":{"op":"set","data":{"selectPreset":-1}}}}"#
+    );
+    assert_eq!(
+        feed(&mut driver, &set_reply(r#"{"selectPreset":-1}"#), 20, 300),
+        [GrinderEvent::WriteDone {
+            write: GrinderWrite::Preset {
+                slot: PresetSlot::Manual
+            }
+        }]
+    );
+    let frames = driver
+        .select_preset(PresetSlot::Slot { index: 9 }, 400)
+        .expect("sent");
+    assert_eq!(
+        request(&frames),
+        r#"{"request":{"geneSetting":{"op":"set","data":{"selectPreset":9}}}}"#
+    );
+}
+
+#[test]
+fn capabilities_fill_commands_after_the_firmware_gate() {
+    let mut driver = connected();
+    feed(&mut driver, PERIOD, 20, 100);
+    assert_eq!(driver.capabilities().commands, GrinderCommands::default());
+    feed(&mut driver, &base(MIN_RELEASE), 20, 200);
+    assert_eq!(
+        driver.capabilities().commands,
+        GrinderCommands {
+            start_stop: false,
+            set_setting: None,
+            set_grind_rpm: Some(GrinderRange {
+                min: 500,
+                max: 1_500
+            }),
+            set_feed_rpm: Some(GrinderRange { min: 10, max: 65 }),
+            select_preset: Some(10),
+        }
+    );
+}
+
+#[test]
+fn the_preset_export_is_sent_once_after_ready_when_idle() {
+    // Ready while grinding: nothing until the first idle reading.
+    let mut driver = ready_in("GRINDING");
+    assert_eq!(driver.preset_export_writes(200), None);
+    feed(&mut driver, &period("IDLE"), 20, 300);
+    let frames = driver.preset_export_writes(300).expect("export");
+    assert_eq!(
+        request(&frames),
+        r#"{"request":{"grindPreset":{"op":"get","selector":{"type":"all"}}}}"#
+    );
+    assert_eq!(driver.preset_export_writes(350), None);
+    let events = feed(&mut driver, EXPORT_REPLY, 20, 400);
+    assert_eq!(
+        events,
+        [GrinderEvent::Presets(vec![
+            GrinderPreset {
+                uid: "5f2c8a0b9d6e4f31a7c2b8d4e1f6a903".to_owned(),
+                name: "French Press".to_owned(),
+                index: 0,
+                blade_gap: 350,
+                grind_rpm: 600,
+                feed_rpm: 55,
+                total_grinds: 27,
+            },
+            GrinderPreset {
+                uid: "7a1e4c9d2b6f45c8a0d3e7f9b2c4d615".to_owned(),
+                name: "Pour Over".to_owned(),
+                index: 1,
+                blade_gap: 520,
+                grind_rpm: 720,
+                feed_rpm: 48,
+                total_grinds: 14,
+            },
+        ])]
+    );
+    // Once per session; the slot is free for writes.
+    assert_eq!(driver.preset_export_writes(500), None);
+    assert!(driver.set_grind_rpm(1_200, 500).is_ok());
+}
+
+#[test]
+fn presets_drop_invalid_entries() {
+    let good = r#"{"uid":"5f2c8a0b9d6e4f31a7c2b8d4e1f6a903","name":"Espresso","note":"n","bladeGap":0,"feedingRpm":10,"grindRpm":1500,"totalGrinds":0,"index":9}"#;
+    let bad = [
+        good.replace("5f2c8a0b9d6e4f31a7c2b8d4e1f6a903", "5f2c8a0b"),
+        good.replace(
+            "5f2c8a0b9d6e4f31a7c2b8d4e1f6a903",
+            "5f2c8a0b9d6e4f31a7c2b8d4e1f6a90é",
+        ),
+        good.replace("\"Espresso\"", &format!("\"{}\"", "n".repeat(33))),
+        good.replace("\"Espresso\"", "7"),
+        good.replace("\"index\":9", "\"index\":10"),
+        good.replace("\"bladeGap\":0", "\"bladeGap\":1000"),
+        good.replace("\"grindRpm\":1500", "\"grindRpm\":499"),
+        good.replace("\"feedingRpm\":10", "\"feedingRpm\":66"),
+        good.replace("\"totalGrinds\":0", "\"totalGrinds\":-1"),
+        good.replace(",\"index\":9", ""),
+        "7".to_owned(),
+    ];
+    // A 32-byte UTF-8 name is kept.
+    let long_name = good
+        .replace("\"Espresso\"", &format!("\"{}\"", "é".repeat(16)))
+        .replace("\"index\":9", "\"index\":8");
+    let reply = format!(
+        r#"{{"response":{{"grindPreset":{{"result":"success","data":[{good},{long_name},{}]}}}}}}"#,
+        bad.join(",")
+    );
+    let mut driver = ready_idle();
+    driver.preset_export_writes(200).expect("export");
+    let events = feed(&mut driver, &reply, 512, 300);
+    let [GrinderEvent::Presets(presets)] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(presets.len(), 2);
+    assert_eq!(presets[0].name, "Espresso");
+    assert_eq!(presets[0].index, 9);
+    assert_eq!(presets[1].name, "é".repeat(16));
+    assert_eq!(
+        driver.diagnostics().out_of_range_fields,
+        u32::try_from(bad.len()).expect("small")
+    );
+}
+
+#[test]
+fn a_failed_export_is_not_retried() {
+    let mut driver = ready_idle();
+    driver.preset_export_writes(200).expect("export");
+    let events = feed(
+        &mut driver,
+        &fail_reply("grindPreset", "INVALID_STATE"),
+        20,
+        300,
+    );
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(driver.preset_export_writes(400), None);
+    feed(&mut driver, PERIOD, 20, 500);
+    assert_eq!(driver.preset_export_writes(600), None);
+    // The slot is free.
+    assert!(driver.set_grind_rpm(1_200, 600).is_ok());
+}
+
+#[test]
+fn an_unanswered_export_ends_the_session() {
+    let mut driver = ready_idle();
+    driver.preset_export_writes(200).expect("export");
+    // A geneSetting reply is not the export's answer.
+    assert!(feed(&mut driver, &set_reply("{}"), 20, 300).is_empty());
+    feed(&mut driver, PERIOD, 20, 4_000);
+    assert_eq!(
+        driver.tick(200 + REPLY_TIMEOUT_MS),
+        [GrinderEvent::LinkDead {
+            reason: GrinderLinkDeadReason::WriteUnanswered
+        }]
+    );
+}
+
+#[test]
+fn capture_redacts_preset_names() {
+    let mut driver = connected();
+    let out = captured(&mut driver, &encode(EXPORT_REPLY.as_bytes(), 3, 20), 0);
+    let all = out.concat();
+    for name in ["French Press", "Pour Over"] {
+        assert!(
+            !all.windows(name.len()).any(|w| w == name.as_bytes()),
+            "{name}"
+        );
+    }
+    let docs = reassembled(&out);
+    assert_eq!(docs.len(), 1);
+    let presets = &docs[0]["response"]["grindPreset"]["data"];
+    assert_eq!(presets[0]["name"], "REDACTED");
+    assert_eq!(presets[1]["name"], "REDACTED");
+    assert_eq!(presets[1]["bladeGap"], 520);
 }
