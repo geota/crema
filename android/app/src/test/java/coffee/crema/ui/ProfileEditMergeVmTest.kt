@@ -61,7 +61,7 @@ class ProfileEditMergeVmTest {
 
     /** A stored custom profile, named [name]. */
     private fun MainViewModel.custom(name: String): String {
-        startNewProfile()
+        startNewProfile(coffee.crema.core.SaveOrigin.Library)
         VmHarness.idle()
         val draft = assertNotNull(ui.value.draftProfile)
         saveAsEditor(draft, name = name)
@@ -74,7 +74,7 @@ class ProfileEditMergeVmTest {
     fun `a pin made while the editor is open survives its Save`() {
         val vm = vm()
         val id = vm.custom("Mine")
-        vm.startEditProfile(id)
+        vm.startEditProfile(id, coffee.crema.core.SaveOrigin.Library)
         VmHarness.idle()
         val opened = vm.profile(id)
         assertEquals(false, opened.pinned)
@@ -94,7 +94,7 @@ class ProfileEditMergeVmTest {
     fun `an edited body lands whole and the pin made meanwhile stays`() {
         val vm = vm()
         val id = vm.custom("Mine")
-        vm.startEditProfile(id)
+        vm.startEditProfile(id, coffee.crema.core.SaveOrigin.Library)
         VmHarness.idle()
         val opened = vm.profile(id)
         vm.togglePinProfile(id)
@@ -116,7 +116,7 @@ class ProfileEditMergeVmTest {
     fun `a Save of a profile deleted while open adds nothing and says so`() {
         val vm = vm()
         val id = vm.custom("Mine")
-        vm.startEditProfile(id)
+        vm.startEditProfile(id, coffee.crema.core.SaveOrigin.Library)
         VmHarness.idle()
         val opened = vm.profile(id)
         vm.deleteProfile(id)

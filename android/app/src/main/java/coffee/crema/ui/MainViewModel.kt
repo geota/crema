@@ -508,6 +508,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .onFailure { appendLog("SAW model save failed: ${it.message}") }
         },
         setActiveProfile = { setActiveProfile(it) },
+        pushActiveProfile = { session.pushStopTargets(effectiveState()) },
         resetBrewParams = { resetBrewParams() },
         restoreBrewParams = { p -> quickAdjustBrew(p.dose, p.yieldOut, p.brewTemp, p.preinf) },
         onProfileCleared = {
@@ -692,7 +693,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         override fun configReady(): Boolean = settings.loaded
         // A remote's profile pick while this hub runs a shot or a guided
         // brew (brew-modes §4): the lock's note, else null.
-        override fun profilePickLock(): String? = _ui.value.brewPickLock()?.note
+        // A peer's profile pick asks the same verdict as a local load (#650).
+        override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
     }
 
     /**
@@ -1817,14 +1819,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The Save [seq]'s Undo message went: the save stands. */
     fun consumeQuickSaveUndo(seq: Long) = library.consumeQuickSaveUndo(seq)
 
-    /** Open an existing saved (custom) profile in the editor. */
-    fun startEditProfile(id: String) = library.startEditProfile(id)
+    /** Open an existing saved (custom) profile in the editor, from [origin] (#646). */
+    fun startEditProfile(id: String, origin: coffee.crema.core.SaveOrigin) = library.startEditProfile(id, origin)
 
-    /** Begin a brand-new custom profile draft seeded from the brew defaults. */
-    fun startNewProfile() = library.startNewProfile()
+    /** Begin a brand-new custom profile draft seeded from the brew defaults, from [origin] (#646). */
+    fun startNewProfile(origin: coffee.crema.core.SaveOrigin) = library.startNewProfile(origin)
 
-    /** Duplicate any profile into a fresh custom draft and open the editor. */
-    fun duplicateProfile(id: String) = library.duplicateProfile(id)
+    /** Duplicate any profile into a fresh custom draft and open the editor, from [origin] (#646). */
+    fun duplicateProfile(id: String, origin: coffee.crema.core.SaveOrigin) = library.duplicateProfile(id, origin)
+
+    /** The editor's own Duplicate: the copy keeps where the editor was opened from. */
+    fun duplicateInEditor(id: String) = library.duplicateProfile(id, library.editorOrigin)
+
+    /**
+     * An explicit profile load (Profiles "Load", History "Load profile only",
+     * "Load now"; #650): refused with the pick lock's note while a shot or a
+     * guided brew holds the profile, as Brew's picker is (the core's
+     * `profile_load_verdict`). True when the load went ahead.
+     */
+    fun loadProfile(id: String): Boolean {
+        val verdict = effectiveState().profileLoadVerdict()
+        if (!verdict.load) {
+            verdict.message?.let { notifyUser(it) }
+            return false
+        }
+        setActiveProfile(id)
+        return true
+    }
+
+    /** "Load now" on the saved-profile message [seq]: the verdict-checked load. */
+    fun loadNow(seq: Long) {
+        val offer = _ui.value.loadNowOffer?.takeIf { it.seq == seq } ?: return
+        _ui.update { it.copy(loadNowOffer = null) }
+        loadProfile(offer.profileId)
+    }
+
+    /** The "Load now" message [seq] went without its action. */
+    fun consumeLoadNowOffer(seq: Long) {
+        _ui.update { st -> if (st.loadNowOffer?.seq == seq) st.copy(loadNowOffer = null) else st }
+    }
 
     /** Save the editor's non-curve edits (upsert into the custom store). */
     fun saveProfile(
@@ -2690,8 +2723,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val name = profileName ?: return
         val match = _ui.value.profiles.firstOrNull { it.name.equals(name, ignoreCase = true) }
             ?: run { notifyUser("Profile \u201c$name\u201d isn\u2019t in your library"); return }
-        setActiveProfile(match.id)
-        notifyUser("Loaded \u201c${match.name}\u201d on Brew")
+        // Refused mid-shot with the lock's note (#650), as Brew's picker is.
+        if (loadProfile(match.id)) notifyUser("Loaded \u201c${match.name}\u201d on Brew")
     }
 
     /** Start steaming. */

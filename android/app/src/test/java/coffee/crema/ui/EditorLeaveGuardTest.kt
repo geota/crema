@@ -268,7 +268,7 @@ class EditorLeaveGuardTest {
         val json = full.encodeToString(CremaProfile.serializer(), base.copy(id = "mine", name = "Mine", notes = "Sweet", source = "custom"))
         runBlocking { VmHarness.library(vm).adoptCustomProfile(json) }
         VmHarness.idle()
-        vm.startEditProfile("mine")
+        vm.startEditProfile("mine", coffee.crema.core.SaveOrigin.Library)
         VmHarness.idle()
         return vm.ui.value.profiles.single { it.id == "mine" }
     }
@@ -286,7 +286,7 @@ class EditorLeaveGuardTest {
         show { ProfileEditScreen(vm, onBack = it) }
         dirtyLeave(cancel = { compose.onNodeWithText("Discard changes").performClick() }) { profileUnchanged(vm, before) }
 
-        vm.startEditProfile("mine")
+        vm.startEditProfile("mine", coffee.crema.core.SaveOrigin.Library)
         reopen()
         compose.onNodeWithText("Discard changes").performClick()
         compose.waitForIdle()
@@ -301,7 +301,7 @@ class EditorLeaveGuardTest {
         show { PhoneProfileEditScreen(vm, onBack = it) }
         dirtyLeave(cancel = ::clickCancel) { profileUnchanged(vm, before) }
 
-        vm.startEditProfile("mine")
+        vm.startEditProfile("mine", coffee.crema.core.SaveOrigin.Library)
         reopen()
         back()
         assertAsking(false)
@@ -312,7 +312,7 @@ class EditorLeaveGuardTest {
     fun `discarding a new profile adds nothing`() {
         val vm = vm()
         val ids = vm.ui.value.profiles.map { it.id }
-        vm.startNewProfile()
+        vm.startNewProfile(coffee.crema.core.SaveOrigin.Library)
         VmHarness.idle()
         show { ProfileEditScreen(vm, onBack = it) }
         dirtyLeave(cancel = { compose.onNodeWithText("Discard changes").performClick() }) {

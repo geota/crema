@@ -191,6 +191,9 @@ class LibraryController(
     private val persistSawModel: suspend () -> Unit,
     /** The VM's setActiveProfile — relay guard + persistPrefs + stop targets. */
     private val setActiveProfile: (String) -> Unit,
+    /** Push the active profile on screen to the core again (its bytes changed
+     *  in place without a load); the core's profile sync waits for Idle. */
+    private val pushActiveProfile: () -> Unit = {},
     /** The VM's resetBrewParams — relay-aware; clears the QC override. */
     private val resetBrewParams: () -> Unit,
     /** The VM's quickAdjustBrew: put a Quick-Controls override back (a Save's Undo). */
@@ -294,6 +297,12 @@ class LibraryController(
      *  user changed against it onto the stored row, so a pin or a Quick Save written
      *  meanwhile stays. Set when the editor opens, and to what a Save wrote. */
     private var editorBaseJson: String? = null
+
+    /** Where the editor was opened from (#646): its Save loads the profile only
+     *  as the core's `save_load_plan` says for this origin. Set by every
+     *  start*Profile / duplicate; Library (never loads) until one runs. */
+    var editorOrigin: coffee.crema.core.SaveOrigin = coffee.crema.core.SaveOrigin.Library
+        private set
 
     /** The aborted shot held for the undo window (not yet in history), and
      *  what it does when the Undo keeps it. */
@@ -913,7 +922,8 @@ class LibraryController(
      * grinder (#488, the core's `save_bag_grind`: adds the row, never moves
      * the star). The recipe dials go to the profile: a custom one is updated
      * in place (Undo in the message) unless [asNew]; a built-in, or [asNew],
-     * becomes a copy named [copyName], made active. A copy without a name
+     * becomes a copy named [copyName], made active unless the core's plan holds
+     * it back ([QuickSavePlan.activateCopy], #611). A copy without a name
      * writes nothing (the prompt asks first). A Save that writes retires the
      * older Save's Undo message (follow-up 3). Runs on the device that owns
      * the session: a remote sends it here (review F8).
@@ -951,6 +961,8 @@ class LibraryController(
         }
         val parts = mutableListOf<String>()
         var undo: QuickSaveUndo? = null
+        // A copy the lock kept from loading: the message offers "Load now".
+        var heldCopy: String? = null
         if (written != null && base != null) {
             val id = plan.profileId!!
             if (copying) {
@@ -958,8 +970,10 @@ class LibraryController(
                 refreshProfiles()
                 persistCustomProfiles()
                 // Saved either way; made active only while nothing holds the
-                // profile (a shot, its start or a guided brew: §4, REVIEW-532 M1).
-                if (uiState().brewPickLock() == null) profileIdOf(written, json)?.let { setActiveProfile(it) }
+                // profile (a shot, its start or a guided brew: §4, #611). The
+                // core's plan decides; held back, the message offers Load now.
+                val copyId = profileIdOf(written, json)
+                if (plan.activateCopy) copyId?.let { setActiveProfile(it) } else heldCopy = copyId
                 parts += "Saved “$name”"
             } else {
                 customProfilesJson = customProfilesJson.map { if (profileIdOf(it, json) == id) written else it }
@@ -1016,14 +1030,30 @@ class LibraryController(
         // This Save is the newest: the older Save's Undo message goes (follow-up 3).
         retireQuickSaveUndo()
         val message = parts.joinToString(" · ")
-        if (undo != null) {
-            quickSaveUndo = undo
-            appendLog(message)
-            updateUi { it.copy(quickSaveUndo = UndoNotice(message, undo.seq)) }
-        } else {
-            notify(message)
+        val held = heldCopy
+        when {
+            undo != null -> {
+                quickSaveUndo = undo
+                appendLog(message)
+                updateUi { it.copy(quickSaveUndo = UndoNotice(message, undo.seq)) }
+            }
+            held != null -> offerLoadNow(listOfNotNull(message, plan.copyLoadNote).joinToString(" · "), held)
+            else -> notify(message)
         }
         return CommandOutcome.Accepted
+    }
+
+    private var loadNowSeq = 0L
+
+    /**
+     * A saved profile that wasn't loaded (a library save, or one the lock held
+     * back, #646 / #611): [message] with a "Load now" action, which loads
+     * [profileId] through the core's load verdict. A newer offer replaces it.
+     */
+    private fun offerLoadNow(message: String, profileId: String) {
+        appendLog(message)
+        val offer = LoadNowOffer(message, profileId, ++loadNowSeq)
+        updateUi { it.copy(loadNowOffer = offer) }
     }
 
     /** The older Save's Undo goes: its message is dismissed (the screen drops a notice that's gone). */
@@ -1092,8 +1122,9 @@ class LibraryController(
 
     // ── Profile editor (the `profile-edit` route) ─────────────────────────────
 
-    /** Open an existing saved (custom) profile in the editor. */
-    fun startEditProfile(id: String) {
+    /** Open an existing saved (custom) profile in the editor, from [origin]. */
+    fun startEditProfile(id: String, origin: coffee.crema.core.SaveOrigin) {
+        editorOrigin = origin
         draftProfileJson = null
         editorBaseJson = customProfilesJson.firstOrNull { profileIdOf(it, json) == id }
         updateUi { it.copy(editingProfileId = id, draftProfile = null) }
@@ -1103,8 +1134,10 @@ class LibraryController(
      * Begin a brand-new custom profile: the core mints a complete blank
      * `CremaProfile` (a fresh id, `source: "custom"`, the default segment list)
      * seeded from the user's brew defaults. Held as a draft until the editor saves.
+     * [origin] is where the editor was opened from (#646).
      */
-    fun startNewProfile() {
+    fun startNewProfile(origin: coffee.crema.core.SaveOrigin) {
+        editorOrigin = origin
         // Seed from the persisted Settings → Brew defaults (the wiring point
         // brewDefaultsJson documents).
         val s = uiState()
@@ -1125,8 +1158,11 @@ class LibraryController(
      * Duplicate any profile (built-in or custom) into a fresh custom draft — the
      * full recipe (every segment, temp, limiter) is preserved verbatim so the copy
      * uploads identically; only id / source / name / pinned change. Opens the editor.
+     * [origin] is where the editor was opened from (#646): the editor's own
+     * Duplicate passes [editorOrigin].
      */
-    fun duplicateProfile(id: String) {
+    fun duplicateProfile(id: String, origin: coffee.crema.core.SaveOrigin) {
+        editorOrigin = origin
         // An unsaved new/duplicated draft isn't in profileJsonById yet — fall back
         // to the draft JSON so "Duplicate" inside the editor never silently no-ops.
         val base = profileJsonById[id]
@@ -1252,12 +1288,22 @@ class LibraryController(
         draftProfileJson = null
         updateUi { it.copy(draftProfile = null) }
         refreshProfiles()
-        // Make the just-saved profile the active one so the edit is reflected on
-        // Brew. Editing a built-in saves to a fresh custom copy (built-ins are
-        // read-only), so without this the original would still be loaded and the
-        // change would look like it "didn't save".
-        setActiveProfile(id)
+        // Load it only as the core says (#646): a save from Brew loads unless a
+        // shot or guided brew holds the pick; a library save never does. Not
+        // loaded, the message names the saved profile (a built-in's edit is a
+        // new copy) and offers Load now.
+        val load = effectiveState().saveLoadPlan(editorOrigin)
+        if (load.load) setActiveProfile(id)
         persistCustomProfiles()
+        // An in-place edit of the profile that is already active: nothing to
+        // load, but the core gets its new bytes now (as a load would), and the
+        // message offers no Load now.
+        val alreadyActive = effectiveState().activeProfileId == id
+        if (!load.load && alreadyActive) pushActiveProfile()
+        if (!load.load && load.offerLoadNow && !alreadyActive) {
+            val shown = name.trim().ifEmpty { "Profile" }
+            offerLoadNow(listOfNotNull("Saved “$shown”", load.note).joinToString(" · "), id)
+        }
     }
 
     /** Close the editor without saving (discards any new / duplicated draft). */

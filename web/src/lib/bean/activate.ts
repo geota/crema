@@ -34,6 +34,7 @@ import {
 	type LastGrind
 } from './grinder';
 import type { SelectionChange } from '#lib/core/crema-core.js';
+import { currentPickLockInput } from '#lib/brew/load-verdict.js';
 
 /** The bag's newest grind per grinder; none when the history can't say yet. */
 async function bagLastGrinds(beanId: string): Promise<LastGrind[]> {
@@ -51,30 +52,19 @@ function applyChange(c: SelectionChange): void {
 	if (c.grind) getBrewGrind().set(c.grind.value ?? null);
 }
 
-/**
- * Whether a shot is running: a value read at the pick, or a getter, so the
- * Undo (which can come seconds later) reads it again.
- */
-export type ShotInProgress = boolean | (() => boolean);
-
-/**
- * What runs at a pick: a DE1 shot, and a guided brew on this device (armed,
- * running or paused). Either holds the linked profile back; the core's notice
- * names the brew ("Brew in progress") when one runs.
- */
-export interface PickBusy {
-	shotInProgress?: ShotInProgress;
-	brewInProgress?: ShotInProgress;
-}
-
-function shotRunning(s: ShotInProgress | undefined): boolean {
-	return typeof s === 'function' ? s() : s === true;
+/** A shot or a guided brew on this device runs now: either holds the profile. */
+function holdsProfile(): boolean {
+	const now = currentPickLockInput();
+	return now.shotRunning || now.guidedBrewRunning;
 }
 
 /**
  * Select bag `id`. Resolves once the change (if any) is applied. With a shot
  * or a guided brew in progress the core leaves the linked profile out
- * (`setActive` uploads to the DE1), and its notice says so. Picking the bag
+ * (`setActive` uploads to the DE1), and its notice says so. What runs is
+ * read here, from the app's state (`currentPickLockInput`), not passed in,
+ * so no entry point can forget it (#650): Brew, the Beans page and the bag
+ * editor all pick the same way. Picking the bag
  * that is already selected changes nothing (FINAL N7): an unsaved grind on
  * Brew stays.
  *
@@ -82,7 +72,7 @@ function shotRunning(s: ShotInProgress | undefined): boolean {
  * `bag_selection_undo`): a dial, grinder or profile change made since
  * stands, and with a shot or a brew in progress the profile stays (FINAL S9).
  */
-export async function activateBean(id: string, opts: PickBusy = {}): Promise<void> {
+export async function activateBean(id: string): Promise<void> {
 	const library = getBeanStore();
 	const before = library.activeBeanId;
 	library.setActiveBean(id);
@@ -93,12 +83,11 @@ export async function activateBean(id: string, opts: PickBusy = {}): Promise<voi
 	const linkedId = bean.linkedProfileId ?? null;
 	const linked = linkedId ? profiles.get(linkedId) : undefined;
 	const linkedMissing = linkedId != null && !linked;
-	const shotInProgress = shotRunning(opts.shotInProgress);
-	const brewInProgress = shotRunning(opts.brewInProgress);
-
 	const history = await bagLastGrinds(id);
 	// Another bag picked meanwhile: that selection is the one that counts.
 	if (library.activeBeanId !== id) return;
+	// What runs as the change lands (after the history read).
+	const busy = currentPickLockInput();
 
 	const brewGrind = getBrewGrind().value;
 	const sel = resolveBagSelection({
@@ -107,8 +96,8 @@ export async function activateBean(id: string, opts: PickBusy = {}): Promise<voi
 		activeProfileId: profiles.activeId ?? undefined,
 		linkedProfileMissing: linkedMissing,
 		linkedProfileName: linked?.name,
-		shotInProgress,
-		brewInProgress,
+		shotInProgress: busy.shotRunning,
+		brewInProgress: busy.guidedBrewRunning,
 		activeGrinderId: library.activeGrinderId ?? undefined,
 		grind: brewGrind ?? undefined,
 		grinders: library.allGrinders,
@@ -129,8 +118,8 @@ export async function activateBean(id: string, opts: PickBusy = {}): Promise<voi
 					profileId: profiles.activeId ?? undefined,
 					grinderId: library.activeGrinderId ?? undefined,
 					grind: getBrewGrind().value ?? undefined,
-					// A guided brew holds the profile as a shot does.
-					shotInProgress: shotRunning(opts.shotInProgress) || shotRunning(opts.brewInProgress)
+					// Read again at the Undo; a guided brew holds the profile as a shot does.
+					shotInProgress: holdsProfile()
 				})
 			)
 		);

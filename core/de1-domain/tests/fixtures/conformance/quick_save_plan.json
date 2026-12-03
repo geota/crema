@@ -1,0 +1,190 @@
+{
+  "fn": "quick_save_plan",
+  "cases": [
+    {
+      "name": "built-in copy, idle: the copy is made active",
+      "input": {
+        "profile": {
+          "id": "profile:1",
+          "name": "Blooming",
+          "kind": "builtin"
+        },
+        "recipeOverrides": {
+          "dose": 19
+        },
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "activateCopy": true,
+        "beanId": null,
+        "beanName": null,
+        "copyLoadNote": null,
+        "copyNameSeed": "Blooming (copy)",
+        "enabled": true,
+        "grind": null,
+        "grinderId": null,
+        "grinderName": null,
+        "includesGrind": false,
+        "needsName": true,
+        "offersSaveAsNew": false,
+        "profileId": "profile:1",
+        "profileKind": "builtin",
+        "profileName": "Blooming",
+        "profileWrite": "copy",
+        "recipeChanged": true,
+        "writesRecipe": true
+      }
+    },
+    {
+      "name": "built-in copy during a shot: saved, not made active",
+      "input": {
+        "profile": {
+          "id": "profile:1",
+          "name": "Blooming",
+          "kind": "builtin"
+        },
+        "recipeOverrides": {
+          "dose": 19
+        },
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "activateCopy": false,
+        "beanId": null,
+        "beanName": null,
+        "copyLoadNote": "Finish the current shot first",
+        "copyNameSeed": "Blooming (copy)",
+        "enabled": true,
+        "grind": null,
+        "grinderId": null,
+        "grinderName": null,
+        "includesGrind": false,
+        "needsName": true,
+        "offersSaveAsNew": false,
+        "profileId": "profile:1",
+        "profileKind": "builtin",
+        "profileName": "Blooming",
+        "profileWrite": "copy",
+        "recipeChanged": true,
+        "writesRecipe": true
+      }
+    },
+    {
+      "name": "built-in copy during a guided brew: saved, not made active",
+      "input": {
+        "profile": {
+          "id": "profile:1",
+          "name": "Blooming",
+          "kind": "builtin"
+        },
+        "recipeOverrides": {
+          "dose": 19
+        },
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "activateCopy": false,
+        "beanId": null,
+        "beanName": null,
+        "copyLoadNote": "Finish the current brew first",
+        "copyNameSeed": "Blooming (copy)",
+        "enabled": true,
+        "grind": null,
+        "grinderId": null,
+        "grinderName": null,
+        "includesGrind": false,
+        "needsName": true,
+        "offersSaveAsNew": false,
+        "profileId": "profile:1",
+        "profileKind": "builtin",
+        "profileName": "Blooming",
+        "profileWrite": "copy",
+        "recipeChanged": true,
+        "writesRecipe": true
+      }
+    },
+    {
+      "name": "custom in place, idle: Save as new would make its copy active",
+      "input": {
+        "profile": {
+          "id": "profile:1",
+          "name": "Blooming",
+          "kind": "custom"
+        },
+        "recipeOverrides": {
+          "dose": 19
+        },
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "activateCopy": true,
+        "beanId": null,
+        "beanName": null,
+        "copyLoadNote": null,
+        "copyNameSeed": "Blooming (copy)",
+        "enabled": true,
+        "grind": null,
+        "grinderId": null,
+        "grinderName": null,
+        "includesGrind": false,
+        "needsName": false,
+        "offersSaveAsNew": true,
+        "profileId": "profile:1",
+        "profileKind": "custom",
+        "profileName": "Blooming",
+        "profileWrite": "inPlace",
+        "recipeChanged": true,
+        "writesRecipe": true
+      }
+    },
+    {
+      "name": "custom in place during a shot: updated in place; Save as new would hold its copy back",
+      "input": {
+        "profile": {
+          "id": "profile:1",
+          "name": "Blooming",
+          "kind": "custom"
+        },
+        "recipeOverrides": {
+          "dose": 19
+        },
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "activateCopy": false,
+        "beanId": null,
+        "beanName": null,
+        "copyLoadNote": "Finish the current shot first",
+        "copyNameSeed": "Blooming (copy)",
+        "enabled": true,
+        "grind": null,
+        "grinderId": null,
+        "grinderName": null,
+        "includesGrind": false,
+        "needsName": false,
+        "offersSaveAsNew": true,
+        "profileId": "profile:1",
+        "profileKind": "custom",
+        "profileName": "Blooming",
+        "profileWrite": "inPlace",
+        "recipeChanged": true,
+        "writesRecipe": true
+      }
+    }
+  ]
+}

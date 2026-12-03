@@ -119,6 +119,7 @@
 		type QuickSaveDeps,
 		type QuickSaveUndo
 	} from '#lib/brew/quick-save.js';
+	import { currentPickLockInput, loadProfile } from '#lib/brew/load-verdict.js';
 	import { keepToastsAbove } from '#lib/components/shared/toast-inset.svelte.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { getActiveShotStore, getBrewContext, getMachineReadout } from '#lib/state/index.js';
@@ -492,7 +493,7 @@
 	 * profiles, so picking a bag from the QC strip activates it for the brew.
 	 */
 	function selectBean(bean: Bean): void {
-		activateBean(bean.id, pickBusy);
+		activateBean(bean.id);
 	}
 
 	// ── Quick Sheet local control state ──────────────────────────────────
@@ -611,7 +612,8 @@
 	 * Quick Controls' Save (save-boundaries review F1, Android parity): each
 	 * changed part to its owner — the grind to the active bag, the recipe
 	 * dials to a custom profile in place (Undo in the message) or, for a
-	 * built-in, to a named copy made active. Nothing is written until the
+	 * built-in, to a named copy, made active unless the pick lock holds it
+	 * back ("Load now" in the message, #611). Nothing is written until the
 	 * user confirms; cancelling the name prompt writes nothing. See
 	 * `#lib/brew/quick-save.js`.
 	 */
@@ -621,7 +623,8 @@
 			grinder: beanLibrary.activeGrinder,
 			brewGrind: brewGrind.value,
 			profile: activeProfile ?? null,
-			overrides: activeProfile ? effectiveOverrides() : {}
+			overrides: activeProfile ? effectiveOverrides() : {},
+			lock: currentPickLockInput()
 		})
 	);
 	const quickSaveDeps: QuickSaveDeps = {
@@ -660,8 +663,14 @@
 		if (quickSaveToast !== null) dismissToast(quickSaveToast);
 		quickSaveToast = null;
 		const undo = result.undo;
+		const loadNow = result.loadNow;
 		if (undo) {
 			quickSaveToast = toast.action(result.message, 'Undo', () => void undoSave(undo, dialled));
+		} else if (loadNow) {
+			quickSaveToast = toast.action(result.message, 'Load now', () => {
+				quickSaveToast = null;
+				loadProfile(loadNow.profileId);
+			});
 		} else {
 			toast.success(result.message);
 		}
@@ -892,7 +901,7 @@
 		const liveBean = beanId ? beanLibrary.getBean(beanId) : null;
 		if (liveBean && liveBean.archivedAt == null && beanLibrary.activeBeanId !== liveBean.id) {
 			// Awaited: its grind lands before the shot's own grind below.
-			await activateBean(liveBean.id, pickBusy);
+			await activateBean(liveBean.id);
 		}
 		// The shot's grinder, by id (#488, F4), while it is still on Devices.
 		const shotGrinder = shot.grinderId ? beanLibrary.getGrinder(shot.grinderId) : null;
@@ -1287,14 +1296,6 @@
 	});
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle);
-	/**
-	 * What a bag pick reads (brew modes §4): a shot or a guided brew holds the
-	 * linked profile back, and the core's notice names which.
-	 */
-	const pickBusy = {
-		shotInProgress: () => ui.shotInProgress,
-		brewInProgress: () => guidedBrewRunning(run.phase)
-	};
 	/** The picker lock: a shot locks the profile rows, a guided brew every row. */
 	const pickLock = $derived(
 		brewPickLock({ shotRunning: ui.shotInProgress, guidedBrewRunning: guidedBrewRunning(run.phase) })
@@ -1510,7 +1511,7 @@
 
 	function switchBag(id: string | null): void {
 		bagPickerOpen = false;
-		if (id) activateBean(id, pickBusy);
+		if (id) activateBean(id);
 		else beanLibrary.setActiveBean(null);
 	}
 
@@ -2266,7 +2267,7 @@
 					selection.pickProfile(id);
 					shotStartError = null;
 				}}
-				onSelectBean={(id) => activateBean(id, pickBusy)}
+				onSelectBean={(id) => activateBean(id)}
 				onAllProfiles={() => void goto(resolve('profiles'))}
 				onAllBeans={() => void goto(resolve('beans'))}
 			/>
@@ -2463,7 +2464,7 @@
 				onAddProfile={() => void goto(resolve('profiles/new'))}
 				onProfileLibrary={() => void goto(resolve('profiles'))}
 				onEditBean={editActiveBean}
-				onSelectBean={(id) => activateBean(id, pickBusy)}
+				onSelectBean={(id) => activateBean(id)}
 				onAddBean={() => void goto(resolve('beans/new'))}
 				onBeanLibrary={() => void goto(resolve('beans'))}
 				onOpenQuick={() => quickSheetOpen = true}

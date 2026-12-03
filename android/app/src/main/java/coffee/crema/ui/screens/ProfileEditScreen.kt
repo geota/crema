@@ -189,7 +189,7 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
             )
             CremaButton(onClick = confirmLeave, variant = CremaButtonVariant.Text, label = "Discard changes")
             CremaButton(
-                onClick = { vm.duplicateProfile(profile.id) },
+                onClick = { vm.duplicateInEditor(profile.id) },
                 variant = CremaButtonVariant.Tonal,
                 icon = "copy",
                 label = "Duplicate",

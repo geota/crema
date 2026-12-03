@@ -1,0 +1,81 @@
+/**
+ * `#lib/brew/load-verdict.js` — whether an action loads a profile (#607): the
+ * core's rules (`de1_domain::load_verdict`), read by every entry point so
+ * none picks its own default.
+ *
+ *  - {@link loadProfile}: an explicit load (Profiles "Load", History "Load
+ *    profile only", a library save's "Load now") goes ahead, or is refused
+ *    with the pick lock's note while a shot or a guided brew runs, as Brew's
+ *    picker is (#650). It reads what runs itself, so no caller can forget.
+ *  - {@link saveLoadPlan}: whether a save loads what it saved, by where it
+ *    was saved and the same lock (#646, #611).
+ *
+ * A core call that fails refuses: nothing loads on a guess.
+ */
+import {
+	SaveOrigin,
+	type BrewPickLockInput,
+	type ProfileLoadVerdict,
+	type SaveLoadPlan
+} from '#lib/core/crema-core.js';
+import { profileLoadVerdictJson, saveLoadPlanJson } from '#lib/wasm/de1_wasm.js';
+import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
+import { getGuidedBrewStore } from './session.svelte.js';
+import { guidedBrewRunning } from './selection.svelte.js';
+import { getProfileStore } from '#lib/profiles/index.js';
+import { toast } from '#lib/components/shared/toast.svelte.js';
+
+export { SaveOrigin };
+
+/** What runs now, as the pick lock reads it: a DE1 shot, and a guided brew on this device. */
+export function currentPickLockInput(): BrewPickLockInput {
+	return {
+		shotRunning: getCremaUiState().current.shotInProgress,
+		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
+	};
+}
+
+/** The core's verdict on an explicit profile load under `lock`. */
+export function profileLoadVerdict(lock: BrewPickLockInput): ProfileLoadVerdict {
+	try {
+		return JSON.parse(profileLoadVerdictJson(JSON.stringify({ lock }))) as ProfileLoadVerdict;
+	} catch {
+		return { load: false, message: "Couldn't load the profile" };
+	}
+}
+
+/** The core's plan for a save from `origin` under `lock`: load it, or offer "Load now". */
+export function saveLoadPlan(origin: SaveOrigin, lock: BrewPickLockInput): SaveLoadPlan {
+	try {
+		return JSON.parse(saveLoadPlanJson(JSON.stringify({ origin, lock }))) as SaveLoadPlan;
+	} catch {
+		return { load: false, offerLoadNow: true };
+	}
+}
+
+/**
+ * Load profile `id` (make it the active one, which goes to the DE1), unless a
+ * shot or a guided brew holds the pick: then nothing changes and the lock's
+ * note is shown. Whether it loaded.
+ */
+export function loadProfile(id: string): boolean {
+	const verdict = profileLoadVerdict(currentPickLockInput());
+	if (!verdict.load) {
+		toast.info(verdict.message ?? "Couldn't load the profile");
+		return false;
+	}
+	getProfileStore().setActive(id);
+	return true;
+}
+
+/** "Saved “name”", with the lock's note when it held the load back. */
+export function savedMessage(name: string, plan: Pick<SaveLoadPlan, 'note'>): string {
+	return plan.note ? `Saved “${name}” · ${plan.note}` : `Saved “${name}”`;
+}
+
+/** Show a save's message, with "Load now" when the plan offers it. */
+export function showSaved(name: string, profileId: string, plan: SaveLoadPlan): void {
+	const message = savedMessage(name, plan);
+	if (plan.offerLoadNow) toast.action(message, 'Load now', () => void loadProfile(profileId));
+	else toast.success(message);
+}

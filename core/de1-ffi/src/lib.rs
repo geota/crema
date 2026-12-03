@@ -1083,6 +1083,29 @@ pub fn new_bag_grind_row_json(input_json: String) -> Result<String, CremaError> 
     de1_domain::new_bag_grind_row_json(&input_json).map_err(crema_err)
 }
 
+/// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
+/// (`origin`, `lock`, both required) in, a `SaveLoadPlan` JSON (`load`,
+/// `offerLoadNow`, `note`) out. See [`de1_domain::save_load_plan`].
+///
+/// # Errors
+/// On malformed input, or one without `origin` or `lock`.
+#[uniffi::export]
+pub fn save_load_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::save_load_plan_json(&input_json).map_err(crema_err)
+}
+
+/// Whether an explicit profile load goes ahead (#650): a `ProfileLoadInput`
+/// JSON (`lock`, required) in, a `ProfileLoadVerdict` JSON (`load`,
+/// `message`) out; refused with the pick lock's note while a shot or a
+/// guided brew runs. See [`de1_domain::profile_load_verdict`].
+///
+/// # Errors
+/// On malformed input, or one without `lock`.
+#[uniffi::export]
+pub fn profile_load_verdict_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::profile_load_verdict_json(&input_json).map_err(crema_err)
+}
+
 /// Quick Controls' Save plan (REVIEW-CORE M2): a `QuickSaveInput` JSON in,
 /// a `QuickSavePlan` JSON out. See [`de1_domain::quick_save_plan`].
 ///

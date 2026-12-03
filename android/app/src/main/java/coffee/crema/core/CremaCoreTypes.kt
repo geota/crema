@@ -5455,6 +5455,22 @@ data class ProfileFileError (
 	val message: String
 )
 
+/// [`profile_load_verdict`]'s input. `lock` is required.
+@Serializable
+data class ProfileLoadInput (
+	/// What runs now, as [`brew_pick_lock`] reads it.
+	val lock: BrewPickLockInput
+)
+
+/// Whether an explicit profile load goes ahead.
+@Serializable
+data class ProfileLoadVerdict (
+	/// Load it.
+	val load: Boolean,
+	/// Why not (the lock's note), when refused; else `None`.
+	val message: String? = null
+)
+
 /// Apply the backup's, or keep what's here.
 @Serializable
 enum class PlanAction(val string: String) {
@@ -5680,7 +5696,10 @@ data class QuickSaveInput (
 	/// The Quick Controls override as stored, normalized by the core's
 	/// lifecycle rule (`normalize_brew_overrides`): a dial back at the
 	/// profile's own value is no override, so an empty one is no change.
-	val recipeOverrides: BrewOverrides
+	val recipeOverrides: BrewOverrides,
+	/// What runs now (a shot, a guided brew here): whether a copy may be made
+	/// active. Required in the shells' types.
+	val lock: BrewPickLockInput
 )
 
 /// How Save writes the recipe.
@@ -5693,7 +5712,7 @@ enum class QuickSaveProfileWrite(val string: String) {
 	@SerialName("inPlace")
 	InPlace("inPlace"),
 	/// A built-in is copied under a name the user gives; the copy is made
-	/// active.
+	/// active when [`QuickSavePlan::activate_copy`].
 	@SerialName("copy")
 	Copy("copy"),
 }
@@ -5734,7 +5753,13 @@ data class QuickSavePlan (
 	/// Save includes the grind: the button carries the unsaved-grind dot.
 	val includesGrind: Boolean,
 	/// The name a copy's prompt starts from: "‹name› (copy)", or empty.
-	val copyNameSeed: String
+	val copyNameSeed: String,
+	/// A copy this Save writes (a built-in's, or "Save as new…") is made the
+	/// active profile. `false` while the pick lock holds (a shot, or a guided
+	/// brew here): the copy is saved, and the message offers "Load now".
+	val activateCopy: Boolean,
+	/// The lock's note when it holds the copy back, for the message.
+	val copyLoadNote: String? = null
 )
 
 /// What an in-place Save wrote, for its Undo.
@@ -6168,6 +6193,44 @@ data class RpmEditGrind (
 	/// it held only the speed being cleared, and would otherwise come back
 	/// as the shot's grind.
 	val clearBeanGrind: Boolean
+)
+
+/// Where a save came from.
+@Serializable
+enum class SaveOrigin(val string: String) {
+	/// The profile editor opened from Brew (its Edit).
+	@SerialName("brew")
+	Brew("brew"),
+	/// Quick Controls' Save that writes a copy ("Save as new…", or Save on a
+	/// built-in).
+	@SerialName("quickControls")
+	QuickControls("quickControls"),
+	/// The Profiles library: New, Duplicate, or an edit opened there.
+	@SerialName("library")
+	Library("library"),
+	/// An import (a file, a link, a backup).
+	@SerialName("import")
+	Import("import"),
+}
+
+/// [`save_load_plan`]'s input. Both fields are required.
+@Serializable
+data class SaveLoadInput (
+	val origin: SaveOrigin,
+	/// What runs now, as [`brew_pick_lock`] reads it.
+	val lock: BrewPickLockInput
+)
+
+/// What a save does about loading what it saved.
+@Serializable
+data class SaveLoadPlan (
+	/// Make the saved profile the active one.
+	val load: Boolean,
+	/// The message offers "Load now" (it runs [`profile_load_verdict`]).
+	val offerLoadNow: Boolean,
+	/// The lock's note when the lock held the load back, for the message;
+	/// else `None`.
+	val note: String? = null
 )
 
 /// What a connected scale can do, beyond reporting a bare weight.
