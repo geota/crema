@@ -77,6 +77,19 @@ describe('pour averages in shot detail', () => {
 		);
 	});
 
+	it('shows the flow multiplier the shot ran with under the averages (#673)', () => {
+		const shot = { ...shotWith('shot:flow', [...preheat, ...pour]), flowMultiplier: 1.0625 };
+		show(shot as StoredShot);
+		expect(document.querySelector('[data-testid="flow-multiplier"]')?.textContent?.trim()).toBe(
+			'Flow ×1.06'
+		);
+	});
+
+	it('shows no flow line on a shot that did not record it', () => {
+		show(shotWith('shot:no-flow', [...preheat, ...pour]));
+		expect(document.querySelector('[data-testid="flow-multiplier"]')).toBeNull();
+	});
+
 	it('shows nothing for a shot without telemetry', () => {
 		expect(pourAveragesOf(shotWith('shot:none', []))).toBeNull();
 		expect(show(shotWith('shot:none-shown', []))).toBeNull();

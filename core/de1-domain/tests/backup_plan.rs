@@ -499,7 +499,7 @@ fn the_import_a_line_at_a_time_is_the_whole_import() {
             "hasHeader": true, "profiles": [], "beans": [], "roasters": [], "grinders": [], "shots": [],
             "recipes": [], "customMethods": [],
             "settings": null, "profileMeta": null, "maintenance": null,
-            "visualizerPrefs": null, "recipeMeta": null,
+            "visualizerPrefs": null, "recipeMeta": null, "flowCalibration": null,
         });
         let lists = [
             ("shot", "shot", "shots"),
@@ -1204,5 +1204,94 @@ fn every_matrix_plan_has_the_gate_its_mode_and_report_need() {
                 assert_eq!(plan.confirm, want, "{name}: {mode:?}, revive {revive}");
             }
         }
+    }
+}
+
+// ── Flow calibration (#673) ────────────────────────────────────────────────
+
+/// The flow-calibration ledger rides a backup as one opaque line, and the plan
+/// applies it on Replace or into an empty ledger, never over a merge's rows.
+#[test]
+fn the_flow_calibration_ledger_rides_a_backup() {
+    use de1_domain::backup_plan::PlanAction;
+    let ledger = json!({ "machines": { "1790": { "rows": [], "nextSeq": 3, "checks": {} } } });
+    let built = export_backup_jsonl_from_json(
+        &json!({ "flowCalibration": ledger }).to_string(),
+        1,
+        "t",
+        "t",
+    )
+    .unwrap();
+    assert!(
+        built.jsonl.contains(r#""kind":"flowCalibration""#),
+        "{}",
+        built.jsonl
+    );
+    let bytes = built.jsonl.as_bytes();
+    let m = scan_backup_bytes(bytes);
+    assert!(m.has_flow_calibration && m.problems.is_empty(), "{m:?}");
+    // Read back verbatim, `kind` stripped, by both readers.
+    assert_eq!(
+        import_backup_bytes(bytes).flow_calibration,
+        Some(ledger.clone())
+    );
+    assert_eq!(
+        parse_backup_jsonl(&built.jsonl).flow_calibration,
+        Some(ledger.clone())
+    );
+    let line = built.jsonl.lines().nth(1).unwrap();
+    assert!(matches!(
+        parse_backup_line(line.as_bytes()),
+        Ok(BackupLine::Singleton(_, v)) if v == ledger
+    ));
+
+    let plan = |rows: Option<u32>, mode| {
+        let mut local = device_with_rows();
+        local.flow_calibration_rows = rows;
+        plan_restore(&m, &local, mode, RestoreOpts::default()).flow_calibration
+    };
+    assert_eq!(plan(Some(0), RestoreMode::Merge), PlanAction::Apply);
+    assert_eq!(plan(Some(4), RestoreMode::Merge), PlanAction::Keep);
+    assert_eq!(
+        plan(None, RestoreMode::Merge),
+        PlanAction::Keep,
+        "not reported"
+    );
+    assert_eq!(plan(Some(4), RestoreMode::Replace), PlanAction::Apply);
+    // A backup without the line keeps the device's.
+    let plain = scan_backup_bytes(WEB);
+    assert!(!plain.has_flow_calibration);
+    assert_eq!(
+        plan_restore(
+            &plain,
+            &device_with_rows(),
+            RestoreMode::Replace,
+            RestoreOpts::default()
+        )
+        .flow_calibration,
+        PlanAction::Keep
+    );
+}
+
+/// A backup ledger the core can't read is a bad line: the plan keeps the
+/// device's ledger, whatever the mode.
+#[test]
+fn a_corrupt_backup_ledger_keeps_the_devices() {
+    use de1_domain::backup_plan::PlanAction;
+    let mut lines = lines_of(WEB);
+    lines.push(json!({ "kind": "flowCalibration", "machines": [1, 2] }));
+    let bytes = to_bytes(&lines);
+    let m = scan_backup_bytes(&bytes);
+    assert!(!m.has_flow_calibration);
+    assert_eq!(m.bad_lines, 1);
+    assert_eq!(import_backup_bytes(&bytes).flow_calibration, None);
+    for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+        let mut local = device_with_rows();
+        local.flow_calibration_rows = Some(0);
+        assert_eq!(
+            plan_restore(&m, &local, mode, RestoreOpts::default()).flow_calibration,
+            PlanAction::Keep,
+            "{mode:?}"
+        );
     }
 }

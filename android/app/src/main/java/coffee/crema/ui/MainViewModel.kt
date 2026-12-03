@@ -53,6 +53,7 @@ import coffee.crema.visualizer.VisualizerClient
 import coffee.crema.visualizer.VisualizerStore
 import coffee.crema.visualizer.VisualizerSync
 import coffee.crema.settings.SettingsStore
+import coffee.crema.settings.FlowCalibrationStore
 import coffee.crema.settings.SawModelStore
 import coffee.crema.ble.BleScanner
 import coffee.crema.ble.BleSessionRecorder
@@ -127,6 +128,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The Rust core, behind the UniFFI bridge. */
     private val bridge: CremaBridge = CremaBridge()
+
+    /** Test seam: the core bridge, to look at core-held state (the flow-calibration ledger). */
+    @get:androidx.annotation.VisibleForTesting
+    internal val bridgeForTest: CremaBridge get() = bridge
 
 
     /**
@@ -304,6 +309,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Learned SAW drip-model persistence — an opaque core-owned JSON blob. */
     private val sawModelStore = SawModelStore(app)
+    private val flowCalibrationStore = FlowCalibrationStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
     private val maintenance: MaintenanceController = MaintenanceController(
         lane = lane,
@@ -508,6 +514,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         persistSawModel = {
             runCatching { sawModelStore.save(bridge.sawModelJson()) }
                 .onFailure { appendLog("SAW model save failed: ${it.message}") }
+        },
+        persistFlowCalibration = {
+            runCatching { flowCalibrationStore.save(bridge.flowCalibrationJson()) }
+                .onFailure { appendLog("Flow calibration save failed: ${it.message}") }
         },
         setActiveProfile = { setActiveProfile(it) },
         pushActiveProfile = { session.pushStopTargets(effectiveState()) },
@@ -1446,6 +1456,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     restoreRecipes = { r, m, d, h -> guided.restoreRecipes(r, m, d, h) },
                     restoreSettings = { p -> restoreSettingsNow(p) },
                     restoreMaintenance = { m -> maintenance.restoreNow(m) },
+                    flowCalibrationRows = {
+                        runCatching { FlowCalibrationStore.rowCount(bridge.flowCalibrationJson()) }.getOrNull()
+                    },
+                    restoreFlowCalibration = { blob ->
+                        runCatching {
+                            flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
+                            flowCalibrationStore.save(bridge.flowCalibrationJson())
+                        }.isSuccess
+                    },
                 ),
             ),
             restoreMarker,
@@ -1624,6 +1643,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A corrupt blob is quarantined, not lost (SawModelStore.seed).
             runCatching { sawModelStore.seed(bridge::loadSawModelJson, ::appendLog) }
                 .onFailure { appendLog("SAW model seed failed: ${it.message}") }
+            // The flow-calibration ledger (#673), the same way.
+            runCatching { flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog) }
+                .onFailure { appendLog("Flow calibration seed failed: ${it.message}") }
             library.loadProfileMeta()
             library.loadCustomProfiles()
             // Seed the core's stop targets from the profile just restored.
@@ -3640,6 +3662,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val freshMaintenance = maintenance.erase()
         // A fresh stop-at-weight model (null = start learning again).
         lane.post { runCatching { bridge.loadSawModelJson(null) } }
+        // And an empty flow-calibration ledger (#673): the next shot's save
+        // would otherwise write the old rows straight back.
+        lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // Every preference back to its default in memory too (barista name,
         // grinder, units, …): the next persistPrefs would otherwise write the
         // old values straight back.
@@ -3653,6 +3678,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             settings.erase()
             maintenance.eraseStored(freshMaintenance)
             sawModelStore.erase()
+            flowCalibrationStore.erase()
             // Sign-ins are personal data too (review 05 P2-1), and so are the
             // sync logs, settings and cursors (final review 04 P3-3).
             visualizer.eraseAll()

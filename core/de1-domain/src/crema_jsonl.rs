@@ -429,6 +429,9 @@ pub struct BackupImportPlan {
     /// Maintenance counters (`MaintenanceState`, `kind` stripped) — a shared core
     /// type, byte-identical on both shells, so fully portable.
     pub maintenance: Option<serde_json::Value>,
+    /// The flow-calibration ledger (#673, `kind` stripped): the core's own
+    /// blob, opaque here.
+    pub flow_calibration: Option<serde_json::Value>,
     /// Visualizer SYNC preferences (NOT tokens; `kind` stripped). Shell-native
     /// shape, `_shell`-tagged; the shell applies it only on a matching shell.
     pub visualizer_prefs: Option<serde_json::Value>,
@@ -454,7 +457,8 @@ pub struct BackupImportPlan {
 }
 
 /// Build a backup bundle (JSONL): `crema-backup/v1` header → settings →
-/// profileMeta → recipeMeta → maintenance → visualizerPrefs → roasters →
+/// profileMeta → recipeMeta → maintenance → visualizerPrefs → flowCalibration →
+/// roasters →
 /// beans → shots → brewMethods → recipes → profiles. Built-in recipes
 /// ([`is_builtin_recipe`]) are skipped — they ship with the app. Profiles + the four config blobs ride as verbatim JSON;
 /// beans/roasters/shots are typed + lossless. The shell must EXCLUDE OAuth
@@ -463,7 +467,7 @@ pub struct BackupImportPlan {
 /// `envelope_json` = `{profiles:[…], beans:[Bean], roasters:[Roaster],
 /// shots:[StoredShot], recipes:[BrewRecipe], customMethods:[CustomBrewMethod],
 /// settings:{…}, profileMeta:{…},
-/// recipeMeta:{…}, maintenance:{…}, visualizerPrefs:{…}}`. The last three are opaque to the core — it just
+/// recipeMeta:{…}, maintenance:{…}, visualizerPrefs:{…}, flowCalibration:{…}}`. The last three are opaque to the core — it just
 /// line-tags and passes them through so both shells emit identical bytes.
 ///
 /// **One bad row can't block a backup.** Each row of `profiles`, `beans`,
@@ -513,6 +517,8 @@ pub fn export_backup_jsonl_from_json(
         maintenance: serde_json::Value,
         #[serde(default, rename = "visualizerPrefs")]
         visualizer_prefs: serde_json::Value,
+        #[serde(default, rename = "flowCalibration")]
+        flow_calibration: serde_json::Value,
     }
     let inp: In = serde_json::from_str(envelope_json).map_err(|e| e.to_string())?;
     let mut omitted = Vec::new();
@@ -571,6 +577,9 @@ pub fn export_backup_jsonl_from_json(
     }
     if inp.visualizer_prefs.is_object() {
         push_tagged_line(&mut out, "visualizerPrefs", &inp.visualizer_prefs);
+    }
+    if inp.flow_calibration.is_object() {
+        push_tagged_line(&mut out, "flowCalibration", &inp.flow_calibration);
     }
     for r in &roasters {
         push_tagged_line(&mut out, "roaster", r);
@@ -649,6 +658,8 @@ struct EnvelopeRows {
     maintenance: serde_json::Value,
     #[serde(default, rename = "visualizerPrefs")]
     visualizer_prefs: serde_json::Value,
+    #[serde(default, rename = "flowCalibration")]
+    flow_calibration: serde_json::Value,
 }
 
 /// The rows of each kind after the shots, read as the full export reads them.
@@ -767,6 +778,7 @@ pub fn backup_prelude_jsonl(
         ("recipeMeta", &inp.recipe_meta),
         ("maintenance", &inp.maintenance),
         ("visualizerPrefs", &inp.visualizer_prefs),
+        ("flowCalibration", &inp.flow_calibration),
     ] {
         if blob.is_object() {
             push_tagged_line(&mut out, kind, blob);
@@ -934,6 +946,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
     let mut profile_meta = None;
     let mut maintenance = None;
     let mut visualizer_prefs = None;
+    let mut flow_calibration = None;
     let mut recipe_meta = None;
     let mut shots = Vec::new();
     let mut recipes = Vec::new();
@@ -1009,6 +1022,12 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
                 }
                 visualizer_prefs = Some(value);
             }
+            "flowCalibration" => {
+                if let Some(map) = value.as_object_mut() {
+                    map.remove("kind");
+                }
+                flow_calibration = Some(value);
+            }
             "shot" => {
                 // The full core wire shape, incl. the `bean` snapshot. Parse
                 // straight into StoredShot (the `kind` field is ignored as an
@@ -1027,6 +1046,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
         settings,
         profile_meta,
         maintenance,
+        flow_calibration,
         visualizer_prefs,
         beans: library.beans,
         roasters: library.roasters,

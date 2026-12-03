@@ -5043,6 +5043,10 @@ data class LocalState (
 	val common: CommonSettings,
 	val visualizerPrefs: VisualizerSyncPrefs,
 	val totalLitres: Double,
+	/// Rows in the device's flow-calibration ledger (#673): an empty one
+	/// takes the backup's on a merge. `None` (not reported) keeps the
+	/// device's on a merge.
+	val flowCalibrationRows: UInt? = null,
 	val activeBeanId: String? = null,
 	/// The device's active-grinder pointer (#488).
 	val activeGrinderId: String? = null,
@@ -6104,6 +6108,9 @@ data class RestorePlan (
 	val settings: SettingsPlan,
 	val maintenance: PlanAction,
 	val visualizerPrefs: PlanAction,
+	/// The flow-calibration ledger (#673): the backup's replaces the device's
+	/// on Replace, or on a merge into an empty one.
+	val flowCalibration: PlanAction,
 	val profileMeta: ProfileMetaPlan,
 	val recipeMeta: RecipeMetaPlan,
 	/// Replace clears an active bean the backup doesn't have.

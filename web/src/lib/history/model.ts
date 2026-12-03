@@ -305,6 +305,10 @@ export interface StoredShot {
 	 *  scale weighed (core `StoredShot.estimated_yield`). Never the yield:
 	 *  `metadata.yieldOut` stays null and no upload sends it. */
 	readonly estimatedYield?: number;
+	/** The DE1's flow-calibration multiplier the shot ran with (core
+	 *  `StoredShot.flow_multiplier`, #673). Absent when unknown and on shots
+	 *  from before the field; never uploaded. */
+	readonly flowMultiplier?: number;
 	/** Barista journal metadata (dose / yield / rating / notes …). */
 	metadata: ShotMetadata;
 	/**
@@ -665,6 +669,17 @@ export function estimatedYieldOf(shot: AnyShot, peaks?: ShotPeaks): number | nul
 	if (yieldOf(shot, peaks) != null) return null;
 	const est = shot.estimatedYield;
 	return est != null && Number.isFinite(est) && est > 0 ? est : null;
+}
+
+/**
+ * The shot-detail line for the flow multiplier the shot ran with (#673):
+ * `Flow ×1.06`, or `Flow —` when the shot recorded the field as unknown;
+ * `null` (no line) on a shot that didn't record it.
+ */
+export function flowMultiplierLine(shot: { readonly flowMultiplier?: number | null }): string | null {
+	const c = shot.flowMultiplier;
+	if (c === undefined) return null;
+	return c != null && Number.isFinite(c) && c > 0 ? `Flow ×${c.toFixed(2)}` : 'Flow —';
 }
 
 export function yieldOf(shot: AnyShot, peaks?: ShotPeaks): number | null {

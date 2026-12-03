@@ -361,6 +361,8 @@ impl CremaCore {
     }
 
     fn owe_stop(&mut self, cause: StopCause, now: Duration, out: &mut CoreOutput) {
+        // The flow-calibration window ends before the first stop (#673).
+        self.flow_cal_stop(now);
         let initiator = match cause {
             StopCause::User => Initiator::User,
             StopCause::Auto(_) => Initiator::Core,

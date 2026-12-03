@@ -11,7 +11,8 @@
 //! Its empirical retention has a fixed ~6 g (group head, shower screen,
 //! basket) and a dose-proportional ~0.95 × dose (the puck), validated at 22 g
 //! (26.9 g predicted vs 26.6 g) and 14.5 g (19.8 g vs 19.5 g), ±0.5 g during
-//! the pour. Water is counted 1 ml to 1 g, as Decenza does.
+//! the pour. Water is counted 1 ml to 1 g, as Decenza does, through the one
+//! density constant ([`CUP_DENSITY`]).
 //!
 //! Only the phases where water reaches the puck count, as Decenza's
 //! `MachineState::isFlowing` (`machinestate.cpp:99-118`): an espresso's
@@ -25,6 +26,7 @@
 
 use de1_protocol::{MachineState, SubState};
 
+use crate::flow_calibration::CUP_DENSITY;
 use crate::profile::BeverageType;
 
 /// Whether a profile of `beverage` gets an estimate: an espresso one (manual
@@ -60,7 +62,7 @@ impl RetentionModel {
     /// The cup weight after `poured_ml` reached the puck, grams, clamped at 0.
     #[must_use]
     pub fn cup_g(&self, poured_ml: f32, dose_g: f32) -> f32 {
-        (poured_ml - self.retained_g(dose_g)).max(0.0)
+        (poured_ml * CUP_DENSITY - self.retained_g(dose_g)).max(0.0)
     }
 }
 

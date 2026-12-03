@@ -26,6 +26,9 @@ pub mod error;
 pub mod event;
 pub mod firmware_flash;
 pub mod firmware_info;
+mod flow_calibration;
+#[cfg(test)]
+mod flow_calibration_tests;
 #[cfg(test)]
 mod flow_weight_tests;
 pub mod grinder;
@@ -754,6 +757,10 @@ pub struct CremaCore {
     /// saves it after each shot; it survives [`reset`](Self::reset) like
     /// the scale registration.
     saw_model: SawLearningModel,
+    /// Flow calibration, measure only (#673): the ledger (persistent, like
+    /// `saw_model`), the multiplier read-back and the running shot's
+    /// tracking. See [`flow_calibration`].
+    flow_cal: flow_calibration::FlowCal,
     /// Latched when the untared-cup guard gives up on a virtual zero (see
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
@@ -1306,6 +1313,7 @@ impl CremaCore {
             max_shot_duration: None,
             auto_stop: None,
             saw_model: SawLearningModel::default(),
+            flow_cal: flow_calibration::FlowCal::default(),
             untared_cup_tripped: false,
             saw_zero_offset_g: 0.0,
             untared_settle: None,
@@ -2167,9 +2175,12 @@ impl CremaCore {
     /// Refused while a firmware upload is in progress
     /// (see [`firmware_locks_writes`](Self::firmware_locks_writes)) — emits
     /// one [`Event::FirmwareLockoutHit`] and no command.
-    pub fn write_mmr(&self, register: MmrRegister, value: u32, byte_len: u8) -> CoreOutput {
+    pub fn write_mmr(&mut self, register: MmrRegister, value: u32, byte_len: u8) -> CoreOutput {
         if let Some(out) = self.refuse_if_firmware_locked("write_mmr") {
             return out;
+        }
+        if register == MmrRegister::CalibrationFlowMultiplier {
+            self.flow_cal_written();
         }
         mmr_write_command(register, value, byte_len)
     }
@@ -2582,10 +2593,12 @@ impl CremaCore {
     /// bytes (max 2000), but normalising the wire-byte count to 4
     /// aligns Crema with both references.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub fn set_calibration_flow_multiplier(&self, multiplier: f32) -> CoreOutput {
+    pub fn set_calibration_flow_multiplier(&mut self, multiplier: f32) -> CoreOutput {
         if let Some(out) = self.refuse_if_firmware_locked("set_calibration_flow_multiplier") {
             return out;
         }
+        // The read-back no longer says what the DE1 holds (#673).
+        self.flow_cal_written();
         // Range 0.13..=2.0 multiplier — matches reaprime calFlowEst.
         let clamped = multiplier.clamp(0.13, 2.0);
         let raw = (clamped * 1000.0).round().clamp(0.0, 65_535.0) as u32;
@@ -3753,7 +3766,9 @@ impl CremaCore {
     /// a second call returns `None`, as does a shot with no telemetry.
     pub fn take_stored_shot(&mut self, ctx: ShotCaptureContext) -> Option<StoredShot> {
         let ended_at = self.pending_grind_ended_at.take();
+        let flow_cal_ctx = ctx.clone();
         let shot = de1_domain::assemble_stored_shot(self.pending_shot.take()?, ctx)?;
+        self.flow_cal_shot_stored(&shot, &flow_cal_ctx);
         // The shot claims the grind before it; a discard gives it back
         // ([`release_shot_grind`](Self::release_shot_grind)).
         if let Some(at) = ended_at {
@@ -4029,6 +4044,11 @@ impl CremaCore {
         // state — losing it on every DE1 reconnect would silently restart
         // the learning from scratch.
         let saw_model = std::mem::take(&mut self.saw_model);
+        // The flow-calibration ledger is user data too, and a finished
+        // shot's draft row waits for `take_stored_shot` like `pending_shot`;
+        // the multiplier read-back belonged to the link.
+        let mut flow_cal = std::mem::take(&mut self.flow_cal);
+        flow_cal.link_lost();
         // The active profile's beverage type describes what the DE1 still
         // holds — a reconnect doesn't change the loaded profile, and losing
         // it would mis-record the next cleaning run as a shot.
@@ -4117,6 +4137,7 @@ impl CremaCore {
         self.hds = hds;
         self.scale_config_queried = scale_config_queried;
         self.saw_model = saw_model;
+        self.flow_cal = flow_cal;
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
         self.held_activation = held_activation;
@@ -4503,6 +4524,9 @@ impl CremaCore {
             let ml = increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S);
             estimator.add(ml, counts_toward_cup(info.state, info.substate));
         }
+        if self.shot_started.is_some() {
+            self.flow_cal_sample(increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S));
+        }
         let estimated_weight = self.flow_estimate_g();
         let estimate_for_stop = self.flow_estimate_for_stop_g();
         self.poll_scale_watch(now, out);
@@ -4559,7 +4583,11 @@ impl CremaCore {
         // does, so the stored shot needs no shell buffer (F10).
         self.monitor.annotate_last_sample(SampleOverlays {
             scale_weight: scale_estimate.map(|e| e.weight),
-            scale_flow_weight: scale_estimate.map(|e| e.flow),
+            // A flow from an estimate over a second old is no flow now
+            // (#673): the scale stopped reporting.
+            scale_flow_weight: scale_estimate
+                .filter(|e| now.saturating_sub(e.at) <= de1_domain::scale_trust::STALE_AFTER)
+                .map(|e| e.flow),
             dispensed_volume: Some(self.volume_integrator.dispensed_ml()),
             resistance,
             resistance_weight,
@@ -4678,7 +4706,7 @@ impl CremaCore {
         {
             let fired = self.evaluate_auto_tare(reading.weight_g, now, out);
             if fired || self.auto_tare_pending {
-                self.push_suppressed_reading(&reading, out);
+                self.push_suppressed_reading(&reading, now, out);
                 return;
             }
         }
@@ -4792,7 +4820,7 @@ impl CremaCore {
                     }
                 }
                 self.tare_held = Some((reading.weight_g, now));
-                self.push_suppressed_reading(&reading, out);
+                self.push_suppressed_reading(&reading, now, out);
                 return;
             }
         }
@@ -4805,7 +4833,7 @@ impl CremaCore {
         let Some(net_weight) = self.untared_guard(raw_g, now, out) else {
             // Mid-settle: show the raw reading (the user should see the cup
             // land) but keep the estimator / metrics / auto-stop out of it.
-            Self::push_settling_reading(&mut self.last_scale_estimate, &reading, raw_g, out);
+            Self::push_settling_reading(&mut self.last_scale_estimate, &reading, raw_g, now, out);
             return;
         };
         // Spike gate (Decenza weightprocessor parity, their issue #610): a
@@ -4846,7 +4874,13 @@ impl CremaCore {
         match verdict {
             WeightVerdict::Reject => return,
             WeightVerdict::Disturbed if self.on_disturbed(from_net, raw_g, now) => {
-                Self::push_settling_reading(&mut self.last_scale_estimate, &reading, raw_g, out);
+                Self::push_settling_reading(
+                    &mut self.last_scale_estimate,
+                    &reading,
+                    raw_g,
+                    now,
+                    out,
+                );
                 return;
             }
             WeightVerdict::Disturbed | WeightVerdict::Accept => {}
@@ -4909,11 +4943,13 @@ impl CremaCore {
         last_scale_estimate: &mut Option<Estimate>,
         reading: &de1_scale::ScaleReading,
         raw_g: f32,
+        now: Duration,
         out: &mut CoreOutput,
     ) {
         *last_scale_estimate = Some(Estimate {
             weight: raw_g,
             flow: 0.0,
+            at: now,
         });
         out.events.push(Event::ScaleReading {
             weight: raw_g,
@@ -4932,10 +4968,16 @@ impl CremaCore {
     /// by the tare gate and the pending settle-gated auto-tare. The device's
     /// own passthrough channels ride through unchanged; the flow estimator,
     /// shot metrics and auto-stop are skipped so nothing is polluted.
-    fn push_suppressed_reading(&mut self, reading: &de1_scale::ScaleReading, out: &mut CoreOutput) {
+    fn push_suppressed_reading(
+        &mut self,
+        reading: &de1_scale::ScaleReading,
+        now: Duration,
+        out: &mut CoreOutput,
+    ) {
         self.last_scale_estimate = Some(Estimate {
             weight: 0.0,
             flow: 0.0,
+            at: now,
         });
         out.events.push(Event::ScaleReading {
             weight: 0.0,
@@ -6238,6 +6280,9 @@ impl CremaCore {
             if register == MmrRegister::GhcInfo {
                 self.de1_ghc_info = Some(value);
             }
+            if register == MmrRegister::CalibrationFlowMultiplier {
+                self.flow_cal_readback(value);
+            }
             if register == MmrRegister::MachineModel {
                 self.de1_machine_model = Some(value);
                 self.schedule_on_machine_model(value);
@@ -6390,6 +6435,14 @@ impl CremaCore {
             disposition: shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type),
             ended_without_triggering_stop,
         });
+        // Flow calibration (#673): the multiplier the shot ran with, and its
+        // ledger row, measured now the cup has settled.
+        let flow_multiplier = self.flow_cal_shot_finished(
+            &record.samples,
+            self.shot_stop_reason,
+            began_unseen,
+            final_weight,
+        );
         // The shell assembles the StoredShot from this on the event (F10).
         self.pending_shot = Some(CompletedShot {
             record,
@@ -6407,6 +6460,7 @@ impl CremaCore {
                 .take()
                 .unwrap_or_else(|| self.shot_selections.clone()),
             grinder_observed: self.shot_grinder_observed.take(),
+            flow_multiplier,
         });
         self.pending_grind_ended_at = self.shot_grind_ended_at.take();
         // Drip learning (Decenza SAW learning): the measured sample is (final
@@ -6559,6 +6613,8 @@ impl CremaCore {
                 // explicit reset keeps the invariant independent of call
                 // order.)
                 self.shot_metrics.reset();
+                // The multiplier this shot runs with (#673).
+                self.flow_cal_shot_started();
                 // Re-arm the untared-cup guard for the fresh shot.
                 self.untared_cup_tripped = false;
                 self.saw_zero_offset_g = 0.0;
@@ -12318,7 +12374,7 @@ mod tests {
 
     #[test]
     fn write_mmr_emits_a_write_to_mmr_command() {
-        let core = CremaCore::new();
+        let mut core = CremaCore::new();
         let out = core.write_mmr(MmrRegister::FanThreshold, 45, 1);
         let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic");
@@ -12724,7 +12780,7 @@ mod tests {
         // reaprime calFlowEst min=130, max=2000 raw
         // (= 0.13..=2.0 multiplier). A value outside this range
         // corrupts the flow-estimation algorithm.
-        let core = CremaCore::new();
+        let mut core = CremaCore::new();
         // 1.0 multiplier → raw 1000 (legacy default), 4-byte LE.
         let nominal = core.set_calibration_flow_multiplier(1.0);
         let raw = u32::from_le_bytes(mmr_write_payload(&nominal));
@@ -12751,7 +12807,7 @@ mod tests {
     fn set_calibration_flow_multiplier_emits_len_byte_4_and_4_byte_payload() {
         // byte_len normalised from 2 → 4 to match TCL `de1_comms.tcl:1336`
         // and reaprime `_writeMMRInt` (both always write 4 wire bytes).
-        let core = CremaCore::new();
+        let mut core = CremaCore::new();
         let out = core.set_calibration_flow_multiplier(1.0);
         let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
             panic!("expected one WriteCharacteristic");

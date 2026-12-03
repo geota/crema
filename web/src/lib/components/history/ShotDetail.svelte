@@ -38,6 +38,7 @@
 		shotStamp,
 		yieldOf,
 		estimatedYieldOf,
+		flowMultiplierLine,
 		flatSamplesOf,
 		effectiveGrindSetting,
 		grindLabel,
@@ -491,6 +492,8 @@
 	 * The pour's averages (#299), first flow to last, as one line in the
 	 * chosen units — or null with no pour in the samples, so nothing shows.
 	 */
+	/** The flow multiplier the shot ran with (#673), on shots that recorded it. */
+	const flowLine = $derived(full ? flowMultiplierLine(full) : null);
 	const pourAverageLine = $derived.by(() => {
 		if (!full) return null;
 		const a = pourAveragesOf(full);
@@ -1325,6 +1328,9 @@
 				{#if pourAverageLine}
 					<p class="pshot-more" data-testid="pour-averages">Pour average {pourAverageLine}</p>
 				{/if}
+				{#if flowLine}
+					<p class="pshot-more" data-testid="flow-multiplier">{flowLine}</p>
+				{/if}
 			{/if}
 
 			{@render qualityCard()}
@@ -1729,6 +1735,9 @@
 	{#if pourAverageLine}
 		<!-- The pour's averages (#299), beside the peaks above. -->
 		<p class="hi-pour-avg" data-testid="pour-averages">Pour average {pourAverageLine}</p>
+	{/if}
+	{#if flowLine}
+		<p class="hi-pour-avg" data-testid="flow-multiplier">{flowLine}</p>
 	{/if}
 	{/if}
 
