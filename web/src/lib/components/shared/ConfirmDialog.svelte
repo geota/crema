@@ -29,6 +29,9 @@
 		return expected == null || typed.trim() === expected;
 	});
 
+	/** False while a dialog's `armMs` hasn't passed since it opened: answers are ignored. */
+	let tapsArmed = $state(true);
+
 	const hasInput = $derived(
 		dialog != null && (dialog.kind === 'prompt' || dialog.options.requireTyped != null)
 	);
@@ -47,23 +50,29 @@
 		queueMicrotask(() =>
 			(wantsInput ? inputEl : d.kind === 'choice' ? (primaryEl ?? panelEl) : panelEl)?.focus()
 		);
+		const armMs = d.options.armMs ?? 0;
+		tapsArmed = armMs <= 0;
+		const arming = armMs > 0 ? setTimeout(() => (tapsArmed = true), armMs) : undefined;
 		return () => {
+			clearTimeout(arming);
 			if (opener?.isConnected) opener.focus();
 		};
 	});
 
 	function confirm(): void {
 		const d = dialog;
-		if (!d || !confirmArmed) return;
+		if (!d || !confirmArmed || !tapsArmed) return;
 		resolveActive(d.kind === 'prompt' ? typed : d.kind === 'choice' ? 'primary' : true);
 	}
 	/** The second button: Cancel, or a choice's secondary answer. */
 	function secondary(): void {
+		if (!tapsArmed) return;
 		if (dialog?.kind === 'choice') resolveActive('secondary');
 		else cancel();
 	}
 	/** Dismiss (Escape / scrim): `false` for a confirm, `null` otherwise. */
 	function cancel(): void {
+		if (!tapsArmed) return;
 		resolveActive(dialog?.kind === 'confirm' ? false : null);
 	}
 

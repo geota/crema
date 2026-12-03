@@ -18,6 +18,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	bagPromptShowsJson,
 	beanListViewJson,
 	canDeleteRemoteJson,
 	canPushShotsJson,
@@ -41,7 +42,8 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	roaster_list_view: roasterListViewJson,
 	list_sort_keys: listSortKeysJson,
 	can_push_shots: canPushShotsJson,
-	can_delete_remote: canDeleteRemoteJson
+	can_delete_remote: canDeleteRemoteJson,
+	bag_prompt_shows: bagPromptShowsJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

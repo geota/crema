@@ -1,0 +1,131 @@
+{
+  "fn": "bag_prompt_shows",
+  "cases": [
+    {
+      "name": "pending, idle: shows",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "Idle"
+      },
+      "expected": true
+    },
+    {
+      "name": "pending, no machine state yet: shows",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": null
+      },
+      "expected": true
+    },
+    {
+      "name": "pending, asleep: shows",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "Sleep"
+      },
+      "expected": true
+    },
+    {
+      "name": "pending, shot flagged: waits",
+      "input": {
+        "pending": true,
+        "shotRunning": true,
+        "machineState": "Idle"
+      },
+      "expected": false
+    },
+    {
+      "name": "pending, espresso: waits",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "Espresso"
+      },
+      "expected": false
+    },
+    {
+      "name": "pending, shot flagged in espresso: waits",
+      "input": {
+        "pending": true,
+        "shotRunning": true,
+        "machineState": "Espresso"
+      },
+      "expected": false
+    },
+    {
+      "name": "pending, steam: waits",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "Steam"
+      },
+      "expected": false
+    },
+    {
+      "name": "pending, hot water: waits",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "HotWater"
+      },
+      "expected": false
+    },
+    {
+      "name": "pending, flush: waits",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "HotWaterRinse"
+      },
+      "expected": false
+    },
+    {
+      "name": "pending, steam rinse after steam: shows",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "SteamRinse"
+      },
+      "expected": true
+    },
+    {
+      "name": "pending, descale: shows",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "Descale"
+      },
+      "expected": true
+    },
+    {
+      "name": "pending, refill: shows",
+      "input": {
+        "pending": true,
+        "shotRunning": false,
+        "machineState": "Refill"
+      },
+      "expected": true
+    },
+    {
+      "name": "nothing pending, idle: nothing",
+      "input": {
+        "pending": false,
+        "shotRunning": false,
+        "machineState": "Idle"
+      },
+      "expected": false
+    },
+    {
+      "name": "nothing pending, steam: nothing",
+      "input": {
+        "pending": false,
+        "shotRunning": false,
+        "machineState": "Steam"
+      },
+      "expected": false
+    }
+  ]
+}

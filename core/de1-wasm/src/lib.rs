@@ -957,6 +957,22 @@ pub fn uploads_held(account_unconfirmed: bool, account_change_ask: bool) -> bool
     })
 }
 
+/// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
+/// JSON in, a JSON boolean out. See `de1_domain::bag_prompt_shows`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a flag.
+#[wasm_bindgen(js_name = bagPromptShowsJson)]
+pub fn bag_prompt_shows_json(input_json: &str) -> Result<String, String> {
+    de1_domain::bag_prompt_shows_json(input_json)
+}
+
+/// How long a new empty-bag prompt ignores taps, ms (#620).
+#[wasm_bindgen(js_name = bagPromptArmMs)]
+pub fn bag_prompt_arm_ms() -> u32 {
+    de1_domain::PROMPT_ARM_MS
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
 ///

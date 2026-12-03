@@ -5,6 +5,7 @@ import coffee.crema.core.listSortKeysJson
 import coffee.crema.core.profileLoadVerdictJson
 import coffee.crema.core.canDeleteRemoteJson
 import coffee.crema.core.canPushShotsJson
+import coffee.crema.core.bagPromptShowsJson
 import coffee.crema.core.dialInFromShotJson
 import coffee.crema.core.quickSavePlanJson
 import coffee.crema.core.roasterListViewJson
@@ -38,6 +39,7 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "dial_in_from_shot" to ::dialInFromShotJson,
     "can_push_shots" to ::canPushShotsJson,
     "can_delete_remote" to ::canDeleteRemoteJson,
+    "bag_prompt_shows" to ::bagPromptShowsJson,
     "bean_list_view" to ::beanListViewJson,
     "roaster_list_view" to ::roasterListViewJson,
     "list_sort_keys" to ::listSortKeysJson,
