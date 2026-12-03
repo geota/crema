@@ -4059,6 +4059,26 @@ impl CremaBridge {
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
 
+    /// The flow-calibration ledger (#673) as a JSON blob — the shell
+    /// persists it after each `ShotCompleted`, carries it in backups and
+    /// re-seeds it at startup via
+    /// [`load_flow_calibration_json`](Self::load_flow_calibration_json).
+    /// See `de1_domain::flow_calibration`.
+    pub fn flow_calibration_json(&self) -> String {
+        self.state().core.flow_calibration_json()
+    }
+
+    /// Seed the flow-calibration ledger from its persisted blob (`None` when
+    /// nothing is stored) and return a JSON `SawModelLoad`, as
+    /// [`load_saw_model_json`](Self::load_saw_model_json) does.
+    pub fn load_flow_calibration_json(&self, json: Option<String>) -> String {
+        let outcome = self
+            .state()
+            .core
+            .load_flow_calibration_json(json.as_deref());
+        serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
+    }
+
     /// Run the pure shot-quality analysis (Decenza port — see
     /// `de1_domain::shot_quality`) over a stored shot's series. Takes a
     /// JSON `ShotQualityInput`, returns a JSON `ShotQualityReport`.
