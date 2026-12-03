@@ -1,0 +1,108 @@
+{
+  "fn": "rank_for_picker",
+  "cases": [
+    {
+      "name": "loaded, then pinned, then the rest, each in the order given",
+      "input": {
+        "items": [
+          {
+            "id": "a",
+            "pinned": false
+          },
+          {
+            "id": "b",
+            "pinned": true
+          },
+          {
+            "id": "c",
+            "pinned": false
+          },
+          {
+            "id": "d",
+            "pinned": true
+          },
+          {
+            "id": "e",
+            "pinned": false
+          }
+        ],
+        "activeId": "c"
+      },
+      "expected": [
+        "c",
+        "b",
+        "d",
+        "a",
+        "e"
+      ]
+    },
+    {
+      "name": "a pinned loaded profile is still first",
+      "input": {
+        "items": [
+          {
+            "id": "a",
+            "pinned": true
+          },
+          {
+            "id": "b",
+            "pinned": true
+          }
+        ],
+        "activeId": "b"
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "name": "no loaded profile: pinned first",
+      "input": {
+        "items": [
+          {
+            "id": "a",
+            "pinned": false
+          },
+          {
+            "id": "b",
+            "pinned": true
+          }
+        ],
+        "activeId": null
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "name": "a loaded profile that isn't in the list changes nothing",
+      "input": {
+        "items": [
+          {
+            "id": "a",
+            "pinned": false
+          },
+          {
+            "id": "b",
+            "pinned": false
+          }
+        ],
+        "activeId": "z"
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "name": "an empty picker",
+      "input": {
+        "items": [],
+        "activeId": "a"
+      },
+      "expected": []
+    }
+  ]
+}
