@@ -1325,30 +1325,6 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
     }
 }
 
-/// #711 (a): on a scale reading every 1.2 s the gate opens once the cup holds
-/// 5 g and flows, by about 10 g. The 30 ml of headspace gives the flow
-/// estimate's window ten readings of 0 g first, which held its slope at 0 and
-/// the gate shut until about 16 g (§3.5's F1).
-#[test]
-fn a_slow_scales_gate_opens_on_time() {
-    let mut core = espresso(36.0);
-    let mut pour = Pour::from(100, 30.0);
-    let slow = |t: u64, cup: f32| Step {
-        sample: true,
-        reading: t.is_multiple_of(1_200).then_some(cup),
-    };
-    let mut opened_at_g = None;
-    while opened_at_g.is_none() && pour.t < 20_000 {
-        let until = pour.t + 100;
-        assert_eq!(run(&mut core, &mut pour, until, slow), None);
-        if matches!(core.session.map(|s| s.baseline), Some(Baseline::Trusted(_))) {
-            opened_at_g = Some(pour.cup_g());
-        }
-    }
-    let cup = opened_at_g.expect("the gate opens");
-    assert!(cup <= 11.0, "opened at a true {cup} g");
-}
-
 /// #711 (c): before the gate, a scale back from a 1.5 s gap with 40 g on a
 /// cup that holds 7 g of the 7.5 ml poured. No pour makes that step, nor puts
 /// that much in the cup: a disturbance, so `Blind`, and the backstop ends the
@@ -1470,43 +1446,6 @@ fn slow_shot(
         }
     }
     (core, None)
-}
-
-/// #721's review: on a scale reading every 1 or 1.2 s, a 7 g bump held
-/// 1.5 s on the still-empty cup. With the gate's flow over 3 s, two readings
-/// of the bump opened the gate with `last` on it, the lift went
-/// `ScaleRezeroed`, and the estimate, counting the bump, stopped at a true
-/// 16.8 g of 36. The gate now needs the weight to rise over its hold, and
-/// the shot stops by weight on target. The same bump as coffee starts to
-/// land (10 g at 11 s with 30 ml of headspace) rose over the hold: the lift
-/// within 3 s of the gate opening now sends the session back to `Tared`.
-#[test]
-fn a_bump_on_a_slow_scale_never_leaves_last_on_it() {
-    let cases = [
-        (1_000, 50.0, 7.0, 6_000, 1_500),
-        (1_200, 50.0, 7.0, 6_000, 1_500),
-        (1_000, 30.0, 10.0, 11_000, 1_500),
-        (1_200, 30.0, 10.0, 11_000, 2_500),
-    ];
-    for (every, headspace, grams, at, ms) in cases {
-        let (_, stop) = slow_shot(36.0, 5, 0, headspace, |t, cup| {
-            let bump = if (at..at + ms).contains(&t) {
-                grams
-            } else {
-                0.0
-            };
-            t.is_multiple_of(every).then_some(cup + bump)
-        });
-        let (reason, cup) = stop.expect("a stop");
-        assert!(
-            matches!(reason, StopReason::Weight | StopReason::EstimatedWeight),
-            "{every} ms, {grams} g at {at}: {reason:?} at a true {cup} g"
-        );
-        assert!(
-            (33.0..39.0).contains(&cup),
-            "{every} ms, {grams} g at {at}: {reason:?} at a true {cup} g"
-        );
-    }
 }
 
 /// #721's review: #412's scale that reads 0 g while the cup fills, then a

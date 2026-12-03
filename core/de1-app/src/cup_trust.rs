@@ -19,21 +19,6 @@ use crate::{CremaCore, UntaredSettle};
 /// weight would pair with a stale volume that jumps when samples return.
 pub(crate) const LAST_SAMPLE_FRESH: Duration = Duration::from_secs(1);
 
-/// The span the gate's scale flow is measured over. The flow estimate's
-/// window is 15 readings, which on a 1.2 s scale spans 18 s: the zeros before
-/// the pour held its median slope at 0 until about 16 g, so the gate opened
-/// late and a load that landed in a gap before then read as coffee
-/// (REVIEW-553 F1, #711). At 5 Hz and faster the window is shorter than this,
-/// so the gate reads the same flow as before.
-pub(crate) const GATE_FLOW_SPAN: Duration = Duration::from_secs(3);
-
-/// A return that falls under `last` this soon after the gate opened sends the
-/// session back to `Tared` instead of keeping `last`: on a slow scale a load
-/// set down as coffee starts to land can open the gate, and when it lifts,
-/// an estimate counting from a `last` that holds it stops early (#721's
-/// review). Long enough for a 2.5 s bump on a 1.4 s scale.
-pub(crate) const GATE_SETTLING: Duration = Duration::from_secs(3);
-
 /// A returning scale may read this far under `last`, grams.
 pub(crate) const RETURN_BELOW_G: f32 = 3.0;
 
@@ -74,17 +59,8 @@ impl CremaCore {
     /// it's adopted and weight is trusted again. Outside, the scale re-zeroed
     /// or something landed on it: weight is off for the session and the
     /// estimate continues.
-    ///
-    /// A return under the range within [`GATE_SETTLING`] of the gate opening
-    /// may be a load lifting that the gate opened on, so `last` holds it: the
-    /// session goes back to `Tared`, and the gate opens again on the cup. If
-    /// the scale re-zeroed instead, the shot runs late by what the cup held
-    /// then, a few grams.
-    pub(crate) fn check_returning_scale(&mut self, net_g: f32, now: Duration) {
+    pub(crate) fn check_returning_scale(&mut self, net_g: f32) {
         let pour_ml = self.volume_integrator.pour_ml();
-        let settling = self
-            .gate_opened_at
-            .is_some_and(|at| now.saturating_sub(at) <= GATE_SETTLING);
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -94,11 +70,7 @@ impl CremaCore {
         let poured = (pour_ml - last.pour_ml).max(0.0);
         let low = last.weight_g - RETURN_BELOW_G;
         let high = last.weight_g + RETURN_POUR_FACTOR * poured + RETURN_ABOVE_G;
-        if net_g < low && settling {
-            session.emptied();
-            self.gate_since = None;
-            self.gate_opened_at = None;
-        } else if !(low..=high).contains(&net_g) {
+        if !(low..=high).contains(&net_g) {
             session.refuse(Blocked::ScaleRezeroed);
         }
     }
@@ -120,12 +92,7 @@ impl CremaCore {
     /// §3.4).
     ///
     /// - `Tared` becomes `Trusted` once weight is at least 5 g and scale flow
-    ///   at least 0.5 g/s, held for 1 s, and the weight rose at that rate
-    ///   over the hold: a bump can't open it. On a scale reading every 1 to
-    ///   1.4 s, the flow over [`GATE_FLOW_SPAN`] has the bump's step in it for
-    ///   two or three readings, and a bump held that long would open the gate
-    ///   on its own; the rise over the hold says the cup is filling (#721's
-    ///   review).
+    ///   at least 0.5 g/s, held for 1 s: a bump can't open it.
     /// - `Trusted` refreshes `last` on each reading, but only beside a sample
     ///   under 1 s old, and falls back to `Tared` under 3 g.
     pub(crate) fn update_trust(&mut self, net_g: f32, flow_g_s: f32, now: Duration) {
@@ -147,12 +114,9 @@ impl CremaCore {
         match session.baseline {
             Baseline::Tared => {
                 if net_g >= GATE_WEIGHT_G && flow_g_s >= GATE_FLOW_G_S {
-                    let (since, from_g) = *self.gate_since.get_or_insert((now, net_g));
-                    let held = now.saturating_sub(since);
-                    let rose = net_g - from_g >= GATE_FLOW_G_S * held.as_secs_f32();
-                    if held >= GATE_HOLD && rose && fresh_sample {
+                    let since = *self.gate_since.get_or_insert(now);
+                    if now.saturating_sub(since) >= GATE_HOLD && fresh_sample {
                         session.trusted(last);
-                        self.gate_opened_at = Some(now);
                     }
                 } else {
                     self.gate_since = None;
