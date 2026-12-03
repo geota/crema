@@ -73,9 +73,17 @@ import coffee.crema.core.CatalogueRoaster
 import coffee.crema.ui.components.CatalogueClashDialog
 import coffee.crema.ui.components.CatalogueSearchField
 import androidx.compose.foundation.verticalScroll
-import coffee.crema.beans.filterBeanFacets
+import coffee.crema.beans.BeanOrder
+import coffee.crema.beans.RoasterSelections
+import coffee.crema.beans.beanListView
+import coffee.crema.beans.beanSortKeys
+import coffee.crema.beans.beansInOrder
+import coffee.crema.beans.controlKeys
+import coffee.crema.beans.resolve
+import coffee.crema.beans.roasterListView
+import coffee.crema.beans.roasterSortKeys
+import coffee.crema.beans.toggleRegion
 import coffee.crema.beans.includeArchivedApplies
-import coffee.crema.beans.sortFilteredBeans
 import coffee.crema.beans.beanDaysOffRoast
 import coffee.crema.beans.daysOffRoast
 import coffee.crema.beans.explanatory
@@ -94,7 +102,8 @@ import coffee.crema.core.SearchHit
 import coffee.crema.ui.BeansViewState
 import coffee.crema.ui.beansListKey
 import coffee.crema.ui.rememberGridMemoryState
-import coffee.crema.ui.rememberListBool
+import coffee.crema.ui.rememberListOptString
+import coffee.crema.ui.rememberListSort
 import coffee.crema.ui.rememberListString
 import coffee.crema.ui.roastersListKey
 import coffee.crema.ui.MainViewModel
@@ -130,7 +139,6 @@ import coffee.crema.ui.components.CremaFilterDivider
 import coffee.crema.ui.components.CremaFilterGroupLabel
 import coffee.crema.ui.components.CremaValueUnit
 import coffee.crema.ui.components.CremaSortControl
-import coffee.crema.ui.components.SortKey
 import androidx.compose.material3.IconButton
 import coffee.crema.beans.roasterBagCountLabel
 
@@ -170,8 +178,15 @@ fun BeansScreen(
     // shows that roaster's shelf, archived bags included. Cleared by its chip
     // or by Back.
     var roasterScopeId by beansState::roasterScopeId
-    var beanSort by rememberListString("beans/sort", "freshest")
-    var beanSortDesc by rememberListBool("beans/sortDesc", false)
+    // Sort keys, labels and defaults come from the core (#622 / #633), the
+    // same lists web draws; the roaster sort and region are kept the same way.
+    val (beanSortState, beanSortDescState) = rememberListSort("beans", beanSortKeys)
+    var beanSort by beanSortState
+    var beanSortDesc by beanSortDescState
+    val (roasterSortState, roasterSortDescState) = rememberListSort("beans/roasters", roasterSortKeys)
+    var roasterSort by roasterSortState
+    var roasterSortDesc by roasterSortDescState
+    var region by rememberListOptString("beans/roasters/region")
     // The bag whose read-only detail is open (issue 61). Held as an id, not a
     // Bean, so the sheet re-renders live as the bag is favourited/archived
     // from inside it.
@@ -214,16 +229,20 @@ fun BeansScreen(
     // (its card kebab) while scoped must not leave an empty, chip-less list.
     val scopeRoaster = roasterScopeId?.let { id -> ui.roasters.firstOrNull { it.id == id } }
     val scopeId = scopeRoaster?.id
-    // Facets + chip counts from the core (#124): status, include-archived,
-    // roast, tags, the shelf scope and the search compose.
+    // The bag list from the core (#622): the facets (#124: status,
+    // include-archived, roast, tags, the shelf scope and the search compose)
+    // and their chip counts, the sort, the loaded bag and favourites pinned,
+    // relevance first while searching.
     val facets = beansState.facets(scopeId)
-    val facetResult = filterBeanFacets(ui.beans, facets, beanHits)
-    val sortedBeans = sortFilteredBeans(ui.beans, facetResult.ids, beanHits, beanSort, beanSortDesc, ui.activeBeanId)
+    val facetResult = beanListView(ui.beans, facets, BeanOrder(beanSort, beanSortDesc, ui.activeBeanId, System.currentTimeMillis()), beanHits)
+    val sortedBeans = beansInOrder(ui.beans, facetResult.ids)
     // Back from a roaster's shelf returns to the Roasters directory.
     BackHandler(enabled = scopeId != null && tab == "bags") { beansState.closeShelf() }
-    val visibleRoasters = coffee.crema.beans.directoryRoasters(ui.roasters, beansState.showDuplicates)
-        .filter { roasterHits.matches(it.id) }
-        .sortedByDescending { roasterHits.score(it.id) }
+    // The directory from the core (#633): duplicates, region, search, the
+    // sort (bag count first, as on the phone and web) and the live bag counts.
+    val roasterSelections = RoasterSelections(roasterSort, roasterSortDesc, region, beansState.showDuplicates)
+    val roasterView = roasterListView(ui.roasters, ui.beans, roasterSelections, roasterHits)
+    val visibleRoasters = roasterView.resolve(ui.roasters)
     // Merge suggestions (core rule) — the Roasters tab's "X looks like Y" banners.
     val duplicatePairs = remember(ui.roasters) { vm.roasterDuplicates(ui.roasters) }
     val mergeSuggestions = coffee.crema.beans.mergeSuggestions(duplicatePairs, ui.roasters, ui.beans, beansState.dismissedDuplicates)
@@ -322,15 +341,43 @@ fun BeansScreen(
                 onChange = { tab = it },
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             )
-            // Roasters: "Show dupes" surfaces rows tagged as merged duplicates so
-            // they can be inspected / un-merged (web, only when any exist).
-            if (tab == "roasters" && hasTaggedDupes) {
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp)) {
-                    CremaFilterChip(
-                        label = if (beansState.showDuplicates) "Hide dupes" else "Show dupes",
-                        selected = beansState.showDuplicates,
-                        icon = "link",
-                        onClick = { beansState.showDuplicates = !beansState.showDuplicates },
+            // Roasters: the region chips (the core's region list), "Show dupes"
+            // to inspect / un-merge rows tagged as merged duplicates (only when
+            // any exist), and the roaster sort pinned right, as on web.
+            if (tab == "roasters" && ui.roasters.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.weight(1f).height(IntrinsicSize.Min).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (roasterView.regions.isNotEmpty()) {
+                            CremaFilterGroupLabel("Region")
+                            CremaFilterChip(label = "All", selected = region == null, onClick = { region = null })
+                            roasterView.regions.forEach { r ->
+                                CremaFilterChip(label = r, selected = region == r, onClick = { region = toggleRegion(region, r) })
+                            }
+                        }
+                        if (hasTaggedDupes) {
+                            if (roasterView.regions.isNotEmpty()) CremaFilterDivider()
+                            CremaFilterChip(
+                                label = if (beansState.showDuplicates) "Hide dupes" else "Show dupes",
+                                selected = beansState.showDuplicates,
+                                icon = "link",
+                                onClick = { beansState.showDuplicates = !beansState.showDuplicates },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    CremaSortControl(
+                        keys = roasterSortKeys.controlKeys(),
+                        selectedKey = roasterSort,
+                        descending = roasterSortDesc,
+                        onKeyChange = { roasterSort = it },
+                        onToggleDirection = { roasterSortDesc = !roasterSortDesc },
                     )
                 }
             }
@@ -410,13 +457,7 @@ fun BeansScreen(
                 }
                     Spacer(Modifier.width(12.dp))
                     CremaSortControl(
-                        keys = listOf(
-                            SortKey("freshest", "Freshest", "clock"),
-                            SortKey("name", "Name", "sort-ascending"),
-                            SortKey("roast", "Roast", "fire"),
-                            SortKey("rating", "Rating", "star"),
-                            SortKey("remaining", "Remaining", "gauge"),
-                        ),
+                        keys = beanSortKeys.controlKeys(),
                         selectedKey = beanSort,
                         descending = beanSortDesc,
                         onKeyChange = { beanSort = it },
@@ -470,8 +511,8 @@ fun BeansScreen(
                         CremaEmptyState(if (ui.roasters.isEmpty()) "No roasters yet — add one to group your bags." else "No roasters match your search.")
                     }
                 } else {
-                    val gridState = rememberGridMemoryState(roastersListKey(beansState.showDuplicates), visibleRoasters.size) { k ->
-                        visibleRoasters.indexOfFirst { it.id == k }.takeIf { it >= 0 }?.plus(mergeSuggestions.size)
+                    val gridState = rememberGridMemoryState(roastersListKey(roasterSelections), visibleRoasters.size) { k ->
+                        visibleRoasters.indexOfFirst { it.roaster.id == k }.takeIf { it >= 0 }?.plus(mergeSuggestions.size)
                     }
                     LazyVerticalGrid(
                         state = gridState,
@@ -491,10 +532,11 @@ fun BeansScreen(
                                 onMerge = { vm.mergeRoaster(s.canonical.id, s.dupe.id) },
                             )
                         }
-                        items(visibleRoasters, key = { it.id }) { roaster ->
+                        items(visibleRoasters, key = { it.roaster.id }) { row ->
+                            val roaster = row.roaster
                             RoasterCard(
                                 roaster = roaster,
-                                bagCountLabel = roasterBagCountLabel(ui.beans, roaster.id),
+                                bagCountLabel = roasterBagCountLabel(row),
                                 duplicateOf = roaster.canonicalRoasterId?.let { id -> ui.roasters.firstOrNull { it.id == id }?.name ?: "a removed roaster" },
                                 onUnmerge = { vm.unmergeRoaster(roaster.id) },
                                 linkedBagCount = ui.beans.count { it.roasterId == roaster.id },

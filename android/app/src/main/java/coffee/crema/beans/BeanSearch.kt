@@ -46,7 +46,7 @@ private class JsonMemo<T>(private val encode: (List<T>) -> String) {
 }
 
 private val beansMemo = JsonMemo<Bean> { searchJson.encodeToString(ListSerializer(Bean.serializer()), it) }
-/** The memoised `Bean[]` JSON — shared with the facet filter ([filterBeanFacets]). */
+/** The memoised `Bean[]` JSON — shared with the list views ([beanListView]). */
 internal fun libraryBeansJson(beans: List<Bean>): String = beansMemo.of(beans)
 
 private val roastersMemo = JsonMemo<Roaster> { searchJson.encodeToString(ListSerializer(Roaster.serializer()), it) }
@@ -69,8 +69,9 @@ class SearchResults private constructor(
     /** This row's match, or null. */
     fun hit(id: String): SearchHit? = byId[id]
 
-    /** The matched ids for the core facet filter, or null when no query is running. */
-    fun matchedIds(): List<String>? = if (active) byId.keys.toList() else null
+    /** The hits with their scores for the core list views, or null when no query is running. */
+    fun scoredIds(): List<coffee.crema.core.ScoredId>? =
+        if (active) byId.values.map { coffee.crema.core.ScoredId(it.id, it.score) } else null
 
     /**
      * Relevance of [id], or `-1f` when it did not match. Sorting on the score

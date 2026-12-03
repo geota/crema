@@ -30,9 +30,9 @@
 //! list would hold if that chip were picked, given every *other* selection —
 //! so the numbers always agree with what tapping the chip produces.
 //!
-//! Sorting stays in the shells: each shell offers its own sort keys and pins
-//! the loaded bag / favourites itself, and the core returns ids in input order
-//! so that order is untouched. Search ranking stays in [`crate::bean_search`];
+//! The ids come back in input order: [`crate::library_view::bean_list_view`]
+//! (what the shells call) sorts and pins them. Search ranking stays in
+//! [`crate::bean_search`];
 //! the caller passes the matched ids in (it already holds the hits for
 //! highlighting and relevance order), so a keystroke never searches twice.
 
@@ -121,7 +121,8 @@ pub struct BeanTagCount {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BeanFilterResult {
-    /// The bags that pass every facet, in input order (the shell sorts).
+    /// The bags that pass every facet: in input order from [`filter_beans`],
+    /// in display order from [`crate::library_view::bean_list_view`].
     pub ids: Vec<String>,
     pub status_counts: BeanStatusCounts,
     pub roast_counts: BeanRoastCounts,

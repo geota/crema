@@ -16,8 +16,8 @@
 //! The dispatch only passes JSON to the core's `*_json` bridge and back,
 //! the same call each shell makes.
 //!
-//! List views get their own folder (`tests/fixtures/library-views/`, same
-//! shape) with their first vector file; add it to [`FOLDERS`] then.
+//! The list views (#605: `bean_list_view`, `roaster_list_view`,
+//! `list_sort_keys`) live in the same folder.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,6 +54,9 @@ fn dispatch(func: &str) -> Option<Bridge> {
         "profile_load_verdict" => de1_domain::profile_load_verdict_json,
         "quick_save_plan" => de1_domain::quick_save_plan_json,
         "dial_in_from_shot" => de1_domain::dial_in_from_shot_json,
+        "bean_list_view" => de1_domain::bean_list_view_json,
+        "roaster_list_view" => de1_domain::roaster_list_view_json,
+        "list_sort_keys" => de1_domain::list_sort_keys_json,
         _ => return None,
     })
 }

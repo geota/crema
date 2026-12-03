@@ -562,7 +562,8 @@ data class BeanTagCount (
 /// The filtered library plus every chip's count.
 @Serializable
 data class BeanFilterResult (
-	/// The bags that pass every facet, in input order (the shell sorts).
+	/// The bags that pass every facet: in input order from [`filter_beans`],
+	/// in display order from [`crate::library_view::bean_list_view`].
 	val ids: List<String>,
 	val statusCounts: BeanStatusCounts,
 	val roastCounts: BeanRoastCounts,
@@ -654,6 +655,64 @@ data class BeanImportMerge (
 	/// newer, an earlier Beanconqueror import, or a (roaster, name, roast
 	/// date) duplicate.
 	val skipped: UInt
+)
+
+/// One search hit: the record and its relevance (higher is better).
+@Serializable
+data class ScoredId (
+	val id: String,
+	val score: Float
+)
+
+/// A bag-list sort key. Ascending is "smallest first": freshest, oldest
+/// added, oldest roast, lightest, A to Z, lowest rating, least left, least
+/// used.
+@Serializable
+enum class BeanSort(val string: String) {
+	/// Days off roast (frozen days don't count). The default, ascending:
+	/// freshest first.
+	@SerialName("freshest")
+	Freshest("freshest"),
+	/// When the bag was added (`createdAt`).
+	@SerialName("added")
+	Added("added"),
+	/// The roast date.
+	@SerialName("roastDate")
+	RoastDate("roastDate"),
+	/// The roast level, light to dark.
+	@SerialName("roastLevel")
+	RoastLevel("roastLevel"),
+	/// The bag's name.
+	@SerialName("name")
+	Name("name"),
+	/// The star rating; unrated bags sink.
+	@SerialName("rating")
+	Rating("rating"),
+	/// Grams left in the bag.
+	@SerialName("remaining")
+	Remaining("remaining"),
+	/// How much of the bag is used (1 − remaining / bag size); bags without
+	/// a size sink.
+	@SerialName("burnRate")
+	BurnRate("burnRate"),
+}
+
+/// The bag list's selections.
+@Serializable
+data class BeanListQuery (
+	/// The facets. Leave `matchIds` out: the search is `hits`.
+	val filter: BeanFilterQuery,
+	/// The search's hits, or `None` when no search runs. An empty list is a
+	/// search that matched nothing.
+	val hits: List<ScoredId>? = null,
+	val sort: BeanSort,
+	val descending: Boolean,
+	/// The loaded bag, pinned first outside a search.
+	val activeId: String? = null,
+	/// Now, in Unix ms: the reference for days off roast. Required (as are
+	/// the facets and the sort), so a missing clock can't sort every bag as
+	/// roasted today.
+	val nowMs: Long
 )
 
 /// What a picker is showing.
@@ -6259,6 +6318,54 @@ data class RoasterLinkPatch (
 	val catalogueRoasterId: String
 )
 
+/// A roaster-directory sort key.
+@Serializable
+enum class RoasterSort(val string: String) {
+	/// Live (unarchived) bags from the roaster. The default, descending:
+	/// most first.
+	@SerialName("bagCount")
+	BagCount("bagCount"),
+	/// The roaster's name.
+	@SerialName("name")
+	Name("name"),
+	/// When the roaster was last edited (`updatedAt`).
+	@SerialName("recent")
+	Recent("recent"),
+}
+
+/// The roaster directory's selections.
+@Serializable
+data class RoasterListQuery (
+	val sort: RoasterSort,
+	val descending: Boolean,
+	/// Only roasters in this country (case and spaces aside), or `None` for
+	/// every region.
+	val region: String? = null,
+	/// Also list roasters merged into another (`canonicalRoasterId` set).
+	val showDuplicates: Boolean,
+	/// The search's hits, or `None` when no search runs.
+	val hits: List<ScoredId>? = null
+)
+
+/// One roaster-directory row.
+@Serializable
+data class RoasterListRow (
+	val id: String,
+	/// Live bags: not archived, not deleted. The Bag count key sorts by it.
+	val bagCount: UInt,
+	/// Archived bags (not deleted), shown as a hint next to the count.
+	val archivedCount: UInt
+)
+
+/// The roaster directory: rows in display order, and the region options.
+@Serializable
+data class RoasterListView (
+	val rows: List<RoasterListRow>,
+	/// Every country a live roaster names, once (case aside), A to Z. The
+	/// region filter's options; "every region" is the shell's own pill.
+	val regions: List<String>
+)
+
 /// What merging `dupe_id` into `canonical_id` does: re-point `bean_ids` at
 /// the canonical roaster, then tag the dupe (`canonical_roaster_id =
 /// canonical_id`). The dupe row is kept, so the merge can be undone by
@@ -7126,6 +7233,39 @@ data class ShotSummary (
 	val peakTemp: Float,
 	/// The row chart, as described in the module docs; `None` with no series.
 	val spark: String? = null
+)
+
+/// One pill in a sort control.
+@Serializable
+data class SortKeyOption (
+	/// The wire key ([`BeanSort`] / [`RoasterSort`]).
+	val key: String,
+	val label: String,
+	/// A Phosphor icon name both shells draw.
+	val icon: String
+)
+
+/// A sort control's keys, in display order, and its default.
+@Serializable
+data class SortKeyList (
+	val keys: List<SortKeyOption>,
+	val defaultKey: String,
+	val defaultDescending: Boolean
+)
+
+/// Which list's sort keys [`list_sort_keys`] returns.
+@Serializable
+enum class ListKind(val string: String) {
+	@SerialName("beans")
+	Beans("beans"),
+	@SerialName("roasters")
+	Roasters("roasters"),
+}
+
+/// [`list_sort_keys`]'s input.
+@Serializable
+data class SortKeysInput (
+	val list: ListKind
 )
 
 /// What [`stage_grinder_pick`] answers.
