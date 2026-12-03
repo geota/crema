@@ -2195,3 +2195,118 @@ fn a_light_load_on_the_empty_cup_moves_the_zero() {
         }
     }
 }
+
+/// #705, from the model while reviewing #703 (seed `cc 9f49d029…`; on main
+/// too). A 6 g bump is on the cup when the shot-start tare lands, so the tare
+/// zeroes it in; it lifts, and the step detector moves the zero back by 6 g.
+/// Then, in early flow, before the gate, the scale reconnects reading from
+/// another zero, the empty cup's. The core kept the old virtual zero, so 6 g
+/// of nothing read as coffee and the weight stop fired at a true 29.0 g of
+/// 36. A connect before the gate with a virtual zero in force now refuses
+/// weight for the session: the backstop ends the shot, late but not early.
+#[test]
+fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
+    for (preinfusion, ending) in [(false, Ending::None), (true, Ending::Prompt)] {
+        let case = Case {
+            params: De1Params {
+                preinfusion,
+                ending,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 6_000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 5_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 200,
+            ops: vec![
+                Op::GroupHead(MachineState::Espresso),
+                Op::Scale(ScaleMode::Bump {
+                    grams: 6.0,
+                    ms: 600,
+                }),
+                Op::Advance { ms: 6_400 },
+                Op::ScaleDisconnect,
+                Op::ScaleConnect,
+            ],
+        };
+        let world = run(&case);
+        assert!(
+            world.violations.is_empty(),
+            "{preinfusion}: {:?}",
+            world.violations
+        );
+        let (reason, grams) = world.stops[0];
+        assert_eq!(
+            reason,
+            StopReason::Volume,
+            "{preinfusion}: a true {grams} g"
+        );
+        assert!(grams >= 36.0, "{preinfusion}: stopped at a true {grams} g");
+    }
+}
+
+/// #705 after the gate, from #715's review (on main too). The same bump, zero
+/// and reconnect, but the gate opened at 7.0 s, so the session had a `last`
+/// and the returning check judged the new link's first reading. With a 1.5 s
+/// gap its band (`last + 1.5 × poured + 5 g`) took 9.6 g to 18.8 g, the old
+/// zero's 6 g included, and the weight stop fired at a true 29.2 g of 36. A
+/// connect with a software zero in force now refuses weight whatever the
+/// session's stage: after the gate the estimate finishes from `last`. With
+/// no gap the band is tighter, and the shot ends the same way.
+#[test]
+fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
+    for gap_ms in [1_500, 0] {
+        let mut ops = vec![
+            Op::GroupHead(MachineState::Espresso),
+            Op::Scale(ScaleMode::Bump {
+                grams: 6.0,
+                ms: 600,
+            }),
+            Op::Advance { ms: 6_400 },
+            Op::ScaleDisconnect,
+        ];
+        if gap_ms > 0 {
+            ops.push(Op::Advance { ms: gap_ms });
+        }
+        ops.push(Op::ScaleConnect);
+        let case = Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::None,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1_000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 5_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 200,
+            ops,
+        };
+        let world = run(&case);
+        assert!(
+            world.violations.is_empty(),
+            "{gap_ms} ms: {:?}",
+            world.violations
+        );
+        let (reason, grams) = world.stops[0];
+        assert_eq!(
+            reason,
+            StopReason::EstimatedWeight,
+            "{gap_ms} ms: a true {grams} g"
+        );
+        assert!(
+            (33.0..40.0).contains(&grams),
+            "{gap_ms} ms: stopped at a true {grams} g"
+        );
+    }
+}

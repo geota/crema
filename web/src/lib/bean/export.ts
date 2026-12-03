@@ -1,133 +1,159 @@
 /**
- * `#lib/bean/export.js` — emit the bean library in one of two formats:
+ * `#lib/bean/export.js` — the bean library's two export archives, planned by
+ * the core (`de1_domain::archive_plan`, #612, #613) so Android writes the same
+ * files:
  *
- *  - **Crema JSONL** — one record per line, header first. Round-trip
- *    lossless against Crema. Covers **beans + roasters + photo blobs**.
- *    Shots live in their own export (Settings → Sharing → History
- *    export) so the library bundle stays small and library-focused.
- *  - **Beanconqueror ZIP** — `Beanconqueror.json` + per-bean
- *    `photo_<uuid>.jpg` sibling files. Slightly lossy (Crema-only
- *    fields like tags / Visualizer ids drop), but BC users can
- *    re-import in their app. BC's own format is brew-aware, so
- *    shot history rides along here by convention.
+ *  - **Crema library** (`.crema.zip`): `crema.jsonl` (bags, roasters, grinder
+ *    records) plus `images/<beanId>` per bag photo, the backup's layout.
+ *    Re-importable in Crema. Shots have their own export.
+ *  - **Beanconqueror** (`.zip`): `Beanconqueror.json` (bags, roasters and
+ *    every shot as a brew) plus one `photo_<uuid>.jpg` per bag photo, named in
+ *    that bag's `attachments`.
  *
- * Format selection lives at the export action (split-button on
- * `/beans`); per-format download triggers via a temporary
- * `<a download>` anchor.
+ * The core picks the records, the entry names, the file name and the label;
+ * this module only reads photo bytes from IndexedDB and zips through the
+ * shell's one zip writer (`#lib/utils/zip.js`).
  */
 
-import { strToU8, zipSync } from 'fflate';
+import { strToU8 } from 'fflate';
 import {
-	exportCremaJsonl,
-	exportBeanconquerorMainJson
+	archiveExportFormatsJson,
+	bcArchivePlanJson,
+	libraryArchivePlanJson
 } from '#lib/wasm/de1_wasm.js';
+import {
+	ArchiveFormat,
+	type ArchiveEntry,
+	type ArchiveFormatInfo,
+	type BcArchivePlan,
+	type LibraryArchivePlan
+} from '#lib/core/crema-core.js';
 import type { Bean, Roaster } from './model';
 import type { Grinder } from './grinder';
 import type { StoredShot } from '#lib/history/index.js';
 import { getBeanImageStore } from './image-storage';
 import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
+import { writeZip, type ZipEntries } from '#lib/utils/zip.js';
 
-/**
- * Export the user's bean library as a Crema bundle.
- *
- * Output is a `.crema.zip` containing:
- *  - `crema.jsonl` — the line-delimited core export (header + beans +
- *    roasters), produced by the Rust core. Shots are intentionally
- *    excluded; they have their own export path.
- *  - `images/<beanId>` — one blob per bean with an `imageRef`,
- *    extension-free (the blob's MIME survives on re-import). Re-import
- *    rebinds the `imageRef` and replays the blob into IndexedDB.
- *
- * Beans with no `imageRef` add no entry; an export with zero photos
- * is still a single-entry zip so the import path is uniform.
- */
+/** The two export formats, label and file name, as the core names them. */
+export function archiveFormats(): ArchiveFormatInfo[] {
+	return JSON.parse(archiveExportFormatsJson()) as ArchiveFormatInfo[];
+}
+
+/** One export format's label, detail and file name. */
+export function archiveFormat(format: ArchiveFormat): ArchiveFormatInfo {
+	const info = archiveFormats().find((f) => f.format === format);
+	if (!info) throw new Error(`No export format ${format}`);
+	return info;
+}
+
+/** A bag's photo bytes, or null when this device doesn't hold them. */
+export type PhotoReader = (bean: Bean) => Promise<Uint8Array | null>;
+
+/** Reads a bag's photo from IndexedDB; a miss or a read error is no photo. */
+export const idbPhotoReader: PhotoReader = async (bean) => {
+	if (!bean.imageRef) return null;
+	try {
+		const blob = await getBeanImageStore().get(bean.imageRef);
+		return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+	} catch {
+		return null;
+	}
+};
+
+/** The photo bytes this device holds for the live bags, by bag id. */
+async function heldPhotos(beans: readonly Bean[], read: PhotoReader): Promise<Map<string, Uint8Array>> {
+	const out = new Map<string, Uint8Array>();
+	for (const bean of beans) {
+		if (bean.deletedAt != null || !bean.imageRef) continue;
+		const bytes = await read(bean);
+		if (bytes) out.set(bean.id, bytes);
+	}
+	return out;
+}
+
+/** The main entry first, then each photo entry with its bytes. */
+function entriesOf(
+	main: [string, string],
+	photos: readonly ArchiveEntry[],
+	bytes: Map<string, Uint8Array>
+): ZipEntries {
+	const entries: ZipEntries = { [main[0]]: strToU8(main[1]) };
+	for (const p of photos) {
+		const b = bytes.get(p.beanId);
+		if (b) entries[p.entry] = b;
+	}
+	return entries;
+}
+
+/** The Crema library archive's bytes. */
+export async function buildCremaLibraryArchive(
+	beans: readonly Bean[],
+	roasters: readonly Roaster[],
+	cremaVersion: string,
+	grinders: readonly Grinder[] | undefined,
+	read: PhotoReader,
+	nowMs: number
+): Promise<Uint8Array> {
+	const photos = await heldPhotos(beans, read);
+	const plan = JSON.parse(
+		libraryArchivePlanJson(
+			JSON.stringify({
+				beans,
+				roasters,
+				// The grinder records (#488) the bags' saved grinds name, when given.
+				...(grinders ? { grinders } : {}),
+				photoBeanIds: [...photos.keys()],
+				nowMs,
+				cremaVersion
+			})
+		)
+	) as LibraryArchivePlan;
+	return writeZip(entriesOf([plan.jsonlEntry, plan.jsonl], plan.imageEntries, photos));
+}
+
+/** The Beanconqueror archive's bytes. `shots` is every row; the core drops deleted ones. */
+export async function buildBeanconquerorArchive(
+	beans: readonly Bean[],
+	roasters: readonly Roaster[],
+	shots: readonly StoredShot[],
+	read: PhotoReader,
+	nowMs: number
+): Promise<Uint8Array> {
+	const photos = await heldPhotos(beans, read);
+	const plan = JSON.parse(
+		bcArchivePlanJson(
+			JSON.stringify({ beans, roasters, shots, photoBeanIds: [...photos.keys()], nowMs })
+		)
+	) as BcArchivePlan;
+	return writeZip(entriesOf([plan.mainEntry, plan.mainJson], plan.photoEntries, photos));
+}
+
+function download(format: ArchiveFormat, bytes: Uint8Array): void {
+	const info = archiveFormat(format);
+	downloadBlob(
+		`${info.fileStem}-${filenameStamp()}${info.fileExtension}`,
+		new Blob([new Uint8Array(bytes)], { type: 'application/zip' })
+	);
+}
+
+/** Download the bean library as a Crema library archive. */
 export async function exportCrema(
 	beans: readonly Bean[],
 	roasters: readonly Roaster[],
 	cremaVersion: string,
 	grinders?: readonly Grinder[]
 ): Promise<void> {
-	// The grinder records (#488) the bags' saved grinds name, when given.
-	const envelope = JSON.stringify(grinders ? { beans, roasters, grinders, shots: [] } : { beans, roasters, shots: [] });
-	const jsonl = exportCremaJsonl(envelope, Date.now(), cremaVersion);
-	const entries: Record<string, Uint8Array> = {
-		'crema.jsonl': strToU8(jsonl)
-	};
-	const imageStore = getBeanImageStore();
-	for (const bean of beans) {
-		if (!bean.imageRef) continue;
-		try {
-			const blob = await imageStore.get(bean.imageRef);
-			if (!blob) continue;
-			const buf = new Uint8Array(await blob.arrayBuffer());
-			entries[`images/${bean.id}`] = buf;
-		} catch {
-			// IDB miss / blob read error — skip this bean's photo,
-			// don't fail the whole export. The .jsonl still carries the
-			// `imageRef` pointer so subsequent re-imports onto the same
-			// device with the blob intact still link up.
-		}
-	}
-	const zipped = zipSync(entries);
-	downloadBlob(
-		`crema-${filenameStamp()}.crema.zip`,
-		new Blob([zipped], { type: 'application/zip' })
-	);
+	const bytes = await buildCremaLibraryArchive(beans, roasters, cremaVersion, grinders, idbPhotoReader, Date.now());
+	download(ArchiveFormat.CremaLibrary, bytes);
 }
 
-/**
- * Export as a Beanconqueror-compatible `.zip`:
- *   - `Beanconqueror.json` at the root (main file).
- *   - One `photo_<uuid>.jpg` per bean with a stored `imageRef`,
- *     placed at the root next to the main file (BC's "full with
- *     photos" export shape, just packaged inside the zip instead of
- *     as sibling files on disk).
- *
- * The receiving BC user drops the zip directly; the photos get
- * unpacked alongside the json and re-bound by `attachments[]`.
- */
+/** Download the bean library and every shot as a Beanconqueror archive. */
 export async function exportBeanconqueror(
 	beans: readonly Bean[],
 	roasters: readonly Roaster[],
 	shots: readonly StoredShot[]
 ): Promise<void> {
-	const envelope = JSON.stringify({ beans, roasters, shots });
-	const mainJson = exportBeanconquerorMainJson(envelope, Date.now());
-
-	// Pull photo blobs out of IDB for any bean with an imageRef.
-	// The BC main JSON already carries the `attachments` filenames
-	// (restored from `metadata.beanconqueror.photo_filenames`); we
-	// just need to bundle the bytes under the same names.
-	const photoFiles: Record<string, Uint8Array> = {};
-	const imageStore = getBeanImageStore();
-	for (const bean of beans) {
-		if (!bean.imageRef) continue;
-		const meta = (bean.metadata ?? {}) as Record<string, unknown>;
-		const bc = (meta.beanconqueror ?? {}) as Record<string, unknown>;
-		const photoFilenames = Array.isArray(bc.photo_filenames)
-			? (bc.photo_filenames as string[])
-			: [];
-		if (photoFilenames.length === 0) continue;
-		try {
-			const blob = await imageStore.get(bean.imageRef);
-			if (!blob) continue;
-			const buf = new Uint8Array(await blob.arrayBuffer());
-			// Each bean's first photo_filename slot owns the bytes —
-			// BC's "with photos" export only ever wrote one photo per
-			// bag, so this matches the round-trip exactly.
-			photoFiles[photoFilenames[0]] = buf;
-		} catch {
-			// IDB miss — skip this bean's photo, don't fail the export.
-		}
-	}
-
-	const zipEntries: Record<string, Uint8Array> = {
-		'Beanconqueror.json': strToU8(mainJson),
-		...photoFiles
-	};
-	const zipped = zipSync(zipEntries);
-	downloadBlob(
-		`crema-to-beanconqueror-${filenameStamp()}.zip`,
-		new Blob([zipped], { type: 'application/zip' })
-	);
+	const bytes = await buildBeanconquerorArchive(beans, roasters, shots, idbPhotoReader, Date.now());
+	download(ArchiveFormat.Beanconqueror, bytes);
 }

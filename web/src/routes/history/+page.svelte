@@ -107,7 +107,8 @@
 	import { getSettingsStore, convertWeight } from '#lib/settings/index.js';
 	import { getCaptureStore, captureJsonl } from '#lib/capture/index.js';
 	import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
-	import { zip as fflateZip, strToU8 } from 'fflate';
+	import { strToU8 } from 'fflate';
+	import { writeZip } from '#lib/utils/zip.js';
 	import FilterPills from '#lib/components/shared/FilterPills.svelte';
 	import SortPill from '#lib/components/shared/SortPill.svelte';
 	import SplitButton from '#lib/components/shared/SplitButton.svelte';
@@ -278,9 +279,7 @@
 			);
 			return;
 		}
-		const zipped: Uint8Array = await new Promise((resolve, reject) => {
-			fflateZip(files, (err, data) => (err ? reject(err) : resolve(data)));
-		});
+		const zipped = await writeZip(files);
 		const blob = new Blob([new Uint8Array(zipped)], { type: 'application/zip' });
 		downloadBlob(`crema-history-${filenameStamp()}.zip`, blob);
 		toast.success(

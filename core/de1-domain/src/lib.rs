@@ -54,6 +54,7 @@
 //!   UniFFI bridges.
 
 pub mod app_settings;
+pub mod archive_plan;
 pub mod auto_tare;
 pub mod backup_due;
 pub mod backup_plan;
@@ -152,6 +153,16 @@ pub mod wake_schedule;
 pub mod water;
 pub mod weight_gate;
 
+pub use archive_plan::{
+    ARCHIVE_IMAGES_DIR, ArchiveEntry, ArchiveFormat, ArchiveFormatInfo, ArchiveImport,
+    ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
+    ArchiveRefusalCode, BC_MAIN_MEMBER, BcArchivePlan, ImportedShotPlan, LIBRARY_JSONL_MEMBER,
+    LibraryArchivePlan, archive_export_formats, archive_export_formats_json, archive_photo_binds,
+    archive_photo_binds_json, archive_read_plan, archive_read_plan_json, bc_archive_import,
+    bc_archive_import_json, bc_archive_plan, bc_archive_plan_json, imported_shot_plan,
+    imported_shot_plan_json, library_archive_import, library_archive_import_json,
+    library_archive_plan, library_archive_plan_json,
+};
 pub use auto_tare::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES, AUTO_TARE_THRESHOLD_G,
     MAX_PRE_SHOT_ZERO_OFFSET_G, TareSettleWindow, pre_shot_zero_offset,
