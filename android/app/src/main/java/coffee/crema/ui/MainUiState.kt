@@ -251,6 +251,8 @@ data class MainUiState(
     /** Hidden (archived) built-in profile ids — filtered out of the active grid
      *  except under the Profiles "Hidden" facet. */
     val hiddenProfileIds: Set<String> = emptySet(),
+    /** When each profile was last loaded on Brew (Unix ms): the library's Recent sort (#623). */
+    val profileLastUsed: Map<String, Long> = emptyMap(),
     /** The selected profile's id (the Brew header's active profile), or null. */
     val activeProfileId: String? = null,
     /** This device's own profile selection was cleared by the user (the

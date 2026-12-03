@@ -258,6 +258,9 @@ class LibraryController(
 
     /** Pinned built-in ids (Favorites star) — a JSON file in filesDir. */
     private val pinnedProfileStore = PinnedProfileStore(app, json)
+
+    /** When each profile was last loaded on Brew (#623: the library's Recent sort). */
+    private val profileUseStore = coffee.crema.profiles.ProfileUseStore(app)
     private val hiddenProfileStore = HiddenProfileStore(app, json)
 
     // ── Raw profile caches ───────────────────────────────────────────────────
@@ -794,6 +797,17 @@ class LibraryController(
         pinnedProfileStore.openSaves()
         hiddenIds = hiddenProfileStore.load()
         hiddenProfileStore.openSaves()
+        val used = withContext(Dispatchers.IO) { profileUseStore.load() }
+        updateUi { it.copy(profileLastUsed = used) }
+    }
+
+    /** A profile was loaded on Brew: stamp it for the library's Recent sort (#623). */
+    fun noteProfileUsed(id: String) {
+        val at = System.currentTimeMillis()
+        scope.launch {
+            val used = withContext(Dispatchers.IO) { profileUseStore.stamp(id, at) }
+            updateUi { it.copy(profileLastUsed = used) }
+        }
     }
 
     /** Load the persisted custom profiles into the merged list at startup. */
@@ -2345,7 +2359,7 @@ class LibraryController(
         historyStore.forget(historyRows().map { it.id })
         editRows(
             { it.copy(beans = it.beans.with(emptyList()), roasters = it.roasters.with(emptyList()), grinders = it.grinders.with(emptyList())) },
-            { it.copy(activeBeanId = null, activeProfileId = null, activeGrinderId = null, profileCleared = false) },
+            { it.copy(activeBeanId = null, activeProfileId = null, activeGrinderId = null, profileCleared = false, profileLastUsed = emptyMap()) },
         )
         // Back to a fresh install's selection.
         refreshProfiles(seedEmpty = true)
@@ -2363,6 +2377,7 @@ class LibraryController(
         customProfileStore.erase()
         pinnedProfileStore.erase()
         hiddenProfileStore.erase()
+        withContext(Dispatchers.IO) { profileUseStore.erase() }
         withContext(Dispatchers.IO) {
             BeanImageStore.deleteAll(app)
             coffee.crema.diag.ShotDiag.clear(app)

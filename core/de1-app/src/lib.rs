@@ -1863,6 +1863,25 @@ impl CremaCore {
         }
     }
 
+    /// When a session's scale link turns dead if no reading comes first: a
+    /// tick then changes the legs (#706). Ticks come once a second, and with
+    /// no DE1 samples arriving nothing else judges the link, so a scale
+    /// connected silent mid-flow would leave the shot with no leg and no
+    /// reason for up to a second past [`DEAD_AFTER`](de1_domain::scale_trust::DEAD_AFTER).
+    /// Only while the link is silent or stale: a live one's deadline moves
+    /// on every reading.
+    pub(crate) fn scale_dead_deadline(&self) -> Option<Duration> {
+        self.session?;
+        let dormant = self.scale_dormant();
+        match self.scale_watch.link(self.clock, dormant) {
+            ScaleLink::Silent { .. } | ScaleLink::Stale { .. } => self
+                .scale_watch
+                .dead_at(dormant)
+                .filter(|&at| at > self.clock),
+            _ => None,
+        }
+    }
+
     /// The standard DE1 profiles Crema ships built in, as a JSON array string.
     ///
     /// Every profile is a [`Profile`](de1_domain::Profile) (already serde),
