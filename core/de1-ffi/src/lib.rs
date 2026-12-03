@@ -3536,6 +3536,22 @@ pub fn default_refill_point_mm() -> f32 {
     de1_domain::DEFAULT_REFILL_POINT_MM
 }
 
+/// The idle minutes before steam eco mode lowers the steam heater, for the
+/// setting's text. See [`de1_domain::steam_eco_delay_minutes`].
+#[uniffi::export]
+#[must_use]
+pub fn steam_eco_delay_minutes() -> u32 {
+    de1_domain::steam_eco_delay_minutes()
+}
+
+/// The steam heater's eco-mode idle temperature, °C, for the setting's text.
+/// See [`de1_domain::STEAM_ECO_TEMPERATURE_C`].
+#[uniffi::export]
+#[must_use]
+pub fn steam_eco_temperature_c() -> f32 {
+    de1_domain::STEAM_ECO_TEMPERATURE_C
+}
+
 /// The water constants the settings UI needs (`WaterConstants` JSON): the
 /// tank-full ml, the low-water default, the refill-point default and range.
 /// See [`de1_domain::water_constants`].
@@ -4858,6 +4874,13 @@ impl CremaBridge {
     /// [`de1_app::CremaCore::hot_water_target_json`].
     pub fn hot_water_target_json(&self) -> String {
         self.core().hot_water_target_json()
+    }
+
+    /// How long steam has flowed in the open steam session at `now_ms`
+    /// (`elapsedRealtime`), ms — the live steam clock; null with no session.
+    /// See [`de1_app::CremaCore::steam_steaming_elapsed_ms`].
+    pub fn steam_steaming_elapsed_ms(&self, now_ms: u64) -> Option<u32> {
+        self.core().steam_steaming_elapsed_ms(now_ms)
     }
 
     /// Enable or disable steam eco mode (the legacy `eco_steam` setting).

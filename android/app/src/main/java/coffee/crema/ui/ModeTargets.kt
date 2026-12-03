@@ -2,12 +2,15 @@ package coffee.crema.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import coffee.crema.core.CremaBridge
 import coffee.crema.core.MachineState
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.ModeTargetInputs
 import coffee.crema.core.ModeTargets
 import coffee.crema.core.celsiusToFahrenheit
 import coffee.crema.core.resolveModeTargets
+import coffee.crema.core.steamEcoDelayMinutes
+import coffee.crema.core.steamEcoTemperatureC
 import kotlinx.serialization.json.Json
 
 // Service-mode (steam / hot water / flush) display targets — the values the
@@ -101,6 +104,26 @@ fun modeTargetSeconds(state: MachineState?, t: ModeTargets, hotWater: coffee.cre
 /** Live `elapsed / total s` counter for an active mode's chip sub-label. */
 fun modeRunningSub(elapsedMs: Long, targetS: Float): String =
     fmt("%.1f / %.0f s", elapsedMs / 1000f, targetS)
+
+/** The service-mode clock at [nowMs] (`elapsedRealtime`) for a mode that
+ *  began at [startedAtMs]. Steam is the core's count of flowing steam
+ *  (`CremaBridge.steamSteamingElapsedMs`, #655): it holds at 0 through the
+ *  warm-up and holds through the puff. Hot water and flush keep the wall
+ *  clock. Same rule as the web BrewDashboard's `modeElapsedSec`. */
+fun modeClockMs(state: MachineState?, startedAtMs: Long, nowMs: Long, bridge: CremaBridge): Long =
+    if (state == MachineState.Steam) {
+        runCatching { bridge.steamSteamingElapsedMs(nowMs.toULong()) }.getOrNull()?.toLong() ?: 0L
+    } else {
+        (nowMs - startedAtMs).coerceAtLeast(0L)
+    }
+
+/** The "Steam eco" setting's sub-text: what eco mode does, with the core's
+ *  delay and idle temperature in the user's unit. Same text as the web's
+ *  `steamEcoSub`. */
+fun steamEcoSub(tempUnit: String): String =
+    "After ${steamEcoDelayMinutes()} minutes without steaming, the steam heater idles at " +
+        "${formatTempCompact(steamEcoTemperatureC(), tempUnit)} to save power. Steaming or using Crema " +
+        "brings it back to your steam temperature."
 
 /** Compact whole-degree temperature for the dense mode chips, e.g. "148 °C". */
 fun formatTempCompact(celsius: Float, unit: String): String =

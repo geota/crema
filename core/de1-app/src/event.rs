@@ -507,8 +507,11 @@ pub enum Event {
     SteamSessionStarted,
     /// A steam session finished.
     SteamSessionCompleted {
-        /// Total session duration, milliseconds.
+        /// Total session duration, milliseconds: the whole `Steam` state.
         duration: u32,
+        /// Time steam flowed, milliseconds: only the `Steaming` and `Pouring`
+        /// substates count (`de1_domain::steam_is_flowing`).
+        steaming_duration: u32,
         /// Number of steam telemetry samples recorded.
         sample_count: u32,
     },

@@ -375,10 +375,16 @@
 		}, 250);
 		return () => window.clearInterval(id);
 	});
-	/** Seconds since the active mode began (0 when idle). */
-	const modeElapsedSec = $derived(
-		modeStartedAtMs === null ? 0 : Math.max(0, (modeNowMs - modeStartedAtMs) / 1000)
-	);
+	/**
+	 * Seconds the active mode has run (0 when idle). Steam reads the core's
+	 * count of flowing steam on the same tick, so warm-up and the puff hold
+	 * the clock (#655); hot water and flush keep the wall clock.
+	 */
+	const modeElapsedSec = $derived.by(() => {
+		if (modeStartedAtMs === null) return 0;
+		if (modeState === 'steaming') return (app?.steamSteamingElapsedMs(modeNowMs) ?? 0) / 1000;
+		return Math.max(0, (modeNowMs - modeStartedAtMs) / 1000);
+	});
 	/** Target seconds for the active mode — 0 when idle. */
 	const modeTargetSec = $derived(
 		modeState === 'idle' ? 0 : MODE_TARGET_SEC[modeState]
