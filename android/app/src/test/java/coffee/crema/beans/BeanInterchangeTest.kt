@@ -13,7 +13,6 @@ import kotlinx.serialization.json.buildJsonObject
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -66,7 +65,6 @@ class BeanInterchangeTest {
     @Test
     fun `the bean export is Crema JSONL and re-imports on Android losslessly`() {
         val text = beanLibraryJsonl(beans, roasters, 1_790_000_000_000, "test")
-        assertTrue(isCremaLibraryJsonl(text))
         val (wireBeans, wireRoasters) = imported(text)
         assertEquals(beans, wireBeans)
         assertEquals(roasters, wireRoasters)
@@ -78,7 +76,6 @@ class BeanInterchangeTest {
     @Test
     fun `the committed Android bean export re-imports on Android`() {
         val text = fixture.readText()
-        assertTrue(isCremaLibraryJsonl(text))
         val (wireBeans, wireRoasters) = imported(text)
         assertEquals(listOf("bean:android-1", "bean:android-2"), wireBeans.map { it.id })
         assertEquals(listOf("comp", "washed"), wireBeans[0].tags)
@@ -96,15 +93,6 @@ class BeanInterchangeTest {
         assertTrue(merge.newRoasters.isEmpty())
         assertEquals(2u, merge.skipped)
         assertEquals(mapOf("bean:android-1" to "bean:android-1", "bean:android-2" to "bean:android-2"), merge.beanIdRemap)
-    }
-
-    @Test
-    fun `only a crema v1 header marks a Crema bean export`() {
-        assertTrue(isCremaLibraryJsonl("\n{\"kind\":\"crema/v1\",\"exportedAt\":1}\n{\"kind\":\"bean\"}"))
-        assertFalse(isCremaLibraryJsonl("{\"kind\":\"crema-backup/v1\"}"))
-        assertFalse(isCremaLibraryJsonl("{\"BEANS\":[],\"BREWS\":[]}"))
-        assertFalse(isCremaLibraryJsonl("{\"beans\":[],\"roasters\":[],\"activeBeanId\":null}"))
-        assertFalse(isCremaLibraryJsonl(""))
     }
 
     // ── F11c: the core's import merge rule (merge_bean_import) ────────────

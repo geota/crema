@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 
 use de1_domain::archive_plan::{
     ArchiveEntry, ArchiveFormat, ArchiveImport, ArchivePhoto, ArchivePhotoBindInput,
-    ArchiveRefusalCode, BcArchiveImportInput, BcArchiveInput, ImportedShotInput,
+    ArchiveRefusalCode, ArchiveZip, BcArchiveImportInput, BcArchiveInput, ImportedShotInput,
     LibraryArchiveImportInput, LibraryArchiveInput, ShotKey, archive_photo_binds,
-    archive_read_plan, bc_archive_import_with, bc_archive_plan, imported_shot_plan,
-    library_archive_import, library_archive_plan,
+    archive_read_plan, archive_zip_read_plan, bc_archive_import_with, bc_archive_plan,
+    imported_shot_plan, library_archive_import, library_archive_plan,
 };
 use de1_domain::bean::{Bean, Roaster};
 use de1_domain::bean_import::merge_library_import;
@@ -696,9 +696,12 @@ fn a_damaged_beanconqueror_chunk_refuses_the_archive() {
 fn an_old_android_crema_jsonl_still_imports() {
     let text = fs::read_to_string(fixtures().join("beans/android-beans.crema.jsonl")).unwrap();
     let names = vec!["crema-beans.crema.jsonl".to_owned()];
-    // A bare file isn't an archive named crema.jsonl: the shell reads it as
-    // the library JSONL directly.
-    assert!(archive_read_plan(&names).plan.is_none());
+    // A lone picked .jsonl is the library's JSONL (#704).
+    let read = archive_read_plan(&names).plan.unwrap();
+    assert_eq!(
+        (read.format, read.main_entry.as_str()),
+        (ArchiveFormat::CremaLibrary, "crema-beans.crema.jsonl")
+    );
     let import = library_archive_import(&LibraryArchiveImportInput {
         entry: names[0].clone(),
         jsonl: text,
@@ -976,4 +979,80 @@ fn photos_follow_the_merge_and_never_replace_a_kept_bags_photo() {
         [("in:new", "p1"), ("lib:bare", "p2"), ("in:updated", "p6")]
     );
     assert_eq!(binds.skipped, 3);
+}
+
+// ── What a pick or a drop reads (#704) ──────────────────────────────────
+
+#[test]
+fn a_jsonl_wins_over_a_zip_which_wins_over_loose_json() {
+    let jsonl = archive_read_plan(&names_of(&[
+        "Beanconqueror.json",
+        "x.zip",
+        "beans.crema.jsonl",
+    ]));
+    assert_eq!(jsonl.plan.unwrap().main_entry, "beans.crema.jsonl");
+    let zip = archive_read_plan(&names_of(&[
+        "Beanconqueror.json",
+        "export.zip",
+        "photo_a.jpg",
+        "notes.txt",
+    ]));
+    assert!(zip.plan.is_none());
+    assert_eq!(
+        zip.open_zip,
+        Some(ArchiveZip {
+            entry: "export.zip".into(),
+            siblings: vec!["photo_a.jpg".into()]
+        })
+    );
+    let loose = archive_read_plan(&names_of(&["Beanconqueror.json", "photo_a.JPG"]))
+        .plan
+        .unwrap();
+    assert_eq!(
+        (loose.format, loose.photo_entries.len()),
+        (ArchiveFormat::Beanconqueror, 1)
+    );
+}
+
+#[test]
+fn two_zips_or_two_loose_jsonl_files_are_refused() {
+    assert_eq!(
+        read_code(&["a.zip", "b.ZIP"]),
+        ArchiveRefusalCode::DuplicateEntry
+    );
+    assert_eq!(
+        read_code(&["a.jsonl", "b.jsonl"]),
+        ArchiveRefusalCode::DuplicateEntry
+    );
+    // crema.jsonl among them is the library; backup.jsonl is a backup.
+    let read = archive_read_plan(&names_of(&["notes.jsonl", "crema.jsonl"]))
+        .plan
+        .unwrap();
+    assert_eq!(read.main_entry, "crema.jsonl");
+    assert_eq!(
+        read_code(&["backup.jsonl", "notes.jsonl"]),
+        ArchiveRefusalCode::FullBackup
+    );
+}
+
+#[test]
+fn inside_a_zip_photos_beside_it_join_the_zips_own() {
+    let read = archive_zip_read_plan(
+        &names_of(&["Beanconqueror.json", "photo_a.jpg", "inner.zip"]),
+        &names_of(&["photo_a.jpg", "photo_b.png", "notes.txt"]),
+    )
+    .plan
+    .unwrap();
+    // The zip's photo_a first; the picked photo_a is shadowed; inner.zip is not opened.
+    assert_eq!(names(&read.photo_entries), ["photo_a.jpg", "photo_b.png"]);
+    let library = archive_zip_read_plan(
+        &names_of(&["crema.jsonl", "images/bean:a"]),
+        &names_of(&["photo_x.jpg"]),
+    )
+    .plan
+    .unwrap();
+    assert!(
+        library.photo_entries.is_empty(),
+        "a library ignores picked photos"
+    );
 }

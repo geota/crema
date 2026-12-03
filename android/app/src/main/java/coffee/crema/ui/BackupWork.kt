@@ -3,8 +3,6 @@ package coffee.crema.ui
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /**
  * The backup's threading contract: [snapshot] reads live state on the
@@ -29,15 +27,9 @@ internal suspend fun <S : Any, R : Any> snapshotThenBuild(
  */
 internal fun zipBackupBytes(jsonl: String, photos: Sequence<Pair<String, ByteArray>>): ByteArray {
     val baos = ByteArrayOutputStream()
-    ZipOutputStream(baos).use { zos ->
-        zos.putNextEntry(ZipEntry("backup.jsonl"))
-        zos.write(jsonl.toByteArray(Charsets.UTF_8))
-        zos.closeEntry()
-        for ((beanId, bytes) in photos) {
-            zos.putNextEntry(ZipEntry("images/$beanId"))
-            zos.write(bytes)
-            zos.closeEntry()
-        }
-    }
+    coffee.crema.persist.writeZip(
+        baos,
+        (sequenceOf("backup.jsonl" to jsonl.toByteArray(Charsets.UTF_8)) + photos.map { (beanId, bytes) -> "images/$beanId" to bytes }).asIterable(),
+    )
     return baos.toByteArray()
 }

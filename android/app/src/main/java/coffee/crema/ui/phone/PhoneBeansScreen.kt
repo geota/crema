@@ -1,5 +1,7 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.beans.archiveFormat
+import coffee.crema.core.ArchiveFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -157,16 +159,17 @@ fun PhoneBeansScreen(
             onDismiss = { importOpen = false },
         )
     }
-    var pendingExport by remember { mutableStateOf<String?>(null) }
-    // octet-stream keeps the suggested name as given: with "application/json" the
-    // storage provider appends ".json" to "crema-beans.crema.jsonl", and web's
-    // importer then reads it as a Beanconqueror file.
+    // Beans → Export: the core's archive plans (#612, #613), saved through the
+    // picker. octet-stream keeps the suggested name as given.
+    var pendingExport by remember { mutableStateOf<ArchiveFormat?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val t = pendingExport; pendingExport = null
-        if (uri != null && t != null) vm.writeTextToUri(uri, t)
+        val f = pendingExport; pendingExport = null
+        if (uri != null && f != null) vm.exportBeansArchive(uri, f)
     }
-    val launchSave: (String, String?) -> Unit = { name, content ->
-        if (content != null) { pendingExport = content; saveLauncher.launch(name) }
+    val cremaFormat = remember { archiveFormat(ArchiveFormat.CremaLibrary) }
+    val bcFormat = remember { archiveFormat(ArchiveFormat.Beanconqueror) }
+    val launchSave: (ArchiveFormat) -> Unit = { f ->
+        vm.beansArchiveFileName(f)?.let { name -> pendingExport = f; saveLauncher.launch(name) }
     }
 
     val roasterNameOf: (Bean) -> String? = { b -> ui.roasters.firstOrNull { it.id == b.roasterId }?.name }
@@ -395,12 +398,9 @@ fun PhoneBeansScreen(
         CremaOverflowSheet(
             title = "Export as",
             items = listOf(
-                SheetItem("file-text", "Crema backup", sub = "Lossless round-trip — beans and roasters. Re-importable in Crema.") {
-                    launchSave("crema-beans.crema.jsonl", vm.beansLibraryJson())
-                },
-                SheetItem("file-zip", "Beanconqueror", sub = "For sharing with Beanconqueror users. Crema-only fields like tags don't survive.") {
-                    launchSave("crema-to-beanconqueror.json", vm.beansBeanconquerorJson())
-                },
+                // The labels say what is inside each file; the core names them (#612, #613).
+                SheetItem("file-zip", cremaFormat.label, sub = cremaFormat.detail) { launchSave(ArchiveFormat.CremaLibrary) },
+                SheetItem("file-zip", bcFormat.label, sub = bcFormat.detail) { launchSave(ArchiveFormat.Beanconqueror) },
             ),
             onDismiss = { exportSheet = false },
         )

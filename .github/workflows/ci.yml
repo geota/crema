@@ -484,6 +484,11 @@ jobs:
       - name: Typed confirms only in the confirm adapters
         run: scripts/check-confirm-gates.sh
 
+      # #613: no file content in an Android share intent (EXTRA_TEXT only in
+      # the text-share helper) and one Android zip writer (a grep).
+      - name: Android exports keep to the share helper and one zip writer
+        run: scripts/check-android-exports.sh
+
       - name: Install Rust toolchain (stable + wasm32)
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:

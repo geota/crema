@@ -184,14 +184,14 @@ class GrinderLibraryVmTest {
         assertEquals(grinds, again.bean("a").grinds, "after a reload")
 
         val backup = assertNotNull(VmHarness.backupBytes(again))
-        val exported = assertNotNull(again.beansLibraryJson())
+        val exported = assertNotNull(runBlocking { again.beansArchiveBytes(coffee.crema.core.ArchiveFormat.CremaLibrary) })
         val restored = freshDevice()
         VmHarness.restore(restored, backup, MainViewModel.RestoreMode.WIPE)
         assertEquals(grinds, restored.bean("a").grinds, "after a restore")
         assertEquals(niche, restored.grinder(niche.id), "and its grinder")
 
         val imported = freshDevice()
-        val file = File(app.cacheDir, "library.crema.jsonl").apply { writeText(exported) }
+        val file = File(app.cacheDir, "library.crema.zip").apply { writeBytes(exported) }
         imported.importBeanconquerorUri(Uri.fromFile(file))
         VmHarness.idleUntil("the import") { imported.own().beans.any { it.id == "a" } }
         VmHarness.idle()
@@ -458,14 +458,33 @@ class GrinderLibraryVmTest {
         assertNull(vm.ui.value.bagSelectUndo, "the remote shows it, not the hub")
     }
 
+    /** #613: web's `.crema.zip` imports on Android with its photos, and only once. */
+    @Test
+    fun `a web library zip imports with its photos, and again adds nothing`() {
+        val vm = freshDevice()
+        val src = File("../../core/de1-domain/tests/fixtures/archives/web-library.crema.zip")
+        val file = File(app.cacheDir, "crema-library-web.crema.zip").apply { writeBytes(src.readBytes()) }
+        vm.importBeanconquerorUri(Uri.fromFile(file))
+        VmHarness.idleUntil("the photos") { coffee.crema.beans.BeanImageStore.exists(app, "bean:a") && coffee.crema.beans.BeanImageStore.exists(app, "bean:b") }
+        VmHarness.idle()
+        assertEquals(listOf("bean:a", "bean:b", "bean:c"), vm.own().beans.filter { it.deletedAt == null }.map { it.id }.sorted())
+        assertEquals("photo of bean:a", coffee.crema.beans.BeanImageStore.beanImageFile(app, "bean:a").readText())
+        assertEquals("photo of bean:b", coffee.crema.beans.BeanImageStore.beanImageFile(app, "bean:b").readText())
+        assertNull(vm.bean("bean:c").imageRef)
+        val before = vm.own().beans
+        vm.importBeanconquerorUri(Uri.fromFile(file))
+        VmHarness.idleUntil("the second import") { vm.ui.value.status.contains("Already imported") }
+        assertEquals(before, vm.own().beans, "a second import changes nothing")
+    }
+
     /** REVIEW-FINAL-2 SF2: an import never selects a bag, as on web. */
     @Test
     fun `an import never selects a bag`() {
         writeLibrary(BeanLibrary(listOf(bag("a")), activeBeanId = "a"))
-        val exported = assertNotNull(vm().beansLibraryJson())
+        val exported = assertNotNull(runBlocking { vm().beansArchiveBytes(coffee.crema.core.ArchiveFormat.CremaLibrary) })
         val imported = freshDevice()
         assertNull(imported.own().activeBeanId)
-        val file = File(app.cacheDir, "library.crema.jsonl").apply { writeText(exported) }
+        val file = File(app.cacheDir, "library.crema.zip").apply { writeBytes(exported) }
         imported.importBeanconquerorUri(Uri.fromFile(file))
         VmHarness.idleUntil("the import") { imported.own().beans.any { it.id == "a" } }
         VmHarness.idle()
