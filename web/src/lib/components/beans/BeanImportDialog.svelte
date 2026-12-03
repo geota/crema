@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { LIBRARY_IMPORT_RULE } from '#lib/bean/import-rules.js';
+	import { BC_IMPORT_RULE, LIBRARY_IMPORT_RULE } from '#lib/bean/import-rules.js';
 	import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircleIcon';
 	import InfoIcon from 'phosphor-svelte/lib/InfoIcon';
 	import SpinnerGapIcon from 'phosphor-svelte/lib/SpinnerGapIcon';
@@ -25,20 +25,18 @@
 		type Roaster
 	} from '#lib/bean/index.js';
 	import {
+		commitArchive,
+		historyShotKeys,
 		planArchiveApply,
 		readArchiveFiles,
 		type ArchiveApplyPlan,
+		type ArchiveTarget,
 		type ReadArchive
 	} from '#lib/bean/archive-import.js';
-	import type { Grinder } from '#lib/bean/grinder.js';
+	import type { CoreImportedShot } from '#lib/bean/imported-shot.js';
+	import { ArchiveFormat } from '#lib/core/crema-core.js';
 	import { runGrinderMigration } from '#lib/bean/store.svelte.js';
-	import {
-		getHistoryStore,
-		historyDroppedNotice,
-		type StoredShot
-	} from '#lib/history/index.js';
-	import { getHistoryReads, liveRows } from '#lib/history/reads.svelte.js';
-	import { prepareImportedShot } from '#lib/bean/imported-shot.js';
+	import { getHistoryStore, historyDroppedNotice } from '#lib/history/index.js';
 	import FileDropZone from '#lib/components/shared/FileDropZone.svelte';
 
 	let { onClose }: { onClose: () => void } = $props();
@@ -67,15 +65,14 @@
 	let progress = $state<{ done: number; total: number }>({ done: 0, total: 0 });
 	interface Preview {
 		filename: string;
+		format: ArchiveFormat;
 		newBeans: Bean[];
 		/** Incoming rows that replace a library bean with the same id (newer). */
 		updatedBeans: Bean[];
 		newRoasters: Roaster[];
 		/** Incoming rows that replace a library roaster with the same id (newer). */
 		updatedRoasters: Roaster[];
-		/** Grinder records to add or replace (#488). */
-		grinders: Grinder[];
-		newShots: StoredShot[];
+		newShots: CoreImportedShot[];
 		duplicatesSkipped: number;
 		/** Shots already in history (same completed-at + bag — a re-import). */
 		shotDuplicatesSkipped: number;
@@ -92,8 +89,37 @@
 		photosMatched: number;
 	}
 
-	/** The read file and its plan, kept for the commit. */
-	let pending: { read: ReadArchive; apply: ArchiveApplyPlan } | null = null;
+	/** The read file, kept for the commit (which plans again against the stores). */
+	let pending: ReadArchive | null = null;
+
+	/** The stores an import reads and writes. */
+	const target: ArchiveTarget = {
+		// Tombstones too: an older copy of a bag or roaster deleted here doesn't revive it.
+		rows: () => ({ beans: library.allBeans, roasters: library.allRoasters, grinders: library.allGrinders }),
+		async shotKeys() {
+			// Not loaded is not empty: with no rows, every shot would land again.
+			if (!history.loaded) throw new Error('Shot history is still loading. Try again in a moment.');
+			// Every row, deleted ones too: a shot deleted here stays deleted.
+			return historyShotKeys();
+		},
+		writeRecords(grinders, beans, roasters) {
+			library.putImportedGrinders(grinders);
+			// bulkAdd upserts by id, so the updated rows replace their library ones.
+			library.bulkAdd(beans, roasters);
+			// Bags from an older app get their saved grinds; a first import
+			// with no grinder records creates them from the names.
+			runGrinderMigration(library);
+		},
+		insertShots(shots) {
+			const { kept, dropped } = history.insertMany(shots);
+			return { kept: kept.length, dropped };
+		},
+		async storePhoto(beanId, bytes) {
+			const ref = beanImageRefFor(beanId);
+			await imageStore.put(ref, bytes);
+			library.updateBean(beanId, { imageRef: ref });
+		}
+	};
 
 	/** Entry point for both the file picker and drag-drop. */
 	async function ingestFiles(files: File[]): Promise<void> {
@@ -102,22 +128,9 @@
 		errorMessage = '';
 		try {
 			const read = await readArchiveFiles(files, Date.now());
-			// Not loaded is not empty: with no rows, every shot would land again.
-			if (!history.loaded) throw new Error('Shot history is still loading. Try again in a moment.');
-			// Every live row, past the view too (#310): a hidden shot is still here.
-			// By a query, whole and from one state (W3).
-			const existing = (await getHistoryReads().answer(liveRows())).map((s) => ({
-				completedAt: s.completedAt,
-				beanName: s.bean?.name ?? null
-			}));
-			const apply = planArchiveApply(
-				read,
-				// Tombstones too: an older copy of a bag or roaster deleted here doesn't revive it.
-				{ beans: library.allBeans, roasters: library.allRoasters, grinders: library.allGrinders },
-				existing
-			);
-			pending = { read, apply };
-			preview = buildPreview(read, apply);
+			const shotKeys = await target.shotKeys();
+			pending = read;
+			preview = buildPreview(read, planArchiveApply(read, target.rows(), shotKeys));
 			step = 'preview';
 		} catch (e) {
 			pending = null;
@@ -128,17 +141,15 @@
 
 	function buildPreview(read: ReadArchive, apply: ArchiveApplyPlan): Preview {
 		const { merge } = apply;
-		const beanIdRemap = new Map(Object.entries(merge.beanIdRemap));
 		const diagnostics = read.plan.diagnostics;
 		return {
 			filename: read.filename,
+			format: read.format,
 			newBeans: merge.newBeans as Bean[],
 			updatedBeans: merge.updatedBeans as Bean[],
 			newRoasters: merge.newRoasters as Roaster[],
 			updatedRoasters: merge.updatedRoasters as Roaster[],
-			grinders: [...(merge.newGrinders ?? []), ...(merge.updatedGrinders ?? [])] as Grinder[],
-			// Through the remap: a skipped bag's shots link to the library's row.
-			newShots: apply.shots.map((imp) => prepareImportedShot(imp, beanIdRemap)),
+			newShots: apply.shots,
 			duplicatesSkipped: merge.skipped,
 			shotDuplicatesSkipped: apply.shotDuplicates,
 			droppedCategories: diagnostics.droppedBeanCategories
@@ -178,49 +189,19 @@
 		if (!preview || !pending || step !== 'preview') return;
 		// Lock the step BEFORE awaiting anything so a double-click can't
 		// queue a second pass while the first is in flight.
-		const snapshot = preview;
-		const { read, apply } = pending;
+		const read = pending;
 		step = 'committing';
+		progress = { done: 0, total: 0 };
 		try {
-			// Phase 1 — the records, in one pass: grinders first (the bags'
-			// saved grinds name them, #488), then bags + roasters (bulkAdd
-			// upserts by id, so updated rows replace theirs), then shots.
-			library.putImportedGrinders(snapshot.grinders);
-			library.bulkAdd(
-				[...snapshot.newBeans, ...snapshot.updatedBeans],
-				[...snapshot.newRoasters, ...snapshot.updatedRoasters]
-			);
-			// Bags from an older app get their saved grinds; a first import
-			// with no grinder records creates them from the names.
-			runGrinderMigration(library);
-			const { kept, dropped: droppedShots } = history.insertMany(snapshot.newShots);
-
-			// Phase 2 — photos, slow (an IndexedDB write each). A photo that
-			// fails leaves its bag without one; importing the same file again
-			// finishes it (the core binds a photo to a library bag that has none).
-			progress = { done: 0, total: apply.photoBinds.length };
-			let photosStored = 0;
-			for (const bind of apply.photoBinds) {
-				const bytes = read.photoBytes.get(bind.source);
-				const ref = beanImageRefFor(bind.beanId);
-				try {
-					if (bytes) {
-						await imageStore.put(ref, bytes);
-						library.updateBean(bind.beanId, { imageRef: ref });
-						photosStored += 1;
-					}
-				} catch {
-					// IndexedDB failed (private mode, quota, …): keep going.
-				}
-				progress = { done: progress.done + 1, total: progress.total };
-			}
-
+			// Planned again against the stores as they stand: an edit made
+			// since the preview isn't overwritten.
+			const out = await commitArchive(read, target, (done, total) => (progress = { done, total }));
 			committed = {
-				beansImported: snapshot.newBeans.length,
-				shotsImported: kept.length,
-				shotsDropped: droppedShots,
-				duplicatesSkipped: snapshot.duplicatesSkipped,
-				photosStored
+				beansImported: out.beansImported,
+				shotsImported: out.shotsImported,
+				shotsDropped: out.shotsDropped,
+				duplicatesSkipped: out.duplicatesSkipped,
+				photosStored: out.photosStored
 			};
 			pending = null;
 			step = 'done';
@@ -346,6 +327,9 @@
 				</div>
 			{/if}
 		</div>
+		{#if preview.format === ArchiveFormat.Beanconqueror}
+			<p class="bd-rule">{BC_IMPORT_RULE}</p>
+		{/if}
 		{#if preview.brewsImported > 0 || preview.nonEspressoBrewsSkipped > 0 || preview.brewsDanglingPreparation > 0 || preview.droppedCategories.length > 0 || preview.photosReferenced > preview.photosFound}
 			<div class="bd-dropped">
 				<InfoIcon aria-hidden="true" />

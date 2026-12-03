@@ -13,33 +13,33 @@
         "existing": [
           {
             "beanName": "HALO",
-            "completedAt": 3
+            "completedAt": 1790000003000
           }
         ],
         "incoming": [
           {
             "beanName": "Gesha",
-            "completedAt": 1
+            "completedAt": 1790000001000
           },
           {
             "beanName": "  gesha ",
-            "completedAt": 1
+            "completedAt": 1790000001000
           },
           {
             "beanName": "Kenya",
-            "completedAt": 1
+            "completedAt": 1790000001000
           },
           {
             "beanName": null,
-            "completedAt": 2
+            "completedAt": 1790000002000
           },
           {
             "beanName": "",
-            "completedAt": 2
+            "completedAt": 1790000002000
           },
           {
             "beanName": "Halo",
-            "completedAt": 3
+            "completedAt": 1790000003000
           }
         ]
       },
@@ -54,25 +54,60 @@
         "existing": [
           {
             "beanName": "A",
-            "completedAt": 10
+            "completedAt": 1790000010000
           },
           {
             "beanName": "B",
-            "completedAt": 20
+            "completedAt": 1790000020000
           }
         ],
         "incoming": [
           {
             "beanName": "A",
-            "completedAt": 10
+            "completedAt": 1790000010000
           },
           {
             "beanName": "B",
-            "completedAt": 20
+            "completedAt": 1790000020000
           }
         ]
       },
       "name": "the same file again"
+    },
+    {
+      "expected": {
+        "duplicates": 2,
+        "keep": [
+          2
+        ]
+      },
+      "input": {
+        "existing": [
+          {
+            "beanName": "A",
+            "completedAt": 1790000123456
+          },
+          {
+            "beanName": "A",
+            "completedAt": 1790000456999
+          }
+        ],
+        "incoming": [
+          {
+            "beanName": "A",
+            "completedAt": 1790000123000
+          },
+          {
+            "beanName": "A",
+            "completedAt": 1790000456000
+          },
+          {
+            "beanName": "A",
+            "completedAt": 1790000457000
+          }
+        ]
+      },
+      "name": "exported to Beanconqueror and back: whole seconds find the millisecond rows"
     },
     {
       "expected": {
@@ -87,10 +122,10 @@
         "incoming": [
           {
             "beanName": "A",
-            "completedAt": 10
+            "completedAt": 1790000010000
           },
           {
-            "completedAt": 20
+            "completedAt": 1790000020000
           }
         ]
       },

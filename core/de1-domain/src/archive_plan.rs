@@ -50,6 +50,8 @@ pub const BC_MAIN_MEMBER: &str = "Beanconqueror.json";
 
 const LIBRARY_KIND: &str = "crema/v1";
 const BACKUP_KIND: &str = "crema-backup/v1";
+/// Beanconqueror's first chunk file number: chunk 0 is in the main file.
+const BC_FIRST_CHUNK: u32 = 1;
 const IMAGE_EXTENSIONS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif"];
 
 /// The two bean-library archive formats.
@@ -599,30 +601,41 @@ pub fn archive_read_plan(entries: &[String]) -> ArchiveRead {
         .filter_map(|(n, base)| chunk_of(base).map(|(k, i)| (k, i, *n)))
         .collect();
     chunks.sort_unstable();
-    for pair in chunks.windows(2) {
-        let ((ka, ia, _), (kb, ib, nb)) = (pair[0], pair[1]);
-        if ka != kb {
-            continue;
-        }
-        if ia == ib {
+    // Beanconqueror writes chunk 0 into the main file and numbers the chunk
+    // files from 1 (`uiExportImportHelper.ts`, `chunkFileName`), so each kind
+    // runs 1, 2, 3, … with no gap: a missing number (the first included) or a
+    // repeated one would drop rows.
+    let mut expected: Option<(ChunkKind, u32)> = None;
+    for &(kind, n, name) in &chunks {
+        let want = match expected {
+            Some((k, next)) if k == kind => next,
+            _ => BC_FIRST_CHUNK,
+        };
+        if n < want {
             return refused(
                 ArchiveRefusalCode::DuplicateEntry,
-                format!(
-                    "The archive holds two {} chunks numbered {ib} ({nb}); nothing was imported.",
-                    kb.file_word()
-                ),
+                if n < BC_FIRST_CHUNK {
+                    format!(
+                        "{name} isn't a Beanconqueror chunk (they start at {BC_FIRST_CHUNK}); nothing was imported."
+                    )
+                } else {
+                    format!(
+                        "The archive holds two {} chunks numbered {n} ({name}); nothing was imported.",
+                        kind.file_word()
+                    )
+                },
             );
         }
-        if ib != ia + 1 {
+        if n > want {
             return refused(
                 ArchiveRefusalCode::MissingChunk,
                 format!(
-                    "The archive is incomplete: Beanconqueror_{}_{}.json is missing; nothing was imported.",
-                    kb.file_word(),
-                    ia + 1
+                    "The archive is incomplete: Beanconqueror_{}_{want}.json is missing; nothing was imported.",
+                    kind.file_word()
                 ),
             );
         }
+        expected = Some((kind, n + 1));
     }
     read(ArchiveReadPlan {
         format: ArchiveFormat::Beanconqueror,
@@ -699,6 +712,7 @@ fn damaged(entry: &str, line: usize) -> ArchiveRefusal {
 /// newer format, a full backup, and a header whose counts the records don't
 /// meet (a file cut short at a line end).
 fn check_library_jsonl(entry: &str, text: &str) -> Result<(), ArchiveRefusal> {
+    let text = crate::crema_jsonl::strip_bom(text);
     let mut header: Option<CremaExportHeader> = None;
     let (mut beans, mut roasters, mut grinders, mut shots, mut records) = (0, 0, 0, 0, 0);
     for (i, line) in text.lines().enumerate() {
@@ -882,7 +896,9 @@ fn merge_bc(input: &BcArchiveImportInput) -> Result<BcExport, ArchiveRefusal> {
             ));
         }
     };
-    let text = |entry: &str| input.texts.get(entry).map_or("", String::as_str);
+    let text = |entry: &str| {
+        crate::crema_jsonl::strip_bom(input.texts.get(entry).map_or("", String::as_str))
+    };
     let mut main: Value = serde_json::from_str(text(&plan.main_entry))
         .map_err(|e| bc_damaged(&plan.main_entry, &e.to_string()))?;
     let Some(main_obj) = main.as_object_mut() else {
@@ -988,7 +1004,10 @@ pub struct ShotKey {
 impl ShotKey {
     fn key(&self) -> (u64, String) {
         (
-            self.completed_at,
+            // Whole seconds: Beanconqueror keeps a brew's time in seconds, so
+            // a shot exported there and imported back has lost its
+            // milliseconds (`crema_to_bc_main_json` writes `completed_at / 1000`).
+            self.completed_at / 1000,
             self.bean_name
                 .as_deref()
                 .unwrap_or("")
@@ -1003,7 +1022,7 @@ impl ShotKey {
 pub struct ImportedShotInput {
     /// The import's shots, in order.
     pub incoming: Vec<ShotKey>,
-    /// Every shot row the shell holds.
+    /// Every shot row the shell holds, deleted ones included.
     pub existing: Vec<ShotKey>,
 }
 
@@ -1018,11 +1037,13 @@ pub struct ImportedShotPlan {
     pub duplicates: u32,
 }
 
-/// The imported shots that aren't here yet. A shot is its completion time and
-/// its bag's name (trimmed, any case): an import mints fresh shot ids, but a
-/// Beanconqueror brew's timestamp is stable across exports, so the same file
-/// imported again adds nothing, and a file listing one shot twice lands it
-/// once.
+/// The imported shots that aren't here yet. A shot is its completion time, to
+/// the second, and its bag's name (trimmed, any case): an import mints fresh
+/// shot ids, but a Beanconqueror brew's timestamp is stable across exports, so
+/// the same file imported again adds nothing, a shot exported to
+/// Beanconqueror and imported back finds itself, and a file listing one shot
+/// twice lands it once. `existing` includes deleted rows, so a shot deleted
+/// here stays deleted.
 #[must_use]
 pub fn imported_shot_plan(input: &ImportedShotInput) -> ImportedShotPlan {
     let mut seen: HashSet<(u64, String)> = input.existing.iter().map(ShotKey::key).collect();

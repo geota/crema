@@ -151,6 +151,13 @@ fn push_tagged_line<T: Serialize>(out: &mut String, kind: &str, value: &T) {
     push_line(out, &v);
 }
 
+/// `text` without a leading UTF-8 byte-order mark (an editor on Windows adds
+/// one); `serde_json` would refuse the first line otherwise.
+#[must_use]
+pub fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// Parse a Crema JSONL export. Returns an [`ImportPlan`] — same
 /// shape as BC's import, so the shell's commit path is shared.
 ///
@@ -164,6 +171,7 @@ fn push_tagged_line<T: Serialize>(out: &mut String, kind: &str, value: &T) {
 /// Returns the parse error string only for catastrophic input
 /// (none currently — even an empty string is a valid no-op import).
 pub fn parse_jsonl(text: &str) -> Result<ImportPlan, String> {
+    let text = strip_bom(text);
     let mut plan = ImportPlan::default();
     let mut header_seen = false;
     for line in text.lines() {

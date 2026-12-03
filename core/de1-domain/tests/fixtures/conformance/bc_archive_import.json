@@ -144,7 +144,7 @@
         "plan": null,
         "refusal": {
           "code": "missingChunk",
-          "message": "The archive is incomplete: Beanconqueror_Beans_3.json is missing; nothing was imported."
+          "message": "The archive is incomplete: Beanconqueror_Beans_1.json is missing; nothing was imported."
         },
         "unboundPhotos": 0
       },

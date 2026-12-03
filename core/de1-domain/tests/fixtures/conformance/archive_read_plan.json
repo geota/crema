@@ -192,6 +192,40 @@
     },
     {
       "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "missingChunk",
+          "message": "The archive is incomplete: Beanconqueror_Brews_1.json is missing; nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "Beanconqueror_Brews_2.json",
+          "Beanconqueror_Brews_3.json"
+        ]
+      },
+      "name": "beanconqueror first chunk missing"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "duplicateEntry",
+          "message": "Beanconqueror_Beans_0.json isn't a Beanconqueror chunk (they start at 1); nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "Beanconqueror_Beans_0.json",
+          "Beanconqueror_Beans_1.json"
+        ]
+      },
+      "name": "beanconqueror chunk 0 is the main file's"
+    },
+    {
+      "expected": {
         "plan": {
           "chunkEntries": [],
           "format": "beanconqueror",

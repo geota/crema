@@ -109,7 +109,7 @@
         "brew_time_milliseconds": 500,
         "config": {
           "unix_timestamp": 1789100000,
-          "uuid": "crema-shot-1789100000000"
+          "uuid": "crema-shot-1789100000123"
         },
         "grind_size": "12",
         "method_of_preparation": "crema-espresso-preparation",
@@ -126,7 +126,7 @@
         "brew_time_milliseconds": 0,
         "config": {
           "unix_timestamp": 1789200000,
-          "uuid": "crema-shot-1789200000000"
+          "uuid": "crema-shot-1789200000456"
         },
         "grind_size": "",
         "method_of_preparation": "crema-espresso-preparation",

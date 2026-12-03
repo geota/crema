@@ -128,7 +128,7 @@
     {
       "formatVersion": 3,
       "id": "shot:1",
-      "completedAt": 1789100000000,
+      "completedAt": 1789100000123,
       "metadata": { "dose": 18, "yieldOut": 36, "rating": 4, "notes": "sweet", "grinderSetting": "12" },
       "record": { "duration": 28500, "samples": [] },
       "bean": { "beanId": "bean:a", "name": "Halo Hambela", "roasterName": "Onyx", "roastedOn": "2026-09-01", "roastLevel": 2 },
@@ -137,7 +137,7 @@
     {
       "formatVersion": 3,
       "id": "shot:2",
-      "completedAt": 1789200000000,
+      "completedAt": 1789200000456,
       "metadata": { "dose": 18.5, "yieldOut": 40 },
       "record": { "duration": 31000, "samples": [] },
       "bean": { "beanId": "bean:b", "name": "Gesha Village", "roasterName": "Onyx", "roastedOn": "2026-08-20", "roastLevel": 1 },
@@ -146,7 +146,7 @@
     {
       "formatVersion": 3,
       "id": "shot:3",
-      "completedAt": 1789300000000,
+      "completedAt": 1789300000789,
       "metadata": { "dose": 18, "yieldOut": 20 },
       "record": { "duration": 15000, "samples": [] },
       "bean": { "beanId": "bean:a", "name": "Halo Hambela", "roasterName": "Onyx", "roastedOn": "2026-09-01", "roastLevel": 2 },

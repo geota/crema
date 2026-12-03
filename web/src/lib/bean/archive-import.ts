@@ -11,7 +11,8 @@
  *  3. after the library merge, the core drops the shots already here and says
  *     which bag each photo lands on.
  *
- * A refusal throws {@link ArchiveRefused} before anything is written.
+ * A refusal throws {@link ArchiveRefused} before anything is written;
+ * {@link commitArchive} plans again against the stores as they stand.
  */
 
 import { strFromU8 } from 'fflate';
@@ -43,7 +44,9 @@ import {
 } from '#lib/utils/import-limits.js';
 import type { Bean, Roaster } from './model';
 import type { Grinder } from './grinder';
-import type { CoreImportedShot } from './imported-shot';
+import { prepareImportedShot, type CoreImportedShot } from './imported-shot';
+import type { StoredShot } from '#lib/history/index.js';
+import { everyId, getHistoryReads, rowsNamed, type HistoryReads } from '#lib/history/reads.svelte.js';
 import { mergeBeanImport } from './import-merge';
 
 /** An import refused whole: nothing of it is applied. */
@@ -287,5 +290,86 @@ export function planArchiveApply(
 		shots: shotPlan.keep.map((i) => read.plan.shots[i]),
 		shotDuplicates: shotPlan.duplicates,
 		photoBinds: binds.binds
+	};
+}
+
+/**
+ * Every shot row's dedupe key, deleted ones too: deleting a shot keeps its
+ * row as a tombstone, and a re-import must not bring it back. Every id (the
+ * sync projection, tombstones included), then those rows, from one state (W3).
+ */
+export async function historyShotKeys(reads: Pick<HistoryReads, 'answer'> = getHistoryReads()): Promise<ShotKeyRow[]> {
+	const rows = await reads.answer(rowsNamed(await reads.answer(everyId())));
+	return rows.map((s) => ({ completedAt: s.completedAt, beanName: s.bean?.name ?? null }));
+}
+
+/** Where an import lands: the shell's stores, read and written at commit time. */
+export interface ArchiveTarget {
+	/** The library as it stands now, tombstones too. */
+	rows(): LibraryRows;
+	/** Every shot row as it stands now, deleted ones too ({@link historyShotKeys}). */
+	shotKeys(): Promise<ShotKeyRow[]>;
+	/** Grinder records first (the bags' saved grinds name them), then bags and roasters, upserted by id. */
+	writeRecords(grinders: Grinder[], beans: Bean[], roasters: Roaster[]): void;
+	insertShots(shots: StoredShot[]): { kept: number; dropped: number };
+	/** Store a bag's photo and point the bag at it. */
+	storePhoto(beanId: string, bytes: Blob): Promise<void>;
+}
+
+/** What a commit wrote. */
+export interface ArchiveCommitted {
+	readonly beansImported: number;
+	readonly beansUpdated: number;
+	readonly shotsImported: number;
+	readonly shotsDropped: number;
+	readonly duplicatesSkipped: number;
+	readonly photosStored: number;
+}
+
+/**
+ * Write a read archive. The plan is made again here, against the stores as
+ * they stand (as Android re-merges inside its edit), so a bag edited or a
+ * shot logged between the preview and the confirm isn't overwritten or
+ * doubled. The records land in one pass, then the photos; a photo that fails
+ * leaves its bag without one, and importing the file again finishes it.
+ */
+export async function commitArchive(
+	read: ReadArchive,
+	target: ArchiveTarget,
+	onPhoto: (done: number, total: number) => void = () => {}
+): Promise<ArchiveCommitted> {
+	const shotKeys = await target.shotKeys();
+	// No await between this read and the record write below.
+	const plan = planArchiveApply(read, target.rows(), shotKeys);
+	const { merge } = plan;
+	const beanIdRemap = new Map(Object.entries(merge.beanIdRemap));
+	target.writeRecords(
+		[...(merge.newGrinders ?? []), ...(merge.updatedGrinders ?? [])] as Grinder[],
+		[...merge.newBeans, ...merge.updatedBeans] as Bean[],
+		[...merge.newRoasters, ...merge.updatedRoasters] as Roaster[]
+	);
+	// Through the remap: a skipped bag's shots link to the library's row.
+	const shots = target.insertShots(plan.shots.map((imp) => prepareImportedShot(imp, beanIdRemap)));
+	let photosStored = 0;
+	onPhoto(0, plan.photoBinds.length);
+	for (const [i, bind] of plan.photoBinds.entries()) {
+		const bytes = read.photoBytes.get(bind.source);
+		try {
+			if (bytes) {
+				await target.storePhoto(bind.beanId, bytes);
+				photosStored += 1;
+			}
+		} catch {
+			// IndexedDB failed (private mode, quota, …): keep going.
+		}
+		onPhoto(i + 1, plan.photoBinds.length);
+	}
+	return {
+		beansImported: merge.newBeans.length,
+		beansUpdated: merge.updatedBeans.length,
+		shotsImported: shots.kept,
+		shotsDropped: shots.dropped,
+		duplicatesSkipped: merge.skipped,
+		photosStored
 	};
 }

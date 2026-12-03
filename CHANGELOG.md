@@ -84,8 +84,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   incomplete file whole (a cut-short library, a missing Beanconqueror chunk)
   instead of importing part of it; reads the photos inside Crema's own
   Beanconqueror zip; and importing the same Beanconqueror file again no longer
-  replaces bags you edited or brings back bags you deleted. The rules are the
-  core's, ready for Android (#612, #613).
+  replaces bags you edited, brings back bags or shots you deleted, or doubles
+  shots that came back from Beanconqueror without their milliseconds. A bag
+  already in Crema no longer takes updates from a Beanconqueror file: its
+  record time there is when it was created. The rules are the core's, ready
+  for Android (#612, #613).
 - **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
   Crema sent "tare and start" after every tare, which in Auto starts the
   scale's extraction on an empty cup. Now a Mini in Auto gets a plain tare,

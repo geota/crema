@@ -623,6 +623,20 @@ fn a_beanconqueror_archive_missing_a_chunk_is_refused() {
         ]),
         ArchiveRefusalCode::DuplicateEntry
     );
+    // Beanconqueror numbers chunk files from 1 (chunk 0 is in the main file):
+    // a missing first chunk drops rows too.
+    assert_eq!(
+        read_code(&[
+            "Beanconqueror.json",
+            "Beanconqueror_Brews_2.json",
+            "Beanconqueror_Brews_3.json"
+        ]),
+        ArchiveRefusalCode::MissingChunk
+    );
+    assert_eq!(
+        read_code(&["Beanconqueror.json", "Beanconqueror_Beans_0.json"]),
+        ArchiveRefusalCode::DuplicateEntry
+    );
 }
 
 fn bc_texts(texts: &[(&str, &str)]) -> BcArchiveImportInput {
@@ -728,6 +742,19 @@ fn an_old_web_crema_zip_without_grinders_still_imports() {
 
 fn names_of(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn a_leading_byte_order_mark_is_read_past() {
+    // An editor on Windows adds one; the old lenient reader imported the file.
+    let import = library_import(&format!("\u{feff}{}", exported_jsonl()));
+    assert!(import.refusal.is_none(), "{:?}", import.refusal);
+    assert_eq!(import.plan.unwrap().beans.len(), 3);
+    let (mut input, _) = bc_archive_texts();
+    for text in input.texts.values_mut() {
+        text.insert(0, '\u{feff}');
+    }
+    assert!(bc_archive_import_with(&input, minter()).refusal.is_none());
 }
 
 #[test]
@@ -865,19 +892,53 @@ fn key(at: u64, name: Option<&str>) -> ShotKey {
 
 #[test]
 fn shots_already_here_or_twice_in_the_file_land_once() {
+    let s = |n: u64| 1_790_000_000_000 + n * 1000;
     let plan = imported_shot_plan(&ImportedShotInput {
         incoming: vec![
-            key(1, Some("Gesha")),
-            key(1, Some("  gesha ")), // the same shot, spelled differently
-            key(1, Some("Kenya")),    // same moment, another bag
-            key(2, None),
-            key(2, Some("")), // no bag either way
-            key(3, Some("Halo")),
+            key(s(1), Some("Gesha")),
+            key(s(1), Some("  gesha ")), // the same shot, spelled differently
+            key(s(1), Some("Kenya")),    // same moment, another bag
+            key(s(2), None),
+            key(s(2), Some("")), // no bag either way
+            key(s(3), Some("Halo")),
         ],
-        existing: vec![key(3, Some("HALO"))],
+        existing: vec![key(s(3), Some("HALO"))],
     });
     assert_eq!(plan.keep, [0, 2, 3]);
     assert_eq!(plan.duplicates, 3);
+}
+
+#[test]
+fn a_shot_back_from_beanconqueror_finds_its_millisecond_row() {
+    // Beanconqueror keeps whole seconds: …123 ms comes back as …000.
+    let plan = imported_shot_plan(&ImportedShotInput {
+        incoming: vec![
+            key(1_790_000_123_000, Some("A")),
+            key(1_790_000_124_000, Some("A")),
+        ],
+        existing: vec![key(1_790_000_123_456, Some("A"))],
+    });
+    assert_eq!(plan.keep, [1]);
+}
+
+#[test]
+fn a_beanconqueror_export_imported_into_the_same_library_adds_no_shots() {
+    // The device that exported still holds the shots, with their milliseconds.
+    let l = library_json();
+    let mut lib = Library::default();
+    for shot in l["shots"].as_array().unwrap() {
+        lib.shots.push((
+            shot["completedAt"].as_u64().unwrap(),
+            shot["bean"]["name"].as_str().map(str::to_owned),
+        ));
+    }
+    assert!(
+        lib.shots.iter().all(|(at, _)| at % 1000 != 0),
+        "the fixture has milliseconds"
+    );
+    let (input, _) = bc_archive_texts();
+    let landed = lib.apply(&bc_archive_import_with(&input, minter()));
+    assert_eq!((landed.shots, landed.shot_duplicates), (0, 2));
 }
 
 #[test]
