@@ -982,9 +982,10 @@ fun SettingsScreen(
                             CremaSettingsRow("Restore — merge", coffee.crema.ui.MERGE_RULE) {
                                 CremaButton(onClick = { confirm.launchRestore(MainViewModel.RestoreMode.MERGE) }, variant = CremaButtonVariant.Outlined, icon = "upload-simple", label = "Merge")
                             }
-                            CremaSettingsRow("Restore — replace", "Wipe this device, then restore fully from a backup. Can't be undone.", last = true) {
+                            CremaSettingsRow("Restore — replace", "Wipe this device, then restore fully from a backup. Can't be undone.") {
                                 CremaButton(onClick = { confirm.launchRestore(MainViewModel.RestoreMode.WIPE) }, variant = CremaButtonVariant.Outlined, icon = "trash", label = "Replace")
                             }
+                            De1appImportRow(ui, confirm.launchDe1appImport)
                         }
                         val ds = ui.drive
                         SetGroup("Google Drive") {

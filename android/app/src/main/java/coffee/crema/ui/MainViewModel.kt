@@ -25,6 +25,8 @@ import coffee.crema.core.CommonSettings
 import coffee.crema.core.defaultIdleSleepMin
 import coffee.crema.runCatchingCancellable
 import coffee.crema.settings.resetCommon
+import coffee.crema.settings.withDe1appImport
+import coffee.crema.settings.reviewDe1appImport
 import coffee.crema.settings.toCommonSettings
 import androidx.core.content.FileProvider
 import coffee.crema.beans.LibraryStore
@@ -3549,6 +3551,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // The core keeps the line frequency; nothing to send unless it differs.
         if (lineHz != _ui.value.lineFreqOverride) setLineFrequency(lineHz)
     }
+
+    /**
+     * Import de1app settings (#656): read the picked `settings.tdb` and show
+     * the core's plan. Nothing is saved until [confirmDe1appImport]. Only the
+     * device holding the DE1 imports: the row is gated on a remote.
+     */
+    fun reviewDe1appImport(uri: Uri) {
+        if (_ui.value.mirror != null) return
+        viewModelScope.launch {
+            val text = runCatching {
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.reader().readText() }
+                }
+            }.getOrNull()
+            when (val review = if (text == null) null else currentPrefs().reviewDe1appImport(text)) {
+                null -> notifyUser(coffee.crema.settings.NOT_A_SETTINGS_TDB)
+                is coffee.crema.settings.De1appImportReview.Note -> notifyUser(review.message)
+                is coffee.crema.settings.De1appImportReview.Changes -> _ui.update { it.copy(de1appImport = review) }
+            }
+        }
+    }
+
+    /** Save the confirmed import like a restore: pushed to the core, the
+     *  machine settings re-sent, persisted. */
+    fun confirmDe1appImport() {
+        val review = _ui.value.de1appImport ?: return
+        _ui.update { it.copy(de1appImport = null) }
+        if (_ui.value.mirror != null) return
+        applyRestoredSettings(currentPrefs().withDe1appImport(review.plan))
+        notifyUser(coffee.crema.settings.de1appImportedMessage(review.plan))
+    }
+
+    /** The import dialog was dismissed: nothing is saved. */
+    fun dismissDe1appImport() = _ui.update { it.copy(de1appImport = null) }
 
     /**
      * Erase ALL user data — bean library, roasters and bag photos, shot

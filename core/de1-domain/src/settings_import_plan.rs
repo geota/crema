@@ -576,6 +576,20 @@ mod tests {
         assert!(p.changes.is_empty() && p.unchanged.is_empty());
     }
 
+    /// The fixture both shells' import tests read.
+    #[test]
+    fn the_shared_fixture_plans_ten_changes() {
+        let p = plan(
+            include_str!("../tests/fixtures/de1app/settings.tdb"),
+            &default_common_settings(),
+        );
+        assert_eq!(p.changes.len(), 10);
+        assert_eq!(p.skipped.len(), 6);
+        assert_eq!(p.common.usb_charging_mode.as_deref(), Some("smartHigh"));
+        let w = &p.common.machine_schedule.unwrap().wakes[0];
+        assert_eq!(w.keep_awake_min, Some(720), "07:05:30 → 19:05:00");
+    }
+
     #[test]
     fn an_empty_file_plans_nothing() {
         let current = default_common_settings();
