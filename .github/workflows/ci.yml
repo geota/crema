@@ -96,7 +96,7 @@ jobs:
           if echo "$tree" | grep -Eq '^(getrandom|ring) '; then
             echo "::error::getrandom or ring in the de1-relay tree"; exit 1
           fi
-          echo "$tree" | grep -q '^snow v0.10.0'
+          echo "$tree" | grep -q '^snow v0.10.3'
           echo "$tree" | grep -q '^spake2 v0.4.0'
 
       # gen-builtin-ids is idempotent: it stamps stable UUID v7 IDs into
