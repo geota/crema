@@ -1844,6 +1844,21 @@ impl CremaCore {
     /// Run the scale watchdog at `now`: [`Event::ScaleStale`] once per stale
     /// episode, [`Event::ScaleLinkDead`] once until a reading arrives. On
     /// every DE1 sample as well as the tick, so a hidden tab still notices.
+    fn poll_scale_watch(&mut self, now: Duration, out: &mut CoreOutput) {
+        if self.scale.is_none() {
+            return;
+        }
+        let events = self.scale_watch.poll(now, self.scale_dormant());
+        if events.stale {
+            out.events.push(Event::ScaleStale);
+        }
+        if events.dead {
+            out.events.push(Event::ScaleLinkDead {
+                reason: ScaleLinkDeadReason::Silent,
+            });
+        }
+    }
+
     /// When a session's scale link turns dead if no reading comes first: a
     /// tick then changes the legs (#706). Ticks come once a second, and with
     /// no DE1 samples arriving nothing else judges the link, so a scale
@@ -1860,21 +1875,6 @@ impl CremaCore {
                 .dead_at(dormant)
                 .filter(|&at| at > self.clock),
             _ => None,
-        }
-    }
-
-    fn poll_scale_watch(&mut self, now: Duration, out: &mut CoreOutput) {
-        if self.scale.is_none() {
-            return;
-        }
-        let events = self.scale_watch.poll(now, self.scale_dormant());
-        if events.stale {
-            out.events.push(Event::ScaleStale);
-        }
-        if events.dead {
-            out.events.push(Event::ScaleLinkDead {
-                reason: ScaleLinkDeadReason::Silent,
-            });
         }
     }
 

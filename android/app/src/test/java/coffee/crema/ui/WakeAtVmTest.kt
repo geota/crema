@@ -8,11 +8,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** F16a: the view model arms one wake tick for the core's `WakeAt` and drops
- *  it when the app goes to the background. */
+/** F16a: the view model arms one wake tick for the core's `WakeAt`, and keeps
+ *  it in the background (#706). */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
 class WakeAtVmTest {
@@ -23,7 +22,7 @@ class WakeAtVmTest {
     private fun deliver(vm: MainViewModel, json: String) = VmHarness.applyCoreOutput(vm, json)
 
     @Test
-    fun `a WakeAt arms one tick, and backgrounding cancels it`() {
+    fun `a WakeAt arms one tick, and backgrounding keeps it`() {
         val vm = VmHarness.build(store)
         VmHarness.idle()
         VmHarness.awaitStartupLoaded(vm)
@@ -31,7 +30,7 @@ class WakeAtVmTest {
         deliver(vm, """{"events":[{"type":"WakeAt","content":{"at_ms":$at.0}}],"commands":[]}""")
         assertTrue(vm.wakePending)
         vm.setAppForeground(false)
-        assertFalse(vm.wakePending, "no wake-up tick in the background")
+        assertTrue(vm.wakePending, "a deadline such as a silent scale's dead timeout outlives the foreground")
         vm.setAppForeground(true)
     }
 

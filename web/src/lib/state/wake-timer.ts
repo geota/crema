@@ -2,9 +2,10 @@
  * The core's wake hint (`Event::WakeAt`, F16): the core asks to be ticked at
  * a time it is waiting for (the end of the profile-download guard, …),
  * between the shell's once-a-second ticks. One one-shot timer: each hint
- * replaces the pending one, and it is cancelled when the DE1 link goes, the
- * core resets or the tab is hidden (the regular tick still covers the
- * deadline then). Android twin: `WakeTimer.kt`.
+ * replaces the pending one. The app doesn't cancel it when the DE1 link goes
+ * or the tab is hidden: a deadline such as a silent scale's dead timeout
+ * outlives both, and a stray wake is one extra tick (#706). Android twin:
+ * `WakeTimer.kt`.
  */
 export class WakeTimer {
 	#id: ReturnType<typeof setTimeout> | null = null;

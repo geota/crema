@@ -3190,8 +3190,9 @@ sealed class Event {
 	/// Tick the core (`on_tick`) at this time — the shell's clock, the one it
 	/// passes to `on_tick`, in ms. The earliest deadline the core is waiting
 	/// for changed; the shell keeps one one-shot timer, replaced by each
-	/// hint, cancelled on a reset, a disconnect or when the app is
-	/// backgrounded (its regular tick still covers the deadline).
+	/// hint. It isn't cancelled on a DE1 disconnect or in the background: a
+	/// deadline such as a silent scale's dead timeout outlives both (#706),
+	/// and a stray wake is one extra tick.
 	@Serializable
 	@SerialName("WakeAt")
 	data class WakeAt(val content: EventWakeAtInner): Event()

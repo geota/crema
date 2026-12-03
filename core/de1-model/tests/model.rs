@@ -2204,10 +2204,20 @@ fn a_light_load_on_the_empty_cup_moves_the_zero() {
 /// connect, but with no DE1 samples only a tick could see it, and the 1 s tick
 /// saw it at 27.9 s: 6.6 s unguarded, past I4's 6.5 s. The core now asks for a
 /// tick at the dead timeout. Each connect time puts it at another point
-/// between two regular ticks.
+/// between two regular ticks. #716's review: the link may also drop later,
+/// after the tick that asked for the wake and before the deadline (5.8 s
+/// after the connect), and the wake must still land: the shells no longer
+/// cancel it on a drop.
 #[test]
 fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
-    for at in [20_000, 20_200, 20_500, 20_900] {
+    let cases = [
+        (20_000, 0),
+        (20_200, 0),
+        (20_500, 0),
+        (20_900, 0),
+        (20_200, 5_800),
+    ];
+    for (at, drop_after) in cases {
         let case = Case {
             params: De1Params {
                 preinfusion: false,
@@ -2230,11 +2240,16 @@ fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
                 Op::Advance { ms: at },
                 Op::ScaleConnect,
                 Op::Scale(ScaleMode::Silent),
+                Op::Advance { ms: drop_after },
                 Op::LinkDown { ms: 6_800 },
                 Op::Advance { ms: 10_000 },
             ],
         };
         let world = run(&case);
-        assert!(world.violations.is_empty(), "{at}: {:?}", world.violations);
+        assert!(
+            world.violations.is_empty(),
+            "{at} {drop_after}: {:?}",
+            world.violations
+        );
     }
 }

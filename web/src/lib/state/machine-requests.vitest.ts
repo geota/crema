@@ -1,9 +1,9 @@
 /**
  * F16a on web: the core holds a state request through the firmware's
  * profile-download guard and asks for the tick that releases it (`WakeAt`);
- * the app's one wake timer delivers that tick, and is cancelled when the link
- * goes or the tab is hidden. A real wasm core in a real `CremaApp`, the DE1's
- * GATT write replaced.
+ * the app's one wake timer delivers that tick, and keeps it when the link goes
+ * or the tab is hidden (#706). A real wasm core in a real `CremaApp`, the
+ * DE1's GATT write replaced.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -94,30 +94,22 @@ describe('state requests wait out the profile-download guard (F16a, web)', () =>
 		expect(requests).toEqual([STOP]);
 	});
 
-	it('the wake tick is cancelled when the link goes or the tab is hidden', async () => {
-		const { app, core, internals, profile } = await setup();
-		await app.setDesiredProfile(profile);
-		await vi.advanceTimersByTimeAsync(500); // the core's settle, then the upload
-		// Counted from here: the settle's own tick is behind us.
+	it('the wake tick outlasts the link going and a hidden tab (#706)', async () => {
+		const { core, internals } = await setup();
 		const ticks = vi.spyOn(core, 'onTick');
-		await app.requestMachineState('Steam' as never);
-		expect(internals.wake.pending).toBe(true);
-		internals.de1.callbacks.onState('disconnected');
-		expect(internals.wake.pending).toBe(false);
-		await vi.advanceTimersByTimeAsync(1_000);
-		expect(ticks).not.toHaveBeenCalled();
-
-		// Hidden tab.
+		// A deadline the drop doesn't end: a silent scale's dead timeout.
 		internals.applyCoreOutput({
 			events: [{ type: 'WakeAt', content: { at_ms: performance.now() + 500 } }],
 			commands: []
 		} as CoreOutput);
 		expect(internals.wake.pending).toBe(true);
+		internals.de1.callbacks.onState('disconnected');
 		Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
 		document.dispatchEvent(new Event('visibilitychange'));
+		expect(internals.wake.pending).toBe(true);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(ticks).toHaveBeenCalledTimes(1);
 		expect(internals.wake.pending).toBe(false);
-		await vi.advanceTimersByTimeAsync(1_000);
-		expect(ticks).not.toHaveBeenCalled();
 		Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
 	});
 });

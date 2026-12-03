@@ -602,7 +602,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The core's wake hint (`WakeAt`, F16): one one-shot tick on the core
-     *  lane, cancelled when the link goes or the app is backgrounded. */
+     *  lane, replaced by each hint and kept through a link drop or the
+     *  background (#706). */
     private val wake by lazy {
         WakeTimer(viewModelScope, { SystemClock.elapsedRealtime() }, { at ->
             kotlinx.coroutines.withContext(lane.dispatcher) {
@@ -1539,9 +1540,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var wasReady = false
             ble.state.collect { st ->
                 coreTicker.onLinkState(st)
-                // Nothing the core waited for applies to a link that is gone
-                // (the BLE manager resets the core on a drop).
-                if (st != De1BleManager.State.READY) wake.cancel()
+                // The wake stays armed through a drop: the BLE manager tells
+                // the core (de1LinkLost), which keeps the session, and a
+                // deadline such as a silent scale's dead timeout outlives the
+                // link (#706). A stray wake is one extra tick.
                 val ready = st == De1BleManager.State.READY
                 if (ready && !wasReady) firmware.onLinkRestored(ble.connectedAddress)
                 if (!ready && wasReady) firmware.onLinkLost()
@@ -3498,9 +3500,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // The Visualizer retry queue's tick and network trigger run only in
         // the foreground (F17).
         visualizer.onForegroundChanged(foreground)
-        // No wake-up tick in the background (the 1 s tick covers the core's
-        // deadline while the link is kept up).
-        if (!foreground) wake.cancel()
         // A foreground service may only be STARTED from the foreground (Android
         // 12+); the keep-alive is therefore armed while visible and survives the
         // screen turning off after (#65).
