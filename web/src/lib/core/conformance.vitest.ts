@@ -18,11 +18,16 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	archivePhotoBindsJson,
+	archiveReadPlanJson,
+	bcArchiveImportJson,
 	bagPromptShowsJson,
 	profileLibraryViewJson,
 	rankForPickerJson,
 	beanListViewJson,
 	dialInFromShotJson,
+	importedShotPlanJson,
+	libraryArchiveImportJson,
 	holdsScreenJson,
 	listSortKeysJson,
 	profileLoadVerdictJson,
@@ -39,6 +44,11 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	profile_load_verdict: profileLoadVerdictJson,
 	quick_save_plan: quickSavePlanJson,
 	dial_in_from_shot: dialInFromShotJson,
+	archive_read_plan: archiveReadPlanJson,
+	library_archive_import: libraryArchiveImportJson,
+	bc_archive_import: bcArchiveImportJson,
+	imported_shot_plan: importedShotPlanJson,
+	archive_photo_binds: archivePhotoBindsJson,
 	holds_screen: holdsScreenJson,
 	bean_list_view: beanListViewJson,
 	roaster_list_view: roasterListViewJson,

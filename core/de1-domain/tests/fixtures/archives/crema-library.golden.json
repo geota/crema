@@ -1,0 +1,211 @@
+{
+  "entries": [
+    "crema.jsonl",
+    "images/bean:a",
+    "images/bean:b"
+  ],
+  "main": [
+    {
+      "beanCount": 3,
+      "cremaVersion": "fixture",
+      "exportedAt": 1790000000000,
+      "grinderCount": 1,
+      "kind": "crema/v1",
+      "roasterCount": 1,
+      "shotCount": 0
+    },
+    {
+      "canonicalRoasterId": null,
+      "catalogueRoasterId": null,
+      "city": "Rogers",
+      "country": null,
+      "createdAt": 1789000000000,
+      "deletedAt": null,
+      "id": "roaster:r1",
+      "imageUrl": null,
+      "kind": "roaster",
+      "metadata": {},
+      "name": "Onyx",
+      "notes": "",
+      "updatedAt": 1789000000000,
+      "visualizerId": null,
+      "website": null
+    },
+    {
+      "archivedAt": null,
+      "deletedAt": null,
+      "id": "grinder:niche",
+      "kind": "grinder",
+      "name": "Niche Zero",
+      "presetId": null,
+      "scale": {
+        "max": 50.0,
+        "min": 0.0,
+        "step": 1.0,
+        "unit": ""
+      },
+      "updatedAt": 1789000000000
+    },
+    {
+      "archivedAt": null,
+      "bagSize": 250.0,
+      "beanconquerorId": null,
+      "canonicalCoffeeBagId": null,
+      "canonicalRoasterId": null,
+      "cost": null,
+      "createdAt": 1789000000000,
+      "decaf": false,
+      "defrostedOn": null,
+      "deletedAt": null,
+      "favourite": false,
+      "frozenOn": null,
+      "grinder": "",
+      "grinderSetting": "",
+      "id": "bean:a",
+      "imageRef": "bean-image:bean:a",
+      "kind": "bean",
+      "linkedProfileId": null,
+      "metadata": {},
+      "mix": "single",
+      "name": "Halo Hambela",
+      "notes": "",
+      "openedOn": null,
+      "origin": {
+        "country": null,
+        "elevation": null,
+        "farm": null,
+        "farmer": null,
+        "harvestTime": null,
+        "processing": null,
+        "region": null,
+        "variety": null
+      },
+      "placeOfPurchase": null,
+      "qualityScore": "",
+      "rating": 4,
+      "remaining": 180.0,
+      "roastLevel": 2,
+      "roastType": null,
+      "roastedOn": "2026-09-01",
+      "roasterId": "roaster:r1",
+      "tags": [
+        "washed"
+      ],
+      "tastingNotes": "peach, jasmine",
+      "updatedAt": 1789500000000,
+      "url": null,
+      "visualizerId": null
+    },
+    {
+      "archivedAt": null,
+      "bagSize": 0.0,
+      "beanconquerorId": "bc-b",
+      "canonicalCoffeeBagId": null,
+      "canonicalRoasterId": null,
+      "cost": null,
+      "createdAt": 1789000000000,
+      "decaf": false,
+      "defrostedOn": null,
+      "deletedAt": null,
+      "favourite": false,
+      "frozenOn": null,
+      "grinder": "",
+      "grinderSetting": "",
+      "id": "bean:b",
+      "imageRef": "bean-image:bean:b",
+      "kind": "bean",
+      "linkedProfileId": null,
+      "metadata": {
+        "beanconqueror": {
+          "photo_filenames": [
+            "photo_bc-b.jpg"
+          ],
+          "unmapped": {
+            "qr_code": "Q-B"
+          }
+        }
+      },
+      "mix": null,
+      "name": "Gesha Village",
+      "notes": "",
+      "openedOn": null,
+      "origin": {
+        "country": null,
+        "elevation": null,
+        "farm": null,
+        "farmer": null,
+        "harvestTime": null,
+        "processing": null,
+        "region": null,
+        "variety": null
+      },
+      "placeOfPurchase": null,
+      "qualityScore": "",
+      "rating": 0,
+      "remaining": 0.0,
+      "roastLevel": 1,
+      "roastType": null,
+      "roastedOn": "2026-08-20",
+      "roasterId": "roaster:r1",
+      "tags": [],
+      "tastingNotes": "",
+      "updatedAt": 1789000000000,
+      "url": null,
+      "visualizerId": null
+    },
+    {
+      "archivedAt": null,
+      "bagSize": 0.0,
+      "beanconquerorId": "bc-c",
+      "canonicalCoffeeBagId": null,
+      "canonicalRoasterId": null,
+      "cost": null,
+      "createdAt": 1789000000000,
+      "decaf": false,
+      "defrostedOn": null,
+      "deletedAt": null,
+      "favourite": false,
+      "frozenOn": null,
+      "grinder": "",
+      "grinderSetting": "",
+      "id": "bean:c",
+      "imageRef": null,
+      "kind": "bean",
+      "linkedProfileId": null,
+      "metadata": {
+        "beanconqueror": {
+          "photo_filenames": [
+            "photo_bc-c.jpg"
+          ]
+        }
+      },
+      "mix": null,
+      "name": "Kenya AA",
+      "notes": "",
+      "openedOn": null,
+      "origin": {
+        "country": null,
+        "elevation": null,
+        "farm": null,
+        "farmer": null,
+        "harvestTime": null,
+        "processing": null,
+        "region": null,
+        "variety": null
+      },
+      "placeOfPurchase": null,
+      "qualityScore": "",
+      "rating": 0,
+      "remaining": 0.0,
+      "roastLevel": null,
+      "roastType": null,
+      "roastedOn": null,
+      "roasterId": null,
+      "tags": [],
+      "tastingNotes": "",
+      "updatedAt": 1789000000000,
+      "url": null,
+      "visualizerId": null
+    }
+  ]
+}

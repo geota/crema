@@ -7,6 +7,11 @@ import coffee.crema.core.bagPromptShowsJson
 import coffee.crema.core.dialInFromShotJson
 import coffee.crema.core.profileLibraryViewJson
 import coffee.crema.core.rankForPickerJson
+import coffee.crema.core.archivePhotoBindsJson
+import coffee.crema.core.archiveReadPlanJson
+import coffee.crema.core.bcArchiveImportJson
+import coffee.crema.core.importedShotPlanJson
+import coffee.crema.core.libraryArchiveImportJson
 import coffee.crema.core.holdsScreenJson
 import coffee.crema.core.quickSavePlanJson
 import coffee.crema.core.roasterListViewJson
@@ -40,6 +45,12 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "dial_in_from_shot" to ::dialInFromShotJson,
     "profile_library_view" to ::profileLibraryViewJson,
     "rank_for_picker" to ::rankForPickerJson,
+    "dial_in_from_shot" to ::dialInFromShotJson,
+    "archive_read_plan" to ::archiveReadPlanJson,
+    "library_archive_import" to ::libraryArchiveImportJson,
+    "bc_archive_import" to ::bcArchiveImportJson,
+    "imported_shot_plan" to ::importedShotPlanJson,
+    "archive_photo_binds" to ::archivePhotoBindsJson,
     "bag_prompt_shows" to ::bagPromptShowsJson,
     "bean_list_view" to ::beanListViewJson,
     "roaster_list_view" to ::roasterListViewJson,

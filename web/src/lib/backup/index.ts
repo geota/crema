@@ -39,7 +39,8 @@ import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import { flowCalibrationForBackup, restoreFlowCalibration } from '#lib/state/flow-calibration-store.js';
 import { visualizerSyncPrefs, applyVisualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
-import { strToU8, strFromU8, zipSync } from 'fflate';
+import { strToU8, strFromU8 } from 'fflate';
+import { writeZip } from '#lib/utils/zip.js';
 import { BackupCancelled, streamBackup, sweepBackupTemp, type BackupWalkOptions } from './stream';
 import { assertImportSize, unzipImportSync } from '#lib/utils/import-limits.js';
 import { readStored, unreadableStores } from '#lib/utils/storage.js';
@@ -536,7 +537,7 @@ export async function buildBackupZip(
 			// IDB miss / read error — skip this bean's photo, don't fail the backup.
 		}
 	}
-	return { zip: zipSync(entries), contents: built.contents };
+	return { zip: await writeZip(entries), contents: built.contents };
 }
 
 /**
