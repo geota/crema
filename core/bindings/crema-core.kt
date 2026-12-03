@@ -3377,8 +3377,9 @@ sealed class Event {
 	/// Tick the core (`on_tick`) at this time — the shell's clock, the one it
 	/// passes to `on_tick`, in ms. The earliest deadline the core is waiting
 	/// for changed; the shell keeps one one-shot timer, replaced by each
-	/// hint, cancelled on a reset, a disconnect or when the app is
-	/// backgrounded (its regular tick still covers the deadline).
+	/// hint. It isn't cancelled on a DE1 disconnect or in the background: a
+	/// deadline such as a silent scale's dead timeout outlives both (#706),
+	/// and a stray wake is one extra tick.
 	@Serializable
 	@SerialName("WakeAt")
 	data class WakeAt(val content: EventWakeAtInner): Event()
@@ -5681,6 +5682,22 @@ data class PhotoPlan (
 	val remove: List<String>
 )
 
+/// One row of a picker, as [`rank_for_picker`] reads it.
+@Serializable
+data class PickerItem (
+	val id: String,
+	val pinned: Boolean
+)
+
+/// [`rank_for_picker`]'s input.
+@Serializable
+data class PickerRankInput (
+	/// The rows, in the order each group keeps.
+	val items: List<PickerItem>,
+	/// The loaded one.
+	val activeId: String? = null
+)
+
 /// Why a plan won't run, or what its report must say.
 @Serializable
 enum class PlanCode(val string: String) {
@@ -5781,6 +5798,17 @@ data class PreinfusionDial (
 	val adjustable: Boolean
 )
 
+/// One filter chip.
+@Serializable
+data class ProfileChip (
+	/// The status (`all` / `pinned` / `hidden`) or the facet id.
+	val id: String,
+	val label: String,
+	/// What tapping it would show.
+	val count: UInt,
+	val selected: Boolean
+)
+
 /// The profile editor's ranges: applied when the user edits a field, never
 /// to rewrite a stored or imported profile.
 @Serializable
@@ -5817,6 +5845,66 @@ data class ProfileFileError (
 	val message: String
 )
 
+/// The status axis.
+@Serializable
+enum class ProfileStatus(val string: String) {
+	@SerialName("all")
+	All("all"),
+	@SerialName("pinned")
+	Pinned("pinned"),
+	@SerialName("hidden")
+	Hidden("hidden"),
+}
+
+/// A profile-library sort key. Ascending is "smallest first": least recently
+/// used, A to Z, lightest dose, lightest roast, beverage order, author A to Z.
+@Serializable
+enum class ProfileSort(val string: String) {
+	/// When the profile was last loaded. The default, descending: most
+	/// recent first.
+	@SerialName("recent")
+	Recent("recent"),
+	@SerialName("name")
+	Name("name"),
+	/// The dose target.
+	@SerialName("dose")
+	Dose("dose"),
+	/// The roast it's tuned for, light to dark.
+	@SerialName("roast")
+	Roast("roast"),
+	/// The beverage type, in [`BEVERAGE_ORDER`].
+	@SerialName("beverage")
+	Beverage("beverage"),
+	@SerialName("author")
+	Author("author"),
+}
+
+/// The library's selections. Every field is required, so a shell can't get a
+/// default it didn't choose.
+@Serializable
+data class ProfileLibraryQuery (
+	val status: ProfileStatus,
+	/// `light` / `medium` / `dark`, `b:<beverage>`, `t:<tag>`, or `None`.
+	val facet: String? = null,
+	/// The search text; blank is no search.
+	val text: String,
+	val sort: ProfileSort,
+	val descending: Boolean,
+	/// The loaded profile, pinned first when it passes the filter.
+	val activeId: String? = null
+)
+
+/// The library as the shells draw it.
+@Serializable
+data class ProfileLibraryView (
+	/// The profiles to show, in display order.
+	val ids: List<String>,
+	/// The status in effect (Hidden falls back to All once nothing is hidden).
+	val status: ProfileStatus,
+	val statusChips: List<ProfileChip>,
+	val facetChips: List<ProfileChip>
+)
+
 /// [`profile_load_verdict`]'s input. `lock` is required.
 @Serializable
 data class ProfileLoadInput (
@@ -5848,6 +5936,26 @@ data class ProfileMetaPlan (
 	val action: PlanAction,
 	val pinned: List<String>,
 	val hiddenBuiltins: List<String>
+)
+
+/// What the library view reads of a profile. The shells map their own
+/// profile model to it.
+@Serializable
+data class ProfileRow (
+	val id: String,
+	val name: String,
+	val notes: String? = null,
+	val tags: List<String>? = null,
+	val author: String? = null,
+	/// `light`, `medium` or `dark`, or `None` when not known.
+	val roast: String? = null,
+	/// The beverage type; `None` reads as `espresso`.
+	val beverageType: String? = null,
+	/// The dose target, grams; `0` when unset.
+	val doseG: Float? = null,
+	/// When it was last loaded, Unix ms; `None` when never.
+	val lastUsedMs: Long? = null,
+	val pinned: Boolean? = null
 )
 
 /// The profile sync's state, as a shell sees it.
@@ -7515,6 +7623,9 @@ enum class ListKind(val string: String) {
 	Beans("beans"),
 	@SerialName("roasters")
 	Roasters("roasters"),
+	/// The profile library ([`crate::profile_view::profile_library_view`]).
+	@SerialName("profiles")
+	Profiles("profiles"),
 }
 
 /// [`list_sort_keys`]'s input.

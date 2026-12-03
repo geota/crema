@@ -1,0 +1,4037 @@
+{
+  "fn": "profile_library_view",
+  "cases": [
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-mine",
+          "p-blooming",
+          "p-clean",
+          "p-londinium",
+          "p-pour"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": null,
+          "sort": "recent",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "the default: Recent, newest first; never used sinks; pinned floats"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-londinium",
+          "p-turbo",
+          "p-mine",
+          "p-blooming",
+          "p-clean",
+          "p-pour"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": "p-londinium",
+          "descending": true,
+          "facet": null,
+          "sort": "recent",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "the loaded profile floats first, then pinned"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-blooming",
+          "p-mine",
+          "p-clean",
+          "p-londinium",
+          "p-pour"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": false,
+          "facet": null,
+          "sort": "recent",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "Recent ascending: oldest first, never used still last"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-blooming",
+          "p-clean",
+          "p-londinium",
+          "p-mine",
+          "p-pour"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": false,
+          "facet": null,
+          "sort": "name",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "Name A to Z, case aside"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-pour",
+          "p-mine",
+          "p-londinium",
+          "p-clean",
+          "p-blooming"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": null,
+          "sort": "name",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "Name Z to A"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-blooming",
+          "p-mine",
+          "p-londinium",
+          "p-clean",
+          "p-pour"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": false,
+          "facet": null,
+          "sort": "dose",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "Dose ascending: no dose sinks"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-blooming",
+          "p-mine",
+          "p-londinium",
+          "p-clean",
+          "p-pour"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": false,
+          "facet": null,
+          "sort": "roast",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "Roast light to dark: no roast sinks"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-blooming",
+          "p-londinium",
+          "p-mine",
+          "p-pour",
+          "p-clean"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": false,
+          "facet": null,
+          "sort": "beverage",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "Beverage order"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-blooming",
+          "p-londinium",
+          "p-pour",
+          "p-clean",
+          "p-mine"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": false,
+          "facet": null,
+          "sort": "author",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "Author A to Z: no author sinks"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-blooming"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 2,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": "light",
+          "sort": "recent",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "a roast facet"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-mine",
+          "p-blooming",
+          "p-londinium"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 4,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": "b:espresso",
+          "sort": "recent",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "a beverage facet; no beverage reads as espresso"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-mine"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 2,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": "t:fast",
+          "sort": "recent",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "a tag facet"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 1,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo"
+        ],
+        "status": "pinned",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": null,
+          "sort": "recent",
+          "status": "pinned",
+          "text": ""
+        }
+      },
+      "name": "Pinned status"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 1,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-hidden"
+        ],
+        "status": "hidden",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": true
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": null,
+          "sort": "recent",
+          "status": "hidden",
+          "text": ""
+        }
+      },
+      "name": "Hidden status draws only the hidden built-ins"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 1,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "dark",
+            "label": "Dark",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [],
+        "status": "hidden",
+        "statusChips": [
+          {
+            "count": 1,
+            "id": "all",
+            "label": "All",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": true
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": "dark",
+          "sort": "recent",
+          "status": "hidden",
+          "text": ""
+        }
+      },
+      "name": "Hidden with a facet"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 0,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-mine"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 1,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 0,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": null,
+          "sort": "recent",
+          "status": "all",
+          "text": "ethiopian"
+        }
+      },
+      "name": "search covers name, notes, tags and author"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 0,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 0,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 0,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": null,
+          "sort": "recent",
+          "status": "all",
+          "text": "light"
+        }
+      },
+      "name": "search is not over the roast"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 3,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-blooming",
+          "p-londinium",
+          "p-pour"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 4,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": false,
+          "facet": null,
+          "sort": "name",
+          "status": "all",
+          "text": "DECENT"
+        }
+      },
+      "name": "search by author, case aside"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": true
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-londinium"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 1,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 0,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          },
+          {
+            "count": 0,
+            "id": "hidden",
+            "label": "Hidden",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [
+          "p-hidden"
+        ],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-hidden",
+            "lastUsedMs": 1794000000000,
+            "name": "Gentle and sweet",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": "p-mine",
+          "descending": true,
+          "facet": "dark",
+          "sort": "recent",
+          "status": "all",
+          "text": ""
+        }
+      },
+      "name": "the loaded profile doesn't float when the filter leaves it out"
+    },
+    {
+      "expected": {
+        "facetChips": [
+          {
+            "count": 2,
+            "id": "light",
+            "label": "Light",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "medium",
+            "label": "Medium",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "dark",
+            "label": "Dark",
+            "selected": false
+          },
+          {
+            "count": 4,
+            "id": "b:espresso",
+            "label": "Espresso",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:pourover",
+            "label": "Pourover",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "b:cleaning",
+            "label": "Cleaning",
+            "selected": false
+          },
+          {
+            "count": 5,
+            "id": "t:Built-in",
+            "label": "Built-in",
+            "selected": false
+          },
+          {
+            "count": 2,
+            "id": "t:fast",
+            "label": "Fast",
+            "selected": false
+          },
+          {
+            "count": 1,
+            "id": "t:lever",
+            "label": "Lever",
+            "selected": false
+          }
+        ],
+        "ids": [
+          "p-turbo",
+          "p-mine",
+          "p-blooming",
+          "p-clean",
+          "p-londinium",
+          "p-pour"
+        ],
+        "status": "all",
+        "statusChips": [
+          {
+            "count": 6,
+            "id": "all",
+            "label": "All",
+            "selected": true
+          },
+          {
+            "count": 1,
+            "id": "pinned",
+            "label": "Pinned",
+            "selected": false
+          }
+        ]
+      },
+      "input": {
+        "hiddenIds": [],
+        "profiles": [
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 18.0,
+            "id": "p-blooming",
+            "lastUsedMs": 1795000000000,
+            "name": "Blooming Espresso",
+            "notes": "",
+            "pinned": false,
+            "roast": "light",
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 15.0,
+            "id": "p-turbo",
+            "lastUsedMs": 1795000500000,
+            "name": "Turbo Shot",
+            "notes": "",
+            "pinned": true,
+            "roast": "light",
+            "tags": [
+              "Built-in",
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": null,
+            "doseG": 20.0,
+            "id": "p-londinium",
+            "lastUsedMs": null,
+            "name": "Londinium",
+            "notes": "",
+            "pinned": false,
+            "roast": "dark",
+            "tags": [
+              "Built-in",
+              "lever"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": null,
+            "doseG": 19.0,
+            "id": "p-mine",
+            "lastUsedMs": 1795000900000,
+            "name": "my daily",
+            "notes": "Dialled for the Ethiopian",
+            "pinned": false,
+            "roast": "medium",
+            "tags": [
+              "fast"
+            ]
+          },
+          {
+            "author": "Decent",
+            "beverageType": "pourover",
+            "doseG": 0.0,
+            "id": "p-pour",
+            "lastUsedMs": null,
+            "name": "Pour over basket",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          },
+          {
+            "author": "",
+            "beverageType": "cleaning",
+            "doseG": 0.0,
+            "id": "p-clean",
+            "lastUsedMs": null,
+            "name": "Cleaning forward flush",
+            "notes": "",
+            "pinned": false,
+            "roast": null,
+            "tags": [
+              "Built-in"
+            ]
+          }
+        ],
+        "query": {
+          "activeId": null,
+          "descending": true,
+          "facet": null,
+          "sort": "recent",
+          "status": "hidden",
+          "text": ""
+        }
+      },
+      "name": "Hidden with nothing hidden falls back to All, and offers no Hidden chip"
+    }
+  ]
+}

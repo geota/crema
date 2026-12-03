@@ -1,6 +1,5 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
-	import { pinActiveThenFavourite } from '#lib/library-order.js';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -52,13 +51,8 @@
 	import { ProfileCard } from '#lib/components/profiles/index.js';
 	import SortPill from '#lib/components/shared/SortPill.svelte';
 	import FilterPills from '#lib/components/shared/FilterPills.svelte';
-	import {
-		filterProfiles,
-		profileFacetCount,
-		profileStatusCounts,
-		type ProfileFilterInput,
-		type ProfileStatus
-	} from '#lib/profiles/library-filter.js';
+	import { profileLibraryView, profileSortKeys } from '#lib/profiles/library-view.js';
+	import { ProfileSort, ProfileStatus as CoreProfileStatus } from '#lib/core/crema-core.js';
 	import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { getBeanStore } from '#lib/bean/index.js';
@@ -116,100 +110,54 @@
 	 * share one single-select value with the facets, so browsing the hidden
 	 * built-ins dropped the roast / beverage / tag filter.
 	 */
+	type ProfileStatus = 'all' | 'pinned' | 'hidden';
 	let status = $state<ProfileStatus>('all');
 	let facet = $state<string | null>(null);
-	/** The inputs every filter + count reads. */
-	const filterInput = $derived<ProfileFilterInput>({
-		visible: profiles,
-		hidden: store.hiddenBuiltinProfiles,
-		status,
-		facet,
-		query: q
-	});
 	/** The active sort key. */
-	type SortKey = 'recent' | 'name' | 'dose' | 'roast' | 'beverage' | 'author';
+	type SortKey = `${ProfileSort}`;
 	type SortDir = 'asc' | 'desc';
 	let sort = $state<SortKey>('recent');
 	let sortDir = $state<SortDir>('desc');
 
 	/**
-	 * Inline clickable sort options. Click the active one to flip
-	 * direction; click another to switch keys (with its default
-	 * direction reapplied).
+	 * The sort pills, from the core (#623: Recent, newest first, is the
+	 * default). Click the active one to flip direction; click another to
+	 * switch keys, which start ascending (the default key starts as the core
+	 * says).
 	 */
-	const SORT_OPTIONS: ReadonlyArray<{ id: SortKey; label: string; defaultDir: SortDir }> = [
-		{ id: 'recent', label: 'Recent', defaultDir: 'desc' },
-		{ id: 'name', label: 'Name', defaultDir: 'asc' },
-		{ id: 'dose', label: 'Dose', defaultDir: 'asc' },
-		{ id: 'roast', label: 'Roast', defaultDir: 'asc' },
-		{ id: 'beverage', label: 'Beverage', defaultDir: 'asc' },
-		{ id: 'author', label: 'Author', defaultDir: 'asc' }
-	];
+	const SORT_KEYS = profileSortKeys();
+	const SORT_OPTIONS: ReadonlyArray<{ id: SortKey; label: string; defaultDir: SortDir }> =
+		SORT_KEYS.keys.map((k) => ({
+			id: k.key as SortKey,
+			label: k.label,
+			defaultDir: k.key === SORT_KEYS.defaultKey && SORT_KEYS.defaultDescending ? 'desc' : 'asc'
+		}));
 
 	/**
-	 * Fixed roast ordering for the `'roast'` sort key. Light → dark
-	 * matches the design's roast-bar gradient; unknown roasts sink
-	 * (so the sorted grid groups "known roast" cards first).
+	 * The library as the core draws it (#623): the rows in display order
+	 * (status, facet and search; the sort; the loaded profile, then pinned,
+	 * floated on every sort), the status in effect and the chips with their
+	 * faceted counts.
 	 */
-	const ROAST_ORDER: Record<string, number> = { light: 0, medium: 1, dark: 2 };
-
-	/**
-	 * Beverage-type ordering for the `'beverage'` sort + the filter
-	 * pills. Espresso first (the default), then the others in a stable
-	 * order so the UI is deterministic across renders.
-	 */
-	const BEVERAGE_TYPES = ['espresso', 'pourover', 'manual', 'cleaning', 'calibrate'] as const;
-
-	/** Roast facet counts. */
-	const roasts = $derived(
-		(['light', 'medium', 'dark'] as const).map((id) => ({
-			id,
-			label: id[0].toUpperCase() + id.slice(1),
-			count: profileFacetCount(filterInput, id)
-		}))
+	const view = $derived(
+		profileLibraryView(profiles, store.hiddenBuiltinProfiles, {
+			status: status as CoreProfileStatus,
+			facet: facet ?? undefined,
+			text: q,
+			sort: sort as ProfileSort,
+			descending: sortDir === 'desc',
+			activeId: store.activeId ?? undefined
+		})
 	);
-
-	/**
-	 * Beverage-type facets — one chip per beverage type that's actually
-	 * represented in the library, with a count. Order follows the
-	 * `BEVERAGE_TYPES` constant for deterministic UI.
-	 */
-	const beverageFacets = $derived(BEVERAGE_TYPES.filter((bt
-
-	// A chip per beverage the library holds (visible or hidden), so
-	// chips don't vanish while filtering; the count is faceted.
-	) => [...profiles, ...store.hiddenBuiltinProfiles].some((p) => p.beverageType === bt)).map((bt) => ({
-		id: `b:${bt}`,
-		label: bt.charAt(0).toUpperCase() + bt.slice(1),
-		count: profileFacetCount(filterInput, `b:${bt}`)
-		}))
-	);
-
-	/** Custom tag facets — derived from the library so new tags appear here. */
-	const customTags = $derived.by(() => {
-		// Library-wide frequency orders the chips (stable while filtering);
-		// the badge is the faceted count.
-		const freq = new Map<string, number>();
-		for (const p of [...profiles, ...store.hiddenBuiltinProfiles]) {
-			for (const t of p.tags) freq.set(t, (freq.get(t) ?? 0) + 1);
-		}
-		return [...freq.entries()]
-			.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-			.map(([tag]) => ({
-				id: `t:${tag}`,
-				// Display label is title-cased so a stored tag like `tea` reads
-				// consistently next to `Built-in` in the facet strip; the filter
-				// still keys on the raw tag string via `id`.
-				label: tag.charAt(0).toUpperCase() + tag.slice(1),
-				count: profileFacetCount(filterInput, `t:${tag}`)
-			}));
-	});
+	const roasts = $derived(view.facetChips.filter((c) => !c.id.includes(':')));
+	const beverageFacets = $derived(view.facetChips.filter((c) => c.id.startsWith('b:')));
+	const customTags = $derived(view.facetChips.filter((c) => c.id.startsWith('t:')));
 
 	/** The pinned count, for the header sub-line. */
 	const pinnedCount = $derived(profiles.filter((p) => p.pinned).length);
 
-	/** Whether the "Hidden" status is active. */
-	const showingHidden = $derived(status === 'hidden');
+	/** Whether the "Hidden" status is in effect (it falls back to All once nothing is hidden). */
+	const showingHidden = $derived(view.status === CoreProfileStatus.Hidden);
 	/**
 	 * Recipes only (`?filter=recipes`): Brew's "All recipes →" opens the
 	 * library on its recipes, with the profiles out of the way. In the URL, so
@@ -220,8 +168,12 @@
 	function showWholeLibrary(): void {
 		void goto(resolve('/profiles'), { replaceState: true });
 	}
-	/** Status chip counts — given the facet and the search. */
-	const statusCounts = $derived(profileStatusCounts(filterInput));
+	/** Status chip counts — given the facet and the search (the core's). */
+	const statusCounts = $derived({
+		all: view.statusChips.find((c) => c.id === 'all')?.count ?? 0,
+		pinned: view.statusChips.find((c) => c.id === 'pinned')?.count ?? 0,
+		hidden: view.statusChips.find((c) => c.id === 'hidden')?.count ?? 0
+	});
 
 	/**
 	 * The flat pill list passed to `FilterPills`. Built from the same
@@ -247,7 +199,7 @@
 				id: 'all',
 				label: 'All',
 				count: statusCounts.all,
-				selected: status === 'all'
+				selected: view.status === CoreProfileStatus.All
 			},
 			{
 				id: 'pinned',
@@ -255,17 +207,17 @@
 				icon: 'ph-fill ph-star',
 				iconStyle: 'font-size:11px;color:var(--fg-accent)',
 				count: statusCounts.pinned,
-				selected: status === 'pinned'
+				selected: view.status === CoreProfileStatus.Pinned
 			}
 		];
-		if (store.hiddenBuiltinCount > 0) {
+		if (view.statusChips.some((c) => c.id === 'hidden')) {
 			items.push({
 				id: 'hidden',
 				label: 'Hidden',
 				icon: 'ph ph-eye-slash',
 				iconStyle: 'font-size:11px',
 				count: statusCounts.hidden,
-				selected: status === 'hidden',
+				selected: view.status === CoreProfileStatus.Hidden,
 				title: "Show built-in profiles you've hidden — click their eye icon to restore"
 			});
 		}
@@ -307,74 +259,13 @@
 		return items;
 	});
 
-	/** The filtered + sorted profile list the grid renders. */
+	/** The profiles the grid renders, in the core's order. */
 	const filtered = $derived.by(() => {
-		// Status + facet + search compose (#124); the Hidden status draws
-		// from the hidden built-ins, which `store.all` leaves out.
-		let r = filterProfiles(filterInput);
-		// Two-tier sort: unset values always sink to the end (regardless
-		// of direction), then the active key's comparator decides among
-		// the set values. Stable tiebreak on name for every key.
-		const isUnset = (p: CremaProfile): boolean => {
-			switch (sort) {
-				case 'name':
-					return p.name.trim() === '';
-				case 'dose':
-					return !(p.dose > 0);
-				case 'roast':
-					return p.roast == null;
-				case 'author':
-					return p.author.trim() === '';
-				case 'recent':
-					return p.lastUsed == null;
-				case 'beverage':
-					// Every profile carries a beverageType (Espresso default
-					// on import); no "unset" state to sink.
-					return false;
-				default:
-					return false;
-			}
-		};
-		const keyCmp = (a: CremaProfile, b: CremaProfile): number => {
-			switch (sort) {
-				case 'name':
-					return a.name.localeCompare(b.name);
-				case 'dose':
-					return a.dose - b.dose;
-				case 'roast':
-					{
-						const rank = (p: CremaProfile): number => p.roast != null ? ROAST_ORDER[p.roast] ?? 99 : 99;
-						return rank(a) - rank(b);
-					}
-				case 'beverage':
-					return BEVERAGE_TYPES.indexOf(a.beverageType) - BEVERAGE_TYPES.indexOf(b.beverageType);
-
-				case 'author':
-					return (a.author || '').localeCompare(b.author || '');
-				case 'recent':
-					return (a.lastUsed != null ? Date.parse(a.lastUsed) : 0) - (b.lastUsed != null ? Date.parse(b.lastUsed) : 0);
-
-				default:
-					return 0;
-			}
-		};
-		r = [...r].sort((a, b) => {
-			const ua = isUnset(a);
-			const ub = isUnset(b);
-			if (ua !== ub) return ua ? 1 : -1;
-			// Both set (or both unset) — apply the key comparator with
-			// the chosen direction; tiebreak on name (alphabetical) so
-			// unset-vs-unset ordering is also deterministic.
-			const cmp = keyCmp(a, b);
-			const dir = sortDir === 'desc' ? -1 : 1;
-			return cmp * dir || a.name.localeCompare(b.name);
+		const byId = new Map([...profiles, ...store.hiddenBuiltinProfiles].map((p) => [p.id, p]));
+		return view.ids.flatMap((id) => {
+			const p = byId.get(id);
+			return p ? [p] : [];
 		});
-		// Pin the loaded profile to the top, then pinned favourites — primary
-		// grouping applied on EVERY sort now (the chosen sort above is the
-		// within-group order). `store.activeId` may be filtered out (wrong facet,
-		// hidden built-in, search miss), in which case nothing floats. Shared
-		// with the brew picker + the beans page.
-		return pinActiveThenFavourite(r, store.activeId, (p) => p.pinned);
 	});
 
 	// ── Card actions ─────────────────────────────────────────────────────
@@ -677,8 +568,11 @@
 		// Both #124 axes: the status subset and the roast / beverage / tag facet.
 		status = (['all', 'pinned', 'hidden'] as const).includes(saved.status) ? saved.status : 'all';
 		facet = saved.facet;
-		sort = saved.sort;
-		sortDir = saved.sortDir;
+		// A key the core no longer offers opens on the default (#623).
+		if (SORT_OPTIONS.some((o) => o.id === saved.sort)) {
+			sort = saved.sort;
+			sortDir = saved.sortDir;
+		}
 		showHiddenRecipes = saved.showHiddenRecipes;
 	}
 	persistView('profiles', () => ({ q, status, facet, sort, sortDir, showHiddenRecipes }));

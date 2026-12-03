@@ -22,6 +22,8 @@ import {
 	archiveReadPlanJson,
 	bcArchiveImportJson,
 	bagPromptShowsJson,
+	profileLibraryViewJson,
+	rankForPickerJson,
 	beanListViewJson,
 	canDeleteRemoteJson,
 	canPushShotsJson,
@@ -55,7 +57,9 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	list_sort_keys: listSortKeysJson,
 	can_push_shots: canPushShotsJson,
 	can_delete_remote: canDeleteRemoteJson,
-	bag_prompt_shows: bagPromptShowsJson
+	bag_prompt_shows: bagPromptShowsJson,
+	profile_library_view: profileLibraryViewJson,
+	rank_for_picker: rankForPickerJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

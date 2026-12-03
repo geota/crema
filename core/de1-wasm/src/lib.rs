@@ -983,6 +983,27 @@ pub fn bag_prompt_arm_ms() -> u32 {
     de1_domain::PROMPT_ARM_MS
 }
 
+/// The profile library as a view model (#623): `{ profiles, hiddenIds, query }`
+/// JSON in, a `ProfileLibraryView` JSON out. See
+/// `de1_domain::profile_library_view`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = profileLibraryViewJson)]
+pub fn profile_library_view_json(input_json: &str) -> Result<String, String> {
+    de1_domain::profile_library_view_json(input_json)
+}
+
+/// A Brew picker's order (#623): a `PickerRankInput` JSON in, the ids JSON
+/// out. See `de1_domain::rank_for_picker`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = rankForPickerJson)]
+pub fn rank_for_picker_json(input_json: &str) -> Result<String, String> {
+    de1_domain::rank_for_picker_json(input_json)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
 ///

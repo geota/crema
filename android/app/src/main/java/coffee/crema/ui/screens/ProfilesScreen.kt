@@ -47,7 +47,6 @@ import coffee.crema.ui.convertTemp
 import coffee.crema.ui.convertWeight
 import coffee.crema.ui.formatRatio
 import coffee.crema.ui.components.CremaSortControl
-import coffee.crema.ui.components.SortKey
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.geometry.Offset
@@ -65,9 +64,12 @@ import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.profiles.CremaProfile
-import coffee.crema.profiles.effectiveProfileFilter
-import coffee.crema.profiles.filterAndSortProfiles
-import coffee.crema.profiles.profileChipCounts
+import coffee.crema.beans.controlKeys
+import coffee.crema.profiles.profileLibraryView
+import coffee.crema.profiles.profileSortKeys
+import coffee.crema.profiles.resolve
+import coffee.crema.profiles.statusKey
+import coffee.crema.ui.rememberListSort
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.profilesListKey
 import coffee.crema.ui.rememberListBool
@@ -121,9 +123,11 @@ fun ProfilesScreen(
     // shells: the profile / recipe editors and a host swap keep them.
     var query by rememberListString("profiles/query", "")
     var filter by rememberListString("profiles/filter", "all")
-    var roastFilter by rememberListOptString("profiles/roast")
-    var sort by rememberListString("profiles/sort", "name")
-    var sortDesc by rememberListBool("profiles/sortDesc", false)
+    // One facet at a time (#623): a roast, `b:<beverage>` or `t:<tag>`.
+    var facet by rememberListOptString("profiles/facet")
+    val (sortState, sortDescState) = rememberListSort("profiles", profileSortKeys)
+    var sort by sortState
+    var sortDesc by sortDescState
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importProfiles(uri)
     }
@@ -133,17 +137,14 @@ fun ProfilesScreen(
         if (uri != null && t != null) vm.writeTextToUri(uri, t)
     }
     val launchSave: (String, String?) -> Unit = { name, content -> if (content != null) { pendingExport = content; saveLauncher.launch(name) } }
-    // Hidden facet falls back to All when nothing is archived; both the chips and
-    // the grid key off effectiveFilter (issue 28).
-    val effectiveFilter = effectiveProfileFilter(filter, ui.hiddenProfileIds)
-    // Memoized: the screen recomposes on every UI-state emission; only these
-    // inputs change the list.
-    val sorted = remember(ui.profiles, ui.hiddenProfileIds, query, filter, roastFilter, sort, sortDesc, ui.activeProfileId) {
-        filterAndSortProfiles(ui.profiles, ui.hiddenProfileIds, query, filter, roastFilter, sort, sortDesc, ui.activeProfileId)
+    // The library as the core draws it (#623): the rows in display order, the
+    // status in effect (Hidden falls back to All once nothing is hidden) and
+    // the chips with their faceted counts. Memoized: only these inputs change it.
+    val view = remember(ui.profiles, ui.hiddenProfileIds, ui.profileLastUsed, query, filter, facet, sort, sortDesc, ui.activeProfileId) {
+        profileLibraryView(ui.profiles, ui.hiddenProfileIds, ui.profileLastUsed, query, filter, facet, sort, sortDesc, ui.activeProfileId)
     }
-    val chipCounts = remember(ui.profiles, ui.hiddenProfileIds, query, filter, roastFilter) {
-        profileChipCounts(ui.profiles, ui.hiddenProfileIds, query, filter, roastFilter)
-    }
+    val effectiveFilter = view.statusKey
+    val sorted = remember(view, ui.profiles) { view.resolve(ui.profiles) }
 
     // ── Brew recipes — the guided-brew library section (issue #10). A
     // separate section, not rows in the machine grid: loading a profile
@@ -240,37 +241,28 @@ fun ProfilesScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Status (All / Pinned / Hidden) and Roast are independent
-                        // axes (#124) — Hidden + Light is hidden light-roast
-                        // profiles — with faceted counts.
-                        val statuses = buildList {
-                            add("all" to "All"); add("pinned" to "Pinned")
-                            // Hidden status only appears once there's something archived.
-                            if (ui.hiddenProfileIds.isNotEmpty()) add("hidden" to "Hidden")
-                        }
-                        statuses.forEach { (id, label) ->
+                        // Status (All / Pinned / Hidden) and one facet (a roast,
+                        // beverage or tag) are independent axes (#124), with the
+                        // core's chips and faceted counts (#623).
+                        view.statusChips.forEach { chip ->
                             CremaFilterChip(
-                                label = label,
-                                selected = effectiveFilter == id,
-                                count = chipCounts[id] ?: 0,
-                                onClick = { filter = if (filter == id && id != "all") "all" else id },
+                                label = chip.label,
+                                selected = chip.selected,
+                                count = chip.count.toInt(),
+                                onClick = { filter = if (filter == chip.id && chip.id != "all") "all" else chip.id },
                             )
                         }
-                        listOf("light" to "Light", "medium" to "Medium", "dark" to "Dark").forEach { (id, label) ->
+                        view.facetChips.forEach { chip ->
                             CremaFilterChip(
-                                label = label,
-                                selected = roastFilter == id,
-                                count = chipCounts[id] ?: 0,
-                                onClick = { roastFilter = if (roastFilter == id) null else id },
+                                label = chip.label,
+                                selected = chip.selected,
+                                count = chip.count.toInt(),
+                                onClick = { facet = if (facet == chip.id) null else chip.id },
                             )
                         }
                     }
                     CremaSortControl(
-                        keys = listOf(
-                            SortKey("name", "Name", "sort-ascending"),
-                            SortKey("roast", "Roast", "fire"),
-                            SortKey("pinned", "Pinned", "star"),
-                        ),
+                        keys = profileSortKeys.controlKeys(),
                         selectedKey = sort,
                         descending = sortDesc,
                         onKeyChange = { sort = it },
@@ -282,7 +274,7 @@ fun ProfilesScreen(
             // across the profile editor route and a host swap.
             val shownProfiles = if (recipesOnly) emptyList() else sorted
             val gridState = rememberGridMemoryState(
-                profilesListKey(effectiveFilter, roastFilter, sort, sortDesc, showHiddenRecipes) + if (recipesOnly) "|recipes" else "",
+                profilesListKey(effectiveFilter, facet, sort, sortDesc, showHiddenRecipes) + if (recipesOnly) "|recipes" else "",
                 shownProfiles.size + recipes.size,
             ) { k ->
                 shownProfiles.indexOfFirst { it.id == k }.takeIf { it >= 0 }
