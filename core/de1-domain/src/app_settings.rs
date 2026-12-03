@@ -129,7 +129,8 @@ pub struct CommonSettings {
     /// `dispensedVolume`). Web maps its eight `show*` booleans to/from this list
     /// (its `volume` ↔ `dispensedVolume`).
     pub chart_channels: Vec<String>,
-    /// Hold the screen awake while a shot pulls.
+    /// "Keep screen on": hold the screen awake while a shot, steam, hot water
+    /// or a flush runs ([`crate::screen_hold::holds_screen`], #615).
     pub keep_screen_on_brew: bool,
     /// Guided-brew step cues as sound (issue #10). `None` = never set,
     /// read as [`DEFAULT_BREW_CUE_SOUND`] (off: a kitchen-safe default; the

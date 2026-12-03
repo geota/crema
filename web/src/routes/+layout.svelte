@@ -59,7 +59,7 @@
 	import { setCremaAppContext, type CoreLoadState } from '#lib/shell/app-context.js';
 	import { createAppRuntime, type AppRuntime } from '#lib/effect/runtime.js';
 	import { createCremaServices, type CremaServices } from '#lib/effect/crema-services.js';
-	import { setBrewWakeLock } from '#lib/shell/wake-lock.js';
+	import { holdsScreen, setScreenWakeLock } from '#lib/shell/wake-lock.js';
 	import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 	import FirmwareUpdateHost from '#lib/components/settings/FirmwareUpdateHost.svelte';
 	import { retryPendingDecentUploads } from '#lib/decent/upload.js';
@@ -271,23 +271,30 @@
 		}
 	});
 
-	// "Keep screen on while brewing" — hold a Screen Wake Lock exactly while a
-	// shot is pulling and the Display setting is on. Reactive over both the
-	// snapshot and the setting; setBrewWakeLock is idempotent and a no-op on
-	// browsers without the API. Lives here at the shell because the lock is
-	// app-wide, not page-scoped (the user may navigate mid-shot).
+	// "Keep screen on" (#615): the core's `holds_screen` decides, from the
+	// setting, what the machine runs, the guided brew, a firmware flash and the
+	// saver (web has none yet); the same rule Android uses. Lives here at the
+	// shell because the lock is app-wide, not page-scoped (the user may
+	// navigate mid-shot). Until recipes-unified's `run_holds().screen` lands,
+	// the run's part is the guided brew's `wantsWakeLock` (#636).
 	$effect(() => {
 		const a = app;
-		// A live guided-brew session (issue #10) holds the screen
-		// regardless of the setting — a step timer behind a dark screen is
-		// a missed pour — except during a long step (the cold brew's 12 h
-		// steep), see `wantsWakeLock`. Shots keep honoring the setting.
-		const on =
-			(a !== null &&
-				getSettingsStore().current.keepScreenOnBrew &&
-				a.state.current.shotInProgress) ||
-			getGuidedBrewStore().wantsWakeLock;
-		setBrewWakeLock(on);
+		const runHoldsScreen = getGuidedBrewStore().wantsWakeLock;
+		if (a === null) {
+			setScreenWakeLock(false);
+			return;
+		}
+		const snap = a.state.current;
+		setScreenWakeLock(
+			holdsScreen({
+				settingOn: getSettingsStore().current.keepScreenOnBrew,
+				shotRunning: snap.shotInProgress,
+				machineState: snap.machineStateName ?? undefined,
+				runHoldsScreen,
+				firmwareFlashing: a.firmware.running,
+				saverVisible: false
+			})
+		);
 	});
 
 	// The empty-bag prompt (#620) waits while the machine runs a shot, steam,

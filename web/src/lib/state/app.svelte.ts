@@ -133,7 +133,7 @@ import {
 	shotLinkDown,
 	shotStarted
 } from '#lib/restore/tab-safety.js';
-import { setFirmwareWakeLock } from '#lib/shell/wake-lock.js';
+import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	LaunchReconnect,
@@ -786,7 +786,7 @@ export class CremaApp {
 			log: (line) => this.state.log(line),
 			keepAlive: {
 				set: (active) => {
-					setFirmwareWakeLock(active);
+					setFirmwareUnloadGuard(active);
 					// The scale manager's hold lifts first, so the reconnect can run.
 					if (!active) this.scale.heldForFirmwareFlash = false;
 					this.#scaleFlashPause.onFlashActive(active);
