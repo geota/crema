@@ -51,6 +51,7 @@ import { getCustomMethodStore, isCustomMethodId } from '#lib/brew/custom-methods
 import type { BrewRecipe, CustomBrewMethod } from '#lib/core/crema-core.js';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
+import { flowCalibrationRowCount } from '#lib/state/flow-calibration-store.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
 import { cancelUnboundTombstone, releaseRemoteOut } from '#lib/visualizer/upload-marks.js';
@@ -417,6 +418,7 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		common: settingsToCommon(settings.current),
 		visualizerPrefs: visualizerSyncPrefs(),
 		totalLitres: maintenance.current.totalLitres ?? 0,
+		flowCalibrationRows: flowCalibrationRowCount(),
 		activeBeanId: beans.activeBeanId,
 		activeGrinderId: beans.activeGrinderId ?? undefined,
 		// Filled per backup by planNow, from the marker of a run of that same backup.
@@ -474,6 +476,8 @@ export interface BackupRecords {
 	settings: Record<string, unknown> | null;
 	maintenance: Record<string, unknown> | null;
 	visualizerPrefs: Record<string, unknown> | null;
+	/** The flow-calibration ledger (#673), the core's opaque blob. */
+	flowCalibration: Record<string, unknown> | null;
 }
 
 /** A record the core's importer gives for a line: `BackupRecord`, tagged by `line`. */
@@ -509,7 +513,8 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 		customMethods: [],
 		settings: null,
 		maintenance: null,
-		visualizerPrefs: null
+		visualizerPrefs: null,
+		flowCalibration: null
 	};
 	const obj = (v: unknown) => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null);
 	/** A row the stores keep as the core typed it: an object with an id. */
@@ -563,6 +568,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 					if (r.kind === 'settings') out.settings = obj(r.value);
 					else if (r.kind === 'maintenance') out.maintenance = obj(r.value);
 					else if (r.kind === 'visualizerPrefs') out.visualizerPrefs = obj(r.value);
+					else if (r.kind === 'flowCalibration') out.flowCalibration = obj(r.value);
 					break;
 				default: {
 					const never: never = r;
@@ -679,6 +685,8 @@ export interface SingletonSink {
 	settings(settings: Record<string, unknown>, plan: RestorePlan['settings'], replace: boolean): boolean;
 	maintenance(state: Record<string, unknown>): boolean;
 	visualizerPrefs(prefs: Record<string, unknown>): boolean;
+	/** The flow-calibration ledger (#673): stored and seeded into the core. */
+	flowCalibration(state: Record<string, unknown>): boolean;
 }
 
 export interface RestoreDeps {
@@ -1010,7 +1018,8 @@ async function applyPlan(
 	const wantsSingletons =
 		(records.settings && plan.settings.common === PlanAction.Apply) ||
 		(records.maintenance && plan.maintenance === PlanAction.Apply) ||
-		(records.visualizerPrefs && plan.visualizerPrefs === PlanAction.Apply);
+		(records.visualizerPrefs && plan.visualizerPrefs === PlanAction.Apply) ||
+		(records.flowCalibration && plan.flowCalibration === PlanAction.Apply);
 	let singletonsSkipped = false;
 	if (wantsSingletons) {
 		if (deps.failAt === 'settings') return stopped('settings');
@@ -1024,6 +1033,9 @@ async function applyPlan(
 			}
 			if (records.visualizerPrefs && plan.visualizerPrefs === PlanAction.Apply) {
 				singletonsOk = deps.singletons.visualizerPrefs(records.visualizerPrefs) && singletonsOk;
+			}
+			if (records.flowCalibration && plan.flowCalibration === PlanAction.Apply) {
+				singletonsOk = deps.singletons.flowCalibration(records.flowCalibration) && singletonsOk;
 			}
 		});
 		singletonsSkipped = !ran;

@@ -4439,6 +4439,9 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 		...(typeof obj.estimatedYield === 'number' && Number.isFinite(obj.estimatedYield)
 			? { estimatedYield: obj.estimatedYield as number }
 			: {}),
+		...(typeof obj.flowMultiplier === 'number' && Number.isFinite(obj.flowMultiplier)
+			? { flowMultiplier: obj.flowMultiplier as number }
+			: {}),
 		metadata,
 		record: recordField,
 		bean,

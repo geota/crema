@@ -89,6 +89,8 @@ pub enum Singleton {
     RecipeMeta,
     Maintenance,
     VisualizerPrefs,
+    /// The flow-calibration ledger (#673), opaque: the core's own blob.
+    FlowCalibration,
 }
 
 /// One line of a backup, read.
@@ -167,7 +169,8 @@ pub enum ParsedBackupLine {
         profile: serde_json::Value,
     },
     /// A settings-like line by its kind (`settings`, `profileMeta`,
-    /// `recipeMeta`, `maintenance`, `visualizerPrefs`), verbatim.
+    /// `recipeMeta`, `maintenance`, `visualizerPrefs`, `flowCalibration`),
+    /// verbatim.
     Singleton {
         kind: &'static str,
         value: serde_json::Value,
@@ -194,6 +197,7 @@ impl Singleton {
             Self::RecipeMeta => "recipeMeta",
             Self::Maintenance => "maintenance",
             Self::VisualizerPrefs => "visualizerPrefs",
+            Self::FlowCalibration => "flowCalibration",
         }
     }
 }
@@ -262,6 +266,7 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
         "recipeMeta" => Some(Singleton::RecipeMeta),
         "maintenance" => Some(Singleton::Maintenance),
         "visualizerPrefs" => Some(Singleton::VisualizerPrefs),
+        "flowCalibration" => Some(Singleton::FlowCalibration),
         _ => None,
     };
     if let Some(singleton) = singleton {
@@ -522,6 +527,9 @@ pub struct BackupManifest {
     pub recipe_meta: Option<serde_json::Value>,
     pub has_maintenance: bool,
     pub has_visualizer_prefs: bool,
+    /// The backup carries a flow-calibration ledger (#673).
+    #[serde(default)]
+    pub has_flow_calibration: bool,
     /// The first [`PROBLEMS_LISTED`] problems.
     pub problems: Vec<LineProblem>,
     pub bad_lines: u32,
@@ -598,6 +606,7 @@ enum SingletonKey {
     RecipeMeta,
     Maintenance,
     VisualizerPrefs,
+    FlowCalibration,
 }
 
 impl SingletonKey {
@@ -608,6 +617,7 @@ impl SingletonKey {
             Singleton::RecipeMeta => Self::RecipeMeta,
             Singleton::Maintenance => Self::Maintenance,
             Singleton::VisualizerPrefs => Self::VisualizerPrefs,
+            Singleton::FlowCalibration => Self::FlowCalibration,
         }
     }
 }
@@ -782,6 +792,7 @@ impl BackupScan {
             Singleton::RecipeMeta => m.recipe_meta = Some(value),
             Singleton::Maintenance => m.has_maintenance = true,
             Singleton::VisualizerPrefs => m.has_visualizer_prefs = true,
+            Singleton::FlowCalibration => m.has_flow_calibration = true,
         }
     }
 
@@ -978,6 +989,7 @@ pub fn import_backup_bytes(bytes: &[u8]) -> BackupImportPlan {
                     Singleton::RecipeMeta => &mut plan.recipe_meta,
                     Singleton::Maintenance => &mut plan.maintenance,
                     Singleton::VisualizerPrefs => &mut plan.visualizer_prefs,
+                    Singleton::FlowCalibration => &mut plan.flow_calibration,
                 };
                 *slot = Some(value);
             }
@@ -1089,6 +1101,10 @@ pub struct LocalState {
     pub common: CommonSettings,
     pub visualizer_prefs: VisualizerSyncPrefs,
     pub total_litres: f64,
+    /// Rows in the device's flow-calibration ledger (#673): an empty one
+    /// takes the backup's on a merge. `None` (not reported) keeps the
+    /// device's on a merge.
+    pub flow_calibration_rows: Option<u32>,
     pub active_bean_id: Option<String>,
     /// The device's active-grinder pointer (#488).
     pub active_grinder_id: Option<String>,
@@ -1418,12 +1434,21 @@ pub struct RestorePlan {
     pub settings: SettingsPlan,
     pub maintenance: PlanAction,
     pub visualizer_prefs: PlanAction,
+    /// The flow-calibration ledger (#673): the backup's replaces the device's
+    /// on Replace, or on a merge into an empty one.
+    #[serde(default = "plan_keep")]
+    pub flow_calibration: PlanAction,
     pub profile_meta: ProfileMetaPlan,
     pub recipe_meta: RecipeMetaPlan,
     /// Replace clears an active bean the backup doesn't have.
     pub clear_active_bean: bool,
     /// Replace clears an active grinder the backup doesn't have (#488).
     pub clear_active_grinder: bool,
+}
+
+/// Keep, for a plan field older plans don't carry.
+fn plan_keep() -> PlanAction {
+    PlanAction::Keep
 }
 
 /// Whether `common` is still as a fresh install leaves it. Not "equals the
@@ -1710,6 +1735,12 @@ pub fn plan_restore(
     } else {
         PlanAction::Keep
     };
+    let flow_calibration =
+        if m.has_flow_calibration && (replace || local.flow_calibration_rows == Some(0)) {
+            PlanAction::Apply
+        } else {
+            PlanAction::Keep
+        };
     let profile_meta = profile_meta_plan(m.profile_meta.as_ref(), &local.profile_meta, mode);
     let recipe_meta = recipe_meta_plan(m.recipe_meta.as_ref(), &local.recipe_meta, mode);
     let clear_active_bean = replace
@@ -1765,6 +1796,7 @@ pub fn plan_restore(
         settings,
         maintenance,
         visualizer_prefs,
+        flow_calibration,
         profile_meta,
         recipe_meta,
         clear_active_bean,

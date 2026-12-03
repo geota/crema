@@ -70,6 +70,7 @@ import { writeJson } from '#lib/utils/storage.js';
 import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
 import { SAW_MODEL_KEY, seedSawModel } from './saw-model-store';
+import { saveFlowCalibration, seedFlowCalibration } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
@@ -1136,6 +1137,9 @@ export class CremaApp {
 				} finally {
 					shotFinished();
 				}
+				// Persist the flow-calibration ledger (#673): the commit's
+				// `takeStoredShot` just appended the shot's row.
+				void saveFlowCalibration(this.core).catch(() => undefined);
 				// Orchestrator-owned timers / snapshot caches still clear
 				// here — they're our state, not the persistence module's.
 				// `brewParamsAtShotStart` cleared AFTER the commit call so
@@ -3035,6 +3039,8 @@ export async function createCremaApp(runtime: AppRuntime | null = null): Promise
 	// persisted store; saved back after every completed shot. A corrupt
 	// blob is quarantined, not lost (see `saw-model-store.ts`).
 	void seedSawModel(core).catch(() => undefined);
+	// The flow-calibration ledger (#673), the same way.
+	void seedFlowCalibration(core).catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns
 	// the decision; the shell feeds it the setting, DOM activity (pointer,
 	// keyboard, the tab turning visible), the link state and a 30 s tick

@@ -4938,6 +4938,12 @@ export interface LocalState {
 	common: CommonSettings;
 	visualizerPrefs: VisualizerSyncPrefs;
 	totalLitres: number;
+	/**
+	 * Rows in the device's flow-calibration ledger (#673): an empty one
+	 * takes the backup's on a merge. `None` (not reported) keeps the
+	 * device's on a merge.
+	 */
+	flowCalibrationRows?: number;
 	activeBeanId?: string;
 	/** The device's active-grinder pointer (#488). */
 	activeGrinderId?: string;
@@ -5982,6 +5988,11 @@ export interface RestorePlan {
 	settings: SettingsPlan;
 	maintenance: PlanAction;
 	visualizerPrefs: PlanAction;
+	/**
+	 * The flow-calibration ledger (#673): the backup's replaces the device's
+	 * on Replace, or on a merge into an empty one.
+	 */
+	flowCalibration: PlanAction;
 	profileMeta: ProfileMetaPlan;
 	recipeMeta: RecipeMetaPlan;
 	/** Replace clears an active bean the backup doesn't have. */

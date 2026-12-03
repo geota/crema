@@ -788,6 +788,17 @@ export interface CremaCore {
 	 */
 	loadSawModelJson(json: string | null): Promise<SawModelLoad>;
 	/**
+	 * The flow-calibration ledger (#673) as a JSON blob — persisted by the
+	 * shell after each completed shot, carried in backups, and re-seeded at
+	 * startup via {@link loadFlowCalibrationJson}. Never written to the DE1.
+	 */
+	flowCalibrationJson(): Promise<string>;
+	/**
+	 * Seed the flow-calibration ledger from its persisted blob (`null` when
+	 * nothing is stored), with the same verdicts as {@link loadSawModelJson}.
+	 */
+	loadFlowCalibrationJson(json: string | null): Promise<SawModelLoad>;
+	/**
 	 * Run the pure shot-quality analysis (the Decenza port —
 	 * `de1_domain::shot_quality::analyze_shot`) over a stored shot's
 	 * series. Stateless: a pure function of `input`, untouched by the
@@ -1493,6 +1504,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async loadSawModelJson(json) {
 			return JSON.parse(bridge.load_saw_model_json(json)) as SawModelLoad;
+		},
+		async flowCalibrationJson() {
+			return bridge.flow_calibration_json();
+		},
+		async loadFlowCalibrationJson(json) {
+			return JSON.parse(bridge.load_flow_calibration_json(json)) as SawModelLoad;
 		},
 		async analyzeShotQuality(input) {
 			// The bridge returns `Result<String, String>`; wasm-bindgen

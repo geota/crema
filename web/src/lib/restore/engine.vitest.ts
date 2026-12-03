@@ -1042,3 +1042,25 @@ describe('nothing to back up', () => {
 		expect(await buildBackupJsonl()).not.toBeNull();
 	});
 });
+
+describe('the flow-calibration ledger (#673)', () => {
+	const LEDGER = { machines: { '1790': { rows: [{ shotId: 'shot:1' }], nextSeq: 1, checks: {} } } };
+
+	it('rides a backup and lands on an empty device, never over a merge with rows', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		localStorage.setItem('crema.flow-calibration.v1', JSON.stringify(LEDGER));
+		const built = (await buildBackupJsonl())!;
+		expect(built.jsonl).toContain('"kind":"flowCalibration"');
+		resetAll();
+		const prepared = prepareBackup(built.jsonl, 'test backup');
+		const out = await runRestore(prepared, 'merge', {}, deps(new FakeLocks()));
+		expect(out.kind).toBe('done');
+		expect(JSON.parse(localStorage.getItem('crema.flow-calibration.v1')!)).toEqual(LEDGER);
+
+		// A device with its own rows keeps them on a merge.
+		const mine = { machines: { '7': { rows: [{ shotId: 'mine' }], nextSeq: 1, checks: {} } } };
+		localStorage.setItem('crema.flow-calibration.v1', JSON.stringify(mine));
+		await runRestore(prepareBackup(built.jsonl, 'again'), 'merge', {}, deps(new FakeLocks()));
+		expect(JSON.parse(localStorage.getItem('crema.flow-calibration.v1')!)).toEqual(mine);
+	});
+});
