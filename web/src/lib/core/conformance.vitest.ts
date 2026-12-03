@@ -18,6 +18,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	autoBackupDueJson,
+	backupReminderDueJson,
 	beanListViewJson,
 	dialInFromShotJson,
 	listSortKeysJson,
@@ -37,7 +39,9 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	dial_in_from_shot: dialInFromShotJson,
 	bean_list_view: beanListViewJson,
 	roaster_list_view: roasterListViewJson,
-	list_sort_keys: listSortKeysJson
+	list_sort_keys: listSortKeysJson,
+	backup_reminder_due: backupReminderDueJson,
+	auto_backup_due: autoBackupDueJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

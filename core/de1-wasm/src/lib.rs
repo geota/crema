@@ -911,6 +911,26 @@ pub fn profile_load_verdict_json(input_json: &str) -> Result<String, String> {
     de1_domain::profile_load_verdict_json(input_json)
 }
 
+/// Whether the backup reminder shows (#619): a `BackupReminderInput` JSON in,
+/// a JSON boolean out. See `de1_domain::backup_reminder_due`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `nowMs`.
+#[wasm_bindgen(js_name = backupReminderDueJson)]
+pub fn backup_reminder_due_json(input_json: &str) -> Result<String, String> {
+    de1_domain::backup_reminder_due_json(input_json)
+}
+
+/// Whether the automatic Drive copy is due (#619): an `AutoBackupDueInput`
+/// JSON in, a JSON boolean out. See `de1_domain::auto_backup_due`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `nowMs` or `weekly`.
+#[wasm_bindgen(js_name = autoBackupDueJson)]
+pub fn auto_backup_due_json(input_json: &str) -> Result<String, String> {
+    de1_domain::auto_backup_due_json(input_json)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
 ///
