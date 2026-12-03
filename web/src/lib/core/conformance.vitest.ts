@@ -20,6 +20,7 @@ import { join, resolve } from 'node:path';
 import {
 	autoBackupDueJson,
 	backupReminderDueJson,
+	bagPromptShowsJson,
 	beanListViewJson,
 	dialInFromShotJson,
 	listSortKeysJson,
@@ -41,7 +42,8 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	roaster_list_view: roasterListViewJson,
 	list_sort_keys: listSortKeysJson,
 	backup_reminder_due: backupReminderDueJson,
-	auto_backup_due: autoBackupDueJson
+	auto_backup_due: autoBackupDueJson,
+	bag_prompt_shows: bagPromptShowsJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

@@ -1097,14 +1097,12 @@ fn a_load_set_down_in_preheat_moves_the_zero() {
                         heating_ms,
                         &[(at, Op::Scale(ScaleMode::StepUp { grams }))],
                     );
-                    // Rule (b): a level that settles inside the empty cup's
-                    // range (up to 5 g) keeps the zero, so a load that light
-                    // reads as coffee and stops the shot up to its weight
-                    // early, inside I13's 6 g.
-                    let early = if grams <= 5.0 { grams } else { 0.0 };
+                    // Rule (b) keeps the zero only for a level that settles
+                    // no higher than before the step: a load as light as
+                    // 4.5 g, inside the empty cup's range, still moves it.
                     let cup = world.true_cup_g();
                     assert!(
-                        (33.0 - early..40.0).contains(&cup),
+                        (33.0..40.0).contains(&cup),
                         "{name}: stopped at a true {cup} g"
                     );
                 }
@@ -2125,6 +2123,75 @@ fn a_load_in_a_stall_across_an_auto_tare_off_open_is_judged() {
             assert!((33.0..39.0).contains(cup), "{name}: a true {cup} g");
         } else {
             assert!(weight.is_none(), "{name}: {:?}", world.stops);
+        }
+    }
+}
+
+/// CI's model job on #698 (a new seed, 2026-12-03; not a regression: the
+/// same at v0.11.0). A 5 g load set down on the still-empty cup 9.2 s into a
+/// 36 g espresso with 50 ml of headspace, then a re-zero once coffee reaches
+/// the cup. The load settled at 5 g, inside the empty cup's range, so rule (b)
+/// took it for a load leaving and kept the zero: the 5 g read as coffee. The
+/// gate opened on it, the re-zero refused weight, and the estimate, counting
+/// from a `last` 5 g heavy and short by its lead, stopped the shot at a true
+/// 29.8 g (I13). With no re-zero the weight leg stopped at a true 30.0 g, on
+/// I13's edge. Rule (b) now keeps the zero only for a level that settles no
+/// higher than before the step, so the load moves the zero. The seed's
+/// re-zero then lands before the gate, while coffee flows, and leaves the shot
+/// to the backstop, as the same re-zero does with no load (§3.5); one after
+/// the gate hands the stop to the estimate, on target.
+#[test]
+fn a_light_load_on_the_empty_cup_moves_the_zero() {
+    // (re-zero this long after the load, the stop it gets)
+    let runs = [
+        (Some(18_900), StopReason::Volume),
+        (None, StopReason::Weight),
+        (Some(21_000), StopReason::EstimatedWeight),
+    ];
+    for (rezero, expected) in runs {
+        let mut ops = vec![
+            Op::GroupHead(MachineState::Espresso),
+            Op::Advance { ms: 9_200 },
+            Op::Scale(ScaleMode::StepUp { grams: 5.0 }),
+            Op::Advance {
+                ms: rezero.unwrap_or(18_900),
+            },
+        ];
+        if rezero.is_some() {
+            ops.push(Op::Scale(ScaleMode::Rezero));
+        }
+        ops.push(Op::Advance { ms: 100 });
+        let case = Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::None,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1_000,
+            },
+            headspace_ml: 50.0,
+            lane_timeout_ms: 5_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 200,
+            ops,
+        };
+        let world = run(&case);
+        assert!(
+            world.violations.is_empty(),
+            "{rezero:?}: {:?}",
+            world.violations
+        );
+        let (reason, grams) = world.stops[0];
+        assert_eq!(reason, expected, "{rezero:?}");
+        if reason != StopReason::Volume {
+            assert!(
+                (33.0..40.0).contains(&grams),
+                "{rezero:?}: stopped at a true {grams} g"
+            );
         }
     }
 }

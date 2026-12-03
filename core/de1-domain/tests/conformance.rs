@@ -56,6 +56,7 @@ fn dispatch(func: &str) -> Option<Bridge> {
         "dial_in_from_shot" => de1_domain::dial_in_from_shot_json,
         "backup_reminder_due" => de1_domain::backup_reminder_due_json,
         "auto_backup_due" => de1_domain::auto_backup_due_json,
+        "bag_prompt_shows" => de1_domain::bag_prompt_shows_json,
         "bean_list_view" => de1_domain::bean_list_view_json,
         "roaster_list_view" => de1_domain::roaster_list_view_json,
         "list_sort_keys" => de1_domain::list_sort_keys_json,

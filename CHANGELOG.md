@@ -70,6 +70,12 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The empty-bag question waits out a run on the web** — when a shot empties
+  a bag, "Archive this bag?" no longer vanishes if a shot starts from the
+  machine's button while it's open: it waits while a shot, steam, hot water or
+  a flush runs and comes back once the machine is free. Taps in its first
+  0.6 s are ignored, so a finger still on the screen can't archive the bag.
+  Android already worked this way; both now read one rule.
 - **"Start from this shot" never changes Settings** — History › a shot ›
   "Start from this shot" (and Brew's dial-in card) now restores the same
   things on Android and web, from one plan in the core: the bag, grinder and

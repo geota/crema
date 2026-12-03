@@ -1126,6 +1126,23 @@ pub fn auto_backup_due_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::auto_backup_due_json(&input_json).map_err(crema_err)
 }
 
+/// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
+/// JSON in, a JSON boolean out; it waits while a shot, steam, hot water or a
+/// flush runs. See [`de1_domain::bag_prompt_shows`].
+///
+/// # Errors
+/// On malformed input, or one missing a flag.
+#[uniffi::export]
+pub fn bag_prompt_shows_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::bag_prompt_shows_json(&input_json).map_err(crema_err)
+}
+
+/// How long a new empty-bag prompt ignores taps, ms (#620).
+#[uniffi::export]
+pub fn bag_prompt_arm_ms() -> u32 {
+    de1_domain::PROMPT_ARM_MS
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
 /// the grind, the next-shot overrides and the message. Never a global
