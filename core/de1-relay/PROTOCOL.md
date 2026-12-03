@@ -285,7 +285,8 @@ handshake that needs them is built.
 
 Not wiped, and accepted (an attacker who can read process memory is out of scope):
 - snow's internal copies: its static and ephemeral private keys, the psk and chaining key in `HandshakeState`,
-  the CipherState keys (snow 0.10 has no zeroization);
+  the CipherState keys, and the handshake cipher key's rollback copy (snow 0.10.3 keeps one for error
+  rollback; snow 0.10 has no zeroization);
 - `spake2`'s copy of the password and its scalars;
 - the ChaCha20 generator states (`rand_chacha` 0.3 has no zeroize support; they hold derived stream keys, never
   a seed, and are dropped after use);

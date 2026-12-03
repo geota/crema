@@ -55,6 +55,8 @@ data class MainUiState(
     val restoreReport: RestoreReportUi? = null,
     /** A restore a kill left part-way, by its backup's name: the notice with Dismiss. */
     val interruptedRestore: String? = null,
+    /** A de1app settings.tdb import waiting on the user's yes (#656). */
+    val de1appImport: coffee.crema.settings.De1appImportReview.Changes? = null,
     /** Raw machine-state name (e.g. `"Espresso"`) for `==` comparisons, or null. */
     val machineStateName: MachineState? = null,
     /** Raw machine-substate name (e.g. `"Pouring"`), or null. */

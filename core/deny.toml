@@ -20,36 +20,43 @@ ignore = [
     # de1-ffi -> uniffi_bindgen -> askama_derive 0.16 (uniffi 0.33 keeps it).
     # It is not in the de1-relay tree and is not linked into anything shipped.
     { id = "RUSTSEC-2026-0374", reason = "basic-toml (unmaintained, no safe upgrade) is a build-time dependency of uniffi_bindgen via askama in de1-ffi; it is not in the de1-relay tree and never ships" },
-    # curve25519-dalek 4.1.3 (de1-relay, snow, spake2): the bug is only in the
-    # AVX-512 backend. On 4.0.0-4.1.3 that backend exists only on a nightly
-    # compiler running on an AVX-512 CPU. Every shipped build uses stable 1.95.0
-    # (ci.yml, release workflows) and nothing sets curve25519_dalek_backend.
-    # Only the nightly fuzz job, which never ships, is on nightly. The fix is in
-    # 5.x, which snow 0.10 and spake2 0.4 do not allow (^4.1.3). Remove this
-    # when they do.
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug; on 4.1.3 that backend needs nightly + AVX-512, and every shipped build is stable; the 5.x fix is blocked by snow 0.10 and spake2 0.4" },
+    # curve25519-dalek AVX-512 backend bug (affected 1.1.0-5.0.x, fixed in
+    # 5.1.0). The ignore is meant only for 4.1.3 (de1-relay, spake2): on 4.x
+    # that backend exists only on a nightly compiler running on an AVX-512 CPU.
+    # Every shipped build uses stable 1.95.0 (ci.yml, release workflows) and
+    # nothing sets curve25519_dalek_backend. Only the nightly fuzz job, which
+    # never ships, is on nightly. 5.0.x turns AVX-512 on with stable >= 1.89, so
+    # the ignore doesn't hold there: [bans] denies 5.0.x and older than 4.1.3,
+    # which leaves 4.1.3+ on 4.x (covered by this ignore) and 5.1+ (patched;
+    # snow 0.10.3 is on 5.1.0). Remove this when spake2 allows 5.1 (it requires
+    # ^4.1.3).
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug; covers 4.x only (5.0.x is banned, 5.1+ is patched): on 4.x that backend needs nightly + AVX-512, and every shipped build is stable; spake2 0.4 blocks 5.1" },
 ]
 
 [bans]
-# sha2 0.10 (snow, spake2, de1-relay) and 0.11 (the rest) coexist until snow
-# 0.11 ships (spec §2.2).
+# sha2 0.10 (spake2, de1-relay) and 0.11 (snow 0.10.3 and the rest) coexist, as
+# do curve25519-dalek 4.1 (spake2, de1-relay) and 5.1 (snow), until spake2
+# moves (spec §2.2).
 multiple-versions = "allow"
 wildcards = "allow"
 deny = [
-    # Nothing under de1-relay may draw OS entropy (§2.11). snow's `std` feature
-    # lists "getrandom/std" and "ring/std" without `?`, so enabling it pulls in
-    # both; spake2's default `getrandom` feature pulls in rand_core's OsRng.
+    # Nothing under de1-relay may draw OS entropy (§2.11). snow's
+    # `use-getrandom` (in its default features) and `ring-resolver` features
+    # pull in getrandom and ring (0.10.3's `std` only forwards to them with
+    # `?`, but stays off too: [[bans.features]] below); spake2's default
+    # `getrandom` feature pulls in rand_core's OsRng.
     # Only these crates may depend on getrandom directly: the two bridges, which
     # draw each relay seed from the OS (spec §2.11), and the existing uuid and
     # tempfile. de1-relay itself never may.
     { crate = "getrandom", wrappers = ["de1-ffi", "de1-wasm", "uuid", "tempfile"], reason = "de1-relay draws no ambient entropy; the bridges inject seeds" },
-    { crate = "ring", reason = "snow's ring resolver and `std` feature must stay off" },
+    { crate = "ring", reason = "snow's ring-resolver/ring-accelerated features must stay off" },
     # Exact pins: any other resolved version needs the upstream diff read first.
-    { crate = "snow:<0.10.0", reason = "pinned to =0.10.0 (spec §2.2)" },
-    { crate = "snow:>0.10.0", reason = "pinned to =0.10.0 (spec §2.2)" },
+    { crate = "snow:<0.10.3", reason = "pinned to =0.10.3 (spec §2.2; 0.10.3 fixes RUSTSEC-2026-0626)" },
+    { crate = "snow:>0.10.3", reason = "pinned to =0.10.3 (spec §2.2; 0.10.3 fixes RUSTSEC-2026-0626)" },
     { crate = "spake2:<0.4.0", reason = "pinned to =0.4.0 (spec §2.2)" },
     { crate = "spake2:>0.4.0", reason = "pinned to =0.4.0 (spec §2.2)" },
     { crate = "curve25519-dalek:<4.1.3", reason = "RUSTSEC-2024-0344 is fixed in 4.1.3" },
+    { crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "RUSTSEC-2026-0620: 5.0.x enables the buggy AVX-512 backend on stable >= 1.89, outside the 4.x-only ignore" },
     # The history store's wasm SQLite and its OPFS VFS (#310 SPEC §1, N10):
     # exact pins, and `rsqlite-vfs`, the VFS layer both build on, with them.
     { crate = "sqlite-wasm-rs:<0.6.3", reason = "pinned to =0.6.3 (#310 N10)" },

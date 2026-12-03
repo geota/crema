@@ -6409,6 +6409,34 @@ data class SeriesPoint (
 	val v: Double
 )
 
+/// One setting the import changes.
+@Serializable
+data class SettingsImportChange (
+	/// The `CommonSettings` field, camelCase (`qcSteamTempC`).
+	val key: String,
+	/// The Settings label (`Steam temperature`).
+	val label: String,
+	/// The current value, in the user's units (`148 °C`).
+	val from: String,
+	/// The imported value, in the user's units.
+	val to: String
+)
+
+/// What importing a `settings.tdb` would do.
+@Serializable
+data class SettingsImportPlan (
+	/// The settings after the import: the current ones with the changed
+	/// fields applied, sanitized. Saved only when the user confirms.
+	val common: CommonSettings,
+	/// The settings that change, in Settings order.
+	val changes: List<SettingsImportChange>,
+	/// Labels of settings in the file that Crema already has at the same
+	/// value.
+	val unchanged: List<String>,
+	/// Labels of settings in the file that no Crema setting takes.
+	val skipped: List<String>
+)
+
 /// What "Restore defaults" leaves: every common setting back to the default
 /// bundle except the facts about the user's setup it keeps: the weight unit
 /// (it matches their scale), the mains line frequency, and the pre-#488

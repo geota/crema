@@ -38,13 +38,15 @@ pub struct ImportedDe1AppSettings {
     pub wake_hour: Option<u8>,
     /// Wake minute (0–59), derived from `scheduler_wake` seconds.
     pub wake_minute: Option<u8>,
-    /// Minutes to keep the machine awake after the wake time,
-    /// derived from `scheduler_sleep − scheduler_wake` (wrapped at
-    /// 24 h if sleep is the next day).
+    /// The enforced-awake window that starts at the wake time, minutes:
+    /// `scheduler_sleep − scheduler_wake` in whole minutes, as de1app's
+    /// Bengle push counts it (`int(seconds / 60)`, `de1_comms.tcl:1533-1534`),
+    /// wrapped at 24 h if sleep is the next day.
     pub keep_awake_minutes: Option<u32>,
     /// The wake schedule above as Crema's [`MachineSchedule`]
-    /// ([`schedule_from_de1app`]): a daily wake kept until the sleep time, and
-    /// a daily sleep. `None` when the file had no wake time.
+    /// ([`schedule_from_de1app`]): a daily wake that keeps the machine awake
+    /// for the window, and no sleep time (de1app's `scheduler_sleep` only
+    /// ends the window). `None` when the file had no wake time.
     ///
     /// [`MachineSchedule`]: crate::wake_schedule::MachineSchedule
     /// [`schedule_from_de1app`]: crate::wake_schedule::schedule_from_de1app
@@ -54,8 +56,10 @@ pub struct ImportedDe1AppSettings {
     /// `keep_scale_on` — whether the scale should stay awake while
     /// the DE1 is idle.
     pub keep_scale_on: Option<bool>,
-    /// `screen_saver_delay` minutes, snapped to one of
-    /// `[0, 15, 30, 45, 60, 90, 120, 180]` per reaprime's UI.
+    /// `screen_saver_delay`, minutes: de1app sleeps the machine this long
+    /// after the last activity, `0` never (`gui.tcl:882-888`). As stored,
+    /// rounded; the import plan snaps it to a Settings choice. `None` when
+    /// missing or negative.
     pub sleep_timeout_minutes: Option<u32>,
     /// `smart_battery_charging` mode: `0` disabled, `1` longevity,
     /// `2` high-availability. Unknown / missing → `None`.
@@ -160,20 +164,22 @@ pub fn import_settings_tdb(content: &str) -> Result<ImportedDe1AppSettings, Impo
 
     let keep_awake_minutes = match (wake_seconds, sleep_seconds) {
         (Some(wake), Some(sleep)) => {
-            // Wrap at 24 h when sleep is the next day. Reduce first: the
-            // fields parse as arbitrary u32, and a corrupt value near
-            // u32::MAX would overflow `sleep + day` (review #31).
-            let day = 86_400u32;
-            let (wake, sleep) = (wake % day, sleep % day);
-            let diff = (sleep + day - wake) % day;
-            Some(diff / 60)
+            // Whole minutes first, as de1app's Bengle push does
+            // (`int(seconds / 60)`, `de1_comms.tcl:1533-1534`), then wrap at
+            // 24 h when sleep is the next day. Reduce first: the fields parse
+            // as arbitrary u32, and a corrupt value near u32::MAX would
+            // overflow `sleep + day` (review #31).
+            let day = 1_440u32;
+            let (wake, sleep) = (wake % 86_400 / 60, sleep % 86_400 / 60);
+            Some((sleep + day - wake) % day)
         }
         _ => None,
     };
 
     let sleep_timeout_minutes = dict
         .get_f32("screen_saver_delay")
-        .map(|m| snap_to_sleep_option(round_clamped_i32(m)));
+        .map(round_clamped_i32)
+        .and_then(|m| u32::try_from(m).ok());
 
     let wake_schedule_enabled = parse_bool(&dict, "scheduler_enable");
     Ok(ImportedDe1AppSettings {
@@ -271,22 +277,6 @@ fn round_clamped_i32(v: f32) -> i32 {
     v.round().clamp(-LIMIT, LIMIT) as i32
 }
 
-/// Snap the imported screen-saver timeout to one of the discrete
-/// values Crema's UI ships, matching reaprime's behaviour.
-fn snap_to_sleep_option(minutes: i32) -> u32 {
-    const OPTIONS: [i32; 8] = [0, 15, 30, 45, 60, 90, 120, 180];
-    let mut closest = OPTIONS[0];
-    let mut best = (minutes - closest).abs();
-    for &opt in &OPTIONS[1..] {
-        let diff = (minutes - opt).abs();
-        if diff < best {
-            best = diff;
-            closest = opt;
-        }
-    }
-    u32::try_from(closest).unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,7 +306,24 @@ mod tests {
             ),
             (7, 5, Some(720))
         );
-        assert_eq!((m.sleeps[0].hour, m.sleeps[0].minute), (19, 5));
+        assert!(m.sleeps.is_empty(), "scheduler_sleep is not a sleep time");
+    }
+
+    /// de1app counts the window in whole minutes (`de1_comms.tcl:1533-1534`):
+    /// a wake at 07:05:30 and a sleep at 19:05:00 are 720 minutes, not 719.
+    #[test]
+    fn the_window_is_counted_in_whole_minutes() {
+        let r = import_settings_tdb("scheduler_wake 25530\nscheduler_sleep 68700\n").unwrap();
+        assert_eq!((r.wake_hour, r.wake_minute), (Some(7), Some(5)));
+        assert_eq!(r.keep_awake_minutes, Some(720));
+        let w = &r.machine_schedule.unwrap().wakes[0];
+        assert_eq!(
+            (w.keep_awake_min, w.sleep_after_use_min, w.sleep_cap_min),
+            (Some(720), Some(720), Some(720))
+        );
+        // A corrupt value near u32::MAX doesn't overflow.
+        let r = import_settings_tdb("scheduler_wake 4294967295\nscheduler_sleep 0\n").unwrap();
+        assert!(r.keep_awake_minutes.is_some_and(|m| m < 1440));
     }
 
     #[test]
@@ -338,26 +345,16 @@ mod tests {
         assert_eq!(r.sleep_timeout_minutes, Some(30));
     }
 
+    /// The screen-saver delay comes through as stored: de1app's `0` is
+    /// "never" and `2` is two minutes (`gui.tcl:886-888`), so snapping it
+    /// here could turn a short delay into never. The plan snaps it.
     #[test]
-    fn screen_saver_snaps_to_nearest_option() {
-        assert_eq!(
-            import_settings_tdb("screen_saver_delay 2\n")
-                .unwrap()
-                .sleep_timeout_minutes,
-            Some(0)
-        );
-        assert_eq!(
-            import_settings_tdb("screen_saver_delay 10\n")
-                .unwrap()
-                .sleep_timeout_minutes,
-            Some(15)
-        );
-        assert_eq!(
-            import_settings_tdb("screen_saver_delay 100\n")
-                .unwrap()
-                .sleep_timeout_minutes,
-            Some(90)
-        );
+    fn screen_saver_delay_is_kept_as_stored() {
+        let minutes = |s: &str| import_settings_tdb(s).unwrap().sleep_timeout_minutes;
+        assert_eq!(minutes("screen_saver_delay 0\n"), Some(0));
+        assert_eq!(minutes("screen_saver_delay 2\n"), Some(2));
+        assert_eq!(minutes("screen_saver_delay 100\n"), Some(100));
+        assert_eq!(minutes("screen_saver_delay -5\n"), None);
     }
 
     #[test]

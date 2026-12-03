@@ -55,7 +55,7 @@ fn dependency_tree_has_no_getrandom() {
         );
         let tree = String::from_utf8(out.stdout).unwrap();
         assert!(
-            tree.contains("snow v0.10.0") && tree.contains("spake2 v0.4.0"),
+            tree.contains("snow v0.10.3") && tree.contains("spake2 v0.4.0"),
             "{tree}"
         );
         for line in tree.lines() {
