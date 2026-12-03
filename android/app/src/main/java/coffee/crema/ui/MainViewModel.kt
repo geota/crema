@@ -53,6 +53,7 @@ import coffee.crema.visualizer.VisualizerClient
 import coffee.crema.visualizer.VisualizerStore
 import coffee.crema.visualizer.VisualizerSync
 import coffee.crema.settings.SettingsStore
+import coffee.crema.settings.FlowCalibrationStore
 import coffee.crema.settings.SawModelStore
 import coffee.crema.ble.BleScanner
 import coffee.crema.ble.BleSessionRecorder
@@ -127,6 +128,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The Rust core, behind the UniFFI bridge. */
     private val bridge: CremaBridge = CremaBridge()
+
+    /** Test seam: the core bridge, to look at core-held state (the flow-calibration ledger). */
+    @get:androidx.annotation.VisibleForTesting
+    internal val bridgeForTest: CremaBridge get() = bridge
 
 
     /**
@@ -304,6 +309,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Learned SAW drip-model persistence — an opaque core-owned JSON blob. */
     private val sawModelStore = SawModelStore(app)
+    private val flowCalibrationStore = FlowCalibrationStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
     private val maintenance: MaintenanceController = MaintenanceController(
         lane = lane,
@@ -509,7 +515,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { sawModelStore.save(bridge.sawModelJson()) }
                 .onFailure { appendLog("SAW model save failed: ${it.message}") }
         },
+        persistFlowCalibration = {
+            runCatching { flowCalibrationStore.save(bridge.flowCalibrationJson()) }
+                .onFailure { appendLog("Flow calibration save failed: ${it.message}") }
+        },
         setActiveProfile = { setActiveProfile(it) },
+        pushActiveProfile = { session.pushStopTargets(effectiveState()) },
         resetBrewParams = { resetBrewParams() },
         restoreBrewParams = { p -> quickAdjustBrew(p.dose, p.yieldOut, p.brewTemp, p.preinf) },
         onProfileCleared = {
@@ -694,7 +705,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         override fun configReady(): Boolean = settings.loaded
         // A remote's profile pick while this hub runs a shot or a guided
         // brew (brew-modes §4): the lock's note, else null.
-        override fun profilePickLock(): String? = _ui.value.brewPickLock()?.note
+        // A peer's profile pick asks the same verdict as a local load (#650).
+        override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
     }
 
     /**
@@ -1448,6 +1460,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     restoreRecipes = { r, m, d, h -> guided.restoreRecipes(r, m, d, h) },
                     restoreSettings = { p -> restoreSettingsNow(p) },
                     restoreMaintenance = { m -> maintenance.restoreNow(m) },
+                    flowCalibrationRows = {
+                        runCatching { FlowCalibrationStore.rowCount(bridge.flowCalibrationJson()) }.getOrNull()
+                    },
+                    restoreFlowCalibration = { blob ->
+                        runCatching {
+                            flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
+                            flowCalibrationStore.save(bridge.flowCalibrationJson())
+                        }.isSuccess
+                    },
                 ),
             ),
             restoreMarker,
@@ -1626,6 +1647,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A corrupt blob is quarantined, not lost (SawModelStore.seed).
             runCatching { sawModelStore.seed(bridge::loadSawModelJson, ::appendLog) }
                 .onFailure { appendLog("SAW model seed failed: ${it.message}") }
+            // The flow-calibration ledger (#673), the same way.
+            runCatching { flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog) }
+                .onFailure { appendLog("Flow calibration seed failed: ${it.message}") }
             library.loadProfileMeta()
             library.loadCustomProfiles()
             // Seed the core's stop targets from the profile just restored.
@@ -1823,14 +1847,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The Save [seq]'s Undo message went: the save stands. */
     fun consumeQuickSaveUndo(seq: Long) = library.consumeQuickSaveUndo(seq)
 
-    /** Open an existing saved (custom) profile in the editor. */
-    fun startEditProfile(id: String) = library.startEditProfile(id)
+    /** Open an existing saved (custom) profile in the editor, from [origin] (#646). */
+    fun startEditProfile(id: String, origin: coffee.crema.core.SaveOrigin) = library.startEditProfile(id, origin)
 
-    /** Begin a brand-new custom profile draft seeded from the brew defaults. */
-    fun startNewProfile() = library.startNewProfile()
+    /** Begin a brand-new custom profile draft seeded from the brew defaults, from [origin] (#646). */
+    fun startNewProfile(origin: coffee.crema.core.SaveOrigin) = library.startNewProfile(origin)
 
-    /** Duplicate any profile into a fresh custom draft and open the editor. */
-    fun duplicateProfile(id: String) = library.duplicateProfile(id)
+    /** Duplicate any profile into a fresh custom draft and open the editor, from [origin] (#646). */
+    fun duplicateProfile(id: String, origin: coffee.crema.core.SaveOrigin) = library.duplicateProfile(id, origin)
+
+    /** The editor's own Duplicate: the copy keeps where the editor was opened from. */
+    fun duplicateInEditor(id: String) = library.duplicateProfile(id, library.editorOrigin)
+
+    /**
+     * An explicit profile load (Profiles "Load", History "Load profile only",
+     * "Load now"; #650): refused with the pick lock's note while a shot or a
+     * guided brew holds the profile, as Brew's picker is (the core's
+     * `profile_load_verdict`). True when the load went ahead.
+     */
+    fun loadProfile(id: String): Boolean {
+        val verdict = effectiveState().profileLoadVerdict()
+        if (!verdict.load) {
+            verdict.message?.let { notifyUser(it) }
+            return false
+        }
+        setActiveProfile(id)
+        return true
+    }
+
+    /** "Load now" on the saved-profile message [seq]: the verdict-checked load. */
+    fun loadNow(seq: Long) {
+        val offer = _ui.value.loadNowOffer?.takeIf { it.seq == seq } ?: return
+        _ui.update { it.copy(loadNowOffer = null) }
+        loadProfile(offer.profileId)
+    }
+
+    /** The "Load now" message [seq] went without its action. */
+    fun consumeLoadNowOffer(seq: Long) {
+        _ui.update { st -> if (st.loadNowOffer?.seq == seq) st.copy(loadNowOffer = null) else st }
+    }
 
     /** Save the editor's non-curve edits (upsert into the custom store). */
     fun saveProfile(
@@ -2581,51 +2636,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * [coffee.crema.history.StoredShot]), so the profile's own recipe
      * covers whatever the shot didn't record.
      */
+    /**
+     * "Start from this shot" (#610): the core's plan says what the shot sets up
+     * (bag, grinder, profile, grind, and the dose, yield, brew temperature and
+     * pre-infusion as next-shot overrides) and Brew carries it out. Never a
+     * global setting: a different stop-on-weight or auto-tare is a notice in
+     * the message. While a shot (or its start) or a guided brew runs, nothing
+     * applies and the message is the lock's note.
+     */
     fun startFromShot(id: String) {
         // What's on screen: on a remote, the hub's bean and profile.
         val st = effectiveState()
         // History isn't relayed: the row is this device's, from its store (#310 A3b).
         val shot = library.findShot(id) ?: return
-        // 1. The bag.
-        shot.bean?.beanId?.let { bid ->
-            val bean = st.beans.firstOrNull { it.id == bid }
-            if (bean != null && bean.archivedAt == null && st.activeBeanId != bid) {
-                setActiveBean(bid)
-            }
-        }
-        // 2. The profile — by name; a renamed/deleted one degrades to "the rest".
-        val match = shot.profileName?.let { n ->
-            st.profiles.firstOrNull { it.name.equals(n, ignoreCase = true) }
-        }
-        if (match != null) setActiveProfile(match.id)
-        // 3. Brew's grind: the shot's own (falling back to its bag snapshot's
-        //    reference setting), as text (#488 round 2), then dose/yield over
-        //    the loaded recipe. A remote relays it as text too ("2.1.3").
-        shot.effectiveGrindSetting?.takeIf { it.isNotBlank() }?.let { grind ->
-            when {
-                _ui.value.mirror == null -> setGrindDial(grind)
-                else -> machine.execute(MachineCommand.SetGrind(grind))
-            }
-        }
-        if (shot.doseG != null || shot.yieldTargetG != null) {
-            val active = match ?: effectiveState().activeProfile()
-            val dose = shot.doseG?.toDouble() ?: active?.dose?.toDouble() ?: 18.0
-            // The profile's own brew temperature as the core anchors it (its
-            // first step), so the dial-in moves no temperature it didn't record.
-            val anchor = brewDialOf(active?.id?.let { library.profileJson(it) }, json, ::brewTempRange, ::preinfusionDial)?.anchor
-            quickAdjustBrew(
-                dose = dose,
-                yieldOut = shot.yieldTargetG?.toDouble() ?: active?.yieldOut?.toDouble() ?: (dose * 2),
-                brewTemp = shot.brewTempC?.toDouble() ?: anchor ?: active?.brewTemp?.toDouble() ?: 93.0,
-            )
-        }
         val stamp = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
             .format(java.util.Date(shot.completedAtMs))
-        val missing = shot.profileName?.takeIf { match == null }
-        notifyUser(
-            if (missing == null) "Dialed in from the $stamp shot"
-            else "Dialed in from the $stamp shot (profile “$missing” isn’t in your library)",
-        )
+        val plan = dialInPlan(shot.dialInShot(stamp), st.dialInContext())
+        applyDialInPlan(plan, object : DialInSteps {
+            override fun activateBean(id: String) { setActiveBean(id) }
+            override fun activateGrinder(id: String) { setActiveGrinder(id) }
+            override fun loadProfile(id: String) { setActiveProfile(id) }
+            // A remote relays the grind as text too ("2.1.3").
+            override fun setGrind(grind: String) {
+                if (_ui.value.mirror == null) setGrindDial(grind) else machine.execute(MachineCommand.SetGrind(grind))
+            }
+            override fun adjustBrew(overrides: coffee.crema.core.BrewOverrides, profileId: String?) {
+                // AdjustBrew carries every dial: one the shot didn't record keeps
+                // the profile's own (the core drops it as no override).
+                val active = profileId?.let { p -> st.profiles.firstOrNull { it.id == p } } ?: effectiveState().activeProfile()
+                val dose = overrides.dose?.toDouble() ?: active?.dose?.toDouble() ?: 18.0
+                // The profile's own brew temperature as the core anchors it (its first step).
+                val anchor = brewDialOf(active?.id?.let { library.profileJson(it) }, json, ::brewTempRange, ::preinfusionDial)?.anchor
+                quickAdjustBrew(
+                    dose = dose,
+                    yieldOut = overrides.yield?.toDouble() ?: active?.yieldOut?.toDouble() ?: (dose * 2),
+                    brewTemp = overrides.brewTemp?.toDouble() ?: anchor ?: active?.brewTemp?.toDouble() ?: 93.0,
+                    preinf = overrides.preinf?.toDouble(),
+                )
+            }
+            override fun notify(message: String) { notifyUser(message) }
+        })
     }
 
     /** Apply a Quick-Controls brew override (dose/yield/brew-temp). Transient —
@@ -2696,8 +2746,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val name = profileName ?: return
         val match = _ui.value.profiles.firstOrNull { it.name.equals(name, ignoreCase = true) }
             ?: run { notifyUser("Profile \u201c$name\u201d isn\u2019t in your library"); return }
-        setActiveProfile(match.id)
-        notifyUser("Loaded \u201c${match.name}\u201d on Brew")
+        // Refused mid-shot with the lock's note (#650), as Brew's picker is.
+        if (loadProfile(match.id)) notifyUser("Loaded \u201c${match.name}\u201d on Brew")
     }
 
     /** Start steaming. */
@@ -3313,13 +3363,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         context: coffee.crema.core.ButtonContext,
         action: coffee.crema.core.ButtonAction?,
     ) {
-        settings.setScaleButtons(_ui.value.scaleButtons.withAction(model, button, long, context, action))
+        settings.setScaleButtonAction(model, button, long, context, action)
         machineConfig.pushScaleButtons(_ui.value)
     }
 
     /** Scale buttons "Reset to defaults": every entry for [model] cleared. */
     fun resetScaleButtons(model: String) {
-        settings.setScaleButtons(_ui.value.scaleButtons.resetModel(model))
+        settings.resetScaleButtons(model)
         machineConfig.pushScaleButtons(_ui.value)
     }
 
@@ -3656,6 +3706,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val freshMaintenance = maintenance.erase()
         // A fresh stop-at-weight model (null = start learning again).
         lane.post { runCatching { bridge.loadSawModelJson(null) } }
+        // And an empty flow-calibration ledger (#673): the next shot's save
+        // would otherwise write the old rows straight back.
+        lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // Every preference back to its default in memory too (barista name,
         // grinder, units, …): the next persistPrefs would otherwise write the
         // old values straight back.
@@ -3669,6 +3722,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             settings.erase()
             maintenance.eraseStored(freshMaintenance)
             sawModelStore.erase()
+            flowCalibrationStore.erase()
             // Sign-ins are personal data too (review 05 P2-1), and so are the
             // sync logs, settings and cursors (final review 04 P3-3).
             visualizer.eraseAll()

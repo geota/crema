@@ -211,6 +211,9 @@ data class MainUiState(
     /** Non-null while a bag selection's one change (profile, grinder, grind;
      *  review F6) can be undone — MainActivity shows it with "Undo". */
     val bagSelectUndo: UndoNotice? = null,
+    /** Non-null while a saved profile that wasn't loaded can be loaded from
+     *  its message (#646, #611): MainActivity offers "Load now". */
+    val loadNowOffer: LoadNowOffer? = null,
     /** Non-null when an Add grinder named one already owned (#488 follow-up
      *  18): MainActivity offers "Add another" (a second record of the model). */
     val addAnotherOffer: AddAnotherOffer? = null,

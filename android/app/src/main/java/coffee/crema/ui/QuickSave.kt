@@ -21,7 +21,8 @@ import kotlinx.serialization.json.Json
  *    grinder (#488) → the grind to that bag row;
  *  - the recipe dials differ from the profile (a Quick-Controls override) →
  *    a custom profile is updated in place (with Undo, and "Save as new…"),
- *    a built-in is copied under a name the user gives;
+ *    a built-in is copied under a name the user gives, made active unless a
+ *    shot or guided brew holds the pick (`activateCopy`, #611);
  *  - nothing differs → Save is off.
  *
  * On a remote the plan is read from the hub's values on screen, and Save is
@@ -42,6 +43,7 @@ val NO_QUICK_SAVE = QuickSavePlan(
     offersSaveAsNew = false,
     includesGrind = false,
     copyNameSeed = "",
+    activateCopy = false,
 )
 
 /** The Save button's label. */
@@ -67,6 +69,8 @@ internal fun MainUiState.quickSaveInput(): QuickSaveInput {
         recipeOverrides = brewParams?.let {
             BrewOverrides(dose = it.dose.toFloat(), yield = it.yieldOut.toFloat(), brewTemp = it.brewTemp.toFloat(), preinf = it.preinf?.toFloat())
         } ?: BrewOverrides(),
+        // Whether a copy may be made active (#611): the core decides.
+        lock = brewPickLockInput(),
     )
 }
 

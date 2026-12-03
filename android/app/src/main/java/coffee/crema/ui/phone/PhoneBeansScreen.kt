@@ -23,9 +23,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.beans.chipCounts
-import coffee.crema.beans.filterBeanFacets
+import coffee.crema.beans.BeanOrder
+import coffee.crema.beans.RoasterSelections
+import coffee.crema.beans.beanListView
+import coffee.crema.beans.beanSortKeys
+import coffee.crema.beans.beansInOrder
+import coffee.crema.beans.controlKeys
+import coffee.crema.beans.resolve
+import coffee.crema.beans.roasterListView
+import coffee.crema.beans.roasterSortKeys
+import coffee.crema.beans.toggleRegion
 import coffee.crema.beans.includeArchivedApplies
-import coffee.crema.beans.sortFilteredBeans
 import coffee.crema.beans.beanDaysOffRoast
 import coffee.crema.beans.explanatory
 import coffee.crema.beans.forField
@@ -41,7 +49,8 @@ import coffee.crema.core.SearchHit
 import coffee.crema.ui.BeansViewState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.beansListKey
-import coffee.crema.ui.rememberListBool
+import coffee.crema.ui.rememberListOptString
+import coffee.crema.ui.rememberListSort
 import coffee.crema.ui.rememberListMemoryState
 import coffee.crema.ui.rememberListString
 import coffee.crema.ui.roastersListKey
@@ -87,8 +96,15 @@ fun PhoneBeansScreen(
     // migration), which is hoisted the same way.
     var query by rememberListString("beans/query", "")
     var roasterScopeId by beansState::roasterScopeId
-    var sort by rememberListString("beans/sort", "freshest")
-    var sortDesc by rememberListBool("beans/sortDesc", false)
+    // Sort keys, labels and defaults come from the core (#622 / #633), the
+    // same lists web draws.
+    val (sortState, sortDescState) = rememberListSort("beans", beanSortKeys)
+    var sort by sortState
+    var sortDesc by sortDescState
+    val (roasterSortState, roasterSortDescState) = rememberListSort("beans/roasters", roasterSortKeys)
+    var roasterSort by roasterSortState
+    var roasterSortDesc by roasterSortDescState
+    var region by rememberListOptString("beans/roasters/region")
     var menuFor by remember { mutableStateOf<Bean?>(null) }
     var confirmDelete by remember { mutableStateOf<Bean?>(null) }
     var exportSheet by remember { mutableStateOf(false) }
@@ -162,18 +178,21 @@ fun PhoneBeansScreen(
     // while scoped must not leave an empty, chip-less list behind.
     val scopeRoaster = roasterScopeId?.let { id -> ui.roasters.firstOrNull { it.id == id } }
     val scopeId = scopeRoaster?.id
-    // Facets + chip counts from the core (#124): status, include-archived,
-    // roast, tags, the shelf scope and the search compose.
+    // The bag list from the core (#622): the facets (#124: status,
+    // include-archived, roast, tags, the shelf scope and the search compose)
+    // and their chip counts, the sort, the loaded bag and favourites pinned,
+    // relevance first while searching.
     val facets = beansState.facets(scopeId)
-    val facetResult = filterBeanFacets(ui.beans, facets, beanHits)
-    val sortedBeans = sortFilteredBeans(ui.beans, facetResult.ids, beanHits, sort, sortDesc, ui.activeBeanId)
+    val facetResult = beanListView(ui.beans, facets, BeanOrder(sort, sortDesc, ui.activeBeanId, System.currentTimeMillis()), beanHits)
+    val sortedBeans = beansInOrder(ui.beans, facetResult.ids)
     // Back from a roaster's shelf returns to the Roasters directory it came
     // from, rather than leaving the Beans screen.
     BackHandler(enabled = scopeId != null && tab == "bags") { beansState.closeShelf() }
-    val visibleRoasters = coffee.crema.beans.directoryRoasters(ui.roasters, beansState.showDuplicates)
-        .filter { roasterHits.matches(it.id) }
-        .sortedBy { it.name.lowercase() }
-        .let { if (roasterHits.active) it.sortedByDescending { r -> roasterHits.score(r.id) } else it }
+    // The directory from the core (#633): duplicates, region, search, the
+    // sort (bag count first, as on the tablet and web) and the live bag counts.
+    val roasterSelections = RoasterSelections(roasterSort, roasterSortDesc, region, beansState.showDuplicates)
+    val roasterView = roasterListView(ui.roasters, ui.beans, roasterSelections, roasterHits)
+    val visibleRoasters = roasterView.resolve(ui.roasters)
     // Merge suggestions (core rule) — the Roasters tab's "X looks like Y" banners.
     val duplicatePairs = remember(ui.roasters) { vm.roasterDuplicates(ui.roasters) }
     val mergeSuggestions = coffee.crema.beans.mergeSuggestions(duplicatePairs, ui.roasters, ui.beans, beansState.dismissedDuplicates)
@@ -244,17 +263,46 @@ fun PhoneBeansScreen(
                     onSelect = { id -> beansState.onChip(id) },
                     trailing = {
                         CremaSortControl(
-                            keys = listOf(
-                                SortKey("freshest", "Freshest", "clock"),
-                                SortKey("name", "Name", "sort-ascending"),
-                                SortKey("roast", "Roast", "fire"),
-                                SortKey("rating", "Rating", "star"),
-                                SortKey("remaining", "Remaining", "gauge"),
-                            ),
+                            keys = beanSortKeys.controlKeys(),
                             selectedKey = sort,
                             descending = sortDesc,
                             onKeyChange = { sort = it },
                             onToggleDirection = { sortDesc = !sortDesc },
+                        )
+                    },
+                )
+            } else if (ui.roasters.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                // Region chips (from the core's region list), "Show dupes"
+                // when any row is a merged duplicate, and the roaster sort.
+                CremaFilterChipRow(
+                    chips = buildList {
+                        if (roasterView.regions.isNotEmpty()) {
+                            add(FilterChipSpec("region:", "All"))
+                            roasterView.regions.forEach { add(FilterChipSpec("region:$it", it)) }
+                        }
+                        if (hasTaggedDupes) {
+                            add(FilterChipSpec("dupes", if (beansState.showDuplicates) "Hide dupes" else "Show dupes", icon = "link"))
+                        }
+                    },
+                    isSelected = { id ->
+                        when {
+                            id == "dupes" -> beansState.showDuplicates
+                            id == "region:" -> region == null
+                            else -> id == "region:$region"
+                        }
+                    },
+                    onSelect = { id ->
+                        if (id == "dupes") beansState.showDuplicates = !beansState.showDuplicates
+                        else region = toggleRegion(region, id.removePrefix("region:").ifEmpty { null })
+                    },
+                    trailing = {
+                        CremaSortControl(
+                            keys = roasterSortKeys.controlKeys(),
+                            selectedKey = roasterSort,
+                            descending = roasterSortDesc,
+                            onKeyChange = { roasterSort = it },
+                            onToggleDirection = { roasterSortDesc = !roasterSortDesc },
                         )
                     },
                 )
@@ -267,9 +315,9 @@ fun PhoneBeansScreen(
                     sortedBeans.indexOfFirst { it.id == k }.takeIf { it >= 0 }?.plus(1)
                 }
             } else {
-                val lead = 1 + (if (hasTaggedDupes) 1 else 0) + mergeSuggestions.size
-                rememberListMemoryState(roastersListKey(beansState.showDuplicates), visibleRoasters.size) { k ->
-                    visibleRoasters.indexOfFirst { it.id == k }.takeIf { it >= 0 }?.plus(lead)
+                val lead = 1 + mergeSuggestions.size
+                rememberListMemoryState(roastersListKey(roasterSelections), visibleRoasters.size) { k ->
+                    visibleRoasters.indexOfFirst { it.roaster.id == k }.takeIf { it >= 0 }?.plus(lead)
                 }
             }
             LazyColumn(
@@ -311,17 +359,6 @@ fun PhoneBeansScreen(
                         }
                     }
                 } else {
-                    if (hasTaggedDupes) {
-                        item(key = "show-dupes") {
-                            // Surfaces rows tagged as merged duplicates (web "Show dupes").
-                            CremaFilterChip(
-                                label = if (beansState.showDuplicates) "Hide dupes" else "Show dupes",
-                                selected = beansState.showDuplicates,
-                                icon = "link",
-                                onClick = { beansState.showDuplicates = !beansState.showDuplicates },
-                            )
-                        }
-                    }
                     items(mergeSuggestions, key = { "merge:" + it.dupe.id }) { s ->
                         coffee.crema.ui.components.RoasterMergeBanner(
                             suggestion = s,
@@ -329,10 +366,11 @@ fun PhoneBeansScreen(
                             onMerge = { vm.mergeRoaster(s.canonical.id, s.dupe.id) },
                         )
                     }
-                    items(visibleRoasters, key = { it.id }) { roaster ->
+                    items(visibleRoasters, key = { it.roaster.id }) { row ->
+                        val roaster = row.roaster
                         PhoneRoasterRow(
                             roaster = roaster,
-                            bagCountLabel = roasterBagCountLabel(ui.beans, roaster.id),
+                            bagCountLabel = roasterBagCountLabel(row),
                             duplicateOf = roaster.canonicalRoasterId?.let { id -> ui.roasters.firstOrNull { it.id == id }?.name ?: "a removed roaster" },
                             onUnmerge = { vm.unmergeRoaster(roaster.id) },
                             onClick = { beansState.openShelf(roaster.id) },

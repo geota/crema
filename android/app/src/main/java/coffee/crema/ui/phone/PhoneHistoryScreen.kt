@@ -63,6 +63,7 @@ import coffee.crema.ui.rememberListOptString
 import coffee.crema.ui.rememberListString
 import coffee.crema.ui.convertPressure
 import coffee.crema.ui.convertTemp
+import coffee.crema.ui.flowMultiplierLine
 import coffee.crema.ui.pourAverageLine
 import coffee.crema.ui.convertWeight
 import coffee.crema.ui.formatRatio
@@ -944,6 +945,16 @@ private fun PhoneShotDetail(
             pourAverage?.let {
                 Text(
                     "Pour average $it",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+            // The flow multiplier the shot ran with (#673), on shots that recorded it.
+            flowMultiplierLine(shot.flowMultiplier)?.let {
+                Text(
+                    it,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth(),

@@ -39,6 +39,9 @@ pub struct Estimate {
     pub weight: f32,
     /// Robust mass-flow rate, grams per second.
     pub flow: f32,
+    /// When the reading behind it arrived (the caller's monotonic clock):
+    /// how old the estimate is at a later instant.
+    pub at: Duration,
 }
 
 /// Which algorithm a [`FlowEstimator`] uses.
@@ -139,6 +142,11 @@ impl FlowEstimator {
         self.samples[self.samples.len() - 1 - back]
     }
 
+    /// When the newest reading arrived; zero with none.
+    fn newest_at(&self) -> Duration {
+        self.newest().map_or(Duration::ZERO, |(at, _)| at)
+    }
+
     /// Legacy algorithm: median weight, offset-median flow.
     fn offset_median_estimate(&self, latest: f32) -> Estimate {
         let recent = SAMPLES_FOR_ESTIMATE.min(self.samples.len());
@@ -152,6 +160,7 @@ impl FlowEstimator {
         Estimate {
             weight: median(&weights).unwrap_or(latest),
             flow: self.offset_median_flow().unwrap_or(0.0),
+            at: self.newest_at(),
         }
     }
 
@@ -188,6 +197,7 @@ impl FlowEstimator {
             return Estimate {
                 weight: latest,
                 flow: 0.0,
+                at: self.newest_at(),
             };
         }
         let points: Vec<(f64, f32)> = self.samples.iter().map(|&(t, w)| (t as f64, w)).collect();
@@ -212,6 +222,7 @@ impl FlowEstimator {
         Estimate {
             weight: median(&projected).unwrap_or(latest),
             flow,
+            at: self.newest_at(),
         }
     }
 }
@@ -244,6 +255,7 @@ mod tests {
         let mut estimate = Estimate {
             weight: 0.0,
             flow: 0.0,
+            at: Duration::ZERO,
         };
         for k in 0..count {
             estimate = estimator.update(k as f32, ms(k * 100));
@@ -256,6 +268,7 @@ mod tests {
         let mut estimate = Estimate {
             weight: 0.0,
             flow: 0.0,
+            at: Duration::ZERO,
         };
         for k in 0..15u64 {
             let weight = if k == 12 { 1000.0 } else { k as f32 };

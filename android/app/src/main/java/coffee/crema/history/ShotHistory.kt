@@ -168,6 +168,10 @@ data class StoredShot(
      *  scale weighed (core `StoredShot.estimated_yield`). Never the yield:
      *  [yieldG] stays null and no upload sends it. */
     override val estimatedYieldG: Float? = null,
+    /** The DE1's flow-calibration multiplier the shot ran with (core
+     *  `StoredShot.flow_multiplier`, #673): the last verified read-back
+     *  before the shot. Null when unknown and on older shots; never uploaded. */
+    override val flowMultiplier: Float? = null,
     /**
      * Per-shot Visualizer privacy override — `"public" | "unlisted" |
      * "private"`, or null to inherit the Sharing default at upload/patch

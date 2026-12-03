@@ -179,7 +179,7 @@ class ProfileFileCrossShellTest {
     fun `f12b a duplicated profile gets a core UUID v7 id`() {
         val vm = build()
         val builtin = vm.ui.value.profiles.first { it.source != "custom" }
-        vm.duplicateProfile(builtin.id)
+        vm.duplicateProfile(builtin.id, coffee.crema.core.SaveOrigin.Library)
         VmHarness.idle()
         val id = vm.ui.value.editingProfileId!!
         assertTrue(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").matches(id), id)

@@ -275,3 +275,95 @@ describe('ProfileEditor writes nothing before Save (#649)', () => {
 		expect(snapshot()).toBe(before);
 	});
 });
+
+describe('ProfileEditor Save loads by where it was opened (#646, #611)', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	afterEach(async () => {
+		if (component) unmount(component);
+		component = null;
+		document.body.innerHTML = '';
+		const { page } = await import('$app/state');
+		page.url = new URL('http://localhost/');
+		const { getCremaUiState } = await import('#lib/state/ui-state.svelte.js');
+		getCremaUiState().patch({ shotInProgress: false });
+		const { getToasts, dismissToast } = await import('#lib/components/shared/toast.svelte.js');
+		for (const t of getToasts()) dismissToast(t.id);
+	});
+
+	/** Open a new profile from `url`, name it, and Save. The saved profile. */
+	async function saveNewFrom(url: string, name: string) {
+		const { page } = await import('$app/state');
+		page.url = new URL(url);
+		const store = getProfileStore();
+		await store.ensureLoaded();
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		component = mount(WithAppContext, {
+			target,
+			props: { app: null, component: ProfileEditor, props: { mode: 'new' } }
+		});
+		flushSync();
+		await tick();
+		const nameInput = target.querySelector('input.pe-name') as HTMLInputElement | null;
+		expect(nameInput, 'the name field').not.toBeNull();
+		nameInput!.value = name;
+		nameInput!.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		const save = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Save profile') as HTMLButtonElement;
+		save.click();
+		flushSync();
+		await tick();
+		const saved = store.all.find((p) => p.name === name);
+		expect(saved, 'saved').toBeDefined();
+		return saved!;
+	}
+
+	async function loadNowToast(text: string) {
+		const { getToasts } = await import('#lib/components/shared/toast.svelte.js');
+		return getToasts().find((t) => t.message === text && t.action?.label === 'Load now');
+	}
+
+	it('from the library: saved, the active profile unchanged, and Load now loads it', async () => {
+		const store = getProfileStore();
+		await store.ensureLoaded();
+		const before = store.all.find((p) => p.source === 'builtin')!.id;
+		store.setActive(before);
+		const saved = await saveNewFrom('http://localhost/profiles/new', 'Library one');
+		expect(store.activeId, 'a library save never loads').toBe(before);
+		const offer = await loadNowToast('Saved “Library one”');
+		expect(offer, 'the message offers Load now').toBeDefined();
+		offer!.action!.run();
+		expect(store.activeId).toBe(saved.id);
+	});
+
+	it('from Brew: the saved profile is loaded, with no Load now', async () => {
+		const store = getProfileStore();
+		await store.ensureLoaded();
+		store.setActive(store.all.find((p) => p.source === 'builtin')!.id);
+		const saved = await saveNewFrom('http://localhost/profiles/new?from=brew', 'Brew one');
+		expect(store.activeId).toBe(saved.id);
+		const { getToasts } = await import('#lib/components/shared/toast.svelte.js');
+		expect(getToasts().some((t) => t.action?.label === 'Load now')).toBe(false);
+	});
+
+	it('from Brew during a shot: saved, not loaded, and Load now waits for the shot to end', async () => {
+		const store = getProfileStore();
+		await store.ensureLoaded();
+		const before = store.all.find((p) => p.source === 'builtin')!.id;
+		store.setActive(before);
+		const { getCremaUiState } = await import('#lib/state/ui-state.svelte.js');
+		getCremaUiState().patch({ shotInProgress: true });
+		const saved = await saveNewFrom('http://localhost/profiles/new?from=brew', 'Mid shot');
+		expect(store.activeId, 'the running shot keeps its profile').toBe(before);
+		const offer = await loadNowToast('Saved “Mid shot” · Finish the current shot first');
+		expect(offer, 'the message names the lock and offers Load now').toBeDefined();
+		offer!.action!.run();
+		expect(store.activeId, 'Load now is refused while the shot runs').toBe(before);
+		const { getToasts } = await import('#lib/components/shared/toast.svelte.js');
+		expect(getToasts().map((t) => t.message)).toContain('Finish the current shot first');
+		getCremaUiState().patch({ shotInProgress: false });
+		offer!.action!.run();
+		expect(store.activeId).toBe(saved.id);
+	});
+});

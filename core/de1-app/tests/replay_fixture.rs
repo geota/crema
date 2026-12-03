@@ -308,3 +308,61 @@ fn recorded_session_decodes_to_pinned_event_sequence() {
         "telemetry event count",
     );
 }
+
+/// Flow calibration (#673) over the recorded session: the report the issue
+/// asks for. The capture read no DE1 serial and had no scale, so the machine
+/// isn't eligible (no ledger row), and the estimator, run on the shot anyway,
+/// finds no steady window: no sample carries a weight flow.
+#[test]
+fn recorded_session_flow_calibration_report() {
+    use de1_domain::flow_calibration::{
+        FlowCalRejection, FlowCalSample, FrameSpec, estimate, find_steady_window,
+    };
+
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/session-20260517-122732-shot-pull.jsonl");
+    let reader = BufReader::new(File::open(&fixture).expect("the fixture"));
+    let mut core = CremaCore::new();
+    for line in reader.lines() {
+        let line = line.expect("a line");
+        if line.trim().is_empty() {
+            continue;
+        }
+        let entry: CaptureLine = serde_json::from_str(&line).expect("a capture line");
+        if entry.dir != "in" {
+            continue;
+        }
+        let source = source_from_name(&entry.src).expect("a known source");
+        core.on_notification(source, &decode_hex(&entry.hex).expect("hex"), entry.t);
+    }
+    let stored = core
+        .take_stored_shot(serde_json::from_str(r#"{"completedAt":1}"#).unwrap())
+        .expect("the shot");
+    assert_eq!(
+        core.flow_calibration_json(),
+        r#"{"machines":{}}"#,
+        "no serial was read: no row"
+    );
+    assert_eq!(stored.flow_multiplier, None, "no multiplier was read");
+
+    let samples: Vec<FlowCalSample> = stored
+        .record
+        .samples
+        .iter()
+        .map(FlowCalSample::from_timed)
+        .collect();
+    assert_eq!(find_steady_window(&samples, None), None);
+    let frames = vec![
+        FrameSpec {
+            pump: de1_domain::Pump::Pressure,
+            target: 9.0,
+        };
+        32
+    ];
+    let est = estimate(&samples, &frames, 1.0, 1.0, None);
+    assert_eq!(est.result, Err(FlowCalRejection::NoSteadyWindow));
+    eprintln!(
+        "flow calibration report: 1 shot, 0 accepted (0%); reasons: noSteadyWindow 1 \
+         (no scale), ledger rows 0 (no serial)"
+    );
+}

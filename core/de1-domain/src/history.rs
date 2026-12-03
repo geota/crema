@@ -433,6 +433,13 @@ pub struct StoredShot {
     /// show it marked as an estimate. Omitted when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_yield: Option<f32>,
+    /// The DE1's flow-calibration multiplier the shot ran with (`C_shot`,
+    /// [`crate::flow_calibration`]): the last verified read-back before the
+    /// shot started. `None` when unknown (no read-back on the link, or a
+    /// multiplier write since). Additive; omitted when unknown. Never sent to
+    /// Visualizer or Decent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_multiplier: Option<f32>,
     /// Barista journal metadata. `#[serde(default)]` so a legacy shot that
     /// predates this field (or a foreign import that omits it) still loads
     /// rather than failing the whole history read; `ShotMetadata` is all-Option
@@ -644,6 +651,7 @@ impl StoredShot {
             stop_estimated: false,
             stop_by_scale_button: false,
             estimated_yield: None,
+            flow_multiplier: None,
             metadata: ShotMetadata::default(),
             record,
             bean: None,

@@ -18,6 +18,9 @@ import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
 import { blankBean, getBeanStore } from '#lib/bean/index.js';
 import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
+import { getSettingsStore } from '#lib/settings/index.js';
+import type { AnyShot } from '#lib/history/index.js';
+import { requestDialIn } from './dial-in.svelte';
 
 describe('BrewDashboard and the app-level dial', () => {
 	let component: ReturnType<typeof mount> | null = null;
@@ -351,5 +354,149 @@ describe('the Grinder block and the unsaved-grind marker', () => {
 		expect(getBeanStore().activeGrinder?.id, 'Brew keeps the grinder it picked').toBe(g.id);
 		expect(getToasts().some((t) => t.message === `Added ${g.name} 2`)).toBe(true);
 		for (const t of getToasts()) dismissToast(t.id);
+	});
+});
+
+/**
+ * #650 review: the Quick Sheet's pinned-profile chips follow the pick lock,
+ * as Brew's picker does. Mid-shot (or while it starts) they are disabled with
+ * the lock's note and a tap changes nothing; idle, a tap loads.
+ */
+describe('Quick Sheet profile chips under the pick lock', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	afterEach(() => {
+		if (component) unmount(component);
+		component = null;
+		document.body.innerHTML = '';
+		getCremaUiState().patch({ shotInProgress: false, shotStarting: false });
+		for (const t of getToasts()) dismissToast(t.id);
+	});
+
+	async function chips(): Promise<{ active: string; other: CremaProfile; chip: HTMLButtonElement }> {
+		const profiles = getProfileStore();
+		await profiles.ensureLoaded();
+		const [a, b] = profiles.all.filter((p) => p.source === 'builtin');
+		for (const p of [a, b]) if (!profiles.get(p.id)?.pinned) profiles.togglePin(p.id);
+		profiles.setActive(a.id);
+		const app = {
+			brewOverridesFor: () => ({}),
+			setBrewOverrides: vi.fn(),
+			state: getCremaUiState()
+		} as unknown as CremaApp;
+		const target = document.body.appendChild(document.createElement('div'));
+		component = mount(WithAppContext, {
+			target,
+			props: { app, component: BrewDashboard, props: { ui: getCremaUiState().current } }
+		});
+		flushSync();
+		await tick();
+		const chip = [...target.querySelectorAll<HTMLButtonElement>('.qsheet .qfstrip-item')].find((el) =>
+			el.textContent?.includes(b.name || 'Untitled profile')
+		);
+		expect(chip, 'the pinned chip').toBeDefined();
+		return { active: a.id, other: b, chip: chip! };
+	}
+
+	it.each([
+		['a shot', { shotInProgress: true }],
+		['a shot starting', { shotStarting: true }]
+	] as const)('during %s a chip is disabled with the lock note and a tap changes nothing', async (_, patch) => {
+		getCremaUiState().patch(patch);
+		const { active, chip } = await chips();
+		expect(chip.disabled).toBe(true);
+		expect(chip.title).toBe('Finish the current shot first');
+		chip.click();
+		flushSync();
+		expect(getProfileStore().activeId).toBe(active);
+	});
+
+	it('with nothing running a chip loads its profile', async () => {
+		const { other, chip } = await chips();
+		expect(chip.disabled).toBe(false);
+		chip.click();
+		flushSync();
+		expect(getProfileStore().activeId).toBe(other.id);
+	});
+});
+
+/**
+ * "Start from this shot" (#610): Brew applies the core's plan from the
+ * History hand-off. A shot whose stop-on-weight or auto-tare differs leaves
+ * Settings alone and says so; while a shot runs or starts, nothing applies.
+ */
+describe('Start from this shot', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	afterEach(() => {
+		if (component) unmount(component);
+		component = null;
+		document.body.innerHTML = '';
+		getCremaUiState().patch({ shotInProgress: false, shotStarting: false });
+		for (const t of getToasts()) dismissToast(t.id);
+	});
+
+	async function startFrom(): Promise<{ before: string; wanted: CremaProfile; setDesiredProfile: ReturnType<typeof vi.fn>; setBrewOverrides: ReturnType<typeof vi.fn> }> {
+		const profiles = getProfileStore();
+		await profiles.ensureLoaded();
+		const [a, b] = profiles.all.filter((p) => p.source === 'builtin');
+		profiles.setActive(a.id);
+		getBeanStore().clearAll();
+		getBrewGrind().set('9');
+		const settings = getSettingsStore();
+		settings.set('stopOnWeight', true);
+		settings.set('autoTareOnShotStart', true);
+		requestDialIn({
+			id: 'shot:1',
+			completedAt: Date.UTC(2026, 11, 2, 12),
+			profileName: b.name,
+			metadata: { dose: 18.5, grinderSetting: '14.5' },
+			stopOnWeight: false,
+			autoTare: false
+		} as unknown as AnyShot);
+		const setDesiredProfile = vi.fn(async () => {});
+		const setBrewOverrides = vi.fn();
+		const app = {
+			brewOverridesFor: () => ({}),
+			setBrewOverrides,
+			setDesiredProfile,
+			state: getCremaUiState()
+		} as unknown as CremaApp;
+		const target = document.body.appendChild(document.createElement('div'));
+		component = mount(WithAppContext, {
+			target,
+			props: { app, component: BrewDashboard, props: { ui: getCremaUiState().current } }
+		});
+		flushSync();
+		await tick();
+		await tick();
+		flushSync();
+		return { before: a.id, wanted: b, setDesiredProfile, setBrewOverrides };
+	}
+
+	it('loads the profile, grind and dose, and leaves stop-on-weight and auto-tare in Settings', async () => {
+		const { wanted, setDesiredProfile, setBrewOverrides } = await startFrom();
+		expect(getProfileStore().activeId).toBe(wanted.id);
+		expect(setDesiredProfile).toHaveBeenCalledWith(expect.objectContaining({ id: wanted.id }));
+		expect(getBrewGrind().value).toBe('14.5');
+		expect(setBrewOverrides.mock.lastCall?.[1]).toMatchObject({ dose: 18.5 });
+		const settings = getSettingsStore().current;
+		expect(settings.stopOnWeight, 'Settings › stop-on-weight unchanged').toBe(true);
+		expect(settings.autoTareOnShotStart, 'Settings › auto-tare unchanged').toBe(true);
+		const [toast] = getToasts().map((t) => t.message);
+		expect(toast).toContain('Stop-on-weight was off for that shot; Settings keeps it on.');
+		expect(toast).toContain('Auto-tare was off for that shot; Settings keeps it on.');
+	});
+
+	it.each([
+		['a shot', { shotInProgress: true }],
+		['a shot starting', { shotStarting: true }]
+	] as const)('during %s nothing applies and the lock note shows', async (_, patch) => {
+		getCremaUiState().patch(patch);
+		const { before, setDesiredProfile } = await startFrom();
+		expect(getProfileStore().activeId).toBe(before);
+		expect(setDesiredProfile).not.toHaveBeenCalled();
+		expect(getBrewGrind().value).toBe('9');
+		expect(getToasts().map((t) => t.message)).toEqual(['Finish the current shot first']);
 	});
 });

@@ -1,0 +1,1053 @@
+{
+  "fn": "dial_in_from_shot",
+  "cases": [
+    {
+      "name": "every field present: picks all three, the grind and every override",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "beanId": "bean:ethiopia",
+          "grinderId": "grinder:niche",
+          "profileId": "profile:blooming",
+          "profileName": "Blooming Espresso",
+          "grind": "14.5",
+          "dose": 18.0,
+          "yieldTarget": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0,
+          "stopOnWeight": true,
+          "autoTare": true
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": "bean:ethiopia",
+        "grinderId": "grinder:niche",
+        "profileId": "profile:blooming",
+        "grind": "14.5",
+        "overrides": {
+          "dose": 18.0,
+          "yield": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0
+        },
+        "notices": [],
+        "message": "Dialed in from the Dec 2 shot."
+      }
+    },
+    {
+      "name": "dose only: nothing else is touched",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "dose": 18.0
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": null,
+        "overrides": {
+          "dose": 18.0
+        },
+        "notices": [],
+        "message": "Dialed in from the Dec 2 shot."
+      }
+    },
+    {
+      "name": "profile renamed: the id still finds it",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "beanId": "bean:ethiopia",
+          "grinderId": "grinder:niche",
+          "profileId": "profile:blooming",
+          "profileName": "Blooming",
+          "grind": "14.5",
+          "dose": 18.0,
+          "yieldTarget": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0,
+          "stopOnWeight": true,
+          "autoTare": true
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": "bean:ethiopia",
+        "grinderId": "grinder:niche",
+        "profileId": "profile:blooming",
+        "grind": "14.5",
+        "overrides": {
+          "dose": 18.0,
+          "yield": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0
+        },
+        "notices": [],
+        "message": "Dialed in from the Dec 2 shot."
+      }
+    },
+    {
+      "name": "no profile id: matched by name, case-insensitive",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "profileName": "blooming espresso"
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": "profile:blooming",
+        "grind": null,
+        "overrides": {},
+        "notices": [],
+        "message": "Dialed in from the Dec 2 shot."
+      }
+    },
+    {
+      "name": "profile renamed or deleted: a notice, the rest still applies",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "profileId": "profile:turbo",
+          "profileName": "Turbo",
+          "grind": "12",
+          "dose": 18.0
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": "12",
+        "overrides": {
+          "dose": 18.0
+        },
+        "notices": [
+          "Profile “Turbo” was renamed or deleted since this shot; kept the current profile."
+        ],
+        "message": "Dialed in from the Dec 2 shot. Profile “Turbo” was renamed or deleted since this shot; kept the current profile."
+      }
+    },
+    {
+      "name": "bag archived: a notice, the current bag stays",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "beanId": "bean:old",
+          "grinderId": "grinder:niche",
+          "profileId": "profile:blooming",
+          "profileName": "Blooming Espresso",
+          "grind": "14.5",
+          "dose": 18.0,
+          "yieldTarget": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0,
+          "stopOnWeight": true,
+          "autoTare": true
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": "grinder:niche",
+        "profileId": "profile:blooming",
+        "grind": "14.5",
+        "overrides": {
+          "dose": 18.0,
+          "yield": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0
+        },
+        "notices": [
+          "The shot's bag is archived; kept the current bag."
+        ],
+        "message": "Dialed in from the Dec 2 shot. The shot's bag is archived; kept the current bag."
+      }
+    },
+    {
+      "name": "bag deleted: a notice",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "beanId": "bean:deleted"
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": null,
+        "overrides": {},
+        "notices": [
+          "The shot's bag was deleted; kept the current bag."
+        ],
+        "message": "Dialed in from the Dec 2 shot. The shot's bag was deleted; kept the current bag."
+      }
+    },
+    {
+      "name": "bag already active: not picked again",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "beanId": "bean:ethiopia",
+          "grinderId": "grinder:niche"
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:ethiopia",
+          "activeGrinderId": "grinder:niche",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": null,
+        "overrides": {},
+        "notices": [],
+        "message": "Dialed in from the Dec 2 shot."
+      }
+    },
+    {
+      "name": "grinder deleted: a notice, the current grinder stays",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "grinderId": "grinder:deleted",
+          "grind": "3.2"
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": "3.2",
+        "overrides": {},
+        "notices": [
+          "The shot's grinder is no longer on Devices; kept the current grinder."
+        ],
+        "message": "Dialed in from the Dec 2 shot. The shot's grinder is no longer on Devices; kept the current grinder."
+      }
+    },
+    {
+      "name": "grinder archived: a notice",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "grinderId": "grinder:gone"
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": null,
+        "overrides": {},
+        "notices": [
+          "The shot's grinder is no longer on Devices; kept the current grinder."
+        ],
+        "message": "Dialed in from the Dec 2 shot. The shot's grinder is no longer on Devices; kept the current grinder."
+      }
+    },
+    {
+      "name": "stop-on-weight differs: a notice only, the setting stays",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "beanId": "bean:ethiopia",
+          "grinderId": "grinder:niche",
+          "profileId": "profile:blooming",
+          "profileName": "Blooming Espresso",
+          "grind": "14.5",
+          "dose": 18.0,
+          "yieldTarget": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0,
+          "stopOnWeight": false,
+          "autoTare": true
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": "bean:ethiopia",
+        "grinderId": "grinder:niche",
+        "profileId": "profile:blooming",
+        "grind": "14.5",
+        "overrides": {
+          "dose": 18.0,
+          "yield": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0
+        },
+        "notices": [
+          "Stop-on-weight was off for that shot; Settings keeps it on."
+        ],
+        "message": "Dialed in from the Dec 2 shot. Stop-on-weight was off for that shot; Settings keeps it on."
+      }
+    },
+    {
+      "name": "stop-on-weight and auto-tare differ: two notices",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "stopOnWeight": true,
+          "autoTare": true
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": false,
+          "autoTare": false,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": null,
+        "overrides": {},
+        "notices": [
+          "Stop-on-weight was on for that shot; Settings keeps it off.",
+          "Auto-tare was on for that shot; Settings keeps it off."
+        ],
+        "message": "Dialed in from the Dec 2 shot. Stop-on-weight was on for that shot; Settings keeps it off. Auto-tare was on for that shot; Settings keeps it off."
+      }
+    },
+    {
+      "name": "a text grind comes back as text, trimmed",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "grind": " 2.1.3 "
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": "2.1.3",
+        "overrides": {},
+        "notices": [],
+        "message": "Dialed in from the Dec 2 shot."
+      }
+    },
+    {
+      "name": "no date: a plain headline",
+      "input": {
+        "shot": {
+          "dateLabel": ""
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": true,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": null,
+        "overrides": {},
+        "notices": [],
+        "message": "Dialed in from this shot."
+      }
+    },
+    {
+      "name": "mid-shot: nothing applies, the lock's note",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "beanId": "bean:ethiopia",
+          "grinderId": "grinder:niche",
+          "profileId": "profile:blooming",
+          "profileName": "Blooming Espresso",
+          "grind": "14.5",
+          "dose": 18.0,
+          "yieldTarget": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0,
+          "stopOnWeight": true,
+          "autoTare": true
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": true,
+            "guidedBrewRunning": false
+          }
+        }
+      },
+      "expected": {
+        "apply": false,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": null,
+        "overrides": {},
+        "notices": [],
+        "message": "Finish the current shot first"
+      }
+    },
+    {
+      "name": "guided brew: nothing applies, the lock's note",
+      "input": {
+        "shot": {
+          "dateLabel": "Dec 2",
+          "beanId": "bean:ethiopia",
+          "grinderId": "grinder:niche",
+          "profileId": "profile:blooming",
+          "profileName": "Blooming Espresso",
+          "grind": "14.5",
+          "dose": 18.0,
+          "yieldTarget": 36.5,
+          "brewTemp": 93.5,
+          "preinf": 8.0,
+          "stopOnWeight": true,
+          "autoTare": true
+        },
+        "live": {
+          "beans": [
+            {
+              "id": "bean:ethiopia",
+              "archived": false
+            },
+            {
+              "id": "bean:old",
+              "archived": true
+            }
+          ],
+          "grinders": [
+            {
+              "id": "grinder:niche",
+              "archived": false
+            },
+            {
+              "id": "grinder:gone",
+              "archived": true
+            }
+          ],
+          "profiles": [
+            {
+              "id": "profile:blooming",
+              "name": "Blooming Espresso"
+            },
+            {
+              "id": "builtin:default",
+              "name": "Default"
+            }
+          ],
+          "activeBeanId": "bean:other",
+          "activeGrinderId": "grinder:other",
+          "stopOnWeight": true,
+          "autoTare": true,
+          "lock": {
+            "shotRunning": false,
+            "guidedBrewRunning": true
+          }
+        }
+      },
+      "expected": {
+        "apply": false,
+        "beanId": null,
+        "grinderId": null,
+        "profileId": null,
+        "grind": null,
+        "overrides": {},
+        "notices": [],
+        "message": "Finish the current brew first"
+      }
+    }
+  ]
+}

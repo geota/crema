@@ -30,6 +30,7 @@ export {
 	pourAveragesOf,
 	yieldOf,
 	estimatedYieldOf,
+	flowMultiplierLine,
 	statsOf,
 	brewStatsOf,
 	methodOf,

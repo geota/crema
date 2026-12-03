@@ -125,6 +125,7 @@ describe('HistoryStore reload', () => {
 			stopEstimated: true,
 			stopByScaleButton: true,
 			estimatedYield: 35.2,
+			flowMultiplier: 1.06,
 			metadata,
 			// Persisted rows are stripped of samples (they live in IndexedDB).
 			record: { duration: 30_000, samples: [] },

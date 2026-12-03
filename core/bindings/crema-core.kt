@@ -562,7 +562,8 @@ data class BeanTagCount (
 /// The filtered library plus every chip's count.
 @Serializable
 data class BeanFilterResult (
-	/// The bags that pass every facet, in input order (the shell sorts).
+	/// The bags that pass every facet: in input order from [`filter_beans`],
+	/// in display order from [`crate::library_view::bean_list_view`].
 	val ids: List<String>,
 	val statusCounts: BeanStatusCounts,
 	val roastCounts: BeanRoastCounts,
@@ -654,6 +655,64 @@ data class BeanImportMerge (
 	/// newer, an earlier Beanconqueror import, or a (roaster, name, roast
 	/// date) duplicate.
 	val skipped: UInt
+)
+
+/// One search hit: the record and its relevance (higher is better).
+@Serializable
+data class ScoredId (
+	val id: String,
+	val score: Float
+)
+
+/// A bag-list sort key. Ascending is "smallest first": freshest, oldest
+/// added, oldest roast, lightest, A to Z, lowest rating, least left, least
+/// used.
+@Serializable
+enum class BeanSort(val string: String) {
+	/// Days off roast (frozen days don't count). The default, ascending:
+	/// freshest first.
+	@SerialName("freshest")
+	Freshest("freshest"),
+	/// When the bag was added (`createdAt`).
+	@SerialName("added")
+	Added("added"),
+	/// The roast date.
+	@SerialName("roastDate")
+	RoastDate("roastDate"),
+	/// The roast level, light to dark.
+	@SerialName("roastLevel")
+	RoastLevel("roastLevel"),
+	/// The bag's name.
+	@SerialName("name")
+	Name("name"),
+	/// The star rating; unrated bags sink.
+	@SerialName("rating")
+	Rating("rating"),
+	/// Grams left in the bag.
+	@SerialName("remaining")
+	Remaining("remaining"),
+	/// How much of the bag is used (1 − remaining / bag size); bags without
+	/// a size sink.
+	@SerialName("burnRate")
+	BurnRate("burnRate"),
+}
+
+/// The bag list's selections.
+@Serializable
+data class BeanListQuery (
+	/// The facets. Leave `matchIds` out: the search is `hits`.
+	val filter: BeanFilterQuery,
+	/// The search's hits, or `None` when no search runs. An empty list is a
+	/// search that matched nothing.
+	val hits: List<ScoredId>? = null,
+	val sort: BeanSort,
+	val descending: Boolean,
+	/// The loaded bag, pinned first outside a search.
+	val activeId: String? = null,
+	/// Now, in Unix ms: the reference for days off roast. Required (as are
+	/// the facets and the sort), so a missing clock can't sort every bag as
+	/// roasted today.
+	val nowMs: Long
 )
 
 /// What a picker is showing.
@@ -3691,6 +3750,95 @@ data class DeviceMatch (
 	val model: String
 )
 
+/// A live bag or grinder.
+@Serializable
+data class DialInTarget (
+	val id: String,
+	/// Archived (a grinder: archived or deleted). Required.
+	val archived: Boolean
+)
+
+/// A live profile.
+@Serializable
+data class DialInProfile (
+	val id: String,
+	val name: String
+)
+
+/// What is live: the library, the current picks, the two settings the plan
+/// compares, and the lock's facts. The lists, the settings and the lock are
+/// required, so a caller can't get a plan by leaving them out.
+@Serializable
+data class DialInContext (
+	val beans: List<DialInTarget>,
+	val grinders: List<DialInTarget>,
+	val profiles: List<DialInProfile>,
+	val activeBeanId: String? = null,
+	val activeGrinderId: String? = null,
+	/// Settings › stop-on-weight.
+	val stopOnWeight: Boolean,
+	/// Settings › auto-tare.
+	val autoTare: Boolean,
+	/// What runs now, as Brew's pick lock reads it.
+	val lock: BrewPickLockInput
+)
+
+/// What "Start from this shot" does. The shell applies it in order: the bag,
+/// the grinder, the profile, then the grind and the overrides on top.
+@Serializable
+data class DialInPlan (
+	/// Apply it. `false` while the lock holds the pick: every target below is
+	/// empty and the message is the lock's note.
+	val apply: Boolean,
+	/// The bag to make active; `None` when the shot has none, it's gone or
+	/// archived, or it is already active.
+	val beanId: String? = null,
+	/// The grinder to make active; `None` likewise.
+	val grinderId: String? = null,
+	/// The profile to load; `None` when the shot has none or it's gone.
+	val profileId: String? = null,
+	/// Brew's grind, as text.
+	val grind: String? = null,
+	/// The next-shot overrides, each only when the shot recorded it.
+	val overrides: BrewOverrides,
+	/// What it left alone, one sentence each.
+	val notices: List<String>,
+	/// The one message to show: the headline and the notices.
+	val message: String
+)
+
+/// The fields of a stored shot the plan reads. Each is `None` when the shot
+/// didn't record it.
+@Serializable
+data class DialInShot (
+	/// The shell's date for the message ("Dec 2"): the core has no locale.
+	/// Required; empty gives a headline without a date.
+	val dateLabel: String,
+	/// The bag snapshot's id (`StoredShot.bean.bean_id`).
+	val beanId: String? = null,
+	/// The grinder record's id at shot start.
+	val grinderId: String? = null,
+	/// The profile's library id.
+	val profileId: String? = null,
+	/// The profile's name at completion: the match when the id isn't live.
+	val profileName: String? = null,
+	/// The grind the shot was pulled at, as text (the shot's own, else its
+	/// bag snapshot's reference setting).
+	val grind: String? = null,
+	/// Dose, grams.
+	val dose: Float? = null,
+	/// Yield target, grams.
+	val yieldTarget: Float? = null,
+	/// Brew temperature, °C.
+	val brewTemp: Float? = null,
+	/// Pre-infusion, seconds.
+	val preinf: Float? = null,
+	/// Whether stop-on-weight was armed.
+	val stopOnWeight: Boolean? = null,
+	/// Whether auto-tare was armed.
+	val autoTare: Boolean? = null
+)
+
 /// A row that failed this run and may hold the cursor.
 @Serializable
 data class FailedRow (
@@ -5178,6 +5326,10 @@ data class LocalState (
 	val common: CommonSettings,
 	val visualizerPrefs: VisualizerSyncPrefs,
 	val totalLitres: Double,
+	/// Rows in the device's flow-calibration ledger (#673): an empty one
+	/// takes the backup's on a merge. `None` (not reported) keeps the
+	/// device's on a merge.
+	val flowCalibrationRows: UInt? = null,
 	val activeBeanId: String? = null,
 	/// The device's active-grinder pointer (#488).
 	val activeGrinderId: String? = null,
@@ -5593,6 +5745,22 @@ data class ProfileFileError (
 	val message: String
 )
 
+/// [`profile_load_verdict`]'s input. `lock` is required.
+@Serializable
+data class ProfileLoadInput (
+	/// What runs now, as [`brew_pick_lock`] reads it.
+	val lock: BrewPickLockInput
+)
+
+/// Whether an explicit profile load goes ahead.
+@Serializable
+data class ProfileLoadVerdict (
+	/// Load it.
+	val load: Boolean,
+	/// Why not (the lock's note), when refused; else `None`.
+	val message: String? = null
+)
+
 /// Apply the backup's, or keep what's here.
 @Serializable
 enum class PlanAction(val string: String) {
@@ -5818,7 +5986,10 @@ data class QuickSaveInput (
 	/// The Quick Controls override as stored, normalized by the core's
 	/// lifecycle rule (`normalize_brew_overrides`): a dial back at the
 	/// profile's own value is no override, so an empty one is no change.
-	val recipeOverrides: BrewOverrides
+	val recipeOverrides: BrewOverrides,
+	/// What runs now (a shot, a guided brew here): whether a copy may be made
+	/// active. Required in the shells' types.
+	val lock: BrewPickLockInput
 )
 
 /// How Save writes the recipe.
@@ -5831,7 +6002,7 @@ enum class QuickSaveProfileWrite(val string: String) {
 	@SerialName("inPlace")
 	InPlace("inPlace"),
 	/// A built-in is copied under a name the user gives; the copy is made
-	/// active.
+	/// active when [`QuickSavePlan::activate_copy`].
 	@SerialName("copy")
 	Copy("copy"),
 }
@@ -5872,7 +6043,13 @@ data class QuickSavePlan (
 	/// Save includes the grind: the button carries the unsaved-grind dot.
 	val includesGrind: Boolean,
 	/// The name a copy's prompt starts from: "‹name› (copy)", or empty.
-	val copyNameSeed: String
+	val copyNameSeed: String,
+	/// A copy this Save writes (a built-in's, or "Save as new…") is made the
+	/// active profile. `false` while the pick lock holds (a shot, or a guided
+	/// brew here): the copy is saved, and the message offers "Load now".
+	val activateCopy: Boolean,
+	/// The lock's note when it holds the copy back, for the message.
+	val copyLoadNote: String? = null
 )
 
 /// What an in-place Save wrote, for its Undo.
@@ -6214,6 +6391,9 @@ data class RestorePlan (
 	val settings: SettingsPlan,
 	val maintenance: PlanAction,
 	val visualizerPrefs: PlanAction,
+	/// The flow-calibration ledger (#673): the backup's replaces the device's
+	/// on Replace, or on a merge into an empty one.
+	val flowCalibration: PlanAction,
 	val profileMeta: ProfileMetaPlan,
 	val recipeMeta: RecipeMetaPlan,
 	/// Replace clears an active bean the backup doesn't have.
@@ -6273,6 +6453,54 @@ data class RoasterLinkPatch (
 	val catalogueRoasterId: String
 )
 
+/// A roaster-directory sort key.
+@Serializable
+enum class RoasterSort(val string: String) {
+	/// Live (unarchived) bags from the roaster. The default, descending:
+	/// most first.
+	@SerialName("bagCount")
+	BagCount("bagCount"),
+	/// The roaster's name.
+	@SerialName("name")
+	Name("name"),
+	/// When the roaster was last edited (`updatedAt`).
+	@SerialName("recent")
+	Recent("recent"),
+}
+
+/// The roaster directory's selections.
+@Serializable
+data class RoasterListQuery (
+	val sort: RoasterSort,
+	val descending: Boolean,
+	/// Only roasters in this country (case and spaces aside), or `None` for
+	/// every region.
+	val region: String? = null,
+	/// Also list roasters merged into another (`canonicalRoasterId` set).
+	val showDuplicates: Boolean,
+	/// The search's hits, or `None` when no search runs.
+	val hits: List<ScoredId>? = null
+)
+
+/// One roaster-directory row.
+@Serializable
+data class RoasterListRow (
+	val id: String,
+	/// Live bags: not archived, not deleted. The Bag count key sorts by it.
+	val bagCount: UInt,
+	/// Archived bags (not deleted), shown as a hint next to the count.
+	val archivedCount: UInt
+)
+
+/// The roaster directory: rows in display order, and the region options.
+@Serializable
+data class RoasterListView (
+	val rows: List<RoasterListRow>,
+	/// Every country a live roaster names, once (case aside), A to Z. The
+	/// region filter's options; "every region" is the shell's own pill.
+	val regions: List<String>
+)
+
 /// What merging `dupe_id` into `canonical_id` does: re-point `bean_ids` at
 /// the canonical roaster, then tag the dupe (`canonical_roaster_id =
 /// canonical_id`). The dupe row is kept, so the merge can be undone by
@@ -6306,6 +6534,44 @@ data class RpmEditGrind (
 	/// it held only the speed being cleared, and would otherwise come back
 	/// as the shot's grind.
 	val clearBeanGrind: Boolean
+)
+
+/// Where a save came from.
+@Serializable
+enum class SaveOrigin(val string: String) {
+	/// The profile editor opened from Brew (its Edit).
+	@SerialName("brew")
+	Brew("brew"),
+	/// Quick Controls' Save that writes a copy ("Save as new…", or Save on a
+	/// built-in).
+	@SerialName("quickControls")
+	QuickControls("quickControls"),
+	/// The Profiles library: New, Duplicate, or an edit opened there.
+	@SerialName("library")
+	Library("library"),
+	/// An import (a file, a link, a backup).
+	@SerialName("import")
+	Import("import"),
+}
+
+/// [`save_load_plan`]'s input. Both fields are required.
+@Serializable
+data class SaveLoadInput (
+	val origin: SaveOrigin,
+	/// What runs now, as [`brew_pick_lock`] reads it.
+	val lock: BrewPickLockInput
+)
+
+/// What a save does about loading what it saved.
+@Serializable
+data class SaveLoadPlan (
+	/// Make the saved profile the active one.
+	val load: Boolean,
+	/// The message offers "Load now" (it runs [`profile_load_verdict`]).
+	val offerLoadNow: Boolean,
+	/// The lock's note when the lock held the load back, for the message;
+	/// else `None`.
+	val note: String? = null
 )
 
 /// What a connected scale can do, beyond reporting a bare weight.
@@ -7108,6 +7374,39 @@ data class ShotSummary (
 	val peakTemp: Float,
 	/// The row chart, as described in the module docs; `None` with no series.
 	val spark: String? = null
+)
+
+/// One pill in a sort control.
+@Serializable
+data class SortKeyOption (
+	/// The wire key ([`BeanSort`] / [`RoasterSort`]).
+	val key: String,
+	val label: String,
+	/// A Phosphor icon name both shells draw.
+	val icon: String
+)
+
+/// A sort control's keys, in display order, and its default.
+@Serializable
+data class SortKeyList (
+	val keys: List<SortKeyOption>,
+	val defaultKey: String,
+	val defaultDescending: Boolean
+)
+
+/// Which list's sort keys [`list_sort_keys`] returns.
+@Serializable
+enum class ListKind(val string: String) {
+	@SerialName("beans")
+	Beans("beans"),
+	@SerialName("roasters")
+	Roasters("roasters"),
+}
+
+/// [`list_sort_keys`]'s input.
+@Serializable
+data class SortKeysInput (
+	val list: ListKind
 )
 
 /// What [`stage_grinder_pick`] answers.

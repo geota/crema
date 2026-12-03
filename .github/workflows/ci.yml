@@ -439,6 +439,22 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
+      # #652: rules hand-copied between the shells may only go down ("mirrors
+      # the web" comments, constants defined in both); move one into the core
+      # with a conformance vector instead. The unit check runs first.
+      - name: Mirror ratchet
+        run: |
+          node --test scripts/mirror-ratchet.test.mjs
+          node scripts/mirror-ratchet.mjs
+
+      # #610: no global settings writes from Brew, History, Beans or Profiles
+      # on web, or AppPrefs setters outside Settings on Android, beyond the
+      # listed Quick Controls toggles. A next-shot change uses the overrides.
+      - name: Settings write guard
+        run: |
+          node --test scripts/settings-write-guard.test.mjs
+          node scripts/settings-write-guard.mjs
+
       - name: pnpm install
         working-directory: web
         run: pnpm install --frozen-lockfile

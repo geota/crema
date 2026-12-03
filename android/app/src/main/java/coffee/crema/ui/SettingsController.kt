@@ -388,6 +388,19 @@ internal class SettingsController(
         persistPrefs()
     }
 
+    /** Devices → Scale → Scale buttons: what [button] (long press: [long])
+     *  of a [model] scale does in [context]; null removes the entry. */
+    fun setScaleButtonAction(
+        model: String,
+        button: Int,
+        long: Boolean,
+        context: coffee.crema.core.ButtonContext,
+        action: coffee.crema.core.ButtonAction?,
+    ) = setScaleButtons(uiState().scaleButtons.withAction(model, button, long, context, action))
+
+    /** Scale buttons "Reset to defaults": every entry for [model] cleared. */
+    fun resetScaleButtons(model: String) = setScaleButtons(uiState().scaleButtons.resetModel(model))
+
     /** "Show what a press did" (the scale-button pill). Shared, backed up. */
     fun setShowButtonFeedback(on: Boolean) {
         updateUi { it.copy(showButtonFeedback = on) }

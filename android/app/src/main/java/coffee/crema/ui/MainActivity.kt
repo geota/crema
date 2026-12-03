@@ -374,6 +374,19 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // A saved profile that wasn't loaded (a library save, or one a
+                // shot held back; #646, #611): "Load now" asks the core's verdict.
+                LaunchedEffect(ui.loadNowOffer) {
+                    val offer = ui.loadNowOffer ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showActionMessage(
+                            offer.message,
+                            "Load now",
+                            onAction = { viewModel.loadNow(offer.seq) },
+                            onDrop = { viewModel.consumeLoadNowOffer(offer.seq) },
+                        )
+                    }
+                }
                 // A bag selection that changed the profile, grinder or grind
                 // (#488, review F6): one message, one Undo for all of it.
                 LaunchedEffect(ui.bagSelectUndo) {

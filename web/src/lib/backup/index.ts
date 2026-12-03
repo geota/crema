@@ -36,6 +36,7 @@ import { getProfileStore } from '#lib/profiles/index.js';
 import { getRecipeStore, type RecipeBackupMeta } from '#lib/brew/recipes.svelte.js';
 import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
+import { flowCalibrationForBackup, restoreFlowCalibration } from '#lib/state/flow-calibration-store.js';
 import { visualizerSyncPrefs, applyVisualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
 import { strToU8, strFromU8, zipSync } from 'fflate';
@@ -412,7 +413,10 @@ async function backupPartsAround(
 		// Visualizer SYNC preferences (never the OAuth token) — the shared core
 		// `VisualizerSyncPrefs` shape both shells serialise identically, so this
 		// line restores on web or Android with no per-shell tag.
-		visualizerPrefs: visualizerSyncPrefs()
+		visualizerPrefs: visualizerSyncPrefs(),
+		// The flow-calibration ledger (#673): the core's opaque blob, per DE1
+		// serial. Never synced anywhere else.
+		flowCalibration: flowCalibrationForBackup()
 	};
 	// A snapshot: a shot saved during a long walk is in the next backup.
 	return { envelope, shots, customProfiles, beans: [...beans], roasters: [...roasters] };
@@ -738,6 +742,9 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 		},
 		maintenance(state) {
 			return getMaintenanceStore().replaceAll(state as unknown as MaintenanceState);
+		},
+		flowCalibration(state) {
+			return restoreFlowCalibration(state);
 		},
 		visualizerPrefs(prefs) {
 			const guarded = JSON.parse(

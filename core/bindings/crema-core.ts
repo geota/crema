@@ -626,7 +626,10 @@ export interface BeanTagCount {
 
 /** The filtered library plus every chip's count. */
 export interface BeanFilterResult {
-	/** The bags that pass every facet, in input order (the shell sorts). */
+	/**
+	 * The bags that pass every facet: in input order from [`filter_beans`],
+	 * in display order from [`crate::library_view::bean_list_view`].
+	 */
 	ids: string[];
 	statusCounts: BeanStatusCounts;
 	roastCounts: BeanRoastCounts;
@@ -742,6 +745,63 @@ export interface BeanImportMerge {
 	 * date) duplicate.
 	 */
 	skipped: number;
+}
+
+/** One search hit: the record and its relevance (higher is better). */
+export interface ScoredId {
+	id: string;
+	score: number;
+}
+
+/**
+ * A bag-list sort key. Ascending is "smallest first": freshest, oldest
+ * added, oldest roast, lightest, A to Z, lowest rating, least left, least
+ * used.
+ */
+export enum BeanSort {
+	/**
+	 * Days off roast (frozen days don't count). The default, ascending:
+	 * freshest first.
+	 */
+	Freshest = "freshest",
+	/** When the bag was added (`createdAt`). */
+	Added = "added",
+	/** The roast date. */
+	RoastDate = "roastDate",
+	/** The roast level, light to dark. */
+	RoastLevel = "roastLevel",
+	/** The bag's name. */
+	Name = "name",
+	/** The star rating; unrated bags sink. */
+	Rating = "rating",
+	/** Grams left in the bag. */
+	Remaining = "remaining",
+	/**
+	 * How much of the bag is used (1 − remaining / bag size); bags without
+	 * a size sink.
+	 */
+	BurnRate = "burnRate",
+}
+
+/** The bag list's selections. */
+export interface BeanListQuery {
+	/** The facets. Leave `matchIds` out: the search is `hits`. */
+	filter: BeanFilterQuery;
+	/**
+	 * The search's hits, or `None` when no search runs. An empty list is a
+	 * search that matched nothing.
+	 */
+	hits?: ScoredId[];
+	sort: BeanSort;
+	descending: boolean;
+	/** The loaded bag, pinned first outside a search. */
+	activeId?: string;
+	/**
+	 * Now, in Unix ms: the reference for days off roast. Required (as are
+	 * the facets and the sort), so a missing clock can't sort every bag as
+	 * roasted today.
+	 */
+	nowMs: number;
 }
 
 /** What a picker is showing. */
@@ -3686,6 +3746,104 @@ export interface DeviceMatch {
 	model: string;
 }
 
+/** A live bag or grinder. */
+export interface DialInTarget {
+	id: string;
+	/** Archived (a grinder: archived or deleted). Required. */
+	archived: boolean;
+}
+
+/** A live profile. */
+export interface DialInProfile {
+	id: string;
+	name: string;
+}
+
+/**
+ * What is live: the library, the current picks, the two settings the plan
+ * compares, and the lock's facts. The lists, the settings and the lock are
+ * required, so a caller can't get a plan by leaving them out.
+ */
+export interface DialInContext {
+	beans: DialInTarget[];
+	grinders: DialInTarget[];
+	profiles: DialInProfile[];
+	activeBeanId?: string;
+	activeGrinderId?: string;
+	/** Settings › stop-on-weight. */
+	stopOnWeight: boolean;
+	/** Settings › auto-tare. */
+	autoTare: boolean;
+	/** What runs now, as Brew's pick lock reads it. */
+	lock: BrewPickLockInput;
+}
+
+/**
+ * What "Start from this shot" does. The shell applies it in order: the bag,
+ * the grinder, the profile, then the grind and the overrides on top.
+ */
+export interface DialInPlan {
+	/**
+	 * Apply it. `false` while the lock holds the pick: every target below is
+	 * empty and the message is the lock's note.
+	 */
+	apply: boolean;
+	/**
+	 * The bag to make active; `None` when the shot has none, it's gone or
+	 * archived, or it is already active.
+	 */
+	beanId?: string;
+	/** The grinder to make active; `None` likewise. */
+	grinderId?: string;
+	/** The profile to load; `None` when the shot has none or it's gone. */
+	profileId?: string;
+	/** Brew's grind, as text. */
+	grind?: string;
+	/** The next-shot overrides, each only when the shot recorded it. */
+	overrides: BrewOverrides;
+	/** What it left alone, one sentence each. */
+	notices: string[];
+	/** The one message to show: the headline and the notices. */
+	message: string;
+}
+
+/**
+ * The fields of a stored shot the plan reads. Each is `None` when the shot
+ * didn't record it.
+ */
+export interface DialInShot {
+	/**
+	 * The shell's date for the message ("Dec 2"): the core has no locale.
+	 * Required; empty gives a headline without a date.
+	 */
+	dateLabel: string;
+	/** The bag snapshot's id (`StoredShot.bean.bean_id`). */
+	beanId?: string;
+	/** The grinder record's id at shot start. */
+	grinderId?: string;
+	/** The profile's library id. */
+	profileId?: string;
+	/** The profile's name at completion: the match when the id isn't live. */
+	profileName?: string;
+	/**
+	 * The grind the shot was pulled at, as text (the shot's own, else its
+	 * bag snapshot's reference setting).
+	 */
+	grind?: string;
+	/** Dose, grams. */
+	dose?: number;
+	/** Yield target, grams. */
+	yieldTarget?: number;
+	/** Brew temperature, °C. */
+	brewTemp?: number;
+	/** Pre-infusion, seconds. */
+	preinf?: number;
+	/** Whether stop-on-weight was armed. */
+	stopOnWeight?: boolean;
+	/** Whether auto-tare was armed. */
+	autoTare?: boolean;
+}
+
 /** A row that failed this run and may hold the cursor. */
 export interface FailedRow {
 	id: string;
@@ -5071,6 +5229,12 @@ export interface LocalState {
 	common: CommonSettings;
 	visualizerPrefs: VisualizerSyncPrefs;
 	totalLitres: number;
+	/**
+	 * Rows in the device's flow-calibration ledger (#673): an empty one
+	 * takes the backup's on a merge. `None` (not reported) keeps the
+	 * device's on a merge.
+	 */
+	flowCalibrationRows?: number;
 	activeBeanId?: string;
 	/** The device's active-grinder pointer (#488). */
 	activeGrinderId?: string;
@@ -5492,6 +5656,20 @@ export interface ProfileFileError {
 	message: string;
 }
 
+/** [`profile_load_verdict`]'s input. `lock` is required. */
+export interface ProfileLoadInput {
+	/** What runs now, as [`brew_pick_lock`] reads it. */
+	lock: BrewPickLockInput;
+}
+
+/** Whether an explicit profile load goes ahead. */
+export interface ProfileLoadVerdict {
+	/** Load it. */
+	load: boolean;
+	/** Why not (the lock's note), when refused; else `None`. */
+	message?: string;
+}
+
 /** Apply the backup's, or keep what's here. */
 export enum PlanAction {
 	Keep = "keep",
@@ -5717,6 +5895,11 @@ export interface QuickSaveInput {
 	 * profile's own value is no override, so an empty one is no change.
 	 */
 	recipeOverrides: BrewOverrides;
+	/**
+	 * What runs now (a shot, a guided brew here): whether a copy may be made
+	 * active. Required in the shells' types.
+	 */
+	lock: BrewPickLockInput;
 }
 
 /** How Save writes the recipe. */
@@ -5727,7 +5910,7 @@ export enum QuickSaveProfileWrite {
 	InPlace = "inPlace",
 	/**
 	 * A built-in is copied under a name the user gives; the copy is made
-	 * active.
+	 * active when [`QuickSavePlan::activate_copy`].
 	 */
 	Copy = "copy",
 }
@@ -5772,6 +5955,14 @@ export interface QuickSavePlan {
 	includesGrind: boolean;
 	/** The name a copy's prompt starts from: "‹name› (copy)", or empty. */
 	copyNameSeed: string;
+	/**
+	 * A copy this Save writes (a built-in's, or "Save as new…") is made the
+	 * active profile. `false` while the pick lock holds (a shot, or a guided
+	 * brew here): the copy is saved, and the message offers "Load now".
+	 */
+	activateCopy: boolean;
+	/** The lock's note when it holds the copy back, for the message. */
+	copyLoadNote?: string;
 }
 
 /** What an in-place Save wrote, for its Undo. */
@@ -6115,6 +6306,11 @@ export interface RestorePlan {
 	settings: SettingsPlan;
 	maintenance: PlanAction;
 	visualizerPrefs: PlanAction;
+	/**
+	 * The flow-calibration ledger (#673): the backup's replaces the device's
+	 * on Replace, or on a merge into an empty one.
+	 */
+	flowCalibration: PlanAction;
 	profileMeta: ProfileMetaPlan;
 	recipeMeta: RecipeMetaPlan;
 	/** Replace clears an active bean the backup doesn't have. */
@@ -6181,6 +6377,53 @@ export interface RoasterLinkPatch {
 	catalogueRoasterId: string;
 }
 
+/** A roaster-directory sort key. */
+export enum RoasterSort {
+	/**
+	 * Live (unarchived) bags from the roaster. The default, descending:
+	 * most first.
+	 */
+	BagCount = "bagCount",
+	/** The roaster's name. */
+	Name = "name",
+	/** When the roaster was last edited (`updatedAt`). */
+	Recent = "recent",
+}
+
+/** The roaster directory's selections. */
+export interface RoasterListQuery {
+	sort: RoasterSort;
+	descending: boolean;
+	/**
+	 * Only roasters in this country (case and spaces aside), or `None` for
+	 * every region.
+	 */
+	region?: string;
+	/** Also list roasters merged into another (`canonicalRoasterId` set). */
+	showDuplicates: boolean;
+	/** The search's hits, or `None` when no search runs. */
+	hits?: ScoredId[];
+}
+
+/** One roaster-directory row. */
+export interface RoasterListRow {
+	id: string;
+	/** Live bags: not archived, not deleted. The Bag count key sorts by it. */
+	bagCount: number;
+	/** Archived bags (not deleted), shown as a hint next to the count. */
+	archivedCount: number;
+}
+
+/** The roaster directory: rows in display order, and the region options. */
+export interface RoasterListView {
+	rows: RoasterListRow[];
+	/**
+	 * Every country a live roaster names, once (case aside), A to Z. The
+	 * region filter's options; "every region" is the shell's own pill.
+	 */
+	regions: string[];
+}
+
 /**
  * What merging `dupe_id` into `canonical_id` does: re-point `bean_ids` at
  * the canonical roaster, then tag the dupe (`canonical_roaster_id =
@@ -6217,6 +6460,41 @@ export interface RpmEditGrind {
 	 * as the shot's grind.
 	 */
 	clearBeanGrind: boolean;
+}
+
+/** Where a save came from. */
+export enum SaveOrigin {
+	/** The profile editor opened from Brew (its Edit). */
+	Brew = "brew",
+	/**
+	 * Quick Controls' Save that writes a copy ("Save as new…", or Save on a
+	 * built-in).
+	 */
+	QuickControls = "quickControls",
+	/** The Profiles library: New, Duplicate, or an edit opened there. */
+	Library = "library",
+	/** An import (a file, a link, a backup). */
+	Import = "import",
+}
+
+/** [`save_load_plan`]'s input. Both fields are required. */
+export interface SaveLoadInput {
+	origin: SaveOrigin;
+	/** What runs now, as [`brew_pick_lock`] reads it. */
+	lock: BrewPickLockInput;
+}
+
+/** What a save does about loading what it saved. */
+export interface SaveLoadPlan {
+	/** Make the saved profile the active one. */
+	load: boolean;
+	/** The message offers "Load now" (it runs [`profile_load_verdict`]). */
+	offerLoadNow: boolean;
+	/**
+	 * The lock's note when the lock held the load back, for the message;
+	 * else `None`.
+	 */
+	note?: string;
 }
 
 /**
@@ -7173,6 +7451,33 @@ export interface ShotSummary {
 	peakTemp: number;
 	/** The row chart, as described in the module docs; `None` with no series. */
 	spark?: string;
+}
+
+/** One pill in a sort control. */
+export interface SortKeyOption {
+	/** The wire key ([`BeanSort`] / [`RoasterSort`]). */
+	key: string;
+	label: string;
+	/** A Phosphor icon name both shells draw. */
+	icon: string;
+}
+
+/** A sort control's keys, in display order, and its default. */
+export interface SortKeyList {
+	keys: SortKeyOption[];
+	defaultKey: string;
+	defaultDescending: boolean;
+}
+
+/** Which list's sort keys [`list_sort_keys`] returns. */
+export enum ListKind {
+	Beans = "beans",
+	Roasters = "roasters",
+}
+
+/** [`list_sort_keys`]'s input. */
+export interface SortKeysInput {
+	list: ListKind;
 }
 
 /** What [`stage_grinder_pick`] answers. */

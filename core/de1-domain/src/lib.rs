@@ -85,6 +85,7 @@ pub mod crema_profile;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
+pub mod dial_in;
 pub mod duration;
 pub mod effective_profile;
 pub mod error;
@@ -92,6 +93,7 @@ pub mod filter;
 pub mod firmware_builds;
 pub mod firmware_image;
 pub mod flow;
+pub mod flow_calibration;
 pub mod flow_weight;
 pub mod grind_value;
 pub mod grinder;
@@ -103,6 +105,8 @@ pub mod hot_water;
 pub mod idle_sleep;
 pub mod ids;
 pub mod library_edit;
+pub mod library_view;
+pub mod load_verdict;
 pub mod maintenance;
 pub mod mode_targets;
 pub mod oauth_callback;
@@ -301,6 +305,10 @@ pub use decent_wire::{
     decent_shot_view_url, decent_upload_reply, decent_upload_reply_json, extract_decent_id,
     parse_decent_machines,
 };
+pub use dial_in::{
+    DialInContext, DialInPlan, DialInProfile, DialInShot, DialInTarget, dial_in_from_shot,
+    dial_in_from_shot_json,
+};
 pub use effective_profile::{
     BrewOverrides, BrewTempRange, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
     brew_temp_anchor, brew_temp_range, brew_temp_range_json, effective_crema_profile,
@@ -363,6 +371,16 @@ pub use ids::{new_custom_method_id, new_profile_id, new_recipe_id, new_shot_id};
 pub use library_edit::{
     RemainingEdit, edited_remaining, edited_remaining_json, merge_bean_edit, merge_bean_edit_json,
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
+};
+pub use library_view::{
+    BeanListQuery, BeanSort, ListKind, RoasterListQuery, RoasterListRow, RoasterListView,
+    RoasterSort, ScoredId, SortKeyList, SortKeyOption, SortKeysInput, bean_list_view,
+    bean_list_view_json, list_sort_keys, list_sort_keys_json, roaster_list_view,
+    roaster_list_view_json,
+};
+pub use load_verdict::{
+    ProfileLoadInput, ProfileLoadVerdict, SaveLoadInput, SaveLoadPlan, SaveOrigin,
+    profile_load_verdict, profile_load_verdict_json, save_load_plan, save_load_plan_json,
 };
 pub use maintenance::{
     BurrReadout, BurrWear, MAX_COUNTED_GAP_S, MaintenanceAction, MaintenanceReadout,

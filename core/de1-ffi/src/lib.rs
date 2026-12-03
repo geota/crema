@@ -1083,6 +1083,41 @@ pub fn new_bag_grind_row_json(input_json: String) -> Result<String, CremaError> 
     de1_domain::new_bag_grind_row_json(&input_json).map_err(crema_err)
 }
 
+/// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
+/// (`origin`, `lock`, both required) in, a `SaveLoadPlan` JSON (`load`,
+/// `offerLoadNow`, `note`) out. See [`de1_domain::save_load_plan`].
+///
+/// # Errors
+/// On malformed input, or one without `origin` or `lock`.
+#[uniffi::export]
+pub fn save_load_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::save_load_plan_json(&input_json).map_err(crema_err)
+}
+
+/// Whether an explicit profile load goes ahead (#650): a `ProfileLoadInput`
+/// JSON (`lock`, required) in, a `ProfileLoadVerdict` JSON (`load`,
+/// `message`) out; refused with the pick lock's note while a shot or a
+/// guided brew runs. See [`de1_domain::profile_load_verdict`].
+///
+/// # Errors
+/// On malformed input, or one without `lock`.
+#[uniffi::export]
+pub fn profile_load_verdict_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::profile_load_verdict_json(&input_json).map_err(crema_err)
+}
+
+/// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
+/// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
+/// the grind, the next-shot overrides and the message. Never a global
+/// setting. See [`de1_domain::dial_in_from_shot`].
+///
+/// # Errors
+/// On malformed input, or one without `live`, its lists, settings or lock.
+#[uniffi::export]
+pub fn dial_in_from_shot_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::dial_in_from_shot_json(&input_json).map_err(crema_err)
+}
+
 /// Quick Controls' Save plan (REVIEW-CORE M2): a `QuickSaveInput` JSON in,
 /// a `QuickSavePlan` JSON out. See [`de1_domain::quick_save_plan`].
 ///
@@ -1803,19 +1838,42 @@ pub fn search_beans(
     de1_domain::search_beans_json(&beans_json, &roasters_json, &query).map_err(crema_err)
 }
 
-/// The bean library's facet filter + chip counts (geota/crema#124): status
-/// (archived is one more status), "include archived", roast band, tags,
-/// roaster scope and the search's matched ids, all composed. `beans_json` is
-/// a `Bean[]`, `query_json` a `BeanFilterQuery`; returns a `BeanFilterResult`
-/// JSON object. Mirrors the wasm `filterBeans`; see
-/// [`de1_domain::filter_beans`].
+/// The bag list (#622): the facets of `filter_beans`, then the sort, the
+/// loaded bag and favourites pinned, relevance first while searching. A
+/// `{ beans: Bean[], query: BeanListQuery }` JSON in, a `BeanFilterResult`
+/// JSON out with `ids` in display order. Mirrors the wasm `beanListViewJson`;
+/// see [`de1_domain::bean_list_view`].
 ///
 /// # Errors
-///
-/// Returns a [`CremaError`] when the beans or the query can't be deserialised.
+/// On malformed input, or a query without `filter`, `sort`, `descending`
+/// or `nowMs`.
 #[uniffi::export]
-pub fn filter_beans(beans_json: String, query_json: String) -> Result<String, CremaError> {
-    de1_domain::filter_beans_json(&beans_json, &query_json).map_err(crema_err)
+pub fn bean_list_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::bean_list_view_json(&input_json).map_err(crema_err)
+}
+
+/// The roaster directory (#633): duplicates, region and search, the sort,
+/// live and archived bag counts, and the region options. A `{ roasters,
+/// beans, query: RoasterListQuery }` JSON in, a `RoasterListView` JSON out.
+/// Mirrors the wasm `roasterListViewJson`; see
+/// [`de1_domain::roaster_list_view`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn roaster_list_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::roaster_list_view_json(&input_json).map_err(crema_err)
+}
+
+/// A list's sort keys, labels, icons and default: a `SortKeysInput` JSON
+/// (`list`: `beans` / `roasters`) in, a `SortKeyList` JSON out. Mirrors the
+/// wasm `listSortKeysJson`; see [`de1_domain::list_sort_keys`].
+///
+/// # Errors
+/// On an unknown list.
+#[uniffi::export]
+pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::list_sort_keys_json(&input_json).map_err(crema_err)
 }
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
@@ -4301,6 +4359,25 @@ impl CremaBridge {
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
 
+    /// The flow-calibration ledger (#673) as a JSON blob — the shell
+    /// persists it after each `ShotCompleted`, carries it in backups and
+    /// re-seeds it at startup via
+    /// [`load_flow_calibration_json`](Self::load_flow_calibration_json).
+    /// Never written to the DE1, synced, or exported. See
+    /// `de1_domain::flow_calibration`.
+    pub fn flow_calibration_json(&self) -> String {
+        self.core().flow_calibration_json()
+    }
+
+    /// Seed the flow-calibration ledger from its persisted blob (`None` when
+    /// nothing is stored) and return a JSON `SawModelLoad`, the same shape
+    /// [`load_saw_model_json`](Self::load_saw_model_json) returns. On
+    /// `Corrupt` the ledger starts fresh and the shell keeps `raw` aside.
+    pub fn load_flow_calibration_json(&self, json: Option<String>) -> String {
+        let outcome = self.core().load_flow_calibration_json(json.as_deref());
+        serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
+    }
+
     /// Run the pure shot-quality analysis (Decenza port — see
     /// `de1_domain::shot_quality`) over a stored shot's series. Takes a
     /// JSON `ShotQualityInput`, returns a JSON `ShotQualityReport`.
@@ -6101,16 +6178,23 @@ mod tests {
     }
 
     #[test]
-    fn filter_beans_bridges_the_query_and_result() {
-        let out = filter_beans(
-            format!("[{FAKE_BEAN}]"),
-            r#"{"status":"archived"}"#.to_owned(),
-        )
+    fn bean_list_view_bridges_the_query_and_result() {
+        let out = bean_list_view_json(format!(
+            r#"{{"beans":[{FAKE_BEAN}],"query":{{"nowMs":0,"sort":"name","descending":false,"filter":{{"status":"archived"}}}}}}"#
+        ))
         .unwrap();
         assert!(out.contains(r#""ids":[]"#), "{out}");
-        let all = filter_beans(format!("[{FAKE_BEAN}]"), "{}".to_owned()).unwrap();
+        let all = bean_list_view_json(format!(
+            r#"{{"beans":[{FAKE_BEAN}],"query":{{"nowMs":0,"sort":"name","descending":false,"filter":{{}}}}}}"#
+        ))
+            .unwrap();
         assert!(all.contains(r#""ids":["bean:test"]"#), "{all}");
-        assert!(filter_beans("nope".to_owned(), "{}".to_owned()).is_err());
+        assert!(bean_list_view_json("nope".to_owned()).is_err());
+        let rows =
+            roaster_list_view_json(r#"{"roasters":[],"beans":[],"query":{}}"#.to_owned()).unwrap();
+        assert_eq!(rows, r#"{"rows":[],"regions":[]}"#);
+        let keys = list_sort_keys_json(r#"{"list":"roasters"}"#.to_owned()).unwrap();
+        assert!(keys.contains(r#""defaultKey":"bagCount""#), "{keys}");
     }
 
     #[test]

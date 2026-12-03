@@ -158,6 +158,9 @@ pub struct CompletedShot {
     /// What the connected grinder reported, chosen by the core at shot
     /// start (SPEC grinder-ble §4.2), or `None`.
     pub grinder_observed: Option<crate::shot_grinder::ShotGrinderObservation>,
+    /// The flow-calibration multiplier the shot ran with (`C_shot`), when
+    /// known: stamped as [`StoredShot::flow_multiplier`].
+    pub flow_multiplier: Option<f32>,
 }
 
 fn non_blank(s: Option<&str>) -> Option<String> {
@@ -246,6 +249,7 @@ pub fn assemble_stored_shot(shot: CompletedShot, ctx: ShotCaptureContext) -> Opt
     });
     s.grind_rpm = typed_rpm.or_else(|| shot.grinder_observed.as_ref().and_then(|o| o.grind_rpm));
     s.grinder_observed = shot.grinder_observed;
+    s.flow_multiplier = shot.flow_multiplier;
     s.metadata.barista = non_blank(ctx.barista.as_deref());
     s.grinder_model = non_blank(sel.grinder_name.as_deref());
     s.grinder_id = non_blank(sel.grinder_id.as_deref());
@@ -325,6 +329,7 @@ mod tests {
             auto_tare: false,
             selections: ShotSelections::default(),
             grinder_observed: None,
+            flow_multiplier: Some(1.05),
         }
     }
 
@@ -367,6 +372,19 @@ mod tests {
         assert!(shot.profile.is_some());
         assert!(shot.brew_temp_target.is_some());
         assert!(shot.preinfuse_target.is_some());
+    }
+
+    #[test]
+    fn the_flow_multiplier_is_stamped_and_omitted_when_unknown() {
+        let shot = assemble_stored_shot(completed(None), ShotCaptureContext::default()).unwrap();
+        assert_eq!(shot.flow_multiplier, Some(1.05));
+        let json = serde_json::to_string(&shot).unwrap();
+        assert!(json.contains(r#""flowMultiplier":1.05"#), "{json}");
+        let mut unknown = completed(None);
+        unknown.flow_multiplier = None;
+        let shot = assemble_stored_shot(unknown, ShotCaptureContext::default()).unwrap();
+        let json = serde_json::to_string(&shot).unwrap();
+        assert!(!json.contains("flowMultiplier"), "{json}");
     }
 
     #[test]

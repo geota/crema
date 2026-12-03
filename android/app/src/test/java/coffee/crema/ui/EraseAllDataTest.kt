@@ -33,7 +33,8 @@ class EraseAllDataTest {
     private val stores = listOf(
         "beanLibrary.json", "shots.json", "customProfiles.json", "pinnedProfiles.json",
         "hiddenProfiles.json", "brew-recipes.json", "maintenance.json", "prefs.json",
-        "sawModel.json", "sawModel.corrupt.json", "visualizer.json", "decent.json", "drive.json",
+        "sawModel.json", "sawModel.corrupt.json", "flowCalibration.json", "flowCalibration.corrupt.json",
+        "visualizer.json", "decent.json", "drive.json",
         "last-shot.txt",
         // The relay key store and the v3 pairing leftovers (SR-3a).
         "relay-v4.json", "proxy-pairing.json", "deviceId",
@@ -51,6 +52,8 @@ class EraseAllDataTest {
         // erase deleted it (seen twice on CI).
         VmHarness.awaitStartupLoaded(vm)
 
+        // A flow-calibration ledger the core holds (#673): erased in memory too.
+        vm.bridgeForTest.loadFlowCalibrationJson("""{"machines":{"1790":{"rows":[],"nextSeq":7,"checks":{}}}}""")
         val files = app.filesDir
         for (name in stores) {
             File(files, name).writeText(old)
@@ -87,6 +90,7 @@ class EraseAllDataTest {
         assertEquals(emptyList(), dbFiles.filter { it.exists() }.map { it.name }, "shots.db left behind")
         assertTrue(!File(files, "relay-lost").exists(), "relay-lost/ left behind")
         assertTrue(VmHarness.rows(vm).isEmpty())
+        assertEquals("""{"machines":{}}""", vm.bridgeForTest.flowCalibrationJson(), "the ledger left in memory")
         assertTrue(vm.ui.value.beans.isEmpty())
 
         store.clear()

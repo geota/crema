@@ -62,6 +62,8 @@ internal class BackupSnapshot(
     val missingCurves: Set<String> = emptySet(),
     /** Where the streamed backup walks the shots (#310 R1a): null for P3a's, these rows. A5 passes the SQLite store. */
     private val source: coffee.crema.history.HistorySource? = null,
+    /** The flow-calibration ledger (#673), the core's opaque blob, or null. */
+    val flowCalibration: String? = null,
 ) {
     /** The history the streamed backup reads ([streamBackupZip]). */
     val history: coffee.crema.history.HistorySource get() = source ?: coffee.crema.history.ShotsDbSource(shots, full)
@@ -240,6 +242,10 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json, withShots: Boolean
         put("customMethods", customMethods)
         put("maintenance", json.parseToJsonElement(maintenanceJson))
         put("visualizerPrefs", json.parseToJsonElement(visualizerPrefsJson))
+        // The flow-calibration ledger (#673): opaque, per DE1 serial, never synced elsewhere.
+        snap.flowCalibration
+            ?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+            ?.let { put("flowCalibration", it) }
     }.toString()
     return envelope
 }
@@ -269,6 +275,8 @@ data class ParsedBackup(
     /** The user's own brewing methods, tombstones included (the core accepts
      *  only the `custom:` namespace). */
     val customMethods: List<coffee.crema.core.CustomBrewMethod> = emptyList(),
+    /** The flow-calibration ledger (#673), the core's opaque blob. */
+    val flowCalibration: JsonObject? = null,
 )
 
 /**
@@ -327,6 +335,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         recipes = typed("recipes", coffee.crema.core.BrewRecipe.serializer()),
         recipeMeta = obj("recipeMeta"),
         customMethods = typed("customMethods", coffee.crema.core.CustomBrewMethod.serializer()),
+        flowCalibration = obj("flowCalibration"),
     )
 }
 

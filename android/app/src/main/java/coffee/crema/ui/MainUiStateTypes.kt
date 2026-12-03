@@ -6,6 +6,13 @@ import coffee.crema.history.StoredShot
 data class UndoNotice(val message: String, val seq: Long)
 
 /**
+ * A saved profile that wasn't loaded (#646, #611): a save from the library, or
+ * one a shot or guided brew held back. The message offers "Load now", which
+ * loads [profileId] through the core's load verdict.
+ */
+data class LoadNowOffer(val message: String, val profileId: String, val seq: Long)
+
+/**
  * An Add grinder that answered "already yours" (#488 follow-up 18): the
  * message offers "Add another" (the core's `add_another_grinder`: an archived
  * one of the model back, else "‹name› 2"). [name] / [catalogueId] are what the

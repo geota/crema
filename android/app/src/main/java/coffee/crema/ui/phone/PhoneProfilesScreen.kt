@@ -131,7 +131,7 @@ fun PhoneProfilesScreen(
             if (recipesOnly) {
                 CremaNewFab(label = "New") { editRecipe(newRecipeFor("pourover", System.currentTimeMillis()), true) }
             } else {
-                CremaNewFab(label = "New") { vm.startNewProfile(); onNav("profile-edit") }
+                CremaNewFab(label = "New") { vm.startNewProfile(coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") }
             }
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -211,9 +211,9 @@ fun PhoneProfilesScreen(
                         isLoaded = profile.id == ui.activeProfileId,
                         weightUnit = ui.weightUnit,
                         tempUnit = ui.tempUnit,
-                        onLoad = { vm.setActiveProfile(profile.id) },
+                        onLoad = { vm.loadProfile(profile.id) },
                         onEdit = {
-                            if (profile.source == "custom") vm.startEditProfile(profile.id) else vm.duplicateProfile(profile.id)
+                            if (profile.source == "custom") vm.startEditProfile(profile.id, coffee.crema.core.SaveOrigin.Library) else vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library)
                             onNav("profile-edit")
                         },
                         onMenu = { menuFor = profile },
@@ -315,7 +315,7 @@ fun PhoneProfilesScreen(
             title = p.name,
             items = buildList {
                 add(SheetItem("star", if (p.pinned) "Unpin from favourites" else "Pin to favourites") { vm.togglePinProfile(p.id) })
-                add(SheetItem("copy", "Duplicate") { vm.duplicateProfile(p.id); onNav("profile-edit") })
+                add(SheetItem("copy", "Duplicate") { vm.duplicateProfile(p.id, coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") })
                 add(SheetItem("download-simple", "Download", sub = "Export as .json profile") { vm.exportProfile(p.id) })
                 add(SheetItem(divider = true))
                 when {

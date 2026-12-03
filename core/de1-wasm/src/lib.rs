@@ -905,6 +905,39 @@ pub fn new_bag_grind_row_json(input_json: &str) -> Result<String, String> {
     de1_domain::new_bag_grind_row_json(input_json)
 }
 
+/// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
+/// (`origin`, `lock`, both required) in, a `SaveLoadPlan` JSON out. See
+/// `de1_domain::save_load_plan`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `origin` or `lock`.
+#[wasm_bindgen(js_name = saveLoadPlanJson)]
+pub fn save_load_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::save_load_plan_json(input_json)
+}
+
+/// Whether an explicit profile load goes ahead (#650): a `ProfileLoadInput`
+/// JSON (`lock`, required) in, a `ProfileLoadVerdict` JSON out. See
+/// `de1_domain::profile_load_verdict`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `lock`.
+#[wasm_bindgen(js_name = profileLoadVerdictJson)]
+pub fn profile_load_verdict_json(input_json: &str) -> Result<String, String> {
+    de1_domain::profile_load_verdict_json(input_json)
+}
+
+/// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
+/// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `live`, its lists, settings or
+/// lock.
+#[wasm_bindgen(js_name = dialInFromShotJson)]
+pub fn dial_in_from_shot_json(input_json: &str) -> Result<String, String> {
+    de1_domain::dial_in_from_shot_json(input_json)
+}
+
 /// Quick Controls' Save plan (REVIEW-CORE M2). See
 /// `de1_domain::quick_save_plan`.
 ///
@@ -2294,14 +2327,36 @@ pub fn search_beans(beans_json: &str, roasters_json: &str, query: &str) -> Resul
     de1_domain::search_beans_json(beans_json, roasters_json, query)
 }
 
-/// The bean library's facet filter + chip counts (geota/crema#124): status
-/// (archived is one more status), "include archived", roast band, tags,
-/// roaster scope and the search's matched ids, all composed. `beans_json` is
-/// a `Bean[]`, `query_json` a `BeanFilterQuery`; returns a `BeanFilterResult`.
-/// See `de1_domain::filter_beans`.
-#[wasm_bindgen(js_name = filterBeans)]
-pub fn filter_beans(beans_json: &str, query_json: &str) -> Result<String, String> {
-    de1_domain::filter_beans_json(beans_json, query_json)
+/// The bag list (#622): `{ beans: Bean[], query: BeanListQuery }` in, a
+/// `BeanFilterResult` out with `ids` in display order. See
+/// `de1_domain::bean_list_view`.
+///
+/// # Errors
+/// Throws on malformed input, or a query without `filter`, `sort`,
+/// `descending` or `nowMs`.
+#[wasm_bindgen(js_name = beanListViewJson)]
+pub fn bean_list_view_json(input_json: &str) -> Result<String, String> {
+    de1_domain::bean_list_view_json(input_json)
+}
+
+/// The roaster directory (#633): `{ roasters, beans, query: RoasterListQuery }`
+/// in, a `RoasterListView` out. See `de1_domain::roaster_list_view`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = roasterListViewJson)]
+pub fn roaster_list_view_json(input_json: &str) -> Result<String, String> {
+    de1_domain::roaster_list_view_json(input_json)
+}
+
+/// A list's sort keys, labels, icons and default: a `SortKeysInput` in, a
+/// `SortKeyList` out. See `de1_domain::list_sort_keys`.
+///
+/// # Errors
+/// Throws on an unknown list.
+#[wasm_bindgen(js_name = listSortKeysJson)]
+pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
+    de1_domain::list_sort_keys_json(input_json)
 }
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
@@ -4075,6 +4130,28 @@ impl CremaBridge {
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
 
+    /// The flow-calibration ledger (#673) as a JSON blob — the shell
+    /// persists it after each `ShotCompleted`, carries it in backups and
+    /// re-seeds it at startup via
+    /// [`load_flow_calibration_json`](Self::load_flow_calibration_json).
+    /// See `de1_domain::flow_calibration`. Always the live core's: during a
+    /// replay the shadow core's ledger is empty, and saving it would erase
+    /// the stored one.
+    pub fn flow_calibration_json(&self) -> String {
+        self.state().live_core().flow_calibration_json()
+    }
+
+    /// Seed the flow-calibration ledger from its persisted blob (`None` when
+    /// nothing is stored) and return a JSON `SawModelLoad`, as
+    /// [`load_saw_model_json`](Self::load_saw_model_json) does.
+    pub fn load_flow_calibration_json(&self, json: Option<String>) -> String {
+        let outcome = self
+            .state()
+            .live_core()
+            .load_flow_calibration_json(json.as_deref());
+        serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
+    }
+
     /// Run the pure shot-quality analysis (Decenza port — see
     /// `de1_domain::shot_quality`) over a stored shot's series. Takes a
     /// JSON `ShotQualityInput`, returns a JSON `ShotQualityReport`.
@@ -5349,6 +5426,28 @@ mod tests {
         // the live core's connection state survived; the exact caps JSON
         // shape is covered by the scale module's own tests.
         assert!(bridge.scale_capabilities().is_some(), "live scale restored");
+    }
+
+    /// The flow-calibration ledger is always the live core's: a replay's
+    /// fresh shadow core must neither hand out its empty ledger for a save nor
+    /// take a seed meant for the live one (#673).
+    #[test]
+    fn the_flow_calibration_ledger_stays_the_live_cores_through_a_replay() {
+        let bridge = CremaBridge::new();
+        let ledger = r#"{"machines":{"1790":{"rows":[],"nextSeq":4,"checks":{}}}}"#;
+        assert!(
+            bridge
+                .load_flow_calibration_json(Some(ledger.to_owned()))
+                .contains("Loaded")
+        );
+        bridge.begin_replay().unwrap();
+        assert_eq!(
+            bridge.flow_calibration_json(),
+            ledger,
+            "the live ledger, not the shadow's"
+        );
+        bridge.end_replay();
+        assert_eq!(bridge.flow_calibration_json(), ledger);
     }
 
     // ── Panic recovery (cohort review 2026-10-25, report 01 P2-3) ─────

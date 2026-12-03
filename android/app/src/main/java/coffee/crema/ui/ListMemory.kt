@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import coffee.crema.beans.savedSort
 
 /**
  * ListMemory — where every list's scroll position and view state (search,
@@ -315,6 +316,23 @@ fun rememberListOptString(key: String): MutableState<String?> {
     return remember(memory, key) { memory.optString(key) }
 }
 
+/**
+ * A list's sort key and direction, kept under `[key]/sort` and
+ * `[key]/sortDesc`. A saved key that is no longer one of [keys] (a value from
+ * before the core owned the sort, #622 / #633) opens as the default,
+ * direction included.
+ */
+@Composable
+fun rememberListSort(key: String, keys: coffee.crema.core.SortKeyList): Pair<MutableState<String>, MutableState<Boolean>> {
+    val memory = LocalListMemory.current
+    return remember(memory, key, keys) {
+        val sort = memory.string("$key/sort", keys.defaultKey)
+        val desc = memory.bool("$key/sortDesc", keys.defaultDescending)
+        keys.savedSort(sort.value, desc.value).let { (k, d) -> sort.value = k; desc.value = d }
+        sort to desc
+    }
+}
+
 /** [ListMemory.bool] as a remembered state. */
 @Composable
 fun rememberListBool(key: String, default: Boolean): MutableState<Boolean> {
@@ -379,8 +397,9 @@ fun beansListKey(facets: coffee.crema.beans.BeanFacets, sort: String, desc: Bool
     "beans/bags|${facets.status}|${facets.includeArchived}|${facets.roast.orEmpty()}|" +
         "${facets.tags.sorted().joinToString(",")}|${facets.roasterId.orEmpty()}|$sort|$desc"
 
-/** Beans → Roasters directory. */
-fun roastersListKey(showDuplicates: Boolean): String = "beans/roasters|$showDuplicates"
+/** Beans → Roasters directory: per duplicates toggle, region and sort. */
+fun roastersListKey(selections: coffee.crema.beans.RoasterSelections): String =
+    "beans/roasters|${selections.showDuplicates}|${selections.region.orEmpty()}|${selections.sort}|${selections.descending}"
 
 /** History: per range, profile, bean, method and tag filter and sort. */
 fun historyListKey(

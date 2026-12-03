@@ -1,0 +1,84 @@
+{
+  "fn": "list_sort_keys",
+  "cases": [
+    {
+      "name": "beans keys",
+      "input": {
+        "list": "beans"
+      },
+      "expected": {
+        "defaultDescending": false,
+        "defaultKey": "freshest",
+        "keys": [
+          {
+            "icon": "clock",
+            "key": "freshest",
+            "label": "Freshest"
+          },
+          {
+            "icon": "plus-circle",
+            "key": "added",
+            "label": "Recently added"
+          },
+          {
+            "icon": "calendar",
+            "key": "roastDate",
+            "label": "Roast date"
+          },
+          {
+            "icon": "fire",
+            "key": "roastLevel",
+            "label": "Roast level"
+          },
+          {
+            "icon": "sort-ascending",
+            "key": "name",
+            "label": "Name"
+          },
+          {
+            "icon": "star",
+            "key": "rating",
+            "label": "Rating"
+          },
+          {
+            "icon": "gauge",
+            "key": "remaining",
+            "label": "Remaining"
+          },
+          {
+            "icon": "flame",
+            "key": "burnRate",
+            "label": "Burn rate"
+          }
+        ]
+      }
+    },
+    {
+      "name": "roasters keys",
+      "input": {
+        "list": "roasters"
+      },
+      "expected": {
+        "defaultDescending": true,
+        "defaultKey": "bagCount",
+        "keys": [
+          {
+            "icon": "coffee-bean",
+            "key": "bagCount",
+            "label": "Bag count"
+          },
+          {
+            "icon": "sort-ascending",
+            "key": "name",
+            "label": "Name"
+          },
+          {
+            "icon": "clock",
+            "key": "recent",
+            "label": "Recent"
+          }
+        ]
+      }
+    }
+  ]
+}

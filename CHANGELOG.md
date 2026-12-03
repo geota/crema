@@ -51,8 +51,31 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   it went. Never in the background. On Android the log is what Copy
   diagnostics gives; on web, this session's event log. Android and web.
 
+### Changed
+
+- **A profile changes only when you load it, and never mid-shot** — while a
+  shot or a guided brew runs, Profiles › Load on Brew and History › Load
+  profile only say "Finish the current shot first" (or brew) and change
+  nothing, as Brew's picker does; a bag picked as active from Beans or its
+  editor keeps its linked profile back, with the notice, as Brew does.
+  Saving in the profile editor loads the profile only when you opened it from
+  Brew; a save from Profiles keeps the loaded one and offers "Load now". A
+  Quick Controls "Save as new…" copy made during a shot or a brew is saved
+  but not loaded, with "Load now". Android and web.
+
 ### Fixed
 
+- **"Start from this shot" never changes Settings** — History › a shot ›
+  "Start from this shot" (and Brew's dial-in card) now restores the same
+  things on Android and web, from one plan in the core: the bag, grinder and
+  profile (each while it still exists), the grind, and the dose, yield, brew
+  temperature and pre-infusion as next-shot values. On web it used to flip
+  Settings › stop-on-weight and auto-tare for every later shot; on Android it
+  skipped the grinder, the pre-infusion, and the temperature when the shot had
+  no dose. A shot whose stop-on-weight or auto-tare differs now says so in the
+  message and leaves Settings alone, and a bag, grinder or profile that is gone
+  is named. While a shot runs or starts, or a guided brew runs, it applies
+  nothing and shows the lock's note, as Brew's picker does. Android and web.
 - **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
   Crema sent "tare and start" after every tare, which in Auto starts the
   scale's extraction on an empty cup. Now a Mini in Auto gets a plain tare,

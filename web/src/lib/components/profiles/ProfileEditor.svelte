@@ -55,6 +55,7 @@
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
+	import { currentPickLockInput, SaveOrigin, saveLoadPlan, showSaved } from '#lib/brew/load-verdict.js';
 	import { guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
@@ -97,14 +98,13 @@
 	});
 
 	/**
-	 * Whether the editor was opened from the Brew page (Edit button on the
-	 * loaded profile). When true, Save makes the saved profile the active
-	 * one + syncs to the DE1 — the user is editing what they're brewing
-	 * with, so the edits should take effect immediately. When false (came
-	 * from the Profiles library), Save just persists; the active profile
-	 * is unchanged.
+	 * Where the editor was opened from, for the core's `save_load_plan`
+	 * (#646): Brew (Edit on the loaded profile, `?from=brew`) or the Profiles
+	 * library. A save from Brew loads what it saved unless a shot or a guided
+	 * brew holds the pick; a save from the library never loads, and offers
+	 * "Load now".
 	 */
-	const cameFromBrew = $derived(page.url.searchParams.get('from') === 'brew');
+	const origin = $derived(page.url.searchParams.get('from') === 'brew' ? SaveOrigin.Brew : SaveOrigin.Library);
 
 	/**
 	 * The CremaApp orchestrator — used on save to seed the freshly-forked
@@ -314,17 +314,15 @@
 	 *
 	 * Persistence is unconditional — a custom profile is updated in place,
 	 * a built-in / `?duplicate=1` arrival forks into a fresh custom
-	 * profile (built-ins are read-only). What differs across surfaces:
+	 * profile (built-ins are read-only). Whether it loads is the core's
+	 * `save_load_plan` for the {@link origin} and what runs now (#646, #611):
 	 *
-	 *  - **From Brew (`cameFromBrew === true`):** the user opened Edit on
-	 *    the *loaded* profile. After save, the saved profile becomes the
-	 *    active one + a sync to the DE1 fires — so the edits take effect
-	 *    immediately on the user's next shot. Fork or in-place both flip
-	 *    active (the in-place case is a no-op if it was already active).
-	 *  - **From Profiles library (`cameFromBrew === false`):** the user
-	 *    is just curating the library. Save persists; the active profile
-	 *    is unchanged. They can hit Load on Brew separately if they want
-	 *    it on the DE1.
+	 *  - **From Brew:** the user opened Edit on the *loaded* profile, so the
+	 *    saved one (a fork included) becomes the active one and goes to the
+	 *    DE1 — unless a shot or a guided brew holds the pick: then it is
+	 *    saved, and the message offers "Load now" with the lock's note.
+	 *  - **From the library:** the user is curating. Save persists, the
+	 *    active profile is unchanged, and the message offers "Load now".
 	 */
 	function save(): void {
 		// Deleted elsewhere while open (another tab or device): Save doesn't add
@@ -346,12 +344,9 @@
 				}
 			: merged(draft);
 		store.save(toSave);
-		if (cameFromBrew) {
-			// User was on the brew page editing the loaded profile —
-			// promote the (possibly forked) save as the active profile so the
-			// next shot uses the edited bytes.
-			store.setActive(toSave.id);
-		}
+		const plan = saveLoadPlan(origin, currentPickLockInput());
+		if (plan.load) store.setActive(toSave.id);
+		else if (plan.offerLoadNow && store.activeId !== toSave.id) showSaved(toSave.name, toSave.id, plan);
 		// The active profile changed: it is the core's desired profile again,
 		// and the core's profile sync puts the edited bytes on the DE1.
 		if (app && store.activeId === toSave.id) void app.setDesiredProfile(toSave);

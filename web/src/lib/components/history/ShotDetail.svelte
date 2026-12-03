@@ -38,6 +38,7 @@
 		shotStamp,
 		yieldOf,
 		estimatedYieldOf,
+		flowMultiplierLine,
 		flatSamplesOf,
 		effectiveGrindSetting,
 		grindLabel,
@@ -104,6 +105,7 @@
 	import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 	import PushPinIcon from 'phosphor-svelte/lib/PushPinIcon';
+	import { loadProfile } from '#lib/brew/load-verdict.js';
 
 	let {
 		shot: shotProp,
@@ -490,6 +492,8 @@
 	 * The pour's averages (#299), first flow to last, as one line in the
 	 * chosen units — or null with no pour in the samples, so nothing shows.
 	 */
+	/** The flow multiplier the shot ran with (#673), on shots that recorded it. */
+	const flowLine = $derived(full ? flowMultiplierLine(full) : null);
 	const pourAverageLine = $derived.by(() => {
 		if (!full) return null;
 		const a = pourAveragesOf(full);
@@ -734,7 +738,8 @@
 	 * identifying field we persist on shots) and routes through
 	 * `app.setDesiredProfile`, same as the /profiles → Load on Brew flow. If
 	 * the profile has since been deleted or renamed, surface a friendly
-	 * message rather than a no-op.
+	 * message rather than a no-op. Refused with the lock's note while a shot
+	 * or a guided brew runs, as Brew's picker is (#650).
 	 */
 	function loadOnBrew(): void {
 		const app = ctx().app;
@@ -754,7 +759,7 @@
 			);
 			return;
 		}
-		store.setActive(profile.id);
+		if (!loadProfile(profile.id)) return;
 		// The core's desired profile; its profile sync uploads it unless the
 		// DE1 already holds it.
 		void app.setDesiredProfile(profile);
@@ -1323,6 +1328,9 @@
 				{#if pourAverageLine}
 					<p class="pshot-more" data-testid="pour-averages">Pour average {pourAverageLine}</p>
 				{/if}
+				{#if flowLine}
+					<p class="pshot-more" data-testid="flow-multiplier">{flowLine}</p>
+				{/if}
 			{/if}
 
 			{@render qualityCard()}
@@ -1727,6 +1735,9 @@
 	{#if pourAverageLine}
 		<!-- The pour's averages (#299), beside the peaks above. -->
 		<p class="hi-pour-avg" data-testid="pour-averages">Pour average {pourAverageLine}</p>
+	{/if}
+	{#if flowLine}
+		<p class="hi-pour-avg" data-testid="flow-multiplier">{flowLine}</p>
 	{/if}
 	{/if}
 
