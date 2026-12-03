@@ -3553,6 +3553,104 @@ export interface DeviceMatch {
 	model: string;
 }
 
+/** A live bag or grinder. */
+export interface DialInTarget {
+	id: string;
+	/** Archived (a grinder: archived or deleted). Required. */
+	archived: boolean;
+}
+
+/** A live profile. */
+export interface DialInProfile {
+	id: string;
+	name: string;
+}
+
+/**
+ * What is live: the library, the current picks, the two settings the plan
+ * compares, and the lock's facts. The lists, the settings and the lock are
+ * required, so a caller can't get a plan by leaving them out.
+ */
+export interface DialInContext {
+	beans: DialInTarget[];
+	grinders: DialInTarget[];
+	profiles: DialInProfile[];
+	activeBeanId?: string;
+	activeGrinderId?: string;
+	/** Settings › stop-on-weight. */
+	stopOnWeight: boolean;
+	/** Settings › auto-tare. */
+	autoTare: boolean;
+	/** What runs now, as Brew's pick lock reads it. */
+	lock: BrewPickLockInput;
+}
+
+/**
+ * What "Start from this shot" does. The shell applies it in order: the bag,
+ * the grinder, the profile, then the grind and the overrides on top.
+ */
+export interface DialInPlan {
+	/**
+	 * Apply it. `false` while the lock holds the pick: every target below is
+	 * empty and the message is the lock's note.
+	 */
+	apply: boolean;
+	/**
+	 * The bag to make active; `None` when the shot has none, it's gone or
+	 * archived, or it is already active.
+	 */
+	beanId?: string;
+	/** The grinder to make active; `None` likewise. */
+	grinderId?: string;
+	/** The profile to load; `None` when the shot has none or it's gone. */
+	profileId?: string;
+	/** Brew's grind, as text. */
+	grind?: string;
+	/** The next-shot overrides, each only when the shot recorded it. */
+	overrides: BrewOverrides;
+	/** What it left alone, one sentence each. */
+	notices: string[];
+	/** The one message to show: the headline and the notices. */
+	message: string;
+}
+
+/**
+ * The fields of a stored shot the plan reads. Each is `None` when the shot
+ * didn't record it.
+ */
+export interface DialInShot {
+	/**
+	 * The shell's date for the message ("Dec 2"): the core has no locale.
+	 * Required; empty gives a headline without a date.
+	 */
+	dateLabel: string;
+	/** The bag snapshot's id (`StoredShot.bean.bean_id`). */
+	beanId?: string;
+	/** The grinder record's id at shot start. */
+	grinderId?: string;
+	/** The profile's library id. */
+	profileId?: string;
+	/** The profile's name at completion: the match when the id isn't live. */
+	profileName?: string;
+	/**
+	 * The grind the shot was pulled at, as text (the shot's own, else its
+	 * bag snapshot's reference setting).
+	 */
+	grind?: string;
+	/** Dose, grams. */
+	dose?: number;
+	/** Yield target, grams. */
+	yieldTarget?: number;
+	/** Brew temperature, °C. */
+	brewTemp?: number;
+	/** Pre-infusion, seconds. */
+	preinf?: number;
+	/** Whether stop-on-weight was armed. */
+	stopOnWeight?: boolean;
+	/** Whether auto-tare was armed. */
+	autoTare?: boolean;
+}
+
 /** A row that failed this run and may hold the cursor. */
 export interface FailedRow {
 	id: string;

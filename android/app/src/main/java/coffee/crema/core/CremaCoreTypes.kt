@@ -3556,6 +3556,95 @@ data class DeviceMatch (
 	val model: String
 )
 
+/// A live bag or grinder.
+@Serializable
+data class DialInTarget (
+	val id: String,
+	/// Archived (a grinder: archived or deleted). Required.
+	val archived: Boolean
+)
+
+/// A live profile.
+@Serializable
+data class DialInProfile (
+	val id: String,
+	val name: String
+)
+
+/// What is live: the library, the current picks, the two settings the plan
+/// compares, and the lock's facts. The lists, the settings and the lock are
+/// required, so a caller can't get a plan by leaving them out.
+@Serializable
+data class DialInContext (
+	val beans: List<DialInTarget>,
+	val grinders: List<DialInTarget>,
+	val profiles: List<DialInProfile>,
+	val activeBeanId: String? = null,
+	val activeGrinderId: String? = null,
+	/// Settings › stop-on-weight.
+	val stopOnWeight: Boolean,
+	/// Settings › auto-tare.
+	val autoTare: Boolean,
+	/// What runs now, as Brew's pick lock reads it.
+	val lock: BrewPickLockInput
+)
+
+/// What "Start from this shot" does. The shell applies it in order: the bag,
+/// the grinder, the profile, then the grind and the overrides on top.
+@Serializable
+data class DialInPlan (
+	/// Apply it. `false` while the lock holds the pick: every target below is
+	/// empty and the message is the lock's note.
+	val apply: Boolean,
+	/// The bag to make active; `None` when the shot has none, it's gone or
+	/// archived, or it is already active.
+	val beanId: String? = null,
+	/// The grinder to make active; `None` likewise.
+	val grinderId: String? = null,
+	/// The profile to load; `None` when the shot has none or it's gone.
+	val profileId: String? = null,
+	/// Brew's grind, as text.
+	val grind: String? = null,
+	/// The next-shot overrides, each only when the shot recorded it.
+	val overrides: BrewOverrides,
+	/// What it left alone, one sentence each.
+	val notices: List<String>,
+	/// The one message to show: the headline and the notices.
+	val message: String
+)
+
+/// The fields of a stored shot the plan reads. Each is `None` when the shot
+/// didn't record it.
+@Serializable
+data class DialInShot (
+	/// The shell's date for the message ("Dec 2"): the core has no locale.
+	/// Required; empty gives a headline without a date.
+	val dateLabel: String,
+	/// The bag snapshot's id (`StoredShot.bean.bean_id`).
+	val beanId: String? = null,
+	/// The grinder record's id at shot start.
+	val grinderId: String? = null,
+	/// The profile's library id.
+	val profileId: String? = null,
+	/// The profile's name at completion: the match when the id isn't live.
+	val profileName: String? = null,
+	/// The grind the shot was pulled at, as text (the shot's own, else its
+	/// bag snapshot's reference setting).
+	val grind: String? = null,
+	/// Dose, grams.
+	val dose: Float? = null,
+	/// Yield target, grams.
+	val yieldTarget: Float? = null,
+	/// Brew temperature, °C.
+	val brewTemp: Float? = null,
+	/// Pre-infusion, seconds.
+	val preinf: Float? = null,
+	/// Whether stop-on-weight was armed.
+	val stopOnWeight: Boolean? = null,
+	/// Whether auto-tare was armed.
+	val autoTare: Boolean? = null
+)
+
 /// A row that failed this run and may hold the cursor.
 @Serializable
 data class FailedRow (

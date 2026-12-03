@@ -1106,6 +1106,18 @@ pub fn profile_load_verdict_json(input_json: String) -> Result<String, CremaErro
     de1_domain::profile_load_verdict_json(&input_json).map_err(crema_err)
 }
 
+/// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
+/// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
+/// the grind, the next-shot overrides and the message. Never a global
+/// setting. See [`de1_domain::dial_in_from_shot`].
+///
+/// # Errors
+/// On malformed input, or one without `live`, its lists, settings or lock.
+#[uniffi::export]
+pub fn dial_in_from_shot_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::dial_in_from_shot_json(&input_json).map_err(crema_err)
+}
+
 /// Quick Controls' Save plan (REVIEW-CORE M2): a `QuickSaveInput` JSON in,
 /// a `QuickSavePlan` JSON out. See [`de1_domain::quick_save_plan`].
 ///

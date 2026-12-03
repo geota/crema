@@ -85,6 +85,7 @@ pub mod crema_profile;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
+pub mod dial_in;
 pub mod duration;
 pub mod effective_profile;
 pub mod error;
@@ -300,6 +301,10 @@ pub use decent_wire::{
     decent_login_token, decent_login_token_json, decent_machines, decent_machines_json,
     decent_shot_view_url, decent_upload_reply, decent_upload_reply_json, extract_decent_id,
     parse_decent_machines,
+};
+pub use dial_in::{
+    DialInContext, DialInPlan, DialInProfile, DialInShot, DialInTarget, dial_in_from_shot,
+    dial_in_from_shot_json,
 };
 pub use effective_profile::{
     BrewOverrides, BrewTempRange, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,

@@ -65,6 +65,17 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **"Start from this shot" never changes Settings** — History › a shot ›
+  "Start from this shot" (and Brew's dial-in card) now restores the same
+  things on Android and web, from one plan in the core: the bag, grinder and
+  profile (each while it still exists), the grind, and the dose, yield, brew
+  temperature and pre-infusion as next-shot values. On web it used to flip
+  Settings › stop-on-weight and auto-tare for every later shot; on Android it
+  skipped the grinder, the pre-infusion, and the temperature when the shot had
+  no dose. A shot whose stop-on-weight or auto-tare differs now says so in the
+  message and leaves Settings alone, and a bag, grinder or profile that is gone
+  is named. While a shot runs or starts, or a guided brew runs, it applies
+  nothing and shows the lock's note, as Brew's picker does. Android and web.
 - **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
   Crema sent "tare and start" after every tare, which in Auto starts the
   scale's extraction on an empty cup. Now a Mini in Auto gets a plain tare,

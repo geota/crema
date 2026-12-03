@@ -53,6 +53,7 @@ fn dispatch(func: &str) -> Option<Bridge> {
         "save_load_plan" => de1_domain::save_load_plan_json,
         "profile_load_verdict" => de1_domain::profile_load_verdict_json,
         "quick_save_plan" => de1_domain::quick_save_plan_json,
+        "dial_in_from_shot" => de1_domain::dial_in_from_shot_json,
         _ => return None,
     })
 }

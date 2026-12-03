@@ -2610,51 +2610,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * [coffee.crema.history.StoredShot]), so the profile's own recipe
      * covers whatever the shot didn't record.
      */
+    /**
+     * "Start from this shot" (#610): the core's plan says what the shot sets up
+     * (bag, grinder, profile, grind, and the dose, yield, brew temperature and
+     * pre-infusion as next-shot overrides) and Brew carries it out. Never a
+     * global setting: a different stop-on-weight or auto-tare is a notice in
+     * the message. While a shot (or its start) or a guided brew runs, nothing
+     * applies and the message is the lock's note.
+     */
     fun startFromShot(id: String) {
         // What's on screen: on a remote, the hub's bean and profile.
         val st = effectiveState()
         // History isn't relayed: the row is this device's, from its store (#310 A3b).
         val shot = library.findShot(id) ?: return
-        // 1. The bag.
-        shot.bean?.beanId?.let { bid ->
-            val bean = st.beans.firstOrNull { it.id == bid }
-            if (bean != null && bean.archivedAt == null && st.activeBeanId != bid) {
-                setActiveBean(bid)
-            }
-        }
-        // 2. The profile — by name; a renamed/deleted one degrades to "the rest".
-        val match = shot.profileName?.let { n ->
-            st.profiles.firstOrNull { it.name.equals(n, ignoreCase = true) }
-        }
-        if (match != null) setActiveProfile(match.id)
-        // 3. Brew's grind: the shot's own (falling back to its bag snapshot's
-        //    reference setting), as text (#488 round 2), then dose/yield over
-        //    the loaded recipe. A remote relays it as text too ("2.1.3").
-        shot.effectiveGrindSetting?.takeIf { it.isNotBlank() }?.let { grind ->
-            when {
-                _ui.value.mirror == null -> setGrindDial(grind)
-                else -> machine.execute(MachineCommand.SetGrind(grind))
-            }
-        }
-        if (shot.doseG != null || shot.yieldTargetG != null) {
-            val active = match ?: effectiveState().activeProfile()
-            val dose = shot.doseG?.toDouble() ?: active?.dose?.toDouble() ?: 18.0
-            // The profile's own brew temperature as the core anchors it (its
-            // first step), so the dial-in moves no temperature it didn't record.
-            val anchor = brewDialOf(active?.id?.let { library.profileJson(it) }, json, ::brewTempRange, ::preinfusionDial)?.anchor
-            quickAdjustBrew(
-                dose = dose,
-                yieldOut = shot.yieldTargetG?.toDouble() ?: active?.yieldOut?.toDouble() ?: (dose * 2),
-                brewTemp = shot.brewTempC?.toDouble() ?: anchor ?: active?.brewTemp?.toDouble() ?: 93.0,
-            )
-        }
         val stamp = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
             .format(java.util.Date(shot.completedAtMs))
-        val missing = shot.profileName?.takeIf { match == null }
-        notifyUser(
-            if (missing == null) "Dialed in from the $stamp shot"
-            else "Dialed in from the $stamp shot (profile “$missing” isn’t in your library)",
-        )
+        val plan = dialInPlan(shot.dialInShot(stamp), st.dialInContext())
+        applyDialInPlan(plan, object : DialInSteps {
+            override fun activateBean(id: String) { setActiveBean(id) }
+            override fun activateGrinder(id: String) { setActiveGrinder(id) }
+            override fun loadProfile(id: String) { setActiveProfile(id) }
+            // A remote relays the grind as text too ("2.1.3").
+            override fun setGrind(grind: String) {
+                if (_ui.value.mirror == null) setGrindDial(grind) else machine.execute(MachineCommand.SetGrind(grind))
+            }
+            override fun adjustBrew(overrides: coffee.crema.core.BrewOverrides, profileId: String?) {
+                // AdjustBrew carries every dial: one the shot didn't record keeps
+                // the profile's own (the core drops it as no override).
+                val active = profileId?.let { p -> st.profiles.firstOrNull { it.id == p } } ?: effectiveState().activeProfile()
+                val dose = overrides.dose?.toDouble() ?: active?.dose?.toDouble() ?: 18.0
+                // The profile's own brew temperature as the core anchors it (its first step).
+                val anchor = brewDialOf(active?.id?.let { library.profileJson(it) }, json, ::brewTempRange, ::preinfusionDial)?.anchor
+                quickAdjustBrew(
+                    dose = dose,
+                    yieldOut = overrides.yield?.toDouble() ?: active?.yieldOut?.toDouble() ?: (dose * 2),
+                    brewTemp = overrides.brewTemp?.toDouble() ?: anchor ?: active?.brewTemp?.toDouble() ?: 93.0,
+                    preinf = overrides.preinf?.toDouble(),
+                )
+            }
+            override fun notify(message: String) { notifyUser(message) }
+        })
     }
 
     /** Apply a Quick-Controls brew override (dose/yield/brew-temp). Transient —
