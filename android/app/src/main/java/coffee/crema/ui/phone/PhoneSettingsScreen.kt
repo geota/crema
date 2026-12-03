@@ -187,7 +187,7 @@ fun PhoneSettingsScreen(
                             volumeUnit = ui.volumeUnit,
                             waterLevelUnit = ui.waterLevelUnit,
                         )
-                        "sharing" -> SharingSection(vm, ui.let { it }, confirm.launchSave, confirm.launchSaveFile, confirm.launchRestore, onResync = { confirm.pendingResync = true })
+                        "sharing" -> SharingSection(vm, ui.let { it }, confirm.launchSave, confirm.launchSaveFile, confirm.launchRestore, confirm.launchDe1appImport, onResync = { confirm.pendingResync = true })
                         "calibration" -> CalibrationSection(
                             vm, ui.let { it }, connected,
                             tempOffset, { tempOffset = it },
@@ -906,6 +906,7 @@ private fun SharingSection(
     launchSave: (String, String?) -> Unit,
     launchSaveFile: (String, java.io.File?) -> Unit,
     launchRestore: (MainViewModel.RestoreMode) -> Unit,
+    launchDe1appImport: () -> Unit,
     onResync: () -> Unit,
 ) {
     val vz = ui.visualizer
@@ -1092,9 +1093,10 @@ private fun SharingSection(
         CremaSettingsRow("Restore — merge", coffee.crema.ui.MERGE_RULE) {
             CremaButton(onClick = { launchRestore(MainViewModel.RestoreMode.MERGE) }, variant = CremaButtonVariant.Outlined, icon = "upload-simple", label = "Merge")
         }
-        CremaSettingsRow("Restore — replace", "Wipe this device, then restore fully from a backup. Can't be undone.", last = true) {
+        CremaSettingsRow("Restore — replace", "Wipe this device, then restore fully from a backup. Can't be undone.") {
             CremaButton(onClick = { launchRestore(MainViewModel.RestoreMode.WIPE) }, variant = CremaButtonVariant.Outlined, icon = "trash", label = "Replace")
         }
+        coffee.crema.ui.screens.De1appImportRow(ui, launchDe1appImport)
     }
     val ds = ui.drive
     SettingsGroup("Google Drive") {

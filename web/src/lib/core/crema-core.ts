@@ -6302,6 +6302,36 @@ export interface SeriesPoint {
 	v: number;
 }
 
+/** One setting the import changes. */
+export interface SettingsImportChange {
+	/** The `CommonSettings` field, camelCase (`qcSteamTempC`). */
+	key: string;
+	/** The Settings label (`Steam temperature`). */
+	label: string;
+	/** The current value, in the user's units (`148 °C`). */
+	from: string;
+	/** The imported value, in the user's units. */
+	to: string;
+}
+
+/** What importing a `settings.tdb` would do. */
+export interface SettingsImportPlan {
+	/**
+	 * The settings after the import: the current ones with the changed
+	 * fields applied, sanitized. Saved only when the user confirms.
+	 */
+	common: CommonSettings;
+	/** The settings that change, in Settings order. */
+	changes: SettingsImportChange[];
+	/**
+	 * Labels of settings in the file that Crema already has at the same
+	 * value.
+	 */
+	unchanged: string[];
+	/** Labels of settings in the file that no Crema setting takes. */
+	skipped: string[];
+}
+
 /**
  * What "Restore defaults" leaves: every common setting back to the default
  * bundle except the facts about the user's setup it keeps: the weight unit

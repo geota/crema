@@ -50,6 +50,8 @@ class SettingsConfirmState(
     /** Binary SAF export — the `.crema.zip` backup (bean photos ride along), a temporary file. */
     val launchSaveFile: (name: String, file: java.io.File?) -> Unit,
     val launchRestore: (mode: MainViewModel.RestoreMode) -> Unit,
+    /** Pick a de1app `settings.tdb` to import (#656). */
+    val launchDe1appImport: () -> Unit,
 ) {
     var confirmResetPrefs by resetPrefs
     var confirmErase by erase
@@ -91,6 +93,10 @@ fun rememberSettingsConfirmState(vm: MainViewModel): SettingsConfirmState {
     val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.restoreBackup(uri, pendingRestoreMode.value)
     }
+    // Import de1app settings (#656): the VM plans the picked file and shows it.
+    val de1appLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.reviewDe1appImport(uri)
+    }
     return remember(vm) {
         SettingsConfirmState(
             resetPrefs, erase, heaterVoltage, lineFreq, flowMultiplier, cycle, resync,
@@ -104,6 +110,8 @@ fun rememberSettingsConfirmState(vm: MainViewModel): SettingsConfirmState {
                 pendingRestoreMode.value = mode
                 openLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
             },
+            // A .tdb has no registered type: providers offer it as octet-stream or plain text.
+            launchDe1appImport = { de1appLauncher.launch(arrayOf("application/octet-stream", "text/plain", "*/*")) },
         )
     }
 }
@@ -212,6 +220,16 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
         onConfirm = { vm.visualizer.resyncAllShots(); state.pendingResync = false },
         onDismiss = { state.pendingResync = false },
     )
+    // Import de1app settings (#656): the core's plan, saved only on confirm.
+    ui.de1appImport?.let { review ->
+        CremaConfirmDialog(
+            title = review.title,
+            body = review.body,
+            confirmLabel = review.confirmLabel,
+            onConfirm = vm::confirmDe1appImport,
+            onDismiss = vm::dismissDe1appImport,
+        )
+    }
     // The Drive picker: choose a backup, then Merge, or Replace behind the same
     // type-to-confirm as a file.
     val driveState by vm.drive.state.collectAsStateWithLifecycle()
@@ -319,4 +337,27 @@ fun BackUpEverythingButton(
         icon = "download-simple",
         label = "Back up",
     )
+}
+
+/**
+ * "Import de1app settings" (#656), the last row of Backup & restore on the
+ * tablet and phone Settings: pick a de1app `settings.tdb`, see every change,
+ * confirm. Only the device holding the DE1 imports, so a remote's row is
+ * gated.
+ */
+@Composable
+fun De1appImportRow(ui: MainUiState, launch: () -> Unit) {
+    val gate = if (ui.mirror == null) {
+        coffee.crema.ui.components.RowGate.Open
+    } else {
+        coffee.crema.ui.components.RowGate(editable = false, note = coffee.crema.settings.DE1APP_IMPORT_REMOTE_NOTE)
+    }
+    coffee.crema.ui.components.CremaSettingsRow(
+        "Import de1app settings",
+        "Bring the schedule, sleep, charging, dose, steam, hot water and flush settings over from a de1app settings.tdb. You see every change before it is saved.",
+        last = true,
+        gate = gate,
+    ) {
+        CremaButton(onClick = launch, variant = CremaButtonVariant.Outlined, icon = "upload-simple", enabled = gate.editable, label = "Import")
+    }
 }
