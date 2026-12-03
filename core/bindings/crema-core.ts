@@ -626,7 +626,10 @@ export interface BeanTagCount {
 
 /** The filtered library plus every chip's count. */
 export interface BeanFilterResult {
-	/** The bags that pass every facet, in input order (the shell sorts). */
+	/**
+	 * The bags that pass every facet: in input order from [`filter_beans`],
+	 * in display order from [`crate::library_view::bean_list_view`].
+	 */
 	ids: string[];
 	statusCounts: BeanStatusCounts;
 	roastCounts: BeanRoastCounts;
@@ -742,6 +745,63 @@ export interface BeanImportMerge {
 	 * date) duplicate.
 	 */
 	skipped: number;
+}
+
+/** One search hit: the record and its relevance (higher is better). */
+export interface ScoredId {
+	id: string;
+	score: number;
+}
+
+/**
+ * A bag-list sort key. Ascending is "smallest first": freshest, oldest
+ * added, oldest roast, lightest, A to Z, lowest rating, least left, least
+ * used.
+ */
+export enum BeanSort {
+	/**
+	 * Days off roast (frozen days don't count). The default, ascending:
+	 * freshest first.
+	 */
+	Freshest = "freshest",
+	/** When the bag was added (`createdAt`). */
+	Added = "added",
+	/** The roast date. */
+	RoastDate = "roastDate",
+	/** The roast level, light to dark. */
+	RoastLevel = "roastLevel",
+	/** The bag's name. */
+	Name = "name",
+	/** The star rating; unrated bags sink. */
+	Rating = "rating",
+	/** Grams left in the bag. */
+	Remaining = "remaining",
+	/**
+	 * How much of the bag is used (1 − remaining / bag size); bags without
+	 * a size sink.
+	 */
+	BurnRate = "burnRate",
+}
+
+/** The bag list's selections. */
+export interface BeanListQuery {
+	/** The facets. Leave `matchIds` out: the search is `hits`. */
+	filter: BeanFilterQuery;
+	/**
+	 * The search's hits, or `None` when no search runs. An empty list is a
+	 * search that matched nothing.
+	 */
+	hits?: ScoredId[];
+	sort: BeanSort;
+	descending: boolean;
+	/** The loaded bag, pinned first outside a search. */
+	activeId?: string;
+	/**
+	 * Now, in Unix ms: the reference for days off roast. Required (as are
+	 * the facets and the sort), so a missing clock can't sort every bag as
+	 * roasted today.
+	 */
+	nowMs: number;
 }
 
 /** What a picker is showing. */
@@ -6187,6 +6247,53 @@ export interface RoasterLinkPatch {
 	catalogueRoasterId: string;
 }
 
+/** A roaster-directory sort key. */
+export enum RoasterSort {
+	/**
+	 * Live (unarchived) bags from the roaster. The default, descending:
+	 * most first.
+	 */
+	BagCount = "bagCount",
+	/** The roaster's name. */
+	Name = "name",
+	/** When the roaster was last edited (`updatedAt`). */
+	Recent = "recent",
+}
+
+/** The roaster directory's selections. */
+export interface RoasterListQuery {
+	sort: RoasterSort;
+	descending: boolean;
+	/**
+	 * Only roasters in this country (case and spaces aside), or `None` for
+	 * every region.
+	 */
+	region?: string;
+	/** Also list roasters merged into another (`canonicalRoasterId` set). */
+	showDuplicates: boolean;
+	/** The search's hits, or `None` when no search runs. */
+	hits?: ScoredId[];
+}
+
+/** One roaster-directory row. */
+export interface RoasterListRow {
+	id: string;
+	/** Live bags: not archived, not deleted. The Bag count key sorts by it. */
+	bagCount: number;
+	/** Archived bags (not deleted), shown as a hint next to the count. */
+	archivedCount: number;
+}
+
+/** The roaster directory: rows in display order, and the region options. */
+export interface RoasterListView {
+	rows: RoasterListRow[];
+	/**
+	 * Every country a live roaster names, once (case aside), A to Z. The
+	 * region filter's options; "every region" is the shell's own pill.
+	 */
+	regions: string[];
+}
+
 /**
  * What merging `dupe_id` into `canonical_id` does: re-point `bean_ids` at
  * the canonical roaster, then tag the dupe (`canonical_roaster_id =
@@ -7261,6 +7368,33 @@ export interface ShotSummary {
 	peakTemp: number;
 	/** The row chart, as described in the module docs; `None` with no series. */
 	spark?: string;
+}
+
+/** One pill in a sort control. */
+export interface SortKeyOption {
+	/** The wire key ([`BeanSort`] / [`RoasterSort`]). */
+	key: string;
+	label: string;
+	/** A Phosphor icon name both shells draw. */
+	icon: string;
+}
+
+/** A sort control's keys, in display order, and its default. */
+export interface SortKeyList {
+	keys: SortKeyOption[];
+	defaultKey: string;
+	defaultDescending: boolean;
+}
+
+/** Which list's sort keys [`list_sort_keys`] returns. */
+export enum ListKind {
+	Beans = "beans",
+	Roasters = "roasters",
+}
+
+/** [`list_sort_keys`]'s input. */
+export interface SortKeysInput {
+	list: ListKind;
 }
 
 /** What [`stage_grinder_pick`] answers. */

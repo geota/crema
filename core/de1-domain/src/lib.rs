@@ -105,6 +105,7 @@ pub mod hot_water;
 pub mod idle_sleep;
 pub mod ids;
 pub mod library_edit;
+pub mod library_view;
 pub mod load_verdict;
 pub mod maintenance;
 pub mod mode_targets;
@@ -370,6 +371,12 @@ pub use ids::{new_custom_method_id, new_profile_id, new_recipe_id, new_shot_id};
 pub use library_edit::{
     RemainingEdit, edited_remaining, edited_remaining_json, merge_bean_edit, merge_bean_edit_json,
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
+};
+pub use library_view::{
+    BeanListQuery, BeanSort, ListKind, RoasterListQuery, RoasterListRow, RoasterListView,
+    RoasterSort, ScoredId, SortKeyList, SortKeyOption, SortKeysInput, bean_list_view,
+    bean_list_view_json, list_sort_keys, list_sort_keys_json, roaster_list_view,
+    roaster_list_view_json,
 };
 pub use load_verdict::{
     ProfileLoadInput, ProfileLoadVerdict, SaveLoadInput, SaveLoadPlan, SaveOrigin,

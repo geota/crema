@@ -39,10 +39,12 @@
 		onUnmerge
 	}: {
 		roaster: Roaster;
-		/** Every bag from this roaster, archived ones included. */
+		/** Live bags from this roaster (not archived), from the core's
+		 *  `roaster_list_view` (#633) — what the Bag count sort orders by. */
 		count: number;
-		/** How many of `count` are archived — rendered as "· N archived" so
-		 *  the directory hints at bags the unscoped Bags tab hides (#86). */
+		/** Archived bags from this roaster, besides `count` — rendered as
+		 *  "· N archived" so the directory hints at bags the unscoped Bags tab
+		 *  hides (#86). */
 		archivedCount?: number;
 		/** Non-null when this roaster row is tagged as a duplicate of
 		 *  another. Drives the inline badge + the un-merge button. */
@@ -194,7 +196,7 @@
 		<RoasterDeleteSplit
 			roasterId={roaster.id}
 			roasterName={roaster.name}
-			linkedBeanCount={count}
+			linkedBeanCount={count + archivedCount}
 			size="sm"
 		/>
 	{/snippet}

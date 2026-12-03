@@ -1,0 +1,1963 @@
+{
+  "fn": "bean_list_view",
+  "cases": [
+    {
+      "name": "default: favourite pinned, then freshest first (frozen days don't count), undated last",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": false,
+          "nowMs": 1772366400000,
+          "sort": "freshest"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-frozen",
+          "b-fresh",
+          "b-old",
+          "b-undated"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "freshest descending: an undated bag still sinks",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": true,
+          "nowMs": 1772366400000,
+          "sort": "freshest"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-old",
+          "b-fresh",
+          "b-frozen",
+          "b-undated"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "the loaded bag is pinned above favourites",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "activeId": "b-old",
+          "descending": false,
+          "nowMs": 1772366400000,
+          "sort": "freshest"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-old",
+          "b-fav",
+          "b-frozen",
+          "b-fresh",
+          "b-undated"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Roast date descending: newest roast first, undated last",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": true,
+          "nowMs": 1772366400000,
+          "sort": "roastDate"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-fresh",
+          "b-old",
+          "b-frozen",
+          "b-undated"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Roast level ascending: light to dark, no level last",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": false,
+          "nowMs": 1772366400000,
+          "sort": "roastLevel"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-frozen",
+          "b-fresh",
+          "b-old",
+          "b-undated"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Recently added descending sorts by when the bag was added, not edited",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": true,
+          "nowMs": 1772366400000,
+          "sort": "added"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-undated",
+          "b-old",
+          "b-frozen",
+          "b-fresh"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Name ascending, case aside",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": false,
+          "nowMs": 1772366400000,
+          "sort": "name"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-old",
+          "b-undated",
+          "b-frozen",
+          "b-fresh"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Name descending",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": true,
+          "nowMs": 1772366400000,
+          "sort": "name"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-fresh",
+          "b-frozen",
+          "b-undated",
+          "b-old"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Rating descending: unrated sinks",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": true,
+          "nowMs": 1772366400000,
+          "sort": "rating"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-undated",
+          "b-fresh",
+          "b-old",
+          "b-frozen"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Rating ascending: unrated still sinks",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": false,
+          "nowMs": 1772366400000,
+          "sort": "rating"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-old",
+          "b-fresh",
+          "b-undated",
+          "b-frozen"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Remaining ascending",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": false,
+          "nowMs": 1772366400000,
+          "sort": "remaining"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-undated",
+          "b-old",
+          "b-fresh",
+          "b-frozen"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Burn rate descending: a bag without a size sinks",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": true,
+          "nowMs": 1772366400000,
+          "sort": "burnRate"
+        }
+      },
+      "expected": {
+        "archivedHidden": 1,
+        "ids": [
+          "b-fav",
+          "b-old",
+          "b-fresh",
+          "b-frozen",
+          "b-undated"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 4,
+          "all": 5,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ties fall back to the name, in both directions",
+      "input": {
+        "beans": [
+          {
+            "createdAt": 0,
+            "id": "t-c",
+            "metadata": {},
+            "name": "cherry",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "t-a",
+            "metadata": {},
+            "name": "Apple",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "t-b",
+            "metadata": {},
+            "name": "banana",
+            "updatedAt": 0
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": true,
+          "nowMs": 1772366400000,
+          "sort": "added"
+        }
+      },
+      "expected": {
+        "archivedHidden": 0,
+        "ids": [
+          "t-a",
+          "t-b",
+          "t-c"
+        ],
+        "roastCounts": {
+          "dark": 0,
+          "light": 0,
+          "medium": 0
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 3,
+          "all": 3,
+          "archived": 0,
+          "favourite": 0,
+          "frozen": 0
+        },
+        "tagCounts": []
+      }
+    },
+    {
+      "name": "searching: relevance first, the sort orders equal scores, nothing pinned",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "activeId": "b-fresh",
+          "descending": false,
+          "hits": [
+            {
+              "id": "b-fresh",
+              "score": 1.0
+            },
+            {
+              "id": "b-fav",
+              "score": 1.0
+            },
+            {
+              "id": "b-old",
+              "score": 2.0
+            }
+          ],
+          "nowMs": 1772366400000,
+          "sort": "name"
+        }
+      },
+      "expected": {
+        "archivedHidden": 0,
+        "ids": [
+          "b-old",
+          "b-fav",
+          "b-fresh"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 1,
+          "medium": 1
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 3,
+          "all": 3,
+          "archived": 0,
+          "favourite": 1,
+          "frozen": 0
+        },
+        "tagCounts": [
+          {
+            "count": 1,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a search that matched nothing empties the list",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {},
+          "descending": false,
+          "hits": [],
+          "nowMs": 1772366400000,
+          "sort": "freshest"
+        }
+      },
+      "expected": {
+        "archivedHidden": 0,
+        "ids": [],
+        "roastCounts": {
+          "dark": 0,
+          "light": 0,
+          "medium": 0
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 0,
+          "all": 0,
+          "archived": 0,
+          "favourite": 0,
+          "frozen": 0
+        },
+        "tagCounts": [
+          {
+            "count": 0,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "include archived: archived bags sort with the rest",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {
+            "includeArchived": true
+          },
+          "descending": false,
+          "nowMs": 1772366400000,
+          "sort": "freshest"
+        }
+      },
+      "expected": {
+        "archivedHidden": 0,
+        "ids": [
+          "b-fav",
+          "b-frozen",
+          "b-fresh",
+          "b-old",
+          "b-archived",
+          "b-undated"
+        ],
+        "roastCounts": {
+          "dark": 1,
+          "light": 2,
+          "medium": 2
+        },
+        "showingArchived": true,
+        "statusCounts": {
+          "active": 4,
+          "all": 6,
+          "archived": 1,
+          "favourite": 1,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "facets compose with the sort: light roasts tagged washed",
+      "input": {
+        "beans": [
+          {
+            "bagSize": 250,
+            "createdAt": 1000,
+            "id": "b-fresh",
+            "metadata": {},
+            "name": "Kenya AA",
+            "rating": 4,
+            "remaining": 200,
+            "roastLevel": 3,
+            "roastedOn": "2026-02-25",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 9999
+          },
+          {
+            "bagSize": 1000,
+            "createdAt": 3000,
+            "id": "b-old",
+            "metadata": {},
+            "name": "Brazil",
+            "rating": 2,
+            "remaining": 100,
+            "roastLevel": 8,
+            "roastedOn": "2026-01-20",
+            "updatedAt": 3000
+          },
+          {
+            "bagSize": 250,
+            "createdAt": 2000,
+            "frozenOn": "2026-01-02",
+            "id": "b-frozen",
+            "metadata": {},
+            "name": "Ethiopia",
+            "rating": 0,
+            "remaining": 250,
+            "roastLevel": 2,
+            "roastedOn": "2026-01-01",
+            "tags": [
+              "washed"
+            ],
+            "updatedAt": 2000
+          },
+          {
+            "bagSize": 0,
+            "createdAt": 4000,
+            "id": "b-undated",
+            "metadata": {},
+            "name": "decaf house",
+            "rating": 5,
+            "remaining": 0,
+            "updatedAt": 4000
+          },
+          {
+            "bagSize": 340,
+            "createdAt": 500,
+            "favourite": true,
+            "id": "b-fav",
+            "metadata": {},
+            "name": "Colombia",
+            "rating": 3,
+            "remaining": 170,
+            "roastLevel": 5,
+            "roastedOn": "2026-02-10",
+            "updatedAt": 500
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 100,
+            "id": "b-archived",
+            "metadata": {},
+            "name": "Old Guatemala",
+            "roastLevel": 6,
+            "roastedOn": "2025-12-01",
+            "updatedAt": 100
+          }
+        ],
+        "query": {
+          "filter": {
+            "roast": "light",
+            "tags": [
+              "washed"
+            ]
+          },
+          "descending": false,
+          "nowMs": 1772366400000,
+          "sort": "freshest"
+        }
+      },
+      "expected": {
+        "archivedHidden": 0,
+        "ids": [
+          "b-frozen",
+          "b-fresh"
+        ],
+        "roastCounts": {
+          "dark": 0,
+          "light": 2,
+          "medium": 0
+        },
+        "showingArchived": false,
+        "statusCounts": {
+          "active": 1,
+          "all": 2,
+          "archived": 0,
+          "favourite": 0,
+          "frozen": 1
+        },
+        "tagCounts": [
+          {
+            "count": 2,
+            "tag": "washed"
+          }
+        ]
+      }
+    }
+  ]
+}
