@@ -67,6 +67,7 @@ pub mod bean_picker;
 pub mod bean_search;
 pub mod bean_sync;
 pub mod beanconqueror;
+pub mod blank_bean;
 pub mod bounds;
 pub mod brand;
 pub mod brew;
@@ -224,6 +225,7 @@ pub use beanconqueror::{
     ImportDiagnostics, ImportPlan, ImportedShot, crema_to_bc_main_json,
     crema_to_bc_main_json_from_envelope, import_beanconqueror_json,
 };
+pub use blank_bean::{BLANK_BAG_SIZE_G, BlankBeanInput, blank_bean, blank_bean_json};
 pub use bounds::{
     BrewDefaultsBounds, ProfileEditorBounds, QuickControlBounds, STEAM_TEMP_MIN_C,
     brew_defaults_bounds, brew_defaults_bounds_json, clamp_steam_temp, profile_editor_bounds,

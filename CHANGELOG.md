@@ -53,6 +53,12 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **New bags start the same way everywhere** — Beans › New, the web's Quick
+  add and Android's Add all start a bag at 250 g, tracked (so shots count it
+  down and an emptied bag asks to be archived), with the roast date left
+  blank. Quick add still makes the new bag the active one, now says so
+  ("Added and made active", with Undo back to the bag you had), and no longer
+  pins it to the favourites strip. Android and web.
 - **"Keep screen on" means the same on both shells** — Settings → Display's
   "Keep screen on during a shot" holds the display awake while a shot, steam,
   hot water or a flush runs. On Android it used to hold the screen the whole

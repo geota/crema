@@ -910,6 +910,14 @@ export interface BeanSyncScope {
 	pushRoasters: boolean;
 }
 
+/** [`blank_bean`]'s input. Both fields are required. */
+export interface BlankBeanInput {
+	/** The shell-minted id (`bean:<uuid>`). */
+	id: string;
+	/** Now, unix ms: `createdAt` and `updatedAt`. */
+	nowMs: number;
+}
+
 /** A stepper's range: `chips` lie inside `[min, max]`. */
 export interface StepRange {
 	/** Lowest value. */

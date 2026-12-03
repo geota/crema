@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
 	bagPromptShowsJson,
+	blankBeanJson,
 	beanListViewJson,
 	dialInFromShotJson,
 	holdsScreenJson,
@@ -41,7 +42,8 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	bean_list_view: beanListViewJson,
 	roaster_list_view: roasterListViewJson,
 	list_sort_keys: listSortKeysJson,
-	bag_prompt_shows: bagPromptShowsJson
+	bag_prompt_shows: bagPromptShowsJson,
+	blank_bean: blankBeanJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */
