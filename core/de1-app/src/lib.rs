@@ -5174,8 +5174,24 @@ impl CremaCore {
         } else {
             weight_target.map_or(UNTARED_CUP_THRESHOLD_G, |t| t.min(UNTARED_CUP_THRESHOLD_G))
         };
-        let window_open = in_flow_window || self.untared_window_reopened;
-        self.untared_window_reopened = false;
+        let reconnected = std::mem::take(&mut self.untared_window_reopened);
+        let window_open = in_flow_window || reconnected;
+        // A scale connected mid-flow, before the gate, while a software zero
+        // is in force (#705): that zero was judged on the old link's readings,
+        // and the new link may read from another zero (a scale that re-zeroed
+        // or powered on meanwhile). Nothing before the gate can tell which,
+        // and kept, a zero that carried a load since lifted counts the load as
+        // coffee. Weight is off for the session, as for a disturbance before
+        // the gate (`Blind`, the backstop). Before flow, by the state or the
+        // samples, the step detector judges this reading instead.
+        let flowing = self.flow_started.is_some() || self.sample_flow_at.is_some();
+        if reconnected && flowing && self.saw_zero_offset_g != 0.0 {
+            if let Some(session) = self.session.as_mut() {
+                session.refuse(Blocked::ScaleDisturbed);
+            }
+            self.refresh_auto_stop_targets();
+            return Some(raw_g - self.saw_zero_offset_g);
+        }
         if self.saw_zero_offset_g == 0.0
             && !self.untared_cup_tripped
             && window_open

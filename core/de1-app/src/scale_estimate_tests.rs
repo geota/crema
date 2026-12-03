@@ -1241,3 +1241,40 @@ fn a_waiting_shot_start_tare_fires_when_the_samples_show_the_pour() {
     }
     assert_eq!(tared_at, Some(2_100), "on the second sample of the pour");
 }
+
+/// #705: a hand on the cup when the shot-start tare lands is zeroed in; it
+/// lifts in preheat, so the step detector moves the zero back by 6 g. Before
+/// the gate the scale disconnects and reconnects. The new link may read from
+/// another zero, here the empty cup's, and kept, the old virtual zero counted
+/// 6 g of nothing as coffee: the shot stopped 6 g early. Whichever zero the
+/// scale comes back on, weight is off for the session and the backstop ends
+/// the shot, late but never early.
+#[test]
+fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
+    // (what the reconnected scale reads over the true cup)
+    for zero in [0.0, -6.0] {
+        let (mut core, tares, zeroed) = preheat_then_flow(100, 4_000, |t| match t {
+            ..500 => 6.0,
+            500..1_500 => 0.0,
+            _ => -6.0,
+        });
+        assert_eq!(tares, vec![400], "the shot-start tare");
+        assert_eq!(zeroed, vec![-6.0], "the hand's lift moves the zero");
+        let mut pour = Pour::from(4_000, 30.0);
+        let early = run(&mut core, &mut pour, 6_000, |_, cup| Step {
+            sample: true,
+            reading: Some(cup - 6.0),
+        });
+        assert_eq!(early, None);
+        core.disconnect_scale();
+        core.connect_scale("BOOKOO_SC", &[]);
+        let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+            sample: true,
+            reading: Some(cup + zero),
+        });
+        let (reason, cup) = stop.expect("the backstop");
+        assert_eq!(reason, StopReason::Volume, "{zero}: a true {cup} g");
+        assert!(core.pour_ml() >= 114.0, "{zero}");
+        assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+    }
+}
