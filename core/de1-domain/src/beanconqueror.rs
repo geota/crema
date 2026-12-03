@@ -978,9 +978,29 @@ pub fn crema_to_bc_main_json_from_envelope(
         shots: Vec<serde_json::Value>,
     }
     let inp: In = serde_json::from_str(envelope_json).map_err(|e| e.to_string())?;
-    let mut shots: Vec<StoredShot> = Vec::with_capacity(inp.shots.len());
-    let mut shot_bean_ids: Vec<Option<String>> = Vec::with_capacity(inp.shots.len());
-    for value in inp.shots {
+    let (shots, shot_bean_ids) = split_envelope_shots(inp.shots)?;
+    Ok(crema_to_bc_main_json(
+        &inp.beans,
+        &inp.roasters,
+        &shots,
+        &shot_bean_ids,
+        now_unix_ms,
+    ))
+}
+
+/// Envelope shots (raw JSON, each with the shell's `bean` snapshot) as core
+/// [`StoredShot`]s plus the parallel `bean.beanId` slice
+/// [`crema_to_bc_main_json`] takes.
+///
+/// # Errors
+///
+/// The parse error when a shot isn't a `StoredShot`.
+pub(crate) fn split_envelope_shots(
+    values: Vec<serde_json::Value>,
+) -> Result<(Vec<StoredShot>, Vec<Option<String>>), String> {
+    let mut shots: Vec<StoredShot> = Vec::with_capacity(values.len());
+    let mut shot_bean_ids: Vec<Option<String>> = Vec::with_capacity(values.len());
+    for value in values {
         let bean_id = value
             .get("bean")
             .and_then(serde_json::Value::as_object)
@@ -991,13 +1011,7 @@ pub fn crema_to_bc_main_json_from_envelope(
         shots.push(shot);
         shot_bean_ids.push(bean_id);
     }
-    Ok(crema_to_bc_main_json(
-        &inp.beans,
-        &inp.roasters,
-        &shots,
-        &shot_bean_ids,
-        now_unix_ms,
-    ))
+    Ok((shots, shot_bean_ids))
 }
 
 /// JSON-in / JSON-out adapter for the wasm + uniffi bridges. Takes the
@@ -1062,6 +1076,21 @@ where
 
         let bean_id = format!("bean:{}", bc_bean.config.uuid.trim());
         let mut bean = Bean::new(bean_id, bc_bean.name.trim().to_owned(), now_unix_ms);
+        // The bag is as new as its Beanconqueror record (#612), not as the
+        // import: its id is the same on every import of the file, so a stamp
+        // of `now` would make each re-import "newer" than the library's copy
+        // and replace the user's edits (the merge's newer-wins rule), and
+        // would revive a bag deleted here. A record with no timestamp is
+        // never newer than anything.
+        bean.updated_at = bc_bean
+            .config
+            .unix_timestamp
+            .checked_mul(1000)
+            .filter(|ms| *ms > 0)
+            .map_or(0, |ms| ms.min(now_unix_ms));
+        if bean.updated_at > 0 {
+            bean.created_at = bean.updated_at;
+        }
         bean.roaster_id = roaster_id;
         bean.roasted_on = iso_date_opt(&bc_bean.roasting_date);
         bean.opened_on = iso_date_opt(&bc_bean.open_date);

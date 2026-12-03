@@ -13,3 +13,11 @@ export const MERGE_RULE =
 /** Beans → Import (a Crema library file or a Beanconqueror export). */
 export const LIBRARY_IMPORT_RULE =
 	"A bag you already have is replaced when the file's copy is newer. (Restoring a backup with Merge only adds.)";
+
+/**
+ * Beans → Import of a Beanconqueror file (#612): its bags carry their
+ * Beanconqueror record time, which is when the bag was created there, so a
+ * bag you already have keeps the copy here.
+ */
+export const BC_IMPORT_RULE =
+	"Bags you already have keep their Crema copy: a Beanconqueror file only adds bags, brews and missing photos.";

@@ -1,0 +1,163 @@
+{
+  "entries": [
+    "Beanconqueror.json",
+    "photo_a.jpg",
+    "photo_bc-b.jpg"
+  ],
+  "main": {
+    "BEANS": [
+      {
+        "aromatics": "",
+        "attachments": [
+          "photo_a.jpg"
+        ],
+        "beanMix": "SINGLE_ORIGIN",
+        "bean_information": [
+          {}
+        ],
+        "bean_roasting_type": "UNKNOWN",
+        "config": {
+          "unix_timestamp": 1789000000,
+          "uuid": "a"
+        },
+        "cost": 0.0,
+        "decaffeinated": false,
+        "favourite": false,
+        "finished": false,
+        "frozenDate": "",
+        "name": "Halo Hambela",
+        "note": "peach, jasmine",
+        "openDate": "",
+        "rating": 4,
+        "roast": "AMERICAN_ROAST",
+        "roast_range": 2,
+        "roaster": "Onyx",
+        "roastingDate": "2026-09-01",
+        "unfrozenDate": "",
+        "url": "",
+        "weight": 250.0
+      },
+      {
+        "aromatics": "",
+        "attachments": [
+          "photo_bc-b.jpg"
+        ],
+        "beanMix": "UNKNOWN",
+        "bean_information": [
+          {}
+        ],
+        "bean_roasting_type": "UNKNOWN",
+        "config": {
+          "unix_timestamp": 1789000000,
+          "uuid": "b"
+        },
+        "cost": 0.0,
+        "decaffeinated": false,
+        "favourite": false,
+        "finished": false,
+        "frozenDate": "",
+        "name": "Gesha Village",
+        "note": "",
+        "openDate": "",
+        "qr_code": "Q-B",
+        "rating": 0,
+        "roast": "CINNAMON_ROAST",
+        "roast_range": 1,
+        "roaster": "Onyx",
+        "roastingDate": "2026-08-20",
+        "unfrozenDate": "",
+        "url": "",
+        "weight": 0.0
+      },
+      {
+        "aromatics": "",
+        "attachments": [],
+        "beanMix": "UNKNOWN",
+        "bean_information": [
+          {}
+        ],
+        "bean_roasting_type": "UNKNOWN",
+        "config": {
+          "unix_timestamp": 1789000000,
+          "uuid": "c"
+        },
+        "cost": 0.0,
+        "decaffeinated": false,
+        "favourite": false,
+        "finished": false,
+        "frozenDate": "",
+        "name": "Kenya AA",
+        "note": "",
+        "openDate": "",
+        "rating": 0,
+        "roast": "UNKNOWN",
+        "roast_range": 0,
+        "roaster": "",
+        "roastingDate": "",
+        "unfrozenDate": "",
+        "url": "",
+        "weight": 0.0
+      }
+    ],
+    "BREWS": [
+      {
+        "bean": "a",
+        "bean_weight_in": 18.0,
+        "brew_beverage_quantity": 36.0,
+        "brew_beverage_quantity_type": "gr",
+        "brew_time": 28,
+        "brew_time_milliseconds": 500,
+        "config": {
+          "unix_timestamp": 1789100000,
+          "uuid": "crema-shot-1789100000123"
+        },
+        "grind_size": "12",
+        "method_of_preparation": "crema-espresso-preparation",
+        "mill": "",
+        "note": "sweet",
+        "rating": 4
+      },
+      {
+        "bean": "b",
+        "bean_weight_in": 18.5,
+        "brew_beverage_quantity": 40.0,
+        "brew_beverage_quantity_type": "gr",
+        "brew_time": 31,
+        "brew_time_milliseconds": 0,
+        "config": {
+          "unix_timestamp": 1789200000,
+          "uuid": "crema-shot-1789200000456"
+        },
+        "grind_size": "",
+        "method_of_preparation": "crema-espresso-preparation",
+        "mill": "",
+        "note": "",
+        "rating": 0
+      }
+    ],
+    "MILL": [],
+    "PREPARATION": [
+      {
+        "attachments": [],
+        "config": {
+          "unix_timestamp": 1790000000,
+          "uuid": "crema-espresso-preparation"
+        },
+        "finished": false,
+        "name": "Espresso",
+        "style_type": "ESPRESSO",
+        "type": "PORTAFILTER"
+      }
+    ],
+    "VERSION": [
+      {
+        "alreadyDisplayedVersions": [],
+        "config": {
+          "unix_timestamp": 1790000000,
+          "uuid": "crema-export"
+        },
+        "updatedDataVersions": []
+      }
+    ]
+  }
+}
