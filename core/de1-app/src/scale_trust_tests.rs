@@ -11,8 +11,10 @@ use de1_protocol::MachineState;
 
 use crate::*;
 
+/// A Bookoo weight frame; a negative weight carries the `-` sign byte.
 pub(super) fn bookoo(g: f32) -> [u8; 20] {
-    let c = (g * 100.0).round() as u32;
+    let c = (g.abs() * 100.0).round() as u32;
+    let sign = if g < 0.0 { b'-' } else { b'+' };
     let mut p = [0u8; 20];
     p[..10].copy_from_slice(&[
         3,
@@ -21,7 +23,7 @@ pub(super) fn bookoo(g: f32) -> [u8; 20] {
         0,
         0,
         0,
-        b'+',
+        sign,
         (c >> 16) as u8,
         (c >> 8) as u8,
         c as u8,
