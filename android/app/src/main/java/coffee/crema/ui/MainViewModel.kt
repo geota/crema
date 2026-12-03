@@ -1719,7 +1719,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun setActiveProfile(id: String, onOutcome: (CommandOutcome) -> Unit) {
         // Picking a profile resolves "Can't start shot" (web `selectFavorite`).
         _ui.update { it.copy(shotStartError = null) }
-        machine.execute(MachineCommand.SetActiveProfile(id), onOutcome)
+        machine.execute(MachineCommand.SetActiveProfile(id)) { outcome ->
+            // Loaded: stamped for the library's Recent sort (#623), as web's setActive does.
+            if (outcome !is CommandOutcome.Refused) library.noteProfileUsed(id)
+            onOutcome(outcome)
+        }
     }
 
     /**

@@ -54,6 +54,8 @@ fn dispatch(func: &str) -> Option<Bridge> {
         "profile_load_verdict" => de1_domain::profile_load_verdict_json,
         "quick_save_plan" => de1_domain::quick_save_plan_json,
         "dial_in_from_shot" => de1_domain::dial_in_from_shot_json,
+        "profile_library_view" => de1_domain::profile_library_view_json,
+        "rank_for_picker" => de1_domain::rank_for_picker_json,
         "archive_read_plan" => de1_domain::archive_read_plan_json,
         "library_archive_import" => de1_domain::library_archive_import_json,
         "bc_archive_import" => de1_domain::bc_archive_import_json,

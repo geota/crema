@@ -1,60 +1,72 @@
 package coffee.crema.profiles
 
+import coffee.crema.core.ProfileStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Profiles' filter rail as two axes (geota/crema#124): the Hidden status
- * (archived built-ins) composes with the roast chip and the search instead of
- * replacing them, and every chip count is given the other axis.
+ * The profile library and pickers are the core's (#623; the rules' vectors
+ * run in ConformanceTest). This checks what Android maps: its profile model
+ * and last-use stamps to the core's rows, the stored selections, and the
+ * view back to the screens.
  */
 class ProfileFilterTest {
     private val profiles = listOf(
         CremaProfile(id = "v-light", name = "Bloom", roast = "light", pinned = true),
         CremaProfile(id = "v-dark", name = "Classic", roast = "dark"),
+        CremaProfile(id = "v-pour", name = "Pour", beverageType = "pourover", tags = listOf("tea")),
         CremaProfile(id = "h-light", name = "Gentle", roast = "light"),
-        CremaProfile(id = "h-dark", name = "Turbo", roast = "dark", author = "Ana"),
     )
-    private val hidden = setOf("h-light", "h-dark")
+    private val hidden = setOf("h-light")
 
-    private fun ids(status: String, roast: String? = null, query: String = "") =
-        filterAndSortProfiles(profiles, hidden, query, status, roast, "name", false, null).map { it.id }
+    private fun view(
+        status: String = "all",
+        facet: String? = null,
+        sort: String = profileSortKeys.defaultKey,
+        desc: Boolean = profileSortKeys.defaultDescending,
+        lastUsed: Map<String, Long> = emptyMap(),
+        activeId: String? = null,
+    ) = profileLibraryView(profiles, hidden, lastUsed, "", status, facet, sort, desc, activeId)
 
     @Test
-    fun `hidden composes with a roast band`() {
-        assertEquals(listOf("h-light"), ids("hidden", "light"))
-        assertEquals(listOf("h-dark"), ids("hidden", "dark"))
+    fun `the library opens on Recent, newest first, by the last-load stamps`() {
+        assertEquals("recent", profileSortKeys.defaultKey)
+        assertTrue(profileSortKeys.defaultDescending)
+        val v = view(lastUsed = mapOf("v-dark" to 20L, "v-pour" to 30L))
+        // Pinned first, then the most recently loaded, then never loaded.
+        assertEquals(listOf("v-light", "v-pour", "v-dark"), v.resolve(profiles).map { it.id })
     }
 
     @Test
-    fun `hidden composes with the search`() {
-        assertEquals(listOf("h-dark"), ids("hidden", query = "ana"))
-        assertEquals(emptyList<String>(), ids("hidden", "light", query = "ana"))
+    fun `beverage and tag chips are offered, as on web`() {
+        val ids = view().facetChips.map { it.id }
+        assertTrue("b:pourover" in ids)
+        assertTrue("t:tea" in ids)
+        assertEquals(listOf("v-pour"), view(facet = "t:tea").ids)
     }
 
     @Test
-    fun `the default view still leaves hidden built-ins out`() {
-        assertEquals(listOf("v-light", "v-dark"), ids("all"))
-        assertEquals(listOf("v-light"), ids("pinned"))
-        assertEquals(listOf("v-light"), ids("all", "light"))
+    fun `Hidden draws the hidden built-ins and falls back once none are hidden`() {
+        assertEquals(listOf("h-light"), view(status = "hidden").ids)
+        val none = profileLibraryView(profiles, emptySet(), emptyMap(), "", "hidden", null, "name", false, null)
+        assertEquals(ProfileStatus.All, none.status)
+        assertEquals("all", none.statusKey)
+        assertFalse(none.statusChips.any { it.id == "hidden" })
     }
 
     @Test
-    fun `counts are faceted across the two axes`() {
-        val light = profileChipCounts(profiles, hidden, "", "all", "light")
-        assertEquals(1, light["all"])
-        assertEquals(1, light["pinned"])
-        assertEquals(1, light["hidden"])
-        val hid = profileChipCounts(profiles, hidden, "", "hidden", null)
-        assertEquals(1, hid["light"])
-        assertEquals(1, hid["dark"])
-        assertEquals(0, hid["medium"])
-        assertEquals(2, hid["hidden"])
+    fun `an old stored sort key opens on the default`() {
+        assertEquals(coffee.crema.core.ProfileSort.Recent, profileSortOf("pinned"))
+        assertEquals(coffee.crema.core.ProfileSort.Name, profileSortOf("name"))
     }
 
     @Test
-    fun `hidden falls back to all once nothing is hidden`() {
-        assertEquals(listOf("v-light", "v-dark", "h-light", "h-dark").sorted(),
-            filterAndSortProfiles(profiles, emptySet(), "", "hidden", null, "name", false, null).map { it.id }.sorted())
+    fun `the picker ranks the loaded profile, then pinned, then store order`() {
+        assertEquals(
+            listOf("v-dark", "v-light", "v-pour", "h-light"),
+            rankProfilesForPicker(profiles, "v-dark").map { it.id },
+        )
     }
 }

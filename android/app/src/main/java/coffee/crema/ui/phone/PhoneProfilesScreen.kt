@@ -20,9 +20,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.profiles.CremaProfile
-import coffee.crema.profiles.effectiveProfileFilter
-import coffee.crema.profiles.filterAndSortProfiles
-import coffee.crema.profiles.profileChipCounts
+import coffee.crema.beans.controlKeys
+import coffee.crema.profiles.profileLibraryView
+import coffee.crema.profiles.profileSortKeys
+import coffee.crema.profiles.resolve
+import coffee.crema.profiles.statusKey
+import coffee.crema.ui.rememberListSort
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.preferringProfileCount
 import coffee.crema.ui.profilesListKey
@@ -65,9 +68,11 @@ fun PhoneProfilesScreen(
     // shells: the profile / recipe editors and a host swap keep them.
     var query by rememberListString("profiles/query", "")
     var filter by rememberListString("profiles/filter", "all")
-    var roastFilter by rememberListOptString("profiles/roast")
-    var sort by rememberListString("profiles/sort", "name")
-    var sortDesc by rememberListBool("profiles/sortDesc", false)
+    // One facet at a time (#623): a roast, `b:<beverage>` or `t:<tag>`.
+    var facet by rememberListOptString("profiles/facet")
+    val (sortState, sortDescState) = rememberListSort("profiles", profileSortKeys)
+    var sort by sortState
+    var sortDesc by sortDescState
     var menuFor by remember { mutableStateOf<CremaProfile?>(null) }
     var confirmDelete by remember { mutableStateOf<CremaProfile?>(null) }
 
@@ -80,17 +85,14 @@ fun PhoneProfilesScreen(
         if (uri != null && t != null) vm.writeTextToUri(uri, t)
     }
 
-    // Same facet model as the tablet: Hidden appears only when something is
-    // archived, and falls back to All once the last one is restored (issue 28).
-    val effectiveFilter = effectiveProfileFilter(filter, ui.hiddenProfileIds)
-    // Memoized: the screen recomposes on every UI-state emission; only these
-    // inputs change the list.
-    val sorted = remember(ui.profiles, ui.hiddenProfileIds, query, filter, roastFilter, sort, sortDesc, ui.activeProfileId) {
-        filterAndSortProfiles(ui.profiles, ui.hiddenProfileIds, query, filter, roastFilter, sort, sortDesc, ui.activeProfileId)
+    // The same library view as the tablet, from the core (#623): Hidden is
+    // offered only while something is hidden and falls back to All after.
+    // Memoized: only these inputs change it.
+    val view = remember(ui.profiles, ui.hiddenProfileIds, ui.profileLastUsed, query, filter, facet, sort, sortDesc, ui.activeProfileId) {
+        profileLibraryView(ui.profiles, ui.hiddenProfileIds, ui.profileLastUsed, query, filter, facet, sort, sortDesc, ui.activeProfileId)
     }
-    val chipCounts = remember(ui.profiles, ui.hiddenProfileIds, query, filter, roastFilter) {
-        profileChipCounts(ui.profiles, ui.hiddenProfileIds, query, filter, roastFilter)
-    }
+    val effectiveFilter = view.statusKey
+    val sorted = remember(view, ui.profiles) { view.resolve(ui.profiles) }
 
     // Brew recipes — the guided-brew library section (issue #10); authored
     // here, run from the Scale screen's Brew tab.
@@ -137,10 +139,10 @@ fun PhoneProfilesScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { inner ->
         Column(Modifier.padding(inner).fillMaxSize()) {
-            // Status (All / Pinned / Hidden) and Roast are independent axes
-            // (#124) — Hidden + Light is hidden light-roast profiles — with
-            // faceted counts (what tapping each chip would show).
-            val roasts = setOf("light", "medium", "dark")
+            // Status (All / Pinned / Hidden) and one facet (a roast, beverage
+            // or tag) are independent axes (#124), with the core's chips and
+            // faceted counts (#623).
+            val statusIds = view.statusChips.map { it.id }.toSet()
             // Recipes only: the note that says so, and its way out; the
             // profile filters have nothing to filter.
             if (recipesOnly) {
@@ -150,26 +152,17 @@ fun PhoneProfilesScreen(
                 )
             } else {
                 CremaFilterChipRow(
-                    chips = buildList {
-                        add(FilterChipSpec("all", "All", chipCounts["all"]))
-                        add(FilterChipSpec("pinned", "Pinned", chipCounts["pinned"], icon = "star"))
-                        if (ui.hiddenProfileIds.isNotEmpty()) add(FilterChipSpec("hidden", "Hidden", chipCounts["hidden"]))
-                        add(FilterChipSpec("light", "Light", chipCounts["light"]))
-                        add(FilterChipSpec("medium", "Medium", chipCounts["medium"]))
-                        add(FilterChipSpec("dark", "Dark", chipCounts["dark"]))
+                    chips = (view.statusChips + view.facetChips).map { chip ->
+                        FilterChipSpec(chip.id, chip.label, chip.count.toInt(), icon = if (chip.id == "pinned") "star" else null)
                     },
-                    isSelected = { id -> if (id in roasts) roastFilter == id else effectiveFilter == id },
+                    isSelected = { id -> (view.statusChips + view.facetChips).any { it.id == id && it.selected } },
                     onSelect = { id ->
-                        if (id in roasts) roastFilter = if (roastFilter == id) null else id
-                        else filter = if (filter == id && id != "all") "all" else id
+                        if (id in statusIds) filter = if (filter == id && id != "all") "all" else id
+                        else facet = if (facet == id) null else id
                     },
                     trailing = {
                         CremaSortControl(
-                            keys = listOf(
-                                SortKey("name", "Name", "sort-ascending"),
-                                SortKey("roast", "Roast", "fire"),
-                                SortKey("pinned", "Pinned", "star"),
-                            ),
+                            keys = profileSortKeys.controlKeys(),
                             selectedKey = sort,
                             descending = sortDesc,
                             onKeyChange = { sort = it },
@@ -186,7 +179,7 @@ fun PhoneProfilesScreen(
             val showRecipes = recipesOnly || effectiveFilter != "hidden"
             val recipeLead = 1 + (if (recipesOnly) 0 else maxOf(sorted.size, 1)) + 2
             val listState = rememberListMemoryState(
-                profilesListKey(effectiveFilter, roastFilter, sort, sortDesc, showHiddenRecipes) + if (recipesOnly) "|recipes" else "",
+                profilesListKey(effectiveFilter, facet, sort, sortDesc, showHiddenRecipes) + if (recipesOnly) "|recipes" else "",
                 shownProfiles.size + recipes.size,
             ) { k ->
                 shownProfiles.indexOfFirst { it.id == k }.takeIf { it >= 0 }?.plus(1)

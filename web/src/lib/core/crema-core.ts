@@ -5577,6 +5577,20 @@ export interface PhotoPlan {
 	remove: string[];
 }
 
+/** One row of a picker, as [`rank_for_picker`] reads it. */
+export interface PickerItem {
+	id: string;
+	pinned: boolean;
+}
+
+/** [`rank_for_picker`]'s input. */
+export interface PickerRankInput {
+	/** The rows, in the order each group keeps. */
+	items: PickerItem[];
+	/** The loaded one. */
+	activeId?: string;
+}
+
 /** Why a plan won't run, or what its report must say. */
 export enum PlanCode {
 	NotABackup = "notABackup",
@@ -5662,6 +5676,16 @@ export interface PreinfusionDial {
 	adjustable: boolean;
 }
 
+/** One filter chip. */
+export interface ProfileChip {
+	/** The status (`all` / `pinned` / `hidden`) or the facet id. */
+	id: string;
+	label: string;
+	/** What tapping it would show. */
+	count: number;
+	selected: boolean;
+}
+
 /**
  * The profile editor's ranges: applied when the user edits a field, never
  * to rewrite a stored or imported profile.
@@ -5700,6 +5724,59 @@ export interface ProfileFileError {
 	message: string;
 }
 
+/** The status axis. */
+export enum ProfileStatus {
+	All = "all",
+	Pinned = "pinned",
+	Hidden = "hidden",
+}
+
+/**
+ * A profile-library sort key. Ascending is "smallest first": least recently
+ * used, A to Z, lightest dose, lightest roast, beverage order, author A to Z.
+ */
+export enum ProfileSort {
+	/**
+	 * When the profile was last loaded. The default, descending: most
+	 * recent first.
+	 */
+	Recent = "recent",
+	Name = "name",
+	/** The dose target. */
+	Dose = "dose",
+	/** The roast it's tuned for, light to dark. */
+	Roast = "roast",
+	/** The beverage type, in [`BEVERAGE_ORDER`]. */
+	Beverage = "beverage",
+	Author = "author",
+}
+
+/**
+ * The library's selections. Every field is required, so a shell can't get a
+ * default it didn't choose.
+ */
+export interface ProfileLibraryQuery {
+	status: ProfileStatus;
+	/** `light` / `medium` / `dark`, `b:<beverage>`, `t:<tag>`, or `None`. */
+	facet?: string;
+	/** The search text; blank is no search. */
+	text: string;
+	sort: ProfileSort;
+	descending: boolean;
+	/** The loaded profile, pinned first when it passes the filter. */
+	activeId?: string;
+}
+
+/** The library as the shells draw it. */
+export interface ProfileLibraryView {
+	/** The profiles to show, in display order. */
+	ids: string[];
+	/** The status in effect (Hidden falls back to All once nothing is hidden). */
+	status: ProfileStatus;
+	statusChips: ProfileChip[];
+	facetChips: ProfileChip[];
+}
+
 /** [`profile_load_verdict`]'s input. `lock` is required. */
 export interface ProfileLoadInput {
 	/** What runs now, as [`brew_pick_lock`] reads it. */
@@ -5725,6 +5802,27 @@ export interface ProfileMetaPlan {
 	action: PlanAction;
 	pinned: string[];
 	hiddenBuiltins: string[];
+}
+
+/**
+ * What the library view reads of a profile. The shells map their own
+ * profile model to it.
+ */
+export interface ProfileRow {
+	id: string;
+	name: string;
+	notes?: string;
+	tags?: string[];
+	author?: string;
+	/** `light`, `medium` or `dark`, or `None` when not known. */
+	roast?: string;
+	/** The beverage type; `None` reads as `espresso`. */
+	beverageType?: string;
+	/** The dose target, grams; `0` when unset. */
+	doseG?: number;
+	/** When it was last loaded, Unix ms; `None` when never. */
+	lastUsedMs?: number;
+	pinned?: boolean;
 }
 
 /** The profile sync's state, as a shell sees it. */
@@ -7525,6 +7623,8 @@ export interface SortKeyList {
 export enum ListKind {
 	Beans = "beans",
 	Roasters = "roasters",
+	/** The profile library ([`crate::profile_view::profile_library_view`]). */
+	Profiles = "profiles",
 }
 
 /** [`list_sort_keys`]'s input. */

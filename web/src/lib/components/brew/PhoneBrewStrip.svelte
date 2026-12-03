@@ -39,7 +39,8 @@
 	 * its library. Presentational; `BrewDashboard` owns the data and handlers.
 	 *
 	 * Brew modes (§2, owner revision): a search box first, then Espresso
-	 * profiles and Manual recipes (three recent each, with "All … →"), then
+	 * profiles (three: loaded, then pinned, then recent) and Manual recipes
+	 * (three recent), each with "All … →", then
 	 * Bean and Grinder. Typing searches all four, grouped by type: the top
 	 * three of each with "n more →", the matches highlighted; ✕ goes back to
 	 * the sections. Picking a profile means Espresso, a recipe Manual. While a
