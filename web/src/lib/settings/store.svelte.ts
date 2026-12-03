@@ -584,9 +584,6 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		defaultPreinfuseS: s.defaultPreinfusionS,
 		grinderModel: s.grinderModel,
 		baristaName: (typeof s.baristaName === 'string' ? s.baristaName.trim() : '') || undefined,
-		// Retired (presence follows activity; the app owns sleep) — still
-		// written because older versions require the field in a backup.
-		suppressDe1Sleep: true,
 		idleSleepMin: s.idleSleepMin,
 		machineSchedule: s.machineSchedule ?? undefined,
 		qcSteamTimeS: s.qcSteamTimeS,

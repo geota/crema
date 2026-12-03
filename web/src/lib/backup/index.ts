@@ -650,7 +650,6 @@ const VISUALIZER_FIELD_LABELS: Record<string, (p: VisualizerSyncPrefs) => string
 	includeNotes: () => 'include your tasting notes in Visualizer uploads',
 	autoUpload: () => 'upload every new shot to Visualizer automatically',
 	includeProfile: () => 'include the profile in Visualizer uploads',
-	autoSync: () => 'sync shots, beans and roasters to Visualizer in the background',
 	shotsDirection: (p) => `upload shots to Visualizer (shot sync: ${p.shotsDirection})`,
 	beansDirection: (p) => `upload your beans to Visualizer (bean sync: ${p.beansDirection})`,
 	roastersDirection: (p) => `upload your roasters to Visualizer (roaster sync: ${p.roastersDirection})`

@@ -8,8 +8,9 @@
  *
  * Each of beans / roasters / shots has its own direction selector
  * (`off`, `backup`, `pull`, `two-way`) and its own `lastSyncAt`
- * timestamp. A master `autoSync` toggle gates whether mutations fire
- * background pushes; manual "Sync now" always works regardless.
+ * timestamp. The directions are the only gate on background pushes (#614:
+ * the old `autoSync` switch gated nothing and is gone); manual "Sync now"
+ * always works.
  */
 
 import { readJson, writeJson } from '#lib/utils/storage.js';
@@ -38,9 +39,6 @@ export interface SyncLogEntry {
 }
 
 export interface VisualizerSyncConfig {
-	/** Master gate for BACKGROUND library (bean/roaster/shot) pushes on mutation;
-	 *  manual "Sync now" always works regardless. Distinct from {@link autoUpload}. */
-	autoSync: boolean;
 	/** Auto-upload a finished shot to Visualizer as it completes (the shot-
 	 *  completion push gate). Was the app-settings `visualizerAutoUpload`. */
 	autoUpload: boolean;
@@ -100,7 +98,6 @@ export interface VisualizerSyncConfig {
 const MAX_LOG_ENTRIES = 20;
 
 export const DEFAULT_SYNC_CONFIG: VisualizerSyncConfig = {
-	autoSync: true,
 	autoUpload: true,
 	privacy: 'unlisted',
 	includeProfile: true,
@@ -194,10 +191,13 @@ export function readSyncConfig(): VisualizerSyncConfig {
 	// config predates the unification (detected on the RAW value, before the
 	// default-fill below would mask the gap).
 	if (raw.autoUpload === undefined) return migrateUploadOptions(raw);
-	// Fill in any missing fields from the default — defensive deserialize.
+	// Fill in any missing fields from the default — defensive deserialize. A
+	// config from before #614 still carries `autoSync`: dropped.
+	const kept: Partial<VisualizerSyncConfig> & { autoSync?: unknown } = { ...raw };
+	delete kept.autoSync;
 	return {
 		...DEFAULT_SYNC_CONFIG,
-		...raw,
+		...kept,
 		direction: { ...DEFAULT_SYNC_CONFIG.direction, ...(raw.direction ?? {}) },
 		lastSyncAt: { ...DEFAULT_SYNC_CONFIG.lastSyncAt, ...(raw.lastSyncAt ?? {}) },
 		log: Array.isArray(raw.log) ? raw.log.slice(0, MAX_LOG_ENTRIES) : []
@@ -272,14 +272,13 @@ export function directionPulls(d: SyncDirection): boolean {
 
 /**
  * Project the persisted config to the shared cross-shell {@link VisualizerSyncPrefs}
- * shape — the eight user preferences a whole-app backup carries. Runtime/device
+ * shape — the seven user preferences a whole-app backup carries. Runtime/device
  * state (cursors, premium cache, log, lastSyncAt) is deliberately excluded.
  */
 export function visualizerSyncPrefs(): VisualizerSyncPrefs {
 	const c = readSyncConfig();
 	return {
 		autoUpload: c.autoUpload,
-		autoSync: c.autoSync,
 		privacy: c.privacy,
 		includeProfile: c.includeProfile,
 		includeNotes: c.includeNotes,
@@ -301,7 +300,6 @@ export function applyVisualizerSyncPrefs(p: VisualizerSyncPrefs): void {
 	const d = DEFAULT_SYNC_CONFIG;
 	updateSyncConfig({
 		autoUpload: p.autoUpload ?? d.autoUpload,
-		autoSync: p.autoSync ?? d.autoSync,
 		privacy: (p.privacy ?? d.privacy) as VisualizerSyncConfig['privacy'],
 		includeProfile: p.includeProfile ?? d.includeProfile,
 		includeNotes: p.includeNotes ?? d.includeNotes,

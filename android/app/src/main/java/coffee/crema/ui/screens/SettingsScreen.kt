@@ -178,7 +178,6 @@ fun SettingsScreen(
     // Pilled placeholder rows keep local state only (their pills mark them
     // not-implemented); everything functional reads ui.* / AppPrefs.
     var density by rememberSaveable { mutableStateOf("comfortable") }
-    var autoSync by rememberSaveable { mutableStateOf(false) }
     var smoothPressure by rememberSaveable { mutableStateOf(true) }
     var tempOffset by rememberSaveable { mutableStateOf(0.0) }
     var waterSource by rememberSaveable { mutableStateOf("filtered") }
@@ -882,7 +881,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 CremaSettingsRow("Upload finished shots", "Push each shot to Visualizer as it finishes (needs a pushing direction).") {
-                                    CremaSwitch(vz.autoSync, vm::setVisualizerAutoSync, enabled = vz.shotsDirection == "backup" || vz.shotsDirection == "two-way")
+                                    CremaSwitch(vz.autoUpload, vm::setVisualizerAutoUpload, enabled = vz.shotsDirection == "backup" || vz.shotsDirection == "two-way")
                                 }
                                 VisualizerAccountRows(vz, ui.sharing.visualizerUnsent, vm.visualizer::answerAccountChange)
                                 ui.sharing.catchUpOffer?.takeIf { it.destination == UploadTargetId.Visualizer }?.let { offer ->

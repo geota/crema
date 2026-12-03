@@ -416,7 +416,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     /** Visualizer's auto-upload toggle; turning it on offers the backlog once. */
-    fun setVisualizerAutoSync(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Visualizer, enabled)
+    fun setVisualizerAutoUpload(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Visualizer, enabled)
 
     /** Decent's auto-upload toggle; turning it on offers the backlog once. */
     fun setDecentAutoUpload(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Decent, enabled)

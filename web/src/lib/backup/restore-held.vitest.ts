@@ -101,12 +101,11 @@ describe('restore holds sharing changes for confirmation', () => {
 		expect((await restoreBackup(built!.jsonl, 'wipe')).held).toBeNull();
 	});
 
-	// Final review 05 N-4a: a direction that starts pushing, background sync and
-	// the profile flag turning on all start sending data, so they are held too.
-	it('holds a shots direction that starts pushing, autoSync and includeProfile', async () => {
+	// Final review 05 N-4a: a direction that starts pushing and the profile flag
+	// turning on both start sending data, so they are held too.
+	it('holds a shots direction that starts pushing and includeProfile', async () => {
 		updateSyncConfig({
 			autoUpload: true,
-			autoSync: true,
 			includeProfile: true,
 			direction: { shots: 'two-way', beans: 'backup', roasters: 'two-way' }
 		});
@@ -117,7 +116,6 @@ describe('restore holds sharing changes for confirmation', () => {
 		// The device left auto-upload ON but switched shot sync off.
 		updateSyncConfig({
 			autoUpload: true,
-			autoSync: false,
 			includeProfile: false,
 			direction: { shots: 'off', beans: 'pull', roasters: 'two-way' }
 		});
@@ -127,17 +125,15 @@ describe('restore holds sharing changes for confirmation', () => {
 		const viz = readSyncConfig();
 		expect(viz.direction.shots).toBe('off');
 		expect(viz.direction.beans).toBe('pull');
-		expect(viz.autoSync).toBe(false);
 		expect(viz.includeProfile).toBe(false);
 		expect(held?.visualizer?.fields.sort()).toEqual(
-			['autoSync', 'beansDirection', 'includeProfile', 'shotsDirection'].sort()
+			['beansDirection', 'includeProfile', 'shotsDirection'].sort()
 		);
 		const text = describeHeldRestoreChanges(held!);
 		expect(text).toContain('upload shots to Visualizer (shot sync: two-way)');
 		expect(text).toContain('include the profile');
 		applyHeldRestoreChanges(held!);
 		expect(readSyncConfig().direction.shots).toBe('two-way');
-		expect(readSyncConfig().autoSync).toBe(true);
 	});
 });
 
