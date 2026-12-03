@@ -126,6 +126,9 @@ internal class SettingsController(
             grinderLinkedAddress = p.grinderLinkedAddress,
             grinderLinkedId = p.grinderLinkedId,
             grinderInDevices = p.grinderInDevices,
+            scaleButtons = p.scaleButtons,
+            showButtonFeedback = p.showButtonFeedback,
+            scaleButtonsNudged = p.scaleButtonsNudged,
         ) }
     }
 
@@ -165,6 +168,8 @@ internal class SettingsController(
             brewCueHaptics = p.brewCueHaptics,
             grindAutoSave = p.grindAutoSave,
             grinderInDevices = p.grinderInDevices,
+            scaleButtons = p.scaleButtons,
+            showButtonFeedback = p.showButtonFeedback,
             grinderModel = p.grinderModel,
             baristaName = p.baristaName,
             showDebugPanel = p.showDebugPanel,
@@ -268,6 +273,9 @@ internal class SettingsController(
         grinderLinkedAddress = uiState().grinderLinkedAddress,
         grinderLinkedId = uiState().grinderLinkedId,
         grinderInDevices = uiState().grinderInDevices,
+        scaleButtons = uiState().scaleButtons,
+        showButtonFeedback = uiState().showButtonFeedback,
+        scaleButtonsNudged = uiState().scaleButtonsNudged,
         de1CompanionId = companionIdFor(connectionState().rememberedDe1Address),
         scaleCompanionId = companionIdFor(connectionState().rememberedScaleAddress),
         companionDeclined = uiState().companionDeclined,
@@ -370,6 +378,19 @@ internal class SettingsController(
     /** Devices → Grinder "Show in Devices and the rail". Personal, per device. */
     fun setGrinderInDevices(enabled: Boolean) {
         updateUi { it.copy(grinderInDevices = enabled) }
+        persistPrefs()
+    }
+
+    /** Devices → Scale → Scale buttons: the whole map (shared, backed up).
+     *  The caller pushes it to the core. */
+    fun setScaleButtons(entries: List<coffee.crema.core.ButtonMapEntry>) {
+        updateUi { it.copy(scaleButtons = entries) }
+        persistPrefs()
+    }
+
+    /** "Show what a press did" (the scale-button pill). Shared, backed up. */
+    fun setShowButtonFeedback(on: Boolean) {
+        updateUi { it.copy(showButtonFeedback = on) }
         persistPrefs()
     }
 

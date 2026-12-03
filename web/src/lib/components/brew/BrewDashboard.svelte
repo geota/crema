@@ -185,6 +185,7 @@
 	import PhoneQuickSheet from './PhoneQuickSheet.svelte';
 	import PhoneReadyCard from './PhoneReadyCard.svelte';
 	import PhoneShotTimer from './PhoneShotTimer.svelte';
+	import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
 
 	let { ui
 
@@ -2114,6 +2115,7 @@
 		smoothPressure={prefs.smoothPressure}
 		telemetryRateHz={prefs.telemetryRateHz}
 		pinnedTimeSec={pinnedTimeSec}
+		stopMarkSec={getScaleButtonFeedback().stopMarkSec}
 		onPin={(t) => pinnedTimeSec = t}
 	/>
 {/snippet}

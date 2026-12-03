@@ -36,6 +36,7 @@ import type {
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import type { GrinderProblem } from '#lib/ble/grinder.js';
 import { StopReason, SubState } from '#lib/core/crema-core.js';
+import { buttonActionLogLine } from '#lib/scale/button-actions.js';
 import { MaintenanceFailure, ScaleLinkDeadReason, ScaleTimerStage } from '#lib/core/crema-core.js';
 import type { De1State, De1Diagnostics } from '#lib/ble/de1.js';
 import { EMPTY_DE1_DIAGNOSTICS } from '#lib/ble/de1.js';
@@ -274,6 +275,11 @@ export interface UiSnapshot {
 	readonly scaleBattery: number | null;
 	/** The connected scale's BLE advertised name, or null. Read-only. */
 	readonly scaleName: string | null;
+	/**
+	 * The connected scale's model, the core's label ("Skale II", "Decent
+	 * Scale"), or null. The scale-button map's key.
+	 */
+	readonly scaleModel: string | null;
 	/** The connected scale's firmware version `"M.m.p"`, or null. Read-only. */
 	readonly scaleFirmware: string | null;
 	/** The connected scale's serial number, or null. Read-only. */
@@ -726,6 +732,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	scaleStandby: DEFAULT_SCALE_STANDBY,
 	scaleBattery: null,
 	scaleName: null,
+	scaleModel: null,
 	scaleFirmware: null,
 	scaleSerial: null,
 	scaleFlowSmoothing: false,
@@ -1340,8 +1347,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				)
 			};
 		case 'ScaleButtonPressed':
-			// Logged like de1app (bluetooth.tcl:2825-2828) — no hard-wired
-			// action yet; the event is the hook for a future mapping.
+			// Logged like de1app (bluetooth.tcl:2825-2828); what the press did
+			// follows as `ScaleButtonAction` (`scale-buttons.md`).
 			return {
 				...snapshot,
 				eventLog: appendLog(
@@ -1349,6 +1356,16 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 					`Scale button pressed: ${event.content.button}`
 				)
 			};
+		case 'ScaleButtonAction':
+			// The mapped action and its outcome (#672): the pill and the
+			// chart mark are the app's (`#lib/scale/button-feedback`).
+			return {
+				...snapshot,
+				eventLog: appendLog(snapshot.eventLog, buttonActionLogLine(event.content))
+			};
+		case 'ScaleButtonNextStep':
+			// The app calls the guided brew's skip; nothing to fold here.
+			return snapshot;
 		case 'ScaleConfig': {
 			const c = event.content;
 			// The Bookoo's `ff12` channel reports its dynamic config: a `03 0c`

@@ -178,6 +178,19 @@ data class AppPrefs(
      *  Default OFF. Shared ([CommonSettings.grinderInDevices]), so a backup
      *  restores it on either shell, off as well as on. */
     val grinderInDevices: Boolean = false,
+    // ── Scale buttons (scale-buttons.md, #672) ──────────────────────────────
+    /** What the scale's own buttons do: entries keyed by model, role, button,
+     *  long press and context; empty = the core's defaults (circle / O =
+     *  Tare, square / [] = Nothing). Shared ([CommonSettings.scaleButtons]),
+     *  so a backup restores it on either shell; pushed to the core with
+     *  `setScaleButtons`. */
+    val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),
+    /** "Show what a press did" (the pill). Null = never set, read as on.
+     *  Shared ([CommonSettings.showButtonFeedback]). */
+    val showButtonFeedback: Boolean? = null,
+    /** The scale models whose first unmapped press already showed "Set up"
+     *  (once per model). Platform extra: per device, never backed up. */
+    val scaleButtonsNudged: List<String> = emptyList(),
     // ── Machine sleep ────────────────────────────────────────────────────────
     /** "Sleep after": idle minutes before Crema puts the DE1 to sleep — one
      *  of the core's `idleSleepChoices()`, 0 = Never (de1app
@@ -401,6 +414,8 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     grindAutoSave = grindAutoSave,
     // Unset when off, like a setting never chosen.
     grinderInDevices = grinderInDevices.takeIf { it },
+    scaleButtons = scaleButtons,
+    showButtonFeedback = showButtonFeedback,
     showDebugPanel = showDebugPanel,
     defaultDoseG = defaultDoseG,
     defaultRatio = defaultRatio,
@@ -457,6 +472,8 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     brewCueHaptics = c.brewCueHaptics,
     grindAutoSave = c.grindAutoSave,
     grinderInDevices = c.grinderInDevices == true,
+    scaleButtons = c.scaleButtons,
+    showButtonFeedback = c.showButtonFeedback,
     showDebugPanel = c.showDebugPanel,
     defaultDoseG = c.defaultDoseG,
     defaultRatio = c.defaultRatio,
@@ -572,6 +589,7 @@ private data class PersistedPrefs(
     val de1CompanionId: Int? = null,
     val scaleCompanionId: Int? = null,
     val companionDeclined: List<String> = emptyList(),
+    val scaleButtonsNudged: List<String> = emptyList(),
 )
 
 private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
@@ -607,6 +625,7 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     de1CompanionId = de1CompanionId,
     scaleCompanionId = scaleCompanionId,
     companionDeclined = companionDeclined,
+    scaleButtonsNudged = scaleButtonsNudged,
 )
 
 private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSettings(common).copy(
@@ -641,6 +660,7 @@ private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSetting
     de1CompanionId = de1CompanionId,
     scaleCompanionId = scaleCompanionId,
     companionDeclined = companionDeclined,
+    scaleButtonsNudged = scaleButtonsNudged,
 )
 
 /**

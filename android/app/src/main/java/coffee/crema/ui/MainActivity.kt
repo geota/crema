@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import coffee.crema.ui.components.CremaMessageHost
+import coffee.crema.ui.components.ScaleButtonPillHost
 import coffee.crema.ui.components.LocalMessageAnchors
 import coffee.crema.ui.components.MessageAnchors
 import coffee.crema.ui.components.showDiscardMessage
@@ -497,6 +498,7 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalChartExpander provides { c -> fullscreenChart = c },
                     LocalMessageAnchors provides messageAnchors,
+                    coffee.crema.ui.components.LocalScaleButtonPulse provides ui.scaleButtonPress?.seq,
                 ) {
                 Box(Modifier.fillMaxSize()) {
                 // ONE adaptive APK. The tablet rail layout is multi-pane (rail +
@@ -689,6 +691,8 @@ class MainActivity : ComponentActivity() {
                         initialRoute = restoreRoute,
                         onRouteChange = onRouteChange,
                         routeOwners = routeOwners,
+                        navRequest = ui.navRequest,
+                        onNavRequestHandled = viewModel::consumeNavRequest,
                     )
                 } else {
                 // Tablet: tapping a rail connection pip opens the shared Devices
@@ -739,6 +743,8 @@ class MainActivity : ComponentActivity() {
                     initialRoute = restoreRoute,
                     onRouteChange = onRouteChange,
                     routeOwners = routeOwners,
+                    navRequest = ui.navRequest,
+                    onNavRequestHandled = viewModel::consumeNavRequest,
                 )
                 // The brewing-method sheet opened from a tab (Brew setup,
                 // Profiles); the log form / recipe editor host their own.
@@ -768,6 +774,13 @@ class MainActivity : ComponentActivity() {
                 // Temporary messages, just above the brew controls (the
                 // anchors the screens mark), over everything but the dialogs.
                 CremaMessageHost(snackbarHostState, wide = !isCompact)
+                // What a scale-button press did: a pill from the top, over
+                // every screen (the saver hides it; none is raised there).
+                ScaleButtonPillHost(
+                    pill = ui.scaleButtonPill?.takeIf { !ui.saverVisible },
+                    onAction = viewModel::onScaleButtonPillAction,
+                    onDismiss = viewModel::dismissScaleButtonPill,
+                )
                 // Hub: a remote asks to pair (relay v4) — type the code it shows.
                 // Modal over any screen; dismiss = Cancel.
                 ui.pendingPairing?.let { prompt ->

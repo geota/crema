@@ -1068,6 +1068,7 @@ private fun RunningBody(ui: MainUiState, live: LiveTelemetry, active: CremaProfi
                     samples = live.shotTelemetry,
                     enabledChannels = ui.chartChannels,
                     modifier = m.padding(start = 2.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+                    buttonStopAtMs = live.buttonStopAtMs,
                 )
             }
         }

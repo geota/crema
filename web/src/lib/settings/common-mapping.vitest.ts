@@ -7,7 +7,7 @@
 
 import { beforeAll, describe, it, expect } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
-import type { CommonSettings } from '#lib/core/crema-core.js';
+import { ButtonAction, ButtonContext, ScaleRole, type CommonSettings } from '#lib/core/crema-core.js';
 import {
 	settingsToCommon,
 	applyCommonToSettings,
@@ -182,6 +182,39 @@ describe('common-settings mapping', () => {
 			expect(settingsToCommon(on).grinderInDevices).toBe(true);
 			expect(applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS).grinderInDevices).toBe(true);
 			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).grinderInDevices).toBe(false);
+		});
+
+		it('the scale-button map and its pill switch are shared (#672)', () => {
+			expect(DEFAULT_SETTINGS.scaleButtons).toEqual([]);
+			expect(DEFAULT_SETTINGS.showButtonFeedback).toBe(true);
+			// Defaults travel as unset: an empty map, the pill on.
+			const plain = JSON.stringify(settingsToCommon(DEFAULT_SETTINGS));
+			expect(plain).not.toContain('showButtonFeedback');
+			const map = [
+				{ model: 'Skale II', role: ScaleRole.Cup, button: 2, action: ButtonAction.StartStopShot },
+				{
+					model: 'Skale II',
+					role: ScaleRole.Cup,
+					button: 2,
+					context: ButtonContext.Manual,
+					action: ButtonAction.NextStep
+				},
+				{ model: 'Decent Scale', role: ScaleRole.Cup, button: 1, long: true, action: ButtonAction.WakeSleep }
+			];
+			const set: Settings = { ...DEFAULT_SETTINGS, scaleButtons: map, showButtonFeedback: false };
+			expect(settingsToCommon(set).scaleButtons).toEqual(map);
+			expect(settingsToCommon(set).showButtonFeedback).toBe(false);
+			const back = applyCommonToSettings(settingsToCommon(set), DEFAULT_SETTINGS);
+			expect(back.scaleButtons).toEqual([
+				{ ...map[0], long: false, context: ButtonContext.Any },
+				{ ...map[1], long: false },
+				{ ...map[2], context: ButtonContext.Any }
+			]);
+			expect(back.showButtonFeedback).toBe(false);
+			// A blob without them (an older backup) reads as the defaults.
+			const old = applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), set);
+			expect(old.scaleButtons).toEqual([]);
+			expect(old.showButtonFeedback).toBe(true);
 		});
 	});
 });

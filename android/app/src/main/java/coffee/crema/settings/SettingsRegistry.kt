@@ -158,6 +158,15 @@ enum class Setting(
     BREW_CUE_HAPTICS(C, LOC, AP, "brewCueHaptics", NONE, null, false, listOf("$VM.setBrewCueHaptics(Boolean)")),
     GRIND_AUTO_SAVE(C, LOC, AP, "grindAutoSave", NONE, null, false, listOf("$VM.setGrindAutoSave(Boolean)")),
     GRINDER_IN_DEVICES(C, LOC, AP, "grinderInDevices", NONE, null, false, listOf("$VM.setGrinderInDevices(Boolean)")),
+    /** What the scale's own buttons do (#672). Only the hub's core dispatches
+     *  presses; a remote keeps its own map for when it stands alone. */
+    SCALE_BUTTONS(C, LOC, AP, "scaleButtons", NONE, null, false, listOf(
+        "$VM.setScaleButtonAction(String, Int, Boolean, ButtonContext, ButtonAction?)",
+        "$VM.resetScaleButtons(String)",
+    )),
+    SHOW_BUTTON_FEEDBACK(C, LOC, AP, "showButtonFeedback", NONE, null, false, listOf("$VM.setShowButtonFeedback(Boolean)")),
+    /** The models whose first unmapped press offered "Set up"; no setter. */
+    SCALE_BUTTONS_NUDGED(C, LOC, AP, "scaleButtonsNudged", NONE, null, false, emptyList()),
     SCREENSAVER_AFTER(C, LOC, AP, "screensaverAfterMin", NONE, null, false, listOf("$VM.setScreensaverAfterMin(Int)")),
     WAKE_MACHINE_WITH_SAVER(C, LOC, AP, "wakeMachineWithSaver", NONE, null, false, listOf("$VM.setWakeMachineWithSaver(Boolean)")),
     SLEEP_ON_QUIT(C, LOC, AP, "sleepOnQuit", NONE, null, false, listOf("$VM.setSleepOnQuit(Boolean)")),

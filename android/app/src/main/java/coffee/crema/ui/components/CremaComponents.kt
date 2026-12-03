@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -2413,6 +2414,10 @@ fun CremaNavigationRail(
     }
 }
 
+/** Changes on each press of the scale's own button (its seq), so the rail's
+ *  scale dot pulses; provided at the activity root. Null = none yet. */
+val LocalScaleButtonPulse = androidx.compose.runtime.compositionLocalOf<Long?> { null }
+
 /** Which rail item is lit, and what a tap on one does. */
 private class RailNav(val active: String, val devicesTab: String, val open: (RailItem) -> Unit) {
     fun selected(item: RailItem) = railItemSelected(item, active, devicesTab)
@@ -2471,7 +2476,7 @@ private fun RegularRail(
         }
         // Connection pips — pinned at the bottom, always visible.
         ConnectionPip("DE1", machineConnected) { onConnect("machine") }
-        ConnectionPip("Scale", scaleConnected) { onConnect("scale") }
+        ConnectionPip("Scale", scaleConnected, pulse = LocalScaleButtonPulse.current) { onConnect("scale") }
         grinderDot?.let { GrinderPip(it, compact = false) { onConnect("grinder") } }
         Spacer(Modifier.height(12.dp))
     }
@@ -2510,7 +2515,7 @@ private fun CompactRail(
             }
             Row(horizontalArrangement = Arrangement.Center) {
                 ConnectionPip("DE1", machineConnected, compact = true) { onConnect("machine") }
-                ConnectionPip("Scale", scaleConnected, compact = true) { onConnect("scale") }
+                ConnectionPip("Scale", scaleConnected, compact = true, pulse = LocalScaleButtonPulse.current) { onConnect("scale") }
             }
             // The grinder's dot goes on a row of its own, so the rail keeps its width.
             grinderDot?.let { GrinderPip(it, compact = true) { onConnect("grinder") } }
@@ -2586,9 +2591,18 @@ private fun ConnectionPip(
     compact: Boolean = false,
     /** Coming up or coming back: an amber dot, no connect cue (the grinder only). */
     connecting: Boolean = false,
+    /** Changes on each scale-button press: the dot pulses once (the scale only). */
+    pulse: Long? = null,
     onClick: () -> Unit,
 ) {
     val tel = CremaTheme.telemetry
+    // A scale-button press: one ring grows out of the dot and fades.
+    val ring = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(pulse) {
+        if (pulse == null) return@LaunchedEffect
+        ring.snapTo(0f)
+        ring.animateTo(1f, androidx.compose.animation.core.tween(durationMillis = 700))
+    }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -2615,6 +2629,15 @@ private fun ConnectionPip(
         // right (proto cta at right:8) — beside, not overlapping.
         Box(Modifier.fillMaxWidth().height(16.dp)) {
             Box(Modifier.align(Alignment.Center).size(14.dp), contentAlignment = Alignment.Center) {
+                if (ring.value < 1f) {
+                    val t = ring.value
+                    Box(
+                        Modifier.size(14.dp)
+                            .graphicsLayer { scaleX = 1f + t * 1.4f; scaleY = 1f + t * 1.4f; alpha = 1f - t }
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    )
+                }
                 if (connected) {
                     Box(Modifier.size(13.dp).clip(CircleShape).background(tel.success.copy(alpha = 0.28f)))
                 }

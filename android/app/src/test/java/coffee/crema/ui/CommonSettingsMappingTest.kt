@@ -33,6 +33,13 @@ class CommonSettingsMappingTest {
         qcSteamTimeS = 30f, qcSteamFlowMlS = 1.6f, qcSteamTempC = 150f, qcHotWaterTempC = 85f, qcHotWaterVolumeMl = 200f,
         qcHotWaterMode = HotWaterMode.Time, qcHotWaterTimeS = 45f, qcHotWaterTimeNoLimit = true, qcHotWaterRatio = 2.5f,
         qcFlushTimeS = 6f, qcFlushTempC = 93f, grindAutoSave = true, grinderInDevices = true, flowEstimateStop = true,
+        scaleButtons = listOf(
+            coffee.crema.core.ButtonMapEntry(
+                model = "Skale II", role = coffee.crema.core.ScaleRole.Cup, button = 2u.toUByte(), long = false,
+                context = coffee.crema.core.ButtonContext.Any, action = coffee.crema.core.ButtonAction.StartStopShot,
+            ),
+        ),
+        showButtonFeedback = false,
         machineSchedule = coffee.crema.core.MachineSchedule(
             enabled = true,
             wakes = listOf(
@@ -61,7 +68,7 @@ class CommonSettingsMappingTest {
         val args = ctor.parameters.filter { it.name in values }.associateWith { p ->
             val v: Any? = CommonSettings::class.members.first { it.name == p.name }.call(nonDefault)
             when {
-                v is List<*> -> v.toSet()
+                p.name == "chartChannels" -> (v as List<*>).toSet()
                 v is UInt -> v.toInt()
                 p.name == "baristaName" -> v ?: ""
                 else -> v

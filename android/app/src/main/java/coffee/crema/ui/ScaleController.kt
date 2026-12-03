@@ -33,12 +33,31 @@ internal class ScaleController(
     private val refreshStopTargets: () -> Unit,
     /** Tear the scale link down for the reconnect supervisor. */
     private val presumeDead: suspend (String) -> Unit,
+    /** A scale-button press mapped to Next step: the guided brew's own skip. */
+    private val skipBrewStep: () -> Unit = {},
+    /** A press put the DE1 to sleep: not idleness, so no screensaver (as the
+     *  power button marks it). */
+    private val markAppSleepRequest: () -> Unit = {},
+    /** The hub tells its remotes what a press did (a relay `event` frame);
+     *  a no-op off the hub. */
+    private val broadcastEvent: (String) -> Unit = {},
+    /** Save the prefs (the "Set up" nudge is remembered per device). */
+    private val persistPrefs: () -> Unit = {},
 ) {
     /** Whether the low-battery snackbar fired for the current scale
      *  connection (issue #29) — reset in [clearScaleSessionUi] so the next
      *  session warns again, but one connection never nags twice. Lane-owned:
      *  written only on the core lane. */
     private var scaleLowBatteryWarned = false
+
+    /** A scale-button press is being reported: its `ScaleButtonPressed`
+     *  arrived and its `ScaleButtonAction` hasn't. The pill speaks for it, so
+     *  a refused tare's snackbar is held back. Lane-owned. */
+    private var buttonPressInFlight = false
+
+    /** The pill's and the press's numbers (newest wins). Lane-owned. */
+    private var pillSeq = 0L
+    private var pressSeq = 0L
 
     init {
         lane.on<Event.ScaleReading> { event ->
@@ -87,7 +106,8 @@ internal class ScaleController(
         // button just looks broken.
         lane.on<Event.TareRefusedMidShot> {
             appendLog("Tare refused — a shot is pouring")
-            notify("Tare ignored — a shot is running. Taring now would break stop-at-weight.")
+            // A scale button's tare says so in its own pill.
+            if (!buttonPressInFlight) notify("Tare ignored — a shot is running. Taring now would break stop-at-weight.")
         }
         lane.on<Event.ScaleStale> {
             updateLive { it.copy(scaleWeightG = null) }
@@ -106,10 +126,22 @@ internal class ScaleController(
             }
         }
         lane.on<Event.ScaleButtonPressed> { event ->
-            // Logged like de1app (bluetooth.tcl:2825-2828) — no hard-wired
-            // action yet; the event is the hook for a future mapping.
-            appendLog("Scale button pressed: ${event.content.button}")
+            // Logged like de1app (bluetooth.tcl:2825-2828); the core maps it
+            // and reports the outcome in the `ScaleButtonAction` that follows.
+            val button = event.content.button.toInt()
+            buttonPressInFlight = true
+            appendLog("Scale button pressed: $button")
+            // A Decent Scale reports its buttons only after its first press:
+            // read the capabilities again so the Scale buttons section shows.
+            if (uiState().scaleCapabilities != null && uiState().scaleCapabilities?.buttons == null) {
+                readScaleCapabilities()?.let { caps -> updateUi { it.copy(scaleCapabilities = caps) } }
+            }
+            // Press-to-find and the rail dot's pulse.
+            val press = ScaleButtonPress(button, ++pressSeq)
+            updateUi { it.copy(scaleButtonPress = press) }
         }
+        lane.on<Event.ScaleButtonAction> { event -> onButtonAction(event.content) }
+        lane.on<Event.ScaleButtonNextStep> { skipBrewStep() }
         lane.on<Event.ScaleConfig> { event ->
             val c = event.content
             // The Bookoo's `ff12` command channel reports its dynamic
@@ -150,6 +182,48 @@ internal class ScaleController(
         }
     }
 
+    /**
+     * What a press did: the activity log, the sleep mark, the chart's mark,
+     * the remotes' note and the pill. Only the hub's (or a lone device's)
+     * core reports presses; a remote shows the hub's relayed note.
+     */
+    private fun onButtonAction(a: coffee.crema.core.EventScaleButtonActionInner) {
+        buttonPressInFlight = false
+        val s = uiState()
+        val kind = s.scaleCapabilities?.buttons?.kind
+        appendLog(scaleButtonLogLine(a, kind))
+        val done = a.outcome == coffee.crema.core.ButtonOutcome.Done
+        // A press that put an awake DE1 to sleep is the user's, like the
+        // power button: the Sleep report that follows doesn't raise the saver.
+        if (a.action == coffee.crema.core.ButtonAction.WakeSleep && done && !s.machineStateName.isAsleep()) {
+            markAppSleepRequest()
+        }
+        // A press that stopped the shot marks the live chart where it landed.
+        val stops = a.action == coffee.crema.core.ButtonAction.StartStopShot ||
+            a.action == coffee.crema.core.ButtonAction.StopRunning
+        if (stops && done && s.shotInProgress) {
+            updateLive { it.copy(buttonStopAtMs = it.shotElapsedMs) }
+        }
+        val feedbackOn = s.showButtonFeedback != false
+        // Every remote shows the note too ("Off: presses still work, quietly").
+        if (feedbackOn) a.message?.let(broadcastEvent)
+        val pill = scaleButtonPill(
+            a, s.scaleModel, kind, feedbackOn, s.saverVisible, s.scaleButtonsNudged, pillSeq + 1,
+        ) ?: return
+        pillSeq = pill.seq
+        val nudge = pill.action == ScaleButtonPillAction.SetUp
+        updateUi { it.copy(
+            scaleButtonPill = pill,
+            scaleButtonsNudged = if (nudge && pill.model != null) it.scaleButtonsNudged + pill.model else it.scaleButtonsNudged,
+        ) }
+        if (nudge) persistPrefs()
+    }
+
+    /** The pill [seq] went (its time ran out, or it was dismissed). */
+    fun dismissScaleButtonPill(seq: Long) {
+        updateUi { if (it.scaleButtonPill?.seq == seq) it.copy(scaleButtonPill = null) else it }
+    }
+
     /** Run [edit] unless this device is a remote ([refusesOwnEdit]). */
     private inline fun editOwn(setting: Setting, edit: () -> Unit) {
         if (refusesOwnEdit(setting)) return
@@ -187,6 +261,8 @@ internal class ScaleController(
             // Drop the scale's identity so the card clears for the next scale.
             scaleBatteryPercent = null,
             scaleName = null,
+            scaleModel = null,
+            scaleButtonPress = null,
             scaleFirmware = null,
             scaleSerial = null,
         ) }
@@ -216,9 +292,9 @@ internal class ScaleController(
      * shared command path so the scale's `03 0e` settings response lands in
      * the capture.
      */
-    fun refreshScaleCapabilities(advertisedName: String) =
+    fun refreshScaleCapabilities(advertisedName: String, model: String? = null) =
         // Bridge read + heartbeat-guard mutation → core lane (review #28).
-        lane.post { refreshScaleCapabilitiesOnCoreLane(advertisedName) }
+        lane.post { refreshScaleCapabilitiesOnCoreLane(advertisedName, model) }
 
     /** The connected scale's capabilities from the core; null when none or
      *  unreadable. Call on the core lane. */
@@ -231,11 +307,12 @@ internal class ScaleController(
         }
     }
 
-    private fun refreshScaleCapabilitiesOnCoreLane(advertisedName: String) {
+    private fun refreshScaleCapabilitiesOnCoreLane(advertisedName: String, model: String?) {
         val caps = readScaleCapabilities()
         updateUi { it.copy(
             scaleCapabilities = caps,
             scaleName = advertisedName,
+            scaleModel = model,
         ) }
 
         val queryRaw = runCatching { bridge.queryScaleSettings() }.getOrElse {
