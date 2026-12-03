@@ -2,7 +2,6 @@ package coffee.crema.visualizer
 
 import android.content.ContextWrapper
 import coffee.crema.beans.BeanLibrary
-import coffee.crema.beans.directoryRoasters
 import coffee.crema.beans.mergeSuggestions
 import coffee.crema.beans.newBean
 import coffee.crema.beans.newRoaster
@@ -718,12 +717,11 @@ class BeanSyncTest {
     }
 
     @Test
-    fun `the directory hides merged duplicates until shown and banners drop dismissed pairs`() {
+    fun `merge banners drop dismissed pairs`() {
+        // Hiding merged duplicates is the core's roaster_list_view (#633).
         val keep = roaster("Sey")
         val tagged = roaster("SEY").copy(canonicalRoasterId = keep.id)
         val loose = roaster("sey ")
-        assertEquals(listOf(keep, loose), directoryRoasters(listOf(keep, tagged, loose), showDuplicates = false))
-        assertEquals(3, directoryRoasters(listOf(keep, tagged, loose), showDuplicates = true).size)
         val pairs = listOf(RoasterDuplicate(canonicalId = keep.id, dupeId = loose.id))
         val bag = bean("x", loose.id)
         val s = mergeSuggestions(pairs, listOf(keep, tagged, loose), listOf(bag), dismissed = emptySet()).single()
