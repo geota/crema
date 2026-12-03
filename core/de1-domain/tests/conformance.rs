@@ -59,6 +59,7 @@ fn dispatch(func: &str) -> Option<Bridge> {
         "bc_archive_import" => de1_domain::bc_archive_import_json,
         "imported_shot_plan" => de1_domain::imported_shot_plan_json,
         "archive_photo_binds" => de1_domain::archive_photo_binds_json,
+        "bag_prompt_shows" => de1_domain::bag_prompt_shows_json,
         "bean_list_view" => de1_domain::bean_list_view_json,
         "roaster_list_view" => de1_domain::roaster_list_view_json,
         "list_sort_keys" => de1_domain::list_sort_keys_json,

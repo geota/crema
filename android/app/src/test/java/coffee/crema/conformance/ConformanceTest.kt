@@ -2,6 +2,7 @@ package coffee.crema.conformance
 
 import coffee.crema.core.archivePhotoBindsJson
 import coffee.crema.core.archiveReadPlanJson
+import coffee.crema.core.bagPromptShowsJson
 import coffee.crema.core.bcArchiveImportJson
 import coffee.crema.core.beanListViewJson
 import coffee.crema.core.dialInFromShotJson
@@ -44,6 +45,7 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "bc_archive_import" to ::bcArchiveImportJson,
     "imported_shot_plan" to ::importedShotPlanJson,
     "archive_photo_binds" to ::archivePhotoBindsJson,
+    "bag_prompt_shows" to ::bagPromptShowsJson,
     "bean_list_view" to ::beanListViewJson,
     "roaster_list_view" to ::roasterListViewJson,
     "list_sort_keys" to ::listSortKeysJson,
