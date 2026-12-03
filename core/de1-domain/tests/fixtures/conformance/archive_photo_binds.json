@@ -1,0 +1,112 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "binds": [
+          {
+            "beanId": "in:new",
+            "source": "p1"
+          },
+          {
+            "beanId": "lib:bare",
+            "source": "p2"
+          },
+          {
+            "beanId": "in:updated",
+            "source": "p6"
+          }
+        ],
+        "skipped": 3
+      },
+      "input": {
+        "beanIdRemap": {
+          "in:dupe": "lib:bare",
+          "in:gone": "lib:deleted",
+          "in:kept": "lib:has-photo",
+          "in:new": "in:new",
+          "in:updated": "in:updated"
+        },
+        "importedBeanIds": [
+          "in:new",
+          "in:updated"
+        ],
+        "libraryBeansWithoutPhoto": [
+          "lib:bare"
+        ],
+        "photos": [
+          {
+            "beanId": "in:new",
+            "source": "p1"
+          },
+          {
+            "beanId": "in:dupe",
+            "source": "p2"
+          },
+          {
+            "beanId": "in:kept",
+            "source": "p3"
+          },
+          {
+            "beanId": "in:gone",
+            "source": "p4"
+          },
+          {
+            "beanId": "in:new",
+            "source": "p5"
+          },
+          {
+            "beanId": "in:updated",
+            "source": "p6"
+          }
+        ]
+      },
+      "name": "follows the merge; a kept bag keeps its photo"
+    },
+    {
+      "expected": {
+        "binds": [],
+        "skipped": 1
+      },
+      "input": {
+        "beanIdRemap": {
+          "bean:a": "bean:a"
+        },
+        "importedBeanIds": [],
+        "libraryBeansWithoutPhoto": [],
+        "photos": [
+          {
+            "beanId": "bean:a",
+            "source": "images/bean:a"
+          }
+        ]
+      },
+      "name": "the same archive again"
+    },
+    {
+      "expected": {
+        "binds": [
+          {
+            "beanId": "bean:x",
+            "source": "images/bean:x"
+          }
+        ],
+        "skipped": 0
+      },
+      "input": {
+        "beanIdRemap": {},
+        "importedBeanIds": [],
+        "libraryBeansWithoutPhoto": [
+          "bean:x"
+        ],
+        "photos": [
+          {
+            "beanId": "bean:x",
+            "source": "images/bean:x"
+          }
+        ]
+      },
+      "name": "a photo whose bag isn't in the remap"
+    }
+  ],
+  "fn": "archive_photo_binds"
+}
