@@ -192,13 +192,16 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────
   # Machine-control model test: its own crate and lockfile, outside the core
-  # workspace, because proptest fails `cargo deny`. 256 cases on PRs, 10k
-  # nightly.
+  # workspace, because proptest fails `cargo deny`. 256 cases on PRs with a fixed
+  # seed, 10k nightly with a random one.
   # ─────────────────────────────────────────────────────────────────────
   model:
     name: model (de1-model)
     runs-on: ubuntu-26.04
     if: github.event_name != 'schedule' || github.event.schedule == '30 3 * * *'
+    permissions:
+      contents: read
+      issues: write
     env:
       PROPTEST_CASES: ${{ github.event_name == 'schedule' && '10000' || '256' }}
     steps:
@@ -223,9 +226,31 @@ jobs:
         working-directory: core/de1-model
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # PRs and pushes replay a fixed seed (plus the checked-in
+      # *.proptest-regressions cases), so an unrelated PR can't fail on a new
+      # random counterexample. The nightly schedule searches with a fresh
+      # random seed at 10k cases, and files an issue when it finds one.
       - name: cargo test
         working-directory: core/de1-model
-        run: cargo test --locked
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
+          cargo test --locked
+
+      - name: File an issue for a nightly counterexample
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly property test failed: model (de1-model)"
+          if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
+            n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
+            gh issue comment "$n" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
+
+          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
+          fi
 
   # ─────────────────────────────────────────────────────────────────────
   # The shot history's property tests (#310 C1): cursors, the search fold,
@@ -237,6 +262,9 @@ jobs:
     name: model (de1-history-model)
     runs-on: ubuntu-26.04
     if: github.event_name != 'schedule' || github.event.schedule == '30 3 * * *'
+    permissions:
+      contents: read
+      issues: write
     env:
       PROPTEST_CASES: ${{ github.event_name == 'schedule' && '10000' || '256' }}
     steps:
@@ -261,9 +289,31 @@ jobs:
         working-directory: core/de1-history-model
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # PRs and pushes replay a fixed seed (plus the checked-in
+      # *.proptest-regressions cases), so an unrelated PR can't fail on a new
+      # random counterexample. The nightly schedule searches with a fresh
+      # random seed at 10k cases, and files an issue when it finds one.
       - name: cargo test
         working-directory: core/de1-history-model
-        run: cargo test --locked
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
+          cargo test --locked
+
+      - name: File an issue for a nightly counterexample
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly property test failed: model (de1-history-model)"
+          if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
+            n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
+            gh issue comment "$n" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
+
+          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
+          fi
 
   # ─────────────────────────────────────────────────────────────────────
   # The relayed-command codec's property tests (PLAN 65): every sendable
@@ -275,6 +325,9 @@ jobs:
     name: model (de1-relay-app-model)
     runs-on: ubuntu-26.04
     if: github.event_name != 'schedule' || github.event.schedule == '30 3 * * *'
+    permissions:
+      contents: read
+      issues: write
     env:
       PROPTEST_CASES: ${{ github.event_name == 'schedule' && '10000' || '256' }}
     steps:
@@ -299,9 +352,31 @@ jobs:
         working-directory: core/de1-relay-app-model
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # PRs and pushes replay a fixed seed (plus the checked-in
+      # *.proptest-regressions cases), so an unrelated PR can't fail on a new
+      # random counterexample. The nightly schedule searches with a fresh
+      # random seed at 10k cases, and files an issue when it finds one.
       - name: cargo test
         working-directory: core/de1-relay-app-model
-        run: cargo test --locked
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
+          cargo test --locked
+
+      - name: File an issue for a nightly counterexample
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly property test failed: model (de1-relay-app-model)"
+          if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
+            n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
+            gh issue comment "$n" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
+
+          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
+          fi
 
   # ─────────────────────────────────────────────────────────────────────
   # de1-relay fuzzing (relay v4 spec §3.7, AC-21): each cargo-fuzz target for

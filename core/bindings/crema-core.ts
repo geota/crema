@@ -2063,7 +2063,10 @@ export interface CommonSettings {
 	 * (its `volume` ↔ `dispensedVolume`).
 	 */
 	chartChannels: string[];
-	/** Hold the screen awake while a shot pulls. */
+	/**
+	 * "Keep screen on": hold the screen awake while a shot, steam, hot water
+	 * or a flush runs ([`crate::screen_hold::holds_screen`], #615).
+	 */
 	keepScreenOnBrew: boolean;
 	/**
 	 * Guided-brew step cues as sound (issue #10). `None` = never set,
@@ -6618,6 +6621,22 @@ export interface ScaleUuids {
 	 * Every other scale (incl. Pyxis) takes the shells' default write.
 	 */
 	command_write_no_response: boolean;
+}
+
+/** [`holds_screen`]'s input: what the shell sees now. */
+export interface ScreenHoldInput {
+	/** The "Keep screen on" setting (`CommonSettings::keep_screen_on_brew`). */
+	settingOn: boolean;
+	/** A shot is in progress (the snapshot's `shotInProgress`). */
+	shotRunning: boolean;
+	/** The DE1's machine state, or `None` before the first report. */
+	machineState?: MachineState;
+	/** A live recipe run wants the screen (the guided brew's answer today). */
+	runHoldsScreen: boolean;
+	/** A firmware flash is running. */
+	firmwareFlashing: boolean;
+	/** The screensaver is showing. */
+	saverVisible: boolean;
 }
 
 /** One row that matched, with its relevance score and what it matched on. */

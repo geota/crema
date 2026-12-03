@@ -1150,6 +1150,16 @@ pub fn uploads_held(account_unconfirmed: bool, account_change_ask: bool) -> bool
     })
 }
 
+/// Whether to hold the screen awake (#615): a `ScreenHoldInput` JSON in, a
+/// JSON boolean out. See [`de1_domain::holds_screen`].
+///
+/// # Errors
+/// On malformed input, or one missing a flag.
+#[uniffi::export]
+pub fn holds_screen_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::holds_screen_json(&input_json).map_err(crema_err)
+}
+
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
 /// JSON in, a JSON boolean out; it waits while a shot, steam, hot water or a
 /// flush runs. See [`de1_domain::bag_prompt_shows`].

@@ -1,0 +1,293 @@
+{
+  "fn": "holds_screen",
+  "cases": [
+    {
+      "name": "idle, setting on: no hold",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "Idle",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "idle, setting off: no hold",
+      "input": {
+        "settingOn": false,
+        "shotRunning": false,
+        "machineState": "Idle",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "shot, setting on: holds",
+      "input": {
+        "settingOn": true,
+        "shotRunning": true,
+        "machineState": "Espresso",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "shot, setting off: no hold",
+      "input": {
+        "settingOn": false,
+        "shotRunning": true,
+        "machineState": "Espresso",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "shot flagged before the state report, setting on: holds",
+      "input": {
+        "settingOn": true,
+        "shotRunning": true,
+        "machineState": "Idle",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "espresso state without the shot flag, setting on: holds",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "Espresso",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "steam, setting on: holds",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "Steam",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "steam, setting off: no hold",
+      "input": {
+        "settingOn": false,
+        "shotRunning": false,
+        "machineState": "Steam",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "hot water, setting on: holds",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "HotWater",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "hot water, setting off: no hold",
+      "input": {
+        "settingOn": false,
+        "shotRunning": false,
+        "machineState": "HotWater",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "flush, setting on: holds",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "HotWaterRinse",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "flush, setting off: no hold",
+      "input": {
+        "settingOn": false,
+        "shotRunning": false,
+        "machineState": "HotWaterRinse",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "steam rinse after steam, setting on: no hold",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "SteamRinse",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "descale, setting on: no hold",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "Descale",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "clean, setting on: no hold",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "Clean",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "asleep, setting on: no hold",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "Sleep",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "no machine state yet, setting on: no hold",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": null,
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "live run step, setting off: holds",
+      "input": {
+        "settingOn": false,
+        "shotRunning": false,
+        "machineState": "Idle",
+        "runHoldsScreen": true,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "live run on a long step (the run releases), setting on: no hold",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "Idle",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": false
+    },
+    {
+      "name": "live run step during a shot, setting off: holds",
+      "input": {
+        "settingOn": false,
+        "shotRunning": true,
+        "machineState": "Espresso",
+        "runHoldsScreen": true,
+        "firmwareFlashing": false,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "firmware flash, setting off: holds",
+      "input": {
+        "settingOn": false,
+        "shotRunning": false,
+        "machineState": "FwUpgrade",
+        "runHoldsScreen": false,
+        "firmwareFlashing": true,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "firmware flash with no machine state: holds",
+      "input": {
+        "settingOn": false,
+        "shotRunning": false,
+        "machineState": null,
+        "runHoldsScreen": false,
+        "firmwareFlashing": true,
+        "saverVisible": false
+      },
+      "expected": true
+    },
+    {
+      "name": "saver showing, setting off: holds",
+      "input": {
+        "settingOn": false,
+        "shotRunning": false,
+        "machineState": "Sleep",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": true
+      },
+      "expected": true
+    },
+    {
+      "name": "saver showing, setting on, idle: holds",
+      "input": {
+        "settingOn": true,
+        "shotRunning": false,
+        "machineState": "Idle",
+        "runHoldsScreen": false,
+        "firmwareFlashing": false,
+        "saverVisible": true
+      },
+      "expected": true
+    }
+  ]
+}

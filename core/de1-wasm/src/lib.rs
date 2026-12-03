@@ -957,6 +957,16 @@ pub fn uploads_held(account_unconfirmed: bool, account_change_ask: bool) -> bool
     })
 }
 
+/// Whether to hold the screen awake (#615): a `ScreenHoldInput` JSON in, a
+/// JSON boolean out. See `de1_domain::holds_screen`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a flag.
+#[wasm_bindgen(js_name = holdsScreenJson)]
+pub fn holds_screen_json(input_json: &str) -> Result<String, String> {
+    de1_domain::holds_screen_json(input_json)
+}
+
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
 /// JSON in, a JSON boolean out. See `de1_domain::bag_prompt_shows`.
 ///
