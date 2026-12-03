@@ -24,9 +24,9 @@
 //!   Roasters before beans before shots is conventional but not
 //!   required.
 //!
-//! Photos (`imageRef` → IndexedDB blob) are NOT bundled here — they
-//! stay device-local. A future `.crema.zip` variant could bundle the
-//! blobs alongside; the JSONL stays slim and tooling-friendly.
+//! Photos (`imageRef` → IndexedDB blob) are NOT in the JSONL: the library
+//! archive (`.crema.zip`, [`crate::archive_plan`]) carries them beside it as
+//! `images/<bean id>`, so the JSONL stays slim and tooling-friendly.
 //!
 //! On the BC side, `import_beanconqueror_json` produces the same
 //! [`crate::beanconqueror::ImportPlan`] shape, so the shell's commit

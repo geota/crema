@@ -76,6 +76,16 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   message and leaves Settings alone, and a bag, grinder or profile that is gone
   is named. While a shot runs or starts, or a guided brew runs, it applies
   nothing and shows the lock's note, as Brew's picker does. Android and web.
+- **Bean library exports and imports (web)** — Beans › Export now says what
+  each file holds: "Crema library (.zip)" carries bags, roasters and photos
+  (the label used to promise shots and say photos stay behind), and
+  "Beanconqueror (.zip)" carries bags, roasters, every brew and the photos,
+  including those of bags added in Crema. Import refuses a damaged or
+  incomplete file whole (a cut-short library, a missing Beanconqueror chunk)
+  instead of importing part of it; reads the photos inside Crema's own
+  Beanconqueror zip; and importing the same Beanconqueror file again no longer
+  replaces bags you edited or brings back bags you deleted. The rules are the
+  core's, ready for Android (#612, #613).
 - **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
   Crema sent "tare and start" after every tare, which in Auto starts the
   scale's extraction on an empty cup. Now a Mini in Auto gets a plain tare,

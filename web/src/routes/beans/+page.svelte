@@ -7,7 +7,6 @@
 	import CoffeeBeanIcon from 'phosphor-svelte/lib/CoffeeBeanIcon';
 	import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
-	import FileTextIcon from 'phosphor-svelte/lib/FileTextIcon';
 	import FileZipIcon from 'phosphor-svelte/lib/FileZipIcon';
 	import FunnelXIcon from 'phosphor-svelte/lib/FunnelXIcon';
 	import GlobeIcon from 'phosphor-svelte/lib/GlobeIcon';
@@ -63,7 +62,8 @@
 	import LogBrewDialog from '#lib/components/brewlog/LogBrewDialog.svelte';
 	import BeanQuickAdd from '#lib/components/beans/BeanQuickAdd.svelte';
 	import BeanImportDialog from '#lib/components/beans/BeanImportDialog.svelte';
-	import { exportCrema, exportBeanconqueror } from '#lib/bean/export.js';
+	import { archiveFormat, exportCrema, exportBeanconqueror } from '#lib/bean/export.js';
+	import { ArchiveFormat } from '#lib/core/crema-core.js';
 	import { getHistoryStore } from '#lib/history/index.js';
 	import { everyId, getHistoryReads } from '#lib/history/reads.svelte.js';
 	import BeansEmptyState from '#lib/components/beans/BeansEmptyState.svelte';
@@ -888,19 +888,22 @@
 		if (id === 'dupes') showDuplicates = !showDuplicates;
 		else onRoasterPillClick(id);
 	}
+	// The labels say what is inside each file; the core names them (#612, #613).
+	const cremaFormat = archiveFormat(ArchiveFormat.CremaLibrary);
+	const bcFormat = archiveFormat(ArchiveFormat.Beanconqueror);
 	const exportItems: OverflowItem[] = [
 		{
 			id: 'crema',
-			icon: FileTextIcon,
-			label: 'Crema .jsonl',
-			sub: 'Lossless round-trip. Beans, roasters, shots. Photos stay device-local.',
+			icon: FileZipIcon,
+			label: cremaFormat.label,
+			sub: cremaFormat.detail,
 			onclick: doExportCrema
 		},
 		{
 			id: 'beanconqueror',
 			icon: FileZipIcon,
-			label: 'Beanconqueror .zip',
-			sub: "For sharing with BC users. Photos bundled in the zip; Crema-only fields like tags don't survive.",
+			label: bcFormat.label,
+			sub: bcFormat.detail,
 			onclick: doExportBeanconqueror
 		}
 	];
@@ -1047,32 +1050,31 @@
 			<button
 				class="bn-btn bn-btn-ghost"
 				onclick={() => importOpen = true}
-				title="Import a Crema .jsonl or Beanconqueror .zip"
+				title="Import a Crema library or a Beanconqueror export"
 			>
 				<UploadSimpleIcon aria-hidden="true" /> Import
 			</button>
 
-			<!-- Export split-button — primary fires the Crema .jsonl
-			     export (the round-trip-lossless default); caret opens
-			     the Beanconqueror variant. -->
+			<!-- Export split-button — primary writes the Crema library
+			     archive; caret opens the Beanconqueror variant. -->
 			<SplitButton
 				icon="ph ph-download-simple"
 				label="Export"
-				title="Download a Crema .jsonl backup"
+				title="Download the bean library as a Crema .zip"
 				onPrimary={doExportCrema}
 				caretAriaLabel="Choose export format"
 				menuHead="Export as"
 				items={[
 					{
-						icon: 'ph-duotone ph-file-text',
-						title: 'Crema .jsonl',
-						sub: 'Lossless round-trip. Beans, roasters, shots. Photos stay device-local.',
+						icon: 'ph-duotone ph-file-zip',
+						title: cremaFormat.label,
+						sub: cremaFormat.detail,
 						onclick: doExportCrema
 					},
 					{
 						icon: 'ph-duotone ph-file-zip',
-						title: 'Beanconqueror .zip',
-						sub: "For sharing with BC users. Photos bundled in the zip; Crema-only fields like tags don't survive.",
+						title: bcFormat.label,
+						sub: bcFormat.detail,
 						onclick: doExportBeanconqueror
 					}
 				]}
@@ -1168,9 +1170,9 @@
 						>
 							<UploadSimpleIcon weight="duotone" aria-hidden="true" />
 							<div class="bn-split-menu-text">
-								<div class="bn-split-menu-title">Import from Beanconqueror</div>
+								<div class="bn-split-menu-title">Import beans</div>
 								<div class="bn-split-menu-sub">
-									Drop the export <code>.zip</code> — bags, roasters, brews.
+									A Crema library or a Beanconqueror <code>.zip</code>.
 								</div>
 							</div>
 						</button>

@@ -19,7 +19,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
 	dialInFromShotJson,
-	profileLoadVerdictJson,
+	archivePhotoBindsJson,
+	archiveReadPlanJson,
+	bcArchiveImportJson,
+	importedShotPlanJson,
+	libraryArchiveImportJson,
+profileLoadVerdictJson,
 	quickSavePlanJson,
 	saveLoadPlanJson
 } from '#lib/wasm/de1_wasm.js';
@@ -31,7 +36,12 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	save_load_plan: saveLoadPlanJson,
 	profile_load_verdict: profileLoadVerdictJson,
 	quick_save_plan: quickSavePlanJson,
-	dial_in_from_shot: dialInFromShotJson
+	dial_in_from_shot: dialInFromShotJson,
+	archive_read_plan: archiveReadPlanJson,
+	library_archive_import: libraryArchiveImportJson,
+	bc_archive_import: bcArchiveImportJson,
+	imported_shot_plan: importedShotPlanJson,
+	archive_photo_binds: archivePhotoBindsJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

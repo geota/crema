@@ -1,7 +1,12 @@
 package coffee.crema.conformance
 
-import coffee.crema.core.profileLoadVerdictJson
+import coffee.crema.core.archivePhotoBindsJson
+import coffee.crema.core.archiveReadPlanJson
+import coffee.crema.core.bcArchiveImportJson
 import coffee.crema.core.dialInFromShotJson
+import coffee.crema.core.importedShotPlanJson
+import coffee.crema.core.libraryArchiveImportJson
+import coffee.crema.core.profileLoadVerdictJson
 import coffee.crema.core.quickSavePlanJson
 import coffee.crema.core.saveLoadPlanJson
 import java.io.File
@@ -31,6 +36,11 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "profile_load_verdict" to ::profileLoadVerdictJson,
     "quick_save_plan" to ::quickSavePlanJson,
     "dial_in_from_shot" to ::dialInFromShotJson,
+    "archive_read_plan" to ::archiveReadPlanJson,
+    "library_archive_import" to ::libraryArchiveImportJson,
+    "bc_archive_import" to ::bcArchiveImportJson,
+    "imported_shot_plan" to ::importedShotPlanJson,
+    "archive_photo_binds" to ::archivePhotoBindsJson,
 )
 
 /**

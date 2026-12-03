@@ -1,0 +1,101 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "duplicates": 3,
+        "keep": [
+          0,
+          2,
+          3
+        ]
+      },
+      "input": {
+        "existing": [
+          {
+            "beanName": "HALO",
+            "completedAt": 3
+          }
+        ],
+        "incoming": [
+          {
+            "beanName": "Gesha",
+            "completedAt": 1
+          },
+          {
+            "beanName": "  gesha ",
+            "completedAt": 1
+          },
+          {
+            "beanName": "Kenya",
+            "completedAt": 1
+          },
+          {
+            "beanName": null,
+            "completedAt": 2
+          },
+          {
+            "beanName": "",
+            "completedAt": 2
+          },
+          {
+            "beanName": "Halo",
+            "completedAt": 3
+          }
+        ]
+      },
+      "name": "already here, twice in the file, another bag at the same moment"
+    },
+    {
+      "expected": {
+        "duplicates": 2,
+        "keep": []
+      },
+      "input": {
+        "existing": [
+          {
+            "beanName": "A",
+            "completedAt": 10
+          },
+          {
+            "beanName": "B",
+            "completedAt": 20
+          }
+        ],
+        "incoming": [
+          {
+            "beanName": "A",
+            "completedAt": 10
+          },
+          {
+            "beanName": "B",
+            "completedAt": 20
+          }
+        ]
+      },
+      "name": "the same file again"
+    },
+    {
+      "expected": {
+        "duplicates": 0,
+        "keep": [
+          0,
+          1
+        ]
+      },
+      "input": {
+        "existing": [],
+        "incoming": [
+          {
+            "beanName": "A",
+            "completedAt": 10
+          },
+          {
+            "completedAt": 20
+          }
+        ]
+      },
+      "name": "nothing here yet"
+    }
+  ],
+  "fn": "imported_shot_plan"
+}

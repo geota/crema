@@ -6,35 +6,17 @@
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	/**
-	 * `BeanImportDialog` — drop / pick a Beanconqueror `.zip` export, parse
-	 * it with `fflate`, hand the merged main JSON to the core's
-	 * `importBeanconquerorJson` wasm fn, and apply the resulting plan to
-	 * Crema's bean library + shot history.
+	 * `BeanImportDialog` — pick or drop a bean-library import: a Crema
+	 * `.crema.zip` (or a bare `.jsonl`), or a Beanconqueror `.zip` (or its
+	 * extracted `.json` files, with the photos beside them).
 	 *
-	 * The mapping (BC field → Crema field, defensive enum handling,
-	 * espresso-only filter on brews, duplicate-by-fingerprint dedup of
-	 * roasters) lives in `core/de1-domain/src/beanconqueror.rs` — the
-	 * Android shell will reach the same algorithm via UniFFI. This
-	 * component is the web-shell adapter: unzip the archive, build the
-	 * merged JSON, render the preview, commit on confirm.
-	 *
-	 * Deliberately lossy: cupping form, frozen-group portions, EAN,
-	 * roast curves, attachments etc. don't survive. The diagnostics
-	 * surface every dropped category so the user knows what was
-	 * skipped. Brews whose preparation isn't ESPRESSO are counted +
-	 * skipped (V60 / AeroPress / etc. — no Crema surface for them).
+	 * Every rule is the core's, through `#lib/bean/archive-import.js`
+	 * (`de1_domain::archive_plan`, #612, #613), so Android imports the same
+	 * file the same way: which entries to read, the records read whole (a
+	 * damaged or partial file is refused before anything is written), the
+	 * library merge, the shots already here, and which bag each photo lands
+	 * on. This component renders the preview and writes the plan on confirm.
 	 */
-	import { strFromU8 } from 'fflate';
-	import {
-		assertImportSize,
-		readImportBytes,
-		readImportText,
-		unzipImport
-	} from '#lib/utils/import-limits.js';
-	import {
-		importBeanconquerorJson as wasmImportBeanconquerorJson,
-		importCremaJsonl as wasmImportCremaJsonl
-	} from '#lib/wasm/de1_wasm.js';
 	import {
 		getBeanStore,
 		getBeanImageStore,
@@ -42,7 +24,12 @@
 		type Bean,
 		type Roaster
 	} from '#lib/bean/index.js';
-	import { mergeBeanImport } from '#lib/bean/import-merge.js';
+	import {
+		planArchiveApply,
+		readArchiveFiles,
+		type ArchiveApplyPlan,
+		type ReadArchive
+	} from '#lib/bean/archive-import.js';
 	import type { Grinder } from '#lib/bean/grinder.js';
 	import { runGrinderMigration } from '#lib/bean/store.svelte.js';
 	import {
@@ -51,7 +38,7 @@
 		type StoredShot
 	} from '#lib/history/index.js';
 	import { getHistoryReads, liveRows } from '#lib/history/reads.svelte.js';
-	import { prepareImportedShot, type CoreImportedShot } from '#lib/bean/imported-shot.js';
+	import { prepareImportedShot } from '#lib/bean/imported-shot.js';
 	import FileDropZone from '#lib/components/shared/FileDropZone.svelte';
 
 	let { onClose }: { onClose: () => void } = $props();
@@ -78,43 +65,6 @@
 	 * in the `committing` step.
 	 */
 	let progress = $state<{ done: number; total: number }>({ done: 0, total: 0 });
-	/**
-	 * Photo files dropped alongside the ZIP. BC's "full with photos"
-	 * export emits the ZIP plus per-bean `photo_<uuid>.jpg` siblings
-	 * (not inside the ZIP — verified by inspecting actual exports).
-	 * Captured here so the IndexedDB image-storage pipeline (when it
-	 * lands) can match by filename against
-	 * `diagnostics.bagPhotoFilenames`.
-	 */
-	let droppedPhotoFiles = $state<File[]>([]);
-
-	/**
-	 * The plan shape the core's `importBeanconquerorJson` returns. Mirrors
-	 * `de1_domain::beanconqueror::ImportPlan` (camelCase via the wasm
-	 * serialiser). We treat it as JSON-shaped data; the fields below are
-	 * the ones the UI consumes.
-	 */
-	interface CorePlan {
-		readonly beans: Bean[];
-		readonly roasters: Roaster[];
-		/** Grinder records (#488): a Crema export's, or the names a Beanconqueror file carries. */
-		readonly grinders?: Grinder[];
-		readonly shots: CoreImportedShot[];
-		readonly diagnostics: {
-			readonly nonEspressoBrewsSkipped: number;
-			/** Non-espresso brews imported as Brew Log rows (issue #10). */
-			readonly brewsImportedNonEspresso: number;
-			readonly brewsDanglingPreparation: number;
-			readonly brewsDanglingBean: number;
-			readonly beansImported: number;
-			readonly roastersCreated: number;
-			readonly shotsImported: number;
-			readonly droppedBeanCategories: ReadonlyArray<readonly [string, number]>;
-			readonly bagPhotosReferenced: number;
-			readonly bagPhotoFilenames: string[];
-		};
-	}
-
 	interface Preview {
 		filename: string;
 		newBeans: Bean[];
@@ -125,410 +75,81 @@
 		updatedRoasters: Roaster[];
 		/** Grinder records to add or replace (#488). */
 		grinders: Grinder[];
-		newShots: PreparedShot[];
+		newShots: StoredShot[];
 		duplicatesSkipped: number;
-		/** Shots already in history (same completed-at + bean — a re-import). */
+		/** Shots already in history (same completed-at + bag — a re-import). */
 		shotDuplicatesSkipped: number;
 		droppedCategories: string[];
 		nonEspressoBrewsSkipped: number;
 		/** Non-espresso brews landing as Brew Log rows (issue #10). */
 		brewsImported: number;
 		brewsDanglingPreparation: number;
-		/** Photos referenced in `BEANS[*].attachments` (from the core). */
+		/** Photos the bags name (Beanconqueror `attachments`). */
 		photosReferenced: number;
-		/** Photo files actually present alongside the ZIP in the drop. */
+		/** Photos the file or the drop actually holds for a bag. */
+		photosFound: number;
+		/** Photos that land (the rest belong to bags that keep their own). */
 		photosMatched: number;
 	}
 
-	/** A shell-ready StoredShot pre-built from a core ImportedShot. */
-	interface PreparedShot {
-		shot: StoredShot;
-	}
+	/** The read file and its plan, kept for the commit. */
+	let pending: { read: ReadArchive; apply: ArchiveApplyPlan } | null = null;
 
-	/**
-	 * Entry point for both file-picker and drag-drop. Locates the BC
-	 * ZIP among the dropped files (case-insensitive, by `.zip`
-	 * extension) and captures sibling photo files (anything else with
-	 * an image-y name pattern that matches BC's `photo_<uuid>.<ext>`
-	 * convention or just `image/*` MIME types).
-	 */
+	/** Entry point for both the file picker and drag-drop. */
 	async function ingestFiles(files: File[]): Promise<void> {
 		if (files.length === 0) return;
-		// Crema-native JSONL takes precedence — same-app round-trip
-		// is lossless; BC is the lossy migration path. If both kinds
-		// of files are dropped, the JSONL wins.
-		const jsonl = files.find((f) => f.name.toLowerCase().endsWith('.jsonl'));
-		if (jsonl) {
-			droppedPhotoFiles = [];
-			await ingestCremaJsonl(jsonl);
-			return;
-		}
-		const zip = files.find(
-			(f) => f.name.toLowerCase().endsWith('.zip')
-		);
-		if (!zip) {
-			// No ZIP — a bare Beanconqueror `.json` (the extracted main file,
-			// optionally with its `Beanconqueror_{Beans,Brews}_N.json` chunk
-			// siblings) is also a valid export. BC ships a ZIP, but users often
-			// hand us the unzipped JSON; the core parser is identical.
-			const jsons = files.filter((f) => f.name.toLowerCase().endsWith('.json'));
-			if (jsons.length > 0) {
-				await ingestBcJson(jsons, files);
-				return;
-			}
-			step = 'error';
-			errorMessage =
-				'Pick a Crema .crema.zip / .jsonl export or a Beanconqueror .zip / .json. ' +
-				'Drop the whole export folder for BC with photos.';
-			return;
-		}
-		// Branch zip vs zip: a Crema bundle holds `crema.jsonl` + an
-		// `images/` folder; BC ships `Beanconqueror.json` + per-chunk
-		// JSONs. Peek inside before committing the parse path.
-		let entries: Record<string, Uint8Array>;
-		try {
-			entries = await unzipImport(await readImportBytes(zip), isWantedArchiveEntry);
-		} catch (e) {
-			step = 'error';
-			errorMessage = e instanceof Error ? e.message : 'Could not read the archive.';
-			return;
-		}
-		const cremaJsonlKey = Object.keys(entries).find(
-			(k) => k.toLowerCase().endsWith('crema.jsonl')
-		);
-		if (cremaJsonlKey !== undefined) {
-			droppedPhotoFiles = [];
-			await ingestCremaZip(entries, cremaJsonlKey, zip.name);
-			return;
-		}
-		droppedPhotoFiles = files.filter(
-			(f) =>
-				f !== zip &&
-				(f.type.startsWith('image/') ||
-					/\.(jpe?g|png|webp|heic|gif)$/i.test(f.name))
-		);
-		await ingest(zip);
-	}
-
-	/**
-	 * Ingest a Crema `.crema.zip` bundle (jsonl + `images/<beanId>`).
-	 * The JSONL drives the bean / roaster / shot import; the images
-	 * are stashed for the commit pass which writes them to IDB and
-	 * rebinds each bean's `imageRef`.
-	 */
-	let cremaZipImages = $state<Record<string, Uint8Array>>({});
-	async function ingestCremaZip(
-		entries: Record<string, Uint8Array>,
-		jsonlKey: string,
-		filename: string
-	): Promise<void> {
 		step = 'parsing';
 		errorMessage = '';
 		try {
-			const text = strFromU8(entries[jsonlKey]);
-			let planJson: string;
-			try {
-				planJson = wasmImportCremaJsonl(text);
-			} catch (e) {
-				step = 'error';
-				errorMessage = `Core parser rejected the bundle: ${e instanceof Error ? e.message : String(e)}`;
-				return;
-			}
-			const plan = JSON.parse(planJson) as CorePlan;
-			// Stash photo blobs keyed by bean id so the commit pass
-			// can write them to IndexedDB alongside each bean record.
-			const images: Record<string, Uint8Array> = {};
-			for (const [name, bytes] of Object.entries(entries)) {
-				const m = name.match(/^images\/(.+)$/i);
-				if (!m) continue;
-				images[m[1]] = bytes;
-			}
-			cremaZipImages = images;
-			preview = await buildPreview(plan, filename);
-			step = 'preview';
-		} catch (e) {
-			step = 'error';
-			errorMessage =
-				e instanceof Error ? e.message : 'Could not read the bundle.';
-		}
-	}
-
-	async function ingestCremaJsonl(file: File): Promise<void> {
-		step = 'parsing';
-		errorMessage = '';
-		try {
-			const text = await readImportText(file);
-			let planJson: string;
-			try {
-				planJson = wasmImportCremaJsonl(text);
-			} catch (e) {
-				step = 'error';
-				errorMessage = `Core parser rejected the file: ${e instanceof Error ? e.message : String(e)}`;
-				return;
-			}
-			const plan = JSON.parse(planJson) as CorePlan;
-			preview = await buildPreview(plan, file.name);
-			step = 'preview';
-		} catch (e) {
-			step = 'error';
-			errorMessage =
-				e instanceof Error ? e.message : 'Could not read the file.';
-		}
-	}
-
-	async function ingest(file: File): Promise<void> {
-		step = 'parsing';
-		errorMessage = '';
-		try {
-			const entries = await unzipImport(await readImportBytes(file), isWantedArchiveEntry);
-			const mergedJson = mergeBcArchive(entries);
-			if (mergedJson === null) {
-				step = 'error';
-				errorMessage =
-					'No Beanconqueror.json found in the archive. Expected a Beanconqueror .zip export.';
-				return;
-			}
-
-			// Core does the mapping. Returns the full plan (beans,
-			// roasters, espresso-shots, diagnostics) as JSON.
-			let planJson: string;
-			try {
-				planJson = wasmImportBeanconquerorJson(mergedJson, Date.now());
-			} catch (e) {
-				step = 'error';
-				errorMessage = `Core parser rejected the archive: ${e instanceof Error ? e.message : String(e)}`;
-				return;
-			}
-			const plan = JSON.parse(planJson) as CorePlan;
-			preview = await buildPreview(plan, file.name);
-			step = 'preview';
-		} catch (e) {
-			step = 'error';
-			errorMessage =
-				e instanceof Error ? e.message : 'Could not read the file.';
-		}
-	}
-
-	/**
-	 * Ingest a bare Beanconqueror `.json` export — the extracted main
-	 * `Beanconqueror.json`, optionally alongside its
-	 * `Beanconqueror_{Beans,Brews}_N.json` chunk siblings. BC's native
-	 * export is a ZIP, but users frequently hand us the unzipped JSON; the
-	 * core parser is identical, so we reuse `mergeBcArchive` by building the
-	 * same filename→bytes map the ZIP path produces. A single `.json` with a
-	 * non-standard name is used verbatim (the core validates it).
-	 */
-	async function ingestBcJson(jsonFiles: File[], allFiles: File[]): Promise<void> {
-		step = 'parsing';
-		errorMessage = '';
-		try {
-			const entries: Record<string, Uint8Array> = {};
-			let total = 0;
-			for (const f of jsonFiles) {
-				total += f.size;
-				assertImportSize(total, 'The selected files together');
-				entries[f.name] = await readImportBytes(f);
-			}
-			let mergedJson = mergeBcArchive(entries);
-			if (mergedJson === null && jsonFiles.length === 1) {
-				// Single .json without the `Beanconqueror.json` name — assume
-				// it's the main export and hand it over verbatim.
-				mergedJson = strFromU8(entries[jsonFiles[0].name]);
-			}
-			if (mergedJson === null) {
-				step = 'error';
-				errorMessage =
-					'No Beanconqueror.json found. Expected the main Beanconqueror.json export.';
-				return;
-			}
-			// Capture any sibling photo files dropped alongside (same as the ZIP path).
-			droppedPhotoFiles = allFiles.filter(
-				(f) =>
-					f.type.startsWith('image/') ||
-					/\.(jpe?g|png|webp|heic|gif)$/i.test(f.name)
+			const read = await readArchiveFiles(files, Date.now());
+			// Not loaded is not empty: with no rows, every shot would land again.
+			if (!history.loaded) throw new Error('Shot history is still loading. Try again in a moment.');
+			// Every live row, past the view too (#310): a hidden shot is still here.
+			// By a query, whole and from one state (W3).
+			const existing = (await getHistoryReads().answer(liveRows())).map((s) => ({
+				completedAt: s.completedAt,
+				beanName: s.bean?.name ?? null
+			}));
+			const apply = planArchiveApply(
+				read,
+				// Tombstones too: an older copy of a bag or roaster deleted here doesn't revive it.
+				{ beans: library.allBeans, roasters: library.allRoasters, grinders: library.allGrinders },
+				existing
 			);
-			let planJson: string;
-			try {
-				planJson = wasmImportBeanconquerorJson(mergedJson, Date.now());
-			} catch (e) {
-				step = 'error';
-				errorMessage = `Core parser rejected the file: ${e instanceof Error ? e.message : String(e)}`;
-				return;
-			}
-			const plan = JSON.parse(planJson) as CorePlan;
-			preview = await buildPreview(plan, jsonFiles[0].name);
+			pending = { read, apply };
+			preview = buildPreview(read, apply);
 			step = 'preview';
 		} catch (e) {
+			pending = null;
 			step = 'error';
 			errorMessage = e instanceof Error ? e.message : 'Could not read the file.';
 		}
 	}
 
-	/**
-	 * Merge the main `Beanconqueror.json` with any chunked
-	 * `Beanconqueror_{Beans,Brews}_N.json` files into one JSON object
-	 * the core can parse. Returns `null` when no main file is found.
-	 *
-	 * BC's writer (`src/services/uiExportImportHelper.ts`) puts the
-	 * first 500 BREWS / BEANS inline in the main file and overflows
-	 * into chunk files; the merge here is the inverse — concatenate
-	 * the chunk arrays back onto the main entries.
-	 */
-	/**
-	 * The archive members an import reads: a Crema bundle's JSONL + `images/`,
-	 * or Beanconqueror's JSON files. Nothing else is inflated (review 05 P3-2).
-	 */
-	function isWantedArchiveEntry(name: string): boolean {
-		const lower = name.toLowerCase();
-		return lower.endsWith('.jsonl') || lower.endsWith('.json') || /^images\//i.test(name);
-	}
-
-	function mergeBcArchive(entries: Record<string, Uint8Array>): string | null {
-		// Locate the main file. BC names it `Beanconqueror.json`; tolerate
-		// case variation for archives produced by hand-edited tooling.
-		const mainKey = Object.keys(entries).find(
-			(k) => k.toLowerCase().endsWith('beanconqueror.json')
-		);
-		if (mainKey === undefined) return null;
-		let mainObj: Record<string, unknown>;
-		try {
-			mainObj = JSON.parse(strFromU8(entries[mainKey])) as Record<string, unknown>;
-		} catch {
-			return null;
-		}
-
-		// Walk chunk files in numeric order, appending to BREWS / BEANS.
-		// Pattern: `Beanconqueror_(Brews|Beans)_N.json` per BC's
-		// `chunkFileName(file, idx)`. Sort by N so we preserve order.
-		interface Chunk {
-			key: 'BREWS' | 'BEANS';
-			index: number;
-			name: string;
-		}
-		const chunks: Chunk[] = [];
-		const re = /Beanconqueror_(Brews|Beans)_(\d+)\.json$/i;
-		for (const name of Object.keys(entries)) {
-			const m = name.match(re);
-			if (!m) continue;
-			const key = m[1].toLowerCase() === 'brews' ? 'BREWS' : 'BEANS';
-			chunks.push({ key, index: Number(m[2]), name });
-		}
-		chunks.sort((a, b) => (a.key === b.key ? a.index - b.index : a.key < b.key ? -1 : 1));
-
-		for (const c of chunks) {
-			let arr: unknown;
-			try {
-				arr = JSON.parse(strFromU8(entries[c.name]));
-			} catch {
-				continue;
-			}
-			if (!Array.isArray(arr)) continue;
-			const existing = Array.isArray(mainObj[c.key]) ? (mainObj[c.key] as unknown[]) : [];
-			mainObj[c.key] = [...existing, ...arr];
-		}
-
-		return JSON.stringify(mainObj);
-	}
-
-	/**
-	 * Build the preview object the UI renders. The bean / roaster merge is
-	 * the core's (`mergeBeanImport`, the rule Android uses too), against the
-	 * library's current state:
-	 *
-	 *  1. **Same id** as a library bean: the newer `updatedAt` wins (a tie
-	 *     keeps the library row; an older row never resurrects a deleted
-	 *     one), so re-importing a Crema export only updates what changed.
-	 *  2. **BC-uuid skip (resumability)**: a bean whose `beanconquerorId`
-	 *     is already in the library came in on a previous (possibly
-	 *     interrupted) run.
-	 *  3. **Roaster re-point**: a bean whose roaster NAME matches a library
-	 *     roaster is pointed at it, and the duplicate roaster is dropped.
-	 *  4. **(roaster, name, roastedOn) triple**: matches a hand-created
-	 *     Crema bean.
-	 *
-	 * Shots ARE dedup'd (bean-workflow-unify issue 08, Android parity):
-	 * our own shot ids are minted per import, but a BC brew's
-	 * unix-second timestamp is stable across exports, so
-	 * (completedAt, bean name) identifies a row — a re-imported .zip
-	 * adds only what a previous run didn't land. Shots of a bean that
-	 * was itself dedup'd re-point at the surviving library bean via
-	 * `beanIdRemap`.
-	 */
-	async function buildPreview(plan: CorePlan, filename: string): Promise<Preview> {
-		const merge = mergeBeanImport(
-			plan.beans,
-			plan.roasters,
-			// Tombstones too: an older copy of a bag deleted here doesn't revive it.
-			library.allBeans,
-			// Tombstones too (#488 review SF1): an import doesn't revive a roaster deleted here.
-			library.allRoasters,
-			plan.grinders ?? [],
-			library.allGrinders
-		);
-		const grinders = [...(merge.newGrinders ?? []), ...(merge.updatedGrinders ?? [])] as Grinder[];
-		const newBeans = merge.newBeans as Bean[];
-		const updatedBeans = merge.updatedBeans as Bean[];
-		const newRoasters = merge.newRoasters as Roaster[];
-		const updatedRoasters = merge.updatedRoasters as Roaster[];
-		const duplicatesSkipped = merge.skipped;
+	function buildPreview(read: ReadArchive, apply: ArchiveApplyPlan): Preview {
+		const { merge } = apply;
 		const beanIdRemap = new Map(Object.entries(merge.beanIdRemap));
-
-		// Shots — skip rows already in history (a re-imported .zip), keyed
-		// by the stable BC brew timestamp + bean name; the set grows as we
-		// keep, so an export with two identical rows can't double-land
-		// either. Mirrors the Android `buildImportedShots` dedupe.
-		// Not loaded is not empty: with no rows, every shot would land again.
-		if (!history.loaded) throw new Error('Shot history is still loading. Try again in a moment.');
-		// Every live row, past the view too (#310): a hidden shot is still here.
-		// By a query, whole and from one state (W3).
-		const existingShotKeys = new Set(
-			(await getHistoryReads().answer(liveRows())).map(
-				(s) => `${s.completedAt}·${(s.bean?.name ?? '').trim().toLowerCase()}`
-			)
-		);
-		let shotDuplicatesSkipped = 0;
-		const newShots: PreparedShot[] = [];
-		for (const imp of plan.shots) {
-			const key = `${imp.storedShot.completedAt}·${imp.beanName.trim().toLowerCase()}`;
-			if (existingShotKeys.has(key)) {
-				shotDuplicatesSkipped += 1;
-				continue;
-			}
-			existingShotKeys.add(key);
-			newShots.push({ shot: prepareImportedShot(imp, beanIdRemap) });
-		}
-
-		const droppedCategories = plan.diagnostics.droppedBeanCategories
-			.filter((entry) => entry[1] > 0)
-			.map(([cat, n]) => `${dropCategoryLabel(cat)} (${n})`);
-
-		// Match the referenced photo filenames against the files the
-		// user dropped alongside the ZIP. Filenames are typically
-		// `photo_<uuid>.<ext>` and unique, so a Set lookup is enough.
-		const droppedNames = new Set(
-			droppedPhotoFiles.map((f) => f.name)
-		);
-		const photosReferenced = plan.diagnostics.bagPhotoFilenames.length;
-		const photosMatched = plan.diagnostics.bagPhotoFilenames.filter(
-			(name) => droppedNames.has(name)
-		).length;
-
+		const diagnostics = read.plan.diagnostics;
 		return {
-			filename,
-			newBeans,
-			updatedBeans,
-			newRoasters,
-			updatedRoasters,
-			grinders,
-			newShots,
-			duplicatesSkipped,
-			shotDuplicatesSkipped,
-			droppedCategories,
-			nonEspressoBrewsSkipped: plan.diagnostics.nonEspressoBrewsSkipped,
-			brewsImported: plan.diagnostics.brewsImportedNonEspresso ?? 0,
-			brewsDanglingPreparation: plan.diagnostics.brewsDanglingPreparation,
-			photosReferenced,
-			photosMatched
+			filename: read.filename,
+			newBeans: merge.newBeans as Bean[],
+			updatedBeans: merge.updatedBeans as Bean[],
+			newRoasters: merge.newRoasters as Roaster[],
+			updatedRoasters: merge.updatedRoasters as Roaster[],
+			grinders: [...(merge.newGrinders ?? []), ...(merge.updatedGrinders ?? [])] as Grinder[],
+			// Through the remap: a skipped bag's shots link to the library's row.
+			newShots: apply.shots.map((imp) => prepareImportedShot(imp, beanIdRemap)),
+			duplicatesSkipped: merge.skipped,
+			shotDuplicatesSkipped: apply.shotDuplicates,
+			droppedCategories: diagnostics.droppedBeanCategories
+				.filter((entry) => entry[1] > 0)
+				.map(([cat, n]) => `${dropCategoryLabel(cat)} (${n})`),
+			nonEspressoBrewsSkipped: diagnostics.nonEspressoBrewsSkipped,
+			brewsImported: diagnostics.brewsImportedNonEspresso ?? 0,
+			brewsDanglingPreparation: diagnostics.brewsDanglingPreparation,
+			photosReferenced: diagnostics.bagPhotoFilenames.length,
+			photosFound: read.photos.length,
+			photosMatched: apply.photoBinds.length
 		};
 	}
 
@@ -554,22 +175,16 @@
 	}
 
 	async function commit(): Promise<void> {
-		if (!preview || step !== 'preview') return;
-		// Lock the step BEFORE awaiting anything so a double-click on
-		// the Import button can't queue a second pass while the first
-		// is in-flight. The button is disabled by the template too,
-		// but we belt-and-suspenders here in case the click slipped
-		// through (focus → space, drive-by ondblclick handlers, etc).
+		if (!preview || !pending || step !== 'preview') return;
+		// Lock the step BEFORE awaiting anything so a double-click can't
+		// queue a second pass while the first is in flight.
 		const snapshot = preview;
+		const { read, apply } = pending;
 		step = 'committing';
 		try {
-			// Phase 1 — fast, atomic-ish: bulk-add beans + roasters
-			// + shots. Lands them in localStorage in a single envelope
-			// write. A crash AFTER this point still leaves a consistent
-			// library; the photo loop below picks up on re-import via
-			// the resume-photos scan.
-			// bulkAdd upserts by id, so the updated rows replace their library ones.
-			// The grinders first: the bags' saved grinds name them (#488).
+			// Phase 1 — the records, in one pass: grinders first (the bags'
+			// saved grinds name them, #488), then bags + roasters (bulkAdd
+			// upserts by id, so updated rows replace theirs), then shots.
 			library.putImportedGrinders(snapshot.grinders);
 			library.bulkAdd(
 				[...snapshot.newBeans, ...snapshot.updatedBeans],
@@ -578,94 +193,24 @@
 			// Bags from an older app get their saved grinds; a first import
 			// with no grinder records creates them from the names.
 			runGrinderMigration(library);
-			const { kept, dropped: droppedShots } = history.insertMany(
-				snapshot.newShots.map((prep) => prep.shot)
-			);
+			const { kept, dropped: droppedShots } = history.insertMany(snapshot.newShots);
 
-			// Phase 2 — photos. Slow (IDB transactions per file +
-			// localStorage upsert per bean), so this drives the
-			// progress bar. Includes:
-			//   (a) newly-added beans whose photos are in `dropped`,
-			//   (b) RESUME: beans already in the library (skipped from
-			//       newBeans via the BC-uuid dedup) that still have no
-			//       `imageRef` and have a matching dropped photo. This
-			//       is what makes re-importing the same .zip after a
-			//       partial run actually finish the photos for beans
-			//       that landed last time but didn't get their image.
-			const dropped = new Map(droppedPhotoFiles.map((f) => [f.name, f]));
-			const photoTasks: { beanId: string; file: File }[] = [];
-			const taskedIds = new Set<string>();
-			for (const bean of snapshot.newBeans) {
-				const photos = readPhotoFilenames(bean);
-				const file = photos
-					.map((n) => dropped.get(n))
-					.find((f) => f != null);
-				if (file) {
-					photoTasks.push({ beanId: bean.id, file });
-					taskedIds.add(bean.id);
-				}
-			}
-			for (const bean of library.beans) {
-				if (bean.imageRef != null || taskedIds.has(bean.id)) continue;
-				const photos = readPhotoFilenames(bean);
-				if (photos.length === 0) continue;
-				const file = photos
-					.map((n) => dropped.get(n))
-					.find((f) => f != null);
-				if (file) {
-					photoTasks.push({ beanId: bean.id, file });
-					taskedIds.add(bean.id);
-				}
-			}
-
-			// Crema-bundle photos — `images/<beanId>` blobs from the
-			// `.crema.zip`. Different shape from BC's
-			// `photo_<uuid>.jpg` sibling files (which the BC dropped-photo
-			// flow above handles), so we walk them as a separate task
-			// list, deduping against `taskedIds` so a bean that already
-			// got a photo from the BC path isn't overwritten.
-			const cremaImageTasks: { beanId: string; bytes: Uint8Array }[] = [];
-			for (const [beanId, bytes] of Object.entries(cremaZipImages)) {
-				if (taskedIds.has(beanId)) continue;
-				cremaImageTasks.push({ beanId, bytes });
-				taskedIds.add(beanId);
-			}
-
-			const totalPhotos = photoTasks.length + cremaImageTasks.length;
-			progress = { done: 0, total: totalPhotos };
+			// Phase 2 — photos, slow (an IndexedDB write each). A photo that
+			// fails leaves its bag without one; importing the same file again
+			// finishes it (the core binds a photo to a library bag that has none).
+			progress = { done: 0, total: apply.photoBinds.length };
 			let photosStored = 0;
-			for (const task of photoTasks) {
-				const ref = beanImageRefFor(task.beanId);
+			for (const bind of apply.photoBinds) {
+				const bytes = read.photoBytes.get(bind.source);
+				const ref = beanImageRefFor(bind.beanId);
 				try {
-					await imageStore.put(ref, task.file);
-					library.updateBean(task.beanId, { imageRef: ref });
-					photosStored += 1;
+					if (bytes) {
+						await imageStore.put(ref, bytes);
+						library.updateBean(bind.beanId, { imageRef: ref });
+						photosStored += 1;
+					}
 				} catch {
-					// IndexedDB failed (private mode, quota, …) —
-					// the bean stays photo-less; a future import of the
-					// same .zip can retry via the resume-photos path.
-				}
-				progress = { done: progress.done + 1, total: progress.total };
-			}
-			for (const task of cremaImageTasks) {
-				const ref = beanImageRefFor(task.beanId);
-				// Wrap the Uint8Array in a Blob — IDB stores the binary
-				// transparently and BeanImage's createObjectURL works
-				// equally well off a generic Blob, so we don't need to
-				// sniff the MIME (the .crema.zip is opaque-encoded).
-				try {
-					// Copy into a fresh ArrayBuffer to satisfy DOM's
-					// BlobPart shape (SharedArrayBuffer-aware Uint8Array
-					// fails strict typing). Cheap; the bytes are already
-					// in memory.
-					const ab = new ArrayBuffer(task.bytes.byteLength);
-					new Uint8Array(ab).set(task.bytes);
-					await imageStore.put(ref, new Blob([ab]));
-					library.updateBean(task.beanId, { imageRef: ref });
-					photosStored += 1;
-				} catch {
-					// Same fall-back as above: keep going, don't fail
-					// the whole import on one image.
+					// IndexedDB failed (private mode, quota, …): keep going.
 				}
 				progress = { done: progress.done + 1, total: progress.total };
 			}
@@ -677,28 +222,13 @@
 				duplicatesSkipped: snapshot.duplicatesSkipped,
 				photosStored
 			};
+			pending = null;
 			step = 'done';
 		} catch (e) {
 			step = 'error';
 			errorMessage =
 				e instanceof Error ? e.message : 'Import failed mid-commit.';
 		}
-	}
-
-	/**
-	 * Pull the BC-attached `photo_filenames` list off a bean's open
-	 * metadata blob. The core's mapper writes it under
-	 * `metadata.beanconqueror.photo_filenames` (an array of strings).
-	 * Returns an empty array if the field is missing or wrong-shaped.
-	 */
-	function readPhotoFilenames(bean: Bean): string[] {
-		const meta = bean.metadata as unknown;
-		if (!meta || typeof meta !== 'object') return [];
-		const bc = (meta as Record<string, unknown>).beanconqueror;
-		if (!bc || typeof bc !== 'object') return [];
-		const names = (bc as Record<string, unknown>).photo_filenames;
-		if (!Array.isArray(names)) return [];
-		return names.filter((n): n is string => typeof n === 'string');
 	}
 </script>
 
@@ -713,7 +243,7 @@
 
 <div class="bd-modal" role="dialog" aria-labelledby="bd-title">
 	<header class="bd-head">
-		<h2 class="bd-title" id="bd-title">Import from Beanconqueror</h2>
+		<h2 class="bd-title" id="bd-title">Import beans</h2>
 		<button class="bd-close" onclick={onClose} aria-label="Close">
 			<XIcon aria-hidden="true" />
 		</button>
@@ -728,11 +258,12 @@
 				onFiles={ingestFiles}
 			>
 				{#snippet subtitle()}
-					A Crema <code>.crema.zip</code> bundles beans + roasters + shots + photos for
-					lossless round-trip (a bare <code>.jsonl</code> also works — photos stay
-					device-local). A Beanconqueror <code>.zip</code> (or a bare <code>.json</code>) imports the high-value subset;
-					drop the photo files alongside for the "with photos" variant. BC V60 /
-					AeroPress / French-press brews import as Brew Log entries.
+					A Crema library <code>.crema.zip</code> brings back bags, roasters and photos
+					(an older <code>.jsonl</code> works too, without photos). A Beanconqueror
+					<code>.zip</code> (or its <code>.json</code>) brings bags, roasters, brews and
+					photos; drop the photo files with it if they sit beside the zip. V60 /
+					AeroPress / French-press brews import as Brew Log entries. A damaged or
+					incomplete file is refused whole.
 				{/snippet}
 			</FileDropZone>
 			<p class="bd-rule">{LIBRARY_IMPORT_RULE}</p>
@@ -815,7 +346,7 @@
 				</div>
 			{/if}
 		</div>
-		{#if preview.brewsImported > 0 || preview.nonEspressoBrewsSkipped > 0 || preview.brewsDanglingPreparation > 0 || preview.droppedCategories.length > 0 || preview.photosReferenced > preview.photosMatched}
+		{#if preview.brewsImported > 0 || preview.nonEspressoBrewsSkipped > 0 || preview.brewsDanglingPreparation > 0 || preview.droppedCategories.length > 0 || preview.photosReferenced > preview.photosFound}
 			<div class="bd-dropped">
 				<InfoIcon aria-hidden="true" />
 				<div>
@@ -841,9 +372,9 @@
 								with missing preparation reference
 							</li>
 						{/if}
-						{#if preview.photosReferenced > 0 && preview.photosMatched < preview.photosReferenced}
+						{#if preview.photosReferenced > 0 && preview.photosFound < preview.photosReferenced}
 							<li>
-								{preview.photosReferenced - preview.photosMatched} bag photo{preview.photosReferenced - preview.photosMatched === 1 ? '' : 's'}
+								{preview.photosReferenced - preview.photosFound} bag photo{preview.photosReferenced - preview.photosFound === 1 ? '' : 's'}
 								not found alongside the ZIP — drop the photo files together next time
 							</li>
 						{/if}
