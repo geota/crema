@@ -2147,7 +2147,10 @@ export interface CommonSettings {
 	 * What the scale's own buttons do (`scale-buttons.md`): entries keyed
 	 * by model, role, button, long press and context. Empty = the defaults
 	 * (circle / O = Tare, square / [] = Nothing). Shared, so a backup
-	 * restores it on either shell.
+	 * restores it on either shell. Always written (`[]` when empty): the
+	 * typeshare Kotlin field has no default, so a missing key fails the
+	 * Android decode. A blob from before the field parses through the
+	 * struct's `serde(default)`.
 	 */
 	scaleButtons: ButtonMapEntry[];
 	/**

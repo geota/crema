@@ -225,8 +225,10 @@ pub struct CommonSettings {
     /// What the scale's own buttons do (`scale-buttons.md`): entries keyed
     /// by model, role, button, long press and context. Empty = the defaults
     /// (circle / O = Tare, square / [] = Nothing). Shared, so a backup
-    /// restores it on either shell.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// restores it on either shell. Always written (`[]` when empty): the
+    /// typeshare Kotlin field has no default, so a missing key fails the
+    /// Android decode. A blob from before the field parses through the
+    /// struct's `serde(default)`.
     pub scale_buttons: Vec<crate::scale_buttons::ButtonMapEntry>,
     /// "Show what a press did": the pill a scale-button press drops from
     /// the top. `None` = never set, read as on. The activity log and the
@@ -616,6 +618,31 @@ pub fn reset_settings_json(current_json: &str, line_frequency_hz: f32) -> String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scale_buttons_is_always_written_and_optional_to_read() {
+        // A blob from before the field parses with an empty map.
+        let mut old = serde_json::to_value(CommonSettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("scaleButtons");
+        let parsed: CommonSettings = serde_json::from_value(old).unwrap();
+        assert!(parsed.scale_buttons.is_empty());
+        // A new one always carries the key, `[]` when empty.
+        let json = serde_json::to_value(CommonSettings::default()).unwrap();
+        assert_eq!(json.get("scaleButtons"), Some(&serde_json::json!([])));
+        // And a mapping round-trips.
+        let mut with = CommonSettings::default();
+        with.scale_buttons.push(crate::ButtonMapEntry {
+            model: "Skale II".to_owned(),
+            role: crate::ScaleRole::Cup,
+            button: 2,
+            long: false,
+            context: crate::ButtonContext::Any,
+            action: crate::ButtonAction::StartStopShot,
+        });
+        let back: CommonSettings =
+            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.scale_buttons, with.scale_buttons);
+    }
+
     use super::*;
 
     #[test]
