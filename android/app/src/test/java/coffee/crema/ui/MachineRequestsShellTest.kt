@@ -53,7 +53,7 @@ class MachineRequestsShellTest {
     }
 
     @Test
-    fun `a cancelled wake never fires (backgrounded, link gone, core reset)`() {
+    fun `a cancelled wake never fires`() {
         val scope = TestScope()
         val ticks = mutableListOf<Long>()
         val wake = timer(scope, ticks)
