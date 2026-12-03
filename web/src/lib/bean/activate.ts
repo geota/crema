@@ -34,7 +34,7 @@ import {
 	type LastGrind
 } from './grinder';
 import type { SelectionChange } from '#lib/core/crema-core.js';
-import { currentPickLockInput } from '#lib/brew/load-verdict.js';
+import { currentPickLockInput, profileLoadVerdict } from '#lib/brew/load-verdict.js';
 
 /** The bag's newest grind per grinder; none when the history can't say yet. */
 async function bagLastGrinds(beanId: string): Promise<LastGrind[]> {
@@ -52,10 +52,9 @@ function applyChange(c: SelectionChange): void {
 	if (c.grind) getBrewGrind().set(c.grind.value ?? null);
 }
 
-/** A shot or a guided brew on this device runs now: either holds the profile. */
+/** The core refuses a profile load now (a shot or a guided brew holds it). */
 function holdsProfile(): boolean {
-	const now = currentPickLockInput();
-	return now.shotRunning || now.guidedBrewRunning;
+	return !profileLoadVerdict(currentPickLockInput()).load;
 }
 
 /**

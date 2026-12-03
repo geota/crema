@@ -193,7 +193,7 @@ class LibraryController(
     private val setActiveProfile: (String) -> Unit,
     /** Push the active profile on screen to the core again (its bytes changed
      *  in place without a load); the core's profile sync waits for Idle. */
-    private val pushActiveProfile: () -> Unit = {},
+    private val pushActiveProfile: () -> Unit,
     /** The VM's resetBrewParams — relay-aware; clears the QC override. */
     private val resetBrewParams: () -> Unit,
     /** The VM's quickAdjustBrew: put a Quick-Controls override back (a Save's Undo). */

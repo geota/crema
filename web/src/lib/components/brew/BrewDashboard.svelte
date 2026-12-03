@@ -119,7 +119,7 @@
 		type QuickSaveDeps,
 		type QuickSaveUndo
 	} from '#lib/brew/quick-save.js';
-	import { currentPickLockInput, loadProfile } from '#lib/brew/load-verdict.js';
+	import { loadProfile, profileLoadVerdict } from '#lib/brew/load-verdict.js';
 	import { keepToastsAbove } from '#lib/components/shared/toast-inset.svelte.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { getActiveShotStore, getBrewContext, getMachineReadout } from '#lib/state/index.js';
@@ -141,6 +141,7 @@
 		recipeSummary
 	} from '#lib/brew/selection.svelte.js';
 	import { GuidedRun } from '#lib/brew/guided-run.svelte.js';
+	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import {
 		getRecipeStore,
 		isBuiltinRecipe,
@@ -617,6 +618,15 @@
 	 * user confirms; cancelling the name prompt writes nothing. See
 	 * `#lib/brew/quick-save.js`.
 	 */
+	/**
+	 * What runs, as the pick lock reads it: a shot or its start (Android's
+	 * `shotInProgress || shotStarting`), and a guided brew here. The same facts
+	 * as `currentPickLockInput`, read from this dashboard's snapshot.
+	 */
+	const lockInput = $derived({
+		shotRunning: ui.shotInProgress || ui.shotStarting,
+		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
+	});
 	const quickSave = $derived(
 		quickSavePlan({
 			bean: beanLibrary.activeBean,
@@ -624,7 +634,7 @@
 			brewGrind: brewGrind.value,
 			profile: activeProfile ?? null,
 			overrides: activeProfile ? effectiveOverrides() : {},
-			lock: currentPickLockInput()
+			lock: lockInput
 		})
 	);
 	const quickSaveDeps: QuickSaveDeps = {
@@ -1297,9 +1307,7 @@
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle);
 	/** The picker lock: a shot locks the profile rows, a guided brew every row. */
-	const pickLock = $derived(
-		brewPickLock({ shotRunning: ui.shotInProgress, guidedBrewRunning: guidedBrewRunning(run.phase) })
-	);
+	const pickLock = $derived(brewPickLock(lockInput));
 
 	/** A recipe amount: whole grams, or the ounces setting. */
 	function recipeWeight(g: number): string {
@@ -1848,9 +1856,15 @@
 	 * Pick a favorite profile — mark it active in the library store. The active
 	 * profile feeds {@link paramSeed}, so the header, the ratio readout and the
 	 * steppers re-seed reactively; there is no imperative pre-set to keep in
-	 * sync.
+	 * sync. Refused with the lock's note while a shot or a guided brew holds
+	 * the profile, as the picker is (the core's `profile_load_verdict`, #650).
 	 */
 	function selectFavorite(profile: CremaProfile): void {
+		const verdict = profileLoadVerdict(lockInput);
+		if (!verdict.load) {
+			toast.info(verdict.message ?? "Couldn't load the profile");
+			return;
+		}
 		selection.pickProfile(profile.id);
 		// Picking a profile resolves the "Select a profile first" blocker
 		// (and any sync-failed banner — the user's natural next move is
@@ -2450,6 +2464,7 @@
 				quickSheetOpen={quickSheetOpen}
 				onEditProfile={editActiveProfile}
 				onSelectProfile={(id) => {
+					if (pickLock) return;
 					selection.pickProfile(id);
 					shotStartError = null;
 				}}
@@ -2671,6 +2686,7 @@
 				activeBeanId={beanLibrary.activeBeanId}
 				open={quickSheetOpen && !manual}
 				onSelectFavorite={selectFavorite}
+				profileLock={pickLock?.note ?? null}
 				onSelectBean={selectBean}
 				onClose={() => quickSheetOpen = false}
 				onToggleAutoTare={toggleAutoTare}

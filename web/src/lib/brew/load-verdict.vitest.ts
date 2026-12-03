@@ -66,3 +66,13 @@ describe('saveLoadPlan', () => {
 		expect(saveLoadPlan(SaveOrigin.Import, shot)).toEqual({ load: false, offerLoadNow: false, note: null });
 	});
 });
+
+describe('the lock facts', () => {
+	it('a shot starting holds the pick, as on Android (shotInProgress || shotStarting)', () => {
+		getCremaUiState().patch({ shotStarting: true });
+		expect(currentPickLockInput()).toEqual({ shotRunning: true, guidedBrewRunning: false });
+		expect(loadProfile(other)).toBe(false);
+		expect(profiles.activeId).toBe(before);
+		getCremaUiState().patch({ shotStarting: false });
+	});
+});

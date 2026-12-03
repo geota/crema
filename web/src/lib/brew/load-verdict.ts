@@ -27,10 +27,14 @@ import { toast } from '#lib/components/shared/toast.svelte.js';
 
 export { SaveOrigin };
 
-/** What runs now, as the pick lock reads it: a DE1 shot, and a guided brew on this device. */
+/**
+ * What runs now, as the pick lock reads it: a DE1 shot or its start (as on
+ * Android: `shotInProgress || shotStarting`), and a guided brew on this device.
+ */
 export function currentPickLockInput(): BrewPickLockInput {
+	const ui = getCremaUiState().current;
 	return {
-		shotRunning: getCremaUiState().current.shotInProgress,
+		shotRunning: ui.shotInProgress || ui.shotStarting,
 		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
 	};
 }

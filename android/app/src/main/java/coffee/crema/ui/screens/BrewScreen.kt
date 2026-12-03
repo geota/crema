@@ -562,8 +562,11 @@ fun BrewScreen(
                     volumeUnit = ui.volumeUnit,
                     qcFlushTimeS = ui.qcFlushTimeS.toDouble(),
                     qcFlushTempC = ui.qcFlushTempC.toDouble(),
-                    onSelectProfile = vm::setActiveProfile,
+                    // The core's load verdict (#650): refused with the lock's
+                    // note mid-shot, as Brew's picker is; the chips are off too.
+                    onSelectProfile = { vm.loadProfile(it) },
                     onSelectBean = vm::setActiveBean,
+                    profileLock = pickLock?.note,
                     onAdjustBrew = vm::quickAdjustBrew,
                     onResetBrew = vm::resetBrewParams,
                     quickSave = ui.quickSavePlan(),
