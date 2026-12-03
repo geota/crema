@@ -56,6 +56,7 @@ import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.ui.convertPressure
 import coffee.crema.ui.convertTemp
+import coffee.crema.ui.flowMultiplierLine
 import coffee.crema.ui.pourAverageLine
 import coffee.crema.ui.convertWeight
 import coffee.crema.ui.formatRatio
@@ -1369,6 +1370,14 @@ private fun ShotDetail(
         pourAverageLine(pourAverages, pressureUnit, tempUnit)?.let {
             Text(
                 "Pour average $it",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // The flow multiplier the shot ran with (#673), on shots that recorded it.
+        flowMultiplierLine(shot.flowMultiplier)?.let {
+            Text(
+                it,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

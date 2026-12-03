@@ -139,6 +139,12 @@ fun pourAverageLine(averages: coffee.crema.core.PourAverages?, pressureUnit: Str
     return parts.joinToString(" · ")
 }
 
+/** The shot-detail line for the flow multiplier the shot ran with (#673):
+ *  "Flow ×1.06", two decimals; null on a shot that didn't record it, so the
+ *  detail shows nothing — the web's wording. */
+fun flowMultiplierLine(multiplier: Float?): String? =
+    multiplier?.takeIf { it.isFinite() && it > 0f }?.let { "Flow \u00d7${fmt("%.2f", it)}" }
+
 /** Format a volume (canonical ml) as one string in the chosen unit, e.g. "250 ml". */
 fun formatVolume(ml: Float?, unit: String): String = convertVolume(ml, unit).joined()
 

@@ -189,6 +189,8 @@ class LibraryController(
     private val currentPrefs: () -> AppPrefs,
     /** Persist the learned SAW drip model (bridge + SawModelStore; VM). */
     private val persistSawModel: suspend () -> Unit,
+    /** Persist the flow-calibration ledger (#673; bridge + FlowCalibrationStore; VM). */
+    private val persistFlowCalibration: suspend () -> Unit = {},
     /** The VM's setActiveProfile — relay guard + persistPrefs + stop targets. */
     private val setActiveProfile: (String) -> Unit,
     /** The VM's resetBrewParams — relay-aware; clears the QC override. */
@@ -1657,6 +1659,8 @@ class LibraryController(
             shots = shots,
             full = full,
             missingCurves = missingCurves,
+            // The flow-calibration ledger (#673): the core's copy, seeded at startup.
+            flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull(),
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
             // delete made during it (S6), each row read whole here, its missing curves counted.
             source = historyStore.backupSource(full),
@@ -1837,6 +1841,10 @@ class LibraryController(
         ) -> Boolean,
         val restoreSettings: suspend (AppPrefs) -> Boolean,
         val restoreMaintenance: suspend (MaintenanceState) -> Boolean,
+        /** Rows in the device's flow-calibration ledger (#673), or null when unknown. */
+        val flowCalibrationRows: () -> Int? = { null },
+        /** Store a backup's flow-calibration ledger and seed the core with it (#673). */
+        val restoreFlowCalibration: suspend (String) -> Boolean = { true },
     )
 
     /** Test seam: runs between step 7's series writes and its rows. */
@@ -1947,6 +1955,7 @@ class LibraryController(
                 common = currentPrefs().toCommonSettings(),
                 visualizerPrefs = visualizer.backupPrefs(),
                 totalLitres = deps.totalLitres(),
+                flowCalibrationRows = deps.flowCalibrationRows()?.toUInt(),
                 activeBeanId = s.activeBeanId,
                 // The engine fills this from its marker.
                 addedBeans = emptyList(),
@@ -2075,6 +2084,9 @@ class LibraryController(
             }
             if (plan.maintenance == coffee.crema.core.PlanAction.Apply) {
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
+            }
+            if (plan.flowCalibration == coffee.crema.core.PlanAction.Apply) {
+                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString()) && ok }
             }
             if (plan.visualizerPrefs == coffee.crema.core.PlanAction.Apply) {
                 p.visualizerPrefs?.let { incoming ->
@@ -3711,6 +3723,9 @@ class LibraryController(
         // Persist the learned SAW drip model — a weight-stopped shot just
         // added a training sample in the core.
         scope.launch { persistSawModel() }
+        // And the flow-calibration ledger (#673): `takeStoredShot` above just
+        // appended the shot's row.
+        scope.launch { persistFlowCalibration() }
     }
 
     /** A kept shot's [row]: offered to the armed upload destinations and its

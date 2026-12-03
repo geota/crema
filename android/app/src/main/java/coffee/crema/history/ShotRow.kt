@@ -59,6 +59,9 @@ interface ShotMeta {
     val stopReason: String?
     val stopEstimated: Boolean
     val estimatedYieldG: Float?
+    /** The DE1's flow-calibration multiplier the shot ran with (core
+     *  `StoredShot::flow_multiplier`, #673); null when unknown or older. */
+    val flowMultiplier: Float?
     val privacy: String?
     val visualizerId: String?
     val decentId: String?
@@ -112,6 +115,7 @@ data class ShotRow(
     override val stopReason: String? = null,
     override val stopEstimated: Boolean = false,
     override val estimatedYieldG: Float? = null,
+    override val flowMultiplier: Float? = null,
     override val privacy: String? = null,
     override val visualizerId: String? = null,
     override val decentId: String? = null,
@@ -141,7 +145,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker, grinderModel = grinderModel, grinderId = grinderId,
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
     stopReason = stopReason, stopEstimated = stopEstimated, estimatedYieldG = estimatedYieldG,
-    privacy = privacy, visualizerId = visualizerId,
+    flowMultiplier = flowMultiplier, privacy = privacy, visualizerId = visualizerId,
     decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned, replay = replay, mirrorCopy = mirrorCopy,
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
@@ -165,7 +169,7 @@ fun ShotRow.withHeavy(
     rating = rating, notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker,
     grinderModel = grinderModel, grinderId = grinderId, samples = samples, tags = tags, preinfuseTargetS = preinfuseTargetS,
     stopOnWeight = stopOnWeight, autoTare = autoTare, stopReason = stopReason, stopEstimated = stopEstimated,
-    estimatedYieldG = estimatedYieldG,
+    estimatedYieldG = estimatedYieldG, flowMultiplier = flowMultiplier,
     privacy = privacy, visualizerId = visualizerId, decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt,
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
     machineSerial = machineSerial, machineFirmware = machineFirmware, machineModel = machineModel,

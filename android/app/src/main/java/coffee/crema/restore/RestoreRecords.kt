@@ -20,7 +20,8 @@ class RestoreRecords(val parsed: ParsedBackup) {
     fun hasSingletons(plan: RestorePlan): Boolean =
         ((parsed.common != null || parsed.prefs != null) && plan.settings.common == PlanAction.Apply) ||
             (parsed.maintenance != null && plan.maintenance == PlanAction.Apply) ||
-            (parsed.visualizerPrefs != null && plan.visualizerPrefs == PlanAction.Apply)
+            (parsed.visualizerPrefs != null && plan.visualizerPrefs == PlanAction.Apply) ||
+            (parsed.flowCalibration != null && plan.flowCalibration == PlanAction.Apply)
 
     companion object {
         /**
