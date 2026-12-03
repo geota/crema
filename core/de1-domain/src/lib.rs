@@ -58,6 +58,7 @@ pub mod auto_tare;
 pub mod backup_plan;
 pub mod backup_retention;
 pub mod bag_grind;
+pub mod bag_prompt;
 pub mod bean;
 pub mod bean_coerce;
 pub mod bean_filter;
@@ -122,6 +123,7 @@ pub mod quick_save;
 pub mod replay;
 pub mod saw_learning;
 pub mod scale_trust;
+pub mod screen_hold;
 pub mod session;
 pub mod settings_import;
 pub mod settings_import_plan;
@@ -179,6 +181,7 @@ pub use bag_grind::{
     stage_grinder_pick, stage_grinder_pick_json, staged_grinders_on_save,
     staged_grinders_on_save_json,
 };
+pub use bag_prompt::{BagPromptInput, PROMPT_ARM_MS, bag_prompt_shows, bag_prompt_shows_json};
 pub use bean::{
     BREWS_REMAINING_WINDOW, BagStock, Bean, BeanMix, BeanOrigin, BeanRoastType,
     DEFAULT_DOSE_PER_BREW_G, LOW_STOCK_BREWS, RoastBand, RoastFreshness, Roaster, ShotBean,
@@ -419,6 +422,7 @@ pub use quick_save::{
     quick_save_undo_json,
 };
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
+pub use screen_hold::{ScreenHoldInput, holds_screen, holds_screen_json};
 pub use session::SessionTimer;
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};
 pub use settings_import_plan::{

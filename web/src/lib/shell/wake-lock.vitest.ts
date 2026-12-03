@@ -1,0 +1,59 @@
+/**
+ * "Keep screen on" (#615): the layout's wake lock is the core's
+ * `holds_screen`. Every vector in the shared file
+ * (core/de1-domain/tests/fixtures/conformance/holds_screen.json) goes
+ * through the adapter the layout calls, and a lock the browser grants is
+ * taken and given back as the answer changes.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { ScreenHoldInput } from '#lib/core/crema-core.js';
+import { holdsScreen } from './wake-lock';
+
+interface Vector {
+	name: string;
+	input: ScreenHoldInput;
+	expected: boolean;
+}
+const VECTORS = (
+	JSON.parse(
+		readFileSync(
+			resolve(process.cwd(), '../core/de1-domain/tests/fixtures/conformance/holds_screen.json'),
+			'utf8'
+		)
+	) as { cases: Vector[] }
+).cases;
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
+
+describe('holdsScreen', () => {
+	it('answers every vector as the core does', () => {
+		expect(VECTORS.length).toBeGreaterThan(0);
+		for (const v of VECTORS) expect(holdsScreen(v.input), v.name).toBe(v.expected);
+	});
+
+	it('holds nothing when the core refuses the input', () => {
+		expect(holdsScreen({ saverVisible: true } as unknown as ScreenHoldInput)).toBe(false);
+	});
+});
+
+describe('setScreenWakeLock', () => {
+	it('takes the lock while held and releases it when not', async () => {
+		const release = vi.fn(async () => undefined);
+		const request = vi.fn(async () => ({ release, addEventListener: () => undefined }));
+		vi.stubGlobal('navigator', { ...navigator, wakeLock: { request } });
+		// A fresh module, so `wakeLockSupported` sees the stubbed API.
+		vi.resetModules();
+		const { setScreenWakeLock } = await import('./wake-lock');
+		setScreenWakeLock(true);
+		await vi.waitFor(() => expect(request).toHaveBeenCalledWith('screen'));
+		await new Promise((r) => setTimeout(r, 0));
+		setScreenWakeLock(true);
+		expect(request).toHaveBeenCalledTimes(1);
+		setScreenWakeLock(false);
+		expect(release).toHaveBeenCalledTimes(1);
+	});
+});

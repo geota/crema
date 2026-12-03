@@ -49,7 +49,7 @@ import {
 	type ReconnectTrigger
 } from '#lib/ble/index.js';
 import { getBeanStore, getBeanLibraryStore } from '#lib/bean/index.js';
-import { closeBagEmptyPrompt } from '#lib/bean/bag-empty-prompt.js';
+import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 import {
 	getHistoryStore,
 	snapshotFromBean,
@@ -133,7 +133,7 @@ import {
 	shotLinkDown,
 	shotStarted
 } from '#lib/restore/tab-safety.js';
-import { setFirmwareWakeLock } from '#lib/shell/wake-lock.js';
+import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	LaunchReconnect,
@@ -787,7 +787,7 @@ export class CremaApp {
 			log: (line) => this.state.log(line),
 			keepAlive: {
 				set: (active) => {
-					setFirmwareWakeLock(active);
+					setFirmwareUnloadGuard(active);
 					// The scale manager's hold lifts first, so the reconnect can run.
 					if (!active) this.scale.heldForFirmwareFlash = false;
 					this.#scaleFlashPause.onFlashActive(active);
@@ -1053,8 +1053,9 @@ export class CremaApp {
 			if (event.type === 'ShotStarted') {
 				// Until its completion is committed, a reload would lose it.
 				shotStarted();
-				// A machine-button shot can start under this dialog: clear Stop.
-				closeBagEmptyPrompt();
+				// A machine-button shot can start under the empty-bag prompt: it
+				// hides at once, still pending, and shows when the machine is free.
+				setBagPromptMachine(true, this.state.current.machineStateName);
 				// Mark the shot's start so ShotCompleted can slice the raw BLE
 				// capture (with a lead-in) for the IndexedDB capture store.
 				// Use the core's most-recent notification timestamp rather

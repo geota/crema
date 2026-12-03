@@ -1,10 +1,12 @@
 package coffee.crema.beans
 
+import coffee.crema.core.BagPromptInput
 import coffee.crema.core.BagStock
 import coffee.crema.core.Bean
+import coffee.crema.core.bagPromptShowsJson
 import coffee.crema.core.bagStockJson
 import coffee.crema.ui.MainUiState
-import coffee.crema.ui.modeLabel
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 /*
@@ -45,10 +47,16 @@ fun MainUiState.emptyBagName(): String? {
 }
 
 /**
- * Whether the bag-empty prompt waits: it stays off a running shot's Stop and a
- * steam, hot-water or flush run's Stop chips, which it would cover.
+ * Whether the pending bag-empty prompt shows now (#620): the core's
+ * `bag_prompt_shows`, the rule web reads too. It waits while a shot, steam,
+ * hot water or a flush runs, as it would cover the run's Stop, and shows once
+ * the machine is free; a run never drops it. A failed core call (never
+ * expected: the input is this app's own type) waits.
  */
-fun MainUiState.holdsBagPrompt(): Boolean = shotInProgress || modeLabel(machineStateName) != null
+fun MainUiState.bagPromptShows(): Boolean = runCatching {
+    val input = BagPromptInput(pending = bagEmptyPrompt != null, shotRunning = shotInProgress, machineState = machineStateName)
+    stockJson.decodeFromString(Boolean.serializer(), bagPromptShowsJson(stockJson.encodeToString(BagPromptInput.serializer(), input)))
+}.getOrDefault(false)
 
 /** The empty-bag banner's text. */
 fun emptyBagBannerText(name: String): String = "${name.trim().ifEmpty { "This bag" }} is at 0 g. Shots still log to it."
