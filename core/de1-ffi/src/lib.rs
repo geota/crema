@@ -1133,6 +1133,29 @@ pub fn bag_prompt_arm_ms() -> u32 {
     de1_domain::PROMPT_ARM_MS
 }
 
+/// The profile library as a view model (#623): `{ profiles: ProfileRow[],
+/// hiddenIds: string[], query: ProfileLibraryQuery }` JSON in, a
+/// `ProfileLibraryView` JSON (ids in display order, status and facet chips)
+/// out. See [`de1_domain::profile_library_view`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn profile_library_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::profile_library_view_json(&input_json).map_err(crema_err)
+}
+
+/// A Brew picker's order (#623): a `PickerRankInput` JSON in, the ids JSON
+/// out: the loaded row, then pinned, then the rest, each group in the order
+/// given. See [`de1_domain::rank_for_picker`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn rank_for_picker_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::rank_for_picker_json(&input_json).map_err(crema_err)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
 /// the grind, the next-shot overrides and the message. Never a global
