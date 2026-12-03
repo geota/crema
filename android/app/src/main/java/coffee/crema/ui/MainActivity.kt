@@ -411,21 +411,13 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                // "Keep screen on" (Settings → Display): hold FLAG_KEEP_SCREEN_ON
-                // the whole time Crema is in the foreground so the display never
-                // dims mid-use (the flag only applies while this window is visible).
-                // Also held while the SAVER is up: the wall-tablet clock must stay
-                // visible instead of Android blanking the screen underneath it.
-                // A live guided brew (issue #10) holds it too — a step timer
-                // behind a dark screen is a missed pour — except during a long
-                // steep (a cold brew's 12 h in the fridge), where holding the
-                // display on for hours would only drain the battery.
-                val guidedHolds = ui.guidedBrew.live &&
-                    coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(ui.guidedBrew.recipe, ui.guidedBrew.stepIndex)
-                // A running firmware flash (alpha) holds it too: the upload takes
-                // ~15–25 min and the user must see the power-cycle prompt.
-                val firmwareHolds = viewModel.firmware.ui.collectAsStateWithLifecycle().value.running
-                val keepOn = ui.keepScreenOnBrew || ui.saverVisible || guidedHolds || firmwareHolds
+                // "Keep screen on" (#615): the core's holds_screen decides from
+                // the setting, what the machine runs, the guided brew, a running
+                // firmware flash (the user must see the power-cycle prompt) and
+                // the saver (a wall-tablet clock must not go dark underneath).
+                val firmwareFlashing = viewModel.firmware.ui.collectAsStateWithLifecycle().value.running
+                val screenHold = ui.screenHoldInput(firmwareFlashing)
+                val keepOn = remember(screenHold) { holdsScreen(screenHold) }
                 LaunchedEffect(keepOn) {
                     if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

@@ -58,6 +58,12 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **"Keep screen on" means the same on both shells** — Settings → Display's
+  "Keep screen on during a shot" holds the display awake while a shot, steam,
+  hot water or a flush runs. On Android it used to hold the screen the whole
+  time Crema was open; on the web it held it only during a shot. A live
+  guided brew, a firmware update and (on Android) the screensaver still hold
+  the screen whatever the setting. Android and web.
 - **A profile changes only when you load it, and never mid-shot** — while a
   shot or a guided brew runs, Profiles › Load on Brew and History › Load
   profile only say "Finish the current shot first" (or brew) and change
