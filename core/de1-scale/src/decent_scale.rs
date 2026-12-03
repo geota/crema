@@ -17,6 +17,8 @@
 //!   rule here — dropped every v1.2 weight frame, so the scale showed no
 //!   weight at all.
 
+use crate::scale::ButtonPress;
+
 /// GATT service UUID.
 pub const SERVICE_UUID: &str = "0000fff0-0000-1000-8000-00805f9b34fb";
 /// Characteristic the scale notifies weight (and button/info) packets on.
@@ -104,6 +106,52 @@ pub fn parse_weight_frame(data: &[u8]) -> Option<WeightFrame> {
     Some(WeightFrame {
         weight_g: f32::from(raw) / 10.0,
         timestamp_ms,
+    })
+}
+
+/// Packet type of a button press (`0xAA`).
+const TYPE_BUTTON: u8 = 0xAA;
+
+/// Whether `data` is a button frame — `03 AA …` in the 7-byte shape or the
+/// v1.2 10-byte one — whatever its button, press code or XOR. de1app unpacks
+/// both lengths with the same generic spec and reads the type at byte 1
+/// (`parse_decent_scale_recv`, `binary.tcl:1804-1819`, specs at :299 and
+/// :312). Such a frame is [`parse_button`]'s, never the weight parse's.
+#[must_use]
+pub fn is_button_frame(data: &[u8]) -> bool {
+    matches!(data.len(), STANDARD_FRAME_LEN | V12_WEIGHT_FRAME_LEN)
+        && data[0] == PACKET_HEADER
+        && data[1] == TYPE_BUTTON
+}
+
+/// Decode a button frame without the per-connection 7-byte XOR check
+/// ([`DecentScale::parse_button`] adds it): `[0] 0x03 · [1] 0xAA · [2] button
+/// · [3] press · … · xor`.
+///
+/// - **Button** (byte 2, de1app `data3`): `1` = O, `2` = [] — de1app
+///   (`bluetooth.tcl:3139-3157`) and Decenza (`decentscale.cpp:478`,
+///   `button = d[2]`). Any other value is ignored (`None`).
+/// - **Press** (byte 3, de1app `data4`): `2` = long, anything else short —
+///   the Decent Scale API's press code, which Decenza's Wi-Fi driver carries
+///   as `press_code` (`decentscalewifi.cpp:893-897`); de1app ignores it.
+///   Unverified on a real scale, so [`crate::ButtonLayout::long_press`] stays
+///   off.
+/// - **XOR**: the 10-byte frame's is always checked, as for v1.2 weight.
+#[must_use]
+pub fn parse_button(data: &[u8]) -> Option<ButtonPress> {
+    if !is_button_frame(data) {
+        return None;
+    }
+    if data.len() == V12_WEIGHT_FRAME_LEN && !has_valid_xor(data) {
+        return None;
+    }
+    let button = data[2];
+    if !matches!(button, 1 | 2) {
+        return None;
+    }
+    Some(ButtonPress {
+        button,
+        long: data[3] == 2,
     })
 }
 
@@ -413,6 +461,9 @@ pub struct DecentScale {
     /// scale behaves like v1.0/v1.1 firmware, so the check stays off until
     /// the next connect builds a fresh state.
     xor_check_off: bool,
+    /// A `0xAA` button frame has passed its checks this connection: the
+    /// scale's buttons reach Crema ([`crate::ScaleCapabilities::buttons`]).
+    buttons_seen: bool,
 }
 
 impl DecentScale {
@@ -425,6 +476,7 @@ impl DecentScale {
             tare_counter: 0,
             xor_failures: 0,
             xor_check_off: false,
+            buttons_seen: false,
         }
     }
 
@@ -519,6 +571,34 @@ impl DecentScale {
                 self.firmware_version,
                 Some(DecentScaleFirmwareVersion::V1_0 | DecentScaleFirmwareVersion::V1_1)
             )
+    }
+
+    /// Decode a button frame ([`parse_button`]) and check a 7-byte frame's
+    /// XOR as [`parse_weight_frame`](Self::parse_weight_frame) checks a
+    /// weight frame's: unless the scale is v1.0/v1.1, which doesn't compute
+    /// it ([`checks_short_frame_xor`](Self::checks_short_frame_xor)). A bad
+    /// frame is dropped silently and doesn't count toward the weight check's
+    /// failure limit. A frame that passes marks the scale as one whose
+    /// buttons reach Crema, even when its button is unknown.
+    pub fn parse_button(&mut self, data: &[u8]) -> Option<ButtonPress> {
+        if !is_button_frame(data) {
+            return None;
+        }
+        let xor_ok = match data.len() {
+            STANDARD_FRAME_LEN => !self.checks_short_frame_xor() || has_valid_xor(data),
+            _ => has_valid_xor(data),
+        };
+        if !xor_ok {
+            return None;
+        }
+        self.buttons_seen = true;
+        parse_button(data)
+    }
+
+    /// Whether a button frame has been seen this connection.
+    #[must_use]
+    pub fn buttons_seen(&self) -> bool {
+        self.buttons_seen
     }
 
     /// Absorb a `0x0A` reply (see [`parse_command_response`]): record its

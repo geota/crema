@@ -222,6 +222,17 @@ pub struct CommonSettings {
     pub qc_flush_time_s: f32,
     /// Quick-Controls group-flush temperature, °C.
     pub qc_flush_temp_c: f32,
+    /// What the scale's own buttons do (`scale-buttons.md`): entries keyed
+    /// by model, role, button, long press and context. Empty = the defaults
+    /// (circle / O = Tare, square / [] = Nothing). Shared, so a backup
+    /// restores it on either shell.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scale_buttons: Vec<crate::scale_buttons::ButtonMapEntry>,
+    /// "Show what a press did": the pill a scale-button press drops from
+    /// the top. `None` = never set, read as on. The activity log and the
+    /// chart mark stay either way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_button_feedback: Option<bool>,
 }
 
 impl Default for CommonSettings {
@@ -278,6 +289,8 @@ impl Default for CommonSettings {
             qc_hot_water_ratio: None,
             qc_flush_time_s: 4.0,
             qc_flush_temp_c: 95.0,
+            scale_buttons: Vec::new(),
+            show_button_feedback: None,
         }
     }
 }
@@ -298,6 +311,11 @@ impl CommonSettings {
     /// [`DEFAULT_BREW_CUE_SOUND`].
     pub fn brew_cue_sound_on(&self) -> bool {
         self.brew_cue_sound.unwrap_or(DEFAULT_BREW_CUE_SOUND)
+    }
+
+    /// Effective "Show what a press did": the explicit choice, else on.
+    pub fn show_button_feedback_on(&self) -> bool {
+        self.show_button_feedback.unwrap_or(true)
     }
 
     /// Effective guided-brew cue haptics: the explicit choice, else

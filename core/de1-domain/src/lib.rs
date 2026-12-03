@@ -117,6 +117,7 @@ pub mod pull_run;
 pub mod quick_save;
 pub mod replay;
 pub mod saw_learning;
+pub mod scale_buttons;
 pub mod scale_trust;
 pub mod session;
 pub mod settings_import;
@@ -401,6 +402,10 @@ pub use quick_save::{
     quick_save_undo_json,
 };
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
+pub use scale_buttons::{
+    BUTTON_ACTIONS, ButtonAction, ButtonContext, ButtonMapEntry, ResolvedAction, ScaleRole,
+    default_button_action, resolve_button_action,
+};
 pub use session::SessionTimer;
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};
 pub use settings_import_plan::{

@@ -5115,6 +5115,17 @@ impl CremaBridge {
             .set_start_settings(pre_flush, require_scale, steam_purge);
     }
 
+    /// What the scale's own buttons do: a JSON array of `ButtonMapEntry`
+    /// (`CommonSettings.scaleButtons`). Call at startup, on every edit and
+    /// after a restore; kept across a reset. A malformed array is an error
+    /// and leaves the map as it was. See
+    /// [`CremaCore::set_scale_buttons`](de1_app::CremaCore::set_scale_buttons).
+    pub fn set_scale_buttons(&self, entries_json: String) -> Result<(), CremaError> {
+        self.core()
+            .set_scale_buttons_json(&entries_json)
+            .map_err(crema_err)
+    }
+
     /// Tell the core which profile the DE1 should hold: the library
     /// `CremaProfile` in `profile_json` (`null` = no active profile) with the
     /// Quick Controls overrides in `qc_json` (`{dose, yield, brewTemp,

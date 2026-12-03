@@ -42,6 +42,7 @@ mod packet_sync_tests;
 mod profile_sync;
 #[cfg(test)]
 mod request_gate_tests;
+mod scale_buttons;
 #[cfg(test)]
 mod scale_dose_tests;
 #[cfg(test)]
@@ -84,6 +85,7 @@ pub use machine_requests::{
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
+pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
     StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal, StartShotResult,
 };
@@ -836,6 +838,8 @@ pub struct CremaCore {
     /// The app's shot start, the post-steam purge and their settings — see
     /// [`shot_start`].
     starter: shot_start::ShotStarter,
+    /// The scale-button map, debounce and pending LCD-off (#672).
+    scale_buttons: scale_buttons::ScaleButtons,
     /// The number the next started upload gets (its
     /// [`Event::ProfileUploadStarted`] `upload_id`). Kept across
     /// [`reset`](Self::reset), so a shell's late report about an upload from
@@ -1311,6 +1315,7 @@ impl CremaCore {
             profile_sync: profile_sync::ProfileSync::default(),
             request_guard: machine_requests::RequestGuard::default(),
             starter: shot_start::ShotStarter::default(),
+            scale_buttons: scale_buttons::ScaleButtons::default(),
             next_upload_id: 1,
             parked_upload: None,
             pending_cup_warmer_c: None,
@@ -1462,6 +1467,7 @@ impl CremaCore {
         discovered_services: &[String],
     ) -> Option<String> {
         self.scale = Scale::identify(advertised_name, discovered_services);
+        self.scale_buttons.scale_changed();
         // A tare's watch and the timer check were for the last link.
         self.tare_watch = None;
         self.timer_check = None;
@@ -1517,6 +1523,7 @@ impl CremaCore {
     /// AND4 — and benefits every shell.)
     pub fn disconnect_scale(&mut self) {
         self.scale = None;
+        self.scale_buttons.scale_changed();
         self.last_reading_g = None;
         self.tare_watch = None;
         self.timer_check = None;
@@ -3689,8 +3696,8 @@ impl CremaCore {
             Source::De1FrameAck => self.handle_profile_frame_ack(data, now, &mut out),
             Source::De1HeaderAck => self.handle_profile_header_ack(data, now),
             Source::ScaleButton => {
-                if let Some(button) = self.scale.as_ref().and_then(|s| s.parse_button(data)) {
-                    out.events.push(Event::ScaleButtonPressed { button });
+                if let Some(press) = self.scale.as_mut().and_then(|s| s.parse_button(data)) {
+                    self.on_scale_button(press, now, &mut out);
                 }
             }
             Source::GrinderNotify => self.handle_grinder_notify(data, now_ms, &mut out),
@@ -3828,6 +3835,8 @@ impl CremaCore {
         self.drive_held_request(&mut out);
         // The shot start's deadlines and the post-steam purge.
         self.drive_shot_start(now, &mut out);
+        // A scale button's pending LCD-off.
+        self.drive_scale_buttons(now, &mut out);
         self.rearm_wake(&mut out);
         // Backstop for the post-stop drip settle (#64): guarantees a deferred
         // completion finalizes on the [`POST_SHOT_SETTLE_MAX`] deadline even if
@@ -3974,6 +3983,9 @@ impl CremaCore {
         // A pending shot start is over; its settings are user config.
         self.abandon_shot_start(&mut out);
         let start_settings = self.starter.settings;
+        // The scale-button map is the user's; the rest is the scale link's,
+        // which outlives a DE1 reset like the codec below.
+        let scale_buttons = std::mem::take(&mut self.scale_buttons);
         // The profile sync keeps the desired profile (user intent) and starts a
         // new connection generation; it is never persisted, so a restart
         // starts empty and the next connect uploads.
@@ -4079,6 +4091,7 @@ impl CremaCore {
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.starter.settings = start_settings;
+        self.scale_buttons = scale_buttons;
         self.idle_sleep = idle_sleep;
         self.schedule = schedule;
         self.schedule_runner = schedule_runner;
@@ -4558,6 +4571,14 @@ impl CremaCore {
         let Some(scale) = &mut self.scale else {
             return;
         };
+        // A Decent Scale's button frame shares this characteristic; it never
+        // reaches the weight parse (`scale_buttons`).
+        if scale.is_button_frame(data) {
+            if let Some(press) = scale.parse_button(data) {
+                self.on_scale_button(press, now, out);
+            }
+            return;
+        }
         // Capability-driven auto-recovery from the weight-notification
         // path. The scale itself decides whether `data` reveals a
         // non-grams mode and which wire bytes nudge it back — see

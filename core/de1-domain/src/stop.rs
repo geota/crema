@@ -356,6 +356,11 @@ pub enum StopReason {
     /// never trains the drip model, and a stored shot records it as `Weight`
     /// with `stop_estimated`.
     FlowEstimate,
+    /// A press of a button on the scale, mapped to Start / stop shot or Stop
+    /// what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
+    /// so it never trains the drip model; it marks the chart and is stored as
+    /// the shot's `stop_reason`.
+    ScaleButton,
 }
 
 /// Why a session owes a stop.

@@ -457,6 +457,11 @@ impl CremaCore {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        // A scale button's pending LCD-off (`scale_buttons`).
+        let guard = match (guard, self.scale_buttons.deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         // A settling or retrying desired profile uploads at its deadline.
         match (guard, self.profile_sync.upload_deadline(self.clock)) {
             (Some(a), Some(b)) => Some(a.min(b)),
