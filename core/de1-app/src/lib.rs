@@ -775,8 +775,11 @@ pub struct CremaCore {
     /// moving (→ suppress). `None` when not settling.
     untared_settle: Option<UntaredSettle>,
     /// Since when the cup-trust gate's condition has held, this session
-    /// (`DESIGN.md` §3.4).
-    gate_since: Option<Duration>,
+    /// (`DESIGN.md` §3.4), and the net weight then, grams.
+    gate_since: Option<(Duration, f32)>,
+    /// When the gate last opened, this session: a return that falls back
+    /// soon after may mean it opened on a load since lifted.
+    gate_opened_at: Option<Duration>,
     /// When the last DE1 sample arrived: `last` pairs only with one under
     /// 1 s old.
     last_sample_at: Option<Duration>,
@@ -1318,6 +1321,7 @@ impl CremaCore {
             saw_zero_offset_g: 0.0,
             untared_settle: None,
             gate_since: None,
+            gate_opened_at: None,
             last_sample_at: None,
             scale_returning: false,
             last_reading_g: None,
@@ -4915,7 +4919,7 @@ impl CremaCore {
             return;
         }
         if std::mem::take(&mut self.scale_returning) {
-            self.check_returning_scale(net_weight);
+            self.check_returning_scale(net_weight, now);
             // A step across the gap no pour could make isn't a flow: the
             // weight leg's estimate starts again from this reading, or a
             // scale that read 0 meanwhile makes the drip lead stop the shot
@@ -6716,6 +6720,7 @@ impl CremaCore {
                 self.untared_window_reopened = false;
                 self.tare_fallback_wait_ended = None;
                 self.gate_since = None;
+                self.gate_opened_at = None;
                 // Re-arm the "did the app stop this shot" latch — see the
                 // field doc.
                 self.stop_triggered_this_shot = false;
@@ -6953,6 +6958,7 @@ impl CremaCore {
                 // from its own gate.
                 self.volume_integrator.reset();
                 self.gate_since = None;
+                self.gate_opened_at = None;
                 // Hot water with a scale: the user's volume IS the target,
                 // auto-translated to grams — no separate setting. Tare on
                 // entry (with the settle gate, same as an espresso start)

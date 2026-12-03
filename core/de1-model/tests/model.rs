@@ -136,6 +136,19 @@ fn user_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// A load on the cup that leaves the scale's pace as it is: a touch lifted
+/// after a while, or one left on.
+fn load_op() -> impl Strategy<Value = Op> {
+    (
+        1u8..20,
+        prop_oneof![3 => (3u64..30).prop_map(|t| Some(t * 100)), 1 => Just(None)],
+    )
+        .prop_map(|(g, ms)| Op::Load {
+            grams: f32::from(g),
+            ms,
+        })
+}
+
 /// What the scale and the link do.
 fn fault_op() -> impl Strategy<Value = Op> {
     prop_oneof![
@@ -202,6 +215,12 @@ fn case() -> impl Strategy<Value = Case> {
             ],
             prop_oneof![3 => Just(200u64), 1 => (1u64..=10).prop_map(|t| t * 100)],
         ),
+        // Drawn last too: loads that leave a slow scale slow, at points in
+        // the ops (#721's review).
+        prop_oneof![
+            4 => Just(vec![]),
+            1 => prop::collection::vec((any::<prop::sample::Index>(), load_op()), 1..3),
+        ],
     )
         .prop_map(
             |(
@@ -214,8 +233,13 @@ fn case() -> impl Strategy<Value = Case> {
                 (unknown_pour, heating_ms),
                 pace,
                 (untared_cup_g, tare_latency_ms),
+                loads,
             )| {
-                let ops = without_slow_scale_disturbances(pace.is_some(), ops);
+                let mut ops = without_slow_scale_disturbances(pace.is_some(), ops);
+                for (at, load) in loads {
+                    let at = at.index(ops.len() + 1);
+                    ops.insert(at, load);
+                }
                 Case {
                     params: De1Params {
                         unknown_pour,
@@ -242,7 +266,7 @@ fn case() -> impl Strategy<Value = Case> {
 /// N1). A bump drawn on the very instant the pace ends lands in the slow
 /// scale's last gap: its first reading is the first after up to 1.4 s of
 /// silence, a load that landed while the scale wasn't reporting, the same
-/// limit (the 2026-11-23 case, `a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit`).
+/// limit (the 2026-11-23 case, `a_bump_as_a_slow_scale_turns_healthy_meets_the_returning_check`).
 fn without_slow_scale_disturbances(paced: bool, ops: Vec<Op>) -> Vec<Op> {
     // Until the pace has ended and the scale has read at 10 Hz.
     let mut slow = paced;
@@ -1866,7 +1890,9 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 /// 2026-11-23 (CI run 45181334811): a 6 g bump drawn on the instant a slow
 /// scale (one reading every 1.2 s) turned healthy. Its first reading is the
 /// first after the pace's last gap, so the load landed while the scale wasn't
-/// reporting: §3.5's known limit for a bump on a slow scale. The 6 g read as
+/// reporting: §3.5's known limit for a bump on a slow scale. Since #711 only
+/// the 6 g row, on the returning check's band edge, is still that limit; the
+/// rest meet the returning check with the gate open on time. The 6 g read as
 /// coffee, the gate opened on it, the bump's lift refused weight, and the
 /// estimate, counting from a `last` that carried the 6 g, stopped the 36 g
 /// shot at a true 28.8 g, the top of the limit's documented 24.8 to 28.8 g.
@@ -1889,7 +1915,7 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 ///
 /// A core change that moves any of these shows here.
 #[test]
-fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
+fn a_bump_as_a_slow_scale_turns_healthy_meets_the_returning_check() {
     let case = |gap_ms: Option<u64>, grams: f32| Case {
         params: De1Params {
             preinfusion: false,
