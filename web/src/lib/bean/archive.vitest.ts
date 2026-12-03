@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { initTestWasm } from '#lib/testing/test-init.js';
+import { addZipEntry } from '#lib/utils/zip.js';
 import { ArchiveFormat } from '#lib/core/crema-core.js';
 import type { StoredShot } from '#lib/history/index.js';
 import type { Bean, Roaster } from './model';
@@ -101,6 +102,31 @@ describe('export goldens', () => {
 			fileExtension: '.crema.zip'
 		});
 		expect(archiveFormat(ArchiveFormat.Beanconqueror).detail).toContain('brews and photos');
+	});
+});
+
+describe('a stashed photo name is never trusted (#704)', () => {
+	it('a bag stashing Beanconqueror.json, a chunk name or notes.txt gets a minted photo, and the main file stays whole', async () => {
+		const l = lib();
+		const stash = (name: string) => ({ beanconqueror: { photo_filenames: [name] } });
+		l.beans[0] = { ...l.beans[0], metadata: stash('Beanconqueror.json') };
+		l.beans[1] = { ...l.beans[1], metadata: stash('Beanconqueror_Brews_2.json') };
+		l.beans[2] = { ...l.beans[2], imageRef: 'img:c', metadata: stash('notes.txt') };
+		l.photoBeanIds = ['bean:a', 'bean:b', 'bean:c'];
+		const entries = unzipSync(await bcZip(l));
+		expect(Object.keys(entries)).toEqual(['Beanconqueror.json', 'photo_a.jpg', 'photo_b.jpg', 'photo_c.jpg']);
+		const main = JSON.parse(strFromU8(entries['Beanconqueror.json']));
+		expect(main.BEANS.map((b: { attachments: string[] }) => b.attachments)).toEqual([
+			['photo_a.jpg'],
+			['photo_b.jpg'],
+			['photo_c.jpg']
+		]);
+	});
+
+	it('the zip writer refuses a second entry of one name', () => {
+		const entries = {};
+		addZipEntry(entries, 'Beanconqueror.json', strToU8('{}'));
+		expect(() => addZipEntry(entries, 'Beanconqueror.json', strToU8('photo'))).toThrow(/already holds Beanconqueror\.json/);
 	});
 });
 

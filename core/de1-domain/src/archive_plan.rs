@@ -233,9 +233,16 @@ pub struct BcArchivePlan {
     pub brew_count: u32,
 }
 
-/// The photo name a bag's first stashed Beanconqueror photo name, when it is
-/// safe and free, else `photo_<uuid>.jpg`; `None` when neither is usable.
+/// A bag's photo entry name: its first stashed Beanconqueror photo name when
+/// that is a safe, free image name, else `photo_<uuid>.jpg`; `None` when
+/// neither is usable. A stashed name comes from an imported file, so it is
+/// never trusted to be a photo: one that names the main file, a chunk, or
+/// anything without an image extension would overwrite or shadow an entry
+/// Beanconqueror reads (#704). `used` holds the names taken so far, lower
+/// case (a case-insensitive file system unzips `A.jpg` and `a.jpg` onto one
+/// file), the main entry's included.
 fn bc_photo_name(bean: &Bean, used: &HashSet<String>) -> Option<String> {
+    let free = |n: &str| safe_entry_name(n) && !used.contains(&n.to_ascii_lowercase());
     let stashed = bean
         .metadata
         .get("beanconqueror")
@@ -244,12 +251,17 @@ fn bc_photo_name(bean: &Bean, used: &HashSet<String>) -> Option<String> {
         .and_then(|names| names.first())
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|n| safe_entry_name(n) && !used.contains(*n))
+        .filter(|n| {
+            free(n)
+                && has_image_extension(n)
+                && !n.eq_ignore_ascii_case(BC_MAIN_MEMBER)
+                && chunk_of(n).is_none()
+        })
         .map(str::to_owned);
     stashed.or_else(|| {
         let uuid = bean.id.strip_prefix("bean:").unwrap_or(&bean.id);
         let minted = format!("photo_{uuid}.jpg");
-        (safe_entry_name(&minted) && !used.contains(&minted)).then_some(minted)
+        free(&minted).then_some(minted)
     })
 }
 
@@ -296,7 +308,8 @@ fn set_bc_photo(bean: &mut Bean, name: Option<&str>) {
 /// When a shot isn't a `StoredShot`.
 pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> {
     let with_photo: HashSet<&str> = input.photo_bean_ids.iter().map(String::as_str).collect();
-    let mut used: HashSet<String> = HashSet::new();
+    // The main entry is taken first: no photo may overwrite it.
+    let mut used: HashSet<String> = HashSet::from([BC_MAIN_MEMBER.to_ascii_lowercase()]);
     let mut photo_entries = Vec::new();
     let mut beans = Vec::new();
     for bean in input.beans.iter().filter(|b| b.deleted_at.is_none()) {
@@ -307,7 +320,7 @@ pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> 
             .flatten();
         set_bc_photo(&mut bean, name.as_deref());
         if let Some(name) = name {
-            used.insert(name.clone());
+            used.insert(name.to_ascii_lowercase());
             photo_entries.push(ArchiveEntry {
                 bean_id: bean.id.clone(),
                 entry: name,

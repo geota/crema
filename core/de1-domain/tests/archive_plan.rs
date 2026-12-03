@@ -1056,3 +1056,45 @@ fn inside_a_zip_photos_beside_it_join_the_zips_own() {
         "a library ignores picked photos"
     );
 }
+
+// ── A stashed photo name is never trusted (#704, security) ──────────────
+
+#[test]
+fn a_stashed_name_that_isnt_a_free_photo_name_gets_a_minted_one() {
+    let mut input = bc_input();
+    let stash = |name: &str| json!({ "beanconqueror": { "photo_filenames": [name] } });
+    // From an imported file: the main file (any case), a chunk, a non-image.
+    input.beans[0].metadata = stash("Beanconqueror.json");
+    input.beans[1].metadata = stash("Beanconqueror_Brews_2.json");
+    input.beans[2].metadata = stash("notes.txt");
+    input.photo_bean_ids = vec!["bean:a".into(), "bean:b".into(), "bean:c".into()];
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(entries, ["photo_a.jpg", "photo_b.jpg", "photo_c.jpg"]);
+    // The main entry stays the only one of its name, and its attachments match.
+    assert_eq!(plan.main_entry, "Beanconqueror.json");
+    let main: Value = serde_json::from_str(&plan.main_json).unwrap();
+    assert_eq!(main["BEANS"][0]["attachments"], json!(["photo_a.jpg"]));
+    assert_eq!(main["BEANS"][1]["attachments"], json!(["photo_b.jpg"]));
+    assert_eq!(main["BEANS"][2]["attachments"], json!(["photo_c.jpg"]));
+
+    // The main file's name in another case would land on it on a
+    // case-insensitive file system.
+    input.beans[0].metadata = stash("BEANCONQUEROR.JSON");
+    input.beans[1].metadata = stash("Photo_A.JPG");
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(
+        entries,
+        ["photo_a.jpg", "photo_b.jpg", "photo_c.jpg"],
+        "Photo_A.JPG is photo_a.jpg on such a disk"
+    );
+}

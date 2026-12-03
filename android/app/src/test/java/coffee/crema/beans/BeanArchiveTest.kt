@@ -238,4 +238,33 @@ class BeanArchiveTest {
         assertEquals("beans.crema.jsonl", pickedArchiveName("beans.crema.jsonl", "{}".toByteArray()))
         assertEquals(3, Shell().import(pickedArchiveName("export", zip), zip).first)
     }
+
+    // ── A stashed photo name is never trusted (#704, security) ─────────
+
+    @Test
+    fun `a bag stashing Beanconqueror_json, a chunk name or notes_txt gets a minted photo, and the main file stays whole`() {
+        fun stash(name: String) = json.parseToJsonElement("""{"beanconqueror":{"photo_filenames":["$name"]}}""")
+        val tricky = beans.map { b ->
+            when (b.id) {
+                "bean:a" -> b.copy(metadata = stash("Beanconqueror.json"))
+                "bean:b" -> b.copy(metadata = stash("Beanconqueror_Brews_2.json"))
+                "bean:c" -> b.copy(metadata = stash("notes.txt"), imageRef = "file:bean-image:bean:c")
+                else -> b
+            }
+        }
+        val out = ByteArrayOutputStream()
+        writeBeanconquerorArchive(tricky, roasters, fixtureShots, { b -> "photo of ${b.id}".toByteArray() }, nowMs, out)
+        val entries = unzip(out.toByteArray())
+        assertEquals(listOf("Beanconqueror.json", "photo_a.jpg", "photo_b.jpg", "photo_c.jpg"), entries.keys.toList())
+        val main = json.parseToJsonElement(entries.getValue("Beanconqueror.json").decodeToString()).jsonObject
+        assertEquals(3, main.getValue("BEANS").jsonArray.size, "the main file is whole")
+    }
+
+    @Test
+    fun `the zip writer refuses a second entry of one name`() {
+        val e = assertFailsWith<IllegalArgumentException> {
+            coffee.crema.persist.writeZip(ByteArrayOutputStream(), listOf("Beanconqueror.json" to "{}".toByteArray(), "Beanconqueror.json" to "x".toByteArray()))
+        }
+        assertTrue(e.message!!.contains("already holds Beanconqueror.json"), e.message)
+    }
 }
