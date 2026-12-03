@@ -847,6 +847,21 @@ fn a_spoon_set_down_in_preheat_moves_the_zero() {
     near_target(stop, StopReason::Weight);
 }
 
+/// A 5 g spoon settles inside the empty cup's range (rule (b)'s up to 5 g),
+/// but higher than before it landed: a load arriving, not one leaving, so the
+/// zero moves by it. Kept, the zero would count the spoon as coffee and stop
+/// the shot 5 g early.
+#[test]
+fn a_light_spoon_set_down_in_preheat_moves_the_zero() {
+    let (mut core, _, _) = preheat_then_flow(100, 1_500, |t| if t >= 1_200 { 5.0 } else { 0.0 });
+    let mut pour = Pour::from(1_500, 30.0);
+    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+        sample: true,
+        reading: Some(cup + 5.0),
+    });
+    near_target(stop, StopReason::Weight);
+}
+
 /// A slow scale (2 Hz) settles the spoon into a virtual zero before the
 /// late-cup re-tare's four readings are in. The re-tare then lands and zeroes
 /// the spoon too, so the virtual zero goes: kept, it would count the spoon

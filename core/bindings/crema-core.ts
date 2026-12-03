@@ -363,6 +363,58 @@ export interface BagCounts {
 }
 
 /**
+ * DE1 top-level machine state. Discriminants match the firmware `MachineState`
+ * enum (see protocol §4.1).
+ */
+export enum MachineState {
+	Sleep = "Sleep",
+	GoingToSleep = "GoingToSleep",
+	Idle = "Idle",
+	Busy = "Busy",
+	Espresso = "Espresso",
+	Steam = "Steam",
+	HotWater = "HotWater",
+	ShortCal = "ShortCal",
+	SelfTest = "SelfTest",
+	LongCal = "LongCal",
+	Descale = "Descale",
+	FatalError = "FatalError",
+	Init = "Init",
+	/** A "no-op" value, used in RequestedState to mean "no change". */
+	NoRequest = "NoRequest",
+	/** A command value: advance to the next espresso frame. */
+	SkipToNext = "SkipToNext",
+	HotWaterRinse = "HotWaterRinse",
+	SteamRinse = "SteamRinse",
+	Refill = "Refill",
+	Clean = "Clean",
+	InBootLoader = "InBootLoader",
+	AirPurge = "AirPurge",
+	/** Scheduled-wake idle; firmware v1293 and later only. */
+	SchedIdle = "SchedIdle",
+	/**
+	 * Firmware-upgrade mode, `0x16` (de1app `machine.tcl` `22 FWUpgrade`;
+	 * reaprime `fwUpgrade(0x16)`, `3ab190b6`). Requested by reaprime's
+	 * Bengle flash path; decoded so a machine reporting it does not freeze
+	 * the state display behind a decode error.
+	 */
+	FwUpgrade = "FwUpgrade",
+}
+
+/**
+ * [`bag_prompt_shows`]'s input. Every flag is required; `machineState` is
+ * `null` (or absent) before the DE1 first reports.
+ */
+export interface BagPromptInput {
+	/** A bag-empty question is waiting. */
+	pending: boolean;
+	/** A shot is in progress (the snapshot's `shotInProgress`). */
+	shotRunning: boolean;
+	/** The DE1's machine state. */
+	machineState?: MachineState;
+}
+
+/**
  * A grinder's grind scale: the stepper's range and the unit shown next to a
  * value. `unit` is free text and may be empty ("μm", "clicks", "turns", …).
  */
@@ -6541,45 +6593,6 @@ export interface ScaleUuids {
 	 * Every other scale (incl. Pyxis) takes the shells' default write.
 	 */
 	command_write_no_response: boolean;
-}
-
-/**
- * DE1 top-level machine state. Discriminants match the firmware `MachineState`
- * enum (see protocol §4.1).
- */
-export enum MachineState {
-	Sleep = "Sleep",
-	GoingToSleep = "GoingToSleep",
-	Idle = "Idle",
-	Busy = "Busy",
-	Espresso = "Espresso",
-	Steam = "Steam",
-	HotWater = "HotWater",
-	ShortCal = "ShortCal",
-	SelfTest = "SelfTest",
-	LongCal = "LongCal",
-	Descale = "Descale",
-	FatalError = "FatalError",
-	Init = "Init",
-	/** A "no-op" value, used in RequestedState to mean "no change". */
-	NoRequest = "NoRequest",
-	/** A command value: advance to the next espresso frame. */
-	SkipToNext = "SkipToNext",
-	HotWaterRinse = "HotWaterRinse",
-	SteamRinse = "SteamRinse",
-	Refill = "Refill",
-	Clean = "Clean",
-	InBootLoader = "InBootLoader",
-	AirPurge = "AirPurge",
-	/** Scheduled-wake idle; firmware v1293 and later only. */
-	SchedIdle = "SchedIdle",
-	/**
-	 * Firmware-upgrade mode, `0x16` (de1app `machine.tcl` `22 FWUpgrade`;
-	 * reaprime `fwUpgrade(0x16)`, `3ab190b6`). Requested by reaprime's
-	 * Bengle flash path; decoded so a machine reporting it does not freeze
-	 * the state display behind a decode error.
-	 */
-	FwUpgrade = "FwUpgrade",
 }
 
 /** [`holds_screen`]'s input: what the shell sees now. */

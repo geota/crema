@@ -15,7 +15,7 @@
 	 *  3. The chrome — the fixed `CremaSidebar` rail plus the page content area,
 	 *     which is inset by the rail's 72px width.
 	 */
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import '../app.css';
 	import { createCremaApp, type CremaApp } from '#lib/state/index.js';
 	import { CremaSidebar } from '#lib/components/index.js';
@@ -60,6 +60,7 @@
 	import { createAppRuntime, type AppRuntime } from '#lib/effect/runtime.js';
 	import { createCremaServices, type CremaServices } from '#lib/effect/crema-services.js';
 	import { holdsScreen, setScreenWakeLock } from '#lib/shell/wake-lock.js';
+	import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 	import FirmwareUpdateHost from '#lib/components/settings/FirmwareUpdateHost.svelte';
 	import { retryPendingDecentUploads } from '#lib/decent/upload.js';
 	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
@@ -294,6 +295,18 @@
 				saverVisible: false
 			})
 		);
+	});
+
+	// The empty-bag prompt (#620) waits while the machine runs a shot, steam,
+	// hot water or a flush, and shows again once it's free: the core's
+	// `bag_prompt_shows`, fed from the snapshot.
+	const bagPromptShotRunning = $derived(app?.state.current.shotInProgress ?? false);
+	const bagPromptMachineState = $derived(app?.state.current.machineStateName ?? null);
+	$effect(() => {
+		const shotRunning = bagPromptShotRunning;
+		const machineState = bagPromptMachineState;
+		// Untracked: showing or hiding the dialog reads the dialog state.
+		untrack(() => setBagPromptMachine(shotRunning, machineState));
 	});
 
 	// A parked update offer (the machine was busy when the build arrived) and
