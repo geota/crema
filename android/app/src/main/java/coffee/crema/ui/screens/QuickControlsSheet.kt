@@ -132,6 +132,9 @@ fun QuickControlsSheet(
     qcFlushTempC: Double,
     onSelectProfile: (String) -> Unit,
     onSelectBean: (String) -> Unit,
+    /** The pick lock's note while a shot or guided brew holds the profile
+     *  (#650): the profile chips are off. Null = they pick. */
+    profileLock: String?,
     onAdjustBrew: (dose: Double, yieldOut: Double, brewTemp: Double, preinf: Double?) -> Unit,
     onResetBrew: () -> Unit,
     /** What Quick Controls' Save would write ([quickSavePlan]). */
@@ -279,6 +282,7 @@ fun QuickControlsSheet(
                             FilterChip(
                                 modifier = Modifier.gated(gate(Setting.ACTIVE_PROFILE)),
                                 selected = p.id == activeProfileId,
+                                enabled = profileLock == null,
                                 onClick = { onSelectProfile(p.id) },
                                 label = { Text(p.name, maxLines = 1) },
                                 leadingIcon = { PhIcon("coffee", sizeDp = 16) },

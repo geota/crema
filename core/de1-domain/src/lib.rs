@@ -103,6 +103,7 @@ pub mod hot_water;
 pub mod idle_sleep;
 pub mod ids;
 pub mod library_edit;
+pub mod load_verdict;
 pub mod maintenance;
 pub mod mode_targets;
 pub mod oauth_callback;
@@ -120,6 +121,7 @@ pub mod saw_learning;
 pub mod scale_trust;
 pub mod session;
 pub mod settings_import;
+pub mod settings_import_plan;
 pub mod shot;
 pub mod shot_capture;
 pub mod shot_effects;
@@ -362,6 +364,10 @@ pub use library_edit::{
     RemainingEdit, edited_remaining, edited_remaining_json, merge_bean_edit, merge_bean_edit_json,
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
 };
+pub use load_verdict::{
+    ProfileLoadInput, ProfileLoadVerdict, SaveLoadInput, SaveLoadPlan, SaveOrigin,
+    profile_load_verdict, profile_load_verdict_json, save_load_plan, save_load_plan_json,
+};
 pub use maintenance::{
     BurrReadout, BurrWear, MAX_COUNTED_GAP_S, MaintenanceAction, MaintenanceReadout,
     MaintenanceState, counts_toward_water, default_maintenance_state_json, maintenance_apply,
@@ -402,6 +408,9 @@ pub use quick_save::{
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
 pub use session::SessionTimer;
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};
+pub use settings_import_plan::{
+    SettingsImportChange, SettingsImportPlan, plan_settings_tdb_import,
+};
 pub use shot::{
     ABORTED_MAX_DURATION_MS, ABORTED_MAX_WEIGHT_G, MAX_SHOT_SAMPLES, STORAGE_SAMPLE_CAP,
     SampleOverlays, ShotDisposition, ShotEvent, ShotMetrics, ShotMonitor, ShotPeaks, ShotPhase,
@@ -423,8 +432,8 @@ pub use shot_merge::{
 };
 pub use shot_summary::{ShotSummary, Spark, decode_spark, shot_summary, shot_summary_json};
 pub use steam::{
-    MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, SteamClogReason, SteamEvent, SteamMonitor, SteamRecord,
-    SteamSample,
+    MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,
+    SteamMonitor, SteamRecord, SteamSample, steam_eco_delay_minutes, steam_is_flowing,
 };
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{

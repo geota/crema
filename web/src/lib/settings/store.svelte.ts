@@ -160,10 +160,10 @@ export interface Settings {
 	/** Flush the group before each shot. */
 	groupFlushBeforeShot: boolean;
 	/**
-	 * Steam eco mode — when on, the DE1 runs a lower-flow, lower-temp
-	 * steam profile that's gentler on small milk jugs and easier to
-	 * texture. Default off (full-power steam). Pushed to the core via
-	 * `enableSteamEcoMode`.
+	 * Steam eco mode — when on, the steam heater idles at the core's lower
+	 * eco temperature after the eco delay without steaming; steaming or
+	 * using Crema restores the steam temperature. Default off. Pushed to
+	 * the core via `enableSteamEcoMode`.
 	 */
 	steamEcoMode: boolean;
 	/**

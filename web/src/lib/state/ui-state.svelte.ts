@@ -1270,7 +1270,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				...snapshot,
 				eventLog: appendLog(
 					snapshot.eventLog,
-					`Steam session completed: ${event.content.duration}ms`
+					`Steam session completed: steamed ${event.content.steaming_duration}ms of ${event.content.duration}ms`
 				)
 			};
 		case 'SteamClogSuspected':

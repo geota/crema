@@ -40,7 +40,8 @@
 		beans,
 		roasters,
 		activeBeanId,
-		onSelectBean
+		onSelectBean,
+		profileLock = null
 	}: {
 		/** The pinned profiles to show as favourite chips. */
 		profiles: readonly CremaProfile[];
@@ -56,6 +57,12 @@
 		activeBeanId: string | null;
 		/** Called with the chosen bean. */
 		onSelectBean: (bean: Bean) => void;
+		/**
+		 * The pick lock's note while a shot or a guided brew holds the profile
+		 * (the core's `brew_pick_lock`, #650): the profile chips are disabled
+		 * and say why. `null` = they pick.
+		 */
+		profileLock?: string | null;
 	} = $props();
 
 	/** The live search query — applies to both halves of the strip. */
@@ -189,6 +196,8 @@
 			<button
 				class="qfstrip-item"
 				class:is-active={selectedProfileId === profile.id}
+				disabled={profileLock != null}
+				title={profileLock ?? undefined}
 				onclick={() => onSelectProfile(profile)}
 			>
 				<ProfilePreview

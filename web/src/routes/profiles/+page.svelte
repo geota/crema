@@ -83,6 +83,7 @@
 	import PhoneProfileCard from '#lib/components/profiles/PhoneProfileCard.svelte';
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
+	import { loadProfile } from '#lib/brew/load-verdict.js';
 
 	const store = getProfileStore();
 	const ctx = getCremaAppContext();
@@ -396,9 +397,12 @@
 	 *
 	 * If no DE1 is connected the core keeps it as the desired profile and
 	 * uploads it on the next connect.
+	 *
+	 * Refused with the lock's note while a shot or a guided brew runs, as
+	 * Brew's picker is (the core's `profile_load_verdict`, #650).
 	 */
 	function loadOnBrew(id: string): void {
-		store.setActive(id);
+		if (!loadProfile(id)) return;
 		const profile = store.get(id);
 		const app = ctx().app;
 		if (profile && app) {

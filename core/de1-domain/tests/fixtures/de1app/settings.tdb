@@ -1,0 +1,24 @@
+active_settings_tab settings_2a
+bluetooth_address {D9:11:0B:E6:D6:A8}
+enable_fahrenheit 0
+eco_steam 0
+final_desired_shot_weight_advanced 36.0
+flush_flow 6.0
+flush_seconds 6
+grinder_dose_weight 18.5
+grinder_model {Niche Zero}
+grinder_setting 12
+keep_scale_on 0
+language en
+profile_title {Best practice}
+scale_bluetooth_address {FF:22:33:44:55:66}
+scheduler_enable 1
+scheduler_sleep 68700
+scheduler_wake 25530
+screen_saver_delay 60
+skin Insight
+smart_battery_charging 2
+steam_max_time 45
+steam_temperature 160
+water_temperature 85
+water_volume 200

@@ -45,6 +45,7 @@
 		activeBeanId,
 		open,
 		onSelectFavorite,
+		profileLock = null,
 		onSelectBean,
 		onClose,
 		onToggleAutoTare,
@@ -74,6 +75,8 @@
 		open: boolean;
 		/** Called when a favorite profile chip is picked. */
 		onSelectFavorite: (profile: CremaProfile) => void;
+		/** The pick lock's note while a shot or guided brew holds the profile: the chips are disabled. */
+		profileLock?: string | null;
 		/** Called when a favourite bean chip is picked. */
 		onSelectBean: (bean: Bean) => void;
 		/** Called to dismiss the sheet (Close button or scrim tap). */
@@ -217,6 +220,7 @@
 		profiles={pinnedProfiles}
 		selectedProfileId={selectedProfileId}
 		onSelectProfile={onSelectFavorite}
+		{profileLock}
 		beans={pinnedBeans}
 		{roasters}
 		{activeBeanId}
