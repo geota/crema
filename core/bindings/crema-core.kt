@@ -2019,7 +2019,8 @@ data class CommonSettings (
 	/// `dispensedVolume`). Web maps its eight `show*` booleans to/from this list
 	/// (its `volume` ↔ `dispensedVolume`).
 	val chartChannels: List<String>,
-	/// Hold the screen awake while a shot pulls.
+	/// "Keep screen on": hold the screen awake while a shot, steam, hot water
+	/// or a flush runs ([`crate::screen_hold::holds_screen`], #615).
 	val keepScreenOnBrew: Boolean,
 	/// Guided-brew step cues as sound (issue #10). `None` = never set,
 	/// read as [`DEFAULT_BREW_CUE_SOUND`] (off: a kitchen-safe default; the
@@ -6779,6 +6780,23 @@ data class ScaleUuids (
 	/// 
 	/// Every other scale (incl. Pyxis) takes the shells' default write.
 	val command_write_no_response: Boolean
+)
+
+/// [`holds_screen`]'s input: what the shell sees now.
+@Serializable
+data class ScreenHoldInput (
+	/// The "Keep screen on" setting (`CommonSettings::keep_screen_on_brew`).
+	val settingOn: Boolean,
+	/// A shot is in progress (the snapshot's `shotInProgress`).
+	val shotRunning: Boolean,
+	/// The DE1's machine state, or `None` before the first report.
+	val machineState: MachineState? = null,
+	/// A live recipe run wants the screen (the guided brew's answer today).
+	val runHoldsScreen: Boolean,
+	/// A firmware flash is running.
+	val firmwareFlashing: Boolean,
+	/// The screensaver is showing.
+	val saverVisible: Boolean
 )
 
 /// One row that matched, with its relevance score and what it matched on.

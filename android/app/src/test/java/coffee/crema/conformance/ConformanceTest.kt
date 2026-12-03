@@ -10,6 +10,7 @@ import coffee.crema.core.importedShotPlanJson
 import coffee.crema.core.libraryArchiveImportJson
 import coffee.crema.core.listSortKeysJson
 import coffee.crema.core.profileLoadVerdictJson
+import coffee.crema.core.holdsScreenJson
 import coffee.crema.core.quickSavePlanJson
 import coffee.crema.core.roasterListViewJson
 import coffee.crema.core.saveLoadPlanJson
@@ -49,6 +50,7 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "bean_list_view" to ::beanListViewJson,
     "roaster_list_view" to ::roasterListViewJson,
     "list_sort_keys" to ::listSortKeysJson,
+    "holds_screen" to ::holdsScreenJson,
 )
 
 /**

@@ -63,6 +63,7 @@ fn dispatch(func: &str) -> Option<Bridge> {
         "bean_list_view" => de1_domain::bean_list_view_json,
         "roaster_list_view" => de1_domain::roaster_list_view_json,
         "list_sort_keys" => de1_domain::list_sort_keys_json,
+        "holds_screen" => de1_domain::holds_screen_json,
         _ => return None,
     })
 }
