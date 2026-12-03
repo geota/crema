@@ -19,6 +19,14 @@ use crate::{CremaCore, UntaredSettle};
 /// weight would pair with a stale volume that jumps when samples return.
 pub(crate) const LAST_SAMPLE_FRESH: Duration = Duration::from_secs(1);
 
+/// The span the gate's scale flow is measured over. The flow estimate's
+/// window is 15 readings, which on a 1.2 s scale spans 18 s: the zeros before
+/// the pour held its median slope at 0 until about 16 g, so the gate opened
+/// late and a load that landed in a gap before then read as coffee
+/// (REVIEW-553 F1, #711). At 5 Hz and faster the window is shorter than this,
+/// so the gate reads the same flow as before.
+pub(crate) const GATE_FLOW_SPAN: Duration = Duration::from_secs(3);
+
 /// A returning scale may read this far under `last`, grams.
 pub(crate) const RETURN_BELOW_G: f32 = 3.0;
 
@@ -73,6 +81,18 @@ impl CremaCore {
         if !(low..=high).contains(&net_g) {
             session.refuse(Blocked::ScaleRezeroed);
         }
+    }
+
+    /// Whether a return in a flowing session that the returning check can't
+    /// judge, with no `last`, could still be coffee (#711). It's a load only
+    /// when neither of two bounds lets it through: the step band across the
+    /// gap (no pour makes a step over `3 g + 12 g/s × gap` at any pace, which
+    /// the caller has checked) and what the water poured since the zero can
+    /// put in the cup, `1.5 × poured + 5 g`. Either alone can be fooled: the
+    /// pour by samples missing in the gap, the step by a scale that read low
+    /// before it (#412).
+    pub(crate) fn cup_could_hold(&self, net_g: f32) -> bool {
+        net_g <= RETURN_POUR_FACTOR * self.volume_integrator.pour_ml() + RETURN_ABOVE_G
     }
 
     /// The gate and `last`, on a reading the spike gate passed (`DESIGN.md`
@@ -183,8 +203,12 @@ impl CremaCore {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        self.users_zero_pending = reading == Some(None);
-        if self.users_zero_pending {
+        // No reading yet, from this scale or from one that connects after the
+        // open: the first is checked the same way (#711). With no scale at
+        // all the zero stands until then, so a scale lost before the open is
+        // `Blind` and gets the backstop.
+        self.users_zero_pending = reading.flatten().is_none();
+        if reading == Some(None) {
             return;
         }
         if reading.flatten().is_some_and(|g| g > UNTARED_AT_OPEN_G) {

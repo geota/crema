@@ -4709,7 +4709,24 @@ impl CremaCore {
         // The first reading after a gap is checked against the cup's last
         // trusted weight before anything else reads it (§3.5): the first one
         // the spike gate passes, so a corrupt frame can't stand in for it.
-        self.scale_returning |= !self.scale_watch.link(now, self.scale_dormant()).is_fresh();
+        let link = self.scale_watch.link(now, self.scale_dormant());
+        self.scale_returning |= !link.is_fresh();
+        // A scale's first reading since it connected, in a shot with no
+        // `last`, is sanity-checked as one arriving mid-shot is (review #29):
+        // connected before the shot but silent through it, the shot-start
+        // tare never reached it, and a wait that timed out with no readings
+        // says nothing about its zero (#711 (e): a 31 g load read as coffee
+        // once the flow's 3 s window had closed).
+        let first_since_connect = matches!(
+            link,
+            ScaleLink::Silent { .. } | ScaleLink::Dead { last_reading: None }
+        );
+        if first_since_connect
+            && self.shot_started.is_some()
+            && self.session.and_then(|s| s.baseline.last()).is_none()
+        {
+            self.untared_window_reopened = true;
+        }
         // A fresh reading re-arms the lost-scale watchdog.
         self.scale_watch.reading(now);
         // A manual tare's landing, and the shot's scale-timer check (#654).
@@ -4871,14 +4888,29 @@ impl CremaCore {
         // (#389): nothing pours yet, so the band is 3 g at any gap, and a
         // returning reading is judged too.
         let from_net = self.weight_gate.last_accepted();
-        let rate_g_s = if self.weighing_mode().is_some() {
-            (!self.scale_returning).then_some(de1_domain::weight_gate::DISTURB_RATE_G_S)
+        // A return the returning check can't judge, with no `last`, gets the
+        // step band across the gap instead (#711).
+        let weighing = self.weighing_mode().is_some();
+        let unchecked_return = weighing
+            && self.scale_returning
+            && !self
+                .session
+                .is_some_and(|s| matches!(s.baseline, Baseline::Trusted(_)));
+        let rate_g_s = if weighing {
+            (!self.scale_returning || unchecked_return)
+                .then_some(de1_domain::weight_gate::DISTURB_RATE_G_S)
         } else {
             self.watching_preheat().then_some(0.0)
         };
-        let verdict =
+        let mut verdict =
             self.weight_gate
                 .check_at_rate(net_weight, now, self.shot_started.is_some(), rate_g_s);
+        if verdict == WeightVerdict::Disturbed
+            && unchecked_return
+            && self.cup_could_hold(net_weight)
+        {
+            verdict = WeightVerdict::Accept;
+        }
         if verdict == WeightVerdict::Reject {
             return;
         }
@@ -4910,7 +4942,11 @@ impl CremaCore {
         }
         let estimate = self.flow.update(net_weight, now);
         if verdict == WeightVerdict::Accept {
-            self.update_trust(net_weight, estimate.flow, now);
+            let gate_flow = self
+                .flow
+                .flow_within(cup_trust::GATE_FLOW_SPAN)
+                .unwrap_or(estimate.flow);
+            self.update_trust(net_weight, gate_flow, now);
         }
         // Cache the latest smoothed weight + flow so the DE1 telemetry
         // handler can fold them onto the next `Event::Telemetry` —
@@ -10540,6 +10576,9 @@ mod tests {
     fn a_profile_target_weight_triggers_saw_and_a_stop_command() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        // Reporting before the shot, as a live scale does: a first reading
+        // mid-shot is the untared guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         // Default settings (auto_tare=true, stop_on_weight=true) — push only
         // the profile recipe target.
         core.set_test_profile_yield(Some(30.0));
@@ -10652,6 +10691,9 @@ mod tests {
     fn ended_without_triggering_stop_is_false_when_the_app_stopped_the_shot() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        // Reporting before the shot, as a live scale does: a first reading
+        // mid-shot is the untared guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
@@ -10704,6 +10746,9 @@ mod tests {
     fn an_unhonoured_stop_is_recommanded_until_the_shot_ends() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        // Reporting before the shot, as a live scale does: a first reading
+        // mid-shot is the untared guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
@@ -11005,6 +11050,9 @@ mod tests {
     fn a_heavy_reading_after_the_window_does_not_trip_the_guard() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        // Reporting before the shot, as a live scale does: a first reading
+        // mid-shot is the untared guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
@@ -11232,6 +11280,9 @@ mod tests {
         core.reset();
         assert!(core.scale_capabilities().is_some());
         core.set_test_profile_yield(Some(30.0));
+        // Reporting before the shot: a first reading mid-shot is the untared
+        // guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);

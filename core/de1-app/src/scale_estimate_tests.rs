@@ -1324,3 +1324,107 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
         assert!((33.0..39.0).contains(&cup), "{zero}: a true {cup} g");
     }
 }
+
+/// #711 (a): on a scale reading every 1.2 s the gate opens once the cup holds
+/// 5 g and flows, by about 10 g. The 30 ml of headspace gives the flow
+/// estimate's window ten readings of 0 g first, which held its slope at 0 and
+/// the gate shut until about 16 g (§3.5's F1).
+#[test]
+fn a_slow_scales_gate_opens_on_time() {
+    let mut core = espresso(36.0);
+    let mut pour = Pour::from(100, 30.0);
+    let slow = |t: u64, cup: f32| Step {
+        sample: true,
+        reading: t.is_multiple_of(1_200).then_some(cup),
+    };
+    let mut opened_at_g = None;
+    while opened_at_g.is_none() && pour.t < 20_000 {
+        let until = pour.t + 100;
+        assert_eq!(run(&mut core, &mut pour, until, slow), None);
+        if matches!(core.session.map(|s| s.baseline), Some(Baseline::Trusted(_))) {
+            opened_at_g = Some(pour.cup_g());
+        }
+    }
+    let cup = opened_at_g.expect("the gate opens");
+    assert!(cup <= 11.0, "opened at a true {cup} g");
+}
+
+/// #711 (c): before the gate, a scale back from a 1.5 s gap with 40 g on a
+/// cup that holds 7 g of the 7.5 ml poured. No pour makes that step, nor puts
+/// that much in the cup: a disturbance, so `Blind`, and the backstop ends the
+/// shot. With headspace, the same 40 g fits what the pour could have put in
+/// the cup, and reads as coffee: §3.5's known limit.
+#[test]
+fn a_return_no_pour_could_make_leaves_the_shot_blind() {
+    let mut core = espresso(36.0);
+    let mut pour = Pour::from(100, 0.0);
+    let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
+        sample: true,
+        reading: match t {
+            ..1_500 => Some(cup),
+            1_500..3_000 => None,
+            _ => Some(cup + 40.0),
+        },
+    });
+    let (reason, cup) = stop.expect("the backstop");
+    assert_eq!(reason, StopReason::Volume, "a true {cup} g");
+    assert!(core.pour_ml() >= 114.0);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+}
+
+/// #711 (b): auto-tare off and no scale when the shot opens. The scale that
+/// connects in preheat reads 8 g: whatever is on it can't be told from
+/// coffee, so the weight stop is off for the shot, as at an open.
+#[test]
+fn a_scale_connected_after_an_auto_tare_off_open_is_checked() {
+    let mut core = CremaCore::new();
+    core.set_auto_tare(false);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 100);
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.on_notification(Source::ScaleWeight, &bookoo(8.0), 300);
+    assert_eq!(
+        core.session.map(|s| s.baseline),
+        Some(Baseline::Refused {
+            why: Blocked::ScaleNotTared,
+            last: None
+        })
+    );
+    // One that reads 0 takes the user's zero.
+    let mut core = CremaCore::new();
+    core.set_auto_tare(false);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 100);
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 300);
+    assert_eq!(core.session.map(|s| s.baseline), Some(Baseline::Tared));
+}
+
+/// #711 (e): a scale connected before the shot but silent through its start,
+/// so the shot-start tare never reaches it. Its first reading comes 3.5 s into
+/// the flow, past the untared guard's 3 s window, with 31 g on the cup: over
+/// the target, so the guard judges it as for a scale arriving mid-shot. It
+/// never settles on a filling cup, and the weight stop is off for the shot.
+#[test]
+fn a_scales_first_reading_mid_shot_meets_the_untared_guard() {
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 200);
+    let mut pour = Pour::from(200, 0.0);
+    let stop = run(&mut core, &mut pour, 30_000, |t, cup| Step {
+        sample: true,
+        reading: (t >= 3_700).then_some(cup + 31.0),
+    });
+    assert!(
+        !matches!(
+            stop,
+            Some((StopReason::Weight | StopReason::EstimatedWeight, _))
+        ),
+        "{stop:?}"
+    );
+    assert_eq!(core.weight_stop_blocked_by(), Some("untared-cup"));
+}

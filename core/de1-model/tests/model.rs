@@ -1876,15 +1876,16 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 /// readings before the bump does, since some of it no invariant judges
 /// (REVIEW-553 S1):
 /// - 0 ms: the limit. The CI case's 6 g happens to return on the band's
-///   edge, so with `BAND_AMBIGUITY_G` the oracle now counts it unseen and
-///   I13 skips it; an 8 g bump, past the band, still fails I13 at a true
-///   26.8 g, which is why the generator keeps the shape out.
-/// - 100 ms to 1 s: the core's gate is still shut (on a 1.2 s scale it opens
-///   only at about 16 g, §3.5's F1), so the bump refuses weight before the
-///   gate, the session goes `Blind`, and the 114 ml backstop ends the shot at
-///   a true 63.6 g. Not early, so I13 holds; late, but I22 skips a bumped
-///   scale, so nothing else judges it.
-/// - 1.1 s and more: the gate has opened, and the estimate stops at 34.8 g.
+///   edge, so with `BAND_AMBIGUITY_G` the oracle counts it unseen and I13
+///   skips it: the estimate stops at a true 28.8 g. An 8 g bump, past the
+///   band, failed I13 at a true 26.8 g while the core's gate opened late on a
+///   1.2 s scale (§3.5's F1); since #711 the gate opens on time, the
+///   returning check refuses the 8 g, and the estimate stops at 36 g.
+/// - 100 ms to 1 s: the same. Before #711 the gate was still shut, the bump
+///   refused weight before it, and the 114 ml backstop ended the shot at a
+///   true 63.6 g; now the gate is open, and the estimate stops at 34.8 to
+///   35.6 g.
+/// - 1.1 s and more: the estimate stops at 34.8 g, as before.
 ///
 /// A core change that moves any of these shows here.
 #[test]
@@ -1937,34 +1938,14 @@ fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
     assert!((28.0..=29.5).contains(&grams), "{grams} g");
     assert_eq!(ci.coverage.unseen_loads, 1);
     assert!(ci.violations.is_empty(), "{:?}", ci.violations);
-    // Past the band: the known limit, judged.
-    let limit = run(&case(None, 8.0));
-    let (reason, grams) = one_stop(&limit);
+    // Past the band: the returning check's, with the gate open on time.
+    let past = run(&case(None, 8.0));
+    let (reason, grams) = one_stop(&past);
     assert_eq!(reason, StopReason::EstimatedWeight);
-    assert!((26.0..=27.5).contains(&grams), "{grams} g");
-    assert_eq!(limit.violations.len(), 1, "{:?}", limit.violations);
-    assert_eq!(
-        limit.violations[0].invariant,
-        Invariant::I13,
-        "the known limit (if it now holds, the generator rule can go)"
-    );
+    assert!((35.0..=37.0).contains(&grams), "{grams} g");
+    assert!(past.violations.is_empty(), "{:?}", past.violations);
 
-    for gap_ms in [100, 500, 1_000] {
-        let world = run(&case(Some(gap_ms), 6.0));
-        let (reason, grams) = one_stop(&world);
-        assert_eq!(
-            reason,
-            StopReason::Volume,
-            "{gap_ms} ms: the backstop, the gate still shut"
-        );
-        assert!((63.0..=64.5).contains(&grams), "{gap_ms} ms: {grams} g");
-        assert!(
-            world.violations.is_empty(),
-            "{gap_ms} ms: {:?}",
-            world.violations
-        );
-    }
-    for gap_ms in [1_100, 2_000] {
+    for gap_ms in [100, 500, 1_000, 1_100, 2_000] {
         let world = run(&case(Some(gap_ms), 6.0));
         let (reason, grams) = one_stop(&world);
         assert_eq!(
@@ -1972,7 +1953,7 @@ fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
             StopReason::EstimatedWeight,
             "{gap_ms} ms: the estimate, the gate open"
         );
-        assert!((34.0..=35.5).contains(&grams), "{gap_ms} ms: {grams} g");
+        assert!((34.0..=36.0).contains(&grams), "{gap_ms} ms: {grams} g");
         assert!(
             world.violations.is_empty(),
             "{gap_ms} ms: {:?}",
@@ -2193,6 +2174,207 @@ fn a_light_load_on_the_empty_cup_moves_the_zero() {
                 "{rezero:?}: stopped at a true {grams} g"
             );
         }
+    }
+}
+
+/// A case for #711's regressions: no preinfusion, no ending, 200 ms tares.
+fn case_711(
+    heating_ms: u64,
+    headspace_ml: f32,
+    pace: Option<Pace>,
+    untared_cup_g: Option<f32>,
+    ops: Vec<Op>,
+) -> Case {
+    Case {
+        params: De1Params {
+            preinfusion: false,
+            ending: Ending::None,
+            idle_ignored: 0,
+            two_tap_steam: false,
+            unknown_pour: false,
+            heating_ms,
+        },
+        headspace_ml,
+        lane_timeout_ms: 5_000,
+        read_only: false,
+        pre_flush: false,
+        pace,
+        untared_cup_g,
+        tare_latency_ms: 200,
+        ops,
+    }
+}
+
+/// #711 (a), from the model (seed `cc 58cee20c…`; on main too). A scale
+/// reading every 1.2 s stalls at a true 10.8 g, and a 7 g load lands before
+/// its next reading. The core's gate hadn't opened: its flow estimate spans
+/// 15 readings, 18 s on this scale, and the zeros before the pour held it at
+/// 0 (§3.5's F1). `Tared` has no returning check, so the load read as coffee
+/// and the weight stop fired at a true 28.0 g of 36. The gate now reads the
+/// flow over the last 3 s, opens at 8.4 g, and the returning check refuses
+/// the load: the estimate finishes.
+#[test]
+fn a_load_in_a_slow_scales_gap_meets_the_returning_check() {
+    let pace = Pace {
+        mode: ScaleMode::Sparse { every_ms: 1_200 },
+        stall_at_g: None,
+    };
+    let world = run(&case_711(
+        1_000,
+        50.0,
+        Some(pace),
+        None,
+        vec![
+            Op::AppStart { yield_g: 36.0 },
+            Op::Advance { ms: 33_600 },
+            Op::Scale(ScaleMode::Stall),
+            Op::Advance { ms: 100 },
+            Op::Scale(ScaleMode::StepUp { grams: 7.0 }),
+            Op::Advance { ms: 100 },
+        ],
+    ));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let (reason, grams) = world.stops[0];
+    assert_eq!(reason, StopReason::EstimatedWeight, "a true {grams} g");
+    assert!((33.0..40.0).contains(&grams), "stopped at a true {grams} g");
+}
+
+/// #711 (b), from the model (seed `cc 4d1c11e4…`; on main too). Auto-tare
+/// off, and the core attaches while the espresso heats: the session opens
+/// before the scale connects, and with no scale the user's zero stood. The
+/// scale's first reading was an 8 g bump, which was never checked against
+/// that zero; the step detector then took the bump's lift and a 6 g load set
+/// down for coffee, and the weight stop fired at a true 27.0 g of 36. A scale
+/// that connects after the open now has its first reading checked as at the
+/// open: over 5 g, weight is off for the session, and the backstop ends it.
+#[test]
+fn a_scale_connected_after_an_auto_tare_off_open_is_checked() {
+    let world = run(&case_711(
+        1_000,
+        50.0,
+        None,
+        None,
+        vec![
+            Op::SetAutoTare(false),
+            Op::GroupHead(MachineState::Espresso),
+            Op::Attach,
+            Op::Scale(ScaleMode::Bump {
+                grams: 8.0,
+                ms: 1_800,
+            }),
+            Op::Advance { ms: 2_400 },
+            Op::Scale(ScaleMode::StepUp { grams: 6.0 }),
+            Op::Advance { ms: 100 },
+        ],
+    ));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let (reason, grams) = world.stops[0];
+    assert_eq!(reason, StopReason::Volume, "a true {grams} g");
+}
+
+/// #711 (c), from the model (seed `cc 5672a23f…`; on main too, shrunk by
+/// hand). DE1 samples stop for 8.6 s from 3 s into the pour, so the gate can't
+/// pair a `last` and the session stays `Tared`. The scale stalls at a true
+/// 14 g and comes back 1.3 s later with 87 g on the cup, which read as coffee:
+/// the weight stop fired at a true 15.8 g of 36. A return the returning check
+/// can't judge now gets the step band across the gap, and one past both it
+/// and what the poured water can put in the cup is a disturbance: `Blind`,
+/// and the backstop ends the shot.
+#[test]
+fn a_return_no_pour_could_make_is_a_disturbance_before_the_gate() {
+    let world = run(&case_711(
+        1_000,
+        0.0,
+        None,
+        None,
+        vec![
+            Op::GroupHead(MachineState::Espresso),
+            Op::Advance { ms: 3_000 },
+            Op::MuteSamples { ms: 8_600 },
+            Op::Advance { ms: 5_000 },
+            Op::Scale(ScaleMode::Stall),
+            Op::Advance { ms: 1_300 },
+            Op::Scale(ScaleMode::StepUp { grams: 87.0 }),
+            Op::Advance { ms: 100 },
+        ],
+    ));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let (reason, grams) = world.stops[0];
+    assert_eq!(reason, StopReason::Volume, "a true {grams} g");
+}
+
+/// #711 (d), from the model (seed `cc c8793f63…`; on main too, shrunk by
+/// hand). A pulsing scale reads 0 g while the cup fills, so the session stays
+/// `Tared`, then comes back with 165 g on the cup. The spike gate let the
+/// plateau through on its third reading, unjudged, and the weight stop fired
+/// at a true 23.4 g of 36. Now the plateau is a step past the band and past
+/// what the pour can put in the cup: `Blind`, and the backstop.
+#[test]
+fn a_plateau_after_a_scale_that_read_zero_is_a_disturbance() {
+    let pace = Pace {
+        mode: ScaleMode::Pulse {
+            on_ms: 900,
+            off_ms: 1_100,
+        },
+        stall_at_g: Some(14.0),
+    };
+    let world = run(&case_711(
+        6_000,
+        50.0,
+        Some(pace),
+        Some(30.0),
+        vec![
+            Op::GroupHead(MachineState::Espresso),
+            Op::AppStart { yield_g: 36.0 },
+            Op::Scale(ScaleMode::TransientZero),
+            Op::Advance { ms: 42_900 },
+            Op::Scale(ScaleMode::Healthy),
+            Op::Scale(ScaleMode::StepUp { grams: 165.0 }),
+        ],
+    ));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let (reason, grams) = world.stops[0];
+    assert_eq!(reason, StopReason::Volume, "a true {grams} g");
+}
+
+/// #711 (e), from #715's review (seed `cc f1ddce4b…`; on main too). A scale
+/// connects and stalls before the shot, so the shot-start tare never reaches
+/// it, and its wait times out with no readings. The scale's first reading
+/// comes 3.5 s into the flow with 31 g on the cup, just after the untared
+/// guard's 3 s window closed, and read as coffee: a weight stop at a true
+/// 9.6 g of 36. A scale's first reading since it connected now meets the
+/// guard as one arriving mid-shot does, so a reading over the target settles
+/// or turns the weight stop off. The same with the link dead by then.
+#[test]
+fn a_scales_first_reading_mid_shot_meets_the_untared_guard() {
+    for silent_ms in [4_400, 8_400] {
+        let world = run(&case_711(
+            1_000,
+            0.0,
+            None,
+            None,
+            vec![
+                Op::ScaleDisconnect,
+                Op::ScaleConnect,
+                Op::Scale(ScaleMode::Stall),
+                Op::GroupHead(MachineState::Espresso),
+                Op::Advance { ms: silent_ms },
+                Op::Scale(ScaleMode::StepUp { grams: 31.0 }),
+                Op::Advance { ms: 100 },
+            ],
+        ));
+        assert!(
+            world.violations.is_empty(),
+            "{silent_ms} ms: {:?}",
+            world.violations
+        );
+        assert!(
+            world.stops.iter().all(|&(reason, grams)| {
+                !matches!(reason, StopReason::Weight | StopReason::EstimatedWeight) || grams >= 33.0
+            }),
+            "{silent_ms} ms: {:?}",
+            world.stops
+        );
     }
 }
 

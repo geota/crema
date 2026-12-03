@@ -134,6 +134,33 @@ impl FlowEstimator {
         Some(Duration::from_millis(gaps[gaps.len() / 2]))
     }
 
+    /// The Theil–Sen flow over the window's readings no older than `span`
+    /// before the newest, g/s, whichever algorithm the estimator runs. `None`
+    /// under two such readings. The window holds a fixed count of readings, so
+    /// on a slow scale it spans far longer than on a 10 Hz one; this bounds it
+    /// in time.
+    #[must_use]
+    pub fn flow_within(&self, span: Duration) -> Option<f32> {
+        let newest = self.samples.back()?.0;
+        let from = newest.saturating_sub(u64::try_from(span.as_millis()).unwrap_or(u64::MAX));
+        let points: Vec<(u64, f32)> = self
+            .samples
+            .iter()
+            .copied()
+            .filter(|&(t, _)| t >= from)
+            .collect();
+        let mut slopes = Vec::new();
+        for (i, a) in points.iter().enumerate() {
+            for b in &points[i + 1..] {
+                let dt_s = (b.0 - a.0) as f64 / 1000.0;
+                if dt_s > 0.0 {
+                    slopes.push((f64::from(b.1 - a.1) / dt_s) as f32);
+                }
+            }
+        }
+        median(&slopes)
+    }
+
     /// The sample `back` positions before the newest (`back == 0` is newest).
     ///
     /// Callers must ensure `back` is within the current sample count.
@@ -261,6 +288,34 @@ mod tests {
             estimate = estimator.update(k as f32, ms(k * 100));
         }
         estimate
+    }
+
+    /// On a scale reading every 1.2 s, the window's 15 readings span 18 s, and
+    /// the zeros before the pour hold the median slope at 0 well into it. The
+    /// flow over the last 3 s follows the pour (#711).
+    #[test]
+    fn the_flow_within_a_span_follows_a_slow_scale() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+        let mut estimate = None;
+        for k in 0..15u64 {
+            let grams = if k < 11 { 0.0 } else { (k - 10) as f32 * 2.4 };
+            estimate = Some(estimator.update(grams, ms(k * 1_200)));
+        }
+        assert_eq!(estimate.map(|e| e.flow), Some(0.0));
+        let flow = estimator.flow_within(ms(3_000)).expect("three readings");
+        assert!((flow - 2.0).abs() < 0.01, "{flow} g/s");
+        assert_eq!(
+            FlowEstimator::new(FlowAlgorithm::TheilSen).flow_within(ms(3_000)),
+            None
+        );
+    }
+
+    /// At 10 Hz the window is shorter than the span: the same flow.
+    #[test]
+    fn the_flow_within_a_long_span_is_the_estimate() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+        let estimate = feed_clean_ramp(&mut estimator, 30);
+        assert_eq!(estimator.flow_within(ms(3_000)), Some(estimate.flow));
     }
 
     /// Feed a 15-sample 10 g/s ramp with a 1000 g spike at sample 12.
