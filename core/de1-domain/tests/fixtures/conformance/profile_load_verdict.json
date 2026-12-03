@@ -1,0 +1,57 @@
+{
+  "fn": "profile_load_verdict",
+  "cases": [
+    {
+      "name": "idle: loads",
+      "input": {
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": true,
+        "message": null
+      }
+    },
+    {
+      "name": "shot: refused with the lock's note",
+      "input": {
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": false,
+        "message": "Finish the current shot first"
+      }
+    },
+    {
+      "name": "guided brew: refused with the lock's note",
+      "input": {
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "message": "Finish the current brew first"
+      }
+    },
+    {
+      "name": "shot and guided brew: refused with the lock's note",
+      "input": {
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "message": "Finish the current brew first"
+      }
+    }
+  ]
+}

@@ -354,9 +354,9 @@ fun PhoneBrewScreen(
             items = buildList {
                 add(SheetItem("pencil-simple", "Edit profile") {
                     when {
-                        active == null -> vm.startNewProfile()
-                        active.source == "custom" -> vm.startEditProfile(active.id)
-                        else -> vm.duplicateProfile(active.id)
+                        active == null -> vm.startNewProfile(coffee.crema.core.SaveOrigin.Brew)
+                        active.source == "custom" -> vm.startEditProfile(active.id, coffee.crema.core.SaveOrigin.Brew)
+                        else -> vm.duplicateProfile(active.id, coffee.crema.core.SaveOrigin.Brew)
                     }
                     onNav("profile-edit")
                 })

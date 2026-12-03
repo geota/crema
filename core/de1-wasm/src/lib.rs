@@ -415,6 +415,20 @@ pub fn default_refill_point_mm() -> f32 {
     de1_domain::DEFAULT_REFILL_POINT_MM
 }
 
+/// The idle minutes before steam eco mode lowers the steam heater, for the
+/// setting's text. See `de1_domain::steam_eco_delay_minutes`.
+#[wasm_bindgen(js_name = steamEcoDelayMinutes)]
+pub fn steam_eco_delay_minutes() -> u32 {
+    de1_domain::steam_eco_delay_minutes()
+}
+
+/// The steam heater's eco-mode idle temperature, °C, for the setting's text.
+/// See `de1_domain::STEAM_ECO_TEMPERATURE_C`.
+#[wasm_bindgen(js_name = steamEcoTemperatureC)]
+pub fn steam_eco_temperature_c() -> f32 {
+    de1_domain::STEAM_ECO_TEMPERATURE_C
+}
+
 /// The water constants the settings UI needs (`WaterConstants` JSON): the
 /// tank-full ml, the low-water default, the refill-point default and range.
 /// See `de1_domain::water_constants`.
@@ -875,6 +889,28 @@ pub fn new_bag_grind_row_json(input_json: &str) -> Result<String, String> {
     de1_domain::new_bag_grind_row_json(input_json)
 }
 
+/// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
+/// (`origin`, `lock`, both required) in, a `SaveLoadPlan` JSON out. See
+/// `de1_domain::save_load_plan`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `origin` or `lock`.
+#[wasm_bindgen(js_name = saveLoadPlanJson)]
+pub fn save_load_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::save_load_plan_json(input_json)
+}
+
+/// Whether an explicit profile load goes ahead (#650): a `ProfileLoadInput`
+/// JSON (`lock`, required) in, a `ProfileLoadVerdict` JSON out. See
+/// `de1_domain::profile_load_verdict`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `lock`.
+#[wasm_bindgen(js_name = profileLoadVerdictJson)]
+pub fn profile_load_verdict_json(input_json: &str) -> Result<String, String> {
+    de1_domain::profile_load_verdict_json(input_json)
+}
+
 /// Quick Controls' Save plan (REVIEW-CORE M2). See
 /// `de1_domain::quick_save_plan`.
 ///
@@ -1211,6 +1247,20 @@ pub fn grind_chips_json(
 #[wasm_bindgen(js_name = resetSettingsJson)]
 pub fn reset_settings_json(current_json: &str, line_frequency_hz: f32) -> String {
     de1_domain::app_settings::reset_settings_json(current_json, line_frequency_hz)
+}
+
+/// What importing a de1app `settings.tdb` would change (#656): the file's text
+/// and the current `CommonSettings` JSON in, a `SettingsImportPlan` JSON out.
+/// See `de1_domain::settings_import_plan`.
+///
+/// # Errors
+/// Throws "This isn't a de1app settings.tdb file." when the file doesn't parse.
+#[wasm_bindgen(js_name = planSettingsTdbImport)]
+pub fn plan_settings_tdb_import(
+    content: &str,
+    current_common_json: &str,
+) -> Result<String, String> {
+    de1_domain::plan_settings_tdb_import(content, current_common_json)
 }
 
 /// Resolve the Brew screen's service-mode display targets (steam /
@@ -4673,6 +4723,15 @@ impl CremaBridge {
     /// [`de1_app::CremaCore::hot_water_target_json`].
     pub fn hot_water_target_json(&self) -> String {
         self.state().core.hot_water_target_json()
+    }
+
+    /// How long steam has flowed in the open steam session at `now_ms`
+    /// (`performance.now()`), ms — the live steam clock; `undefined` with no
+    /// session. See [`de1_app::CremaCore::steam_steaming_elapsed_ms`].
+    pub fn steam_steaming_elapsed_ms(&self, now_ms: f64) -> Option<u32> {
+        self.state()
+            .core
+            .steam_steaming_elapsed_ms(f64_to_elapsed(now_ms))
     }
 
     /// Enable or disable steam eco mode (the legacy `eco_steam` setting).

@@ -32,7 +32,7 @@ class EditorBrewTempRangeTest {
         val vm = VmHarness.build(store)
         VmHarness.idle()
         VmHarness.awaitStartupLoaded(vm)
-        vm.startNewProfile()
+        vm.startNewProfile(coffee.crema.core.SaveOrigin.Library)
         VmHarness.idle()
         val draft = assertNotNull(vm.ui.value.draftProfile)
         val segs = draft.segments.map { it.toEdit(draft.brewTemp) }

@@ -11,7 +11,10 @@
  *  - The recipe dials (dose, yield, brew temp, pre-infusion) differ from the
  *    active profile → a **custom** profile is updated in place (Undo in the
  *    message, and "Save as new…" beside Save); a **built-in** is read-only,
- *    so it is copied under a name the user gives, and the copy made active.
+ *    so it is copied under a name the user gives. The copy is made active
+ *    unless a shot or a guided brew holds the pick (the core's
+ *    `activateCopy`, #611): then it is saved, and the message offers "Load
+ *    now".
  *  - Nothing differs → Save is off. With no profile, Save still saves the
  *    grind.
  *
@@ -34,6 +37,7 @@ import {
 	QuickSaveProfileKind,
 	QuickSaveProfileWrite,
 	QuickSaveUndoOutcome,
+	type BrewPickLockInput,
 	type QuickSavePlan as CorePlan,
 	type QuickSaveUndo as CoreUndo,
 	type QuickSaveUndoPlan
@@ -56,7 +60,8 @@ export type QuickSavePlan = Omit<CorePlan, 'grind'> & {
  * (`brewGrind` as text, `null` = not set), the active `profile` and its
  * `overrides` — normalized by the core's lifecycle rule
  * (`normalizeBrewOverrides`), so a dial back at the profile's own value is
- * no change. No grind on Brew is no grind change either.
+ * no change. No grind on Brew is no grind change either. `lock` is what runs
+ * now (`currentPickLockInput`): it decides whether a copy is made active.
  */
 export function quickSavePlan(input: {
 	bean: Bean | null;
@@ -64,8 +69,9 @@ export function quickSavePlan(input: {
 	brewGrind: string | null;
 	profile: CremaProfile | null;
 	overrides: ProfileFingerprintOverrides;
+	lock: BrewPickLockInput;
 }): QuickSavePlan {
-	const { bean, grinder, brewGrind, profile } = input;
+	const { bean, grinder, brewGrind, profile, lock } = input;
 	const core = JSON.parse(
 		quickSavePlanJson(
 			JSON.stringify({
@@ -79,7 +85,8 @@ export function quickSavePlan(input: {
 							kind: profile.source === 'custom' ? QuickSaveProfileKind.Custom : QuickSaveProfileKind.Builtin
 						}
 					: undefined,
-				recipeOverrides: profile ? input.overrides : {}
+				recipeOverrides: profile ? input.overrides : {},
+				lock
 			})
 		)
 	) as CorePlan;
@@ -117,12 +124,14 @@ export interface QuickSaveResult {
 	readonly message: string;
 	/** Set for an in-place profile update: the message offers Undo. */
 	readonly undo: QuickSaveUndo | null;
+	/** Set for a copy the lock held back: the message offers "Load now" for it. */
+	readonly loadNow: { readonly profileId: string } | null;
 }
 
 /**
  * Run Save for `plan`. The recipe goes to the active `profile`: in place for
  * a custom one unless `asNew`; a built-in, or `asNew`, becomes a copy named
- * `copyName`, made active. A copy without a name writes nothing (the prompt
+ * `copyName`, made active when the plan's `activateCopy` says so. A copy without a name writes nothing (the prompt
  * asks first), nor does a plan with nothing to save: `null`.
  */
 export function runQuickSave(
@@ -148,6 +157,7 @@ export function runQuickSave(
 
 	const parts: string[] = [];
 	let undo: QuickSaveUndo | null = null;
+	let loadNow: QuickSaveResult['loadNow'] = null;
 	if (baked && profile) {
 		if (copying) {
 			const copy: CremaProfile = {
@@ -159,8 +169,13 @@ export function runQuickSave(
 				lastUsed: null
 			};
 			deps.profiles.save(copy);
-			deps.profiles.setActive(copy.id);
-			parts.push(`Saved “${name}”`);
+			if (plan.activateCopy) {
+				deps.profiles.setActive(copy.id);
+				parts.push(`Saved “${name}”`);
+			} else {
+				loadNow = { profileId: copy.id };
+				parts.push(`Saved “${name}”`);
+			}
 		} else {
 			deps.profiles.save(baked);
 			undo = {
@@ -201,7 +216,9 @@ export function runQuickSave(
 		}
 	}
 	if (parts.length === 0) return null;
-	return { message: parts.join(' · '), undo };
+	// Why the copy wasn't loaded, last: "Saved “X” · grind … · Finish the current shot first".
+	if (loadNow && plan.copyLoadNote) parts.push(plan.copyLoadNote);
+	return { message: parts.join(' · '), undo, loadNow };
 }
 
 /**

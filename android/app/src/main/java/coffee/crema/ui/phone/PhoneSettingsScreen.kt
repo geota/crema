@@ -9,6 +9,7 @@ import coffee.crema.ui.RelayPairingRows
 import coffee.crema.ui.maintenanceRunText
 import coffee.crema.ui.maintenanceRunAllowed
 import coffee.crema.ui.fmt
+import coffee.crema.ui.steamEcoSub
 import coffee.crema.ui.relativeAgo
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -187,7 +188,7 @@ fun PhoneSettingsScreen(
                             volumeUnit = ui.volumeUnit,
                             waterLevelUnit = ui.waterLevelUnit,
                         )
-                        "sharing" -> SharingSection(vm, ui.let { it }, confirm.launchSave, confirm.launchSaveFile, confirm.launchRestore, onResync = { confirm.pendingResync = true })
+                        "sharing" -> SharingSection(vm, ui.let { it }, confirm.launchSave, confirm.launchSaveFile, confirm.launchRestore, confirm.launchDe1appImport, onResync = { confirm.pendingResync = true })
                         "calibration" -> CalibrationSection(
                             vm, ui.let { it }, connected,
                             tempOffset, { tempOffset = it },
@@ -596,7 +597,7 @@ private fun BrewDefaultsSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiSta
         }
         CremaSettingsRow("Group flush after steam", "Rinse the group head after steaming — keeps the brew path fresh if you steam before the shot. The wand's own quick purge is the machine's — see two-tap steam stop.", gate = ui.gate(Setting.STEAM_PURGE)) { CremaSwitch(ui.steamPurge, vm::setSteamPurge) }
         CremaSettingsRow("Two-tap steam stop", "First stop tap ends steaming without the wand's auto-purge; tap again to purge. Written to the machine.", gate = ui.gate(Setting.STEAM_TWO_TAP)) { CremaSwitch(ui.steamTwoTap, vm::setSteamTwoTap) }
-        CremaSettingsRow("Steam eco", "Idle the steam boiler cooler between sessions to save power.", last = true, gate = ui.gate(Setting.STEAM_ECO)) { CremaSwitch(ui.steamEco, vm::setSteamEco) }
+        CremaSettingsRow("Steam eco", steamEcoSub(ui.tempUnit), last = true, gate = ui.gate(Setting.STEAM_ECO)) { CremaSwitch(ui.steamEco, vm::setSteamEco) }
     }
 }
 
@@ -906,6 +907,7 @@ private fun SharingSection(
     launchSave: (String, String?) -> Unit,
     launchSaveFile: (String, java.io.File?) -> Unit,
     launchRestore: (MainViewModel.RestoreMode) -> Unit,
+    launchDe1appImport: () -> Unit,
     onResync: () -> Unit,
 ) {
     val vz = ui.visualizer
@@ -1092,9 +1094,10 @@ private fun SharingSection(
         CremaSettingsRow("Restore — merge", coffee.crema.ui.MERGE_RULE) {
             CremaButton(onClick = { launchRestore(MainViewModel.RestoreMode.MERGE) }, variant = CremaButtonVariant.Outlined, icon = "upload-simple", label = "Merge")
         }
-        CremaSettingsRow("Restore — replace", "Wipe this device, then restore fully from a backup. Can't be undone.", last = true) {
+        CremaSettingsRow("Restore — replace", "Wipe this device, then restore fully from a backup. Can't be undone.") {
             CremaButton(onClick = { launchRestore(MainViewModel.RestoreMode.WIPE) }, variant = CremaButtonVariant.Outlined, icon = "trash", label = "Replace")
         }
+        coffee.crema.ui.screens.De1appImportRow(ui, launchDe1appImport)
     }
     val ds = ui.drive
     SettingsGroup("Google Drive") {

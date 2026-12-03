@@ -30,6 +30,9 @@
 	} from '#lib/capture/limit.js';
 	import { capturesOverLimit, pruneCaptures } from '#lib/capture/prune.js';
 	import { getHistoryReads, liveCount, liveRows } from '#lib/history/reads.svelte.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
+	import { applyDe1appImport, reviewDe1appImport } from '#lib/settings/de1app-import.js';
+	import { toast } from '#lib/components/shared/toast.svelte.js';
 
 	const history = getHistoryStore();
 	const reads = getHistoryReads();
@@ -229,6 +232,41 @@
 		return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 	}
 
+	/**
+	 * Import de1app settings (#656): the core plans what changes, the dialog
+	 * lists it, and only a confirm saves it.
+	 */
+	let de1appInput = $state<HTMLInputElement | null>(null);
+	let de1appNote = $state<string | null>(null);
+	let de1appBusy = $state(false);
+	async function onDe1appFile(e: Event): Promise<void> {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file || de1appBusy) return;
+		de1appBusy = true;
+		try {
+			const settings = getSettingsStore();
+			const review = reviewDe1appImport(await file.text(), settings);
+			if (review.kind !== 'changes') {
+				de1appNote = review.message;
+				return;
+			}
+			de1appNote = null;
+			const ok = await confirmDialog({
+				title: review.title,
+				message: review.message,
+				confirmLabel: review.confirmLabel
+			});
+			if (!ok) return;
+			toast.success(applyDe1appImport(review.plan, settings));
+		} catch (err) {
+			de1appNote = err instanceof Error ? err.message : String(err);
+		} finally {
+			de1appBusy = false;
+		}
+	}
+
 	const options = CAPTURE_KEEP_CHOICES.map((c) => ({ value: c, label: captureKeepLabel(c) }));
 
 	/**
@@ -330,6 +368,27 @@
 	<StRow title="Last backup" sub="A backup made on this device, to a file or to Google Drive.">
 		{#snippet control()}
 			<span class="st-storage-value">{last ? new Date(last).toLocaleString() : 'Never'}</span>
+		{/snippet}
+	</StRow>
+	<StRow
+		title="Import de1app settings"
+		sub={de1appNote ??
+			'Bring the schedule, sleep, charging, dose, steam, hot water and flush settings over from a de1app settings.tdb. You see every change before it is saved.'}
+	>
+		{#snippet control()}
+			<StButton
+				label={de1appBusy ? 'Working…' : 'Import…'}
+				disabled={de1appBusy}
+				onClick={() => de1appInput?.click()}
+			/>
+			<input
+				bind:this={de1appInput}
+				type="file"
+				accept=".tdb"
+				aria-label="de1app settings.tdb file"
+				onchange={(e) => void onDe1appFile(e)}
+				style="display: none"
+			/>
 		{/snippet}
 	</StRow>
 </StGroup>

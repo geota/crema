@@ -542,6 +542,13 @@ export interface CremaCore {
 	 */
 	followedGrinderId(): string | null;
 	/**
+	 * How long steam has flowed in the open steam session at `nowMs`
+	 * (`performance.now()`), ms, or `null` with no session. Only the
+	 * `Steaming` and `Pouring` substates count, so warm-up and the puff hold
+	 * the clock. Every steam clock reads this. Synchronous.
+	 */
+	steamSteamingElapsedMs(nowMs: number): number | null;
+	/**
 	 * The shell discarded shot `shotId` (an aborted pull, a cleaning run): the
 	 * grind before it goes back, so the next shot within the window gets it
 	 * (review #554 S2). Synchronous; a no-op for any other shot.
@@ -804,11 +811,10 @@ export interface CremaCore {
 	 */
 	resetScalePeaks(): Promise<void>;
 	/**
-	 * Enable / disable steam eco mode. The DE1 firmware exposes two
-	 * steam profiles — full-power steam (default) and a lower-flow,
-	 * lower-temp variant for cleaner milk texture on small jugs.
-	 * Returns the `CoreOutput` whose commands write the new steam
-	 * settings to the DE1.
+	 * Enable / disable steam eco mode: after the eco delay without
+	 * steaming, the core lowers the idle steam heater to its eco
+	 * temperature, and steaming or app activity restores it. Returns the
+	 * `CoreOutput` whose commands write the new steam settings to the DE1.
 	 */
 	enableSteamEcoMode(enabled: boolean): Promise<CoreOutput>;
 	/**
@@ -1346,6 +1352,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		followedGrinderId() {
 			return bridge.followed_grinder_id() ?? null;
+		},
+		steamSteamingElapsedMs(nowMs) {
+			return bridge.steam_steaming_elapsed_ms(nowMs) ?? null;
 		},
 		releaseShotGrind(shotId) {
 			bridge.release_shot_grind(shotId);

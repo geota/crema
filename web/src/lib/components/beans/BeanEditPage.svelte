@@ -80,8 +80,6 @@
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { DISCARD_CHANGES, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
-	import { guidedBrewRunning } from '#lib/brew/selection.svelte.js';
-	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 
 	let {
 		bean,
@@ -453,15 +451,6 @@
 	const urlErrorId = 'be-url-error';
 
 	/**
-	 * What a bag pick reads (brew modes §4), as on Brew: a shot or a guided
-	 * brew on this device holds the linked profile back.
-	 */
-	const pickBusy = {
-		shotInProgress: () => appCtx().app?.state.current.shotInProgress ?? false,
-		brewInProgress: () => guidedBrewRunning(getGuidedBrewStore().phase)
-	};
-
-	/**
 	 * At Save, after the bag: the Active toggle, if it was flipped here. On
 	 * goes through the normal bag pick (its message and Undo); off clears
 	 * Brew's bag, unless another bag was picked meanwhile.
@@ -469,7 +458,7 @@
 	function saveActive(id: string): void {
 		if (activeDraft === wasActive) return;
 		const activeNow = library.activeBeanId === id;
-		if (activeDraft && !activeNow) void activateBean(id, pickBusy);
+		if (activeDraft && !activeNow) void activateBean(id);
 		else if (!activeDraft && activeNow) library.setActiveBean(null);
 	}
 

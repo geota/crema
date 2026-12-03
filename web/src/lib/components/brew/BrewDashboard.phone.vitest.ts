@@ -43,6 +43,7 @@ describe('BrewDashboard at phone width', () => {
 					state: getCremaUiState(),
 					requestMachineState,
 					setBrewParamsSnapshot: vi.fn(),
+					steamSteamingElapsedMs: () => 0,
 					startShot,
 					stopShot
 				} as unknown as CremaApp)

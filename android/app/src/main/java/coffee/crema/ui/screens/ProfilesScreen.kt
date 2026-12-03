@@ -216,13 +216,13 @@ fun ProfilesScreen(
                     Spacer(Modifier.width(4.dp))
                     CremaIconButton("download-simple", { launchSave("crema-profiles.jsonl", vm.allProfilesFile()) }, tone = CremaIconTone.Tonal)
                     Spacer(Modifier.width(4.dp))
-                    CremaIconButton("plus", { vm.startNewProfile(); onNav("profile-edit") }, tone = CremaIconTone.Filled)
+                    CremaIconButton("plus", { vm.startNewProfile(coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") }, tone = CremaIconTone.Filled)
                 } else {
                     CremaButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/*", "*/*")) }, variant = CremaButtonVariant.Outlined, icon = "upload-simple", label = "Import")
                     Spacer(Modifier.width(8.dp))
                     CremaButton(onClick = { launchSave("crema-profiles.jsonl", vm.allProfilesFile()) }, variant = CremaButtonVariant.Outlined, icon = "download-simple", label = "Export")
                     Spacer(Modifier.width(8.dp))
-                    CremaButton(onClick = { vm.startNewProfile(); onNav("profile-edit") }, icon = "plus", label = "New profile")
+                    CremaButton(onClick = { vm.startNewProfile(coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") }, icon = "plus", label = "New profile")
                 }
             }
             // Recipes only: the note that says so, and its way out; the
@@ -305,16 +305,16 @@ fun ProfilesScreen(
                         isActive = profile.id == ui.activeProfileId,
                         weightUnit = ui.weightUnit,
                         tempUnit = ui.tempUnit,
-                        onLoad = { vm.setActiveProfile(profile.id) },
+                        onLoad = { vm.loadProfile(profile.id) },
                         onTogglePin = { vm.togglePinProfile(profile.id) },
                         onEdit = {
                             // Custom → edit in place. Built-in → "edit a copy"
                             // (duplicateProfile mints a fresh id, so no list-key
                             // collision with the original built-in).
-                            if (profile.source == "custom") vm.startEditProfile(profile.id) else vm.duplicateProfile(profile.id)
+                            if (profile.source == "custom") vm.startEditProfile(profile.id, coffee.crema.core.SaveOrigin.Library) else vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library)
                             onNav("profile-edit")
                         },
-                        onDuplicate = { vm.duplicateProfile(profile.id); onNav("profile-edit") },
+                        onDuplicate = { vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") },
                         onExport = { vm.exportProfile(profile.id) },
                         onDelete = { vm.deleteProfile(profile.id) },
                         linkedBags = ui.beans.preferringProfileCount(profile.id),

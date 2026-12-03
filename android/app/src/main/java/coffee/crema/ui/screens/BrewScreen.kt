@@ -254,14 +254,14 @@ fun BrewScreen(
                 // Footer/empty-state routes — mirror ProfilesScreen/BeansScreen wiring
                 // (start a fresh editor in the VM, then route to its screen).
                 onOpenProfiles = { onNav(coffee.crema.ui.NavRestore.PROFILES_ALL) },
-                onNewProfile = { vm.startNewProfile(); onNav("profile-edit") },
+                onNewProfile = { vm.startNewProfile(coffee.crema.core.SaveOrigin.Brew); onNav("profile-edit") },
                 // Edit the active profile — custom edits in place, built-in edits a
                 // copy (ProfilesScreen parity); no active profile → start a new one.
                 onEditProfile = {
                     when {
-                        active == null -> vm.startNewProfile()
-                        active.source == "custom" -> vm.startEditProfile(active.id)
-                        else -> vm.duplicateProfile(active.id)
+                        active == null -> vm.startNewProfile(coffee.crema.core.SaveOrigin.Brew)
+                        active.source == "custom" -> vm.startEditProfile(active.id, coffee.crema.core.SaveOrigin.Brew)
+                        else -> vm.duplicateProfile(active.id, coffee.crema.core.SaveOrigin.Brew)
                     }
                     onNav("profile-edit")
                 },
@@ -562,8 +562,11 @@ fun BrewScreen(
                     volumeUnit = ui.volumeUnit,
                     qcFlushTimeS = ui.qcFlushTimeS.toDouble(),
                     qcFlushTempC = ui.qcFlushTempC.toDouble(),
-                    onSelectProfile = vm::setActiveProfile,
+                    // The core's load verdict (#650): refused with the lock's
+                    // note mid-shot, as Brew's picker is; the chips are off too.
+                    onSelectProfile = { vm.loadProfile(it) },
                     onSelectBean = vm::setActiveBean,
+                    profileLock = pickLock?.note,
                     onAdjustBrew = vm::quickAdjustBrew,
                     onResetBrew = vm::resetBrewParams,
                     quickSave = ui.quickSavePlan(),

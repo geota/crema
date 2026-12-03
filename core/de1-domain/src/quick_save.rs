@@ -11,7 +11,9 @@
 //! - **Recipe changed** (a Quick Controls override is stored for the active
 //!   profile) → a **custom** profile is updated in place, with an Undo and
 //!   "Save as new…" beside Save; a **built-in** is read-only, so it is copied
-//!   under a name the user gives, and the copy made active.
+//!   under a name the user gives. The copy is made active unless the pick
+//!   lock holds it back ([`QuickSavePlan::activate_copy`], #611: the core's
+//!   [`crate::save_load_plan`] for Quick Controls).
 //! - **Nothing changed** → Save is off.
 //! - **No profile** → Save saves the grind only.
 //!
@@ -30,9 +32,11 @@ use typeshare::typeshare;
 
 use crate::bag_grind::{BagGrind, saved_grind};
 use crate::bean::Bean;
+use crate::brew_selection::BrewPickLockInput;
 use crate::effective_profile::BrewOverrides;
 use crate::grind_value::{BrewGrindInput, brew_grind_view};
 use crate::grinder::Grinder;
+use crate::load_verdict::{SaveLoadInput, SaveOrigin, save_load_plan};
 
 /// The kind of profile Save would write to.
 #[typeshare]
@@ -79,6 +83,9 @@ pub struct QuickSaveInput {
     /// lifecycle rule (`normalize_brew_overrides`): a dial back at the
     /// profile's own value is no override, so an empty one is no change.
     pub recipe_overrides: BrewOverrides,
+    /// What runs now (a shot, a guided brew here): whether a copy may be made
+    /// active. Required in the shells' types.
+    pub lock: BrewPickLockInput,
 }
 
 /// How Save writes the recipe.
@@ -92,7 +99,7 @@ pub enum QuickSaveProfileWrite {
     /// The custom profile is updated in place; the message offers Undo.
     InPlace,
     /// A built-in is copied under a name the user gives; the copy is made
-    /// active.
+    /// active when [`QuickSavePlan::activate_copy`].
     Copy,
 }
 
@@ -135,6 +142,12 @@ pub struct QuickSavePlan {
     pub includes_grind: bool,
     /// The name a copy's prompt starts from: "‹name› (copy)", or empty.
     pub copy_name_seed: String,
+    /// A copy this Save writes (a built-in's, or "Save as new…") is made the
+    /// active profile. `false` while the pick lock holds (a shot, or a guided
+    /// brew here): the copy is saved, and the message offers "Load now".
+    pub activate_copy: bool,
+    /// The lock's note when it holds the copy back, for the message.
+    pub copy_load_note: Option<String>,
 }
 
 /// The Quick Controls Save plan (REVIEW-CORE M2): see the module docs.
@@ -154,6 +167,10 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
     let writes_recipe = recipe_changed;
     let grind = view.save_grind;
     let enabled = grind.is_some() || writes_recipe;
+    let copy_load = save_load_plan(SaveLoadInput {
+        origin: SaveOrigin::QuickControls,
+        lock: input.lock,
+    });
     let profile_write = match (writes_recipe, profile_kind) {
         (true, QuickSaveProfileKind::Custom) => QuickSaveProfileWrite::InPlace,
         (true, QuickSaveProfileKind::Builtin) => QuickSaveProfileWrite::Copy,
@@ -180,6 +197,8 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
             .filter(|n| !n.is_empty())
             .map(|n| format!("{n} (copy)"))
             .unwrap_or_default(),
+        activate_copy: copy_load.load,
+        copy_load_note: copy_load.note,
     }
 }
 
@@ -417,7 +436,54 @@ mod tests {
             brew_grind: brew_grind.map(str::to_owned),
             profile,
             recipe_overrides: qc,
+            lock: BrewPickLockInput::default(),
         }
+    }
+
+    /// #611: a copy is made active only with no lock; an in-place update never
+    /// changes the active profile, so the lock doesn't touch it.
+    #[test]
+    fn a_copy_is_activated_only_while_nothing_holds_the_pick() {
+        use crate::brew_selection::{LOCK_NOTE_BREW, LOCK_NOTE_SHOT};
+        let at = |shot_running, guided_brew_running, kind| {
+            quick_save_plan(&QuickSaveInput {
+                lock: BrewPickLockInput {
+                    shot_running,
+                    guided_brew_running,
+                },
+                ..input(None, profile(kind), dialled())
+            })
+        };
+        let free = at(false, false, QuickSaveProfileKind::Builtin);
+        assert_eq!(free.profile_write, QuickSaveProfileWrite::Copy);
+        assert!(free.activate_copy);
+        assert_eq!(free.copy_load_note, None);
+
+        let shot = at(true, false, QuickSaveProfileKind::Builtin);
+        assert_eq!(shot.profile_write, QuickSaveProfileWrite::Copy);
+        assert!(shot.enabled && shot.needs_name, "the copy is still saved");
+        assert!(!shot.activate_copy);
+        assert_eq!(shot.copy_load_note.as_deref(), Some(LOCK_NOTE_SHOT));
+
+        let brew = at(false, true, QuickSaveProfileKind::Builtin);
+        assert!(!brew.activate_copy);
+        assert_eq!(brew.copy_load_note.as_deref(), Some(LOCK_NOTE_BREW));
+
+        // "Save as new…" on a custom profile writes a copy under the same rule.
+        let custom = at(true, false, QuickSaveProfileKind::Custom);
+        assert_eq!(custom.profile_write, QuickSaveProfileWrite::InPlace);
+        assert!(custom.offers_save_as_new && !custom.activate_copy);
+        assert!(at(false, false, QuickSaveProfileKind::Custom).activate_copy);
+        // The lock changes nothing else in the plan.
+        let unlocked = at(false, false, QuickSaveProfileKind::Builtin);
+        assert_eq!(
+            QuickSavePlan {
+                activate_copy: true,
+                copy_load_note: None,
+                ..shot
+            },
+            unlocked
+        );
     }
 
     #[test]

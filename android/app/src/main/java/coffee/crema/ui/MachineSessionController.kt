@@ -114,15 +114,18 @@ internal class MachineSessionController(
 
     /** Start the 4 Hz mode-clock ticker when a service mode is running, stop it
      *  when idle. Elapsed is recomputed from the monotonic anchor each tick, so
-     *  tick jitter never accumulates into the readout. */
+     *  tick jitter never accumulates into the readout; steam reads the core's
+     *  flowing-steam count instead ([modeClockMs], #655). */
     private fun updateModeTicker() {
         val active = uiState().modeStartedAtMs != null
         if (active) {
             if (modeTickerJob?.isActive == true) return
             modeTickerJob = scope.launch {
                 while (true) {
-                    val started = uiState().modeStartedAtMs ?: break
-                    updateLive { it.copy(modeElapsedMs = SystemClock.elapsedRealtime() - started) }
+                    val ui = uiState()
+                    val started = ui.modeStartedAtMs ?: break
+                    val elapsed = modeClockMs(ui.machineStateName, started, SystemClock.elapsedRealtime(), bridge)
+                    updateLive { it.copy(modeElapsedMs = elapsed) }
                     delay(250)
                 }
             }
@@ -498,7 +501,8 @@ internal class MachineSessionController(
         lane.on<Event.SteamSessionStarted> { appendLog("Steam session started") }
         lane.on<Event.SteamSessionCompleted> { event ->
             // The post-steam purge is the core's (F16, the `steam_purge` setting).
-            appendLog("Steam session completed: ${event.content.duration}ms")
+            val c = event.content
+            appendLog("Steam session completed: steamed ${c.steaming_duration}ms of ${c.duration}ms")
         }
         lane.on<Event.SteamClogSuspected> { event -> appendLog("Steam clog suspected: ${event.content.reason.string}") }
         lane.on<Event.SteamEcoModeChanged> { event -> appendLog("Steam eco mode: ${event.content.eco}") }

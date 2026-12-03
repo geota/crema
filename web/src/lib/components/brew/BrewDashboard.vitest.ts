@@ -353,3 +353,66 @@ describe('the Grinder block and the unsaved-grind marker', () => {
 		for (const t of getToasts()) dismissToast(t.id);
 	});
 });
+
+/**
+ * #650 review: the Quick Sheet's pinned-profile chips follow the pick lock,
+ * as Brew's picker does. Mid-shot (or while it starts) they are disabled with
+ * the lock's note and a tap changes nothing; idle, a tap loads.
+ */
+describe('Quick Sheet profile chips under the pick lock', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	afterEach(() => {
+		if (component) unmount(component);
+		component = null;
+		document.body.innerHTML = '';
+		getCremaUiState().patch({ shotInProgress: false, shotStarting: false });
+		for (const t of getToasts()) dismissToast(t.id);
+	});
+
+	async function chips(): Promise<{ active: string; other: CremaProfile; chip: HTMLButtonElement }> {
+		const profiles = getProfileStore();
+		await profiles.ensureLoaded();
+		const [a, b] = profiles.all.filter((p) => p.source === 'builtin');
+		for (const p of [a, b]) if (!profiles.get(p.id)?.pinned) profiles.togglePin(p.id);
+		profiles.setActive(a.id);
+		const app = {
+			brewOverridesFor: () => ({}),
+			setBrewOverrides: vi.fn(),
+			state: getCremaUiState()
+		} as unknown as CremaApp;
+		const target = document.body.appendChild(document.createElement('div'));
+		component = mount(WithAppContext, {
+			target,
+			props: { app, component: BrewDashboard, props: { ui: getCremaUiState().current } }
+		});
+		flushSync();
+		await tick();
+		const chip = [...target.querySelectorAll<HTMLButtonElement>('.qsheet .qfstrip-item')].find((el) =>
+			el.textContent?.includes(b.name || 'Untitled profile')
+		);
+		expect(chip, 'the pinned chip').toBeDefined();
+		return { active: a.id, other: b, chip: chip! };
+	}
+
+	it.each([
+		['a shot', { shotInProgress: true }],
+		['a shot starting', { shotStarting: true }]
+	] as const)('during %s a chip is disabled with the lock note and a tap changes nothing', async (_, patch) => {
+		getCremaUiState().patch(patch);
+		const { active, chip } = await chips();
+		expect(chip.disabled).toBe(true);
+		expect(chip.title).toBe('Finish the current shot first');
+		chip.click();
+		flushSync();
+		expect(getProfileStore().activeId).toBe(active);
+	});
+
+	it('with nothing running a chip loads its profile', async () => {
+		const { other, chip } = await chips();
+		expect(chip.disabled).toBe(false);
+		chip.click();
+		flushSync();
+		expect(getProfileStore().activeId).toBe(other.id);
+	});
+});

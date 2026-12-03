@@ -54,6 +54,28 @@ pub const MAX_STEAM_SAMPLES: usize = 36_000;
 /// — the legacy `steam_eco_delay_seconds` default of 600 s (`machine.tcl:34`).
 pub const STEAM_ECO_DELAY: Duration = Duration::from_secs(600);
 
+/// The lower steam target eco mode drops the idle steam heater to, °C — the
+/// legacy `steam_eco_temperature` default (`machine.tcl:33`). The shells show
+/// it in the "Steam eco mode" setting's text.
+pub const STEAM_ECO_TEMPERATURE_C: f32 = 136.0;
+
+/// [`STEAM_ECO_DELAY`] in whole minutes, for the "Steam eco mode" setting's
+/// text.
+#[must_use]
+pub fn steam_eco_delay_minutes() -> u32 {
+    u32::try_from(STEAM_ECO_DELAY.as_secs() / 60).unwrap_or(u32::MAX)
+}
+
+/// Whether steam flows in `substate` of the `Steam` state: `Steaming` or
+/// `Pouring`, as Decenza's `MachineState::isFlowing`
+/// (`src/machine/machinestate.cpp:99-108`). Heating, FinalHeating,
+/// Stabilising, `PausedSteam`, `Puffing`, Ending and unknown substates don't
+/// count, so every steam clock holds through them.
+#[must_use]
+pub fn steam_is_flowing(substate: SubState) -> bool {
+    matches!(substate, SubState::Steaming | SubState::Pouring)
+}
+
 /// Number of recorded samples skipped at the start of a session before clog
 /// analysis — steam pressure is high by design at the start. The legacy
 /// (`machine.tcl:1199`) deletes sample indices `0..=20` — 21 samples (~2.1 s
@@ -115,8 +137,10 @@ pub struct SteamSample {
 /// A completed steam session — its duration and recorded steam telemetry.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SteamRecord {
-    /// Total session duration.
+    /// Total session duration: the whole `Steam` state.
     pub duration: Duration,
+    /// Time steam actually flowed — only the [`steam_is_flowing`] substates.
+    pub steaming_duration: Duration,
     /// Every steam telemetry sample collected during the session, in order.
     pub samples: Vec<SteamSample>,
 }
@@ -181,6 +205,33 @@ pub enum SteamEvent {
 struct SteamInProgress {
     timer: SessionTimer,
     samples: Vec<SteamSample>,
+    /// Flowing time from spans that have ended.
+    steamed: Duration,
+    /// When the current flowing span began, while steam flows.
+    flowing_since: Option<Duration>,
+}
+
+impl SteamInProgress {
+    /// Follow the substate: open a flowing span on entering a flowing
+    /// substate, bank it on leaving one.
+    fn on_substate(&mut self, substate: SubState, now: Duration) {
+        match (self.flowing_since, steam_is_flowing(substate)) {
+            (None, true) => self.flowing_since = Some(now),
+            (Some(since), false) => {
+                self.steamed += now.saturating_sub(since);
+                self.flowing_since = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Flowing time so far, the open span included.
+    fn steaming_elapsed(&self, now: Duration) -> Duration {
+        self.steamed
+            + self
+                .flowing_since
+                .map_or(Duration::ZERO, |since| now.saturating_sub(since))
+    }
 }
 
 /// Observes the DE1's notification stream and tracks one steam session at a
@@ -280,6 +331,15 @@ impl SteamMonitor {
         self.session.is_some()
     }
 
+    /// How long steam has flowed in the open session so far — only the
+    /// [`steam_is_flowing`] substates count — or `None` with no session. The
+    /// shells' live steam clocks read this.
+    pub fn steaming_elapsed(&self, now: Duration) -> Option<Duration> {
+        self.session
+            .as_ref()
+            .map(|session| session.steaming_elapsed(now))
+    }
+
     /// Whether the DE1 is in the gentle-puffing stage of the two-tap stop.
     pub fn is_puffing(&self) -> bool {
         self.puffing
@@ -319,8 +379,10 @@ impl SteamMonitor {
 
         // A session ends when the machine leaves the Steam state.
         if !in_steam && let Some(mut session) = self.session.take() {
+            let steaming_duration = session.steaming_elapsed(now);
             let record = SteamRecord {
                 duration: session.timer.finish(now).unwrap_or(Duration::ZERO),
+                steaming_duration,
                 samples: session.samples,
             };
             let clog = record.clog_analysis();
@@ -343,6 +405,11 @@ impl SteamMonitor {
                 self.eco_mode = false;
                 events.push(SteamEvent::EcoModeChanged(false));
             }
+        }
+
+        // Within the session, only flowing substates count as steaming.
+        if in_steam && let Some(session) = &mut self.session {
+            session.on_substate(info.substate, now);
         }
         events
     }
@@ -456,6 +523,91 @@ mod tests {
     }
 
     #[test]
+    fn steaming_duration_counts_only_flowing_substates() {
+        let mut monitor = SteamMonitor::new();
+        monitor.on_state_info(state(MachineState::Steam, SubState::Heating), ms(0));
+        assert_eq!(monitor.steaming_elapsed(ms(3_000)), Some(Duration::ZERO));
+        monitor.on_state_info(state(MachineState::Steam, SubState::Steaming), ms(3_000));
+        assert_eq!(monitor.steaming_elapsed(ms(13_000)), Some(ms(10_000)));
+        monitor.on_state_info(state(MachineState::Steam, SubState::Puffing), ms(23_000));
+        assert_eq!(monitor.steaming_elapsed(ms(25_000)), Some(ms(20_000)));
+        let done = monitor.on_state_info(state(MachineState::Idle, SubState::Ready), ms(27_000));
+        let record = completed_record(&done);
+        assert_eq!(record.steaming_duration, ms(20_000));
+        assert_eq!(record.duration, ms(27_000));
+    }
+
+    #[test]
+    fn pouring_substate_counts_as_flowing() {
+        let mut monitor = SteamMonitor::new();
+        monitor.on_state_info(state(MachineState::Steam, SubState::Stabilising), ms(0));
+        monitor.on_state_info(state(MachineState::Steam, SubState::Pouring), ms(1_000));
+        assert_eq!(monitor.steaming_elapsed(ms(6_000)), Some(ms(5_000)));
+        let done = monitor.on_state_info(state(MachineState::Idle, SubState::Ready), ms(6_000));
+        assert_eq!(completed_record(&done).steaming_duration, ms(5_000));
+    }
+
+    #[test]
+    fn a_paused_steam_holds_the_count_and_resumes() {
+        let mut monitor = SteamMonitor::new();
+        monitor.on_state_info(state(MachineState::Steam, SubState::Steaming), ms(0));
+        monitor.on_state_info(state(MachineState::Steam, SubState::PausedSteam), ms(4_000));
+        assert_eq!(monitor.steaming_elapsed(ms(9_000)), Some(ms(4_000)));
+        monitor.on_state_info(state(MachineState::Steam, SubState::Steaming), ms(9_000));
+        assert_eq!(monitor.steaming_elapsed(ms(12_000)), Some(ms(7_000)));
+        // The pause stayed in the one session.
+        assert!(monitor.is_session_in_progress());
+        let done = monitor.on_state_info(state(MachineState::Idle, SubState::Ready), ms(12_000));
+        let record = completed_record(&done);
+        assert_eq!(record.steaming_duration, ms(7_000));
+        assert_eq!(record.duration, ms(12_000));
+    }
+
+    #[test]
+    fn warm_up_puffing_ending_and_unknown_substates_do_not_count() {
+        for substate in [
+            SubState::Heating,
+            SubState::FinalHeating,
+            SubState::Stabilising,
+            SubState::PausedSteam,
+            SubState::Puffing,
+            SubState::Ending,
+            SubState::Unknown,
+        ] {
+            let mut monitor = SteamMonitor::new();
+            monitor.on_state_info(state(MachineState::Steam, substate), ms(0));
+            assert_eq!(
+                monitor.steaming_elapsed(ms(30_000)),
+                Some(Duration::ZERO),
+                "{substate:?}"
+            );
+            let done =
+                monitor.on_state_info(state(MachineState::Idle, SubState::Ready), ms(30_000));
+            assert_eq!(completed_record(&done).steaming_duration, Duration::ZERO);
+        }
+        assert!(steam_is_flowing(SubState::Steaming));
+        assert!(steam_is_flowing(SubState::Pouring));
+    }
+
+    #[test]
+    fn steaming_elapsed_is_none_without_a_session() {
+        let mut monitor = SteamMonitor::new();
+        assert_eq!(monitor.steaming_elapsed(ms(1_000)), None);
+        monitor.on_state_info(state(MachineState::Steam, SubState::Steaming), ms(1_000));
+        monitor.on_state_info(state(MachineState::Idle, SubState::Ready), ms(2_000));
+        assert_eq!(monitor.steaming_elapsed(ms(3_000)), None);
+    }
+
+    #[test]
+    fn a_split_starts_the_next_count_from_zero() {
+        let mut monitor = SteamMonitor::new();
+        monitor.on_state_info(state(MachineState::Steam, SubState::Steaming), ms(0));
+        let done = monitor.split(state(MachineState::Steam, SubState::Heating), ms(5_000));
+        assert_eq!(completed_record(&done).steaming_duration, ms(5_000));
+        assert_eq!(monitor.steaming_elapsed(ms(8_000)), Some(Duration::ZERO));
+    }
+
+    #[test]
     fn samples_are_recorded_only_during_a_session() {
         let mut monitor = SteamMonitor::new();
         // No session yet: this sample is dropped.
@@ -499,6 +651,7 @@ mod tests {
     fn record_of(count: usize, pressure: f32, temp: f32) -> SteamRecord {
         SteamRecord {
             duration: Duration::ZERO,
+            steaming_duration: Duration::ZERO,
             samples: vec![
                 SteamSample {
                     pressure,
@@ -542,6 +695,7 @@ mod tests {
         ]);
         let record = SteamRecord {
             duration: Duration::ZERO,
+            steaming_duration: Duration::ZERO,
             samples,
         };
         assert_eq!(record.clog_analysis(), Some(SteamClogReason::OverPressure));
@@ -566,6 +720,7 @@ mod tests {
         ]);
         let record = SteamRecord {
             duration: Duration::ZERO,
+            steaming_duration: Duration::ZERO,
             samples,
         };
         assert_eq!(record.clog_analysis(), None);
@@ -590,6 +745,7 @@ mod tests {
         ]);
         let record = SteamRecord {
             duration: Duration::ZERO,
+            steaming_duration: Duration::ZERO,
             samples,
         };
         assert_eq!(record.clog_analysis(), None);
@@ -613,6 +769,7 @@ mod tests {
         ]);
         let record = SteamRecord {
             duration: Duration::ZERO,
+            steaming_duration: Duration::ZERO,
             samples,
         };
         assert_eq!(

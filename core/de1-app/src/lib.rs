@@ -202,9 +202,6 @@ const UNTARED_STABLE_MIN: Duration = Duration::from_secs(1);
 /// and falls back to suppressing SAW (the reading never stopped moving — a
 /// hand, a bump, a cup still being lowered).
 const UNTARED_SETTLE_WINDOW: Duration = Duration::from_secs(2);
-/// The legacy `steam_eco_temperature` default (°C): the lower steam target the
-/// machine drops to after a long idle period (`machine.tcl:33`).
-const STEAM_ECO_TEMPERATURE_C: f32 = 136.0;
 
 /// Convert a shell-supplied `now_ms` (the FFI-friendly `u64` ms) to the
 /// internal [`Duration`] every monitor and helper uses. Centralised here so
@@ -864,6 +861,17 @@ pub struct CremaCore {
     /// [`reset`](Self::reset) like the beverage type (a reconnect doesn't
     /// change what the DE1 holds).
     step_weight: StepWeightExit,
+    /// The beverage type and step weights
+    /// [`set_active_profile`](Self::set_active_profile) got while a shot
+    /// ran. The DE1 runs the program it started with (the profile sync
+    /// waits for Idle), so that shot keeps its own weight exits and its own
+    /// `SkipCleaning` disposition. These apply once the machine is seen out
+    /// of Espresso: at [`ShotEvent::Completed`], or a state that isn't
+    /// Espresso while no shot is tracked (a reconnect that finds it idle).
+    /// Kept unapplied across [`reset`](Self::reset): a DE1 drop ends the
+    /// core's tracking of the shot, not the shot. A completed upload drops
+    /// them, since it latches its own.
+    held_activation: Option<(BeverageType, StepWeightExit)>,
     /// The active profile's beverage type — drives the `SkipCleaning`
     /// disposition on [`Event::ShotCompleted`]. Latched from every
     /// completed profile upload; the shell also pushes it explicitly via
@@ -1257,7 +1265,7 @@ impl CremaCore {
             shot_settings_written: None,
             foreign_restore_used: false,
             last_hot_water_target: None,
-            steam_eco_temp: STEAM_ECO_TEMPERATURE_C,
+            steam_eco_temp: de1_domain::STEAM_ECO_TEMPERATURE_C,
             last_state: None,
             shot_started: None,
             flow_started: None,
@@ -1319,6 +1327,7 @@ impl CremaCore {
             pending_cup_warmer_c: None,
             end_of_shot_clear_pending: false,
             step_weight: StepWeightExit::default(),
+            held_activation: None,
             active_beverage_type: BeverageType::default(),
             last_profile_header: None,
             volume_integrator: VolumeIntegrator::new(),
@@ -2109,6 +2118,18 @@ impl CremaCore {
         // Espresso group target: 0..=105 °C (TCL range_check_shot_variables).
         settings.group_temp_c = settings.group_temp_c.clamp(0.0, 105.0);
         settings
+    }
+
+    /// How long steam has flowed in the open steam session at `now_ms`, ms:
+    /// only the `Steaming` and `Pouring` substates count
+    /// ([`de1_domain::steam_is_flowing`]), so warm-up, pauses and the puff
+    /// hold the clock. `None` with no steam session. Every shell's live steam
+    /// clock reads this on its tick.
+    #[must_use]
+    pub fn steam_steaming_elapsed_ms(&self, now_ms: u64) -> Option<u32> {
+        self.steam
+            .steaming_elapsed(ms_to_duration(now_ms))
+            .map(duration_to_u32_ms)
     }
 
     /// Enable or disable steam eco mode (the legacy `eco_steam` setting). When
@@ -4009,6 +4030,9 @@ impl CremaCore {
         // it would mis-record the next cleaning run as a shot.
         let active_beverage_type = self.active_beverage_type;
         let step_weight = std::mem::take(&mut self.step_weight);
+        // Held for the end of a shot the DE1 may still be pulling: kept
+        // unapplied until the machine is seen out of Espresso.
+        let held_activation = self.held_activation.take();
         // The low-water threshold is a user preference; the warning itself
         // re-arms for the next link.
         let water_warn_ml = self.low_water.warn_ml();
@@ -4091,6 +4115,7 @@ impl CremaCore {
         self.saw_model = saw_model;
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
+        self.held_activation = held_activation;
         self.low_water.set_warn_ml(water_warn_ml);
         self.stop_on_weight = stop_on_weight;
         self.auto_tare = auto_tare;
@@ -4318,6 +4343,15 @@ impl CremaCore {
         };
         for event in events {
             self.map_shot_event(event, now, out);
+        }
+        // Out of Espresso with no shot tracked (a reconnect that finds the
+        // machine idle, or a shot whose end was missed): nothing still runs
+        // on the old program, so what was held applies.
+        if info.state != MachineState::Espresso
+            && !self.monitor.is_shot_in_progress()
+            && self.post_shot_settle.is_none()
+        {
+            self.release_held_activation();
         }
         self.begin_flow_on_unknown(now, out);
         let events = if split {
@@ -6001,10 +6035,31 @@ impl CremaCore {
     /// values, so activation and upload never disagree. The shot state of
     /// the weight exits is kept, so a re-activation mid-shot can't re-send
     /// a skip.
+    ///
+    /// While a shot runs both are held: the DE1 runs the program the shot
+    /// started with (the profile sync waits for Idle), so the app-sent
+    /// `SkipToNext` keeps following that program's step weights and its
+    /// record keeps that program's beverage type. The new ones apply once
+    /// the machine is seen out of Espresso ([`held_activation`](Self::held_activation)).
     pub fn set_active_profile(&mut self, profile: Option<&Profile>) {
-        self.active_beverage_type = profile.map(|p| p.beverage_type).unwrap_or_default();
-        self.step_weight
-            .adopt_weights(profile.map(StepWeightExit::for_profile).unwrap_or_default());
+        let beverage_type = profile.map(|p| p.beverage_type).unwrap_or_default();
+        let weights = profile.map(StepWeightExit::for_profile).unwrap_or_default();
+        if self.monitor.is_shot_in_progress() {
+            self.held_activation = Some((beverage_type, weights));
+        } else {
+            self.held_activation = None;
+            self.active_beverage_type = beverage_type;
+            self.step_weight.adopt_weights(weights);
+        }
+    }
+
+    /// Apply the beverage type and step weights held while a shot ran (see
+    /// [`set_active_profile`](Self::set_active_profile)).
+    fn release_held_activation(&mut self) {
+        if let Some((beverage_type, weights)) = self.held_activation.take() {
+            self.active_beverage_type = beverage_type;
+            self.step_weight.adopt_weights(weights);
+        }
     }
 
     /// The active profile's per-step weight targets, grams, by frame
@@ -6122,6 +6177,7 @@ impl CremaCore {
             }
             self.last_active_profile_title = Some(title.clone());
             self.active_beverage_type = beverage_type;
+            self.held_activation = None;
             self.step_weight.adopt_weights(step_weight);
             out.events.push(Event::ProfileUploadCompleted { title });
             // The firmware's profile-download guard window opens.
@@ -6372,6 +6428,9 @@ impl CremaCore {
                 now.as_secs(),
             );
         }
+        // The shot is recorded, its disposition decided on its own beverage
+        // type: what was set while it ran applies now.
+        self.release_held_activation();
     }
 
     /// Lock a deferred completion once the post-stop drip has settled — the
@@ -6510,7 +6569,9 @@ impl CremaCore {
                 // field doc.
                 self.stop_triggered_this_shot = false;
                 self.stop_retried_this_shot = false;
-                // Fresh shot → every step's weight exit re-arms.
+                // Fresh shot → every step's weight exit re-arms. Nothing held
+                // is released here: a reconnect mid-shot starts tracking the
+                // shot the DE1 is still pulling on the program it began with.
                 self.step_weight.reset_shot();
                 self.scale_timer_stopped_for_drop = false;
                 // Auto-tare the connected scale so the cup starts from zero,
@@ -6788,6 +6849,7 @@ impl CremaCore {
             SteamEvent::Completed(record) => {
                 out.events.push(Event::SteamSessionCompleted {
                     duration: duration_to_u32_ms(record.duration),
+                    steaming_duration: duration_to_u32_ms(record.steaming_duration),
                     sample_count: u32::try_from(record.samples.len()).unwrap_or(u32::MAX),
                 });
                 // The post-steam auto-purge (the `steam_purge` setting).
@@ -11633,8 +11695,28 @@ mod tests {
         let out = core.on_notification(Source::De1State, &[2, 0], 6_000);
         assert!(out.events.contains(&Event::SteamSessionCompleted {
             duration: 5_000,
+            steaming_duration: 5_000,
             sample_count: 0,
         }));
+    }
+
+    #[test]
+    fn steam_session_completed_carries_the_steaming_duration() {
+        let mut core = CremaCore::new();
+        // Steam (5): Heating (1) 3 s, Steaming (7) 20 s, Puffing (20) 4 s.
+        core.on_notification(Source::De1State, &[5, 1], 0);
+        assert_eq!(core.steam_steaming_elapsed_ms(2_000), Some(0));
+        core.on_notification(Source::De1State, &[5, 7], 3_000);
+        assert_eq!(core.steam_steaming_elapsed_ms(13_000), Some(10_000));
+        core.on_notification(Source::De1State, &[5, 20], 23_000);
+        assert_eq!(core.steam_steaming_elapsed_ms(25_000), Some(20_000));
+        let out = core.on_notification(Source::De1State, &[2, 0], 27_000);
+        assert!(out.events.contains(&Event::SteamSessionCompleted {
+            duration: 27_000,
+            steaming_duration: 20_000,
+            sample_count: 0,
+        }));
+        assert_eq!(core.steam_steaming_elapsed_ms(28_000), None);
     }
 
     #[test]
@@ -11647,6 +11729,7 @@ mod tests {
         let out = core.on_notification(Source::De1State, &[2, 0], 3_000);
         assert!(out.events.contains(&Event::SteamSessionCompleted {
             duration: 3_000,
+            steaming_duration: 3_000,
             sample_count: 2,
         }));
     }
@@ -15855,6 +15938,137 @@ mod tests {
             assert_eq!(core.active_beverage_type, BeverageType::Espresso);
             pour_on_frame(&mut core, 1);
             assert!(feed_weights(&mut core, 4.0, 0.0, 1_100, 1).is_empty());
+        }
+
+        /// PR #691 review: the shell re-pushes the active profile mid-shot (an
+        /// in-place edit, a Quick Controls Save). The DE1 runs the program
+        /// the shot started with, so the app-sent skips keep that program's
+        /// step weights; the new ones are the next shot's.
+        #[test]
+        fn a_mid_shot_activation_keeps_the_running_shots_weights_until_it_ends() {
+            let mut core = activated_core(&[None, Some(3.6), None]);
+            pour_on_frame(&mut core, 1);
+            core.set_active_profile(Some(&weights_profile(&[None, None, Some(8.0), None])));
+            assert_eq!(
+                core.active_step_weights(),
+                &[None, Some(3.6), None],
+                "the running shot keeps its own"
+            );
+            assert_eq!(
+                feed_weights(&mut core, 4.0, 0.0, 1_100, 1).len(),
+                1,
+                "the running program's step-1 exit still fires"
+            );
+            // The shot ends (its drip settle runs), and the next shot runs on
+            // the new weights: no exit on step 1, one at 8 g on step 2.
+            core.on_notification(Source::De1State, &[2, 0], 5_000);
+            core.on_notification(Source::De1State, &[4, 5], 10_000);
+            assert_eq!(core.active_step_weights(), &[None, None, Some(8.0), None]);
+            core.on_notification(Source::De1ShotSample, &sample_packet(0, 2.0, 1), 10_050);
+            assert!(feed_weights(&mut core, 4.0, 0.0, 10_100, 1).is_empty());
+            core.on_notification(Source::De1ShotSample, &sample_packet(60, 2.0, 2), 10_250);
+            assert_eq!(feed_weights(&mut core, 9.0, 0.0, 10_300, 1).len(), 1);
+        }
+
+        /// A DE1 drop resets the core mid-shot, but the DE1 keeps pulling on
+        /// the program it started with. A reconnect that finds it still in
+        /// Espresso tracks that shot on its own weights, through to its end
+        /// (the review's repro: before, B's weights armed at the late join).
+        #[test]
+        fn a_reconnect_mid_shot_keeps_the_running_programs_weights() {
+            let mut core = activated_core(&[None, Some(3.6), None]);
+            pour_on_frame(&mut core, 1);
+            core.set_active_profile(Some(&weights_profile(&[None, None, Some(8.0), None])));
+            core.reset();
+            core.set_auto_tare(false);
+            core.on_notification(Source::De1State, &[4, 5], 20_000);
+            core.on_notification(Source::De1ShotSample, &sample_packet(0, 2.0, 1), 20_050);
+            // The late-joined shot is tracked on the running program's weights.
+            // (Its weight exits don't fire while the scale's authority is
+            // refused for a shot that began unseen; what they follow is A's.)
+            assert_eq!(core.active_step_weights(), &[None, Some(3.6), None]);
+            core.on_notification(Source::De1ShotSample, &sample_packet(60, 2.0, 2), 20_250);
+            feed_weights(&mut core, 9.0, 0.0, 20_300, 5);
+            assert_eq!(core.active_step_weights(), &[None, Some(3.6), None]);
+            // The shot ends: the held weights apply for the next one.
+            core.on_notification(Source::De1State, &[2, 0], 30_000);
+            core.on_notification(Source::De1State, &[4, 5], 40_000);
+            assert_eq!(core.active_step_weights(), &[None, None, Some(8.0), None]);
+        }
+
+        #[test]
+        fn a_reconnect_that_finds_the_machine_idle_applies_the_held_weights() {
+            let mut core = activated_core(&[None, Some(3.6), None]);
+            pour_on_frame(&mut core, 1);
+            core.set_active_profile(Some(&weights_profile(&[None, None, Some(8.0), None])));
+            core.reset();
+            assert_eq!(
+                core.active_step_weights(),
+                &[None, Some(3.6), None],
+                "nothing applies at the reset itself"
+            );
+            core.on_notification(Source::De1State, &[2, 0], 20_000);
+            assert_eq!(core.active_step_weights(), &[None, None, Some(8.0), None]);
+        }
+
+        #[test]
+        fn a_completed_upload_replaces_what_was_held() {
+            let mut core = activated_core(&[None, Some(3.6), None]);
+            pour_on_frame(&mut core, 1);
+            core.set_active_profile(Some(&weights_profile(&[None, None, Some(8.0), None])));
+            core.on_notification(Source::De1State, &[2, 0], 5_000);
+            // Idle again, a later upload latches its own weights; nothing held overrides them.
+            upload(&mut core, &weights_profile(&[Some(2.0), None]));
+            core.on_notification(Source::De1State, &[4, 5], 10_000);
+            assert_eq!(core.active_step_weights(), &[Some(2.0), None]);
+        }
+
+        /// An in-place edit mid-shot that changes the beverage type must not
+        /// decide the running shot's disposition: it is held like the
+        /// weights, and applies once the shot is recorded.
+        #[test]
+        fn a_mid_shot_activation_holds_the_beverage_type_for_the_running_shot() {
+            let mut core = CremaCore::new_with_model(1);
+            core.set_active_profile(Some(&weights_profile(&[None, Some(3.6), None])));
+            core.on_notification(Source::De1State, &[2, 0], 1);
+            pour_on_frame(&mut core, 1);
+            core.set_active_profile(Some(&Profile {
+                beverage_type: BeverageType::Cleaning,
+                ..weights_profile(&[None, Some(3.6), None])
+            }));
+            assert_eq!(core.active_beverage_type, BeverageType::Espresso);
+            let mut out = CoreOutput::default();
+            for t in (1_100..31_000).step_by(250) {
+                out = core.on_notification(Source::De1ShotSample, &sample_packet(0, 2.0, 1), t);
+                assert!(
+                    !out.events
+                        .iter()
+                        .any(|e| matches!(e, Event::ShotCompleted { .. }))
+                );
+            }
+            out.events.clear();
+            out.events.extend(
+                core.on_notification(Source::De1State, &[2, 0], 31_000)
+                    .events,
+            );
+            let disposition = out
+                .events
+                .iter()
+                .find_map(|e| match e {
+                    Event::ShotCompleted { disposition, .. } => Some(*disposition),
+                    _ => None,
+                })
+                .expect("the shot completes");
+            assert_ne!(
+                disposition,
+                de1_domain::ShotDisposition::SkipCleaning,
+                "recorded as the espresso it ran"
+            );
+            assert_eq!(
+                core.active_beverage_type,
+                BeverageType::Cleaning,
+                "applies once recorded"
+            );
         }
 
         #[test]
