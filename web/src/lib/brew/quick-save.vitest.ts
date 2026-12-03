@@ -16,6 +16,11 @@ import {
 	type CremaProfile
 } from '#lib/profiles/index.js';
 import { quickSavePlan, QuickSaveUndoOutcome, runQuickSave, undoQuickSave, type QuickSaveDeps } from './quick-save';
+import type { BrewPickLockInput } from '#lib/core/crema-core.js';
+
+const IDLE: BrewPickLockInput = { shotRunning: false, guidedBrewRunning: false };
+const SHOT: BrewPickLockInput = { shotRunning: true, guidedBrewRunning: false };
+const BREW: BrewPickLockInput = { shotRunning: false, guidedBrewRunning: true };
 
 const beans = getBeanStore();
 const NO_GRINDER = '';
@@ -44,11 +49,11 @@ function custom(): CremaProfile {
 }
 
 /** The plan and the run's options for a dialled dose on `profile`, with Brew's grind as the stepper writes `dial`. */
-function dialled(profile: CremaProfile | null, dial: number, dose?: number) {
+function dialled(profile: CremaProfile | null, dial: number, dose?: number, lock: BrewPickLockInput = IDLE) {
 	const overrides = profile && dose !== undefined ? normalizeBrewOverrides(profile, { dose }) : {};
 	const brewGrind = grindText(dial, beans.activeGrinder?.scale ?? null);
 	return {
-		plan: quickSavePlan({ bean: beans.activeBean, grinder: beans.activeGrinder, brewGrind, profile, overrides }),
+		plan: quickSavePlan({ bean: beans.activeBean, grinder: beans.activeGrinder, brewGrind, profile, overrides, lock }),
 		opts: { profile, overrides }
 	};
 }
@@ -105,9 +110,9 @@ describe('Quick Controls Save', () => {
 	it('no grind on Brew has nothing to save', () => {
 		bag('');
 		beans.setActiveBean('bean:a');
-		const plan = quickSavePlan({ bean: beans.activeBean, grinder: null, brewGrind: null, profile: null, overrides: {} });
+		const plan = quickSavePlan({ bean: beans.activeBean, grinder: null, brewGrind: null, profile: null, overrides: {}, lock: IDLE });
 		expect(plan.enabled).toBe(false);
-		const moved = quickSavePlan({ bean: beans.activeBean, grinder: null, brewGrind: '4.4', profile: null, overrides: {} });
+		const moved = quickSavePlan({ bean: beans.activeBean, grinder: null, brewGrind: '4.4', profile: null, overrides: {}, lock: IDLE });
 		expect(moved.grind).toBe('4.4');
 	});
 
@@ -127,9 +132,9 @@ describe('Quick Controls Save', () => {
 	it('a grind that isn\'t a plain number saves as typed, and matches as trimmed text (review N2)', () => {
 		bag('2.1.3');
 		beans.setActiveBean('bean:a');
-		const same = quickSavePlan({ bean: beans.activeBean, grinder: null, brewGrind: ' 2.1.3 ', profile: null, overrides: {} });
+		const same = quickSavePlan({ bean: beans.activeBean, grinder: null, brewGrind: ' 2.1.3 ', profile: null, overrides: {}, lock: IDLE });
 		expect(same.enabled, 'the same text: nothing to save').toBe(false);
-		const moved = quickSavePlan({ bean: beans.activeBean, grinder: null, brewGrind: '2.1.4', profile: null, overrides: {} });
+		const moved = quickSavePlan({ bean: beans.activeBean, grinder: null, brewGrind: '2.1.4', profile: null, overrides: {}, lock: IDLE });
 		expect(moved.grind).toBe('2.1.4');
 	});
 
@@ -270,5 +275,51 @@ describe('Quick Controls Save', () => {
 		expect(profiles.activeId).toBe(copy.id);
 		expect(saved()).toBe('13');
 		expect(r.message).toBe('Saved “My blooming” · grind 13 saved to Guji');
+	});
+
+	// #611: a copy made while a shot or a guided brew holds the pick is saved,
+	// not made active, and the message offers "Load now" for it.
+	it('a built-in copy during a shot is saved but not made active, with Load now', () => {
+		bag('12');
+		beans.setActiveBean('bean:a');
+		profiles.setActive(builtin.id);
+		const { plan, opts } = dialled(builtin, 13, builtin.dose + 1, SHOT);
+		expect(plan.activateCopy).toBe(false);
+		const r = runQuickSave(plan, deps, { ...opts, copyName: 'My blooming' })!;
+		const copy = profiles.all.find((p) => p.name === 'My blooming')!;
+		expect(copy.dose, 'the copy is saved').toBe(builtin.dose + 1);
+		expect(profiles.activeId, 'the running shot keeps its profile').toBe(builtin.id);
+		expect(r.loadNow).toEqual({ profileId: copy.id });
+		expect(r.message).toBe('Saved “My blooming” · grind 13 saved to Guji · Finish the current shot first');
+		expect(r.undo).toBeNull();
+	});
+
+	it('Save as new during a guided brew is saved but not made active', () => {
+		const mine = custom();
+		profiles.setActive(mine.id);
+		const { plan, opts } = dialled(mine, 4.2, mine.dose + 1, BREW);
+		const r = runQuickSave(plan, deps, { ...opts, asNew: true, copyName: 'Mine strong' })!;
+		const copy = profiles.all.find((p) => p.name === 'Mine strong')!;
+		expect(profiles.activeId).toBe(mine.id);
+		expect(r.loadNow).toEqual({ profileId: copy.id });
+		expect(r.message).toBe('Saved “Mine strong” · Finish the current brew first');
+	});
+
+	it('an in-place update during a shot updates the profile and keeps it active', () => {
+		const mine = custom();
+		profiles.setActive(mine.id);
+		const { plan, opts } = dialled(mine, 4.2, mine.dose + 1, SHOT);
+		const r = runQuickSave(plan, deps, opts)!;
+		expect(profiles.get(mine.id)!.dose).toBe(mine.dose + 1);
+		expect(profiles.activeId).toBe(mine.id);
+		expect(r.loadNow).toBeNull();
+		expect(r.undo).not.toBeNull();
+	});
+
+	it('with nothing running, a copy is made active and offers no Load now', () => {
+		const { plan, opts } = dialled(builtin, 13, builtin.dose + 1);
+		const r = runQuickSave(plan, deps, { ...opts, copyName: 'Free' })!;
+		expect(profiles.activeId).toBe(profiles.all.find((p) => p.name === 'Free')!.id);
+		expect(r.loadNow).toBeNull();
 	});
 });

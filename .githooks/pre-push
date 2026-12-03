@@ -39,6 +39,10 @@ START_TS=$(date +%s)
 step "check-confirm-gates"
 scripts/check-confirm-gates.sh || fail "a typed confirm word outside the confirm adapters"
 
+# Hand-copied shell rules only go down (#652; ci.yml web job).
+step "mirror-ratchet"
+node scripts/mirror-ratchet.mjs || fail "a rule copied between the shells — move it into the core (or lower the baseline)"
+
 # ─────────────────────────────────────────────────────────────────────
 # Rust gates (mirrors `rust (core)` job in ci.yml)
 # ─────────────────────────────────────────────────────────────────────

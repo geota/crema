@@ -5359,6 +5359,20 @@ export interface ProfileFileError {
 	message: string;
 }
 
+/** [`profile_load_verdict`]'s input. `lock` is required. */
+export interface ProfileLoadInput {
+	/** What runs now, as [`brew_pick_lock`] reads it. */
+	lock: BrewPickLockInput;
+}
+
+/** Whether an explicit profile load goes ahead. */
+export interface ProfileLoadVerdict {
+	/** Load it. */
+	load: boolean;
+	/** Why not (the lock's note), when refused; else `None`. */
+	message?: string;
+}
+
 /** Apply the backup's, or keep what's here. */
 export enum PlanAction {
 	Keep = "keep",
@@ -5584,6 +5598,11 @@ export interface QuickSaveInput {
 	 * profile's own value is no override, so an empty one is no change.
 	 */
 	recipeOverrides: BrewOverrides;
+	/**
+	 * What runs now (a shot, a guided brew here): whether a copy may be made
+	 * active. Required in the shells' types.
+	 */
+	lock: BrewPickLockInput;
 }
 
 /** How Save writes the recipe. */
@@ -5594,7 +5613,7 @@ export enum QuickSaveProfileWrite {
 	InPlace = "inPlace",
 	/**
 	 * A built-in is copied under a name the user gives; the copy is made
-	 * active.
+	 * active when [`QuickSavePlan::activate_copy`].
 	 */
 	Copy = "copy",
 }
@@ -5639,6 +5658,14 @@ export interface QuickSavePlan {
 	includesGrind: boolean;
 	/** The name a copy's prompt starts from: "‹name› (copy)", or empty. */
 	copyNameSeed: string;
+	/**
+	 * A copy this Save writes (a built-in's, or "Save as new…") is made the
+	 * active profile. `false` while the pick lock holds (a shot, or a guided
+	 * brew here): the copy is saved, and the message offers "Load now".
+	 */
+	activateCopy: boolean;
+	/** The lock's note when it holds the copy back, for the message. */
+	copyLoadNote?: string;
 }
 
 /** What an in-place Save wrote, for its Undo. */
@@ -6084,6 +6111,41 @@ export interface RpmEditGrind {
 	 * as the shot's grind.
 	 */
 	clearBeanGrind: boolean;
+}
+
+/** Where a save came from. */
+export enum SaveOrigin {
+	/** The profile editor opened from Brew (its Edit). */
+	Brew = "brew",
+	/**
+	 * Quick Controls' Save that writes a copy ("Save as new…", or Save on a
+	 * built-in).
+	 */
+	QuickControls = "quickControls",
+	/** The Profiles library: New, Duplicate, or an edit opened there. */
+	Library = "library",
+	/** An import (a file, a link, a backup). */
+	Import = "import",
+}
+
+/** [`save_load_plan`]'s input. Both fields are required. */
+export interface SaveLoadInput {
+	origin: SaveOrigin;
+	/** What runs now, as [`brew_pick_lock`] reads it. */
+	lock: BrewPickLockInput;
+}
+
+/** What a save does about loading what it saved. */
+export interface SaveLoadPlan {
+	/** Make the saved profile the active one. */
+	load: boolean;
+	/** The message offers "Load now" (it runs [`profile_load_verdict`]). */
+	offerLoadNow: boolean;
+	/**
+	 * The lock's note when the lock held the load back, for the message;
+	 * else `None`.
+	 */
+	note?: string;
 }
 
 /**

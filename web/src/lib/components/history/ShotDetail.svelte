@@ -104,6 +104,7 @@
 	import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 	import PushPinIcon from 'phosphor-svelte/lib/PushPinIcon';
+	import { loadProfile } from '#lib/brew/load-verdict.js';
 
 	let {
 		shot: shotProp,
@@ -734,7 +735,8 @@
 	 * identifying field we persist on shots) and routes through
 	 * `app.setDesiredProfile`, same as the /profiles → Load on Brew flow. If
 	 * the profile has since been deleted or renamed, surface a friendly
-	 * message rather than a no-op.
+	 * message rather than a no-op. Refused with the lock's note while a shot
+	 * or a guided brew runs, as Brew's picker is (#650).
 	 */
 	function loadOnBrew(): void {
 		const app = ctx().app;
@@ -754,7 +756,7 @@
 			);
 			return;
 		}
-		store.setActive(profile.id);
+		if (!loadProfile(profile.id)) return;
 		// The core's desired profile; its profile sync uploads it unless the
 		// DE1 already holds it.
 		void app.setDesiredProfile(profile);

@@ -104,10 +104,16 @@ fun MainUiState.storedBrewSelection(): StoredBrewSelection = StoredBrewSelection
  * guided brew locks every row.
  */
 fun MainUiState.brewPickLock(): BrewPickLock? =
-    BrewSelectionRules.lock(
-        shotRunning = shotInProgress || shotStarting,
-        guidedBrewRunning = guidedBrewHolds(),
-    )
+    brewPickLockInput().let { BrewSelectionRules.lock(it.shotRunning, it.guidedBrewRunning) }
+
+/**
+ * What runs now, as the core's lock reads it: a shot on the machine this
+ * device shows (or its start), and this device's own guided brew. The
+ * verdicts ([profileLoadVerdict], [saveLoadPlan], the Quick Save plan) take
+ * these facts, so every caller passes the same ones.
+ */
+fun MainUiState.brewPickLockInput(): BrewPickLockInput =
+    BrewPickLockInput(shotRunning = shotInProgress || shotStarting, guidedBrewRunning = guidedBrewHolds())
 
 /** This device runs a guided brew (armed, running or paused): it holds the profile and Brew's picks. */
 fun MainUiState.guidedBrewHolds(): Boolean = BrewSelectionRules.guidedBrewRunning(guidedBrew.phase)

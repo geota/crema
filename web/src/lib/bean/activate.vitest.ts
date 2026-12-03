@@ -47,6 +47,14 @@ async function setup() {
 	return { profiles, builtin, activateBean, activated, toasts };
 }
 
+/** Set what runs now, in the modules `activate` reads after `vi.resetModules`. */
+async function running(shot: boolean, brew = false): Promise<void> {
+	const { getCremaUiState } = await import('#lib/state/ui-state.svelte.js');
+	const { getGuidedBrewStore } = await import('#lib/brew/session.svelte.js');
+	getCremaUiState().patch({ shotInProgress: shot });
+	getGuidedBrewStore().phase = brew ? 'running' : 'idle';
+}
+
 beforeEach(() => {
 	vi.resetModules();
 	localStorage.clear();
@@ -83,7 +91,8 @@ describe('activateBean with a hidden built-in linked profile', () => {
 
 	it('mid-shot: the profile is not loaded and the core\'s notice shows as written (SF4)', async () => {
 		const t = await setup();
-		await t.activateBean('bean-1', { shotInProgress: true });
+		await running(true);
+		await t.activateBean('bean-1');
 		expect(t.activated, 'nothing sent to the DE1').toEqual([]);
 		expect(t.profiles.activeId).not.toBe(t.builtin.id);
 		expect(t.toasts()).toEqual([`Shot in progress \u2014 \u201c${t.builtin.name}\u201d not loaded`]);
@@ -91,7 +100,8 @@ describe('activateBean with a hidden built-in linked profile', () => {
 
 	it('mid-brew: a guided brew holds the profile back and the notice names the brew', async () => {
 		const t = await setup();
-		await t.activateBean('bean-1', { brewInProgress: () => true });
+		await running(false, true);
+		await t.activateBean('bean-1');
 		expect(t.activated, 'nothing sent to the DE1').toEqual([]);
 		expect(t.profiles.activeId).not.toBe(t.builtin.id);
 		expect(t.toasts()).toEqual([`Brew in progress \u2014 \u201c${t.builtin.name}\u201d not loaded`]);
@@ -141,7 +151,8 @@ describe('selecting a bag is one change (#488, review F6)', () => {
 			grinder: t.beans.activeGrinder,
 			brewGrind: t.grind.value,
 			profile: null,
-			overrides: {}
+			overrides: {},
+			lock: { shotRunning: false, guidedBrewRunning: false }
 		});
 		expect(plan.grind, 'nothing to save on B').toBeNull();
 		expect(t.beans.getBean('bean:b')!.grinds![0].grind).toBe('14');
@@ -249,10 +260,9 @@ describe('the bag-pick Undo keeps later changes (REVIEW-CORE H4, FINAL S9)', () 
 
 	it('with a shot in progress at Undo the profile stays (no upload mid-shot)', async () => {
 		const t = await undoSetup();
-		let shot = false;
-		await t.activateBean('bean-1', { shotInProgress: () => shot });
+		await t.activateBean('bean-1');
 		expect(t.profiles.activeId).toBe(t.builtin.id);
-		shot = true;
+		await running(true);
 		t.activated.length = 0;
 		t.undo();
 		expect(t.profiles.activeId).toBe(t.builtin.id);
@@ -261,10 +271,9 @@ describe('the bag-pick Undo keeps later changes (REVIEW-CORE H4, FINAL S9)', () 
 
 	it('with a guided brew running at Undo the profile stays too', async () => {
 		const t = await undoSetup();
-		let brew = false;
-		await t.activateBean('bean-1', { brewInProgress: () => brew });
+		await t.activateBean('bean-1');
 		expect(t.profiles.activeId).toBe(t.builtin.id);
-		brew = true;
+		await running(false, true);
 		t.activated.length = 0;
 		t.undo();
 		expect(t.profiles.activeId).toBe(t.builtin.id);

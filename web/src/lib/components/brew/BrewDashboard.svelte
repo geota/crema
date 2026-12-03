@@ -119,6 +119,7 @@
 		type QuickSaveDeps,
 		type QuickSaveUndo
 	} from '#lib/brew/quick-save.js';
+	import { loadProfile, profileLoadVerdict } from '#lib/brew/load-verdict.js';
 	import { keepToastsAbove } from '#lib/components/shared/toast-inset.svelte.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { getActiveShotStore, getBrewContext, getMachineReadout } from '#lib/state/index.js';
@@ -140,6 +141,7 @@
 		recipeSummary
 	} from '#lib/brew/selection.svelte.js';
 	import { GuidedRun } from '#lib/brew/guided-run.svelte.js';
+	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import {
 		getRecipeStore,
 		isBuiltinRecipe,
@@ -498,7 +500,7 @@
 	 * profiles, so picking a bag from the QC strip activates it for the brew.
 	 */
 	function selectBean(bean: Bean): void {
-		activateBean(bean.id, pickBusy);
+		activateBean(bean.id);
 	}
 
 	// ── Quick Sheet local control state ──────────────────────────────────
@@ -617,17 +619,28 @@
 	 * Quick Controls' Save (save-boundaries review F1, Android parity): each
 	 * changed part to its owner — the grind to the active bag, the recipe
 	 * dials to a custom profile in place (Undo in the message) or, for a
-	 * built-in, to a named copy made active. Nothing is written until the
+	 * built-in, to a named copy, made active unless the pick lock holds it
+	 * back ("Load now" in the message, #611). Nothing is written until the
 	 * user confirms; cancelling the name prompt writes nothing. See
 	 * `#lib/brew/quick-save.js`.
 	 */
+	/**
+	 * What runs, as the pick lock reads it: a shot or its start (Android's
+	 * `shotInProgress || shotStarting`), and a guided brew here. The same facts
+	 * as `currentPickLockInput`, read from this dashboard's snapshot.
+	 */
+	const lockInput = $derived({
+		shotRunning: ui.shotInProgress || ui.shotStarting,
+		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
+	});
 	const quickSave = $derived(
 		quickSavePlan({
 			bean: beanLibrary.activeBean,
 			grinder: beanLibrary.activeGrinder,
 			brewGrind: brewGrind.value,
 			profile: activeProfile ?? null,
-			overrides: activeProfile ? effectiveOverrides() : {}
+			overrides: activeProfile ? effectiveOverrides() : {},
+			lock: lockInput
 		})
 	);
 	const quickSaveDeps: QuickSaveDeps = {
@@ -666,8 +679,14 @@
 		if (quickSaveToast !== null) dismissToast(quickSaveToast);
 		quickSaveToast = null;
 		const undo = result.undo;
+		const loadNow = result.loadNow;
 		if (undo) {
 			quickSaveToast = toast.action(result.message, 'Undo', () => void undoSave(undo, dialled));
+		} else if (loadNow) {
+			quickSaveToast = toast.action(result.message, 'Load now', () => {
+				quickSaveToast = null;
+				loadProfile(loadNow.profileId);
+			});
 		} else {
 			toast.success(result.message);
 		}
@@ -898,7 +917,7 @@
 		const liveBean = beanId ? beanLibrary.getBean(beanId) : null;
 		if (liveBean && liveBean.archivedAt == null && beanLibrary.activeBeanId !== liveBean.id) {
 			// Awaited: its grind lands before the shot's own grind below.
-			await activateBean(liveBean.id, pickBusy);
+			await activateBean(liveBean.id);
 		}
 		// The shot's grinder, by id (#488, F4), while it is still on Devices.
 		const shotGrinder = shot.grinderId ? beanLibrary.getGrinder(shot.grinderId) : null;
@@ -1293,18 +1312,8 @@
 	});
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle);
-	/**
-	 * What a bag pick reads (brew modes §4): a shot or a guided brew holds the
-	 * linked profile back, and the core's notice names which.
-	 */
-	const pickBusy = {
-		shotInProgress: () => ui.shotInProgress,
-		brewInProgress: () => guidedBrewRunning(run.phase)
-	};
 	/** The picker lock: a shot locks the profile rows, a guided brew every row. */
-	const pickLock = $derived(
-		brewPickLock({ shotRunning: ui.shotInProgress, guidedBrewRunning: guidedBrewRunning(run.phase) })
-	);
+	const pickLock = $derived(brewPickLock(lockInput));
 
 	/** A recipe amount: whole grams, or the ounces setting. */
 	function recipeWeight(g: number): string {
@@ -1516,7 +1525,7 @@
 
 	function switchBag(id: string | null): void {
 		bagPickerOpen = false;
-		if (id) activateBean(id, pickBusy);
+		if (id) activateBean(id);
 		else beanLibrary.setActiveBean(null);
 	}
 
@@ -1853,9 +1862,15 @@
 	 * Pick a favorite profile — mark it active in the library store. The active
 	 * profile feeds {@link paramSeed}, so the header, the ratio readout and the
 	 * steppers re-seed reactively; there is no imperative pre-set to keep in
-	 * sync.
+	 * sync. Refused with the lock's note while a shot or a guided brew holds
+	 * the profile, as the picker is (the core's `profile_load_verdict`, #650).
 	 */
 	function selectFavorite(profile: CremaProfile): void {
+		const verdict = profileLoadVerdict(lockInput);
+		if (!verdict.load) {
+			toast.info(verdict.message ?? "Couldn't load the profile");
+			return;
+		}
 		selection.pickProfile(profile.id);
 		// Picking a profile resolves the "Select a profile first" blocker
 		// (and any sync-failed banner — the user's natural next move is
@@ -2272,7 +2287,7 @@
 					selection.pickProfile(id);
 					shotStartError = null;
 				}}
-				onSelectBean={(id) => activateBean(id, pickBusy)}
+				onSelectBean={(id) => activateBean(id)}
 				onAllProfiles={() => void goto(resolve('profiles'))}
 				onAllBeans={() => void goto(resolve('beans'))}
 			/>
@@ -2455,6 +2470,7 @@
 				quickSheetOpen={quickSheetOpen}
 				onEditProfile={editActiveProfile}
 				onSelectProfile={(id) => {
+					if (pickLock) return;
 					selection.pickProfile(id);
 					shotStartError = null;
 				}}
@@ -2469,7 +2485,7 @@
 				onAddProfile={() => void goto(resolve('profiles/new'))}
 				onProfileLibrary={() => void goto(resolve('profiles'))}
 				onEditBean={editActiveBean}
-				onSelectBean={(id) => activateBean(id, pickBusy)}
+				onSelectBean={(id) => activateBean(id)}
 				onAddBean={() => void goto(resolve('beans/new'))}
 				onBeanLibrary={() => void goto(resolve('beans'))}
 				onOpenQuick={() => quickSheetOpen = true}
@@ -2676,6 +2692,7 @@
 				activeBeanId={beanLibrary.activeBeanId}
 				open={quickSheetOpen && !manual}
 				onSelectFavorite={selectFavorite}
+				profileLock={pickLock?.note ?? null}
 				onSelectBean={selectBean}
 				onClose={() => quickSheetOpen = false}
 				onToggleAutoTare={toggleAutoTare}

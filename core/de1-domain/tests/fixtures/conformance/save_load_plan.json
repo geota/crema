@@ -1,0 +1,245 @@
+{
+  "fn": "save_load_plan",
+  "cases": [
+    {
+      "name": "Brew, idle: loads",
+      "input": {
+        "origin": "brew",
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": true,
+        "offerLoadNow": false,
+        "note": null
+      }
+    },
+    {
+      "name": "Brew, shot: held back, Load now offered",
+      "input": {
+        "origin": "brew",
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": "Finish the current shot first"
+      }
+    },
+    {
+      "name": "Brew, guided brew: held back, Load now offered",
+      "input": {
+        "origin": "brew",
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": "Finish the current brew first"
+      }
+    },
+    {
+      "name": "Brew, shot and guided brew: held back, Load now offered",
+      "input": {
+        "origin": "brew",
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": "Finish the current brew first"
+      }
+    },
+    {
+      "name": "Quick Controls, idle: loads",
+      "input": {
+        "origin": "quickControls",
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": true,
+        "offerLoadNow": false,
+        "note": null
+      }
+    },
+    {
+      "name": "Quick Controls, shot: held back, Load now offered",
+      "input": {
+        "origin": "quickControls",
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": "Finish the current shot first"
+      }
+    },
+    {
+      "name": "Quick Controls, guided brew: held back, Load now offered",
+      "input": {
+        "origin": "quickControls",
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": "Finish the current brew first"
+      }
+    },
+    {
+      "name": "Quick Controls, shot and guided brew: held back, Load now offered",
+      "input": {
+        "origin": "quickControls",
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": "Finish the current brew first"
+      }
+    },
+    {
+      "name": "library, idle: never loads, Load now offered",
+      "input": {
+        "origin": "library",
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": null
+      }
+    },
+    {
+      "name": "library, shot: never loads, Load now offered",
+      "input": {
+        "origin": "library",
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": null
+      }
+    },
+    {
+      "name": "library, guided brew: never loads, Load now offered",
+      "input": {
+        "origin": "library",
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": null
+      }
+    },
+    {
+      "name": "library, shot and guided brew: never loads, Load now offered",
+      "input": {
+        "origin": "library",
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": true,
+        "note": null
+      }
+    },
+    {
+      "name": "import, idle: never loads",
+      "input": {
+        "origin": "import",
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": false,
+        "note": null
+      }
+    },
+    {
+      "name": "import, shot: never loads",
+      "input": {
+        "origin": "import",
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": false
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": false,
+        "note": null
+      }
+    },
+    {
+      "name": "import, guided brew: never loads",
+      "input": {
+        "origin": "import",
+        "lock": {
+          "shotRunning": false,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": false,
+        "note": null
+      }
+    },
+    {
+      "name": "import, shot and guided brew: never loads",
+      "input": {
+        "origin": "import",
+        "lock": {
+          "shotRunning": true,
+          "guidedBrewRunning": true
+        }
+      },
+      "expected": {
+        "load": false,
+        "offerLoadNow": false,
+        "note": null
+      }
+    }
+  ]
+}

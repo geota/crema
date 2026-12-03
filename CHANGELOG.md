@@ -51,6 +51,18 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   it went. Never in the background. On Android the log is what Copy
   diagnostics gives; on web, this session's event log. Android and web.
 
+### Changed
+
+- **A profile changes only when you load it, and never mid-shot** — while a
+  shot or a guided brew runs, Profiles › Load on Brew and History › Load
+  profile only say "Finish the current shot first" (or brew) and change
+  nothing, as Brew's picker does; a bag picked as active from Beans or its
+  editor keeps its linked profile back, with the notice, as Brew does.
+  Saving in the profile editor loads the profile only when you opened it from
+  Brew; a save from Profiles keeps the loaded one and offers "Load now". A
+  Quick Controls "Save as new…" copy made during a shot or a brew is saved
+  but not loaded, with "Load now". Android and web.
+
 ### Fixed
 
 - **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
