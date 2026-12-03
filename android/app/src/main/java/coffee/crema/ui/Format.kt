@@ -195,7 +195,16 @@ fun stopIcon(reason: StopReason?): String? = when (reason) {
     StopReason.Weight, StopReason.EstimatedWeight, StopReason.FlowEstimate -> "scales"
     StopReason.Volume -> "drop-half"
     StopReason.MaxTime -> "timer"
-    // A scale-button stop is a manual stop, from the scale.
+    // A scale-button stop is a manual stop, from the scale: words, not an
+    // icon ([stopText]).
     StopReason.ScaleButton -> null
     null -> null
+}
+
+/** The "Stopped" stat's text beside [stopIcon]: empty under an icon, "Scale
+ *  button" for a press of the scale's button (#672), else a quiet dash. */
+fun stopText(reason: StopReason?): String = when {
+    reason == StopReason.ScaleButton -> "Scale button"
+    stopIcon(reason) != null -> ""
+    else -> "\u2014"
 }

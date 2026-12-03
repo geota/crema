@@ -203,6 +203,9 @@ internal class ScaleController(
             a.action == coffee.crema.core.ButtonAction.StopRunning
         if (stops && done && s.shotInProgress) {
             updateLive { it.copy(buttonStopAtMs = it.shotElapsedMs) }
+            // …and is the shot's stop reason on the Last shot card, as a
+            // leg's `StopTriggered` is (stored as a manual stop + flag).
+            updateUi { it.copy(lastStopReason = coffee.crema.core.StopReason.ScaleButton) }
         }
         val feedbackOn = s.showButtonFeedback != false
         // Every remote shows the note too ("Off: presses still work, quietly").

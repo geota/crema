@@ -4436,6 +4436,7 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 		profile: (obj.profile as unknown) ?? null,
 		stopReason: (obj.stopReason as unknown) ?? null,
 		...(obj.stopEstimated === true ? { stopEstimated: true } : {}),
+		...(obj.stopByScaleButton === true ? { stopByScaleButton: true } : {}),
 		...(typeof obj.estimatedYield === 'number' && Number.isFinite(obj.estimatedYield)
 			? { estimatedYield: obj.estimatedYield as number }
 			: {}),

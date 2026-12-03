@@ -28,22 +28,31 @@
 //! **While the DE1 sleeps** only Wake / sleep acts; every other action is
 //! refused (`Asleep`). A Decent Scale lights its LCD on a press, so the core
 //! turns it off again [`LCD_REDISABLE_DELAY`] later, as de1app does
-//! (`bluetooth.tcl:3141`, `after 1000 decentscale_disable_lcd`).
+//! (`bluetooth.tcl:3141`, `after 1000 decentscale_disable_lcd`) — unless the
+//! press woke the DE1, or it woke since. Sleep is refused while anything
+//! pours, during a maintenance cycle, and in Refill on firmware that would
+//! latch it.
+//!
+//! **In a guided brew** (armed, running or paused) a press never starts a
+//! shot, and while it runs or is paused it doesn't tare: the app's own
+//! controls refuse both there.
 //!
 //! **Start / stop shot** starts only from Idle, awake, with no profile upload,
 //! firmware flash or maintenance cycle running, on a machine that doesn't
 //! require its group head controller for starts, and with no
 //! [`StartRefusal`]. It never wakes the DE1. In Espresso, or while a start
 //! is pending, it stops, as the Coffee button does; that stop is recorded as
-//! [`StopReason::ScaleButton`].
+//! [`StopReason::ScaleButton`], stored as a manual stop with
+//! `stop_by_scale_button`.
 
 use std::time::Duration;
 
+use de1_domain::is_run_now_state;
 use de1_domain::{
     BrewSessionPhase, ButtonAction, ButtonContext, ButtonMapEntry, ScaleRole, StopReason,
     resolve_button_action,
 };
-use de1_protocol::MachineState;
+use de1_protocol::{MachineState, sleep_request_latches_in_refill};
 use de1_scale::{ButtonKind, ButtonPress, TimerCommand};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -91,6 +100,15 @@ pub enum ButtonRefusal {
     },
     /// Next step outside a guided brew.
     NotInRecipe,
+    /// Start while a guided brew is armed, running or paused: the app hides
+    /// its Coffee button there.
+    InRecipe,
+    /// Tare while a guided brew runs or is paused: the app's own tare
+    /// refuses it there, since the brew's targets would shift.
+    TareInRecipe,
+    /// Sleep during a maintenance cycle, or in Refill on firmware that would
+    /// latch the request and sleep after the refill.
+    Busy,
     /// Stop what's running with nothing running.
     NothingRunning,
     /// Scale timer on a scale without one.
@@ -114,6 +132,9 @@ impl ButtonRefusal {
             Self::NoProfile => "Can’t start shot · no profile selected".to_owned(),
             Self::Start { refusal } => refusal.message(),
             Self::NotInRecipe => "Next step does nothing here".to_owned(),
+            Self::InRecipe => "Can’t start a shot during a recipe".to_owned(),
+            Self::TareInRecipe => "Can’t tare mid-brew · the targets would shift".to_owned(),
+            Self::Busy => "Can’t sleep while the DE1 is busy".to_owned(),
             Self::NothingRunning => "Nothing is running".to_owned(),
             Self::NoTimer => "This scale has no timer".to_owned(),
         }
@@ -241,12 +262,7 @@ impl CremaCore {
         });
         let redisables_lcd = scale.redisables_lcd_after_press();
         let model = scale.label();
-        let context = if self.brew_session.as_ref().is_some_and(|s| {
-            matches!(
-                s.phase(),
-                BrewSessionPhase::Running | BrewSessionPhase::Paused
-            )
-        }) {
+        let context = if self.brew_session_live() {
             ButtonContext::Manual
         } else {
             ButtonContext::Any
@@ -278,7 +294,9 @@ impl CremaCore {
             ),
             action => self.run_button_action(action, context, out),
         };
-        if asleep && redisables_lcd {
+        // A press that woke the DE1 leaves the LCD to the Idle transition.
+        let woke = resolved.action == ButtonAction::WakeSleep && outcome == ButtonOutcome::Done;
+        if asleep && redisables_lcd && !woke {
             self.scale_buttons.lcd_off_at = Some(now + LCD_REDISABLE_DELAY);
             self.emit_wake(out);
         }
@@ -300,12 +318,42 @@ impl CremaCore {
     pub(crate) fn drive_scale_buttons(&mut self, now: Duration, out: &mut CoreOutput) {
         if self.scale_buttons.lcd_off_at.is_some_and(|at| now >= at) {
             self.scale_buttons.lcd_off_at = None;
+            // Only while the DE1 still sleeps: woken since, its Idle
+            // transition turned the LCD on for use.
             if !self.read_only
+                && self.de1_asleep()
                 && let Ok(off) = self.disable_scale_lcd()
             {
                 out.commands.extend(off.commands);
             }
         }
+    }
+
+    /// A guided brew session is running or paused.
+    fn brew_session_live(&self) -> bool {
+        self.brew_session.as_ref().is_some_and(|s| {
+            matches!(
+                s.phase(),
+                BrewSessionPhase::Running | BrewSessionPhase::Paused
+            )
+        })
+    }
+
+    /// Sleep would interrupt a maintenance cycle, or be latched by older
+    /// firmware in Refill and sent after it (the idle-sleep timer's rule,
+    /// `sleep_request_latches_in_refill`).
+    fn sleep_blocked(&self) -> bool {
+        let Some(info) = self.last_state else {
+            return false;
+        };
+        self.maintenance_in_progress()
+            || is_run_now_state(info.state)
+            || sleep_request_latches_in_refill(
+                info.state,
+                info.substate,
+                self.de1_firmware_build,
+                self.de1_machine_model,
+            )
     }
 
     /// The DE1 is connected and asleep.
@@ -352,6 +400,10 @@ impl CremaCore {
     }
 
     fn button_tare(&mut self, out: &mut CoreOutput) -> Result<&'static str, ButtonRefusal> {
+        // The app's own tare in a guided brew only before it runs.
+        if self.brew_session_live() {
+            return Err(ButtonRefusal::TareInRecipe);
+        }
         // `tare_scale` refuses it mid-shot too, with `TareRefusedMidShot`.
         let mid_shot = self.shot_started.is_some();
         let tare = self.tare_scale();
@@ -377,6 +429,14 @@ impl CremaCore {
             } else {
                 "Shot stopped"
             });
+        }
+        if self.brew_session.as_ref().is_some_and(|s| {
+            matches!(
+                s.phase(),
+                BrewSessionPhase::Armed | BrewSessionPhase::Running | BrewSessionPhase::Paused
+            )
+        }) {
+            return Err(ButtonRefusal::InRecipe);
         }
         if self.maintenance_in_progress() {
             return Err(ButtonRefusal::Maintenance);
@@ -496,6 +556,8 @@ impl CremaCore {
                 .is_some_and(|info| info.state.is_flow_state())
         {
             Err(ButtonRefusal::Pouring)
+        } else if self.sleep_blocked() {
+            Err(ButtonRefusal::Busy)
         } else {
             let sleep = self.request_machine_state(MachineState::Sleep);
             out.events.extend(sleep.events);
@@ -922,7 +984,156 @@ mod tests {
                 ..ShotCaptureContext::default()
             })
             .expect("a shot");
-        assert_eq!(shot.stop_reason, Some(StopReason::ScaleButton));
+        // Stored as the manual stop older builds parse, plus the flag.
+        assert_eq!(shot.stop_reason, None);
+        assert!(shot.stop_by_scale_button);
+        let json = serde_json::to_value(&shot).unwrap();
+        assert_eq!(json["stopByScaleButton"], serde_json::json!(true));
+        assert!(
+            json.get("stopReason")
+                .is_none_or(serde_json::Value::is_null),
+            "no value an older build can't parse: {:?}",
+            json.get("stopReason")
+        );
+        let back: de1_domain::StoredShot = serde_json::from_value(json).unwrap();
+        assert!(back.stop_by_scale_button);
+        assert_eq!(back.stop_reason, None);
+    }
+
+    #[test]
+    fn start_refused_during_a_recipe_but_stop_still_works() {
+        // Armed: the Manual tab hides the Coffee button already.
+        let mut core = ready_to_start();
+        let _ = core.brew_session_arm(&brew_recipe_json(), false);
+        let out = press(&mut core, 2, 3_000);
+        assert_eq!(
+            actions(&out),
+            refused(ButtonAction::StartStopShot, ButtonRefusal::InRecipe)
+        );
+        assert!(out.state_requests().is_empty());
+        assert!(!core.shot_starting());
+        // Running.
+        let _ = core.brew_session_begin(3_500);
+        let out = press(&mut core, 2, 4_000);
+        assert_eq!(
+            actions(&out),
+            refused(ButtonAction::StartStopShot, ButtonRefusal::InRecipe)
+        );
+        assert!(out.state_requests().is_empty());
+        // A shot the group head started is still stopped by a press.
+        let _ = report(&mut core, ESPRESSO, 4_500);
+        let out = press(&mut core, 2, 5_000);
+        assert_eq!(actions(&out), done(ButtonAction::StartStopShot));
+        assert!(out.commands.iter().any(|c| matches!(c, Command::Stop)));
+    }
+
+    #[test]
+    fn tare_refused_mid_guided_brew() {
+        let mut core = core();
+        let _ = core.brew_session_arm(&brew_recipe_json(), false);
+        // Armed: tare before the brew, as the app's own tare allows.
+        assert_eq!(
+            actions(&press(&mut core, 1, 2_000)),
+            done(ButtonAction::Tare)
+        );
+        let _ = core.brew_session_begin(2_500);
+        for (at, pause) in [(3_000, false), (4_000, true)] {
+            if pause {
+                let _ = core.brew_session_pause(3_500);
+            }
+            let out = press(&mut core, 1, at);
+            assert_eq!(
+                actions(&out),
+                refused(ButtonAction::Tare, ButtonRefusal::TareInRecipe),
+                "paused {pause}"
+            );
+            assert!(scale_writes(&out).is_empty(), "paused {pause}");
+        }
+    }
+
+    #[test]
+    fn sleep_refused_during_maintenance() {
+        let mut core = core();
+        map(&mut core, 2, ButtonContext::Any, ButtonAction::WakeSleep);
+        for (i, packet) in [DESCALE, [18, 0], [20, 0], [16, 0]].into_iter().enumerate() {
+            let at = 2_000 + 1_000 * i as u64;
+            let _ = report(&mut core, packet, at);
+            let out = press(&mut core, 2, at + 500);
+            assert_eq!(
+                actions(&out),
+                refused(ButtonAction::WakeSleep, ButtonRefusal::Busy),
+                "{packet:?}"
+            );
+            assert!(out.state_requests().is_empty(), "{packet:?}");
+        }
+        // A cycle held for preheat in Idle (the cold workaround: unread
+        // firmware, heating) blocks it too.
+        let _ = report(&mut core, [2, 1], 7_000);
+        let _ = core.request_machine_state(MachineState::Descale);
+        assert!(core.maintenance_in_progress(), "held for preheat");
+        assert_eq!(
+            actions(&press(&mut core, 2, 8_000)),
+            refused(ButtonAction::WakeSleep, ButtonRefusal::Busy)
+        );
+    }
+
+    #[test]
+    fn sleep_refused_where_the_refill_latches_it() {
+        let mut core = core();
+        map(&mut core, 2, ButtonContext::Any, ButtonAction::WakeSleep);
+        core.de1_firmware_build = Some(1300);
+        let _ = report(&mut core, [17, 0], 2_000);
+        let out = press(&mut core, 2, 3_000);
+        assert_eq!(
+            actions(&out),
+            refused(ButtonAction::WakeSleep, ButtonRefusal::Busy)
+        );
+        assert!(out.state_requests().is_empty());
+        // Newer firmware sleeps from Refill.
+        core.de1_firmware_build = Some(1400);
+        let out = press(&mut core, 2, 4_000);
+        assert_eq!(actions(&out), done(ButtonAction::WakeSleep));
+        assert_eq!(
+            out.state_requests(),
+            vec![requested_state(MachineState::Sleep)]
+        );
+    }
+
+    #[test]
+    fn decent_lcd_left_on_after_a_wake() {
+        let frame = |button: u8| {
+            let mut f = [0x03, 0xAA, button, 0x01, 0x00, 0x00, 0x00];
+            f[6] = f[..6].iter().fold(0, |a, b| a ^ b);
+            f
+        };
+        // A press that wakes the DE1 schedules no LCD-off.
+        let mut core = core();
+        core.connect_scale("Decent Scale", &[]);
+        core.set_scale_buttons(vec![ButtonMapEntry {
+            model: "Decent Scale".to_owned(),
+            role: ScaleRole::Cup,
+            button: 2,
+            long: false,
+            context: ButtonContext::Any,
+            action: ButtonAction::WakeSleep,
+        }]);
+        let _ = report(&mut core, SLEEP, 2_000);
+        let wake = core.on_notification(Source::ScaleWeight, &frame(2), 3_000);
+        assert_eq!(actions(&wake), done(ButtonAction::WakeSleep));
+        assert!(core.scale_buttons.deadline().is_none());
+        let _ = report(&mut core, IDLE, 3_300);
+        assert!(scale_writes(&core.on_tick(4_500)).is_empty());
+        // A refused press while asleep schedules one, but a wake before it
+        // falls due cancels the write.
+        let _ = report(&mut core, SLEEP, 5_000);
+        let _ = core.on_notification(Source::ScaleWeight, &frame(1), 6_000);
+        assert!(core.scale_buttons.deadline().is_some());
+        let _ = report(&mut core, IDLE, 6_500);
+        assert!(
+            !scale_writes(&core.on_tick(7_000))
+                .contains(&de1_scale::decent_scale::LCD_DISABLE.to_vec()),
+            "never turns off the LCD of an awake DE1"
+        );
     }
 
     #[test]

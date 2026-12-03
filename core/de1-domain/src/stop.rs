@@ -358,8 +358,9 @@ pub enum StopReason {
     FlowEstimate,
     /// A press of a button on the scale, mapped to Start / stop shot or Stop
     /// what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
-    /// so it never trains the drip model; it marks the chart and is stored as
-    /// the shot's `stop_reason`.
+    /// so it never trains the drip model. A stored shot records it as a
+    /// manual stop (no `stop_reason`, which older builds parse) with
+    /// `stop_by_scale_button`; the shells show it on the live Last shot card.
     ScaleButton,
 }
 

@@ -58,6 +58,7 @@ interface ShotMeta {
     val autoTare: Boolean?
     val stopReason: String?
     val stopEstimated: Boolean
+    val stopByScaleButton: Boolean
     val estimatedYieldG: Float?
     val privacy: String?
     val visualizerId: String?
@@ -111,6 +112,7 @@ data class ShotRow(
     override val autoTare: Boolean? = null,
     override val stopReason: String? = null,
     override val stopEstimated: Boolean = false,
+    override val stopByScaleButton: Boolean = false,
     override val estimatedYieldG: Float? = null,
     override val privacy: String? = null,
     override val visualizerId: String? = null,
@@ -140,7 +142,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, bean = bean, rating = rating,
     notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker, grinderModel = grinderModel, grinderId = grinderId,
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
-    stopReason = stopReason, stopEstimated = stopEstimated, estimatedYieldG = estimatedYieldG,
+    stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton, estimatedYieldG = estimatedYieldG,
     privacy = privacy, visualizerId = visualizerId,
     decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned, replay = replay, mirrorCopy = mirrorCopy,
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
@@ -164,7 +166,7 @@ fun ShotRow.withHeavy(
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, profile = profile, bean = bean,
     rating = rating, notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker,
     grinderModel = grinderModel, grinderId = grinderId, samples = samples, tags = tags, preinfuseTargetS = preinfuseTargetS,
-    stopOnWeight = stopOnWeight, autoTare = autoTare, stopReason = stopReason, stopEstimated = stopEstimated,
+    stopOnWeight = stopOnWeight, autoTare = autoTare, stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton,
     estimatedYieldG = estimatedYieldG,
     privacy = privacy, visualizerId = visualizerId, decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt,
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,

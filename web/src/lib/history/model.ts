@@ -301,6 +301,10 @@ export interface StoredShot {
 	/** The `Weight` stop was the core's estimate, the scale lost mid-shot
 	 *  (core `StoredShot.stop_estimated`; older builds read it as `Weight`). */
 	readonly stopEstimated?: boolean;
+	/** A press of the scale's own button stopped the shot (core
+	 *  `StoredShot.stop_by_scale_button`); stored as a manual stop
+	 *  (`stopReason` null), which older builds read. */
+	readonly stopByScaleButton?: boolean;
 	/** The cup weight estimated from the DE1's flow, grams, for a shot no
 	 *  scale weighed (core `StoredShot.estimated_yield`). Never the yield:
 	 *  `metadata.yieldOut` stays null and no upload sends it. */

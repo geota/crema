@@ -7699,6 +7699,21 @@ export type ButtonRefusal =
 }}
 	/** Next step outside a guided brew. */
 	| { kind: "NotInRecipe", details?: undefined }
+	/**
+	 * Start while a guided brew is armed, running or paused: the app hides
+	 * its Coffee button there.
+	 */
+	| { kind: "InRecipe", details?: undefined }
+	/**
+	 * Tare while a guided brew runs or is paused: the app's own tare
+	 * refuses it there, since the brew's targets would shift.
+	 */
+	| { kind: "TareInRecipe", details?: undefined }
+	/**
+	 * Sleep during a maintenance cycle, or in Refill on firmware that would
+	 * latch the request and sleep after the refill.
+	 */
+	| { kind: "Busy", details?: undefined }
 	/** Stop what's running with nothing running. */
 	| { kind: "NothingRunning", details?: undefined }
 	/** Scale timer on a scale without one. */
@@ -8962,8 +8977,9 @@ export enum StopReason {
 	/**
 	 * A press of a button on the scale, mapped to Start / stop shot or Stop
 	 * what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
-	 * so it never trains the drip model; it marks the chart and is stored as
-	 * the shot's `stop_reason`.
+	 * so it never trains the drip model. A stored shot records it as a
+	 * manual stop (no `stop_reason`, which older builds parse) with
+	 * `stop_by_scale_button`; the shells show it on the live Last shot card.
 	 */
 	ScaleButton = "ScaleButton",
 }

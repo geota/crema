@@ -50,6 +50,7 @@ import coffee.crema.ui.formatTemp
 import coffee.crema.ui.formatWeight
 import coffee.crema.ui.freshnessColor
 import coffee.crema.ui.stopIcon
+import coffee.crema.ui.stopText
 import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.MachineState
@@ -1380,7 +1381,7 @@ private fun RestingBody(
                         // direction). Icon only — the SAME icon the condition
                         // wears on the stop surfaces; a dash when unclassified.
                         val si = stopIcon(ui.lastStopReason)
-                        ReadyParam("STOPPED", if (si == null) "\u2014" else "", "", Modifier.weight(1f), icon = si)
+                        ReadyParam("STOPPED", stopText(ui.lastStopReason), "", Modifier.weight(1f), icon = si)
                     }
                     // Tappable stars — inline quick-rate; persists to the stored shot. Its
                     // own clickable, so a star tap doesn't also open History.

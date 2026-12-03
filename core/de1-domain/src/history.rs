@@ -420,6 +420,12 @@ pub struct StoredShot {
     /// builds parse. Additive; absent means `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_estimated: bool,
+    /// A press of the scale's own button stopped the shot
+    /// (`StopReason::ScaleButton`, `scale-buttons.md`). Stored as a manual
+    /// stop (`stop_reason` absent), which older builds parse, plus this flag.
+    /// Additive; absent means `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_by_scale_button: bool,
     /// The cup weight estimated from the DE1's flow at the shot's end, grams
     /// ([`crate::flow_weight`]), for a shot no scale weighed. **Never a
     /// measured yield**: `metadata.yield_out` stays `None`, and no upload
@@ -636,6 +642,7 @@ impl StoredShot {
             profile: None,
             stop_reason: None,
             stop_estimated: false,
+            stop_by_scale_button: false,
             estimated_yield: None,
             metadata: ShotMetadata::default(),
             record,
