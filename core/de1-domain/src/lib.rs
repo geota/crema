@@ -58,6 +58,7 @@ pub mod auto_tare;
 pub mod backup_plan;
 pub mod backup_retention;
 pub mod bag_grind;
+pub mod bag_prompt;
 pub mod bean;
 pub mod bean_coerce;
 pub mod bean_filter;
@@ -180,6 +181,7 @@ pub use bag_grind::{
     stage_grinder_pick, stage_grinder_pick_json, staged_grinders_on_save,
     staged_grinders_on_save_json,
 };
+pub use bag_prompt::{BagPromptInput, PROMPT_ARM_MS, bag_prompt_shows, bag_prompt_shows_json};
 pub use bean::{
     BREWS_REMAINING_WINDOW, BagStock, Bean, BeanMix, BeanOrigin, BeanRoastType,
     DEFAULT_DOSE_PER_BREW_G, LOW_STOCK_BREWS, RoastBand, RoastFreshness, Roaster, ShotBean,

@@ -5112,9 +5112,15 @@ impl CremaCore {
                 let mut offset = settle.disturbed_from.map_or(at_rest, |from| at_rest - from);
                 // A disturbance settling back into what an empty cup reads
                 // before the gate is a load leaving: the zero stays. Moving
-                // it would carry the load into every later reading.
-                if settle.disturbed_from.is_some()
+                // it would carry the load into every later reading. Only a
+                // level no higher than before the step, give or take the
+                // at-rest band: a light load set down on the empty cup (5 g
+                // is inside the empty cup's range too) is a load arriving, and
+                // keeping the zero would count it as coffee. With the lead,
+                // that stops the shot more than 6 g early.
+                if let Some(from) = settle.disturbed_from
                     && (-1.0..=GATE_WEIGHT_G).contains(&(at_rest - self.saw_zero_offset_g))
+                    && at_rest - self.saw_zero_offset_g <= from + UNTARED_STABLE_BAND_G
                 {
                     offset = self.saw_zero_offset_g;
                 }

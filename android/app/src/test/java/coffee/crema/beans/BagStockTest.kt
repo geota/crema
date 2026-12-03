@@ -87,21 +87,25 @@ class BagStockTest {
         assertEquals("Onyx · Gesha", remote.emptyBagName())
     }
 
+    private val pending = BagEmptyPrompt(beanId = "a", name = "Gesha", unrated = false)
+
     @Test
     fun `the prompt waits out a running shot`() {
-        assertTrue(MainUiState(shotInProgress = true).holdsBagPrompt())
+        assertFalse(MainUiState(bagEmptyPrompt = pending, shotInProgress = true).bagPromptShows())
     }
 
     @Test
     fun `the prompt waits out steam, hot water and a flush`() {
-        for (mode in listOf(MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse)) {
-            assertTrue(MainUiState(machineStateName = mode).holdsBagPrompt(), "$mode")
+        for (mode in listOf(MachineState.Espresso, MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse)) {
+            assertFalse(MainUiState(bagEmptyPrompt = pending, machineStateName = mode).bagPromptShows(), "$mode")
         }
     }
 
     @Test
-    fun `the prompt shows on an idle machine`() {
-        assertFalse(MainUiState(machineStateName = MachineState.Idle).holdsBagPrompt())
+    fun `the prompt shows on an idle machine, and only when pending`() {
+        assertTrue(MainUiState(bagEmptyPrompt = pending, machineStateName = MachineState.Idle).bagPromptShows())
+        assertTrue(MainUiState(bagEmptyPrompt = pending).bagPromptShows())
+        assertFalse(MainUiState(machineStateName = MachineState.Idle).bagPromptShows())
     }
 
     @Test

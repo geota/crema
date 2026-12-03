@@ -50,7 +50,7 @@ import {
 	type ReconnectTrigger
 } from '#lib/ble/index.js';
 import { getBeanStore, getBeanLibraryStore } from '#lib/bean/index.js';
-import { closeBagEmptyPrompt } from '#lib/bean/bag-empty-prompt.js';
+import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 import {
 	getHistoryStore,
 	snapshotFromBean,
@@ -1082,8 +1082,9 @@ export class CremaApp {
 				shotStarted();
 				// The last shot's scale-button stop mark goes with it.
 				getScaleButtonFeedback().shotStarted();
-				// A machine-button shot can start under this dialog: clear Stop.
-				closeBagEmptyPrompt();
+				// A machine-button shot can start under the empty-bag prompt: it
+				// hides at once, still pending, and shows when the machine is free.
+				setBagPromptMachine(true, this.state.current.machineStateName);
 				// Mark the shot's start so ShotCompleted can slice the raw BLE
 				// capture (with a lead-in) for the IndexedDB capture store.
 				// Use the core's most-recent notification timestamp rather
