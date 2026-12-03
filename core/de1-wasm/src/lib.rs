@@ -4063,9 +4063,11 @@ impl CremaBridge {
     /// persists it after each `ShotCompleted`, carries it in backups and
     /// re-seeds it at startup via
     /// [`load_flow_calibration_json`](Self::load_flow_calibration_json).
-    /// See `de1_domain::flow_calibration`.
+    /// See `de1_domain::flow_calibration`. Always the live core's: during a
+    /// replay the shadow core's ledger is empty, and saving it would erase
+    /// the stored one.
     pub fn flow_calibration_json(&self) -> String {
-        self.state().core.flow_calibration_json()
+        self.state().live_core().flow_calibration_json()
     }
 
     /// Seed the flow-calibration ledger from its persisted blob (`None` when
@@ -4074,7 +4076,7 @@ impl CremaBridge {
     pub fn load_flow_calibration_json(&self, json: Option<String>) -> String {
         let outcome = self
             .state()
-            .core
+            .live_core()
             .load_flow_calibration_json(json.as_deref());
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
@@ -5345,6 +5347,28 @@ mod tests {
         // the live core's connection state survived; the exact caps JSON
         // shape is covered by the scale module's own tests.
         assert!(bridge.scale_capabilities().is_some(), "live scale restored");
+    }
+
+    /// The flow-calibration ledger is always the live core's: a replay's
+    /// fresh shadow core must neither hand out its empty ledger for a save nor
+    /// take a seed meant for the live one (#673).
+    #[test]
+    fn the_flow_calibration_ledger_stays_the_live_cores_through_a_replay() {
+        let bridge = CremaBridge::new();
+        let ledger = r#"{"machines":{"1790":{"rows":[],"nextSeq":4,"checks":{}}}}"#;
+        assert!(
+            bridge
+                .load_flow_calibration_json(Some(ledger.to_owned()))
+                .contains("Loaded")
+        );
+        bridge.begin_replay().unwrap();
+        assert_eq!(
+            bridge.flow_calibration_json(),
+            ledger,
+            "the live ledger, not the shadow's"
+        );
+        bridge.end_replay();
+        assert_eq!(bridge.flow_calibration_json(), ledger);
     }
 
     // ── Panic recovery (cohort review 2026-10-25, report 01 P2-3) ─────

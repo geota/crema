@@ -1272,3 +1272,26 @@ fn the_flow_calibration_ledger_rides_a_backup() {
         PlanAction::Keep
     );
 }
+
+/// A backup ledger the core can't read is a bad line: the plan keeps the
+/// device's ledger, whatever the mode.
+#[test]
+fn a_corrupt_backup_ledger_keeps_the_devices() {
+    use de1_domain::backup_plan::PlanAction;
+    let mut lines = lines_of(WEB);
+    lines.push(json!({ "kind": "flowCalibration", "machines": [1, 2] }));
+    let bytes = to_bytes(&lines);
+    let m = scan_backup_bytes(&bytes);
+    assert!(!m.has_flow_calibration);
+    assert_eq!(m.bad_lines, 1);
+    assert_eq!(import_backup_bytes(&bytes).flow_calibration, None);
+    for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+        let mut local = device_with_rows();
+        local.flow_calibration_rows = Some(0);
+        assert_eq!(
+            plan_restore(&m, &local, mode, RestoreOpts::default()).flow_calibration,
+            PlanAction::Keep,
+            "{mode:?}"
+        );
+    }
+}

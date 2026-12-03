@@ -259,15 +259,19 @@ impl CremaCore {
     }
 
     /// The stored shot of the finished shot: its draft row takes the shot's
-    /// id and profile id, a replay or a mirror copy is not fully recorded,
-    /// and the row joins the ledger.
+    /// id and profile id, a mirror copy is not fully recorded, and the row
+    /// joins the ledger. A replay adds no row: it measured nothing new and
+    /// would only fill the ledger's cap.
     pub(crate) fn flow_cal_shot_stored(&mut self, shot: &StoredShot, ctx: &ShotCaptureContext) {
         let Some((serial, mut row)) = self.flow_cal.pending.take() else {
             return;
         };
+        if ctx.replay {
+            return;
+        }
         row.shot_id.clone_from(&shot.id);
         row.profile_id.clone_from(&shot.profile_id);
-        if ctx.replay || ctx.mirror_copy {
+        if ctx.mirror_copy {
             row.reject(FlowCalRejection::NotFullyRecorded);
         }
         self.flow_cal.state.append(serial, row);

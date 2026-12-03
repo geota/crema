@@ -703,12 +703,27 @@ pub struct PendingBatch {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct MachineLedger {
-    /// Newest last, at most [`LEDGER_ROWS_PER_MACHINE`].
+    /// Newest last, at most [`LEDGER_ROWS_PER_MACHINE`]. Read row by row: a
+    /// row this build can't read (a newer rejection reason or beverage type,
+    /// after a downgrade) is skipped, never the whole ledger.
+    #[serde(deserialize_with = "readable_rows")]
     rows: Vec<LedgerRow>,
     /// The next row's `seq`.
     next_seq: u64,
     /// Each profile's last check.
     checks: BTreeMap<String, ProfileCheck>,
+}
+
+/// The rows of a ledger that read, skipping any that don't.
+fn readable_rows<'de, D>(deserializer: D) -> Result<Vec<LedgerRow>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|row| serde_json::from_value(row).ok())
+        .collect())
 }
 
 impl MachineLedger {
@@ -1350,6 +1365,26 @@ mod tests {
         );
         let (fresh, load) = FlowCalibrationState::load_json(Some(r#"{"machines":{"#));
         assert_eq!(fresh, FlowCalibrationState::default());
+        assert!(matches!(load, SawModelLoad::Corrupt { .. }));
+    }
+
+    #[test]
+    fn a_row_this_build_cannot_read_is_skipped_not_the_ledger() {
+        let mut state = FlowCalibrationState::default();
+        for i in 0..3 {
+            state.append(9, row(&format!("s{i}"), "p", Some(1.0), Some(1.1)));
+        }
+        let mut blob: serde_json::Value = serde_json::from_str(&state.to_json()).unwrap();
+        let rows = blob["machines"]["9"]["rows"].as_array_mut().unwrap();
+        rows[1]["rejection"] = serde_json::json!("aReasonFromANewerBuild");
+        rows[1].as_object_mut().unwrap().remove("ideal");
+        rows[2]["beverageType"] = serde_json::json!("cortado");
+        let (back, load) = FlowCalibrationState::load_json(Some(&blob.to_string()));
+        assert_eq!(load, SawModelLoad::Loaded);
+        let ids: Vec<&str> = back.rows(9).iter().map(|r| r.shot_id.as_str()).collect();
+        assert_eq!(ids, ["s0"]);
+        // A ledger whose shape is wrong is still corrupt.
+        let (_, load) = FlowCalibrationState::load_json(Some(r#"{"machines":[]}"#));
         assert!(matches!(load, SawModelLoad::Corrupt { .. }));
     }
 

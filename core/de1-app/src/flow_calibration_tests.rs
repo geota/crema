@@ -332,8 +332,10 @@ fn a_scale_that_goes_quiet_mid_shot_is_not_trusted_whole_shot() {
     assert!(late.iter().all(|s| s.get("scaleWeight").is_some()));
 }
 
+/// A mirror copy is not fully recorded; a replay adds no row at all (it would
+/// only fill the ledger's cap).
 #[test]
-fn a_replay_or_mirror_copy_is_not_fully_recorded() {
+fn a_mirror_copy_is_not_fully_recorded_and_a_replay_adds_no_row() {
     for ctx in [
         r#"{"completedAt":1,"replay":true}"#,
         r#"{"completedAt":1,"mirrorCopy":true}"#,
@@ -361,12 +363,18 @@ fn a_replay_or_mirror_copy_is_not_fully_recorded() {
         for at in (26_400..31_000).step_by(100) {
             core.on_tick(at);
         }
-        core.take_stored_shot_json(ctx).unwrap();
-        assert_eq!(
-            rows(&core)[0].rejection(),
-            Some(FlowCalRejection::NotFullyRecorded),
-            "{ctx}"
-        );
+        let stored: serde_json::Value =
+            serde_json::from_str(&core.take_stored_shot_json(ctx).unwrap()).unwrap();
+        assert_eq!(stored["flowMultiplier"], serde_json::json!(1.0), "{ctx}");
+        if ctx.contains("replay") {
+            assert!(rows(&core).is_empty(), "a replay adds no row");
+        } else {
+            assert_eq!(
+                rows(&core)[0].rejection(),
+                Some(FlowCalRejection::NotFullyRecorded),
+                "{ctx}"
+            );
+        }
     }
 }
 

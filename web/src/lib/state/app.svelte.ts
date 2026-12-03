@@ -70,7 +70,11 @@ import { writeJson } from '#lib/utils/storage.js';
 import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
 import { SAW_MODEL_KEY, seedSawModel } from './saw-model-store';
-import { saveFlowCalibration, seedFlowCalibration } from './flow-calibration-store';
+import {
+	reseedFlowCalibrationAfterReset,
+	saveFlowCalibration,
+	seedFlowCalibration
+} from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
@@ -556,6 +560,9 @@ export class CremaApp {
 			this.#profileWrites.supersede();
 			// A fresh core has no shot to complete.
 			shotAbandoned();
+			// Its flow-calibration ledger is empty: seed the stored one back
+			// before any save can write the empty one over it (#673).
+			void reseedFlowCalibrationAfterReset(core).catch(() => undefined);
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -1138,8 +1145,11 @@ export class CremaApp {
 					shotFinished();
 				}
 				// Persist the flow-calibration ledger (#673): the commit's
-				// `takeStoredShot` just appended the shot's row.
-				void saveFlowCalibration(this.core).catch(() => undefined);
+				// `takeStoredShot` just appended the shot's row. Never a
+				// replay's: its rows are not this device's.
+				void saveFlowCalibration(this.core, { replaying: this.replayFiber !== null }).catch(
+					() => undefined
+				);
 				// Orchestrator-owned timers / snapshot caches still clear
 				// here — they're our state, not the persistence module's.
 				// `brewParamsAtShotStart` cleared AFTER the commit call so

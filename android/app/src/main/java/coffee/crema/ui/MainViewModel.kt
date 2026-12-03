@@ -129,6 +129,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The Rust core, behind the UniFFI bridge. */
     private val bridge: CremaBridge = CremaBridge()
 
+    /** Test seam: the core bridge, to look at core-held state (the flow-calibration ledger). */
+    @get:androidx.annotation.VisibleForTesting
+    internal val bridgeForTest: CremaBridge get() = bridge
+
 
     /**
      * The core lane ([CoreLane], review #28): every `CoreOutput` applies there,
@@ -3625,6 +3629,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val freshMaintenance = maintenance.erase()
         // A fresh stop-at-weight model (null = start learning again).
         lane.post { runCatching { bridge.loadSawModelJson(null) } }
+        // And an empty flow-calibration ledger (#673): the next shot's save
+        // would otherwise write the old rows straight back.
+        lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // Every preference back to its default in memory too (barista name,
         // grinder, units, …): the next persistPrefs would otherwise write the
         // old values straight back.

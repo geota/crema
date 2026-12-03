@@ -271,10 +271,18 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
     };
     if let Some(singleton) = singleton {
         map.remove("kind");
-        return Ok(BackupLine::Singleton(
-            singleton,
-            serde_json::Value::Object(map),
-        ));
+        let value = serde_json::Value::Object(map);
+        // A flow-calibration ledger the core can't read is a bad line, not a
+        // ledger to write over the device's (#673): the plan keeps the device's.
+        if singleton == Singleton::FlowCalibration
+            && serde_json::from_value::<crate::flow_calibration::FlowCalibrationState>(
+                value.clone(),
+            )
+            .is_err()
+        {
+            return Err(LineError::BadRow);
+        }
+        return Ok(BackupLine::Singleton(singleton, value));
     }
     let row = serde_json::Value::Object(map);
     match kind.as_str() {

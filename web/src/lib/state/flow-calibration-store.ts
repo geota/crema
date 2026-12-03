@@ -26,6 +26,12 @@ export interface FlowCalibrationCore {
 
 /** The core the ledger was seeded into, so a restore can seed it again. */
 let liveCore: FlowCalibrationCore | null = null;
+/**
+ * Whether the core holds the stored ledger. Until it does (before the startup
+ * seed, and after a panic reset gave the bridge a fresh, empty core) a save
+ * would write an empty ledger over the stored rows, so none is made.
+ */
+let seeded = false;
 
 /** The stored blob (raw JSON text), or `null` when nothing is stored. */
 export function readFlowCalibrationBlob(): string | null {
@@ -37,8 +43,16 @@ export function readFlowCalibrationBlob(): string | null {
 	}
 }
 
-/** Save the core's ledger. Storage failures are swallowed: the next shot retries. */
-export async function saveFlowCalibration(core: FlowCalibrationCore): Promise<void> {
+/**
+ * Save the core's ledger. Nothing is saved while `replaying` (a replay's rows
+ * are never the device's) or before the core holds the stored ledger.
+ * Storage failures are swallowed: the next shot retries.
+ */
+export async function saveFlowCalibration(
+	core: FlowCalibrationCore,
+	{ replaying = false }: { replaying?: boolean } = {}
+): Promise<void> {
+	if (replaying || !seeded) return;
 	const blob = await core.flowCalibrationJson();
 	try {
 		localStorage.setItem(FLOW_CALIBRATION_KEY, blob);
@@ -57,7 +71,9 @@ export async function seedFlowCalibration(
 	now: () => Date = () => new Date()
 ): Promise<SawModelLoad> {
 	liveCore = core;
+	seeded = false;
 	const outcome = await core.loadFlowCalibrationJson(blob);
+	seeded = true;
 	if (outcome.type === 'Corrupt') {
 		try {
 			localStorage.setItem(FLOW_CALIBRATION_QUARANTINE_KEY, outcome.content.raw);
@@ -112,4 +128,19 @@ export function restoreFlowCalibration(state: Record<string, unknown>): boolean 
 	}
 	if (liveCore) void seedFlowCalibration(liveCore, blob).catch(() => undefined);
 	return true;
+}
+
+/**
+ * The bridge reset its core after a panic: the fresh core's ledger is empty.
+ * No save until the stored ledger is seeded into it again.
+ */
+export function reseedFlowCalibrationAfterReset(core: FlowCalibrationCore): Promise<SawModelLoad> {
+	seeded = false;
+	return seedFlowCalibration(core);
+}
+
+/** Test seam: forget the seed, as a fresh page load does. */
+export function resetFlowCalibrationStoreForTest(): void {
+	liveCore = null;
+	seeded = false;
 }

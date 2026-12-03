@@ -7,9 +7,27 @@ import {
 	FLOW_CALIBRATION_KEY,
 	FLOW_CALIBRATION_QUARANTINE_AT_KEY,
 	FLOW_CALIBRATION_QUARANTINE_KEY,
+	reseedFlowCalibrationAfterReset,
+	resetFlowCalibrationStoreForTest,
 	saveFlowCalibration,
 	seedFlowCalibration
 } from './flow-calibration-store';
+
+const EMPTY = '{"machines":{}}';
+const ROWS = '{"machines":{"1790":{"rows":[{"shotId":"a"}],"nextSeq":1,"checks":{}}}}';
+
+/** A stand-in for the wasm core that holds a ledger, as the real one does. */
+function ledgerCore() {
+	const core = {
+		ledger: EMPTY,
+		flowCalibrationJson: async () => core.ledger,
+		loadFlowCalibrationJson: async (json: string | null): Promise<SawModelLoad> => {
+			core.ledger = json ?? EMPTY;
+			return json == null ? { type: 'Absent' } : { type: 'Loaded' };
+		}
+	};
+	return core;
+}
 
 /** A stand-in for the wasm core holding one ledger blob. */
 function fakeCore(verdict: (json: string | null) => SawModelLoad, blob = '{"machines":{}}') {
@@ -27,16 +45,51 @@ function fakeCore(verdict: (json: string | null) => SawModelLoad, blob = '{"mach
 const AT = new Date('2026-12-02T12:00:00.000Z');
 
 describe('flow-calibration ledger persistence', () => {
-	beforeEach(() => localStorage.clear());
+	beforeEach(() => {
+		localStorage.clear();
+		resetFlowCalibrationStoreForTest();
+	});
 	afterEach(() => vi.restoreAllMocks());
 
-	it('saves the core blob and seeds it back at startup', async () => {
-		const blob = '{"machines":{"1790":{"rows":[],"nextSeq":0,"checks":{}}}}';
-		await saveFlowCalibration(fakeCore(() => ({ type: 'Loaded' }), blob));
-		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(blob);
-		const core = fakeCore(() => ({ type: 'Loaded' }));
+	it('seeds the stored ledger at startup and saves the core\'s after a shot', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = ledgerCore();
 		expect((await seedFlowCalibration(core)).type).toBe('Loaded');
-		expect(core.seen).toEqual([blob]);
+		expect(core.ledger).toBe(ROWS);
+		core.ledger = ROWS.replace('"a"}', '"a"},{"shotId":"b"}');
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(core.ledger);
+	});
+
+	it('saves nothing before the core holds the stored ledger', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		await saveFlowCalibration(ledgerCore());
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
+	it('a replay leaves the stored ledger unchanged', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = ledgerCore();
+		await seedFlowCalibration(core);
+		// What a replay's shadow core would hold.
+		core.ledger = EMPTY;
+		await saveFlowCalibration(core, { replaying: true });
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
+	it('after a panic reset, the next shot keeps the stored rows', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = ledgerCore();
+		await seedFlowCalibration(core);
+		// The bridge's fresh core: an empty ledger.
+		core.ledger = EMPTY;
+		const reseed = reseedFlowCalibrationAfterReset(core);
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+		await reseed;
+		expect(core.ledger).toBe(ROWS);
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
 	});
 
 	it('absent: hands the core null', async () => {
