@@ -46,6 +46,12 @@ export interface ConfirmOptions {
 	 * Set it through {@link confirmAt}, from a `ConfirmLevel`, not by hand.
 	 */
 	requireTyped?: string;
+	/**
+	 * Ignore every answer (buttons, Escape, the scrim) for this long after the
+	 * dialog opens, ms: a finger still on the screen as it appears must not
+	 * answer it (the empty-bag prompt after a shot, #620).
+	 */
+	armMs?: number;
 }
 
 /**
