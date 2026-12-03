@@ -2462,11 +2462,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** [beanId]'s newest machine shot (no brew method: issue #10), the dial-in card's; over every row, so keyed by `ui.history.version`. */
     fun lastMachineShotOf(beanId: String): ShotRow? = library.historyRows().firstOrNull { it.bean?.beanId == beanId && it.brewMethod == null }
 
-    /** Whether a shot's delete can also remove its Visualizer copy: it was uploaded,
-     *  or its upload is under way, and a session is open (shot deletes aren't
-     *  Premium-gated, unlike bags). */
-    fun canDeleteShotOnVisualizer(shot: ShotRow): Boolean =
-        (shot.visualizerId != null || visualizer.uploadPending(shot)) && _ui.value.visualizer.signedIn
+    /** Whether a shot's delete can also remove its Visualizer copy (#628): the
+     *  core's `can_delete_remote` — signed in, the shots direction pushes,
+     *  uploads not held, and it was uploaded or its upload is under way (shot
+     *  deletes aren't Premium-gated, unlike bags). */
+    fun canDeleteShotOnVisualizer(shot: ShotRow): Boolean = visualizer.canDeleteRemote(shot)
 
     /** Import a Beanconqueror export (JSON or chunked .zip) into the library. */
     fun importBeanconquerorUri(uri: Uri) = library.importBeanconquerorUri(uri)

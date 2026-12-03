@@ -1,0 +1,305 @@
+{
+  "fn": "can_push_shots",
+  "cases": [
+    {
+      "name": "signed in, off, free: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "off",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, off, unconfirmed: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "off",
+        "hold": {
+          "accountUnconfirmed": true,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, off, change unanswered: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "off",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, backup, free: pushes",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "backup",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "signed in, backup, unconfirmed: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "backup",
+        "hold": {
+          "accountUnconfirmed": true,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, backup, change unanswered: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "backup",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, pull, free: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "pull",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, pull, unconfirmed: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "pull",
+        "hold": {
+          "accountUnconfirmed": true,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, pull, change unanswered: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "pull",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, two-way, free: pushes",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "two-way",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "signed in, two-way, unconfirmed: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "two-way",
+        "hold": {
+          "accountUnconfirmed": true,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed in, two-way, change unanswered: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "two-way",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, off, free: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "off",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, off, unconfirmed: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "off",
+        "hold": {
+          "accountUnconfirmed": true,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, off, change unanswered: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "off",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, backup, free: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "backup",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, backup, unconfirmed: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "backup",
+        "hold": {
+          "accountUnconfirmed": true,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, backup, change unanswered: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "backup",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, pull, free: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "pull",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, pull, unconfirmed: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "pull",
+        "hold": {
+          "accountUnconfirmed": true,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, pull, change unanswered: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "pull",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, two-way, free: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "two-way",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, two-way, unconfirmed: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "two-way",
+        "hold": {
+          "accountUnconfirmed": true,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "signed out, two-way, change unanswered: no",
+      "input": {
+        "signedIn": false,
+        "shotsDirection": "two-way",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": true
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "an unknown direction: no",
+      "input": {
+        "signedIn": true,
+        "shotsDirection": "sideways",
+        "hold": {
+          "accountUnconfirmed": false,
+          "accountChangeAsk": false
+        }
+      },
+      "expected": false
+    }
+  ]
+}

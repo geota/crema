@@ -13,7 +13,23 @@
  */
 
 import { readJson, writeJson } from '#lib/utils/storage.js';
-import type { VisualizerSyncPrefs } from '#lib/core/crema-core.js';
+import type { RemoteDeleteInput, ShotPushInput, VisualizerSyncPrefs } from '#lib/core/crema-core.js';
+import {
+	canDeleteRemoteJson,
+	canPushShotsJson,
+	directionPulls as wasmDirectionPulls,
+	directionPushes as wasmDirectionPushes,
+	uploadsHeld as wasmUploadsHeld
+} from '#lib/wasm/de1_wasm.js';
+
+/** A core predicate, or `fallback` when the core isn't loaded (it never throws once it is). */
+function core<T>(call: () => T, fallback: T): T {
+	try {
+		return call();
+	} catch {
+		return fallback;
+	}
+}
 
 /** New unified persistence key. */
 const SYNC_KEY = 'crema.visualizer.sync.v1';
@@ -247,9 +263,13 @@ export function clearSyncLog(): void {
 	writeSyncConfig({ ...config, log: [] });
 }
 
-/** Nothing goes up until the account is known and any change of it is answered. */
+/**
+ * Nothing goes up until the account is known and any change of it is
+ * answered: the core's `uploads_held` (#628), the rule Android reads too.
+ */
 export function uploadsHeld(config: VisualizerSyncConfig = readSyncConfig()): boolean {
-	return config.accountUnconfirmed || config.accountChangeAsk;
+	// Unloaded core: held, so nothing goes up on a guess.
+	return core(() => wasmUploadsHeld(config.accountUnconfirmed, config.accountChangeAsk), true);
 }
 
 /** The user kept this shot off the account signed in now. */
@@ -260,14 +280,59 @@ export function excludedFromUpload(
 	return config.uploadExcludedBefore !== null && shot.completedAt < config.uploadExcludedBefore;
 }
 
-/** Helper — does this direction include push? */
+/** Does this direction include push? The core's `direction_pushes` (#628). */
 export function directionPushes(d: SyncDirection): boolean {
-	return d === 'backup' || d === 'two-way';
+	return core(() => wasmDirectionPushes(d), false);
 }
 
-/** Helper — does this direction include pull? */
+/** Does this direction include pull? The core's `direction_pulls` (#628). */
 export function directionPulls(d: SyncDirection): boolean {
-	return d === 'pull' || d === 'two-way';
+	return core(() => wasmDirectionPulls(d), false);
+}
+
+/**
+ * Whether shots may go up to Visualizer now (#628): signed in (`connected`),
+ * the shots direction pushes and uploads aren't held. The core's
+ * `can_push_shots`; a failed core call pushes nothing.
+ */
+export function canPushShots(connected: boolean, config: VisualizerSyncConfig = readSyncConfig()): boolean {
+	try {
+		const input: ShotPushInput = {
+			signedIn: connected,
+			shotsDirection: config.direction.shots,
+			hold: { accountUnconfirmed: config.accountUnconfirmed, accountChangeAsk: config.accountChangeAsk }
+		};
+		return JSON.parse(canPushShotsJson(JSON.stringify(input))) === true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Whether "Delete on Visualizer too" is offered for a shot (#628): shots can
+ * go up ({@link canPushShots}) and the shot has a Visualizer id or a pending
+ * upload. The core's `can_delete_remote`, the rule Android reads too; a
+ * failed core call offers nothing.
+ */
+export function canDeleteRemote(
+	connected: boolean,
+	shot: { hasRemoteId: boolean; uploadPending: boolean },
+	config: VisualizerSyncConfig = readSyncConfig()
+): boolean {
+	try {
+		const input: RemoteDeleteInput = {
+			push: {
+				signedIn: connected,
+				shotsDirection: config.direction.shots,
+				hold: { accountUnconfirmed: config.accountUnconfirmed, accountChangeAsk: config.accountChangeAsk }
+			},
+			hasRemoteId: shot.hasRemoteId,
+			uploadPending: shot.uploadPending
+		};
+		return JSON.parse(canDeleteRemoteJson(JSON.stringify(input))) === true;
+	} catch {
+		return false;
+	}
 }
 
 /**

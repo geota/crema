@@ -65,6 +65,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **"Delete on Visualizer too" follows your sync settings on Android** —
+  deleting a shot offers to delete its Visualizer copy only when Shots sync
+  pushes (Backup or Two-way) and uploads aren't held for an account change, as
+  on the web. With Shots set to Pull, or an account change unanswered, Crema no
+  longer deletes anything on the account. Both apps now read one rule.
 - **"Start from this shot" never changes Settings** — History › a shot ›
   "Start from this shot" (and Brew's dial-in card) now restores the same
   things on Android and web, from one plan in the core: the bag, grinder and

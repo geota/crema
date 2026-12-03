@@ -911,6 +911,52 @@ pub fn profile_load_verdict_json(input_json: &str) -> Result<String, String> {
     de1_domain::profile_load_verdict_json(input_json)
 }
 
+/// Whether shots may go up to Visualizer now (#628): a `ShotPushInput` JSON
+/// in, a JSON boolean out. See `de1_domain::can_push_shots`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = canPushShotsJson)]
+pub fn can_push_shots_json(input_json: &str) -> Result<String, String> {
+    de1_domain::can_push_shots_json(input_json)
+}
+
+/// Whether "Delete on Visualizer too" is offered for a shot (#628): a
+/// `RemoteDeleteInput` JSON in, a JSON boolean out. See
+/// `de1_domain::can_delete_remote`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = canDeleteRemoteJson)]
+pub fn can_delete_remote_json(input_json: &str) -> Result<String, String> {
+    de1_domain::can_delete_remote_json(input_json)
+}
+
+/// Whether a Visualizer sync direction pushes (`backup` / `two-way`, #628).
+#[wasm_bindgen(js_name = directionPushes)]
+#[must_use]
+pub fn direction_pushes(direction: &str) -> bool {
+    de1_domain::direction_pushes(direction)
+}
+
+/// Whether a Visualizer sync direction pulls (`pull` / `two-way`, #628).
+#[wasm_bindgen(js_name = directionPulls)]
+#[must_use]
+pub fn direction_pulls(direction: &str) -> bool {
+    de1_domain::direction_pulls(direction)
+}
+
+/// Whether Visualizer uploads wait for the account (#628): unconfirmed, or a
+/// change unanswered.
+#[wasm_bindgen(js_name = uploadsHeld)]
+#[must_use]
+pub fn uploads_held(account_unconfirmed: bool, account_change_ask: bool) -> bool {
+    de1_domain::uploads_held(de1_domain::UploadHold {
+        account_unconfirmed,
+        account_change_ask,
+    })
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
 ///

@@ -1106,6 +1106,50 @@ pub fn profile_load_verdict_json(input_json: String) -> Result<String, CremaErro
     de1_domain::profile_load_verdict_json(&input_json).map_err(crema_err)
 }
 
+/// Whether shots may go up to Visualizer now (#628): a `ShotPushInput` JSON
+/// in, a JSON boolean out (signed in, the shots direction pushes, uploads not
+/// held). See [`de1_domain::can_push_shots`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn can_push_shots_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::can_push_shots_json(&input_json).map_err(crema_err)
+}
+
+/// Whether "Delete on Visualizer too" is offered for a shot (#628): a
+/// `RemoteDeleteInput` JSON in, a JSON boolean out. See
+/// [`de1_domain::can_delete_remote`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn can_delete_remote_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::can_delete_remote_json(&input_json).map_err(crema_err)
+}
+
+/// Whether a Visualizer sync direction pushes (`backup` / `two-way`, #628).
+#[uniffi::export]
+pub fn direction_pushes(direction: String) -> bool {
+    de1_domain::direction_pushes(&direction)
+}
+
+/// Whether a Visualizer sync direction pulls (`pull` / `two-way`, #628).
+#[uniffi::export]
+pub fn direction_pulls(direction: String) -> bool {
+    de1_domain::direction_pulls(&direction)
+}
+
+/// Whether Visualizer uploads wait for the account (#628): unconfirmed, or a
+/// change unanswered.
+#[uniffi::export]
+pub fn uploads_held(account_unconfirmed: bool, account_change_ask: bool) -> bool {
+    de1_domain::uploads_held(de1_domain::UploadHold {
+        account_unconfirmed,
+        account_change_ask,
+    })
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
 /// the grind, the next-shot overrides and the message. Never a global

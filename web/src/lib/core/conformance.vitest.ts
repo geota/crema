@@ -19,6 +19,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
 	beanListViewJson,
+	canDeleteRemoteJson,
+	canPushShotsJson,
 	dialInFromShotJson,
 	listSortKeysJson,
 	profileLoadVerdictJson,
@@ -37,7 +39,9 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	dial_in_from_shot: dialInFromShotJson,
 	bean_list_view: beanListViewJson,
 	roaster_list_view: roasterListViewJson,
-	list_sort_keys: listSortKeysJson
+	list_sort_keys: listSortKeysJson,
+	can_push_shots: canPushShotsJson,
+	can_delete_remote: canDeleteRemoteJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

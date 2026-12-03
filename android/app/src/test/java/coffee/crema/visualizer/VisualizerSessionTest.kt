@@ -523,6 +523,23 @@ class VisualizerSessionTest {
         settle()
         assertNull(stored().syncAccountId)
     }
+
+    @Test
+    fun `Delete on Visualizer too is offered only while shots can go up (#628)`() {
+        val uploaded = shot("s1").copy(visualizerId = "v-1").also { history["s1"] = it }.row()
+        val local = shot("s2").row()
+        val signedIn = VisualizerState(tokens = live, syncAccountId = "u1")
+        assertTrue(sync(signedIn).canDeleteRemote(uploaded))
+        assertFalse("nothing on the account", sync(signedIn).canDeleteRemote(local))
+        for (dir in listOf("pull", "off")) {
+            val s = sync(signedIn.copy(prefs = signedIn.prefs.copy(shotsDirection = dir)))
+            assertFalse("Shots: $dir", s.canDeleteRemote(uploaded))
+            assertFalse("Shots: $dir", s.enabled)
+        }
+        assertFalse("an account change unanswered", sync(signedIn.copy(accountChangeAsk = true)).canDeleteRemote(uploaded))
+        assertFalse("an account not yet confirmed", sync(signedIn.copy(accountUnconfirmed = true)).canDeleteRemote(uploaded))
+        assertFalse("signed out", sync(VisualizerState()).canDeleteRemote(uploaded))
+    }
 }
 
 /** A small harness for the rotation case: the 401 path over a stored set that already moved. */

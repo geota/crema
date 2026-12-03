@@ -5978,6 +5978,34 @@ export interface RemainingEdit {
 	remainingTouched: boolean;
 }
 
+/** The account's state, as far as uploads care. Both flags are required. */
+export interface UploadHold {
+	/** `/me` hasn't said whose this session is yet. */
+	accountUnconfirmed: boolean;
+	/** The signed-in account changed and the user hasn't answered. */
+	accountChangeAsk: boolean;
+}
+
+/** [`can_push_shots`]' input. Every field is required. */
+export interface ShotPushInput {
+	/** Signed in to Visualizer (tokens held). */
+	signedIn: boolean;
+	/** The shots sync direction. */
+	shotsDirection: string;
+	/** The account's state. */
+	hold: UploadHold;
+}
+
+/** [`can_delete_remote`]'s input. Every field is required. */
+export interface RemoteDeleteInput {
+	/** Whether shots may go up, as [`can_push_shots`] reads it. */
+	push: ShotPushInput;
+	/** The shot has a Visualizer id. */
+	hasRemoteId: boolean;
+	/** The shot's upload is queued or in flight. */
+	uploadPending: boolean;
+}
+
 /**
  * Bean snapshot at shot start; nested under [`ReplayMeta::bean`].
  * 
