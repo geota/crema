@@ -156,7 +156,13 @@
 	import LastShotCard from './LastShotCard.svelte';
 	import DialInCard from './DialInCard.svelte';
 	import { takePendingDialIn } from './dial-in.svelte';
-	import { getHistoryStore, effectiveGrindSetting, type AnyShot } from '#lib/history/index.js';
+	import {
+		applyDialInPlan,
+		dialInContext,
+		dialInPlan,
+		dialInShot
+	} from '#lib/brew/dial-in-plan.js';
+	import { getHistoryStore, type AnyShot } from '#lib/history/index.js';
 	import { bagRows, getHistoryReads, lastGrinds, newestRow } from '#lib/history/reads.svelte.js';
 	import PowerButton from '#lib/components/PowerButton.svelte';
 	import { goto } from '$app/navigation';
@@ -902,64 +908,48 @@
 	 * Show the dial-in card when idle — but yield to the session Last-shot
 	 * card right after a pull, so the same shot is never described twice.
 	 */
-	const showDialIn = $derived(!ui.shotInProgress && !showLastShot && lastBeanShot !== null);
+	const showDialIn = $derived(
+		!ui.shotInProgress && !ui.shotStarting && !showLastShot && lastBeanShot !== null
+	);
 
 	/**
-	 * Re-apply a stored shot's whole setup — the "start from this shot" /
-	 * "use these settings" action (load-into-brew; no history record is
-	 * created). Order matters: bag + profile first (each re-seeds the
-	 * Quick Sheet), one `tick` to let those re-seeds flush, then the
-	 * shot's own dial values on top so they win.
+	 * "Start from this shot" (#610): the core's plan says what the shot sets
+	 * up (bag, grinder, profile, grind, and the dose, yield, temperature and
+	 * pre-infusion as next-shot overrides) and Brew carries it out. Never a
+	 * global setting: a different stop-on-weight or auto-tare is a notice in
+	 * the message. While a shot (or its start) or a guided brew runs, the
+	 * plan applies nothing and the message is the lock's note. Load-into-brew:
+	 * no history record is created.
 	 */
 	async function applyDialIn(shot: AnyShot): Promise<void> {
-		// 1. The bag: re-activate the shot's bean while it exists un-archived.
-		const beanId = shot.bean?.beanId ?? null;
-		const liveBean = beanId ? beanLibrary.getBean(beanId) : null;
-		if (liveBean && liveBean.archivedAt == null && beanLibrary.activeBeanId !== liveBean.id) {
-			// Awaited: its grind lands before the shot's own grind below.
-			await activateBean(liveBean.id);
-		}
-		// The shot's grinder, by id (#488, F4), while it is still on Devices.
-		const shotGrinder = shot.grinderId ? beanLibrary.getGrinder(shot.grinderId) : null;
-		if (shotGrinder && shotGrinder.archivedAt == null && shotGrinder.deletedAt == null) {
-			beanLibrary.setActiveGrinder(shotGrinder.id);
-		}
-		// 2. The profile — by name (case-insensitive, Android parity);
-		// `profileName` is all a shot persists.
-		if (shot.profileName) {
-			const wanted = shot.profileName.toLowerCase();
-			const profile = profileStore.all.find((pr) => pr.name.toLowerCase() === wanted);
-			if (profile) {
+		const live = dialInContext({
+			beans: beanLibrary.beans,
+			grinders: beanLibrary.allGrinders,
+			profiles: profileStore.all,
+			activeBeanId: beanLibrary.activeBeanId,
+			activeGrinderId: beanLibrary.activeGrinderId,
+			stopOnWeight: prefs.stopOnWeight,
+			autoTare: prefs.autoTareOnShotStart,
+			lock: lockInput
+		});
+		const plan = dialInPlan(
+			dialInShot(shot, new Date(shot.completedAt).toLocaleDateString()),
+			live
+		);
+		await applyDialInPlan(plan, {
+			activateBean,
+			activateGrinder: (id) => beanLibrary.setActiveGrinder(id),
+			loadProfile: (id) => {
+				const profile = profileStore.get(id);
+				if (!profile) return;
 				selection.pickProfile(profile.id);
 				void app?.setDesiredProfile(profile);
-			} else {
-				toast.info(
-					`Profile "${shot.profileName}" was renamed or deleted since this shot; loaded the rest.`
-				);
-			}
-		}
-		// 3. Lay the shot's recorded dial on top of the fresh seeds.
-		await tick();
-		// The grind as the shot recorded it, as text (#488 round 2): a fine
-		// step or a grind that isn't a plain number comes back as it was.
-		const grind = effectiveGrindSetting(shot)?.trim();
-		if (grind) brewGrind.set(grind);
-		if (shot.metadata.dose != null) params.set('dose', shot.metadata.dose);
-		if (shot.yieldTarget != null) params.set('yield', shot.yieldTarget);
-		if (shot.brewTempTarget != null) params.set('brewTemp', shot.brewTempTarget);
-		if (shot.preinfuseTarget != null) params.set('preinf', shot.preinfuseTarget);
-		// SAW / auto-tare ride Settings, same as the Quick Sheet toggles.
-		if (shot.stopOnWeight != null && shot.stopOnWeight !== prefs.stopOnWeight) {
-			settings.set('stopOnWeight', shot.stopOnWeight);
-			void app?.applyStopOnWeight(shot.stopOnWeight);
-		}
-		if (shot.autoTare != null && shot.autoTare !== prefs.autoTareOnShotStart) {
-			settings.set('autoTareOnShotStart', shot.autoTare);
-			void app?.applyAutoTare(shot.autoTare);
-		}
-		toast.success(
-			`Dialed in from the ${new Date(shot.completedAt).toLocaleDateString()} shot`
-		);
+			},
+			settle: tick,
+			setGrind: (grind) => brewGrind.set(grind),
+			setOverride: (key, value) => params.set(key, value),
+			notify: (message, warn) => (warn ? toast.info(message) : toast.success(message))
+		});
 	}
 
 	// Consume a "start from this shot" hand-off from /history (the mailbox

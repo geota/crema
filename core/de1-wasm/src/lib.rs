@@ -911,6 +911,17 @@ pub fn profile_load_verdict_json(input_json: &str) -> Result<String, String> {
     de1_domain::profile_load_verdict_json(input_json)
 }
 
+/// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
+/// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `live`, its lists, settings or
+/// lock.
+#[wasm_bindgen(js_name = dialInFromShotJson)]
+pub fn dial_in_from_shot_json(input_json: &str) -> Result<String, String> {
+    de1_domain::dial_in_from_shot_json(input_json)
+}
+
 /// Quick Controls' Save plan (REVIEW-CORE M2). See
 /// `de1_domain::quick_save_plan`.
 ///

@@ -43,6 +43,10 @@ scripts/check-confirm-gates.sh || fail "a typed confirm word outside the confirm
 step "mirror-ratchet"
 node scripts/mirror-ratchet.mjs || fail "a rule copied between the shells — move it into the core (or lower the baseline)"
 
+# No global settings writes outside Settings and the listed toggles (#610; ci.yml web job).
+step "settings-write-guard"
+node scripts/settings-write-guard.mjs || fail "a global settings write outside Settings — use the next-shot overrides (or lower the list)"
+
 # ─────────────────────────────────────────────────────────────────────
 # Rust gates (mirrors `rust (core)` job in ci.yml)
 # ─────────────────────────────────────────────────────────────────────

@@ -17,7 +17,12 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { profileLoadVerdictJson, quickSavePlanJson, saveLoadPlanJson } from '#lib/wasm/de1_wasm.js';
+import {
+	dialInFromShotJson,
+	profileLoadVerdictJson,
+	quickSavePlanJson,
+	saveLoadPlanJson
+} from '#lib/wasm/de1_wasm.js';
 
 type Bridge = (inputJson: string) => string;
 
@@ -25,7 +30,8 @@ type Bridge = (inputJson: string) => string;
 const DISPATCH: Readonly<Record<string, Bridge>> = {
 	save_load_plan: saveLoadPlanJson,
 	profile_load_verdict: profileLoadVerdictJson,
-	quick_save_plan: quickSavePlanJson
+	quick_save_plan: quickSavePlanJson,
+	dial_in_from_shot: dialInFromShotJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */
