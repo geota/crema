@@ -1,27 +1,42 @@
 /**
- * Screen Wake Lock — "Keep screen on while brewing".
+ * Screen Wake Lock — "Keep screen on" (#615).
  *
- * One module-level sentinel; {@link setBrewWakeLock} is idempotent and safe
- * to call from a reactive effect on every snapshot change. The platform
- * auto-releases the lock when the tab hides, so a `visibilitychange`
- * listener re-acquires it if a shot is still pulling when the tab returns.
+ * Whether to hold the screen is the core's answer ({@link holdsScreen}, the
+ * same rule Android maps to `FLAG_KEEP_SCREEN_ON`); this module only holds
+ * the platform lock. One module-level sentinel; {@link setScreenWakeLock} is
+ * idempotent and safe to call from a reactive effect on every snapshot
+ * change. The platform auto-releases the lock when the tab hides, so a
+ * `visibilitychange` listener re-acquires it if it is still wanted when the
+ * tab returns.
  *
  * Feature-detected: on browsers without the API (or in insecure contexts,
  * where `navigator.wakeLock` is absent) everything is a silent no-op — the
  * Settings row surfaces support via {@link wakeLockSupported}.
  */
+import type { ScreenHoldInput } from '#lib/core/crema-core.js';
+import { holdsScreenJson } from '#lib/wasm/de1_wasm.js';
 
 /** Whether this browser exposes the Screen Wake Lock API. */
 export const wakeLockSupported =
 	typeof navigator !== 'undefined' && 'wakeLock' in navigator;
 
 let sentinel: WakeLockSentinel | null = null;
-/** A shot wants the screen held (the brew setting). */
-let wantBrew = false;
-/** A firmware flash wants the screen held (always, while it runs). */
-let wantFirmware = false;
 /** The desired state — drives visibility re-acquire. */
 let wantActive = false;
+
+/**
+ * The core's answer (`de1_domain::holds_screen`): the setting holds the
+ * screen while a shot, steam, hot water or a flush runs; a live guided step,
+ * a firmware flash and the saver hold it whatever the setting. A failed core
+ * call (the wasm not loaded yet) holds nothing.
+ */
+export function holdsScreen(input: ScreenHoldInput): boolean {
+	try {
+		return JSON.parse(holdsScreenJson(JSON.stringify(input))) === true;
+	} catch {
+		return false;
+	}
+}
 
 async function acquire(): Promise<void> {
 	if (!wakeLockSupported || sentinel !== null) return;
@@ -39,17 +54,9 @@ async function acquire(): Promise<void> {
 	}
 }
 
-/**
- * Want-the-screen-held? Call with `true` while a shot is in progress (and
- * the setting is on), `false` otherwise.
- */
-export function setBrewWakeLock(active: boolean): void {
-	wantBrew = active;
-	sync();
-}
-
-function sync(): void {
-	wantActive = wantBrew || wantFirmware;
+/** Hold the screen (`true`) or let it sleep, as {@link holdsScreen} answers. */
+export function setScreenWakeLock(active: boolean): void {
+	wantActive = active;
 	if (wantActive) {
 		void acquire();
 	} else if (sentinel !== null) {
@@ -65,24 +72,25 @@ function onBeforeUnload(e: BeforeUnloadEvent): void {
 	e.returnValue = '';
 }
 
+let unloadGuard = false;
+
 /**
- * Hold the screen on and guard against leaving the page while a firmware
- * flash runs (`true` from the Sleep request to the verify verdict). Closing
- * the tab mid-flash leaves the DE1 on its old firmware, but wastes the
- * upload, so the browser's "Leave site?" prompt asks first.
+ * Guard against leaving the page while a firmware flash runs (`true` from
+ * the Sleep request to the verify verdict). Closing the tab mid-flash leaves
+ * the DE1 on its old firmware, but wastes the upload, so the browser's
+ * "Leave site?" prompt asks first. (The flash holds the screen through
+ * {@link holdsScreen}.)
  */
-export function setFirmwareWakeLock(active: boolean): void {
-	if (active === wantFirmware) return;
-	wantFirmware = active;
-	sync();
-	if (typeof window === 'undefined') return;
+export function setFirmwareUnloadGuard(active: boolean): void {
+	if (active === unloadGuard || typeof window === 'undefined') return;
+	unloadGuard = active;
 	if (active) window.addEventListener('beforeunload', onBeforeUnload);
 	else window.removeEventListener('beforeunload', onBeforeUnload);
 }
 
-// Re-acquire when the tab becomes visible mid-shot (the UA released the lock
-// on hide). The `typeof document` guard keeps adapter-static's build-time
-// evaluation off the DOM.
+// Re-acquire when the tab becomes visible while the lock is wanted (the UA
+// released it on hide). The `typeof document` guard keeps adapter-static's
+// build-time evaluation off the DOM.
 if (typeof document !== 'undefined') {
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'visible' && wantActive) void acquire();

@@ -1774,7 +1774,8 @@ data class CommonSettings (
 	/// `dispensedVolume`). Web maps its eight `show*` booleans to/from this list
 	/// (its `volume` ↔ `dispensedVolume`).
 	val chartChannels: List<String>,
-	/// Hold the screen awake while a shot pulls.
+	/// "Keep screen on": hold the screen awake while a shot, steam, hot water
+	/// or a flush runs ([`crate::screen_hold::holds_screen`], #615).
 	val keepScreenOnBrew: Boolean,
 	/// Guided-brew step cues as sound (issue #10). `None` = never set,
 	/// read as [`DEFAULT_BREW_CUE_SOUND`] (off: a kitchen-safe default; the
@@ -6468,6 +6469,82 @@ data class ScaleUuids (
 	val command_write_no_response: Boolean
 )
 
+/// DE1 top-level machine state. Discriminants match the firmware `MachineState`
+/// enum (see protocol §4.1).
+@Serializable
+enum class MachineState(val string: String) {
+	@SerialName("Sleep")
+	Sleep("Sleep"),
+	@SerialName("GoingToSleep")
+	GoingToSleep("GoingToSleep"),
+	@SerialName("Idle")
+	Idle("Idle"),
+	@SerialName("Busy")
+	Busy("Busy"),
+	@SerialName("Espresso")
+	Espresso("Espresso"),
+	@SerialName("Steam")
+	Steam("Steam"),
+	@SerialName("HotWater")
+	HotWater("HotWater"),
+	@SerialName("ShortCal")
+	ShortCal("ShortCal"),
+	@SerialName("SelfTest")
+	SelfTest("SelfTest"),
+	@SerialName("LongCal")
+	LongCal("LongCal"),
+	@SerialName("Descale")
+	Descale("Descale"),
+	@SerialName("FatalError")
+	FatalError("FatalError"),
+	@SerialName("Init")
+	Init("Init"),
+	/// A "no-op" value, used in RequestedState to mean "no change".
+	@SerialName("NoRequest")
+	NoRequest("NoRequest"),
+	/// A command value: advance to the next espresso frame.
+	@SerialName("SkipToNext")
+	SkipToNext("SkipToNext"),
+	@SerialName("HotWaterRinse")
+	HotWaterRinse("HotWaterRinse"),
+	@SerialName("SteamRinse")
+	SteamRinse("SteamRinse"),
+	@SerialName("Refill")
+	Refill("Refill"),
+	@SerialName("Clean")
+	Clean("Clean"),
+	@SerialName("InBootLoader")
+	InBootLoader("InBootLoader"),
+	@SerialName("AirPurge")
+	AirPurge("AirPurge"),
+	/// Scheduled-wake idle; firmware v1293 and later only.
+	@SerialName("SchedIdle")
+	SchedIdle("SchedIdle"),
+	/// Firmware-upgrade mode, `0x16` (de1app `machine.tcl` `22 FWUpgrade`;
+	/// reaprime `fwUpgrade(0x16)`, `3ab190b6`). Requested by reaprime's
+	/// Bengle flash path; decoded so a machine reporting it does not freeze
+	/// the state display behind a decode error.
+	@SerialName("FwUpgrade")
+	FwUpgrade("FwUpgrade"),
+}
+
+/// [`holds_screen`]'s input: what the shell sees now.
+@Serializable
+data class ScreenHoldInput (
+	/// The "Keep screen on" setting (`CommonSettings::keep_screen_on_brew`).
+	val settingOn: Boolean,
+	/// A shot is in progress (the snapshot's `shotInProgress`).
+	val shotRunning: Boolean,
+	/// The DE1's machine state, or `None` before the first report.
+	val machineState: MachineState? = null,
+	/// A live recipe run wants the screen (the guided brew's answer today).
+	val runHoldsScreen: Boolean,
+	/// A firmware flash is running.
+	val firmwareFlashing: Boolean,
+	/// The screensaver is showing.
+	val saverVisible: Boolean
+)
+
 /// One row that matched, with its relevance score and what it matched on.
 @Serializable
 data class SearchHit (
@@ -8296,65 +8373,6 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("MachineStateUnknown")
 	object MachineStateUnknown: MachineRequestRefusal()
-}
-
-/// DE1 top-level machine state. Discriminants match the firmware `MachineState`
-/// enum (see protocol §4.1).
-@Serializable
-enum class MachineState(val string: String) {
-	@SerialName("Sleep")
-	Sleep("Sleep"),
-	@SerialName("GoingToSleep")
-	GoingToSleep("GoingToSleep"),
-	@SerialName("Idle")
-	Idle("Idle"),
-	@SerialName("Busy")
-	Busy("Busy"),
-	@SerialName("Espresso")
-	Espresso("Espresso"),
-	@SerialName("Steam")
-	Steam("Steam"),
-	@SerialName("HotWater")
-	HotWater("HotWater"),
-	@SerialName("ShortCal")
-	ShortCal("ShortCal"),
-	@SerialName("SelfTest")
-	SelfTest("SelfTest"),
-	@SerialName("LongCal")
-	LongCal("LongCal"),
-	@SerialName("Descale")
-	Descale("Descale"),
-	@SerialName("FatalError")
-	FatalError("FatalError"),
-	@SerialName("Init")
-	Init("Init"),
-	/// A "no-op" value, used in RequestedState to mean "no change".
-	@SerialName("NoRequest")
-	NoRequest("NoRequest"),
-	/// A command value: advance to the next espresso frame.
-	@SerialName("SkipToNext")
-	SkipToNext("SkipToNext"),
-	@SerialName("HotWaterRinse")
-	HotWaterRinse("HotWaterRinse"),
-	@SerialName("SteamRinse")
-	SteamRinse("SteamRinse"),
-	@SerialName("Refill")
-	Refill("Refill"),
-	@SerialName("Clean")
-	Clean("Clean"),
-	@SerialName("InBootLoader")
-	InBootLoader("InBootLoader"),
-	@SerialName("AirPurge")
-	AirPurge("AirPurge"),
-	/// Scheduled-wake idle; firmware v1293 and later only.
-	@SerialName("SchedIdle")
-	SchedIdle("SchedIdle"),
-	/// Firmware-upgrade mode, `0x16` (de1app `machine.tcl` `22 FWUpgrade`;
-	/// reaprime `fwUpgrade(0x16)`, `3ab190b6`). Requested by reaprime's
-	/// Bengle flash path; decoded so a machine reporting it does not freeze
-	/// the state display behind a decode error.
-	@SerialName("FwUpgrade")
-	FwUpgrade("FwUpgrade"),
 }
 
 /// Generated type representing the anonymous struct variant `ShotRecorded` of the `MaintenanceAction` Rust enum

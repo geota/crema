@@ -1106,6 +1106,16 @@ pub fn profile_load_verdict_json(input_json: String) -> Result<String, CremaErro
     de1_domain::profile_load_verdict_json(&input_json).map_err(crema_err)
 }
 
+/// Whether to hold the screen awake (#615): a `ScreenHoldInput` JSON in, a
+/// JSON boolean out. See [`de1_domain::holds_screen`].
+///
+/// # Errors
+/// On malformed input, or one missing a flag.
+#[uniffi::export]
+pub fn holds_screen_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::holds_screen_json(&input_json).map_err(crema_err)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
 /// the grind, the next-shot overrides and the message. Never a global

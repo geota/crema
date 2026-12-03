@@ -911,6 +911,16 @@ pub fn profile_load_verdict_json(input_json: &str) -> Result<String, String> {
     de1_domain::profile_load_verdict_json(input_json)
 }
 
+/// Whether to hold the screen awake (#615): a `ScreenHoldInput` JSON in, a
+/// JSON boolean out. See `de1_domain::holds_screen`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a flag.
+#[wasm_bindgen(js_name = holdsScreenJson)]
+pub fn holds_screen_json(input_json: &str) -> Result<String, String> {
+    de1_domain::holds_screen_json(input_json)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
 ///

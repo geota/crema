@@ -770,7 +770,7 @@ fun SettingsScreen(
                                 CremaStepper(value = ui.screensaverAfterMin.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 120.0, fmt = { if (it <= 0.0) "Off" else fmt("%.0f", it) }, style = CremaStepperStyle.Bare, onChange = { vm.setScreensaverAfterMin(it.toInt()) })
                             }
                             CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(ui.wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
-                            CremaSettingsRow("Keep screen on", "Hold the display awake while Crema is open.", last = true) { CremaSwitch(ui.keepScreenOnBrew, vm::setKeepScreenOnBrew) }
+                            CremaSettingsRow("Keep screen on during a shot", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(ui.keepScreenOnBrew, vm::setKeepScreenOnBrew) }
                         }
                         SetGroup("Guided brew cues") {
                             CremaSettingsRow("Cue sound", "A short tone at step changes and before a pour target. Off by default — the step card always flashes.") {

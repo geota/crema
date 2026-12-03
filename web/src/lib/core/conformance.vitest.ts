@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
 	dialInFromShotJson,
+	holdsScreenJson,
 	profileLoadVerdictJson,
 	quickSavePlanJson,
 	saveLoadPlanJson
@@ -31,7 +32,8 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	save_load_plan: saveLoadPlanJson,
 	profile_load_verdict: profileLoadVerdictJson,
 	quick_save_plan: quickSavePlanJson,
-	dial_in_from_shot: dialInFromShotJson
+	dial_in_from_shot: dialInFromShotJson,
+	holds_screen: holdsScreenJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

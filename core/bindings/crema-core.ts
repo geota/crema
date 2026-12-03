@@ -1951,7 +1951,10 @@ export interface CommonSettings {
 	 * (its `volume` ↔ `dispensedVolume`).
 	 */
 	chartChannels: string[];
-	/** Hold the screen awake while a shot pulls. */
+	/**
+	 * "Keep screen on": hold the screen awake while a shot, steam, hot water
+	 * or a flush runs ([`crate::screen_hold::holds_screen`], #615).
+	 */
 	keepScreenOnBrew: boolean;
 	/**
 	 * Guided-brew step cues as sound (issue #10). `None` = never set,
@@ -6433,6 +6436,61 @@ export interface ScaleUuids {
 	command_write_no_response: boolean;
 }
 
+/**
+ * DE1 top-level machine state. Discriminants match the firmware `MachineState`
+ * enum (see protocol §4.1).
+ */
+export enum MachineState {
+	Sleep = "Sleep",
+	GoingToSleep = "GoingToSleep",
+	Idle = "Idle",
+	Busy = "Busy",
+	Espresso = "Espresso",
+	Steam = "Steam",
+	HotWater = "HotWater",
+	ShortCal = "ShortCal",
+	SelfTest = "SelfTest",
+	LongCal = "LongCal",
+	Descale = "Descale",
+	FatalError = "FatalError",
+	Init = "Init",
+	/** A "no-op" value, used in RequestedState to mean "no change". */
+	NoRequest = "NoRequest",
+	/** A command value: advance to the next espresso frame. */
+	SkipToNext = "SkipToNext",
+	HotWaterRinse = "HotWaterRinse",
+	SteamRinse = "SteamRinse",
+	Refill = "Refill",
+	Clean = "Clean",
+	InBootLoader = "InBootLoader",
+	AirPurge = "AirPurge",
+	/** Scheduled-wake idle; firmware v1293 and later only. */
+	SchedIdle = "SchedIdle",
+	/**
+	 * Firmware-upgrade mode, `0x16` (de1app `machine.tcl` `22 FWUpgrade`;
+	 * reaprime `fwUpgrade(0x16)`, `3ab190b6`). Requested by reaprime's
+	 * Bengle flash path; decoded so a machine reporting it does not freeze
+	 * the state display behind a decode error.
+	 */
+	FwUpgrade = "FwUpgrade",
+}
+
+/** [`holds_screen`]'s input: what the shell sees now. */
+export interface ScreenHoldInput {
+	/** The "Keep screen on" setting (`CommonSettings::keep_screen_on_brew`). */
+	settingOn: boolean;
+	/** A shot is in progress (the snapshot's `shotInProgress`). */
+	shotRunning: boolean;
+	/** The DE1's machine state, or `None` before the first report. */
+	machineState?: MachineState;
+	/** A live recipe run wants the screen (the guided brew's answer today). */
+	runHoldsScreen: boolean;
+	/** A firmware flash is running. */
+	firmwareFlashing: boolean;
+	/** The screensaver is showing. */
+	saverVisible: boolean;
+}
+
 /** One row that matched, with its relevance score and what it matched on. */
 export interface SearchHit {
 	/** The `Bean::id` / `Roaster::id` that matched. */
@@ -8114,45 +8172,6 @@ export type MachineRequestRefusal =
 }}
 	/** No machine state has been reported yet (fail closed). */
 	| { kind: "MachineStateUnknown", details?: undefined };
-
-/**
- * DE1 top-level machine state. Discriminants match the firmware `MachineState`
- * enum (see protocol §4.1).
- */
-export enum MachineState {
-	Sleep = "Sleep",
-	GoingToSleep = "GoingToSleep",
-	Idle = "Idle",
-	Busy = "Busy",
-	Espresso = "Espresso",
-	Steam = "Steam",
-	HotWater = "HotWater",
-	ShortCal = "ShortCal",
-	SelfTest = "SelfTest",
-	LongCal = "LongCal",
-	Descale = "Descale",
-	FatalError = "FatalError",
-	Init = "Init",
-	/** A "no-op" value, used in RequestedState to mean "no change". */
-	NoRequest = "NoRequest",
-	/** A command value: advance to the next espresso frame. */
-	SkipToNext = "SkipToNext",
-	HotWaterRinse = "HotWaterRinse",
-	SteamRinse = "SteamRinse",
-	Refill = "Refill",
-	Clean = "Clean",
-	InBootLoader = "InBootLoader",
-	AirPurge = "AirPurge",
-	/** Scheduled-wake idle; firmware v1293 and later only. */
-	SchedIdle = "SchedIdle",
-	/**
-	 * Firmware-upgrade mode, `0x16` (de1app `machine.tcl` `22 FWUpgrade`;
-	 * reaprime `fwUpgrade(0x16)`, `3ab190b6`). Requested by reaprime's
-	 * Bengle flash path; decoded so a machine reporting it does not freeze
-	 * the state display behind a decode error.
-	 */
-	FwUpgrade = "FwUpgrade",
-}
 
 /** An edit to the maintenance state that both shells make the same way. */
 export type MaintenanceAction = 
