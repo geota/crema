@@ -126,6 +126,23 @@ class ZipBudget {
 	}
 }
 
+/**
+ * The archive's entry names, read from its directory without inflating
+ * anything (the import plan picks what to read from them). Throws on a file
+ * that isn't a zip.
+ */
+export function listZipEntries(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMITS): string[] {
+	assertImportSize(bytes.length, 'The archive', limits);
+	const names: string[] = [];
+	unzipSync(bytes, {
+		filter: (info) => {
+			names.push(info.name);
+			return false;
+		}
+	});
+	return names;
+}
+
 /** `unzipSync` limited to the entries `accept` wants, within the caps. */
 export function unzipImportSync(
 	bytes: Uint8Array,

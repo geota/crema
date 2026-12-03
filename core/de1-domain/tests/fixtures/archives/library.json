@@ -1,0 +1,156 @@
+{
+  "nowMs": 1790000000000,
+  "cremaVersion": "fixture",
+  "photoBeanIds": ["bean:a", "bean:b", "bean:d"],
+  "roasters": [
+    {
+      "id": "roaster:r1",
+      "name": "Onyx",
+      "website": null,
+      "city": "Rogers",
+      "country": null,
+      "notes": "",
+      "visualizerId": null,
+      "deletedAt": null,
+      "metadata": {},
+      "createdAt": 1789000000000,
+      "updatedAt": 1789000000000
+    }
+  ],
+  "grinders": [
+    {
+      "id": "grinder:niche",
+      "name": "Niche Zero",
+      "scale": { "min": 0, "max": 50, "step": 1, "unit": "" },
+      "presetId": null,
+      "updatedAt": 1789000000000,
+      "archivedAt": null,
+      "deletedAt": null
+    }
+  ],
+  "beans": [
+    {
+      "id": "bean:a",
+      "name": "Halo Hambela",
+      "roasterId": "roaster:r1",
+      "roastedOn": "2026-09-01",
+      "openedOn": null,
+      "frozenOn": null,
+      "defrostedOn": null,
+      "roastLevel": 2,
+      "mix": "single",
+      "bagSize": 250,
+      "remaining": 180,
+      "tastingNotes": "peach, jasmine",
+      "rating": 4,
+      "placeOfPurchase": null,
+      "url": null,
+      "archivedAt": null,
+      "tags": ["washed"],
+      "visualizerId": null,
+      "deletedAt": null,
+      "beanconquerorId": null,
+      "imageRef": "bean-image:bean:a",
+      "metadata": {},
+      "createdAt": 1789000000000,
+      "updatedAt": 1789500000000
+    },
+    {
+      "id": "bean:b",
+      "name": "Gesha Village",
+      "roasterId": "roaster:r1",
+      "roastedOn": "2026-08-20",
+      "openedOn": null,
+      "frozenOn": null,
+      "defrostedOn": null,
+      "roastLevel": 1,
+      "mix": null,
+      "placeOfPurchase": null,
+      "url": null,
+      "archivedAt": null,
+      "visualizerId": null,
+      "deletedAt": null,
+      "beanconquerorId": "bc-b",
+      "imageRef": "bean-image:bean:b",
+      "metadata": {
+        "beanconqueror": {
+          "photo_filenames": ["photo_bc-b.jpg"],
+          "unmapped": { "qr_code": "Q-B" }
+        }
+      },
+      "createdAt": 1789000000000,
+      "updatedAt": 1789000000000
+    },
+    {
+      "id": "bean:c",
+      "name": "Kenya AA",
+      "roasterId": null,
+      "roastedOn": null,
+      "openedOn": null,
+      "frozenOn": null,
+      "defrostedOn": null,
+      "roastLevel": null,
+      "mix": null,
+      "placeOfPurchase": null,
+      "url": null,
+      "archivedAt": null,
+      "visualizerId": null,
+      "deletedAt": null,
+      "beanconquerorId": "bc-c",
+      "imageRef": null,
+      "metadata": { "beanconqueror": { "photo_filenames": ["photo_bc-c.jpg"] } },
+      "createdAt": 1789000000000,
+      "updatedAt": 1789000000000
+    },
+    {
+      "id": "bean:d",
+      "name": "Deleted bag",
+      "roasterId": "roaster:r1",
+      "roastedOn": null,
+      "openedOn": null,
+      "frozenOn": null,
+      "defrostedOn": null,
+      "roastLevel": null,
+      "mix": null,
+      "placeOfPurchase": null,
+      "url": null,
+      "archivedAt": null,
+      "visualizerId": null,
+      "deletedAt": 1789600000000,
+      "beanconquerorId": null,
+      "imageRef": "bean-image:bean:d",
+      "metadata": {},
+      "createdAt": 1789000000000,
+      "updatedAt": 1789000000000
+    }
+  ],
+  "shots": [
+    {
+      "formatVersion": 3,
+      "id": "shot:1",
+      "completedAt": 1789100000123,
+      "metadata": { "dose": 18, "yieldOut": 36, "rating": 4, "notes": "sweet", "grinderSetting": "12" },
+      "record": { "duration": 28500, "samples": [] },
+      "bean": { "beanId": "bean:a", "name": "Halo Hambela", "roasterName": "Onyx", "roastedOn": "2026-09-01", "roastLevel": 2 },
+      "deletedAt": null
+    },
+    {
+      "formatVersion": 3,
+      "id": "shot:2",
+      "completedAt": 1789200000456,
+      "metadata": { "dose": 18.5, "yieldOut": 40 },
+      "record": { "duration": 31000, "samples": [] },
+      "bean": { "beanId": "bean:b", "name": "Gesha Village", "roasterName": "Onyx", "roastedOn": "2026-08-20", "roastLevel": 1 },
+      "deletedAt": null
+    },
+    {
+      "formatVersion": 3,
+      "id": "shot:3",
+      "completedAt": 1789300000789,
+      "metadata": { "dose": 18, "yieldOut": 20 },
+      "record": { "duration": 15000, "samples": [] },
+      "bean": { "beanId": "bean:a", "name": "Halo Hambela", "roasterName": "Onyx", "roastedOn": "2026-09-01", "roastLevel": 2 },
+      "deletedAt": 1789400000000
+    }
+  ]
+}
