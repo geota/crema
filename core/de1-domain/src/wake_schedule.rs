@@ -549,26 +549,31 @@ impl ScheduleRunner {
 
 /// A schedule from de1app's built-in scheduler (`scheduler_enable`,
 /// `scheduler_wake`, `scheduler_sleep`, seconds after midnight, every day;
-/// `de1plus/machine.tcl:382-385`): one daily wake, kept awake until the sleep
-/// time, and one daily sleep. `None` when the file had no wake time.
+/// `de1plus/machine.tcl:382-385`): one daily wake that keeps the machine
+/// awake for the window. `None` when the file had no wake time.
+///
+/// de1app's `scheduler_sleep` is not a sleep time. It ends an enforced-awake
+/// window that starts at `scheduler_wake`: the scheduled sleep is commented
+/// out and its proc logs "OBSOLETE: scheduled sleep is now an enforced awake
+/// time" (`de1plus/vars.tcl:211-212`, `:225-228`); the screen saver, which is
+/// what sleeps the machine, is held off between wake and sleep
+/// (`gui.tcl:921-926`); on a Bengle, [wake, sleep) goes out as a firmware wake
+/// window (`de1_comms.tcl:1532-1541`). So the import adds no [`SleepTime`]:
+/// one would sleep a classic DE1 at that time every day, even after a wake by
+/// hand, and cut a Bengle's firmware window. The window, `window_minutes`
+/// (sleep − wake in whole minutes, as `settings_import` counts it), becomes
+/// the wake's own keep-awake, after-use and cap minutes, so the wake rule
+/// never sleeps the machine before the window ends. With no window (no sleep
+/// time, or a window of 0) all three stay unset, at their defaults.
 #[must_use]
 pub fn schedule_from_de1app(
     enabled: Option<bool>,
     wake_hour: Option<u8>,
     wake_minute: Option<u8>,
-    keep_awake_minutes: Option<u32>,
+    window_minutes: Option<u32>,
 ) -> Option<MachineSchedule> {
     let (hour, minute) = (wake_hour?, wake_minute?);
-    let keep = keep_awake_minutes.filter(|m| *m > 0);
-    let sleep = keep.map(|m| {
-        let at = (u32::from(hour) * 60 + u32::from(minute) + m) % 1440;
-        SleepTime {
-            hour: u8::try_from(at / 60).unwrap_or(0),
-            minute: u8::try_from(at % 60).unwrap_or(0),
-            days: Vec::new(),
-            enabled: true,
-        }
-    });
+    let window = window_minutes.filter(|m| *m > 0);
     Some(MachineSchedule {
         enabled: enabled.unwrap_or(false),
         wakes: vec![WakeTime {
@@ -576,11 +581,11 @@ pub fn schedule_from_de1app(
             minute,
             days: Vec::new(),
             enabled: true,
-            keep_awake_min: keep,
-            sleep_after_use_min: None,
-            sleep_cap_min: None,
+            keep_awake_min: window,
+            sleep_after_use_min: window,
+            sleep_cap_min: window,
         }],
-        sleeps: sleep.into_iter().collect(),
+        sleeps: Vec::new(),
         sleep_after_shot_min: None,
     })
 }
@@ -826,14 +831,69 @@ mod tests {
         );
     }
 
+    /// de1app's `scheduler_sleep` ends an enforced-awake window
+    /// (`vars.tcl:211-228`): the import keeps the machine awake for the
+    /// window and never adds a daily sleep.
     #[test]
-    fn de1apps_built_in_scheduler_imports_as_a_daily_wake_and_sleep() {
+    fn de1app_scheduler_imports_an_awake_window_with_no_sleep_time() {
         // scheduler_wake 25500 (07:05), scheduler_sleep 68700 (19:05): 720 min.
         let s = schedule_from_de1app(Some(true), Some(7), Some(5), Some(720)).unwrap();
         assert!(s.enabled);
-        assert_eq!(s.wakes, vec![wake(7, 5, &[], Some(720))]);
-        assert_eq!((s.sleeps[0].hour, s.sleeps[0].minute), (19, 5));
+        let mut w = wake(7, 5, &[], Some(720));
+        w.sleep_after_use_min = Some(720);
+        w.sleep_cap_min = Some(720);
+        assert_eq!(s.wakes, vec![w]);
+        assert!(s.sleeps.is_empty(), "no daily sleep from scheduler_sleep");
+        assert_eq!(s.sleep_after_shot_min, None);
         assert!(schedule_from_de1app(Some(true), None, None, None).is_none());
+        // `scheduler_enable` 0 or absent imports the wake switched off.
+        assert!(
+            !schedule_from_de1app(None, Some(7), Some(5), Some(720))
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn a_de1app_schedule_with_no_sleep_time_leaves_the_wake_rule_at_defaults() {
+        for window in [None, Some(0)] {
+            let s = schedule_from_de1app(Some(true), Some(6), Some(30), window).unwrap();
+            assert_eq!(s.wakes, vec![wake(6, 30, &[], None)], "{window:?}");
+            assert!(s.sleeps.is_empty());
+        }
+    }
+
+    /// The imported window reaches a Bengle whole: one 720-minute window a
+    /// day, not cut by a sleep time, as de1app pushes [wake, sleep)
+    /// (`de1_comms.tcl:1532-1541`).
+    #[test]
+    fn an_imported_de1app_schedule_gives_a_whole_firmware_window_each_day() {
+        let s = schedule_from_de1app(Some(true), Some(7), Some(5), Some(720)).unwrap();
+        let w = firmware_wake_windows(&s);
+        assert_eq!(w.len(), 7);
+        for (i, win) in w.iter().enumerate() {
+            assert_eq!((win.start_min, win.end_min), (425, 1145), "window {i}");
+        }
+        let mut days: Vec<u8> = w.iter().map(|x| x.dow).collect();
+        days.sort_unstable();
+        assert_eq!(days, vec![0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    /// On a classic DE1 the imported wake's rule holds the machine awake for
+    /// the whole window, used or not, and sleeps it at the window's end.
+    #[test]
+    fn an_imported_de1app_wake_sleeps_a_classic_de1_at_the_end_of_the_window() {
+        let s = schedule_from_de1app(Some(true), Some(7), Some(5), Some(720)).unwrap();
+        let mut r = ScheduleRunner::default();
+        r.rebase(MONDAY);
+        let woke = MONDAY + 7 * H + 5 * 60_000;
+        assert_eq!(tick_woke(&mut r, &s, woke), Some(ScheduleAction::Wake));
+        // Unused for hours: still inside the window.
+        assert_eq!(tick(&mut r, &s, woke + 6 * H), None);
+        // A use late in the window doesn't carry it past its end.
+        r.activity(woke + 12 * H - 60_000);
+        assert_eq!(tick(&mut r, &s, woke + 12 * H - 30_000), None);
+        assert_eq!(tick(&mut r, &s, woke + 12 * H), Some(ScheduleAction::Sleep));
     }
 
     #[test]
