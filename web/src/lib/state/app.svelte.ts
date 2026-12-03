@@ -2093,8 +2093,22 @@ export class CremaApp {
 	}
 
 	/**
-	 * Toggle steam eco mode on the DE1 — low-flow, lower-temp steam for
-	 * cleaner milk texture on small jugs. The core writes the new steam
+	 * The live steam clock: how long steam has flowed in the open steam
+	 * session at `nowMs` (`performance.now()`), ms — the core's count, which
+	 * holds through warm-up and the puff. `null` with no session or a
+	 * stopped core.
+	 */
+	steamSteamingElapsedMs(nowMs: number): number | null {
+		try {
+			return this.core.steamSteamingElapsedMs(nowMs);
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Toggle steam eco mode — the core lowers the idle steam heater after
+	 * its eco delay without steaming. The core writes the new steam
 	 * settings to the firmware; `applyCoreOutput` dispatches the BLE
 	 * commands.
 	 */
