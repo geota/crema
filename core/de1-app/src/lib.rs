@@ -496,6 +496,10 @@ struct PostShotSettle {
     /// (`de1_domain::aborted_max_weight_g`, Decenza `2036c350`). Captured at
     /// Idle, before a profile picked mid-shot takes over the targets.
     stop_target_g: Option<f32>,
+    /// The beverage type the shot ran with, captured at Idle: a profile
+    /// loaded or uploaded during the settle (a cleaning one, say) must not
+    /// decide this shot's `SkipCleaning` disposition.
+    beverage_type: BeverageType,
 }
 
 /// A profile's target yield with its Quick Controls: the dialled yield, else
@@ -6044,7 +6048,8 @@ impl CremaCore {
     pub fn set_active_profile(&mut self, profile: Option<&Profile>) {
         let beverage_type = profile.map(|p| p.beverage_type).unwrap_or_default();
         let weights = profile.map(StepWeightExit::for_profile).unwrap_or_default();
-        if self.monitor.is_shot_in_progress() {
+        // A shot in its drip settle is not recorded yet: hold for it too.
+        if self.monitor.is_shot_in_progress() || self.post_shot_settle.is_some() {
             self.held_activation = Some((beverage_type, weights));
         } else {
             self.held_activation = None;
@@ -6350,6 +6355,7 @@ impl CremaCore {
             began_unseen,
             learn_drip,
             stop_target_g,
+            beverage_type,
             ..
         } = settle;
         // Drain the running peak / final-weight tracker into the event — one
@@ -6381,12 +6387,7 @@ impl CremaCore {
             estimated_weight,
             // Classified here so both shells act on the same rule (previously
             // each re-implemented the aborted thresholds + cleaning-profile lookup).
-            disposition: shot_disposition(
-                duration_ms,
-                final_weight,
-                stop_target_g,
-                self.active_beverage_type,
-            ),
+            disposition: shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type),
             ended_without_triggering_stop,
         });
         // The shell assembles the StoredShot from this on the event (F10).
@@ -6710,6 +6711,7 @@ impl CremaCore {
                     learn_drip: !self.stop_retried_this_shot,
                     began: now,
                     stop_target_g: self.weight_intent(),
+                    beverage_type: self.active_beverage_type,
                 };
                 // Post-stop drip settle (geota/crema#64): crema's drip-compensated
                 // stop-at-weight halts the pump EARLY, so with a scale paired the
@@ -16069,6 +16071,85 @@ mod tests {
                 BeverageType::Cleaning,
                 "applies once recorded"
             );
+        }
+
+        /// A weighed shot sits in its drip settle for a few seconds after the
+        /// DE1 goes Idle, then finalizes. Run `during` with the settle open
+        /// and return the shot's disposition.
+        fn disposition_with_the_settle_open(
+            during: impl FnOnce(&mut CremaCore),
+        ) -> de1_domain::ShotDisposition {
+            let mut core = activated_core(&[None, None]);
+            pour_on_frame(&mut core, 1);
+            feed_weights(&mut core, 4.0, 0.5, 1_100, 60);
+            let out = core.on_notification(Source::De1State, &[2, 0], 31_000);
+            assert!(
+                !out.events
+                    .iter()
+                    .any(|e| matches!(e, Event::ShotCompleted { .. }))
+            );
+            assert!(core.post_shot_settle.is_some(), "the drip settle is open");
+            during(&mut core);
+            (31_100..=43_000)
+                .step_by(100)
+                .flat_map(|t| core.on_tick(t).events)
+                .find_map(|e| match e {
+                    Event::ShotCompleted { disposition, .. } => Some(disposition),
+                    _ => None,
+                })
+                .expect("the shot finalizes")
+        }
+
+        fn cleaning() -> Profile {
+            Profile {
+                beverage_type: BeverageType::Cleaning,
+                ..weights_profile(&[None, None])
+            }
+        }
+
+        /// #691 follow-up: loading a cleaning profile during the drip settle
+        /// must not make the espresso just pulled a cleaning run (which the
+        /// shells don't record).
+        #[test]
+        fn a_cleaning_profile_loaded_during_the_settle_keeps_the_shot() {
+            assert_eq!(
+                disposition_with_the_settle_open(|_| {}),
+                de1_domain::ShotDisposition::Record
+            );
+            assert_eq!(
+                disposition_with_the_settle_open(|core| core.set_active_profile(Some(&cleaning()))),
+                de1_domain::ShotDisposition::Record
+            );
+        }
+
+        #[test]
+        fn an_upload_completing_during_the_settle_keeps_the_shot() {
+            assert_eq!(
+                disposition_with_the_settle_open(|core| upload(core, &cleaning())),
+                de1_domain::ShotDisposition::Record
+            );
+        }
+
+        #[test]
+        fn a_profile_loaded_during_the_settle_applies_once_the_shot_is_recorded() {
+            let mut core = activated_core(&[None, Some(3.6), None]);
+            pour_on_frame(&mut core, 1);
+            feed_weights(&mut core, 4.0, 0.5, 1_100, 60);
+            core.on_notification(Source::De1State, &[2, 0], 31_000);
+            assert!(core.post_shot_settle.is_some());
+            core.set_active_profile(Some(&cleaning()));
+            assert_eq!(
+                core.active_beverage_type,
+                BeverageType::Espresso,
+                "held while the settle is open"
+            );
+            assert_eq!(core.active_step_weights(), &[None, Some(3.6), None]);
+            for t in (31_100..=43_000).step_by(100) {
+                core.on_tick(t);
+            }
+            assert!(core.post_shot_settle.is_none());
+            assert_eq!(core.active_beverage_type, BeverageType::Cleaning);
+            assert_eq!(core.active_step_weights(), &[None, None]);
         }
 
         #[test]
