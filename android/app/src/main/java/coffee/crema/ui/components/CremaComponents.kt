@@ -96,6 +96,7 @@ import com.adamglin.PhosphorIcons
 import com.adamglin.phosphoricons.Regular
 import com.adamglin.phosphoricons.regular.ArrowCounterClockwise
 import com.adamglin.phosphoricons.regular.LockKey
+import com.adamglin.phosphoricons.regular.Flame
 import com.adamglin.phosphoricons.regular.ArrowDown
 import com.adamglin.phosphoricons.regular.ArrowLeft
 import com.adamglin.phosphoricons.regular.ArrowUp
@@ -265,6 +266,7 @@ fun PhIcon(
         "sign-out" -> PhosphorIcons.Regular.SignOut
         "clock" -> PhosphorIcons.Regular.Clock
         "fire" -> PhosphorIcons.Regular.Fire
+        "flame" -> PhosphorIcons.Regular.Flame
         "leaf" -> PhosphorIcons.Regular.Leaf
         "package" -> PhosphorIcons.Regular.Package
         "sort-ascending" -> PhosphorIcons.Regular.SortAscending

@@ -42,10 +42,6 @@ fun planRoasterMerge(json: Json, roasters: List<Roaster>, beans: List<Bean>, can
     return if (out == "null") null else json.decodeFromString(RoasterMergePlan.serializer(), out)
 }
 
-/** The Roasters directory: tagged duplicates hidden unless "Show dupes" is on (web default off). */
-fun directoryRoasters(roasters: List<Roaster>, showDuplicates: Boolean): List<Roaster> =
-    if (showDuplicates) roasters else roasters.filter { it.canonicalRoasterId == null }
-
 /** A merge suggestion resolved to its rows, for the banner. */
 data class MergeSuggestion(val canonical: Roaster, val dupe: Roaster, val bagCount: Int)
 

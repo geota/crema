@@ -1838,19 +1838,42 @@ pub fn search_beans(
     de1_domain::search_beans_json(&beans_json, &roasters_json, &query).map_err(crema_err)
 }
 
-/// The bean library's facet filter + chip counts (geota/crema#124): status
-/// (archived is one more status), "include archived", roast band, tags,
-/// roaster scope and the search's matched ids, all composed. `beans_json` is
-/// a `Bean[]`, `query_json` a `BeanFilterQuery`; returns a `BeanFilterResult`
-/// JSON object. Mirrors the wasm `filterBeans`; see
-/// [`de1_domain::filter_beans`].
+/// The bag list (#622): the facets of `filter_beans`, then the sort, the
+/// loaded bag and favourites pinned, relevance first while searching. A
+/// `{ beans: Bean[], query: BeanListQuery }` JSON in, a `BeanFilterResult`
+/// JSON out with `ids` in display order. Mirrors the wasm `beanListViewJson`;
+/// see [`de1_domain::bean_list_view`].
 ///
 /// # Errors
-///
-/// Returns a [`CremaError`] when the beans or the query can't be deserialised.
+/// On malformed input, or a query without `filter`, `sort`, `descending`
+/// or `nowMs`.
 #[uniffi::export]
-pub fn filter_beans(beans_json: String, query_json: String) -> Result<String, CremaError> {
-    de1_domain::filter_beans_json(&beans_json, &query_json).map_err(crema_err)
+pub fn bean_list_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::bean_list_view_json(&input_json).map_err(crema_err)
+}
+
+/// The roaster directory (#633): duplicates, region and search, the sort,
+/// live and archived bag counts, and the region options. A `{ roasters,
+/// beans, query: RoasterListQuery }` JSON in, a `RoasterListView` JSON out.
+/// Mirrors the wasm `roasterListViewJson`; see
+/// [`de1_domain::roaster_list_view`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn roaster_list_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::roaster_list_view_json(&input_json).map_err(crema_err)
+}
+
+/// A list's sort keys, labels, icons and default: a `SortKeysInput` JSON
+/// (`list`: `beans` / `roasters`) in, a `SortKeyList` JSON out. Mirrors the
+/// wasm `listSortKeysJson`; see [`de1_domain::list_sort_keys`].
+///
+/// # Errors
+/// On an unknown list.
+#[uniffi::export]
+pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::list_sort_keys_json(&input_json).map_err(crema_err)
 }
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
@@ -6128,16 +6151,23 @@ mod tests {
     }
 
     #[test]
-    fn filter_beans_bridges_the_query_and_result() {
-        let out = filter_beans(
-            format!("[{FAKE_BEAN}]"),
-            r#"{"status":"archived"}"#.to_owned(),
-        )
+    fn bean_list_view_bridges_the_query_and_result() {
+        let out = bean_list_view_json(format!(
+            r#"{{"beans":[{FAKE_BEAN}],"query":{{"nowMs":0,"sort":"name","descending":false,"filter":{{"status":"archived"}}}}}}"#
+        ))
         .unwrap();
         assert!(out.contains(r#""ids":[]"#), "{out}");
-        let all = filter_beans(format!("[{FAKE_BEAN}]"), "{}".to_owned()).unwrap();
+        let all = bean_list_view_json(format!(
+            r#"{{"beans":[{FAKE_BEAN}],"query":{{"nowMs":0,"sort":"name","descending":false,"filter":{{}}}}}}"#
+        ))
+            .unwrap();
         assert!(all.contains(r#""ids":["bean:test"]"#), "{all}");
-        assert!(filter_beans("nope".to_owned(), "{}".to_owned()).is_err());
+        assert!(bean_list_view_json("nope".to_owned()).is_err());
+        let rows =
+            roaster_list_view_json(r#"{"roasters":[],"beans":[],"query":{}}"#.to_owned()).unwrap();
+        assert_eq!(rows, r#"{"rows":[],"regions":[]}"#);
+        let keys = list_sort_keys_json(r#"{"list":"roasters"}"#.to_owned()).unwrap();
+        assert!(keys.contains(r#""defaultKey":"bagCount""#), "{keys}");
     }
 
     #[test]

@@ -1,0 +1,1381 @@
+{
+  "fn": "roaster_list_view",
+  "cases": [
+    {
+      "name": "default: live bag count, most first; archived and deleted bags don't count",
+      "input": {
+        "beans": [
+          {
+            "createdAt": 0,
+            "id": "r-tokyo-0",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-1",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-2",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-3",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-4",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-5",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-6",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-7",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-8",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-oslo-9",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-10",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-11",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          }
+        ],
+        "query": {
+          "descending": true,
+          "sort": "bagCount"
+        },
+        "roasters": [
+          {
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-tokyo",
+            "metadata": {},
+            "name": "Tokyo Roast",
+            "notes": "",
+            "updatedAt": 300
+          },
+          {
+            "country": " japan ",
+            "createdAt": 0,
+            "id": "r-kyoto",
+            "metadata": {},
+            "name": "kyoto beans",
+            "notes": "",
+            "updatedAt": 100
+          },
+          {
+            "country": "Norway",
+            "createdAt": 0,
+            "id": "r-oslo",
+            "metadata": {},
+            "name": "Oslo",
+            "notes": "",
+            "updatedAt": 200
+          },
+          {
+            "createdAt": 0,
+            "id": "r-none",
+            "metadata": {},
+            "name": "Nowhere",
+            "notes": "",
+            "updatedAt": 50
+          },
+          {
+            "canonicalRoasterId": "r-tokyo",
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-dupe",
+            "metadata": {},
+            "name": "Tokyo Roast (dupe)",
+            "notes": "",
+            "updatedAt": 400
+          },
+          {
+            "country": "Peru",
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-gone",
+            "metadata": {},
+            "name": "Gone",
+            "notes": "",
+            "updatedAt": 500
+          }
+        ]
+      },
+      "expected": {
+        "regions": [
+          "Japan",
+          "Norway"
+        ],
+        "rows": [
+          {
+            "archivedCount": 0,
+            "bagCount": 3,
+            "id": "r-oslo"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 2,
+            "id": "r-kyoto"
+          },
+          {
+            "archivedCount": 3,
+            "bagCount": 1,
+            "id": "r-tokyo"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 0,
+            "id": "r-none"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bag count ascending",
+      "input": {
+        "beans": [
+          {
+            "createdAt": 0,
+            "id": "r-tokyo-0",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-1",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-2",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-3",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-4",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-5",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-6",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-7",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-8",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-oslo-9",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-10",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-11",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          }
+        ],
+        "query": {
+          "descending": false,
+          "sort": "bagCount"
+        },
+        "roasters": [
+          {
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-tokyo",
+            "metadata": {},
+            "name": "Tokyo Roast",
+            "notes": "",
+            "updatedAt": 300
+          },
+          {
+            "country": " japan ",
+            "createdAt": 0,
+            "id": "r-kyoto",
+            "metadata": {},
+            "name": "kyoto beans",
+            "notes": "",
+            "updatedAt": 100
+          },
+          {
+            "country": "Norway",
+            "createdAt": 0,
+            "id": "r-oslo",
+            "metadata": {},
+            "name": "Oslo",
+            "notes": "",
+            "updatedAt": 200
+          },
+          {
+            "createdAt": 0,
+            "id": "r-none",
+            "metadata": {},
+            "name": "Nowhere",
+            "notes": "",
+            "updatedAt": 50
+          },
+          {
+            "canonicalRoasterId": "r-tokyo",
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-dupe",
+            "metadata": {},
+            "name": "Tokyo Roast (dupe)",
+            "notes": "",
+            "updatedAt": 400
+          },
+          {
+            "country": "Peru",
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-gone",
+            "metadata": {},
+            "name": "Gone",
+            "notes": "",
+            "updatedAt": 500
+          }
+        ]
+      },
+      "expected": {
+        "regions": [
+          "Japan",
+          "Norway"
+        ],
+        "rows": [
+          {
+            "archivedCount": 0,
+            "bagCount": 0,
+            "id": "r-none"
+          },
+          {
+            "archivedCount": 3,
+            "bagCount": 1,
+            "id": "r-tokyo"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 2,
+            "id": "r-kyoto"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 3,
+            "id": "r-oslo"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Name ascending, case aside",
+      "input": {
+        "beans": [
+          {
+            "createdAt": 0,
+            "id": "r-tokyo-0",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-1",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-2",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-3",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-4",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-5",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-6",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-7",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-8",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-oslo-9",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-10",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-11",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          }
+        ],
+        "query": {
+          "sort": "name"
+        },
+        "roasters": [
+          {
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-tokyo",
+            "metadata": {},
+            "name": "Tokyo Roast",
+            "notes": "",
+            "updatedAt": 300
+          },
+          {
+            "country": " japan ",
+            "createdAt": 0,
+            "id": "r-kyoto",
+            "metadata": {},
+            "name": "kyoto beans",
+            "notes": "",
+            "updatedAt": 100
+          },
+          {
+            "country": "Norway",
+            "createdAt": 0,
+            "id": "r-oslo",
+            "metadata": {},
+            "name": "Oslo",
+            "notes": "",
+            "updatedAt": 200
+          },
+          {
+            "createdAt": 0,
+            "id": "r-none",
+            "metadata": {},
+            "name": "Nowhere",
+            "notes": "",
+            "updatedAt": 50
+          },
+          {
+            "canonicalRoasterId": "r-tokyo",
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-dupe",
+            "metadata": {},
+            "name": "Tokyo Roast (dupe)",
+            "notes": "",
+            "updatedAt": 400
+          },
+          {
+            "country": "Peru",
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-gone",
+            "metadata": {},
+            "name": "Gone",
+            "notes": "",
+            "updatedAt": 500
+          }
+        ]
+      },
+      "expected": {
+        "regions": [
+          "Japan",
+          "Norway"
+        ],
+        "rows": [
+          {
+            "archivedCount": 0,
+            "bagCount": 2,
+            "id": "r-kyoto"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 0,
+            "id": "r-none"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 3,
+            "id": "r-oslo"
+          },
+          {
+            "archivedCount": 3,
+            "bagCount": 1,
+            "id": "r-tokyo"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Recent descending: last edited first",
+      "input": {
+        "beans": [
+          {
+            "createdAt": 0,
+            "id": "r-tokyo-0",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-1",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-2",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-3",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-4",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-5",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-6",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-7",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-8",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-oslo-9",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-10",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-11",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          }
+        ],
+        "query": {
+          "descending": true,
+          "sort": "recent"
+        },
+        "roasters": [
+          {
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-tokyo",
+            "metadata": {},
+            "name": "Tokyo Roast",
+            "notes": "",
+            "updatedAt": 300
+          },
+          {
+            "country": " japan ",
+            "createdAt": 0,
+            "id": "r-kyoto",
+            "metadata": {},
+            "name": "kyoto beans",
+            "notes": "",
+            "updatedAt": 100
+          },
+          {
+            "country": "Norway",
+            "createdAt": 0,
+            "id": "r-oslo",
+            "metadata": {},
+            "name": "Oslo",
+            "notes": "",
+            "updatedAt": 200
+          },
+          {
+            "createdAt": 0,
+            "id": "r-none",
+            "metadata": {},
+            "name": "Nowhere",
+            "notes": "",
+            "updatedAt": 50
+          },
+          {
+            "canonicalRoasterId": "r-tokyo",
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-dupe",
+            "metadata": {},
+            "name": "Tokyo Roast (dupe)",
+            "notes": "",
+            "updatedAt": 400
+          },
+          {
+            "country": "Peru",
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-gone",
+            "metadata": {},
+            "name": "Gone",
+            "notes": "",
+            "updatedAt": 500
+          }
+        ]
+      },
+      "expected": {
+        "regions": [
+          "Japan",
+          "Norway"
+        ],
+        "rows": [
+          {
+            "archivedCount": 3,
+            "bagCount": 1,
+            "id": "r-tokyo"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 3,
+            "id": "r-oslo"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 2,
+            "id": "r-kyoto"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 0,
+            "id": "r-none"
+          }
+        ]
+      }
+    },
+    {
+      "name": "region filter, case and spaces aside",
+      "input": {
+        "beans": [
+          {
+            "createdAt": 0,
+            "id": "r-tokyo-0",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-1",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-2",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-3",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-4",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-5",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-6",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-7",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-8",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-oslo-9",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-10",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-11",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          }
+        ],
+        "query": {
+          "descending": true,
+          "region": "JAPAN",
+          "sort": "bagCount"
+        },
+        "roasters": [
+          {
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-tokyo",
+            "metadata": {},
+            "name": "Tokyo Roast",
+            "notes": "",
+            "updatedAt": 300
+          },
+          {
+            "country": " japan ",
+            "createdAt": 0,
+            "id": "r-kyoto",
+            "metadata": {},
+            "name": "kyoto beans",
+            "notes": "",
+            "updatedAt": 100
+          },
+          {
+            "country": "Norway",
+            "createdAt": 0,
+            "id": "r-oslo",
+            "metadata": {},
+            "name": "Oslo",
+            "notes": "",
+            "updatedAt": 200
+          },
+          {
+            "createdAt": 0,
+            "id": "r-none",
+            "metadata": {},
+            "name": "Nowhere",
+            "notes": "",
+            "updatedAt": 50
+          },
+          {
+            "canonicalRoasterId": "r-tokyo",
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-dupe",
+            "metadata": {},
+            "name": "Tokyo Roast (dupe)",
+            "notes": "",
+            "updatedAt": 400
+          },
+          {
+            "country": "Peru",
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-gone",
+            "metadata": {},
+            "name": "Gone",
+            "notes": "",
+            "updatedAt": 500
+          }
+        ]
+      },
+      "expected": {
+        "regions": [
+          "Japan",
+          "Norway"
+        ],
+        "rows": [
+          {
+            "archivedCount": 0,
+            "bagCount": 2,
+            "id": "r-kyoto"
+          },
+          {
+            "archivedCount": 3,
+            "bagCount": 1,
+            "id": "r-tokyo"
+          }
+        ]
+      }
+    },
+    {
+      "name": "show duplicates: merged rows join, ties by name",
+      "input": {
+        "beans": [
+          {
+            "createdAt": 0,
+            "id": "r-tokyo-0",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-1",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-2",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-3",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-4",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-5",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-6",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-7",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-8",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-oslo-9",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-10",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-11",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          }
+        ],
+        "query": {
+          "descending": true,
+          "showDuplicates": true,
+          "sort": "bagCount"
+        },
+        "roasters": [
+          {
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-tokyo",
+            "metadata": {},
+            "name": "Tokyo Roast",
+            "notes": "",
+            "updatedAt": 300
+          },
+          {
+            "country": " japan ",
+            "createdAt": 0,
+            "id": "r-kyoto",
+            "metadata": {},
+            "name": "kyoto beans",
+            "notes": "",
+            "updatedAt": 100
+          },
+          {
+            "country": "Norway",
+            "createdAt": 0,
+            "id": "r-oslo",
+            "metadata": {},
+            "name": "Oslo",
+            "notes": "",
+            "updatedAt": 200
+          },
+          {
+            "createdAt": 0,
+            "id": "r-none",
+            "metadata": {},
+            "name": "Nowhere",
+            "notes": "",
+            "updatedAt": 50
+          },
+          {
+            "canonicalRoasterId": "r-tokyo",
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-dupe",
+            "metadata": {},
+            "name": "Tokyo Roast (dupe)",
+            "notes": "",
+            "updatedAt": 400
+          },
+          {
+            "country": "Peru",
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-gone",
+            "metadata": {},
+            "name": "Gone",
+            "notes": "",
+            "updatedAt": 500
+          }
+        ]
+      },
+      "expected": {
+        "regions": [
+          "Japan",
+          "Norway"
+        ],
+        "rows": [
+          {
+            "archivedCount": 0,
+            "bagCount": 3,
+            "id": "r-oslo"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 2,
+            "id": "r-kyoto"
+          },
+          {
+            "archivedCount": 3,
+            "bagCount": 1,
+            "id": "r-tokyo"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 0,
+            "id": "r-none"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 0,
+            "id": "r-dupe"
+          }
+        ]
+      }
+    },
+    {
+      "name": "searching: relevance first, the sort orders equal scores",
+      "input": {
+        "beans": [
+          {
+            "createdAt": 0,
+            "id": "r-tokyo-0",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-1",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-2",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "archivedAt": 1,
+            "createdAt": 0,
+            "id": "r-tokyo-3",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-tokyo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-4",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-kyoto-5",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-kyoto",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-6",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-7",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-oslo-8",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-oslo-9",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-oslo",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-10",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          },
+          {
+            "createdAt": 0,
+            "id": "r-gone-11",
+            "metadata": {},
+            "name": "Bag",
+            "roasterId": "r-gone",
+            "updatedAt": 0
+          }
+        ],
+        "query": {
+          "hits": [
+            {
+              "id": "r-tokyo",
+              "score": 1.0
+            },
+            {
+              "id": "r-oslo",
+              "score": 1.0
+            },
+            {
+              "id": "r-kyoto",
+              "score": 2.0
+            }
+          ],
+          "sort": "name"
+        },
+        "roasters": [
+          {
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-tokyo",
+            "metadata": {},
+            "name": "Tokyo Roast",
+            "notes": "",
+            "updatedAt": 300
+          },
+          {
+            "country": " japan ",
+            "createdAt": 0,
+            "id": "r-kyoto",
+            "metadata": {},
+            "name": "kyoto beans",
+            "notes": "",
+            "updatedAt": 100
+          },
+          {
+            "country": "Norway",
+            "createdAt": 0,
+            "id": "r-oslo",
+            "metadata": {},
+            "name": "Oslo",
+            "notes": "",
+            "updatedAt": 200
+          },
+          {
+            "createdAt": 0,
+            "id": "r-none",
+            "metadata": {},
+            "name": "Nowhere",
+            "notes": "",
+            "updatedAt": 50
+          },
+          {
+            "canonicalRoasterId": "r-tokyo",
+            "country": "Japan",
+            "createdAt": 0,
+            "id": "r-dupe",
+            "metadata": {},
+            "name": "Tokyo Roast (dupe)",
+            "notes": "",
+            "updatedAt": 400
+          },
+          {
+            "country": "Peru",
+            "createdAt": 0,
+            "deletedAt": 1,
+            "id": "r-gone",
+            "metadata": {},
+            "name": "Gone",
+            "notes": "",
+            "updatedAt": 500
+          }
+        ]
+      },
+      "expected": {
+        "regions": [
+          "Japan",
+          "Norway"
+        ],
+        "rows": [
+          {
+            "archivedCount": 0,
+            "bagCount": 2,
+            "id": "r-kyoto"
+          },
+          {
+            "archivedCount": 0,
+            "bagCount": 3,
+            "id": "r-oslo"
+          },
+          {
+            "archivedCount": 3,
+            "bagCount": 1,
+            "id": "r-tokyo"
+          }
+        ]
+      }
+    }
+  ]
+}
