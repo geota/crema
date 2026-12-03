@@ -18,14 +18,17 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-	dialInFromShotJson,
 	archivePhotoBindsJson,
 	archiveReadPlanJson,
 	bcArchiveImportJson,
+	beanListViewJson,
+	dialInFromShotJson,
 	importedShotPlanJson,
 	libraryArchiveImportJson,
-profileLoadVerdictJson,
+	listSortKeysJson,
+	profileLoadVerdictJson,
 	quickSavePlanJson,
+	roasterListViewJson,
 	saveLoadPlanJson
 } from '#lib/wasm/de1_wasm.js';
 
@@ -41,7 +44,10 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	library_archive_import: libraryArchiveImportJson,
 	bc_archive_import: bcArchiveImportJson,
 	imported_shot_plan: importedShotPlanJson,
-	archive_photo_binds: archivePhotoBindsJson
+	archive_photo_binds: archivePhotoBindsJson,
+	bean_list_view: beanListViewJson,
+	roaster_list_view: roasterListViewJson,
+	list_sort_keys: listSortKeysJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

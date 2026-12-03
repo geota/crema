@@ -1,7 +1,6 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
 	import { menuKeyboard } from '#lib/a11y/focus.js';
-	import { pinActiveThenFavourite } from '#lib/library-order.js';
 	import ArchiveIcon from 'phosphor-svelte/lib/ArchiveIcon';
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
 	import CoffeeBeanIcon from 'phosphor-svelte/lib/CoffeeBeanIcon';
@@ -54,7 +53,16 @@
 		type Bean,
 		type Roaster, activateBean } from '#lib/bean/index.js';
 	import { searchBeans, searchRoasters } from '#lib/bean/search.js';
-	import { filterBeans, type BeanStatusFilter } from '#lib/bean/filter.js';
+	import {
+		beanListView,
+		ListKind,
+		roasterListView,
+		savedSort,
+		sortKeys,
+		type BeanSort,
+		type BeanStatusFilter,
+		type RoasterSort
+	} from '#lib/bean/list-view.js';
 	import { detectRoasterDuplicates, planRoasterMerge } from '#lib/bean/roaster-duplicates.js';
 	import BeanTile from '#lib/components/beans/BeanTile.svelte';
 	import RoasterCard from '#lib/components/beans/RoasterCard.svelte';
@@ -177,13 +185,15 @@
 	let q = $state('');
 	let selectedTags = $state<string[]>([]);
 
-	// Sort state has collapsed: each field carries a direction (asc/desc)
-	// rather than baking direction into the field id. `SortPill` exposes
-	// this as a single segmented value + a direction toggle.
-	type SortField = 'recent' | 'roast' | 'name' | 'rating' | 'remaining' | 'burn';
+	// The sort keys, their labels and the default come from the core
+	// (`list_sort_keys`, #622 / #633), the same list Android draws. Each key
+	// carries a direction (asc/desc) that `SortPill` toggles separately.
 	type SortDir = 'asc' | 'desc';
-	let sortField = $state<SortField>('recent');
-	let sortDir = $state<SortDir>('desc');
+	const beanKeys = sortKeys(ListKind.Beans);
+	const roasterKeys = sortKeys(ListKind.Roasters);
+	const dirOf = (descending: boolean): SortDir => (descending ? 'desc' : 'asc');
+	let sortField = $state<string>(beanKeys.defaultKey);
+	let sortDir = $state<SortDir>(dirOf(beanKeys.defaultDescending));
 
 	// Add-button split
 	let addMenuOpen = $state(false);
@@ -222,16 +232,15 @@
 	// down to nothing with no pill left to clear it.
 	const scopeId = $derived(scopeRoaster?.id ?? null);
 
-	// The facets run in the core too (geota/crema#124, `de1_domain::
-	// bean_filter`, shared with both Android layouts). Status — where
-	// "Archived" is one more status, not a separate mode — "include
-	// archived", roast, tags, the roaster scope and the search are
-	// independent axes that compose, and every chip count is "how many bags
-	// if I picked this, given the rest". Facets still apply while searching:
-	// the query narrows what the chips already selected, it does not replace
-	// them.
+	// The list runs in the core (`de1_domain::bean_list_view`, #622, shared
+	// with both Android layouts): the facets (#124: status, where "Archived"
+	// is one more status, "include archived", roast, tags, the roaster scope
+	// and the search compose, and every chip count is "how many bags if I
+	// picked this, given the rest"), then the sort, the loaded bag and
+	// favourites pinned on top, and relevance first while searching. The
+	// page draws the ids in the order they come back.
 	const facetResult = $derived(
-		filterBeans(
+		beanListView(
 			allBeans,
 			{
 				status: status as BeanStatusFilter,
@@ -240,65 +249,18 @@
 				tags: selectedTags,
 				roasterId: scopeId
 			},
+			{
+				sort: sortField as BeanSort,
+				descending: sortDir === 'desc',
+				activeId: library.activeBeanId,
+				nowMs: Date.now()
+			},
 			bagHits
 		)
 	);
-	const filtered = $derived.by(() => {
-		const keep = new Set(facetResult.ids);
-		return allBeans.filter((b) => keep.has(b.id));
-	});
-
 	const sorted = $derived.by(() => {
-		const arr = [...filtered];
-		// Field-only comparators — direction is applied uniformly via the
-		// sortDir multiplier at the end so every field respects the
-		// SortPill direction toggle. Each comparator returns "ascending"
-		// order; descending flips the sign.
-		const cmpName = (a: Bean, b: Bean) => a.name.localeCompare(b.name);
-		const cmpRoast = (a: Bean, b: Bean) => {
-			// Ascending = oldest first; empty roastedOn always sinks to
-			// the end regardless of direction.
-			if (!a.roastedOn && !b.roastedOn) return 0;
-			if (!a.roastedOn) return 1;
-			if (!b.roastedOn) return -1;
-			return a.roastedOn.localeCompare(b.roastedOn);
-		};
-		const keyCmp = (a: Bean, b: Bean): number => {
-			switch (sortField) {
-				case 'recent':
-					return a.updatedAt - b.updatedAt;
-				case 'roast':
-					return cmpRoast(a, b);
-				case 'name':
-					return cmpName(a, b);
-				case 'rating':
-					return a.rating - b.rating;
-				case 'remaining':
-					return a.remaining - b.remaining;
-				case 'burn': {
-					// Ascending = least-consumed first.
-					const consumed = (x: Bean) =>
-						x.bagSize > 0 ? 1 - x.remaining / x.bagSize : -1;
-					return consumed(a) - consumed(b);
-				}
-				default:
-					return 0;
-			}
-		};
-		const dir = sortDir === 'asc' ? 1 : -1;
-		arr.sort((a, b) => keyCmp(a, b) * dir || cmpName(a, b));
-		// While a query is running, relevance is the answer to the question the
-		// user asked, so it becomes the primary key — the sort above survives as
-		// the tiebreak between equally-relevant bags (`sort` is stable), and the
-		// loaded/favourite pinning is suspended so the best match is the first
-		// tile rather than whatever bag happens to be loaded.
-		if (bagHits.active) {
-			return arr.sort((a, b) => bagHits.score(b.id) - bagHits.score(a.id));
-		}
-		// Pin the loaded bean to the top, then favourites — primary grouping on
-		// every sort (the chosen sort above is the within-group order). Shared
-		// with the brew picker + the profiles page.
-		return pinActiveThenFavourite(arr, library.activeBeanId, (b) => b.favourite);
+		const byId = new Map(allBeans.map((b) => [b.id, b]));
+		return facetResult.ids.flatMap((id) => byId.get(id) ?? []);
 	});
 
 	// Chip counts, from the same core call as the list so they cannot
@@ -459,15 +421,15 @@
 	);
 
 	// ── Roaster directory rows ─────────────────────────────────────────
-	// Roaster sort uses the same SortPill control as the bags tab.
-	type RoasterSortField = 'beans' | 'name' | 'recent';
-	let roasterSortField = $state<RoasterSortField>('beans');
-	let roasterSortDir = $state<SortDir>('desc');
-	const roasterSortOptions: { field: RoasterSortField; label: string; icon: string }[] = [
-		{ field: 'beans', label: 'Bag count', icon: 'coffee-bean' },
-		{ field: 'name', label: 'Name', icon: 'sort-ascending' },
-		{ field: 'recent', label: 'Recent', icon: 'clock' }
-	];
+	// Roaster sort uses the same SortPill control as the bags tab, with the
+	// core's keys (Bag count, Name, Recent), as on Android.
+	let roasterSortField = $state<string>(roasterKeys.defaultKey);
+	let roasterSortDir = $state<SortDir>(dirOf(roasterKeys.defaultDescending));
+	const roasterSortOptions = roasterKeys.keys.map((k) => ({
+		field: k.key,
+		label: k.label,
+		icon: k.icon
+	}));
 	let roasterRegion = $state<string>('all');
 	// Whether the Roasters tab includes merged duplicates. Off by default
 	// so the directory shows one row per real roastery; flip on to inspect
@@ -486,9 +448,9 @@
 			roast: RoastFilter | null;
 			q: string;
 			selectedTags: string[];
-			sortField: SortField;
+			sortField: string;
 			sortDir: SortDir;
-			roasterSortField: RoasterSortField;
+			roasterSortField: string;
 			roasterSortDir: SortDir;
 			roasterRegion: string;
 			showDuplicates: boolean;
@@ -498,10 +460,10 @@
 			roast: null,
 			q: '',
 			selectedTags: [],
-			sortField: 'recent',
-			sortDir: 'desc',
-			roasterSortField: 'beans',
-			roasterSortDir: 'desc',
+			sortField: beanKeys.defaultKey,
+			sortDir: dirOf(beanKeys.defaultDescending),
+			roasterSortField: roasterKeys.defaultKey,
+			roasterSortDir: dirOf(roasterKeys.defaultDescending),
 			roasterRegion: 'all',
 			showDuplicates: false
 		});
@@ -510,10 +472,17 @@
 		roast = saved.roast;
 		q = saved.q;
 		selectedTags = saved.selectedTags;
-		sortField = saved.sortField;
-		sortDir = saved.sortDir;
-		roasterSortField = saved.roasterSortField;
-		roasterSortDir = saved.roasterSortDir;
+		// A key saved before the core owned the sort (`recent`, `roast`,
+		// `beans`) opens as the default, direction included.
+		const bagSort = savedSort(beanKeys, { field: saved.sortField, direction: saved.sortDir });
+		sortField = bagSort.field;
+		sortDir = bagSort.direction;
+		const roasterSort = savedSort(roasterKeys, {
+			field: saved.roasterSortField,
+			direction: saved.roasterSortDir
+		});
+		roasterSortField = roasterSort.field;
+		roasterSortDir = roasterSort.direction;
 		roasterRegion = saved.roasterRegion;
 		showDuplicates = saved.showDuplicates;
 	}
@@ -539,67 +508,32 @@
 				: `beans/bags|${scopeId ?? ''}|${status}|${includeArchived}|${roast ?? ''}|${[...selectedTags].sort().join(',')}|${sortField}-${sortDir}`
 	});
 
-	const roasterRegionOptions = $derived.by(() => {
-		const set = new Set<string>();
-		for (const r of allRoasters) {
-			const c = r.country?.trim();
-			if (c) set.add(c);
-		}
-		return ['all', ...[...set].sort()];
-	});
-
+	// The directory runs in the core (`de1_domain::roaster_list_view`, #633,
+	// shared with both Android layouts): merged duplicates hidden unless
+	// asked for, the region filter, the search (the same matcher as the bags,
+	// over name / city / country / notes / website, relevance first), the
+	// sort, and each roaster's bag count: live bags only, with the archived
+	// ones as a hint.
+	const roasterView = $derived(
+		roasterListView(
+			allRoasters,
+			allBeans,
+			{
+				sort: roasterSortField as RoasterSort,
+				descending: roasterSortDir === 'desc',
+				region: roasterRegion === 'all' ? null : roasterRegion,
+				showDuplicates
+			},
+			roasterHits
+		)
+	);
+	const roasterRegionOptions = $derived(['all', ...roasterView.regions]);
 	const roasterRows = $derived.by(() => {
-		const counts = new Map<string, number>();
-		const archivedCounts = new Map<string, number>();
-		for (const b of allBeans) {
-			const id = b.roasterId;
-			if (!id) continue;
-			counts.set(id, (counts.get(id) ?? 0) + 1);
-			if (b.archivedAt != null) archivedCounts.set(id, (archivedCounts.get(id) ?? 0) + 1);
-		}
-		let rows = allRoasters.map((r) => ({
-			roaster: r,
-			count: counts.get(r.id) ?? 0,
-			archivedCount: archivedCounts.get(r.id) ?? 0
-		}));
-		// Filter out rows tagged as duplicates unless the user opted in.
-		// The badge on the directory makes the merged state obvious, so the
-		// directory stays one-row-per-roastery by default.
-		if (!showDuplicates) {
-			rows = rows.filter((x) => !x.roaster.canonicalRoasterId);
-		}
-		if (roasterRegion !== 'all') {
-			rows = rows.filter(
-				(x) =>
-					(x.roaster.country ?? '').toLowerCase() === roasterRegion.toLowerCase()
-			);
-		}
-		// The search box used to be inert on this tab — typing filtered bags
-		// and left the roaster directory untouched. It now runs the same core
-		// matcher over name / city / country / notes / website.
-		if (roasterHits.active) {
-			rows = rows.filter((x) => roasterHits.byId.has(x.roaster.id));
-		}
-		const cmpName = (a: typeof rows[number], b: typeof rows[number]) =>
-			a.roaster.name.localeCompare(b.roaster.name);
-		const keyCmp = (a: typeof rows[number], b: typeof rows[number]): number => {
-			switch (roasterSortField) {
-				case 'name':
-					return cmpName(a, b);
-				case 'recent':
-					return a.roaster.updatedAt - b.roaster.updatedAt;
-				default:
-					return a.count - b.count;
-			}
-		};
-		const dir = roasterSortDir === 'asc' ? 1 : -1;
-		rows.sort((a, b) => keyCmp(a, b) * dir || cmpName(a, b));
-		// Relevance first while searching, the chosen sort as the (stable) tiebreak.
-		return roasterHits.active
-			? rows.sort(
-					(a, b) => roasterHits.score(b.roaster.id) - roasterHits.score(a.roaster.id)
-				)
-			: rows;
+		const byId = new Map(allRoasters.map((r) => [r.id, r]));
+		return roasterView.rows.flatMap((row) => {
+			const roaster = byId.get(row.id);
+			return roaster ? [{ roaster, count: row.bagCount, archivedCount: row.archivedCount }] : [];
+		});
 	});
 
 	// Detect probable duplicates by normalized roaster name (trimmed,
@@ -627,16 +561,9 @@
 		return result;
 	});
 
-	// SortPill options — direction is now a separate axis (toggled by the
-	// pill's left half), so each entry maps to exactly one comparator.
-	const sortOptions: { field: SortField; label: string; icon: string }[] = [
-		{ field: 'recent', label: 'Recently added', icon: 'plus-circle' },
-		{ field: 'roast', label: 'Roast date', icon: 'fire' },
-		{ field: 'name', label: 'Name', icon: 'sort-ascending' },
-		{ field: 'rating', label: 'Rating', icon: 'star' },
-		{ field: 'remaining', label: 'Remaining', icon: 'gauge' },
-		{ field: 'burn', label: 'Burn rate', icon: 'flame' }
-	];
+	// SortPill options, from the core's key list — direction is a separate
+	// axis (toggled by the pill's left half).
+	const sortOptions = beanKeys.keys.map((k) => ({ field: k.key, label: k.label, icon: k.icon }));
 
 	// ── Actions ────────────────────────────────────────────────────────
 	function openTile(id: string): void {
@@ -696,11 +623,11 @@
 	}
 
 	function onSortChange(next: { field: string; direction: SortDir }): void {
-		sortField = next.field as SortField;
+		sortField = next.field;
 		sortDir = next.direction;
 	}
 	function onRoasterSortChange(next: { field: string; direction: SortDir }): void {
-		roasterSortField = next.field as RoasterSortField;
+		roasterSortField = next.field;
 		roasterSortDir = next.direction;
 	}
 
@@ -1410,7 +1337,7 @@
 						</button>
 					</div>
 				{/if}
-				{#if filtered.length === 0}
+				{#if sorted.length === 0}
 					<div class="bn-empty-filter">
 						<FunnelXIcon weight="duotone" aria-hidden="true" />
 						<div>No bags match these filters.</div>

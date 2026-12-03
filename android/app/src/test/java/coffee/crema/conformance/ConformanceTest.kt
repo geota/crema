@@ -3,11 +3,14 @@ package coffee.crema.conformance
 import coffee.crema.core.archivePhotoBindsJson
 import coffee.crema.core.archiveReadPlanJson
 import coffee.crema.core.bcArchiveImportJson
+import coffee.crema.core.beanListViewJson
 import coffee.crema.core.dialInFromShotJson
 import coffee.crema.core.importedShotPlanJson
 import coffee.crema.core.libraryArchiveImportJson
+import coffee.crema.core.listSortKeysJson
 import coffee.crema.core.profileLoadVerdictJson
 import coffee.crema.core.quickSavePlanJson
+import coffee.crema.core.roasterListViewJson
 import coffee.crema.core.saveLoadPlanJson
 import java.io.File
 import java.nio.file.Files
@@ -41,6 +44,9 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "bc_archive_import" to ::bcArchiveImportJson,
     "imported_shot_plan" to ::importedShotPlanJson,
     "archive_photo_binds" to ::archivePhotoBindsJson,
+    "bean_list_view" to ::beanListViewJson,
+    "roaster_list_view" to ::roasterListViewJson,
+    "list_sort_keys" to ::listSortKeysJson,
 )
 
 /**

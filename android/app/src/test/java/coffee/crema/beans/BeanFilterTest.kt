@@ -1,7 +1,11 @@
 package coffee.crema.beans
 
 import coffee.crema.core.Bean
+import coffee.crema.core.BeanSort
 import coffee.crema.core.BeanStatusFilter
+import coffee.crema.core.Roaster
+import coffee.crema.core.SortKeyList
+import coffee.crema.core.SortKeyOption
 import coffee.crema.core.SearchHit
 import coffee.crema.ui.BeansViewState
 import kotlinx.serialization.json.Json
@@ -17,16 +21,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The Android side of the bean-library facets (geota/crema#124).
+ * The Android side of the bag list (geota/crema#124, #622) and the roaster
+ * directory (#633).
  *
- * Which bags pass the facets — and every chip count — is decided by the core
- * (`de1_domain::bean_filter`, covered by its Rust tests: archived + roast,
- * archived + search, include-archived counts, the roaster scope…). The native
- * library is not loaded on the JVM, so these tests pin what the shell owns:
- * that the chip state composes instead of one chip replacing another (the
- * #124 bug — Archived and Light were one single-select value), that the
- * composed selection reaches the core intact alongside the search, that the
- * core's counts land on the right chips, and the sort over the core's ids.
+ * Which bags pass the facets, their order, and every chip count are decided by
+ * the core (`de1_domain::library_view` / `bean_filter`, pinned by the shared
+ * conformance vectors that `ConformanceTest` replays over the FFI). These
+ * tests pin what the shell owns: that the chip state composes instead of one
+ * chip replacing another (the #124 bug — Archived and Light were one
+ * single-select value), that the composed selection, the sort and the search
+ * reach the core intact, that the core's answer lands on the right chips and
+ * rows, and that an old saved sort opens as the default.
  */
 class BeanFilterTest {
 
@@ -56,13 +61,15 @@ class BeanFilterTest {
     )
 
     /** A fake core that records the query it was sent and returns [result]. */
-    private class RecordingCore(private val result: String) : (String, String) -> String {
-        var query: String? = null
-        override fun invoke(beansJson: String, queryJson: String): String {
-            query = queryJson
+    private class RecordingCore(private val result: String) : (String) -> String {
+        var query: kotlinx.serialization.json.JsonObject? = null
+        override fun invoke(inputJson: String): String {
+            query = Json.parseToJsonElement(inputJson).jsonObject["query"]!!.jsonObject
             return result
         }
     }
+
+    private val order = BeanOrder(sort = "roastLevel", descending = true, activeId = "a-live", nowMs = 42L)
 
     private val sampleResult = """
         {"ids":["a-archived"],
@@ -112,33 +119,46 @@ class BeanFilterTest {
     }
 
     @Test
-    fun `archived plus roast plus search all reach the core query`() {
+    fun `archived plus roast plus search plus the sort all reach the core query`() {
         val s = BeansViewState(status = "archived", roast = "light", tags = setOf("washed"))
         val core = RecordingCore(sampleResult)
-        val hits = SearchResults.of(listOf(SearchHit("a-archived", 1f, emptyList())))
-        val result = filterBeanFacets(beans, s.facets(scopeId = null), hits, core)
-        val q = Json.parseToJsonElement(core.query!!).jsonObject
-        assertEquals("archived", q["status"]!!.jsonPrimitive.content)
-        assertEquals("light", q["roast"]!!.jsonPrimitive.content)
-        assertEquals(listOf("washed"), q["tags"]!!.jsonArray.map { it.jsonPrimitive.content })
-        assertEquals(listOf("a-archived"), q["matchIds"]!!.jsonArray.map { it.jsonPrimitive.content })
-        assertFalse(q["includeArchived"]!!.jsonPrimitive.boolean)
+        val hits = SearchResults.of(listOf(SearchHit("a-archived", 1.5f, emptyList())))
+        val result = beanListView(beans, s.facets(scopeId = null), order, hits, core)
+        val q = core.query!!
+        val f = q["filter"]!!.jsonObject
+        assertEquals("archived", f["status"]!!.jsonPrimitive.content)
+        assertEquals("light", f["roast"]!!.jsonPrimitive.content)
+        assertEquals(listOf("washed"), f["tags"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(f["matchIds"] == null || f["matchIds"] is JsonNull)
+        assertFalse(f["includeArchived"]!!.jsonPrimitive.boolean)
+        val hit = q["hits"]!!.jsonArray.single().jsonObject
+        assertEquals("a-archived", hit["id"]!!.jsonPrimitive.content)
+        assertEquals(1.5, hit["score"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        assertEquals("roastLevel", q["sort"]!!.jsonPrimitive.content)
+        assertTrue(q["descending"]!!.jsonPrimitive.boolean)
+        assertEquals("a-live", q["activeId"]!!.jsonPrimitive.content)
+        assertEquals("42", q["nowMs"]!!.jsonPrimitive.content)
         assertEquals(listOf("a-archived"), result.ids)
     }
 
     @Test
-    fun `no query sends no match ids, and include-archived is sent`() {
+    fun `no query sends no hits, and include-archived is sent`() {
         val core = RecordingCore(sampleResult)
-        filterBeanFacets(beans, BeanFacets(includeArchived = true, roasterId = "r:a"), SearchResults.INACTIVE, core)
-        val q = Json.parseToJsonElement(core.query!!).jsonObject
-        assertTrue(q["matchIds"] == null || q["matchIds"] is JsonNull)
-        assertTrue(q["includeArchived"]!!.jsonPrimitive.boolean)
-        assertEquals("r:a", q["roasterId"]!!.jsonPrimitive.content)
+        beanListView(beans, BeanFacets(includeArchived = true, roasterId = "r:a"), order, SearchResults.INACTIVE, core)
+        val q = core.query!!
+        assertTrue(q["hits"] == null || q["hits"] is JsonNull)
+        assertTrue(q["filter"]!!.jsonObject["includeArchived"]!!.jsonPrimitive.boolean)
+        assertEquals("r:a", q["filter"]!!.jsonObject["roasterId"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `the rows come back in the core's order`() {
+        assertEquals(listOf("b-live", "a-live"), beansInOrder(beans, listOf("b-live", "gone", "a-live")).map { it.id })
     }
 
     @Test
     fun `the core's counts land on the matching chips`() {
-        val result = filterBeanFacets(beans, BeanFacets(), SearchResults.INACTIVE, RecordingCore(sampleResult))
+        val result = beanListView(beans, BeanFacets(), order, SearchResults.INACTIVE, RecordingCore(sampleResult))
         val counts = result.chipCounts()
         assertEquals(1, counts["archived"])
         assertEquals(1, counts["light"])
@@ -150,14 +170,61 @@ class BeanFilterTest {
 
     @Test
     fun `a failing core call shows the whole library rather than nothing`() {
-        val result = filterBeanFacets(beans, BeanFacets(status = "archived"), SearchResults.INACTIVE) { _, _ -> error("ffi") }
+        val result = beanListView(beans, BeanFacets(status = "archived"), order, SearchResults.INACTIVE) { error("ffi") }
         assertEquals(beans.map { it.id }, result.ids)
     }
 
     @Test
-    fun `status strings map onto the core enum`() {
-        assertEquals(BeanStatusFilter.Archived, BeanFacets(status = "archived").toCoreQuery(SearchResults.INACTIVE).status)
-        assertEquals(BeanStatusFilter.All, BeanFacets(status = "bogus").toCoreQuery(SearchResults.INACTIVE).status)
+    fun `status and sort strings map onto the core enums`() {
+        assertEquals(BeanStatusFilter.Archived, BeanFacets(status = "archived").toCoreFilter().status)
+        assertEquals(BeanStatusFilter.All, BeanFacets(status = "bogus").toCoreFilter().status)
+        assertEquals(BeanSort.RoastLevel, beanListQuery(BeanFacets(), order, SearchResults.INACTIVE).sort)
+        assertEquals(BeanSort.Freshest, beanListQuery(BeanFacets(), order.copy(sort = "roast"), SearchResults.INACTIVE).sort)
+    }
+
+    @Test
+    fun `a sort saved before the core owned it opens as the default`() {
+        val keys = SortKeyList(
+            keys = listOf(SortKeyOption("freshest", "Freshest", "clock"), SortKeyOption("roastLevel", "Roast level", "fire")),
+            defaultKey = "freshest",
+            defaultDescending = false,
+        )
+        // Android's old "roast" was roast level; it resets, direction too.
+        assertEquals("freshest" to false, keys.savedSort("roast", true))
+        assertEquals("roastLevel" to true, keys.savedSort("roastLevel", true))
+        assertEquals(listOf("Freshest", "Roast level"), keys.controlKeys().map { it.label })
+    }
+
+    @Test
+    fun `the roaster directory sends its selections and resolves the rows`() {
+        val roasters = listOf(roaster("r:a"), roaster("r:b"))
+        var sent: kotlinx.serialization.json.JsonObject? = null
+        val view = roasterListView(
+            roasters,
+            beans,
+            RoasterSelections(sort = "name", descending = false, region = "Japan", showDuplicates = true),
+            SearchResults.INACTIVE,
+        ) { input ->
+            sent = Json.parseToJsonElement(input).jsonObject["query"]!!.jsonObject
+            """{"rows":[{"id":"r:b","bagCount":1,"archivedCount":1},{"id":"gone","bagCount":0,"archivedCount":0}],"regions":["Japan"]}"""
+        }
+        assertEquals("name", sent!!["sort"]!!.jsonPrimitive.content)
+        assertEquals("Japan", sent!!["region"]!!.jsonPrimitive.content)
+        assertTrue(sent!!["showDuplicates"]!!.jsonPrimitive.boolean)
+        val rows = view.resolve(roasters)
+        assertEquals(listOf("r:b"), rows.map { it.roaster.id })
+        assertEquals("1 bag · 1 archived", roasterBagCountLabel(rows.single()))
+        assertEquals(listOf("Japan"), view.regions)
+        // A failing call lists every roaster rather than none.
+        val fallback = roasterListView(roasters, beans, RoasterSelections("bagCount", true, null, false), SearchResults.INACTIVE) { error("ffi") }
+        assertEquals(listOf("r:a", "r:b"), fallback.resolve(roasters).map { it.roaster.id })
+    }
+
+    @Test
+    fun `re-tapping the selected region clears it`() {
+        assertEquals("Japan", toggleRegion(null, "Japan"))
+        assertNull(toggleRegion("Japan", "Japan"))
+        assertEquals("Peru", toggleRegion("Japan", "Peru"))
     }
 
     @Test
@@ -167,15 +234,6 @@ class BeanFilterTest {
         assertFalse(includeArchivedApplies(BeanFacets(status = "archived")))
         assertFalse(includeArchivedApplies(BeanFacets(status = "active")))
         assertFalse(includeArchivedApplies(BeanFacets(status = "all", roasterId = "r:a")))
-    }
-
-    @Test
-    fun `sort keeps only the core's ids and pins the loaded bag then favourites`() {
-        val ids = listOf("b-archived", "a-archived", "b-live")
-        val byName = sortFilteredBeans(beans, ids, SearchResults.INACTIVE, "name", false, activeId = "b-live")
-        assertEquals(listOf("b-live", "a-archived", "b-archived"), byName.map { it.id })
-        val roastDesc = sortFilteredBeans(beans, ids, SearchResults.INACTIVE, "roast", true, activeId = null)
-        assertEquals(listOf("a-archived", "b-archived", "b-live"), roastDesc.map { it.id })
     }
 
     @Test
@@ -205,8 +263,10 @@ class BeanFilterTest {
     }
 
     @Test
-    fun `roaster card label hints at archived bags`() {
-        assertEquals("2 bags · 1 archived", roasterBagCountLabel(beans, "r:a"))
-        assertEquals("1 bag", roasterBagCountLabel(listOf(bean("x", "r:c")), "r:c"))
+    fun `roaster card label counts live bags and hints at archived ones`() {
+        assertEquals("2 bags · 1 archived", roasterBagCountLabel(RoasterRow(roaster("r:a"), 2, 1)))
+        assertEquals("1 bag", roasterBagCountLabel(RoasterRow(roaster("r:c"), 1, 0)))
     }
+
+    private fun roaster(id: String) = Roaster(id = id, name = id, notes = "", metadata = JsonNull, createdAt = 0L, updatedAt = 0L)
 }

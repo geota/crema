@@ -2311,14 +2311,36 @@ pub fn search_beans(beans_json: &str, roasters_json: &str, query: &str) -> Resul
     de1_domain::search_beans_json(beans_json, roasters_json, query)
 }
 
-/// The bean library's facet filter + chip counts (geota/crema#124): status
-/// (archived is one more status), "include archived", roast band, tags,
-/// roaster scope and the search's matched ids, all composed. `beans_json` is
-/// a `Bean[]`, `query_json` a `BeanFilterQuery`; returns a `BeanFilterResult`.
-/// See `de1_domain::filter_beans`.
-#[wasm_bindgen(js_name = filterBeans)]
-pub fn filter_beans(beans_json: &str, query_json: &str) -> Result<String, String> {
-    de1_domain::filter_beans_json(beans_json, query_json)
+/// The bag list (#622): `{ beans: Bean[], query: BeanListQuery }` in, a
+/// `BeanFilterResult` out with `ids` in display order. See
+/// `de1_domain::bean_list_view`.
+///
+/// # Errors
+/// Throws on malformed input, or a query without `filter`, `sort`,
+/// `descending` or `nowMs`.
+#[wasm_bindgen(js_name = beanListViewJson)]
+pub fn bean_list_view_json(input_json: &str) -> Result<String, String> {
+    de1_domain::bean_list_view_json(input_json)
+}
+
+/// The roaster directory (#633): `{ roasters, beans, query: RoasterListQuery }`
+/// in, a `RoasterListView` out. See `de1_domain::roaster_list_view`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = roasterListViewJson)]
+pub fn roaster_list_view_json(input_json: &str) -> Result<String, String> {
+    de1_domain::roaster_list_view_json(input_json)
+}
+
+/// A list's sort keys, labels, icons and default: a `SortKeysInput` in, a
+/// `SortKeyList` out. See `de1_domain::list_sort_keys`.
+///
+/// # Errors
+/// Throws on an unknown list.
+#[wasm_bindgen(js_name = listSortKeysJson)]
+pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
+    de1_domain::list_sort_keys_json(input_json)
 }
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in

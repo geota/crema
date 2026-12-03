@@ -75,7 +75,7 @@ class ListMemoryTest {
 
     @Test fun aMovedAnchorIsFoundByKey() {
         val m = ListMemory()
-        val key = roastersListKey(false)
+        val key = roastersListKey(coffee.crema.beans.RoasterSelections("bagCount", true, null, false))
         m.record(key, ListMemory.Anchor("b4", 4, 8, writer = ""))
         val reordered = listOf("b6", "b4", "b1", "b2", "b3", "b5")
         assertEquals(2 to 8, m.resolve(key, phoneIndex(reordered)))

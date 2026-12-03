@@ -75,8 +75,8 @@ const beansJson = memoJson<Bean>();
 const roastersJson = memoJson<Roaster>();
 
 /**
- * The memoised `Bean[]` JSON — shared with `#lib/bean/filter.js` so the facet
- * filter and the search serialise the library once between edits, not once
+ * The memoised `Bean[]` JSON — shared with `#lib/bean/list-view.js` so the
+ * list view and the search serialise the library once between edits, not once
  * each.
  */
 export function libraryBeansJson(beans: readonly Bean[]): string {
