@@ -63,6 +63,7 @@ dependencies = [
  "cfg-if",
  "cipher",
  "cpufeatures 0.3.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -75,6 +76,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -184,6 +186,7 @@ dependencies = [
 name = "de1-relay"
 version = "0.1.0"
 dependencies = [
+ "chacha20poly1305",
  "curve25519-dalek 4.1.3",
  "hkdf",
  "rand_chacha",
