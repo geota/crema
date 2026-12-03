@@ -24,12 +24,14 @@ import {
 	type ButtonLayout,
 	type ButtonOutcome
 } from '#lib/core/crema-core.js';
+import { scale_button_pill_ms } from '#lib/wasm/de1_wasm.js';
 import { buttonName } from './button-actions.js';
 
-/** How long a plain pill stays. */
-export const PILL_MS = 2_500;
-/** How long a pill with an action button stays. */
-export const PILL_ACTION_MS = 6_000;
+/** How long a pill stays, ms: 2.5 s, or 6 s with an action button — the
+ *  core's `button_pill_ms`, shared with Android. */
+export function pillMs(withAction: boolean): number {
+	return scale_button_pill_ms(withAction);
+}
 /** How long a pressed button's settings row stays lit. */
 export const FIND_MS = 1_500;
 /** Where the models already offered "Set up" are remembered (this browser only). */
@@ -179,7 +181,7 @@ export class ScaleButtonFeedback {
 	}
 
 	private show(p: Omit<ButtonPill, 'id' | 'durationMs'>): void {
-		const durationMs = p.action ? PILL_ACTION_MS : PILL_MS;
+		const durationMs = pillMs(p.action !== undefined && p.action !== null);
 		const id = this.#nextId++;
 		if (this.#pillTimer !== null) clearTimeout(this.#pillTimer);
 		this.pill = { ...p, id, durationMs };

@@ -67,8 +67,9 @@ import kotlinx.coroutines.delay
 fun showScaleButtonsSection(caps: ScaleCapabilities?, model: String?): Boolean =
     caps?.buttons != null && model != null
 
-/** "Same as above": the recipe override removed. */
-private const val SAME_AS_ABOVE = "Same as above"
+/** "Same as above": the recipe override removed (the core's wording, shared
+ *  with the web). */
+private val sameAsAbove: String by lazy { coffee.crema.core.scaleButtonSameAsAbove() }
 
 /** A row's under-line for a button's main row. */
 private fun buttonSub(button: Int): String =
@@ -142,8 +143,8 @@ fun ScaleButtonsRows(
             CremaSettingsRow("During a recipe") {
                 ActionPicker(
                     title = "$title · during a recipe",
-                    value = recipe?.let(::buttonActionLabel) ?: SAME_AS_ABOVE,
-                    options = listOf<Pair<ButtonAction?, String>>(null to SAME_AS_ABOVE) +
+                    value = recipe?.let(::buttonActionLabel) ?: sameAsAbove,
+                    options = listOf<Pair<ButtonAction?, String>>(null to sameAsAbove) +
                         SCALE_BUTTON_ACTIONS.map { it to buttonActionLabel(it) },
                     selected = recipe,
                     phone = phone,

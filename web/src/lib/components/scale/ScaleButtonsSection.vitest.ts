@@ -110,10 +110,10 @@ describe('the rows', () => {
 		expect(selects(el)).toHaveLength(4);
 		expect(circle.getAttribute('aria-label')).toBe('Circle does');
 		expect(circle.value).toBe(ButtonAction.Tare);
-		expect(circleRecipe.value).toBe('same');
+		expect(circleRecipe.value).toBe('Same as above');
 		expect(square.getAttribute('aria-label')).toBe('Square does');
 		expect(square.value).toBe(ButtonAction.Nothing);
-		expect(squareRecipe.value).toBe('same');
+		expect(squareRecipe.value).toBe('Same as above');
 		// The picker's order, divider before the scale timer.
 		expect([...circle.options].map((o) => o.textContent)).toEqual([
 			'Tare',
@@ -145,7 +145,7 @@ describe('the rows', () => {
 				action: ButtonAction.NextStep
 			}
 		]);
-		choose(selects(el)[3], 'same');
+		choose(selects(el)[3], 'Same as above');
 		expect(settings.current.scaleButtons.filter((e) => e.context === ButtonContext.Manual)).toEqual([]);
 	});
 

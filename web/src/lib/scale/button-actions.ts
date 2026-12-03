@@ -8,6 +8,7 @@
  * Pure (no runes) so the event-log fold in `ui-state` can use it.
  */
 
+import { scale_button_same_as_above } from '#lib/wasm/de1_wasm.js';
 import {
 	ButtonAction,
 	ButtonContext,
@@ -60,8 +61,11 @@ export function buttonActionLabel(action: ButtonAction): string {
 	return BUTTON_ACTION_OPTIONS.find((o) => o.action === action)?.label ?? String(action);
 }
 
-/** The "During a recipe" row's "Same as above" choice (no `manual` entry). */
-export const SAME_AS_ABOVE = 'same';
+/** The "During a recipe" row's "Same as above" choice (no `manual` entry):
+ *  the core's wording, shared with Android, also the control's value. */
+export function sameAsAbove(): string {
+	return scale_button_same_as_above();
+}
 
 /** A button's name: Circle / Square on a Skale II, O / [] on a Decent Scale. */
 export function buttonName(kind: ButtonKind | undefined, button: number): string {

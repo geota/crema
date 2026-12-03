@@ -73,6 +73,26 @@ pub const BUTTON_ACTIONS: [ButtonAction; 7] = [
     ButtonAction::Nothing,
 ];
 
+/// How long a press's outcome pill shows, ms (`scale-buttons.md`,
+/// Feedback).
+pub const BUTTON_PILL_MS: u32 = 2_500;
+/// How long a pill with an action button (Set up, Wake) shows, ms.
+pub const BUTTON_PILL_WITH_ACTION_MS: u32 = 6_000;
+/// The "During a recipe" row's choice that stores no `Manual` entry, so the
+/// main action applies.
+pub const SAME_AS_ABOVE: &str = "Same as above";
+
+/// How long the outcome pill shows, ms: longer when it carries an action
+/// button. Both shells read it from here.
+#[must_use]
+pub const fn button_pill_ms(with_action: bool) -> u32 {
+    if with_action {
+        BUTTON_PILL_WITH_ACTION_MS
+    } else {
+        BUTTON_PILL_MS
+    }
+}
+
 /// One stored mapping. Kept in [`crate::CommonSettings::scale_buttons`], so a
 /// backup carries it and it applies on either shell.
 #[typeshare]
@@ -170,6 +190,12 @@ mod tests {
 
     fn look(entries: &[ButtonMapEntry], button: u8, context: ButtonContext) -> ResolvedAction {
         resolve_button_action(entries, "Skale II", ScaleRole::Cup, button, false, context)
+    }
+
+    #[test]
+    fn the_pill_stays_longer_with_an_action() {
+        assert_eq!(button_pill_ms(false), 2_500);
+        assert_eq!(button_pill_ms(true), 6_000);
     }
 
     #[test]

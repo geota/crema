@@ -25,7 +25,7 @@
 		BUTTON_ACTION_DIVIDER,
 		BUTTON_ACTION_OPTIONS,
 		BUTTONS,
-		SAME_AS_ABOVE,
+		sameAsAbove,
 		buttonActionLabel,
 		buttonName,
 		effectiveButtonAction,
@@ -38,6 +38,9 @@
 	import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
 	import StToggle from '#lib/components/settings/StToggle.svelte';
 	import PhoneOptionSheet, { type PhoneOption } from '#lib/shell/PhoneOptionSheet.svelte';
+
+	/** "Same as above": the core's wording, also the recipe control's value. */
+	const sameAs = sameAsAbove();
 
 	let {
 		layout,
@@ -105,17 +108,17 @@
 
 	/** What a row's control shows: an action, or "Same as above". */
 	function valueOf(row: Row): string {
-		if (row.recipe) return storedButtonAction(entries, row.slot) ?? SAME_AS_ABOVE;
+		if (row.recipe) return storedButtonAction(entries, row.slot) ?? sameAs;
 		return effectiveButtonAction(entries, row.slot);
 	}
 
 	function labelOf(row: Row): string {
 		const v = valueOf(row);
-		return v === SAME_AS_ABOVE ? 'Same as above' : buttonActionLabel(v as ButtonAction);
+		return v === sameAs ? sameAs : buttonActionLabel(v as ButtonAction);
 	}
 
 	function pick(row: Row, value: string): void {
-		const action = value === SAME_AS_ABOVE ? null : (value as ButtonAction);
+		const action = value === sameAs ? null : (value as ButtonAction);
 		settings.set('scaleButtons', withButtonAction(entries, row.slot, action));
 	}
 
@@ -142,7 +145,7 @@
 	let sheetRow = $state<Row | null>(null);
 	let sheetOpen = $state(false);
 	const sheetOptions = $derived<PhoneOption[]>([
-		...(sheetRow?.recipe ? [{ id: SAME_AS_ABOVE, label: 'Same as above' }] : []),
+		...(sheetRow?.recipe ? [{ id: sameAs, label: sameAs }] : []),
 		...BUTTON_ACTION_OPTIONS.map((o) => ({ id: o.action, label: o.label, title: o.hint }))
 	]);
 	const sheetTitle = $derived(
@@ -152,7 +155,7 @@
 
 {#snippet actionOptions(recipe: boolean)}
 	{#if recipe}
-		<option value={SAME_AS_ABOVE}>Same as above</option>
+		<option value={sameAs}>{sameAs}</option>
 	{/if}
 	{#each BUTTON_ACTION_OPTIONS as o, i (o.action)}
 		{#if i === BUTTON_ACTION_DIVIDER}
@@ -190,7 +193,7 @@
 						}}
 					>
 						<span class="sbs-prow-t">{row.label}</span>
-						<span class={['sbs-prow-v', { 'is-quiet': valueOf(row) === SAME_AS_ABOVE || valueOf(row) === ButtonAction.Nothing }]}
+						<span class={['sbs-prow-v', { 'is-quiet': valueOf(row) === sameAs || valueOf(row) === ButtonAction.Nothing }]}
 							>{labelOf(row)}</span
 						>
 					</button>
@@ -230,7 +233,7 @@
 						</div>
 						<div class="st-select-wrap">
 							<select
-								class={['st-select', 'sbs-select', { 'is-quiet': row.recipe && valueOf(row) === SAME_AS_ABOVE }]}
+								class={['st-select', 'sbs-select', { 'is-quiet': row.recipe && valueOf(row) === sameAs }]}
 								aria-label={row.ariaLabel}
 								value={valueOf(row)}
 								onchange={(e) => pick(row, e.currentTarget.value)}

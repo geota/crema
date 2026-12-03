@@ -11,8 +11,7 @@ import { ButtonAction, ButtonKind, type ButtonOutcome } from '#lib/core/crema-co
 import {
 	FIND_MS,
 	NUDGED_KEY,
-	PILL_ACTION_MS,
-	PILL_MS,
+	pillMs,
 	getScaleButtonFeedback,
 	type ButtonActionContext,
 	type ButtonActionEvent
@@ -58,8 +57,8 @@ describe('the pill', () => {
 		fb.action(press(), ctx());
 		expect(fb.pill).toMatchObject({ title: 'Tared', sub: 'circle button', tone: 'done', shape: 'circle' });
 		expect(fb.pill?.action).toBeUndefined();
-		expect(fb.pill?.durationMs).toBe(PILL_MS);
-		vi.advanceTimersByTime(PILL_MS - 1);
+		expect(fb.pill?.durationMs).toBe(pillMs(false));
+		vi.advanceTimersByTime(pillMs(false) - 1);
 		expect(fb.pill).not.toBeNull();
 		vi.advanceTimersByTime(1);
 		expect(fb.pill).toBeNull();
@@ -77,7 +76,7 @@ describe('the pill', () => {
 		);
 		expect(fb.pill).toMatchObject({ tone: 'refused', title: 'The DE1 is asleep', sub: 'square button' });
 		expect(fb.pill?.action?.label).toBe('Wake');
-		expect(fb.pill?.durationMs).toBe(PILL_ACTION_MS);
+		expect(fb.pill?.durationMs).toBe(pillMs(true));
 		fb.pill?.action?.run();
 		expect(c.onWake).toHaveBeenCalledOnce();
 	});
@@ -151,7 +150,7 @@ describe('the pill', () => {
 		expect(fb.pill?.title).toBe('Shot started');
 		vi.advanceTimersByTime(600);
 		expect(fb.pill?.title).toBe('Shot started');
-		vi.advanceTimersByTime(PILL_MS);
+		vi.advanceTimersByTime(pillMs(false));
 		expect(fb.pill).toBeNull();
 	});
 

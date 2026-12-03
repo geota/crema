@@ -1862,6 +1862,22 @@ pub fn sub_state_error_message(name: String) -> Option<String> {
     de1_protocol::SubState::error_message_for_name(&name).map(str::to_owned)
 }
 
+/// How long a scale-button press's outcome pill shows, ms — longer with an
+/// action button (Set up, Wake). See [`de1_domain::button_pill_ms`].
+#[uniffi::export]
+#[must_use]
+pub fn scale_button_pill_ms(with_action: bool) -> u32 {
+    de1_domain::button_pill_ms(with_action)
+}
+
+/// The scale-button "During a recipe" choice that stores no manual entry
+/// ("Same as above"). See [`de1_domain::SAME_AS_ABOVE`].
+#[uniffi::export]
+#[must_use]
+pub fn scale_button_same_as_above() -> String {
+    de1_domain::SAME_AS_ABOVE.to_owned()
+}
+
 /// Whether an automatic sleep request (screensaver / sleep-on-quit) sent now
 /// would be latched by the firmware and fire after the next refill instead —
 /// the machine is in Refill on firmware < 1357 (or unknown), or is a Bengle.

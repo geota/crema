@@ -43,15 +43,13 @@ data class ScaleButtonPill(
     /** The scale model a [ScaleButtonPillAction.SetUp] opens. */
     val model: String? = null,
 ) {
-    /** 2.5 s, or 6 s with a button to reach (ButtonToasts board). */
-    val durationMs: Long get() = if (action == null) PILL_MS else PILL_WITH_ACTION_MS
+    /** 2.5 s, or 6 s with a button to reach (ButtonToasts board): the core's
+     *  `button_pill_ms`, shared with the web. */
+    val durationMs: Long get() = coffee.crema.core.scaleButtonPillMs(action != null).toLong()
 }
 
 /** A press of the scale's button, for press-to-find and the rail dot. */
 data class ScaleButtonPress(val button: Int, val seq: Long)
-
-internal const val PILL_MS = 2_500L
-internal const val PILL_WITH_ACTION_MS = 6_000L
 
 /** How long the pressed button's settings row stays lit (press-to-find). */
 internal const val PRESS_TO_FIND_MS = 1_500L

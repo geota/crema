@@ -408,6 +408,22 @@ pub fn group_at_temperature(substate: Option<String>) -> bool {
     de1_domain::group_at_temperature(substate.as_deref())
 }
 
+/// How long a scale-button press's outcome pill shows, ms — longer with an
+/// action button (Set up, Wake). See `de1_domain::button_pill_ms`.
+#[wasm_bindgen]
+#[must_use]
+pub fn scale_button_pill_ms(with_action: bool) -> u32 {
+    de1_domain::button_pill_ms(with_action)
+}
+
+/// The scale-button "During a recipe" choice that stores no manual entry
+/// ("Same as above"). See `de1_domain::SAME_AS_ABOVE`.
+#[wasm_bindgen]
+#[must_use]
+pub fn scale_button_same_as_above() -> String {
+    de1_domain::SAME_AS_ABOVE.to_owned()
+}
+
 /// The refill threshold (raw sensor mm) to write to the machine when the
 /// user hasn't dialled one — see `de1_domain::DEFAULT_REFILL_POINT_MM`.
 #[wasm_bindgen]

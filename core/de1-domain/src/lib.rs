@@ -403,7 +403,8 @@ pub use quick_save::{
 };
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
 pub use scale_buttons::{
-    BUTTON_ACTIONS, ButtonAction, ButtonContext, ButtonMapEntry, ResolvedAction, ScaleRole,
+    BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,
+    ButtonMapEntry, ResolvedAction, SAME_AS_ABOVE, ScaleRole, button_pill_ms,
     default_button_action, resolve_button_action,
 };
 pub use session::SessionTimer;
