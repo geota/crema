@@ -2833,6 +2833,90 @@ pub fn export_beanconqueror_main_json(
     de1_domain::crema_to_bc_main_json_from_envelope(envelope_json, f64_to_ms(now_unix_ms))
 }
 
+// ── Bean-library archives (#612, #613) ─────────────────────────────────
+
+/// Which entries a bean-library import reads (#612, #613): `{ entries }` in, an
+/// `ArchiveRead` (a plan, or a refusal) out. See `de1_domain::archive_read_plan`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = archiveReadPlanJson)]
+pub fn archive_read_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::archive_read_plan_json(input_json)
+}
+
+/// The Crema library archive (`.crema.zip`) to write: the library, the bags
+/// whose photo bytes the shell holds, `nowMs` and `cremaVersion` in, a
+/// `LibraryArchivePlan` out. See `de1_domain::library_archive_plan`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = libraryArchivePlanJson)]
+pub fn library_archive_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::library_archive_plan_json(input_json)
+}
+
+/// The Beanconqueror archive to write: the library, every shot, the bags whose
+/// photo bytes the shell holds and `nowMs` in, a `BcArchivePlan` out. See
+/// `de1_domain::bc_archive_plan`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = bcArchivePlanJson)]
+pub fn bc_archive_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::bc_archive_plan_json(input_json)
+}
+
+/// A Crema library's records, checked whole: `{ entry, jsonl, imageEntries }`
+/// in, an `ArchiveImport` (plan and photos, or a refusal) out. See
+/// `de1_domain::library_archive_import`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = libraryArchiveImportJson)]
+pub fn library_archive_import_json(input_json: &str) -> Result<String, String> {
+    de1_domain::library_archive_import_json(input_json)
+}
+
+/// A Beanconqueror archive's records: `{ texts, photoFiles, nowMs }` in, an
+/// `ArchiveImport` out. See `de1_domain::bc_archive_import`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = bcArchiveImportJson)]
+pub fn bc_archive_import_json(input_json: &str) -> Result<String, String> {
+    de1_domain::bc_archive_import_json(input_json)
+}
+
+/// Which imported shots land: `{ incoming, existing }` in, an
+/// `ImportedShotPlan` out. See `de1_domain::imported_shot_plan`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = importedShotPlanJson)]
+pub fn imported_shot_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::imported_shot_plan_json(input_json)
+}
+
+/// Which archive photo lands on which bag after the merge: an
+/// `ArchivePhotoBindInput` in, `ArchivePhotoBinds` out. See
+/// `de1_domain::archive_photo_binds`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = archivePhotoBindsJson)]
+pub fn archive_photo_binds_json(input_json: &str) -> Result<String, String> {
+    de1_domain::archive_photo_binds_json(input_json)
+}
+
+/// The two bean-library export formats as an `ArchiveFormatInfo[]` JSON. See
+/// `de1_domain::archive_export_formats`.
+#[wasm_bindgen(js_name = archiveExportFormatsJson)]
+#[must_use]
+pub fn archive_export_formats_json() -> String {
+    de1_domain::archive_export_formats_json()
+}
+
 /// Build a Crema JSONL export from an envelope JSON
 /// `{ "beans": [...], "roasters": [...], "shots": [...] }`. Returns
 /// the multi-line JSONL text — one record per line, header first.

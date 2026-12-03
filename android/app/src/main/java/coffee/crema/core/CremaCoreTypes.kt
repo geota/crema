@@ -7,6 +7,110 @@ package coffee.crema.core
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 
+/// One bag's photo entry in an archive.
+@Serializable
+data class ArchiveEntry (
+	val beanId: String,
+	val entry: String
+)
+
+/// The two bean-library archive formats.
+@Serializable
+enum class ArchiveFormat(val string: String) {
+	/// `.crema.zip`: `crema.jsonl` + `images/<bean id>`.
+	@SerialName("cremaLibrary")
+	CremaLibrary("cremaLibrary"),
+	/// Beanconqueror's `.zip`: `Beanconqueror.json` + `photo_<uuid>.jpg`.
+	@SerialName("beanconqueror")
+	Beanconqueror("beanconqueror"),
+}
+
+/// An export format as the menus show it, and the file it writes:
+/// `<fileStem>-<stamp><fileExtension>`.
+@Serializable
+data class ArchiveFormatInfo (
+	val format: ArchiveFormat,
+	val label: String,
+	/// What is inside, for the menu's second line.
+	val detail: String,
+	val fileStem: String,
+	val fileExtension: String
+)
+
+/// A photo from the archive (an entry, or a dropped file's name) and the
+/// incoming bag it belongs to.
+@Serializable
+data class ArchivePhoto (
+	val beanId: String,
+	val source: String
+)
+
+/// Which photo lands on which bag.
+@Serializable
+data class ArchivePhotoBinds (
+	/// `beanId` is the bag the photo lands on.
+	val binds: List<ArchivePhoto>,
+	/// Photos left out: their bag keeps its own photo, or isn't here.
+	val skipped: UInt
+)
+
+/// The entries an import reads.
+@Serializable
+data class ArchiveReadPlan (
+	val format: ArchiveFormat,
+	/// `crema.jsonl` or `Beanconqueror.json` (or a lone `.json`).
+	val mainEntry: String,
+	/// Beanconqueror's `Beanconqueror_{Beans,Brews}_N.json`, in merge order.
+	val chunkEntries: List<String>,
+	/// The library's `images/<bean id>`, with the bag each names.
+	val imageEntries: List<ArchiveEntry>,
+	/// Beanconqueror photo files beside the main file, bound by name later.
+	val photoEntries: List<String>
+)
+
+/// Why an archive is refused. A refused archive applies nothing.
+@Serializable
+enum class ArchiveRefusalCode(val string: String) {
+	/// Neither a `crema.jsonl` nor a `Beanconqueror.json`.
+	@SerialName("notAnArchive")
+	NotAnArchive("notAnArchive"),
+	/// A full backup: it is restored from Settings.
+	@SerialName("fullBackup")
+	FullBackup("fullBackup"),
+	/// Two main files, or two chunks with one number.
+	@SerialName("duplicateEntry")
+	DuplicateEntry("duplicateEntry"),
+	/// A numbered Beanconqueror chunk is missing.
+	@SerialName("missingChunk")
+	MissingChunk("missingChunk"),
+	/// A line or a file isn't what it should be.
+	@SerialName("damaged")
+	Damaged("damaged"),
+	/// The header's counts say records are missing.
+	@SerialName("truncated")
+	Truncated("truncated"),
+	/// Written by a newer Crema.
+	@SerialName("newerFormat")
+	NewerFormat("newerFormat"),
+	/// No records at all.
+	@SerialName("empty")
+	Empty("empty"),
+}
+
+@Serializable
+data class ArchiveRefusal (
+	val code: ArchiveRefusalCode,
+	/// For the import dialog, as is.
+	val message: String
+)
+
+/// [`archive_read_plan`]'s answer: a plan, or a refusal.
+@Serializable
+data class ArchiveRead (
+	val plan: ArchiveReadPlan? = null,
+	val refusal: ArchiveRefusal? = null
+)
+
 /// What dropped between a device's last two backups.
 @Serializable
 enum class BackupShrinkKind(val string: String) {
@@ -561,6 +665,17 @@ data class BagWeight (
 	val remaining: Float,
 	/// The declared size, 0 for none (`Bean::bag_size`).
 	val bagSize: Float
+)
+
+/// The Beanconqueror archive: write `main_json` as `main_entry`, then each
+/// photo entry's bag photo.
+@Serializable
+data class BcArchivePlan (
+	val mainEntry: String,
+	val mainJson: String,
+	val photoEntries: List<ArchiveEntry>,
+	val bagCount: UInt,
+	val brewCount: UInt
 )
 
 /// The lifecycle subset a library list shows — the Status chip group.
@@ -3271,8 +3386,9 @@ sealed class Event {
 	/// Tick the core (`on_tick`) at this time — the shell's clock, the one it
 	/// passes to `on_tick`, in ms. The earliest deadline the core is waiting
 	/// for changed; the shell keeps one one-shot timer, replaced by each
-	/// hint, cancelled on a reset, a disconnect or when the app is
-	/// backgrounded (its regular tick still covers the deadline).
+	/// hint. It isn't cancelled on a DE1 disconnect or in the background: a
+	/// deadline such as a silent scale's dead timeout outlives both (#706),
+	/// and a stray wake is one extra tick.
 	@Serializable
 	@SerialName("WakeAt")
 	data class WakeAt(val content: EventWakeAtInner): Event()
@@ -5098,6 +5214,15 @@ data class HubProfileInput (
 	val hubProfileId: String? = null
 )
 
+/// Which imported shots land.
+@Serializable
+data class ImportedShotPlan (
+	/// Indexes into `incoming`, in order.
+	val keep: List<UInt>,
+	/// Shots left out: already here, or twice in the file.
+	val duplicates: UInt
+)
+
 /// An unbound local row, or unbound tombstone, a remote row may be the upload of.
 @Serializable
 data class KeyCandidate (
@@ -5138,6 +5263,17 @@ data class LastGrindRow (
 	val grinderModel: String? = null,
 	/// The grind it recorded, as stored; a number reads as its text.
 	val grind: String? = null
+)
+
+/// The Crema library archive: write `jsonl` as `jsonl_entry`, then each
+/// image entry's bag photo, in this order.
+@Serializable
+data class LibraryArchivePlan (
+	val jsonlEntry: String,
+	val jsonl: String,
+	val imageEntries: List<ArchiveEntry>,
+	val bagCount: UInt,
+	val roasterCount: UInt
 )
 
 /// A `GET /shots` list row.

@@ -3748,6 +3748,90 @@ pub fn signature_for_shot(
     )
 }
 
+// ── Bean-library archives (#612, #613) ─────────────────────────────────
+
+/// Which entries a bean-library import reads (#612, #613): `{ entries }` in, an
+/// `ArchiveRead` (a plan, or a refusal) out. See [`de1_domain::archive_read_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn archive_read_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::archive_read_plan_json(&input_json).map_err(crema_err)
+}
+
+/// The Crema library archive (`.crema.zip`) to write: the library, the bags
+/// whose photo bytes the shell holds, `nowMs` and `cremaVersion` in, a
+/// `LibraryArchivePlan` out. See [`de1_domain::library_archive_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn library_archive_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::library_archive_plan_json(&input_json).map_err(crema_err)
+}
+
+/// The Beanconqueror archive to write: the library, every shot, the bags whose
+/// photo bytes the shell holds and `nowMs` in, a `BcArchivePlan` out. See
+/// [`de1_domain::bc_archive_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn bc_archive_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::bc_archive_plan_json(&input_json).map_err(crema_err)
+}
+
+/// A Crema library's records, checked whole: `{ entry, jsonl, imageEntries }`
+/// in, an `ArchiveImport` (plan and photos, or a refusal) out. See
+/// [`de1_domain::library_archive_import`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn library_archive_import_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::library_archive_import_json(&input_json).map_err(crema_err)
+}
+
+/// A Beanconqueror archive's records: `{ texts, photoFiles, nowMs }` in, an
+/// `ArchiveImport` out. See [`de1_domain::bc_archive_import`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn bc_archive_import_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::bc_archive_import_json(&input_json).map_err(crema_err)
+}
+
+/// Which imported shots land: `{ incoming, existing }` in, an
+/// `ImportedShotPlan` out. See [`de1_domain::imported_shot_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn imported_shot_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::imported_shot_plan_json(&input_json).map_err(crema_err)
+}
+
+/// Which archive photo lands on which bag after the merge: an
+/// `ArchivePhotoBindInput` in, `ArchivePhotoBinds` out. See
+/// [`de1_domain::archive_photo_binds`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn archive_photo_binds_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::archive_photo_binds_json(&input_json).map_err(crema_err)
+}
+
+/// The two bean-library export formats, label, detail and file name, as an
+/// `ArchiveFormatInfo[]` JSON. See [`de1_domain::archive_export_formats`].
+#[uniffi::export]
+#[must_use]
+pub fn archive_export_formats_json() -> String {
+    de1_domain::archive_export_formats_json()
+}
+
 /// Import a Beanconqueror main export JSON. See
 /// [`de1_domain::import_beanconqueror_json`].
 ///

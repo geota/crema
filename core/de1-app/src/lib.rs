@@ -1511,10 +1511,14 @@ impl CremaCore {
         // A scale arriving MID-SHOT was never tared for this shot — reopen
         // the untared-cup window so its first reading is sanity-checked
         // before the re-armed weight leg can fire (review #29). One returning
-        // to a cup the session already trusted is the returning check's.
+        // to a cup the session already trusted is the returning check's,
+        // unless a software zero is in force: the new link may read from
+        // another zero, which the returning check's band can let through
+        // (#705), so the first reading decides that too.
         if self.scale.is_some()
             && self.shot_started.is_some()
-            && self.session.and_then(|s| s.baseline.last()).is_none()
+            && (self.session.and_then(|s| s.baseline.last()).is_none()
+                || self.saw_zero_offset_g != 0.0)
         {
             self.untared_window_reopened = true;
         }
@@ -1856,6 +1860,25 @@ impl CremaCore {
             out.events.push(Event::ScaleLinkDead {
                 reason: ScaleLinkDeadReason::Silent,
             });
+        }
+    }
+
+    /// When a session's scale link turns dead if no reading comes first: a
+    /// tick then changes the legs (#706). Ticks come once a second, and with
+    /// no DE1 samples arriving nothing else judges the link, so a scale
+    /// connected silent mid-flow would leave the shot with no leg and no
+    /// reason for up to a second past [`DEAD_AFTER`](de1_domain::scale_trust::DEAD_AFTER).
+    /// Only while the link is silent or stale: a live one's deadline moves
+    /// on every reading.
+    pub(crate) fn scale_dead_deadline(&self) -> Option<Duration> {
+        self.session?;
+        let dormant = self.scale_dormant();
+        match self.scale_watch.link(self.clock, dormant) {
+            ScaleLink::Silent { .. } | ScaleLink::Stale { .. } => self
+                .scale_watch
+                .dead_at(dormant)
+                .filter(|&at| at > self.clock),
+            _ => None,
         }
     }
 
@@ -5174,8 +5197,37 @@ impl CremaCore {
         } else {
             weight_target.map_or(UNTARED_CUP_THRESHOLD_G, |t| t.min(UNTARED_CUP_THRESHOLD_G))
         };
-        let window_open = in_flow_window || self.untared_window_reopened;
-        self.untared_window_reopened = false;
+        let reconnected = std::mem::take(&mut self.untared_window_reopened);
+        let window_open = in_flow_window || reconnected;
+        // A scale connected mid-flow while a software zero is in force
+        // (#705): that zero was judged on the old link's readings, and the new
+        // link may read from another zero (a scale that re-zeroed or powered
+        // on meanwhile). Nothing tells which: before the gate there's no
+        // check, and after it the returning check's band widens with the gap
+        // enough to let the old zero's load through. Kept, a zero that carried
+        // a load since lifted counts the load as coffee, so weight is off for
+        // the session. After the gate it re-zeroed, as far as the session
+        // knows, and the estimate finishes from `last`. Before it there's no
+        // `last`, and `ScaleRezeroed` with none would leave the shot no
+        // backstop: it's a disturbance before the gate (`Blind`, the
+        // backstop). Before flow, by the state or the samples, the step
+        // detector judges this reading instead. A flowing shot always has a
+        // session; with none, nothing reads this net for a stop.
+        let flowing = self.flow_started.is_some() || self.sample_flow_at.is_some();
+        if reconnected
+            && flowing
+            && self.saw_zero_offset_g != 0.0
+            && let Some(session) = self.session.as_mut()
+        {
+            let why = if session.baseline.last().is_some() {
+                Blocked::ScaleRezeroed
+            } else {
+                Blocked::ScaleDisturbed
+            };
+            session.refuse(why);
+            self.refresh_auto_stop_targets();
+            return Some(raw_g - self.saw_zero_offset_g);
+        }
         if self.saw_zero_offset_g == 0.0
             && !self.untared_cup_tripped
             && window_open

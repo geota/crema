@@ -1,0 +1,369 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "photos": [
+          {
+            "beanId": "bean:a",
+            "source": "images/bean:a"
+          }
+        ],
+        "plan": {
+          "beans": [
+            {
+              "archivedAt": null,
+              "bagSize": 0.0,
+              "beanconquerorId": null,
+              "canonicalCoffeeBagId": null,
+              "canonicalRoasterId": null,
+              "cost": null,
+              "createdAt": 1,
+              "decaf": false,
+              "defrostedOn": null,
+              "deletedAt": null,
+              "favourite": false,
+              "frozenOn": null,
+              "grinder": "",
+              "grinderSetting": "",
+              "id": "bean:a",
+              "imageRef": null,
+              "linkedProfileId": null,
+              "metadata": {},
+              "mix": null,
+              "name": "Halo",
+              "notes": "",
+              "openedOn": null,
+              "origin": {
+                "country": null,
+                "elevation": null,
+                "farm": null,
+                "farmer": null,
+                "harvestTime": null,
+                "processing": null,
+                "region": null,
+                "variety": null
+              },
+              "placeOfPurchase": null,
+              "qualityScore": "",
+              "rating": 0,
+              "remaining": 0.0,
+              "roastLevel": null,
+              "roastType": null,
+              "roastedOn": null,
+              "roasterId": "roaster:r1",
+              "tags": [],
+              "tastingNotes": "",
+              "updatedAt": 1,
+              "url": null,
+              "visualizerId": null
+            }
+          ],
+          "diagnostics": {
+            "bagPhotoFilenames": [],
+            "bagPhotosReferenced": 0,
+            "beansImported": 1,
+            "brewsDanglingBean": 0,
+            "brewsDanglingPreparation": 0,
+            "brewsImportedNonEspresso": 0,
+            "droppedBeanCategories": [],
+            "nonEspressoBrewsSkipped": 0,
+            "roastersCreated": 1,
+            "shotsImported": 0,
+            "sourceAppVersion": null
+          },
+          "grinders": [],
+          "roasters": [
+            {
+              "canonicalRoasterId": null,
+              "catalogueRoasterId": null,
+              "city": null,
+              "country": null,
+              "createdAt": 1,
+              "deletedAt": null,
+              "id": "roaster:r1",
+              "imageUrl": null,
+              "metadata": {},
+              "name": "Onyx",
+              "notes": "",
+              "updatedAt": 1,
+              "visualizerId": null,
+              "website": null
+            }
+          ],
+          "shots": []
+        },
+        "refusal": null,
+        "unboundPhotos": 1
+      },
+      "input": {
+        "entry": "crema.jsonl",
+        "imageEntries": [
+          {
+            "beanId": "bean:a",
+            "entry": "images/bean:a"
+          },
+          {
+            "beanId": "bean:gone",
+            "entry": "images/bean:gone"
+          }
+        ],
+        "jsonl": "{\"kind\": \"crema/v1\", \"exportedAt\": 1, \"beanCount\": 1, \"roasterCount\": 1, \"shotCount\": 0, \"cremaVersion\": \"t\"}\n{\"kind\": \"roaster\", \"id\": \"roaster:r1\", \"name\": \"Onyx\", \"website\": null, \"country\": null, \"notes\": \"\", \"visualizerId\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n{\"kind\": \"bean\", \"id\": \"bean:a\", \"name\": \"Halo\", \"roasterId\": \"roaster:r1\", \"roastedOn\": null, \"openedOn\": null, \"frozenOn\": null, \"defrostedOn\": null, \"roastLevel\": null, \"mix\": null, \"placeOfPurchase\": null, \"url\": null, \"archivedAt\": null, \"visualizerId\": null, \"beanconquerorId\": null, \"imageRef\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n"
+      },
+      "name": "a library with a photo, and one for a bag not in it"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "truncated",
+          "message": "crema.jsonl is incomplete: it lists 2 bags but holds 1; nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema.jsonl",
+        "imageEntries": [],
+        "jsonl": "{\"kind\": \"crema/v1\", \"exportedAt\": 1, \"beanCount\": 2, \"roasterCount\": 1, \"shotCount\": 0, \"cremaVersion\": \"t\"}\n{\"kind\": \"roaster\", \"id\": \"roaster:r1\", \"name\": \"Onyx\", \"website\": null, \"country\": null, \"notes\": \"\", \"visualizerId\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n{\"kind\": \"bean\", \"id\": \"bean:a\", \"name\": \"Halo\", \"roasterId\": \"roaster:r1\", \"roastedOn\": null, \"openedOn\": null, \"frozenOn\": null, \"defrostedOn\": null, \"roastLevel\": null, \"mix\": null, \"placeOfPurchase\": null, \"url\": null, \"archivedAt\": null, \"visualizerId\": null, \"beanconquerorId\": null, \"imageRef\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}"
+      },
+      "name": "cut short at a line end"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "damaged",
+          "message": "crema.jsonl is damaged at line 3; nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema.jsonl",
+        "imageEntries": [
+          {
+            "beanId": "bean:a",
+            "entry": "images/bean:a"
+          }
+        ],
+        "jsonl": "{\"kind\": \"crema/v1\", \"exportedAt\": 1, \"beanCount\": 1, \"roasterCount\": 1, \"shotCount\": 0, \"cremaVersion\": \"t\"}\n{\"kind\": \"roaster\", \"id\": \"roaster:r1\", \"name\": \"Onyx\", \"website\": null, \"country\": null, \"notes\": \"\", \"visualizerId\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n{\"kind\": \"bean\", \"id\": \"bean:a\", \"name\": \"Halo\", \"roasterId\": \"roaster:r1\", \"roastedOn\": null, \"openedOn\": null, \"frozenOn\": null, \"defrostedOn\": null, \"roastLevel\": null, \"mix\": null, \"placeOfPurchase\": null, \"url\": null, \"archivedAt\": null, \"visualizerId\": null, \"beanconquerorId\": null, \"imageRef\": null, \"metadata\": {}, \"c"
+      },
+      "name": "cut mid-line"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "damaged",
+          "message": "crema.jsonl is damaged at line 3; nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema.jsonl",
+        "imageEntries": [],
+        "jsonl": "{\"kind\": \"crema/v1\", \"exportedAt\": 1, \"beanCount\": 1, \"roasterCount\": 1, \"shotCount\": 0, \"cremaVersion\": \"t\"}\n{\"kind\": \"roaster\", \"id\": \"roaster:r1\", \"name\": \"Onyx\", \"website\": null, \"country\": null, \"notes\": \"\", \"visualizerId\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n{\"kind\": \"bean\", \"id\": \"bean:a\", \"name\": 7, \"roasterId\": \"roaster:r1\", \"roastedOn\": null, \"openedOn\": null, \"frozenOn\": null, \"defrostedOn\": null, \"roastLevel\": null, \"mix\": null, \"placeOfPurchase\": null, \"url\": null, \"archivedAt\": null, \"visualizerId\": null, \"beanconquerorId\": null, \"imageRef\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n"
+      },
+      "name": "a damaged record"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "newerFormat",
+          "message": "crema.jsonl was written by a newer Crema (crema/v2). Update Crema to import it."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema.jsonl",
+        "imageEntries": [],
+        "jsonl": "{\"kind\": \"crema/v2\", \"exportedAt\": 1, \"beanCount\": 1, \"roasterCount\": 1, \"shotCount\": 0, \"cremaVersion\": \"t\"}\n{\"kind\": \"roaster\", \"id\": \"roaster:r1\", \"name\": \"Onyx\", \"website\": null, \"country\": null, \"notes\": \"\", \"visualizerId\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n{\"kind\": \"bean\", \"id\": \"bean:a\", \"name\": \"Halo\", \"roasterId\": \"roaster:r1\", \"roastedOn\": null, \"openedOn\": null, \"frozenOn\": null, \"defrostedOn\": null, \"roastLevel\": null, \"mix\": null, \"placeOfPurchase\": null, \"url\": null, \"archivedAt\": null, \"visualizerId\": null, \"beanconquerorId\": null, \"imageRef\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n"
+      },
+      "name": "a newer format"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "fullBackup",
+          "message": "crema-backup.jsonl is a full Crema backup, not a bean library. Restore it from Settings instead."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema-backup.jsonl",
+        "imageEntries": [],
+        "jsonl": "{\"kind\": \"crema-backup/v1\", \"createdAt\": 1}\n"
+      },
+      "name": "a full backup"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "empty",
+          "message": "crema.jsonl is empty; nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema.jsonl",
+        "imageEntries": [],
+        "jsonl": "\n"
+      },
+      "name": "empty"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": {
+          "beans": [],
+          "diagnostics": {
+            "bagPhotoFilenames": [],
+            "bagPhotosReferenced": 0,
+            "beansImported": 0,
+            "brewsDanglingBean": 0,
+            "brewsDanglingPreparation": 0,
+            "brewsImportedNonEspresso": 0,
+            "droppedBeanCategories": [],
+            "nonEspressoBrewsSkipped": 0,
+            "roastersCreated": 1,
+            "shotsImported": 0,
+            "sourceAppVersion": null
+          },
+          "grinders": [],
+          "roasters": [
+            {
+              "canonicalRoasterId": null,
+              "catalogueRoasterId": null,
+              "city": null,
+              "country": null,
+              "createdAt": 1,
+              "deletedAt": null,
+              "id": "roaster:r1",
+              "imageUrl": null,
+              "metadata": {},
+              "name": "Onyx",
+              "notes": "",
+              "updatedAt": 1,
+              "visualizerId": null,
+              "website": null
+            }
+          ],
+          "shots": []
+        },
+        "refusal": null,
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema-beans.crema.jsonl",
+        "imageEntries": [],
+        "jsonl": "{\"kind\": \"roaster\", \"id\": \"roaster:r1\", \"name\": \"Onyx\", \"website\": null, \"country\": null, \"notes\": \"\", \"visualizerId\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n{\"kind\": \"future-thing\", \"x\": 1}\n"
+      },
+      "name": "headerless, unknown kinds skipped"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": {
+          "beans": [
+            {
+              "archivedAt": null,
+              "bagSize": 0.0,
+              "beanconquerorId": null,
+              "canonicalCoffeeBagId": null,
+              "canonicalRoasterId": null,
+              "cost": null,
+              "createdAt": 1,
+              "decaf": false,
+              "defrostedOn": null,
+              "deletedAt": null,
+              "favourite": false,
+              "frozenOn": null,
+              "grinder": "",
+              "grinderSetting": "",
+              "id": "bean:a",
+              "imageRef": null,
+              "linkedProfileId": null,
+              "metadata": {},
+              "mix": null,
+              "name": "Halo",
+              "notes": "",
+              "openedOn": null,
+              "origin": {
+                "country": null,
+                "elevation": null,
+                "farm": null,
+                "farmer": null,
+                "harvestTime": null,
+                "processing": null,
+                "region": null,
+                "variety": null
+              },
+              "placeOfPurchase": null,
+              "qualityScore": "",
+              "rating": 0,
+              "remaining": 0.0,
+              "roastLevel": null,
+              "roastType": null,
+              "roastedOn": null,
+              "roasterId": "roaster:r1",
+              "tags": [],
+              "tastingNotes": "",
+              "updatedAt": 1,
+              "url": null,
+              "visualizerId": null
+            }
+          ],
+          "diagnostics": {
+            "bagPhotoFilenames": [],
+            "bagPhotosReferenced": 0,
+            "beansImported": 1,
+            "brewsDanglingBean": 0,
+            "brewsDanglingPreparation": 0,
+            "brewsImportedNonEspresso": 0,
+            "droppedBeanCategories": [],
+            "nonEspressoBrewsSkipped": 0,
+            "roastersCreated": 1,
+            "shotsImported": 0,
+            "sourceAppVersion": null
+          },
+          "grinders": [],
+          "roasters": [
+            {
+              "canonicalRoasterId": null,
+              "catalogueRoasterId": null,
+              "city": null,
+              "country": null,
+              "createdAt": 1,
+              "deletedAt": null,
+              "id": "roaster:r1",
+              "imageUrl": null,
+              "metadata": {},
+              "name": "Onyx",
+              "notes": "",
+              "updatedAt": 1,
+              "visualizerId": null,
+              "website": null
+            }
+          ],
+          "shots": []
+        },
+        "refusal": null,
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema.jsonl",
+        "imageEntries": [],
+        "jsonl": "﻿{\"kind\": \"crema/v1\", \"exportedAt\": 1, \"beanCount\": 1, \"roasterCount\": 1, \"shotCount\": 0, \"cremaVersion\": \"t\"}\n{\"kind\": \"roaster\", \"id\": \"roaster:r1\", \"name\": \"Onyx\", \"website\": null, \"country\": null, \"notes\": \"\", \"visualizerId\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n{\"kind\": \"bean\", \"id\": \"bean:a\", \"name\": \"Halo\", \"roasterId\": \"roaster:r1\", \"roastedOn\": null, \"openedOn\": null, \"frozenOn\": null, \"defrostedOn\": null, \"roastLevel\": null, \"mix\": null, \"placeOfPurchase\": null, \"url\": null, \"archivedAt\": null, \"visualizerId\": null, \"beanconquerorId\": null, \"imageRef\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n"
+      },
+      "name": "a leading byte-order mark"
+    }
+  ],
+  "fn": "library_archive_import"
+}
