@@ -2195,3 +2195,46 @@ fn a_light_load_on_the_empty_cup_moves_the_zero() {
         }
     }
 }
+
+/// #706, from the model while reviewing #703 (I4; on main too). A shot runs
+/// with no scale, showing "no scale". At 21.3 s a scale connects and never
+/// sends a reading, and the DE1 link drops for 6.8 s at the same moment. The
+/// session is `Unknown` and the link `Silent`, which is `Pending`: no leg and
+/// no reason, as a blip shows nothing. The link turns `Dead` 6 s after the
+/// connect, but with no DE1 samples only a tick could see it, and the 1 s tick
+/// saw it at 27.9 s: 6.6 s unguarded, past I4's 6.5 s. The core now asks for a
+/// tick at the dead timeout. Each connect time puts it at another point
+/// between two regular ticks.
+#[test]
+fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
+    for at in [20_000, 20_200, 20_500, 20_900] {
+        let case = Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::None,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1_000,
+            },
+            headspace_ml: 50.0,
+            lane_timeout_ms: 5_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 200,
+            ops: vec![
+                Op::ScaleDisconnect,
+                Op::GroupHead(MachineState::Espresso),
+                Op::Advance { ms: at },
+                Op::ScaleConnect,
+                Op::Scale(ScaleMode::Silent),
+                Op::LinkDown { ms: 6_800 },
+                Op::Advance { ms: 10_000 },
+            ],
+        };
+        let world = run(&case);
+        assert!(world.violations.is_empty(), "{at}: {:?}", world.violations);
+    }
+}

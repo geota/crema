@@ -1844,6 +1844,25 @@ impl CremaCore {
     /// Run the scale watchdog at `now`: [`Event::ScaleStale`] once per stale
     /// episode, [`Event::ScaleLinkDead`] once until a reading arrives. On
     /// every DE1 sample as well as the tick, so a hidden tab still notices.
+    /// When a session's scale link turns dead if no reading comes first: a
+    /// tick then changes the legs (#706). Ticks come once a second, and with
+    /// no DE1 samples arriving nothing else judges the link, so a scale
+    /// connected silent mid-flow would leave the shot with no leg and no
+    /// reason for up to a second past [`DEAD_AFTER`](de1_domain::scale_trust::DEAD_AFTER).
+    /// Only while the link is silent or stale: a live one's deadline moves
+    /// on every reading.
+    pub(crate) fn scale_dead_deadline(&self) -> Option<Duration> {
+        self.session?;
+        let dormant = self.scale_dormant();
+        match self.scale_watch.link(self.clock, dormant) {
+            ScaleLink::Silent { .. } | ScaleLink::Stale { .. } => self
+                .scale_watch
+                .dead_at(dormant)
+                .filter(|&at| at > self.clock),
+            _ => None,
+        }
+    }
+
     fn poll_scale_watch(&mut self, now: Duration, out: &mut CoreOutput) {
         if self.scale.is_none() {
             return;
