@@ -78,8 +78,11 @@ fn ceil_tenth(v: f32) -> f32 {
 ///
 /// - **Grams** is returned as it is.
 /// - **Ratio** is dose × ratio, rounded up to the tenth (never below the
-///   product), then held inside the Quick Controls yield range
-///   ([`crate::QuickControlBounds::override_yield_g`]).
+///   product), with no cap (owner decision X15, #764): a 15 g dose at 1:17 is
+///   255 g, and the volume backstop still bounds a runaway shot. Only the
+///   Quick Controls range's bottom
+///   ([`crate::QuickControlBounds::override_yield_g`]) holds, which only
+///   ever raises the target. The range's 150 g top is for grams.
 /// - **Ratio with no usable dose** (none, 0, non-finite) or no usable ratio
 ///   returns `fallback_g` (the profile's `yield_out`), never 0.
 #[must_use]
@@ -88,8 +91,8 @@ pub fn resolve_yield_g(target: YieldTarget, dose_g: Option<f32>, fallback_g: f32
         YieldTarget::Grams(g) => g,
         YieldTarget::Ratio(ratio) => match (usable(dose_g), usable(Some(ratio))) {
             (Some(dose), Some(ratio)) => {
-                let range = crate::bounds::quick_control_bounds().override_yield_g;
-                ceil_tenth(dose * ratio).clamp(range.min, range.max)
+                let floor = crate::bounds::quick_control_bounds().override_yield_g.min;
+                ceil_tenth(dose * ratio).max(floor)
             }
             _ => fallback_g,
         },
@@ -196,7 +199,7 @@ mod tests {
             while ratio <= 5.0 {
                 let product = dose * ratio;
                 let got = resolve_yield_g(YieldTarget::Ratio(ratio), Some(dose), 0.0);
-                if product <= top() {
+                {
                     assert!(
                         got >= product - 1e-3,
                         "{dose} × {ratio} = {product}, resolved {got}"
@@ -247,13 +250,17 @@ mod tests {
     }
 
     #[test]
-    fn ratio_yield_clamped_to_override_range() {
-        // The issue's default: a ratio past the Quick Controls top stops there (open question).
+    fn a_ratio_yield_has_no_cap() {
+        // X15 (#764): 15 g at 1:17 is 255 g, past the grams top of 150 g.
         assert_eq!(
             resolve_yield_g(YieldTarget::Ratio(17.0), Some(15.0), 36.0),
-            top()
+            255.0
         );
-        assert_eq!(top(), 150.0);
+        assert!(top() < 255.0, "the grams top stays where it is");
+        assert_eq!(
+            resolve_yield_g(YieldTarget::Grams(36.0), Some(15.0), 36.0),
+            36.0
+        );
         // The bottom only ever raises the target.
         let bottom = crate::bounds::quick_control_bounds().override_yield_g.min;
         assert_eq!(

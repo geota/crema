@@ -1057,4 +1057,19 @@ mod tests {
                 .all(|p| from_wire(p).yield_mode == YieldMode::Grams)
         );
     }
+
+    /// X15 (#764): a ratio profile's stored yield and its wire target follow
+    /// dose × ratio with no cap: 15 g at 1:17 is 255 g.
+    #[test]
+    fn a_ratio_profiles_stored_and_wire_yield_have_no_cap() {
+        let p = CremaProfile {
+            dose: 15.0,
+            yield_mode: crate::yield_target::YieldMode::Ratio,
+            target_ratio: 17.0,
+            ..blank_profile(&BrewDefaults::default())
+        }
+        .with_ratio_yield();
+        assert!((p.yield_out - 255.0).abs() < 1e-3, "{}", p.yield_out);
+        assert!((to_wire(&p).target_weight - 255.0).abs() < 1e-3);
+    }
 }

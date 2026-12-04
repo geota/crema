@@ -7,6 +7,7 @@
     { "name": "ratio rounds up to the tenth, never down", "input": { "target": { "mode": "ratio", "value": 2.0 }, "doseG": 18.32, "fallbackG": 40.0 }, "expected": { "yieldG": 36.7 } },
     { "name": "dose 0: the profile's grams", "input": { "target": { "mode": "ratio", "value": 2.0 }, "doseG": 0.0, "fallbackG": 42.0 }, "expected": { "yieldG": 42.0 } },
     { "name": "no dose: the profile's grams", "input": { "target": { "mode": "ratio", "value": 2.0 }, "fallbackG": 42.0 }, "expected": { "yieldG": 42.0 } },
-    { "name": "over the clamp: the Quick Controls top (open question)", "input": { "target": { "mode": "ratio", "value": 17.0 }, "doseG": 15.0, "fallbackG": 36.0 }, "expected": { "yieldG": 150.0 } }
+    { "name": "no cap on a ratio (X15): 15 g at 1:17 is 255 g, past the grams top", "input": { "target": { "mode": "ratio", "value": 17.0 }, "doseG": 15.0, "fallbackG": 36.0 }, "expected": { "yieldG": 255.0 } },
+    { "name": "settings-layering example 4: a filter profile at 1:17 on 18.4 g is 312.8 g", "input": { "target": { "mode": "ratio", "value": 17.0 }, "doseG": 18.4, "fallbackG": 340.0 }, "expected": { "yieldG": 312.8 } }
   ]
 }
