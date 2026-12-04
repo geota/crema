@@ -82,7 +82,7 @@ pub enum Invariant {
     /// A shot that a flow-multiplier write lands in has no `C_shot` (#674).
     I25,
     /// The oracle's own stop target (a dialled yield, else the ratio × the
-    /// locked dose rounded up and held under 150 g, else the profile's
+    /// locked dose rounded up, with no cap (X15), else the profile's
     /// grams) equals `resolve_cup`'s yield over the same cup (#659).
     I26,
     /// A dose-scale weigh made while a shot runs never becomes this cup's

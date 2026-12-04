@@ -212,10 +212,6 @@ struct OracleWeigh {
     claimed: bool,
 }
 
-/// The ratio-yield top the oracle holds a ratio target under, grams (30 g ×
-/// 1:5; the clamp is an open owner question, #658).
-const RATIO_TOP_G: f32 = 150.0;
-
 /// The wall clock at the simulation's start, Unix ms: this cup's times are
 /// wall-clock (#659), and a new core's clock starts over while the world's
 /// doesn't.
@@ -1201,7 +1197,7 @@ impl World {
     /// The stop target in grams, worked out apart from the core: a dialled
     /// yield; else a dialled ratio, else the profile's own (a ratio in ratio
     /// mode, else its grams). A ratio is the dose × ratio, rounded up to the
-    /// tenth and held under the 150 g top of the Quick Controls range, at the
+    /// tenth with no cap (X15, #764), at the
     /// dose the open espresso started with (else the dose now); with no
     /// usable dose, the profile's grams (#658). The dials are the oracle's
     /// own copy of this cup, which it ends itself (#659). A session whose
@@ -1218,7 +1214,8 @@ impl World {
         let dose = self.target_dose();
         if dose > 0.0 && ratio > 0.0 {
             let up = ((dose * ratio * 10.0 - 1e-3).ceil()) / 10.0;
-            Some(up.min(RATIO_TOP_G))
+            // No cap on a ratio target (owner decision X15, #764).
+            Some(up)
         } else {
             self.profile_target_g.filter(|g| *g > 0.0)
         }
