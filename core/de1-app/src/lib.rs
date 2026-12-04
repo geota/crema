@@ -777,6 +777,15 @@ pub struct CremaCore {
     /// Since when the cup-trust gate's condition has held, this session
     /// (`DESIGN.md` §3.4).
     gate_since: Option<Duration>,
+    /// The net weight when the gate's hold began, grams.
+    gate_from_g: Option<f32>,
+    /// Weight that returns on a flowing `Tared` session added beyond the
+    /// water dispensed between them, since the zero, grams: a load set down
+    /// while the scale wasn't reporting. On a slow scale the gate stays shut
+    /// while it's on (#711 (a)).
+    unexplained_g: f32,
+    /// The water dispensed at the last reading the spike gate passed, ml.
+    accepted_dispensed_ml: Option<f32>,
     /// When the last DE1 sample arrived: `last` pairs only with one under
     /// 1 s old.
     last_sample_at: Option<Duration>,
@@ -1318,6 +1327,9 @@ impl CremaCore {
             saw_zero_offset_g: 0.0,
             untared_settle: None,
             gate_since: None,
+            gate_from_g: None,
+            unexplained_g: 0.0,
+            accepted_dispensed_ml: None,
             last_sample_at: None,
             scale_returning: false,
             last_reading_g: None,
@@ -4812,6 +4824,7 @@ impl CremaCore {
                 // The baseline legitimately stepped to ~0 — don't let the
                 // spike gate read the drop as a corrupt jump.
                 self.weight_gate.reset();
+                self.unexplained_g = 0.0;
                 // A wait that gave up with a load still on, one that rose onto
                 // the held readings or arrives on this one, judges this
                 // reading against the last held one less that load, so the
@@ -4914,6 +4927,14 @@ impl CremaCore {
         if verdict == WeightVerdict::Reject {
             return;
         }
+        let dispensed = self.volume_integrator.dispensed_ml();
+        let since_ml = self
+            .accepted_dispensed_ml
+            .replace(dispensed)
+            .map_or(0.0, |at| (dispensed - at).max(0.0));
+        if unchecked_return && let Some(from) = from_net {
+            self.track_unexplained(net_weight - from, since_ml);
+        }
         if std::mem::take(&mut self.scale_returning) {
             self.check_returning_scale(net_weight);
             // A step across the gap no pour could make isn't a flow: the
@@ -4942,7 +4963,11 @@ impl CremaCore {
         }
         let estimate = self.flow.update(net_weight, now);
         if verdict == WeightVerdict::Accept {
-            self.update_trust(net_weight, estimate.flow, now);
+            let gate_flow = self
+                .flow
+                .flow_within(cup_trust::GATE_FLOW_SPAN)
+                .unwrap_or(estimate.flow);
+            self.update_trust(net_weight, gate_flow, now);
         }
         // Cache the latest smoothed weight + flow so the DE1 telemetry
         // handler can fold them onto the next `Event::Telemetry` —
@@ -5166,6 +5191,7 @@ impl CremaCore {
                 // spike gate: the net baseline just stepped by -offset.
                 self.flow.reset();
                 self.weight_gate.reset();
+                self.unexplained_g = 0.0;
                 if let Some(session) = self.session.as_mut() {
                     session.tared();
                 }
@@ -6712,6 +6738,8 @@ impl CremaCore {
                 self.untared_window_reopened = false;
                 self.tare_fallback_wait_ended = None;
                 self.gate_since = None;
+                self.gate_from_g = None;
+                self.unexplained_g = 0.0;
                 // Re-arm the "did the app stop this shot" latch — see the
                 // field doc.
                 self.stop_triggered_this_shot = false;
@@ -6949,6 +6977,8 @@ impl CremaCore {
                 // from its own gate.
                 self.volume_integrator.reset();
                 self.gate_since = None;
+                self.gate_from_g = None;
+                self.unexplained_g = 0.0;
                 // Hot water with a scale: the user's volume IS the target,
                 // auto-translated to grams — no separate setting. Tare on
                 // entry (with the settle gate, same as an espresso start)

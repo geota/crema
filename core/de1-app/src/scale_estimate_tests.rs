@@ -1473,3 +1473,68 @@ fn a_return_after_preinfusion_counts_its_water() {
         assert!((57.0..63.0).contains(&cup), "{pour_at}: a true {cup} g");
     }
 }
+
+/// #711 (a): on a scale reading every 1.2 s the gate opens once the cup holds
+/// 5 g and flows, by about 10 g. The 30 ml of headspace gives the flow
+/// estimate's window ten readings of 0 g first, which held its slope at 0 and
+/// the gate shut until about 16 g (§3.5's F1).
+#[test]
+fn a_slow_scales_gate_opens_on_time() {
+    let mut core = espresso(36.0);
+    let mut pour = Pour::from(100, 30.0);
+    let slow = |t: u64, cup: f32| Step {
+        sample: true,
+        reading: t.is_multiple_of(1_200).then_some(cup),
+    };
+    let mut opened_at_g = None;
+    while opened_at_g.is_none() && pour.t < 20_000 {
+        let until = pour.t + 100;
+        assert_eq!(run(&mut core, &mut pour, until, slow), None);
+        if matches!(core.session.map(|s| s.baseline), Some(Baseline::Trusted(_))) {
+            opened_at_g = Some(pour.cup_g());
+        }
+    }
+    let cup = opened_at_g.expect("the gate opens");
+    assert!(cup <= 11.0, "opened at a true {cup} g");
+}
+
+/// #711 (a), from #721's reviews: on a scale reading every 1 to 1.4 s, a
+/// bump on the cup while it's empty or just filling. With the gate's flow
+/// over 3 s alone, a bump held two readings opened the gate with `last` on
+/// it, the lift went `ScaleRezeroed`, and the estimate, counting the bump,
+/// stopped early (a true 16.8 g of 36 for 7 g held 1.5 s at 1 Hz; 25.4 g
+/// for 10 g held 4 s at 1.2 s with coffee landing). On a slow scale the gate
+/// now needs the weight to rise over its hold and no weight the pour can't
+/// explain on the cup, so it opens on the coffee once the bump has lifted.
+#[test]
+fn a_bump_on_a_slow_scale_never_leaves_last_on_it() {
+    // (cadence ms, headspace ml, bump g, from ms, held ms)
+    let cases = [
+        (1_000, 50.0, 7.0, 6_000, 1_500),
+        (1_200, 50.0, 7.0, 6_000, 1_500),
+        (1_000, 30.0, 10.0, 11_000, 1_500),
+        (1_200, 30.0, 10.0, 11_000, 2_500),
+        (1_200, 30.0, 10.0, 11_000, 4_000),
+        (1_200, 50.0, 7.0, 16_000, 6_000),
+        (1_400, 50.0, 15.0, 23_000, 4_000),
+    ];
+    for (every, headspace, grams, at, ms) in cases {
+        let (_, stop) = slow_shot(36.0, 5, 0, headspace, |t, cup| {
+            let bump = if (at..at + ms).contains(&t) {
+                grams
+            } else {
+                0.0
+            };
+            t.is_multiple_of(every).then_some(cup + bump)
+        });
+        let (reason, cup) = stop.expect("a stop");
+        assert!(
+            matches!(reason, StopReason::Weight | StopReason::EstimatedWeight),
+            "{every} ms, {grams} g at {at}: {reason:?} at a true {cup} g"
+        );
+        assert!(
+            (33.0..39.0).contains(&cup),
+            "{every} ms, {grams} g at {at}: {reason:?} at a true {cup} g"
+        );
+    }
+}

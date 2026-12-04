@@ -19,6 +19,23 @@ use crate::{CremaCore, UntaredSettle};
 /// weight would pair with a stale volume that jumps when samples return.
 pub(crate) const LAST_SAMPLE_FRESH: Duration = Duration::from_secs(1);
 
+/// The span the gate's scale flow is measured over. The flow estimate's
+/// window is 15 readings, which on a 1.2 s scale spans 18 s: the zeros before
+/// the pour held its median slope at 0 until about 16 g, so the gate opened
+/// late, and a load that landed in a gap before then met no returning check
+/// (REVIEW-553 F1, #711 (a)). At 5 Hz and faster the window is shorter than
+/// this, so the gate reads the same flow as before.
+pub(crate) const GATE_FLOW_SPAN: Duration = Duration::from_secs(3);
+
+/// A scale whose readings come this far apart or more is slow for the gate:
+/// a bump spans one to a few readings, and every reading is a return, which
+/// the step detector doesn't judge.
+pub(crate) const SLOW_SCALE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// A rise between two readings past the water dispensed between them by more
+/// than this, or a fall by more, moves the weight no pour explains, grams.
+pub(crate) const UNEXPLAINED_SLACK_G: f32 = 1.0;
+
 /// A returning scale may read this far under `last`, grams.
 pub(crate) const RETURN_BELOW_G: f32 = 3.0;
 
@@ -75,6 +92,18 @@ impl CremaCore {
         }
     }
 
+    /// A return's `step` on a flowing session with no `last`, with `since_ml`
+    /// dispensed since the reading before it: a rise past what that water
+    /// could add to the cup is a load landing, and a fall takes one off
+    /// (#711 (a)). The cup gains at most a gram a ml, less behind headspace.
+    pub(crate) fn track_unexplained(&mut self, step: f32, since_ml: f32) {
+        if step > since_ml + UNEXPLAINED_SLACK_G {
+            self.unexplained_g += step - since_ml;
+        } else if step < -UNEXPLAINED_SLACK_G {
+            self.unexplained_g = (self.unexplained_g + step).max(0.0);
+        }
+    }
+
     /// Whether a return in a flowing session that the returning check can't
     /// judge, with no `last`, could still be coffee (#711). It's a load only
     /// when neither of two bounds lets it through: the step band across the
@@ -92,14 +121,24 @@ impl CremaCore {
     /// §3.4).
     ///
     /// - `Tared` becomes `Trusted` once weight is at least 5 g and scale flow
-    ///   at least 0.5 g/s, held for 1 s: a bump can't open it.
+    ///   at least 0.5 g/s, held for 1 s: a bump can't open it. The flow is
+    ///   over [`GATE_FLOW_SPAN`]. On a slow scale ([`SLOW_SCALE_INTERVAL`])
+    ///   a bump held two readings would pass that, so the weight must also
+    ///   rise at 0.5 g/s over the hold, and no weight the pour can't explain
+    ///   may be on the cup (#711 (a)). Faster scales are as before: the step
+    ///   detector judges their bumps.
     /// - `Trusted` refreshes `last` on each reading, but only beside a sample
     ///   under 1 s old, and falls back to `Tared` under 3 g.
     pub(crate) fn update_trust(&mut self, net_g: f32, flow_g_s: f32, now: Duration) {
         if self.weighing_mode().is_none() {
             self.gate_since = None;
+            self.gate_from_g = None;
             return;
         }
+        let slow = self
+            .flow
+            .median_interval()
+            .is_some_and(|gap| gap >= SLOW_SCALE_INTERVAL);
         let fresh_sample = self
             .last_sample_at
             .is_some_and(|at| now.saturating_sub(at) < LAST_SAMPLE_FRESH);
@@ -115,16 +154,23 @@ impl CremaCore {
             Baseline::Tared => {
                 if net_g >= GATE_WEIGHT_G && flow_g_s >= GATE_FLOW_G_S {
                     let since = *self.gate_since.get_or_insert(now);
-                    if now.saturating_sub(since) >= GATE_HOLD && fresh_sample {
+                    let from_g = *self.gate_from_g.get_or_insert(net_g);
+                    let held = now.saturating_sub(since);
+                    let filling = !slow
+                        || (net_g - from_g >= GATE_FLOW_G_S * held.as_secs_f32()
+                            && self.unexplained_g < RETURN_BELOW_G);
+                    if held >= GATE_HOLD && filling && fresh_sample {
                         session.trusted(last);
                     }
                 } else {
                     self.gate_since = None;
+                    self.gate_from_g = None;
                 }
             }
             Baseline::Trusted(_) if net_g < EMPTY_CUP_G => {
                 session.emptied();
                 self.gate_since = None;
+                self.gate_from_g = None;
             }
             Baseline::Trusted(_) if fresh_sample => session.trusted(last),
             _ => {}
