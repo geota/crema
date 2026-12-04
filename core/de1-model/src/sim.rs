@@ -485,7 +485,57 @@ pub enum ScaleMode {
         /// How long it's silent, ms.
         ms: u64,
     },
+    /// Stops sending but keeps weighing: the readings it took arrive in one
+    /// burst once another mode sends again, as a stalled transport queues
+    /// rather than drops (Decenza's rate calibration notes).
+    StallQueued,
+    /// A Bookoo's tare episode (Decenza #341), armed until the next tare
+    /// lands: then it reads wild swings of up to ±400 g for `swing_ms`, then
+    /// 0 g for `zero_ms`, at about 0.5 Hz throughout, and then the truth
+    /// again.
+    Bookoo {
+        /// How long it swings, ms.
+        swing_ms: u64,
+        /// How long it then reads 0 g, ms.
+        zero_ms: u64,
+    },
+    /// The next reading it sends is `grams` of garbage, once (Decenza #610:
+    /// a Felicita sent 1,649 g instead of about 10 g); healthy after.
+    Garbage {
+        /// The garbage reading, grams.
+        grams: f32,
+    },
 }
+
+/// A scale's own pace, apart from its mode: how often it weighs, whether its
+/// readings arrive in bursts, and how late each lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScalePace {
+    /// It weighs every this long, ms: 100 (10 Hz), 200 (5 Hz) or 500 (2 Hz).
+    pub every_ms: u64,
+    /// Its readings are held and delivered together every this long, ms, as a
+    /// 10 Hz feed delivering 5-frame bursts every 500 ms (Decenza,
+    /// `weightprocessor.cpp`); 0 for none.
+    pub burst_ms: u64,
+    /// Each reading lands up to this late, ms, past its 100 ms step: delivery
+    /// jitter. 0 for none.
+    pub jitter_ms: u64,
+}
+
+impl Default for ScalePace {
+    fn default() -> Self {
+        Self {
+            every_ms: 100,
+            burst_ms: 0,
+            jitter_ms: 0,
+        }
+    }
+}
+
+/// The swing a Bookoo's tare episode reads at each of its readings, grams.
+const BOOKOO_SWINGS_G: [f32; 4] = [380.0, -350.0, 290.0, -400.0];
+/// A Bookoo reads about every this long during a tare episode, ms.
+const BOOKOO_EPISODE_EVERY_MS: u64 = 2_000;
 
 /// The scale.
 #[derive(Debug, Clone)]
@@ -511,6 +561,21 @@ pub struct SimScale {
     /// A load on the cup besides the mode's, grams, until a time or for good:
     /// a touch or a spoon that leaves the scale's pace as it is.
     extra: Option<(f32, Option<u64>)>,
+    /// Its own pace.
+    pace: ScalePace,
+    /// Readings taken but not yet delivered: a burst being gathered, or a
+    /// queued stall's backlog.
+    queue: Vec<f32>,
+    /// The jitter's generator state.
+    rng: u64,
+    /// The next tare write is lost: it reaches the scale, which ignores it.
+    lose_next_tare: bool,
+    /// The tare in flight is a lost one: when it would have landed, the cup
+    /// then is the zero the person meant, but the scale's zero stays.
+    tare_lost: bool,
+    /// When a [`ScaleMode::Bookoo`] episode began: the tare that set it off
+    /// landed then.
+    episode_at: Option<u64>,
 }
 
 impl SimScale {
@@ -528,7 +593,49 @@ impl SimScale {
             tare_landed: false,
             tare_latency_ms,
             extra: None,
+            pace: ScalePace::default(),
+            queue: Vec::new(),
+            rng: 0,
+            lose_next_tare: false,
+            tare_lost: false,
+            episode_at: None,
         }
+    }
+
+    /// Weigh at `pace` from now on, its jitter drawn from `seed`.
+    pub fn set_pace(&mut self, pace: ScalePace, seed: u64) {
+        self.pace = pace;
+        self.rng = seed;
+    }
+
+    /// The next tare write reaches the scale and is ignored; `false` takes
+    /// that back if no tare came.
+    pub fn lose_next_tare(&mut self, lose: bool) {
+        self.lose_next_tare = lose;
+    }
+
+    /// The readings it took and hasn't delivered are gone: the link they
+    /// would have crossed dropped.
+    pub fn drop_queue(&mut self) {
+        self.queue.clear();
+    }
+
+    /// The load set on the cup is gone, whatever it was.
+    pub fn clear_load(&mut self) {
+        self.extra = None;
+    }
+
+    /// A delivery delay of up to the pace's jitter, ms.
+    fn jitter(&mut self) -> u64 {
+        if self.pace.jitter_ms == 0 {
+            return 0;
+        }
+        // A 64-bit LCG (Knuth's MMIX constants): enough for jitter.
+        self.rng = self
+            .rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.rng >> 33) % (self.pace.jitter_ms + 1)
     }
 
     /// Whether it reports the truth whenever it reports: healthy, flapping
@@ -536,6 +643,8 @@ impl SimScale {
     #[must_use]
     pub fn honest(&self) -> bool {
         self.extra.is_none()
+            && !self.lose_next_tare
+            && !self.tare_lost
             && matches!(
                 self.mode,
                 ScaleMode::Healthy
@@ -555,6 +664,7 @@ impl SimScale {
     pub fn set_mode(&mut self, mode: ScaleMode) {
         self.mode = mode;
         self.bump_ends_at = None;
+        self.episode_at = None;
     }
 
     /// An untared cup of `grams` on the platter from the start: the scale
@@ -565,6 +675,7 @@ impl SimScale {
 
     /// A tare command landed at `now`.
     pub fn tare(&mut self, now: u64) {
+        self.tare_lost = std::mem::take(&mut self.lose_next_tare);
         self.tare_at = Some(now + self.tare_latency_ms);
     }
 
@@ -606,38 +717,119 @@ impl SimScale {
             }
     }
 
-    /// The reading at `now`, if it sends one.
-    pub fn reading(&mut self, now: u64, cup_g: f32) -> Option<f32> {
+    /// The readings delivered at `now`, each with how far past `now` it
+    /// lands, ms: none, one, or a burst (a gathered batch, or a queued
+    /// stall's backlog ahead of the live reading). At the default pace it's
+    /// at most one, landing at `now`.
+    pub fn readings(&mut self, now: u64, cup_g: f32) -> Vec<(u64, f32)> {
+        let due = now.is_multiple_of(self.pace.every_ms.max(1));
+        let Some(grams) = self.measure(now, cup_g, due) else {
+            return Vec::new();
+        };
+        if self.pace.burst_ms > 0 {
+            self.queue.push(grams);
+            if !now.is_multiple_of(self.pace.burst_ms) {
+                return Vec::new();
+            }
+            return self
+                .queue
+                .drain(..)
+                .zip(0u64..)
+                .map(|(g, i)| (i, g))
+                .collect();
+        }
+        let mut out: Vec<(u64, f32)> = self
+            .queue
+            .drain(..)
+            .zip(0u64..)
+            .map(|(g, i)| (i, g))
+            .collect();
+        let late = out.len() as u64 + self.jitter();
+        out.push((late, grams));
+        out
+    }
+
+    /// The last reading delivered at `now`, for the unit tests.
+    #[cfg(test)]
+    fn reading(&mut self, now: u64, cup_g: f32) -> Option<f32> {
+        self.readings(now, cup_g).last().map(|&(_, g)| g)
+    }
+
+    /// What it weighs at `now`, if it sends that: `due`, its pace says this
+    /// step is a weighing.
+    fn measure(&mut self, now: u64, cup_g: f32, due: bool) -> Option<f32> {
         // A tare zeroes everything on the platter, a hand included.
         let gross = cup_g + self.load(now);
+        if self.tare_at.is_some_and(|at| now >= at) && std::mem::take(&mut self.tare_lost) {
+            // Ignored: the person meant the cup now as the zero.
+            self.tare_at = None;
+            self.tared_cup_g = cup_g;
+        }
         if self.tare_at.is_some_and(|at| now >= at) {
             self.tare_at = None;
             self.tare_landed = true;
             self.zero_g = gross;
             self.tared_cup_g = cup_g;
             self.zeroed_load_g = gross - cup_g;
+            if matches!(self.mode, ScaleMode::Bookoo { .. }) {
+                self.episode_at.get_or_insert(now);
+            }
         }
         let net = gross - self.zero_g;
         match self.mode {
-            ScaleMode::Healthy | ScaleMode::Bump { .. } | ScaleMode::StepUp { .. } => Some(net),
+            ScaleMode::Healthy | ScaleMode::Bump { .. } | ScaleMode::StepUp { .. } => {
+                due.then_some(net)
+            }
             ScaleMode::Stall | ScaleMode::Silent => None,
+            ScaleMode::StallQueued => {
+                if due {
+                    self.queue.push(net);
+                }
+                None
+            }
             ScaleMode::Flap { period_ms } => (now % period_ms >= period_ms / 2).then_some(net),
             ScaleMode::Sparse { every_ms } => now.is_multiple_of(every_ms).then_some(net),
             ScaleMode::Pulse { on_ms, off_ms } => (now % (on_ms + off_ms) >= off_ms).then_some(net),
-            ScaleMode::Rezero => {
+            ScaleMode::Rezero if due => {
                 self.zero_g = gross;
                 self.rezeroed(gross - cup_g);
                 self.mode = ScaleMode::Healthy;
                 Some(0.0)
             }
-            ScaleMode::TransientZero => Some(0.0),
+            ScaleMode::Rezero => None,
+            ScaleMode::TransientZero => due.then_some(0.0),
             ScaleMode::GapRezero { ms } => {
-                if now < *self.bump_ends_at.get_or_insert(now + ms) {
+                if now < *self.bump_ends_at.get_or_insert(now + ms) || !due {
                     None
                 } else {
                     self.zero_g = gross;
                     self.rezeroed(gross - cup_g);
                     self.mode = ScaleMode::Healthy;
+                    Some(0.0)
+                }
+            }
+            ScaleMode::Garbage { grams } if due => {
+                self.mode = ScaleMode::Healthy;
+                Some(grams)
+            }
+            ScaleMode::Garbage { .. } => None,
+            ScaleMode::Bookoo { swing_ms, zero_ms } => {
+                let Some(at) = self.episode_at else {
+                    return due.then_some(net);
+                };
+                let into = now - at;
+                if into >= swing_ms + zero_ms {
+                    self.set_mode(ScaleMode::Healthy);
+                    return due.then_some(net);
+                }
+                if !into.is_multiple_of(BOOKOO_EPISODE_EVERY_MS) {
+                    return None;
+                }
+                if into < swing_ms {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let i = (into / BOOKOO_EPISODE_EVERY_MS) as usize % BOOKOO_SWINGS_G.len();
+                    Some(BOOKOO_SWINGS_G[i])
+                } else {
                     Some(0.0)
                 }
             }

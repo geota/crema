@@ -17,5 +17,7 @@ pub mod sim;
 pub mod world;
 
 pub use invariants::{Invariant, Status, Violation};
-pub use sim::{De1Params, Ending, ScaleMode, SimCup, SimDe1, SimLane, SimLink, SimScale};
+pub use sim::{
+    De1Params, Ending, ScaleMode, ScalePace, SimCup, SimDe1, SimLane, SimLink, SimScale,
+};
 pub use world::{Coverage, Op, World};
