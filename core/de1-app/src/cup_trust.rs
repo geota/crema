@@ -75,19 +75,6 @@ impl CremaCore {
         }
     }
 
-    /// Whether a return in a flowing session that the returning check can't
-    /// judge, with no `last`, could still be coffee (#711). It's a load only
-    /// when neither of two bounds lets it through: the step band across the
-    /// gap (no pour makes a step over `3 g + 12 g/s × gap` at any pace, which
-    /// the caller has checked) and what the water poured since the zero can
-    /// put in the cup, `1.5 × dispensed + 5 g`. Either alone can be fooled:
-    /// the pour by samples missing in the gap, the step by a scale that read
-    /// low before it (#412). All the water dispensed counts, preinfusion's
-    /// included: it reaches the cup as the pour's does.
-    pub(crate) fn cup_could_hold(&self, net_g: f32) -> bool {
-        net_g <= RETURN_POUR_FACTOR * self.volume_integrator.dispensed_ml() + RETURN_ABOVE_G
-    }
-
     /// The gate and `last`, on a reading the spike gate passed (`DESIGN.md`
     /// §3.4).
     ///
@@ -151,11 +138,27 @@ impl CremaCore {
         } else {
             self.weighing_mode()
         };
+        let net_g = raw_g - self.saw_zero_offset_g;
         let Some(session) = self.session.as_mut() else {
             return false;
         };
         match session.baseline {
-            Baseline::Trusted(_) => {
+            Baseline::Trusted(last) => {
+                // A fall on a live reading that leaves weight on the cup is a
+                // load coming off: one set down where no reading saw it land,
+                // in a stall, so `last` carries it, and the estimate would
+                // count it as coffee (#748). `last` drops by the fall. A fall
+                // to a tare's landing (0.3 g or less) is a re-zero or a tare,
+                // which `last` outlives.
+                if let Some(from) = from_net
+                    && net_g < from
+                    && net_g > crate::TARE_SETTLE_G
+                {
+                    session.trusted(LastTrusted {
+                        weight_g: (last.weight_g - (from - net_g)).max(0.0),
+                        ..last
+                    });
+                }
                 session.refuse(Blocked::ScaleDisturbed);
                 false
             }

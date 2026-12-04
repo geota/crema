@@ -720,6 +720,10 @@ pub struct CremaCore {
     /// rises past the band less falls past it, never under 0, and the time
     /// between the readings of the last rise.
     tare_load: Option<(f32, Duration)>,
+    /// The held readings fell past the band during the tare's wait to a
+    /// level over the landing's 0.3 g: the tare may have landed between
+    /// readings with something on the cup since (#748).
+    tare_fell: bool,
     /// Whether stop-at-weight (SAW) is enabled. Latched flag, default
     /// `true`; the shell pushes the user pref via
     /// [`set_stop_on_weight`](Self::set_stop_on_weight). Even when `true`,
@@ -1367,6 +1371,7 @@ impl CremaCore {
             last_device_timer_ms: None,
             tare_held: None,
             tare_load: None,
+            tare_fell: false,
             stop_on_weight: true,
             outage_check: None,
             last_frame: None,
@@ -5032,6 +5037,40 @@ impl CremaCore {
                     let net = g - self.pre_shot_zero_offset_g - self.saw_zero_offset_g;
                     let _ = self.weight_gate.check_at_rate(net, at, true, None);
                 }
+                // A wait that gave up after its readings fell past the band,
+                // the one that ends it included, but not to the landing's
+                // 0.3 g, onto more than the
+                // water dispensed could put in the cup: the tare may have
+                // landed between readings with something set on the cup since,
+                // so the zero isn't known. The untared settle decides, as for
+                // an untared cup: at rest it's a virtual zero, still moving the
+                // weight stop is off (#748: a load set down across a dropout
+                // while the tare was in flight read as coffee). Coffee already
+                // landing when the tare does stays inside that bound.
+                let raw_g = reading.weight_g - self.pre_shot_zero_offset_g;
+                let fell = std::mem::take(&mut self.tare_fell)
+                    || held
+                        .zip(edge)
+                        .is_some_and(|((g, _), edge)| reading.weight_g - g < -edge);
+                let cup_could_hold = cup_trust::RETURN_POUR_FACTOR
+                    * self.volume_integrator.dispensed_ml()
+                    + cup_trust::RETURN_ABOVE_G;
+                if !landed
+                    && fell
+                    && raw_g > cup_could_hold.max(TARE_SETTLE_G)
+                    && self.saw_zero_offset_g == 0.0
+                    && self.untared_settle.is_none()
+                    && self.weight_intent().is_some()
+                {
+                    self.untared_settle = Some(UntaredSettle {
+                        started: now,
+                        band_started: now,
+                        band_min: raw_g,
+                        band_max: raw_g,
+                        band_count: 0,
+                        disturbed_from: None,
+                    });
+                }
             } else {
                 // Still pre-tare — report zero so neither the live chart nor the
                 // recorded shot shows the pan/cup weight. A scale back from a
@@ -5050,6 +5089,7 @@ impl CremaCore {
                     if g >= -TARE_SETTLE_G && step > edge {
                         self.tare_load = Some((load + step, now.saturating_sub(at)));
                     } else if step < -edge {
+                        self.tare_fell |= reading.weight_g > TARE_SETTLE_G;
                         let left = load + step;
                         self.tare_load = self
                             .tare_load
@@ -5087,7 +5127,11 @@ impl CremaCore {
         // returning reading is judged too.
         let from_net = self.weight_gate.last_accepted();
         // A return the returning check can't judge, with no `last`, gets the
-        // step band across the gap instead (#711).
+        // step band across the gap instead (#711): a step no pour makes in
+        // that gap is a disturbance, whatever the scale read before it. One
+        // that read low and comes back with the truth can't be told from one
+        // that comes back with a load on the cup, so it goes the late way
+        // (#748).
         let weighing = self.weighing_mode().is_some();
         let unchecked_return = weighing
             && self.scale_returning
@@ -5100,15 +5144,9 @@ impl CremaCore {
         } else {
             self.watching_preheat().then_some(0.0)
         };
-        let mut verdict =
+        let verdict =
             self.weight_gate
                 .check_at_rate(net_weight, now, self.shot_started.is_some(), rate_g_s);
-        if verdict == WeightVerdict::Disturbed
-            && unchecked_return
-            && self.cup_could_hold(net_weight)
-        {
-            verdict = WeightVerdict::Accept;
-        }
         if verdict == WeightVerdict::Reject {
             return;
         }
@@ -5299,6 +5337,7 @@ impl CremaCore {
         self.tare_fallback_sent = false;
         self.tare_held = None;
         self.tare_load = None;
+        self.tare_fell = false;
     }
 
     /// The untared-cup guard (Decenza `weightprocessor.cpp:242-253`, evolved
