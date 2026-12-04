@@ -132,3 +132,22 @@ fn hot_water_ratio_chains_on_ratio_yield() {
     core.set_desired_profile(Some(&p), &dose(20.0), Duration::ZERO);
     assert_eq!(ml(&core), Some(120.0), "20 g → 40 g → 120 ml");
 }
+
+/// #735 review nit 1: a shot that starts with no usable dose stops at the
+/// profile's grams for its whole pour; a dose typed later can't lower it.
+#[test]
+fn a_shot_started_without_a_dose_keeps_the_profiles_grams() {
+    let mut core = with_scale();
+    let mut p = ratio_profile(18.0, 2.0);
+    p.dose = 0.0;
+    p.yield_out = 36.0;
+    core.set_desired_profile(Some(&p), &BrewOverrides::default(), Duration::ZERO);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 150);
+    core.on_notification(Source::De1ShotSample, &sample(20), 200);
+    assert_eq!(armed(&core), Some(36.0));
+    // 14 g at 1:2 would be 28 g: the shot keeps its 36 g.
+    core.set_desired_profile(Some(&p), &dose(14.0), Duration::from_millis(300));
+    assert_eq!(armed(&core), Some(36.0));
+}

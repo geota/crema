@@ -20,14 +20,28 @@ use typeshare::typeshare;
 
 /// How a level holds its yield.
 #[typeshare]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum YieldMode {
-    /// A fixed weight: the dose moving leaves it.
+    /// A fixed weight: the dose moving leaves it. An unknown mode (a later
+    /// Crema's) reads as grams rather than failing the profile.
     #[default]
     Grams,
     /// Dose × ratio: it follows the dose.
     Ratio,
+}
+
+/// `"ratio"` is ratio; anything else (`"grams"`, or a mode a later Crema
+/// adds) reads as grams, so an unknown mode never fails the profile's parse.
+impl<'de> Deserialize<'de> for YieldMode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(if s == "ratio" {
+            YieldMode::Ratio
+        } else {
+            YieldMode::Grams
+        })
+    }
 }
 
 impl YieldMode {
@@ -282,6 +296,26 @@ mod tests {
             switch_yield_mode(YieldTarget::Ratio(2.0), None, 36.0),
             YieldTarget::Grams(36.0)
         );
+    }
+
+    #[test]
+    fn an_unknown_mode_reads_as_grams() {
+        assert_eq!(
+            serde_json::from_str::<YieldMode>("\"cups\"").unwrap(),
+            YieldMode::Grams
+        );
+        assert_eq!(
+            serde_json::from_str::<YieldMode>("\"ratio\"").unwrap(),
+            YieldMode::Ratio
+        );
+        let p: crate::CremaProfile = serde_json::from_value({
+            let mut v = serde_json::to_value(crate::blank_profile(&crate::BrewDefaults::default()))
+                .unwrap();
+            v["yieldMode"] = serde_json::json!("cups");
+            v
+        })
+        .unwrap();
+        assert_eq!(p.yield_mode, YieldMode::Grams);
     }
 
     #[test]

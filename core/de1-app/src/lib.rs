@@ -6784,7 +6784,14 @@ impl CremaCore {
                 self.shot_started = Some(now);
                 // This shot's dose (#658): a ratio yield's stop target follows
                 // it, and a dose change during the shot doesn't move it.
-                self.shot_dose_lock = self.shot_dose_g().filter(|d| d.is_finite() && *d > 0.0);
+                // No usable dose locks "none" (0): the ratio stops at the
+                // profile's grams for the whole shot, and a dose typed later
+                // can't lower it.
+                self.shot_dose_lock = Some(
+                    self.shot_dose_g()
+                        .filter(|d| d.is_finite() && *d > 0.0)
+                        .unwrap_or(0.0),
+                );
                 // What this shot runs (F10): the profile the DE1 holds, if the
                 // core pushed it on this connection.
                 self.shot_as_run =

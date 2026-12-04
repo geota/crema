@@ -10710,7 +10710,8 @@ enum class WriteTarget(val string: String) {
 /// How a level holds its yield.
 @Serializable
 enum class YieldMode(val string: String) {
-	/// A fixed weight: the dose moving leaves it.
+	/// A fixed weight: the dose moving leaves it. An unknown mode (a later
+	/// Crema's) reads as grams rather than failing the profile.
 	@SerialName("grams")
 	Grams("grams"),
 	/// Dose × ratio: it follows the dose.

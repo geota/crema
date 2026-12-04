@@ -112,6 +112,18 @@ fn flow_mode() -> impl Strategy<Value = MachineState> {
     ]
 }
 
+/// A ratio (the `x` of 1:x), or none: a filter's 1:16 goes past the 150 g top.
+fn ratio() -> impl Strategy<Value = Option<f32>> {
+    prop_oneof![
+        Just(None),
+        Just(Some(1.5f32)),
+        Just(Some(2.0f32)),
+        Just(Some(2.5f32)),
+        Just(Some(3.0f32)),
+        Just(Some(16.0f32)),
+    ]
+}
+
 /// What a user does.
 fn user_op() -> impl Strategy<Value = Op> {
     prop_oneof![
@@ -126,6 +138,18 @@ fn user_op() -> impl Strategy<Value = Op> {
         .prop_map(Op::AppRequest),
         1 => target().prop_map(Op::SetProfileTarget),
         1 => target().prop_map(Op::Dial),
+        // A yield as a ratio, and the dose it follows, mid-shot too (#658).
+        1 => ratio().prop_map(Op::DialRatio),
+        1 => ratio().prop_map(Op::SetProfileRatio),
+        1 => prop_oneof![
+            Just(None),
+            Just(Some(0.0f32)),
+            Just(Some(14.0f32)),
+            Just(Some(18.0f32)),
+            Just(Some(22.0f32)),
+            Just(Some(30.0f32)),
+        ]
+        .prop_map(Op::SetDose),
         1 => prop_oneof![Just(None), Just(Some(36.0f32)), Just(Some(80.0f32))]
             .prop_map(Op::SetVolumeLimit),
         1 => prop_oneof![Just(None), Just(Some(30.0f32))].prop_map(Op::SetMaxTime),
@@ -391,6 +415,8 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.drops += c.drops;
         total.starts += c.starts;
         total.started += c.started;
+        total.ratio_weight_stops += c.ratio_weight_stops;
+        total.mid_shot_doses += c.mid_shot_doses;
     }
     println!("{total:#?}");
     for (name, count) in [
@@ -416,6 +442,8 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("drops", total.drops),
         ("starts", total.starts),
         ("started", total.started),
+        ("ratio weight stops", total.ratio_weight_stops),
+        ("mid-shot doses", total.mid_shot_doses),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
     }

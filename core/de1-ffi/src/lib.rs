@@ -1083,12 +1083,6 @@ pub fn new_bag_grind_row_json(input_json: String) -> Result<String, CremaError> 
     de1_domain::new_bag_grind_row_json(&input_json).map_err(crema_err)
 }
 
-/// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
-/// (`origin`, `lock`, both required) in, a `SaveLoadPlan` JSON (`load`,
-/// `offerLoadNow`, `note`) out. See [`de1_domain::save_load_plan`].
-///
-/// # Errors
-/// On malformed input, or one without `origin` or `lock`.
 /// The yield target in grams (#658): `{ target: { mode, value }, doseG?,
 /// fallbackG }` in, `{ yieldG }` out. A ratio is dose × ratio, rounded up to
 /// the tenth and held in the Quick Controls yield range; no usable dose gives
@@ -1101,6 +1095,12 @@ pub fn resolve_yield_g_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::resolve_yield_g_json(&input_json).map_err(crema_err)
 }
 
+/// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
+/// (`origin`, `lock`, both required) in, a `SaveLoadPlan` JSON (`load`,
+/// `offerLoadNow`, `note`) out. See [`de1_domain::save_load_plan`].
+///
+/// # Errors
+/// On malformed input, or one without `origin` or `lock`.
 #[uniffi::export]
 pub fn save_load_plan_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::save_load_plan_json(&input_json).map_err(crema_err)

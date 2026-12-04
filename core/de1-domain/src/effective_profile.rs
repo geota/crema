@@ -313,8 +313,7 @@ pub fn normalize_brew_overrides(profile: &CremaProfile, qc: &BrewOverrides) -> B
     let dose = qc
         .dose
         .filter(|d| d.is_finite() && *d > 0.0)
-        .map(|d| q.dose_g.clamp_or(d, d))
-        .filter(|d| !same(*d, profile.dose));
+        .map(|d| q.dose_g.clamp_or(d, d));
     let yield_g = qc
         .yield_g
         .filter(|y| y.is_finite() && *y >= 0.0)
@@ -328,13 +327,36 @@ pub fn normalize_brew_overrides(profile: &CremaProfile, qc: &BrewOverrides) -> B
         // Equal to a grams profile's own yield: no change. A ratio profile's
         // yield follows the dose, so a fixed yield there is a change.
         .filter(|y| !(profile.yield_mode.is_grams() && same(*y, profile.yield_out)));
-    // A ratio: finite and positive; equal to a ratio profile's own, no change.
-    // Never with a yield: a JSON with both keeps the yield.
+    // A ratio: finite and positive. Never with a yield: a JSON with both
+    // keeps the yield (the normalized one: a yield dropped as the profile's
+    // own leaves the ratio).
     let ratio = qc
         .ratio
-        .filter(|_| qc.yield_g.is_none_or(|y| !y.is_finite()))
-        .filter(|r| r.is_finite() && *r > 0.0)
-        .filter(|r| !(profile.yield_mode == YieldMode::Ratio && same(*r, profile.target_ratio)));
+        .filter(|_| yield_g.is_none())
+        .filter(|r| r.is_finite() && *r > 0.0);
+
+    // "The profile's own" for the dose and a ratio is judged in grams, to the
+    // 0.1 g step, at the effective dose (#658 review): a ratio within a
+    // grams-sized tolerance of the profile's is still a different stop once
+    // multiplied by the dose (1:2.049 at 30 g is 61.5 g, not 60.0 g), and so
+    // is a dose a hair off the profile's under a ratio (18.04 g at 1:5 is
+    // 90.2 g, not 90.0 g).
+    let target = yield_g
+        .map(YieldTarget::Grams)
+        .or(ratio.map(YieldTarget::Ratio))
+        .unwrap_or_else(|| profile.own_yield_target());
+    let grams = |t: YieldTarget, d: f32| resolve_yield_g(t, Some(d), profile.yield_out);
+    let dose = dose.filter(|d| {
+        !(same(*d, profile.dose) && same(grams(target, *d), grams(target, profile.dose)))
+    });
+    let at = dose.unwrap_or(profile.dose);
+    let ratio = ratio.filter(|r| {
+        !(profile.yield_mode == YieldMode::Ratio
+            && same(
+                grams(YieldTarget::Ratio(*r), at),
+                grams(profile.own_yield_target(), at),
+            ))
+    });
 
     BrewOverrides {
         dose,
@@ -1166,7 +1188,7 @@ mod tests {
             let qc = set_ratio_override(&BrewOverrides::default(), Some(bad));
             assert_eq!(normalize_brew_overrides(&p, &qc).ratio, None, "{bad}");
         }
-        let same = set_ratio_override(&BrewOverrides::default(), Some(2.02));
+        let same = set_ratio_override(&BrewOverrides::default(), Some(2.0));
         assert_eq!(
             normalize_brew_overrides(&p, &same).ratio,
             None,
@@ -1174,7 +1196,95 @@ mod tests {
         );
         // On a grams profile, any ratio is a change.
         let g = blank_profile(&BrewDefaults::default());
-        assert_eq!(normalize_brew_overrides(&g, &same).ratio, Some(2.02));
+        assert_eq!(normalize_brew_overrides(&g, &same).ratio, Some(2.0));
+    }
+
+    /// #735 review probe: a ratio a grams-sized step from the profile's own is
+    /// still another stop (37.0 g → 37.8 g); it must not be dropped.
+    #[test]
+    fn a_ratio_near_the_profiles_own_is_kept_when_its_grams_differ() {
+        let YieldTarget::Ratio(own) =
+            crate::switch_yield_mode(YieldTarget::Grams(37.0), Some(18.0), 37.0)
+        else {
+            panic!("ratio");
+        };
+        let p = ratio_profile(18.0, own);
+        assert!(close(p.yield_out, 37.0));
+        let qc = set_ratio_override(&BrewOverrides::default(), Some(2.1));
+        assert_eq!(normalize_brew_overrides(&p, &qc).ratio, Some(2.1));
+        assert!(close(effective_crema_profile(&p, &qc).yield_out, 37.8));
+    }
+
+    /// #735 review probe: at 30 g a 0.049 ratio step is 1.5 g of stop.
+    #[test]
+    fn a_ratio_near_the_profiles_own_is_judged_at_the_effective_dose() {
+        let p = ratio_profile(18.0, 2.0);
+        let qc = BrewOverrides {
+            dose: Some(30.0),
+            ratio: Some(2.049),
+            ..BrewOverrides::default()
+        };
+        assert_eq!(normalize_brew_overrides(&p, &qc).ratio, Some(2.049));
+        assert!(close(effective_crema_profile(&p, &qc).yield_out, 61.5));
+        // The same ratio exactly is no change.
+        let own = BrewOverrides {
+            dose: Some(30.0),
+            ratio: Some(2.0),
+            ..BrewOverrides::default()
+        };
+        assert_eq!(normalize_brew_overrides(&p, &own).ratio, None);
+        assert!(close(effective_crema_profile(&p, &own).yield_out, 60.0));
+    }
+
+    /// The ratio is judged at the effective dose, not the profile's: 1:1.996
+    /// is 36.0 g at the profile's 18 g, but 59.9 g against 60.0 g at a dialled
+    /// 30 g, so it is kept.
+    #[test]
+    fn a_ratio_is_judged_at_the_dialled_dose_not_the_profiles() {
+        let p = ratio_profile(18.0, 2.0);
+        let qc = BrewOverrides {
+            dose: Some(30.0),
+            ratio: Some(1.996),
+            ..BrewOverrides::default()
+        };
+        assert_eq!(normalize_brew_overrides(&p, &qc).ratio, Some(1.996));
+        assert!(close(effective_crema_profile(&p, &qc).yield_out, 59.9));
+    }
+
+    /// #735 review nit 3: a dose a hair off the profile's is kept under a
+    /// ratio (18.04 g at 1:5 is 90.2 g), dropped under grams (no stop moves).
+    #[test]
+    fn a_dose_near_the_profiles_own_is_kept_when_the_ratio_stop_differs() {
+        let p = ratio_profile(18.0, 5.0);
+        let qc = BrewOverrides {
+            dose: Some(18.04),
+            ..BrewOverrides::default()
+        };
+        assert_eq!(normalize_brew_overrides(&p, &qc).dose, Some(18.04));
+        assert!(close(effective_crema_profile(&p, &qc).yield_out, 90.2));
+        let g = blank_profile(&BrewDefaults::default());
+        let qc = BrewOverrides {
+            dose: Some(g.dose + 0.04),
+            ..BrewOverrides::default()
+        };
+        assert_eq!(
+            normalize_brew_overrides(&g, &qc).dose,
+            None,
+            "a grams stop doesn't move"
+        );
+    }
+
+    /// #735 review nit 2: a yield dropped as the profile's own leaves the ratio.
+    #[test]
+    fn a_ratio_beside_a_dropped_yield_is_kept() {
+        let g = blank_profile(&BrewDefaults::default());
+        let qc = BrewOverrides {
+            yield_g: Some(g.yield_out),
+            ratio: Some(2.5),
+            ..BrewOverrides::default()
+        };
+        let n = normalize_brew_overrides(&g, &qc);
+        assert_eq!((n.yield_g, n.ratio), (None, Some(2.5)));
     }
 
     #[test]

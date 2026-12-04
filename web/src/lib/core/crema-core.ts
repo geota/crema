@@ -10033,7 +10033,10 @@ export enum WriteTarget {
 
 /** How a level holds its yield. */
 export enum YieldMode {
-	/** A fixed weight: the dose moving leaves it. */
+	/**
+	 * A fixed weight: the dose moving leaves it. An unknown mode (a later
+	 * Crema's) reads as grams rather than failing the profile.
+	 */
 	Grams = "grams",
 	/** Dose × ratio: it follows the dose. */
 	Ratio = "ratio",
