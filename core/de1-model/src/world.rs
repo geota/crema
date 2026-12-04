@@ -1263,9 +1263,12 @@ impl World {
                     } else if before.is_some_and(|b| self.de1.frame < b) {
                         // A new shot, begun during the outage: it owes nothing.
                         // A mirror follows the hub, which saw it begin. The old
-                        // shot's frame memory ends with it.
+                        // shot's frame memory ends with it, and so does a target
+                        // it held from a profile switch: the new shot runs the
+                        // profile desired now (#743).
                         self.replacing = true;
                         self.last_sample_frame = None;
+                        self.held_target = None;
                         self.split_since_state = true;
                         self.unseen = !self.read_only;
                         self.owed_last = None;
@@ -1283,9 +1286,10 @@ impl World {
                     // over, its end and the next flow's start lost. A new
                     // session, Unseen; a stop owed carries over (§3.3), and
                     // with none, a leg may fire again. The old shot's frame
-                    // memory ends with it.
+                    // memory ends with it, and so does a held target (#743).
                     self.replacing = true;
                     self.last_sample_frame = None;
+                    self.held_target = None;
                     self.split_since_state = true;
                     self.unseen = !self.read_only;
                     if self.owed_last.is_none() {

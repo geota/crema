@@ -2742,3 +2742,37 @@ fn a_profile_switch_mid_flow_or_offline_waits_for_a_quiet_link() {
     assert_eq!(world.flow_cal_view().read_back, Some(1400));
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
+
+/// #743: a profile switch mid-shot holds that shot's target; when the shot
+/// ends during a link drop and another starts from the group head before the
+/// link returns, the core splits it on its lower frame as a new, unseen shot
+/// on the profile desired now (here none with a target). The held target
+/// ends with the old shot, as de1app (`device_scale.tcl` `on_espresso_start`)
+/// and Decenza (`MainController::onEspressoCycleStarted`) take each shot's
+/// target from the profile active at its start: the oracle mustn't judge the
+/// new shot against it (I6 would then fault a core with no weight leg to
+/// block).
+#[test]
+fn a_held_target_ends_with_the_shot_a_drop_split() {
+    let params = De1Params {
+        preinfusion: false,
+        ending: de1_model::Ending::Late,
+        ..De1Params::default()
+    };
+    let mut world = World::new_with_ghc(params, 0.0, 5_000, false, false, Some(0));
+    world.set_tare_latency(200);
+    for op in [
+        Op::GroupHead(MachineState::Espresso),
+        Op::Advance { ms: 20_000 },
+        Op::SwitchProfile,
+        Op::LinkDown { ms: 6_300 },
+        Op::Advance { ms: 1_700 },
+        Op::GroupHead(MachineState::Espresso),
+        Op::SetProfileTarget(None),
+        Op::Advance { ms: 100 },
+        Op::Advance { ms: 90_000 },
+    ] {
+        world.apply(&op);
+    }
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
