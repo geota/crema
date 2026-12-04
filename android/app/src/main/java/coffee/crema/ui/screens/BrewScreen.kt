@@ -6,7 +6,8 @@ import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
 import coffee.crema.ui.weightReadout
-import coffee.crema.ui.BrewParams
+import coffee.crema.ui.effectivePreinf
+import coffee.crema.ui.fromCup
 import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.quickSavePlan
 
@@ -236,7 +237,8 @@ fun BrewScreen(
         Column(Modifier.weight(1f).fillMaxHeight()) {
             BrewHeader(
                 active = active,
-                brewParams = ui.brewParams,
+                run = ui.effectiveBrew(),
+                preinfS = ui.effectivePreinf(),
                 profiles = ui.profiles,
                 // Brew's picker: the one place a profile pick leaves Manual (§2).
                 onSelectProfile = vm::pickProfile,
@@ -581,7 +583,8 @@ fun BrewScreen(
                 QuickControlsSheet(
                     brewDial = brewDial,
                     active = active,
-                    brewParams = ui.brewParams,
+                    cup = ui.resolvedCup,
+                    fromCup = { ui.fromCup(it) },
                     pinnedProfiles = ui.profiles.filter { it.pinned },
                     favBeans = ui.beans.filter { it.favourite == true },
                     activeProfileId = ui.activeProfileId,
@@ -607,8 +610,8 @@ fun BrewScreen(
                     onSelectProfile = { vm.loadProfile(it) },
                     onSelectBean = vm::setActiveBean,
                     profileLock = pickLock?.note,
-                    onAdjustBrew = vm::quickAdjustBrew,
-                    onResetBrew = vm::resetBrewParams,
+                    onSetCup = vm::setCupValue,
+                    onResetCup = vm::resetCup,
                     quickSave = ui.quickSavePlan(),
                     onQuickSave = vm::quickSave,
                     onAutoTare = vm::setAutoTare,
@@ -731,7 +734,9 @@ private fun ratioWeight(lastYieldG: Float?, scaleWeightG: Float?, running: Boole
 @Composable
 private fun BrewHeader(
     active: CremaProfile?,
-    brewParams: BrewParams?,
+    /** The next cup's dose / yield / brew temp, and its pre-infusion (#662). */
+    run: coffee.crema.ui.EffectiveBrew,
+    preinfS: Double,
     profiles: List<CremaProfile>,
     onSelectProfile: (String) -> Unit,
     /** The selected recipe: Manual (brew-modes §2). Null = Espresso. */
@@ -775,7 +780,8 @@ private fun BrewHeader(
         // Profile | Grinder | Bean, evenly spaced, today's divider between each.
         Box(Modifier.weight(1f)) { ProfileBlock(
             active = active,
-            brewParams = brewParams,
+            run = run,
+            preinfS = preinfS,
             profiles = profiles,
             onSelect = onSelectProfile,
             recipe = recipe,
@@ -823,7 +829,8 @@ private fun BrewHeader(
 @Composable
 private fun ProfileBlock(
     active: CremaProfile?,
-    brewParams: BrewParams?,
+    run: coffee.crema.ui.EffectiveBrew,
+    preinfS: Double,
     profiles: List<CremaProfile>,
     onSelect: (String) -> Unit,
     recipe: coffee.crema.core.BrewRecipe?,
@@ -875,10 +882,8 @@ private fun ProfileBlock(
             onClick = { open = !open },
             lines = buildList {
                 if (active != null) {
-                    // What the next shot runs: the Quick-Controls override over
-                    // the profile's own values.
-                    val run = effectiveBrew(brewParams, active)
-                    val preinf = brewParams?.preinf?.let { Math.round(it) } ?: active.preinfuseSeconds
+                    // What the next shot runs: the core's resolved cup (#662).
+                    val preinf = Math.round(preinfS)
                     add(
                         HeaderBlockLine(
                             "Pre-inf ${preinf}s · ${formatRatio(run.dose.toFloat(), run.yieldOut.toFloat())} · " +

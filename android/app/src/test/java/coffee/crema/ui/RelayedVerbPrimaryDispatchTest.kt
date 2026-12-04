@@ -73,9 +73,16 @@ class RelayedVerbPrimaryDispatchTest {
         "setAutoTare" to Effect(prime = { it.setAutoTare(true) }) { !it.autoTare },
         "setQcGrind" to Effect { it.qcGrind == "14.5" },
         "setQcGrind.text" to Effect { it.qcGrind == "2.1.3" },
-        "quickAdjustBrew" to Effect { it.brewParams == BrewParams(18.0, 36.0, 93.0, 8.0) },
-        "quickAdjustBrew.noPreinf" to Effect { it.brewParams == BrewParams(18.0, 36.0, 93.0, null) },
-        "resetBrew" to Effect(prime = { it.quickAdjustBrew(18.0, 36.0, 93.0) }) { it.brewParams == null },
+        // This cup is the core's (#662): a relayed dial lands in it.
+        "quickAdjustBrew" to Effect { it.resolvedCup?.let { c -> c.dose.value == 18f && c.yieldG.value == 36f && c.brewTemp.value == 93f && c.preinf.value == 8f } == true },
+        "quickAdjustBrew.noPreinf" to Effect(prime = { it.resetCup(); VmHarness.settleCup(it) }) { it.resolvedCup?.let { c -> c.dose.value == 18f && c.yieldG.value == 36f && c.brewTemp.value == 93f } == true },
+        "quickAdjustBrew.doseOnly" to Effect(prime = { it.resetCup(); VmHarness.settleCup(it) }) {
+            it.resolvedCup?.let { c -> c.dose.value == 18.5f && c.dose.from == coffee.crema.core.Level.Cup && c.yieldG.from != coffee.crema.core.Level.Cup } == true
+        },
+        "resetBrew.yield" to Effect(prime = { it.setCupValue(coffee.crema.core.CupField.Yield, 41.0); it.setCupValue(coffee.crema.core.CupField.BrewTemp, 95.0); VmHarness.settleCup(it) }) {
+            it.resolvedCup?.let { c -> c.yieldG.from != coffee.crema.core.Level.Cup && c.brewTemp.from == coffee.crema.core.Level.Cup } == true
+        },
+        "resetBrew" to Effect(prime = { it.setCupValue(coffee.crema.core.CupField.BrewTemp, 95.0); VmHarness.settleCup(it) }) { !it.hasCupChanges() },
         // #488: a grinder this primary owns.
         "setActiveGrinder" to Effect(prime = { vm -> vm.addGrinder(SAMPLE_GRINDER_NAME); vm.setActiveGrinder(null) }) {
             it.activeGrinderId == SAMPLE_GRINDER_ID
@@ -83,8 +90,8 @@ class RelayedVerbPrimaryDispatchTest {
         "setActiveGrinder.none" to Effect(prime = { it.setActiveGrinder(SAMPLE_GRINDER_ID) }) { it.activeGrinderId == null },
         // #488 (F8): the primary's Save on its own profile: a dial on the
         // built-in makes the named copy; a dial on that copy, Save as new.
-        "quickSave.copy" to Effect(prime = { it.quickAdjustBrew(19.5, 41.0, 91.0) }) { s -> s.profiles.count { it.name == "Blooming 2" } == 1 },
-        "quickSave.asNew" to Effect(prime = { it.quickAdjustBrew(20.5, 43.0, 90.0) }) { s -> s.profiles.count { it.name == "Blooming 2" } == 2 },
+        "quickSave.copy" to Effect(prime = { it.setCupValue(coffee.crema.core.CupField.Dose, 19.5); VmHarness.settleCup(it) }) { s -> s.profiles.count { it.name == "Blooming 2" } == 1 },
+        "quickSave.asNew" to Effect(prime = { it.setCupValue(coffee.crema.core.CupField.Dose, 20.5); VmHarness.settleCup(it) }) { s -> s.profiles.count { it.name == "Blooming 2" } == 2 },
     )
 
     /** Fixtures the primary refuses in this setup, with the reason's text.
@@ -180,8 +187,8 @@ class RelayedVerbPrimaryDispatchTest {
     fun `a start the primary refuses is refused to the sender and not announced`() {
         vm.setStopOnWeight(true)
         vm.setRequireScale(true)
-        vm.quickAdjustBrew(18.0, 36.0, 93.0) // a weight target, and no scale here
-        VmHarness.idle()
+        vm.setCupValue(coffee.crema.core.CupField.Yield, 36.0) // a weight target, and no scale here
+        VmHarness.settleCup(vm)
         val err = assertIs<Frame.ControlErr>(relay(Golden.require("control/startShot.json")))
         assertTrue("Require scale to start" in err.reason, err.reason)
         assertTrue(vm.ui.value.userMessages.none { "started a shot" in it }, "${vm.ui.value.userMessages}")
@@ -278,15 +285,19 @@ class RelayedVerbPrimaryDispatchTest {
         val dial = assertNotNull(vm.brewDial(), profile.name)
         val ok = relay(FrameCodec.encode(Frame.Control(1, "quickAdjustBrew", "18.0,36.0,99.5,")))
         assertEquals(Frame.ControlOk(1), ok)
-        assertEquals(dial.max, vm.ui.value.brewParams?.brewTemp, "clamped to ${profile.name}'s range")
-        // Back at the profile's own brew temp (and its dose / yield): no override.
+        // The hub's core clamps it into this cup (#662).
+        VmHarness.settleCup(vm)
+        assertEquals(dial.max.toFloat(), vm.ui.value.resolvedCup?.brewTemp?.value, "clamped to ${profile.name}'s range")
+        // Back at the profile's own brew temp (and its dose / yield): no change.
         val back = relay(FrameCodec.encode(Frame.Control(2, "quickAdjustBrew", "${profile.dose},${profile.yieldOut},${dial.anchor},")))
         assertEquals(Frame.ControlOk(2), back)
-        assertEquals(null, vm.ui.value.brewParams)
+        VmHarness.settleCup(vm)
+        assertEquals(false, vm.ui.value.hasCupChanges())
         // Above the core's bound: refused by the relay, nothing changes.
         val err = assertIs<Frame.ControlErr>(relay(FrameCodec.encode(Frame.Control(3, "quickAdjustBrew", "18.0,36.0,100.5,"))))
         assertTrue("out of range" in err.reason, err.reason)
-        assertEquals(null, vm.ui.value.brewParams)
+        VmHarness.settleCup(vm)
+        assertEquals(false, vm.ui.value.hasCupChanges())
     }
 
     /** The hub's read-only Remotes list shows the paired remote, with its scope. */

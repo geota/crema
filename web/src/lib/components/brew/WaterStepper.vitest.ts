@@ -250,7 +250,7 @@ describe('the Hot water card', () => {
 		const app = new CremaApp(core, null);
 		await app.pushSteamHotwater();
 		const { blankProfile } = await import('#lib/profiles/model.js');
-		await core.setDesiredProfile({ ...blankProfile(), id: 'p', yieldOut: 50 }, {}, 0);
+		await core.setDesiredProfile({ ...blankProfile(), id: 'p', yieldOut: 50 }, 0);
 		await refreshStopTargetsProjection(core);
 		expect(getCremaUiState().current.hotWaterTarget?.volumeMl).toBe(150);
 	});

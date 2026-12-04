@@ -141,10 +141,16 @@ sealed interface MachineCommand {
      *  limits; the brew temperature's is the core's own temperature bound. The
      *  device holding the machine then clamps it into the active profile's range
      *  with the core (`normalizeCupChanges`), so no step leaves that bound. */
-    data class AdjustBrew(val dose: Double, val yieldOut: Double, val brewTemp: Double, val preinf: Double?) : Config
+    data class AdjustBrew(
+        val dose: Double? = null,
+        val yieldOut: Double? = null,
+        val brewTemp: Double? = null,
+        val preinf: Double? = null,
+    ) : Config
 
-    /** Drop the brew override: the active profile's recipe applies again. */
-    data object ResetBrew : Config
+    /** Clear one of this cup's values ([field], a remote's ↺), or all of them
+     *  (Reset) with none (#662). */
+    data class ResetBrew(val field: coffee.crema.core.CupField? = null) : Config
 
     /**
      * Quick Controls' Save (#488, review F8): the device holding the machine

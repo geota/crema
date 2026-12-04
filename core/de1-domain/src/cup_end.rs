@@ -128,6 +128,13 @@ pub struct CupState {
     /// shot spends it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dose_reading: Option<DoseReading>,
+    /// A weigh made during a shot (#664), for the next one: its place in the
+    /// dose order is taken when it was weighed, so a dose typed after it
+    /// still wins, and it becomes [`dose_reading`](Self::dose_reading) when
+    /// that shot completes ([`CupEvent::ReleaseHeld`]). Persisted with the
+    /// cup, so a restart mid-shot keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_reading: Option<DoseReading>,
     /// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -168,6 +175,20 @@ pub enum CupEvent {
         /// Now, Unix ms.
         now_ms: u64,
     },
+    /// The dose scale weighed `g` grams during a shot: held for the next
+    /// one, its place in the dose order taken now.
+    WeighHeld {
+        /// The reading, grams.
+        g: f32,
+        /// Now, Unix ms.
+        now_ms: u64,
+    },
+    /// The shot a weigh was held for completed (or ended unfinished): the
+    /// held weigh is the reading now.
+    ReleaseHeld,
+    /// Following stopped filling the dose ("Fill Brew's dose" off): a held
+    /// weigh is let go.
+    DropHeld,
     /// A profile was picked (a profile pick, a bag pick that loads its
     /// linked profile, a dial-in plan's pick).
     ProfilePicked {
@@ -305,6 +326,32 @@ impl CupState {
                         seq: self.seq,
                         spent: false,
                     });
+                }
+                None
+            }
+            CupEvent::WeighHeld { g, now_ms } => {
+                if g.is_finite() && *g > 0.0 {
+                    self.seq += 1;
+                    self.held_reading = Some(DoseReading {
+                        g: *g,
+                        at_ms: *now_ms,
+                        seq: self.seq,
+                        spent: false,
+                    });
+                }
+                None
+            }
+            CupEvent::DropHeld => {
+                self.held_reading = None;
+                None
+            }
+            CupEvent::ReleaseHeld => {
+                // A weigh since (after a reset or a relaunch) is newer: it
+                // stays, and the held one goes.
+                if let Some(held) = self.held_reading.take()
+                    && self.dose_reading.is_none_or(|r| held.seq > r.seq)
+                {
+                    self.dose_reading = Some(held);
                 }
                 None
             }
@@ -767,5 +814,33 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["ended"][0]["reason"], "saved");
         assert!(cup_end_json("7").is_err());
+    }
+
+    #[test]
+    fn a_held_weigh_keeps_its_order_so_a_dose_typed_after_it_wins() {
+        let mut cup = CupState::default();
+        cup.apply(&CupEvent::WeighHeld { g: 14.0, now_ms: 1 });
+        assert_eq!(cup.dose_reading, None, "not the reading during the shot");
+        cup.apply(&CupEvent::SetValue {
+            field: CupField::Dose,
+            value: Some(19.0),
+            profile_id: Some("a".into()),
+            maintenance: false,
+            now_ms: 2,
+        });
+        cup.apply(&CupEvent::ReleaseHeld);
+        let reading = cup.dose_reading.expect("released");
+        assert_eq!(reading.g, 14.0);
+        assert_eq!(
+            crate::brew_layers::cup_dose(cup.changes.dose, cup.dose_typed_seq, Some(&reading)),
+            Some((19.0, false)),
+            "typed after the weigh"
+        );
+        assert_eq!(cup.held_reading, None);
+        // It survives the cup's round trip.
+        let mut held = CupState::default();
+        held.apply(&CupEvent::WeighHeld { g: 18.0, now_ms: 3 });
+        let back: CupState = serde_json::from_str(&serde_json::to_string(&held).unwrap()).unwrap();
+        assert_eq!(back.held_reading.map(|r| (r.g, r.seq)), Some((18.0, 1)));
     }
 }

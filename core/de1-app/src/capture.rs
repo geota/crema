@@ -304,6 +304,9 @@ fn source_name(source: Source) -> &'static str {
         Source::ScaleButton => "SCALE_BUTTON",
         // Redacted and reshaped by the grinder's driver before it is recorded.
         Source::GrinderNotify => "GRINDER_TX",
+        Source::DoseScaleWeight => "DOSE_SCALE_WEIGHT",
+        Source::DoseScaleCommand => "DOSE_SCALE_COMMAND",
+        Source::DoseScaleButton => "DOSE_SCALE_BUTTON",
     }
 }
 

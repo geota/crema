@@ -217,6 +217,9 @@ fn source_from_name(name: &str) -> Option<Source> {
         "DE1_WATER_LEVELS" => Some(Source::De1WaterLevels),
         "SCALE_WEIGHT" => Some(Source::ScaleWeight),
         "SCALE_FF12" => Some(Source::ScaleCommand),
+        "DOSE_SCALE_WEIGHT" => Some(Source::DoseScaleWeight),
+        "DOSE_SCALE_COMMAND" => Some(Source::DoseScaleCommand),
+        "DOSE_SCALE_BUTTON" => Some(Source::DoseScaleButton),
         _ => None,
     }
 }

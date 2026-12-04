@@ -165,6 +165,33 @@ pub struct CompletedShot {
     /// (#675), `None` with the default: stamped as
     /// [`StoredShot::estimate_model_shots`] on a shot with an estimate.
     pub estimate_model_shots: Option<u32>,
+    /// Where the shot's dose came from, locked at its start (#664):
+    /// stamped as [`ShotMetadata::dose_source`](crate::ShotMetadata::dose_source)
+    /// and `dose_weighed` on a shot with a dose.
+    pub dose: Option<DoseProvenance>,
+}
+
+/// A shot's dose provenance, as the core locked it at the start (#664).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DoseProvenance {
+    /// Where the dose came from.
+    pub source: crate::DoseSource,
+    /// The dose-scale capture the shot locked, with [`Self::source`]
+    /// `Scale`.
+    pub weighed: Option<LockedCapture>,
+}
+
+/// A dose-scale capture a shot locked (#664). Its time is relative to the
+/// shot's completion, so the stored time comes from the shell's wall clock
+/// ([`ShotCaptureContext::completed_at`]) and not the core's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LockedCapture {
+    /// The steady weight, grams.
+    pub grams: f32,
+    /// How long before the shot completed it was captured, ms.
+    pub before_completion_ms: u64,
+    /// The dose scale's model, when known.
+    pub scale: Option<String>,
 }
 
 fn non_blank(s: Option<&str>) -> Option<String> {
@@ -202,6 +229,21 @@ pub fn assemble_stored_shot(shot: CompletedShot, ctx: ShotCaptureContext) -> Opt
         s.profile_id = non_blank(Some(&as_run.profile.id))
             .or_else(|| selected_id_for(&sel, s.profile_name.as_deref()));
         s.metadata.dose = Some(effective.dose).filter(|d| *d > 0.0);
+        // Where the dose came from (#664), on a shot that has one.
+        if s.metadata.dose.is_some()
+            && let Some(dose) = &shot.dose
+        {
+            s.metadata.dose_source = Some(dose.source);
+            s.metadata.dose_weighed = dose
+                .weighed
+                .as_ref()
+                .filter(|_| dose.source == crate::DoseSource::Scale)
+                .map(|w| crate::DoseWeighed {
+                    grams: w.grams,
+                    at_ms: ctx.completed_at.saturating_sub(w.before_completion_ms),
+                    scale: w.scale.clone(),
+                });
+        }
         s.yield_target = Some(effective.yield_out).filter(|y| *y > 0.0);
         // A ratio target (#658) says so beside the grams it resolved to.
         if effective.yield_mode == crate::yield_target::YieldMode::Ratio {
@@ -343,6 +385,7 @@ mod tests {
             grinder_observed: None,
             flow_multiplier: Some(1.05),
             estimate_model_shots: None,
+            dose: None,
         }
     }
 

@@ -196,9 +196,9 @@ class LoadVerdictVmTest {
 
     private fun dialDose(vm: MainViewModel) {
         val p = assertNotNull(vm.ui.value.activeProfile())
-        vm.quickAdjustBrew(p.dose + 1.0, p.yieldOut.toDouble(), vm.brewDial()?.anchor ?: p.brewTemp.toDouble(), null)
-        VmHarness.idle()
-        assertNotNull(vm.ui.value.brewParams)
+        vm.setCupValue(coffee.crema.core.CupField.Dose, p.dose + 1.0)
+        VmHarness.settleCup(vm)
+        assertTrue(vm.ui.value.hasCupChanges())
     }
 
     @Test

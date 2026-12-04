@@ -13,8 +13,7 @@
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
-/// Which scale a press came from. Only the cup scale until the dose slot
-/// (dual scale, #664) lands.
+/// Which scale a press came from (dual scale, #664).
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +22,49 @@ pub enum ScaleRole {
     /// The scale under the cup.
     #[default]
     Cup,
+    /// The dose scale: it weighs the beans, and has no say in the shot.
+    Dose,
+}
+
+/// The actions a role's buttons may be set to (both shells' pickers read
+/// this). The dose scale isn't at the cup, so it never gets the shot's start
+/// or stop (Start / stop shot, Stop running), Next step or the cup scale's
+/// shot timer (#664, `dual-scale.md`).
+#[must_use]
+pub fn button_actions_for(role: ScaleRole) -> Vec<ButtonAction> {
+    BUTTON_ACTIONS
+        .into_iter()
+        .filter(|a| role == ScaleRole::Cup || offered_on_dose(*a))
+        .collect()
+}
+
+/// [`button_actions_for`] over JSON (the bridges and the conformance suite):
+/// `{ "role": "dose" }` in, the actions' array out.
+///
+/// # Errors
+///
+/// A message when the input doesn't parse.
+pub fn button_actions_for_json(input_json: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Input {
+        role: ScaleRole,
+    }
+    let input: Input =
+        serde_json::from_str(input_json).map_err(|e| format!("button actions: {e}"))?;
+    serde_json::to_string(&button_actions_for(input.role)).map_err(|e| e.to_string())
+}
+
+/// Whether the dose scale's buttons may do `action` (see
+/// [`button_actions_for`]).
+#[must_use]
+pub const fn offered_on_dose(action: ButtonAction) -> bool {
+    !matches!(
+        action,
+        ButtonAction::StartStopShot
+            | ButtonAction::StopRunning
+            | ButtonAction::NextStep
+            | ButtonAction::ScaleTimer
+    )
 }
 
 /// When a map entry applies.
@@ -256,5 +298,38 @@ mod tests {
         let short: ButtonMapEntry =
             serde_json::from_str(r#"{"model":"Skale II","button":1,"action":"tare"}"#).unwrap();
         assert_eq!(short, entry(1, ButtonContext::Any, ButtonAction::Tare));
+    }
+
+    #[test]
+    fn dose_role_never_offers_start_stop() {
+        let dose = button_actions_for(ScaleRole::Dose);
+        assert!(!dose.contains(&ButtonAction::StartStopShot));
+        assert!(!dose.contains(&ButtonAction::NextStep));
+        assert!(!dose.contains(&ButtonAction::ScaleTimer));
+        assert!(!dose.contains(&ButtonAction::StopRunning));
+        assert!(dose.contains(&ButtonAction::Tare));
+        assert!(dose.contains(&ButtonAction::Nothing));
+        assert_eq!(button_actions_for(ScaleRole::Cup), BUTTON_ACTIONS.to_vec());
+        // The dose scale's defaults are the cup's: circle tares, square does
+        // nothing.
+        let none: [ButtonMapEntry; 0] = [];
+        let r = resolve_button_action(
+            &none,
+            "Decent Scale",
+            ScaleRole::Dose,
+            1,
+            false,
+            ButtonContext::Any,
+        );
+        assert_eq!(r.action, ButtonAction::Tare);
+        let r = resolve_button_action(
+            &none,
+            "Decent Scale",
+            ScaleRole::Dose,
+            2,
+            false,
+            ButtonContext::Any,
+        );
+        assert_eq!(r.action, ButtonAction::Nothing);
     }
 }

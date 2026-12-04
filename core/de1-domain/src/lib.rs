@@ -139,6 +139,7 @@ pub mod settings_import;
 pub mod settings_import_plan;
 pub mod shot;
 pub mod shot_capture;
+pub mod shot_dose;
 pub mod shot_effects;
 pub mod shot_grinder;
 pub mod shot_merge;
@@ -325,7 +326,7 @@ pub use crema_profile::{
     BrewDefaults, CremaProfile, ProfileSegment, ProfileSource, Roast, blank_crema_profile_json,
     blank_profile, builtin_crema_profiles_json, crema_profile_from_wire_json,
     crema_profile_to_wire_json, default_brew_defaults_json, default_segments,
-    default_segments_json, from_wire, to_wire,
+    default_segments_json, from_wire, to_wire, with_ratio_yield_json,
 };
 pub use cup_end::{
     CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField, CupState, EndedCup,
@@ -398,8 +399,8 @@ pub use grinder_catalogue::{
     grinder_catalogue_json,
 };
 pub use history::{
-    HistoryStats, STORED_SHOT_FORMAT_VERSION, ShotMachine, ShotMetadata, ShotPrivacy,
-    ShotStatInput, StoredShot, brew_ratio, history_stats, ratio_label,
+    DoseSource, DoseWeighed, HistoryStats, STORED_SHOT_FORMAT_VERSION, ShotMachine, ShotMetadata,
+    ShotPrivacy, ShotStatInput, StoredShot, brew_ratio, history_stats, ratio_label,
 };
 pub use history_export::{export_v2_json_shot, export_v2_json_shot_full};
 pub use history_import::{import_legacy_tcl_shot, import_v2_json_shot};
@@ -472,8 +473,9 @@ pub use quick_save::{
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
 pub use scale_buttons::{
     BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,
-    ButtonMapEntry, ResolvedAction, SAME_AS_ABOVE, ScaleRole, button_pill_ms,
-    default_button_action, resolve_button_action,
+    ButtonMapEntry, ResolvedAction, SAME_AS_ABOVE, ScaleRole, button_actions_for,
+    button_actions_for_json, button_pill_ms, default_button_action, offered_on_dose,
+    resolve_button_action,
 };
 pub use screen_hold::{ScreenHoldInput, holds_screen, holds_screen_json};
 pub use session::SessionTimer;
@@ -487,9 +489,10 @@ pub use shot::{
     ShotRecord, TimedSample, aborted_max_weight_g, downsample_indices, shot_disposition,
 };
 pub use shot_capture::{
-    AsRunShot, CompletedShot, ShotCaptureContext, ShotSelections, assemble_stored_shot,
-    parse_shot_capture_context, parse_shot_selections,
+    AsRunShot, CompletedShot, DoseProvenance, LockedCapture, ShotCaptureContext, ShotSelections,
+    assemble_stored_shot, parse_shot_capture_context, parse_shot_selections,
 };
+pub use shot_dose::{EditedShotDose, edit_shot_dose, edit_shot_dose_json};
 pub use shot_effects::{
     BagWeight, ShotBagMove, ShotBagMoveInput, ShotDebit, ShotDebitInput, ShotEffects,
     ShotEffectsInput, shot_bag_move, shot_bag_move_json, shot_debit, shot_debit_json, shot_effects,
