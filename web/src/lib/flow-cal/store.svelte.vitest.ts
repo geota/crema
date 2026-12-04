@@ -12,7 +12,8 @@ import {
 	type CoreOutput,
 	type Event,
 	type FlowCalProfileCopy,
-	type FlowCalView
+	type FlowCalView,
+	type RetentionView
 } from '#lib/core/crema-core.js';
 
 const { confirmDialog, saved } = vi.hoisted(() => ({
@@ -87,8 +88,27 @@ function baseView(over: Partial<FlowCalView> = {}, copy: Partial<FlowCalProfileC
 	};
 }
 
-function fakeCore(views: FlowCalView[]): FlowCalCore & { calls: string[] } {
+/** The core's weight-estimate row (#675). */
+function retentionView(over: Partial<RetentionView> = {}): RetentionView {
+	return {
+		machine: FlowCalMachine.Ready,
+		useDefaults: false,
+		fit: { baseG: 9.1, shots: 12, maeFit: 0.4, maeDefault: 1.1, adopted: true },
+		baseInUseG: 9.1,
+		row: 'Learned from 12 weighed shots: the puck and group hold 0.95 g per g of dose + 9.1 g.',
+		button: 'Use defaults',
+		buttonEnabled: true,
+		useDefaultsToast: 'The weight estimate uses standard values again.',
+		...over
+	};
+}
+
+function fakeCore(
+	views: FlowCalView[],
+	retentions: RetentionView[] = [retentionView()]
+): FlowCalCore & { calls: string[] } {
 	let i = 0;
+	let r = 0;
 	const calls: string[] = [];
 	const out = async (name: string): Promise<CoreOutput> => {
 		calls.push(name);
@@ -107,7 +127,11 @@ function fakeCore(views: FlowCalView[]): FlowCalCore & { calls: string[] } {
 		flowCalResolveAttention: (keep) => out(`resolve:${keep}`),
 		flowCalDismissSuggestion: (id) => out(`dismiss:${id}`),
 		flowCalTryAgain: () => out('tryAgain'),
-		flowCalShotLine: async (id: string) => (id === 's1' ? ' auto · 5th of 5. Set {name:a} to ×1.12' : '')
+		flowCalShotLine: async (id: string) => (id === 's1' ? ' auto · 5th of 5. Set {name:a} to ×1.12' : ''),
+		retentionView: async () => retentions[Math.min(r++, retentions.length - 1)]!,
+		retentionUseDefaults: () => out('useDefaults'),
+		retentionLearnAgain: () => out('learnAgain'),
+		retentionShotSuffix: async (n) => (n == null ? '' : ` · learned from ${n} weighed shots`)
 	};
 }
 
@@ -236,5 +260,57 @@ describe('FlowCalStore', () => {
 		await store.resolveAttention(true);
 		await store.dismissSuggestion('a');
 		expect(core.calls).toEqual(['tryAgain', 'resolve:true', 'dismiss:a']);
+	});
+
+	it('reads the weight estimate row with the view (#675)', async () => {
+		const store = bind(fakeCore([baseView()]));
+		await tick();
+		expect(store.retention?.row).toContain('Learned from 12 weighed shots');
+		expect(store.retention?.button).toBe('Use defaults');
+	});
+
+	it('puts Undo on Use defaults, which learns again (#675)', async () => {
+		const core = fakeCore(
+			[baseView()],
+			[retentionView(), retentionView({ useDefaults: true, button: 'Learn again' })]
+		);
+		const store = bind(core);
+		await tick();
+		await store.useRetentionDefaults();
+		const t = getToasts().at(-1);
+		expect(t?.message).toBe('The weight estimate uses standard values again.');
+		expect(store.retention?.button).toBe('Learn again');
+		t?.action?.run();
+		await tick();
+		expect(core.calls).toEqual(['useDefaults', 'learnAgain']);
+	});
+
+	it('Learn again has no toast (#675)', async () => {
+		const core = fakeCore([baseView()], [retentionView({ useDefaults: true, button: 'Learn again' })]);
+		const store = bind(core);
+		await tick();
+		const before = getToasts().length;
+		await store.learnRetentionAgain();
+		expect(core.calls).toEqual(['learnAgain']);
+		expect(getToasts().length).toBe(before);
+	});
+
+	it('does nothing when the row is locked: a remote, no ledger (#675)', async () => {
+		const core = fakeCore(
+			[baseView({ remote: true })],
+			[retentionView({ machine: FlowCalMachine.Remote, buttonEnabled: false, row: 'Change on the hub.' })]
+		);
+		const store = bind(core);
+		await tick();
+		await store.useRetentionDefaults();
+		await store.learnRetentionAgain();
+		expect(core.calls).toEqual([]);
+	});
+
+	it('adds the model to a stored estimate only when a learned one made it (#675)', async () => {
+		const store = bind(fakeCore([baseView()]));
+		expect(await store.estimateSuffix(12)).toBe(' · learned from 12 weighed shots');
+		expect(await store.estimateSuffix(undefined)).toBe('');
+		expect(await store.estimateSuffix(null)).toBe('');
 	});
 });

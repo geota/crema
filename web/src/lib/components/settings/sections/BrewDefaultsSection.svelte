@@ -13,6 +13,7 @@
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { brewDefaultsBounds, quickControlBounds } from '#lib/core/bounds.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
+	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import { steamEcoSub } from '#lib/settings/steam-eco.js';
 	import StSectionHead from '../StSectionHead.svelte';
 	import StGroup from '../StGroup.svelte';
@@ -23,6 +24,9 @@
 	const settings = getSettingsStore();
 	const appCtx = getCremaAppContext();
 	const prefs = $derived(settings.current);
+	/** The weight estimate's model row (#675): the core's words and button. */
+	const flowCal = getFlowCalStore();
+	const retention = $derived(flowCal.retention);
 
 	/** The CremaApp accessor — `null` until the orchestrator boots. */
 	const app = $derived(appCtx().app);
@@ -225,6 +229,21 @@
 			/>
 		{/snippet}
 	</StRow>
+	{#if retention}
+		<StRow title="Weight estimate model" sub={retention.row}>
+			{#snippet control()}
+				<button
+					type="button"
+					class="st-btn st-btn-secondary"
+					disabled={!retention.buttonEnabled}
+					data-testid="retention-button"
+					onclick={() =>
+						retention.useDefaults ? flowCal.learnRetentionAgain() : flowCal.useRetentionDefaults()}
+					>{retention.button}</button
+				>
+			{/snippet}
+		</StRow>
+	{/if}
 	<StRow
 		title="Require scale to start"
 		sub="Refuse to start a shot that has a weight target while no scale is connected — instead of the default warn-and-continue. For anyone on autopilot who'd rather be stopped than surprised."
