@@ -2,8 +2,7 @@
 //! query, so the trigram index, the scan path and the reference rules all see
 //! the same characters.
 
-use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
 /// A search shorter than this many folded characters is no search (owner
 /// question 3): the list shows what the other filters leave.
@@ -34,11 +33,26 @@ pub fn fold(text: &str) -> String {
     }
 }
 
+/// One pass: lowercase, then each character's canonical decomposition (NFD)
+/// without its combining marks and control characters.
+///
+/// It decomposes character by character instead of through the `.nfd()`
+/// iterator. The output is the same: NFD's only other step is reordering runs
+/// of characters with a nonzero combining class, and every such character is
+/// a combining mark, which this removes (the test
+/// `every_reordered_character_is_a_removed_mark` checks all of Unicode). The
+/// iterator also links the compatibility decomposition and combining-class
+/// tables, about 70 KB of the web bundle that this fold never uses.
 fn fold_once(text: &str) -> String {
-    text.to_lowercase()
-        .nfd()
-        .filter(|c| !is_combining_mark(*c) && !c.is_control())
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for c in text.to_lowercase().chars() {
+        decompose_canonical(c, |d| {
+            if !is_combining_mark(d) && !d.is_control() {
+                out.push(d);
+            }
+        });
+    }
+    out
 }
 
 /// The folded search for a typed `text`, or `None` when it is no search:
@@ -53,6 +67,35 @@ pub fn search_needle(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_normalization::UnicodeNormalization;
+    use unicode_normalization::char::canonical_combining_class;
+
+    /// The fold through the `.nfd()` iterator, as it was written first.
+    fn fold_once_nfd(text: &str) -> String {
+        text.to_lowercase()
+            .nfd()
+            .filter(|c| !is_combining_mark(*c) && !c.is_control())
+            .collect()
+    }
+
+    #[test]
+    fn every_reordered_character_is_a_removed_mark() {
+        // NFD reorders only characters with a nonzero combining class. When
+        // all of them are removed, skipping the reordering changes nothing.
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            if canonical_combining_class(c) != 0 {
+                assert!(is_combining_mark(c), "U+{:04X}", c as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn fold_once_matches_the_nfd_iterator_for_every_character() {
+        for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+            let s = format!("a{c}\u{0301}{c}b");
+            assert_eq!(fold_once(&s), fold_once_nfd(&s), "U+{:04X}", c as u32);
+        }
+    }
 
     #[test]
     fn accented_latin_folds_to_its_base_letters() {

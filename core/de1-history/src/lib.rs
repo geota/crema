@@ -5,7 +5,9 @@
 //! holds ([`derive`]), folds text for search ([`fold`]), types the queries
 //! ([`query`]) and their cursors ([`cursor`]), works out what a write changed
 //! ([`change`]), holds the schema text ([`schema`]) and builds the SQL for
-//! every query ([`sql`]), and combines per-family stat sums ([`stats`]).
+//! every query ([`sql`]), combines per-family stat sums ([`stats`]), and
+//! answers a search over rows in memory ([`search`], the shells' fallback
+//! while the index can't answer).
 //! [`reference`], behind the `dev-oracle` feature, is the same rules over
 //! rows in memory: the spec the SQL is tested against.
 //!
@@ -21,6 +23,7 @@ pub mod query;
 #[cfg(feature = "dev-oracle")]
 pub mod reference;
 pub mod schema;
+pub mod search;
 pub mod sql;
 pub mod stats;
 #[cfg(feature = "store")]
@@ -33,4 +36,5 @@ pub use fold::{MIN_SEARCH_CHARS, fold, search_needle};
 pub use query::{
     Anchor, BeanScope, Dir, HistoryQuery, Live, LiveBean, LiveMethod, Sort, SortKey, SortValue,
 };
+pub use search::{HistorySearchMatches, history_search, history_search_json};
 pub use stats::{FamilySums, combine, family_sums};

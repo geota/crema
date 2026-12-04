@@ -883,6 +883,8 @@
 		}),
 		tagsOf: (s) => effectiveShotTags(s),
 		liveCoffee: (beanId) => liveCoffee(beanId),
+		// The search reads them as the index does (#644).
+		live: () => live,
 		// Reading the index, the list, facets and stats come from it (#310 W2).
 		active: () => indexList === null
 	});
@@ -985,8 +987,8 @@
 	const indexList = $derived(indexWindow && !indexWindow.window.failed ? indexWindow : null);
 	/** The rows the list shows: the index's count, or the in-memory list's length. */
 	const listCount = $derived(indexList ? indexList.count : model.filtered.length);
-	/** A search under 3 characters does nothing while the index answers (owner question 3). */
-	const searchTooShort = $derived(indexList !== null && q.trim() !== '' && !maySearch(q));
+	/** A search under 3 characters does nothing, on the index and in memory alike (owner question 3, #644). */
+	const searchTooShort = $derived(q.trim() !== '' && !maySearch(q));
 
 	/**
 	 * Shots a Decent catch-up would actually send — `unsentDecentShots`
