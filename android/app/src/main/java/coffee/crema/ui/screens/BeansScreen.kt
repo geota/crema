@@ -1,5 +1,7 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.beans.archiveFormat
+import coffee.crema.core.ArchiveFormat
 import coffee.crema.ui.grinderRailDot
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -210,15 +212,16 @@ fun BeansScreen(
             onDismiss = { importOpen = false },
         )
     }
-    var pendingExport by remember { mutableStateOf<String?>(null) }
-    // octet-stream keeps the suggested name as given: with "application/json" the
-    // storage provider appends ".json" to "crema-beans.crema.jsonl", and web's
-    // importer then reads it as a Beanconqueror file.
+    // Beans → Export: the core's archive plans (#612, #613), saved through the
+    // picker. octet-stream keeps the suggested name as given.
+    var pendingExport by remember { mutableStateOf<ArchiveFormat?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val t = pendingExport; pendingExport = null
-        if (uri != null && t != null) vm.writeTextToUri(uri, t)
+        val f = pendingExport; pendingExport = null
+        if (uri != null && f != null) vm.exportBeansArchive(uri, f)
     }
-    val launchSave: (String, String?) -> Unit = { name, content -> if (content != null) { pendingExport = content; saveLauncher.launch(name) } }
+    val cremaFormat = remember { archiveFormat(ArchiveFormat.CremaLibrary) }
+    val bcFormat = remember { archiveFormat(ArchiveFormat.Beanconqueror) }
+    val launchSave: (ArchiveFormat) -> Unit = { f -> vm.beansArchiveFileName(f)?.let { name -> pendingExport = f; saveLauncher.launch(name) } }
 
     // Bags — core-ranked search (issue 62) + facet filter + sort over the
     // in-memory library. The search itself is memoised on the library, so a
@@ -301,7 +304,7 @@ fun BeansScreen(
                     // landscape-only affordance; the icon runs the primary Crema backup.
                     CremaIconButton("upload-simple", { importOpen = true }, tone = CremaIconTone.Tonal)
                     Spacer(Modifier.width(4.dp))
-                    CremaIconButton("download-simple", { launchSave("crema-beans.crema.jsonl", vm.beansLibraryJson()) }, tone = CremaIconTone.Tonal)
+                    CremaIconButton("download-simple", { launchSave(ArchiveFormat.CremaLibrary) }, tone = CremaIconTone.Tonal)
                     Spacer(Modifier.width(4.dp))
                     CremaIconButton("plus", { if (tab == "bags") { vm.startNewBean(); onNav("bean-edit") } else { roasterEditing = null; roasterDialogOpen = true } }, tone = CremaIconTone.Filled)
                 } else {
@@ -316,10 +319,11 @@ fun BeansScreen(
                         icon = "download-simple",
                         label = "Export",
                         menuHead = "Export as",
-                        onPrimary = { launchSave("crema-beans.crema.jsonl", vm.beansLibraryJson()) },
+                        onPrimary = { launchSave(ArchiveFormat.CremaLibrary) },
                         items = listOf(
-                            SplitMenuItem("file-text", "Crema backup", "Lossless round-trip — beans and roasters. Re-importable in Crema.") { launchSave("crema-beans.crema.jsonl", vm.beansLibraryJson()) },
-                            SplitMenuItem("file-zip", "Beanconqueror", "For sharing with Beanconqueror users. Crema-only fields like tags don't survive.") { launchSave("crema-to-beanconqueror.json", vm.beansBeanconquerorJson()) },
+                            // The labels say what is inside each file; the core names them (#612, #613).
+                            SplitMenuItem("file-zip", cremaFormat.label, cremaFormat.detail) { launchSave(ArchiveFormat.CremaLibrary) },
+                            SplitMenuItem("file-zip", bcFormat.label, bcFormat.detail) { launchSave(ArchiveFormat.Beanconqueror) },
                         ),
                     )
                     Spacer(Modifier.width(8.dp))

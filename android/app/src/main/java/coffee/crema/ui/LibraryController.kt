@@ -8,9 +8,7 @@ import coffee.crema.beans.BagEmptyPrompt
 import coffee.crema.beans.BeanImageStore
 import coffee.crema.beans.BeanLibrary
 import coffee.crema.beans.LibraryStore
-import coffee.crema.beans.beanLibraryJsonl
 import coffee.crema.beans.grinderNamed
-import coffee.crema.beans.isCremaLibraryJsonl
 import coffee.crema.beans.mergeBeanImport
 import coffee.crema.beans.newBean
 import coffee.crema.beans.newRoaster
@@ -56,15 +54,23 @@ import coffee.crema.core.BrewLogGrindInput
 import coffee.crema.core.brewLogGrindJson
 import coffee.crema.core.exportProfileFile
 import coffee.crema.core.importProfileFile
-import coffee.crema.core.exportBeanconquerorMainJson
-import coffee.crema.core.importBeanconquerorJson
-import coffee.crema.core.importCremaJsonl
 import coffee.crema.core.exportV2JsonShot
 import coffee.crema.core.newShotId
 import coffee.crema.history.HistoryStore
 import coffee.crema.history.effectiveGrindSetting
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.beans.savedGrind
+import coffee.crema.beans.ArchiveApplyPlan
+import coffee.crema.beans.ArchiveRefused
+import coffee.crema.beans.ReadArchive
+import coffee.crema.beans.ShotKey
+import coffee.crema.beans.archiveFileName
+import coffee.crema.beans.pickedArchiveName
+import coffee.crema.beans.planArchiveApply
+import coffee.crema.beans.readArchive
+import coffee.crema.beans.writeBeanconquerorArchive
+import coffee.crema.beans.writeLibraryArchive
+import coffee.crema.core.ArchiveFormat
 import coffee.crema.beans.activeGrinder
 import coffee.crema.history.HistoryHealth
 import coffee.crema.history.ShotRow
@@ -121,6 +127,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -553,6 +560,14 @@ class LibraryController(
     /** Load the persisted bean library into the UI snapshot at startup. */
     suspend fun loadLibrary() {
         val lib = library.load()
+        // Photos stored under the old, colliding file names move to the new
+        // ones before anything reads them (#722 review); those with a photo first.
+        withContext(Dispatchers.IO) {
+            runCatching {
+                BeanImageStore.migrateLegacyNames(app, lib.beans.sortedByDescending { it.imageRef != null }.map { it.id }) { appendLog(it) }
+            }
+                .onFailure { appendLog("Bag photos: couldn't move to the new file names: ${it.message}") }
+        }
         editRows(
             { it.copy(beans = it.beans.with(lib.beans), roasters = it.roasters.with(lib.roasters), grinders = it.grinders.with(lib.grinders)) },
             // No bean is picked for the user: "none", once chosen or left by a
@@ -1438,7 +1453,10 @@ class LibraryController(
      *  file web exports, readable by de1app, reaprime and Decenza). */
     fun exportProfile(id: String) {
         val text = profilesFile(listOf(id)) { appendLog(it) } ?: return
-        shareText(text, "Share profile")
+        // As a file, not intent text (#613): a profile can pass the Binder limit.
+        if (!shareFile(app, "crema-profile.json", "application/json", text.toByteArray(Charsets.UTF_8), "Share profile")) {
+            appendLog("Share failed")
+        }
     }
 
     /** The core's profile file for the profiles [ids], in order: pretty v2 for
@@ -1463,52 +1481,83 @@ class LibraryController(
                 .getOrElse { notify("Couldn't read that shot just now. Try again."); return@launch } ?: return@launch
             val text = runCatching { exportV2JsonShot(wireShotJson(shot).toString()) }
                 .getOrElse { appendLog("Export shot failed: ${it.message}"); return@launch }
-            shareText(text, "Share shot")
+            // As a file, not intent text (#613): a shot's curve passes the Binder limit.
+            if (!shareFile(app, "crema-shot-${fileStamp()}.json", "application/json", text.toByteArray(Charsets.UTF_8), "Share shot")) {
+                appendLog("Share failed")
+            }
         }
     }
 
-    /** Export the whole shot history as Crema `crema/v1` JSONL — Settings →
-     *  Sharing. The core's format (F10): both shells import it back. */
-    fun exportAllShots() {
+    // ── Export-content builders (file export via SAF; a share intent can't carry
+    //    file content — the Binder transaction limit, and #613's text-share
+    //    guard). Return null + set a status when there's nothing to export. ──
+
+    /**
+     * The file name the save picker suggests for the bean library in [format]
+     * (the core's stem and extension), or null after saying there's nothing
+     * to export.
+     */
+    fun beansArchiveFileName(format: ArchiveFormat): String? {
+        val s = uiState()
+        val live = s.beans.filter { it.deletedAt == null }
+        if (live.isEmpty() && (format == ArchiveFormat.Beanconqueror || s.roasters.isEmpty())) {
+            notify("Export — no beans")
+            return null
+        }
+        return archiveFileName(format, fileStamp())
+    }
+
+    /** Write the bean library in [format] to the picked [uri]. Off the main thread. */
+    fun exportBeansArchive(uri: Uri, format: ArchiveFormat) {
         scope.launch {
-            val text = shotsJson(null) ?: return@launch
-            shareText(text, "Export shots")
+            val bytes = beansArchiveBytes(format)
+            if (bytes == null) return@launch
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null }.getOrDefault(false)
+            }
+            notify(if (ok) "Exported to file" else "Export failed — couldn't write")
         }
     }
 
-    /** Export the bean library (beans + roasters) as Crema JSONL — Settings → Sharing. */
-    fun exportBeansLibrary() {
-        val text = beansLibraryJsonl { appendLog(it) } ?: return
-        shareText(text, "Export beans & roasters")
-    }
-
-    // ── Export-content builders (file export via SAF; share-sheet can't carry the
-    //    large telemetry payloads — the Binder transaction limit). Return null +
-    //    set a status when there's nothing to export. ──────────────────────────
-
-    /** Bean library as a Crema `crema/v1` JSONL export (beans + roasters) — the
-     *  core's format, re-importable on both shells. */
-    fun beansLibraryJson(): String? = beansLibraryJsonl { notify(it) }
-
-    /** [beanLibraryJsonl] over the current library, or null after telling [report] why. */
-    private fun beansLibraryJsonl(report: (String) -> Unit): String? {
+    /**
+     * The bean library in [format], built by the core's plan (#612, #613): the
+     * Crema library (bags, roasters, grinders, photos) or the Beanconqueror
+     * archive (bags, roasters, every shot as a brew, photos). Null after
+     * saying why.
+     */
+    suspend fun beansArchiveBytes(format: ArchiveFormat): ByteArray? {
         val s = uiState()
-        if (s.beans.isEmpty() && s.roasters.isEmpty()) { report("Export — empty library"); return null }
+        if (format == ArchiveFormat.Beanconqueror && !rowsReady) {
+            // Not loaded is not empty: the file would carry no brews.
+            notify("Shot data is still loading — try again in a moment")
+            return null
+        }
+        val shots = if (format == ArchiveFormat.Beanconqueror) syncRows() else emptyList()
         return runCatching {
-            beanLibraryJsonl(s.beans, s.roasters, System.currentTimeMillis(), coffee.crema.BuildConfig.VERSION_NAME, grinders = s.grinders)
-        }.getOrElse { report("Export library failed: ${it.message}"); null }
-    }
-
-    /** Library in Beanconqueror's format (via the core). */
-    fun beansBeanconquerorJson(): String? {
-        val s = uiState()
-        val beans = s.beans
-        if (beans.isEmpty()) { notify("Export — no beans"); return null }
-        val beansJson = runCatching { json.encodeToString(ListSerializer(Bean.serializer()), beans) }.getOrElse { "[]" }
-        val roastersJson = runCatching { json.encodeToString(ListSerializer(Roaster.serializer()), s.roasters) }.getOrElse { "[]" }
-        val envelope = "{\"beans\":$beansJson,\"roasters\":$roastersJson,\"shots\":[]}"
-        return runCatching { exportBeanconquerorMainJson(envelope, System.currentTimeMillis()) }
-            .getOrElse { notify("Beanconqueror export failed"); null }
+            withContext(Dispatchers.IO) {
+                val out = java.io.ByteArrayOutputStream()
+                val photo: (Bean) -> ByteArray? = { b ->
+                    BeanImageStore.beanImageFile(app, b.id).takeIf { it.isFile }?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+                }
+                val now = System.currentTimeMillis()
+                when (format) {
+                    ArchiveFormat.CremaLibrary -> writeLibraryArchive(
+                        s.beans, s.roasters, s.grinders, photo, now, coffee.crema.BuildConfig.VERSION_NAME, out,
+                    )
+                    ArchiveFormat.Beanconqueror -> writeBeanconquerorArchive(
+                        s.beans, s.roasters,
+                        // Every stored shot, as the core's StoredShot with its bag snapshot.
+                        shots.map { coffee.crema.visualizer.wireShotJson(it.withHeavy(emptyList(), null, null)) },
+                        photo, now, out,
+                    )
+                }
+                out.toByteArray()
+            }
+        }.getOrElse {
+            appendLog("Bean export failed: ${it.message}")
+            notify("Export failed")
+            null
+        }
     }
 
     /** Shots as the core's Crema `crema/v1` JSONL ([shotHistoryJsonl]) — all
@@ -1922,14 +1971,19 @@ class LibraryController(
         }
     }
 
-    /** A suggested filename for the SAF create-document picker. */
-    fun backupFileName(): String {
-        val label = deviceLabel().replace(Regex("[^A-Za-z0-9._-]"), "_")
+    /** Now as `yyyyMMdd-HHmm`, for the file names the save picker suggests. */
+    private fun fileStamp(): String {
         val c = java.util.Calendar.getInstance()
-        val stamp = fmt("%04d%02d%02d-%02d%02d",
+        return fmt("%04d%02d%02d-%02d%02d",
             c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH),
             c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE),
         )
+    }
+
+    /** A suggested filename for the SAF create-document picker. */
+    fun backupFileName(): String {
+        val label = deviceLabel().replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val stamp = fileStamp()
         // `.crema.zip` (backup.jsonl + images/<beanId> photos); the `crema-backup`
         // prefix keeps it recognisable + is what the Drive list query matches on.
         return "crema-backup-$label-$stamp.crema.zip"
@@ -2388,17 +2442,6 @@ class LibraryController(
         deletedShotStore.save { deletedShots }
     }
 
-    /** Fire an ACTION_SEND chooser with [text] (application/json). Best-effort. */
-    private fun shareText(text: String, title: String) {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "application/json"
-            putExtra(Intent.EXTRA_TEXT, text)
-            putExtra(Intent.EXTRA_TITLE, title)
-        }
-        val chooser = Intent.createChooser(send, title).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        runCatching { app.startActivity(chooser) }.onFailure { appendLog("Share failed: ${it.message}") }
-    }
-
     // ── Erase-all (the library/history/profile share of Settings ▸ Erase) ────
 
     /** Clear the bean library, roaster directory, shot history, custom
@@ -2587,161 +2630,109 @@ class LibraryController(
     }
 
     /**
-     * Import a bean library file (a system file-picker Uri). Reads the file off
-     * the main thread, then:
-     *
-     * - a Crema `crema/v1` JSONL export (Android's or web's — bare, or the
-     *   `crema.jsonl` inside web's `.crema.zip`; its photos are not imported) goes
-     *   to the core's [importCremaJsonl];
-     * - otherwise it's a Beanconqueror export: a single JSON, or a `.zip` whose
-     *   chunked BEANS/BREWS files are merged back into the main JSON
-     *   ([mergeBcZip], the inverse of BC's chunked writer), for the core's
-     *   [importBeanconquerorJson].
-     *
-     * The plan merges into the library via [applyBeanImportPlan] — beans,
-     * roasters, AND (Beanconqueror) the espresso brews as history rows (metadata
-     * only, no telemetry; web parity).
+     * Import a bean library file (a system file-picker Uri): a Crema library
+     * (`.crema.zip`, or an older bare `.crema.jsonl`) or a Beanconqueror export
+     * (`.zip` or its `.json`). Every rule is the core's (#612, #613), the calls
+     * web makes: which file kind it is and which entries to read, the records
+     * read whole (a damaged or partial file is refused before anything is
+     * written), the merge, the shots already here, and which bag each photo
+     * lands on ([readArchive], [planArchiveApply]).
      */
     fun importBeanconquerorUri(uri: Uri) {
         scope.launch {
             // The dedupe reads the deleted-shots ledger (#723).
             deletedShotsLoaded.await()
             lastTooLarge = null
-            val merged = withContext(Dispatchers.IO) {
+            var refused: String? = null
+            val read = withContext(Dispatchers.IO) {
                 capped {
                     val bytes = app.contentResolver.openInputStream(uri)
                         ?.use { it.readBytesCapped(ImportLimits.MAX_FILE_BYTES) } ?: return@capped null
-                    // PK\x03\x04 magic → a zip archive; else treat as raw text.
-                    if (bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
-                        cremaJsonlFromZip(bytes) ?: mergeBcZip(bytes)
-                    } else {
-                        String(bytes, Charsets.UTF_8)
+                    try {
+                        readArchive(pickedName(uri, bytes), bytes, System.currentTimeMillis())
+                    } catch (e: ArchiveRefused) {
+                        refused = e.message
+                        null
                     }
                 }
             }
-            if (merged.isNullOrBlank()) {
-                notify(readFailure("Import failed — couldn't read that file"))
+            if (read == null) {
+                notify(refused ?: readFailure("Import failed — couldn't read that file"))
                 return@launch
             }
-            if (isCremaLibraryJsonl(merged)) {
-                val planJson = runCatching { importCremaJsonl(merged) }.getOrElse {
-                    appendLog("Crema import failed: ${it.message}")
-                    notify("Import failed — not a Crema export")
-                    return@launch
-                }
-                applyBeanImportPlan(planJson)
-                return@launch
-            }
-            val planJson = runCatching { importBeanconquerorJson(merged, System.currentTimeMillis()) }
-                .getOrElse {
-                    appendLog("Beanconqueror import failed: ${it.message}")
-                    notify("Import failed — not a Beanconqueror export")
-                    return@launch
-                }
-            applyBeanImportPlan(planJson)
+            applyArchive(read)
         }
     }
 
-    /** The `crema.jsonl` inside a web `.crema.zip` bean export, or null when the zip has none. */
-    private fun cremaJsonlFromZip(bytes: ByteArray): String? {
-        var jsonl: String? = null
-        java.util.zip.ZipInputStream(bytes.inputStream()).use { zin ->
-            readZipCapped(zin, accept = { it.lowercase().endsWith("crema.jsonl") }) { _, entryBytes ->
-                if (jsonl == null) jsonl = entryBytes.toString(Charsets.UTF_8)
+    /** The picked file's name for the core's read plan ([pickedArchiveName]). */
+    private fun pickedName(uri: Uri, bytes: ByteArray): String {
+        val shown = runCatching {
+            app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
             }
-        }
-        return jsonl
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+        return pickedArchiveName(shown, bytes)
     }
+
+    /** Every stored shot as the import's dedupe sees it. */
+    private fun shotKeys(): List<ShotKey> =
+        allShots().map { ShotKey(it.completedAtMs, it.bean?.name) } +
+            // And every deleted shot's (#723), so a re-import can't bring it
+            // back: the ledger's time is already down to the second, its name
+            // trimmed and lowercased, as the core's dedupe keys them.
+            deletedShots.map { ShotKey(it.completedAt, it.beanName) }
 
     /**
-     * Merge a Beanconqueror `.zip` (a main `Beanconqueror.json` plus chunked
-     * `Beanconqueror_{Beans,Brews}_N.json` overflow files) into one JSON object
-     * the core can parse — the inverse of BC's chunked writer. Mirrors the web
-     * `mergeBcArchive`. Returns null if no main file is present.
+     * Land a read archive: the bags, roasters and grinders (merged again on the
+     * rows as they stand), the shots that aren't here yet, then the photos.
+     * Persisted.
      */
-    private fun mergeBcZip(bytes: ByteArray): String? {
-        val entries = HashMap<String, String>()
-        // Only the JSON members, within the size caps (review 05 P3-2).
-        java.util.zip.ZipInputStream(bytes.inputStream()).use { zin ->
-            readZipCapped(zin, accept = { it.lowercase().endsWith(".json") }) { name, entryBytes ->
-                entries[name] = entryBytes.toString(Charsets.UTF_8)
-            }
-        }
-        val mainKey = entries.keys.firstOrNull { it.lowercase().endsWith("beanconqueror.json") } ?: return null
-        val mainObj = runCatching { json.parseToJsonElement(entries.getValue(mainKey)).jsonObject.toMutableMap() }
-            .getOrNull() ?: return null
-        val re = Regex("Beanconqueror_(Brews|Beans)_(\\d+)\\.json$", RegexOption.IGNORE_CASE)
-        data class Chunk(val key: String, val index: Int, val name: String)
-        val chunks = entries.keys.mapNotNull { name ->
-            re.find(name)?.let { m ->
-                val key = if (m.groupValues[1].equals("brews", ignoreCase = true)) "BREWS" else "BEANS"
-                Chunk(key, m.groupValues[2].toInt(), name)
-            }
-        }.sortedWith(compareBy({ it.key }, { it.index }))
-        for (c in chunks) {
-            val arr = runCatching { json.parseToJsonElement(entries.getValue(c.name)).jsonArray }.getOrNull() ?: continue
-            val existing = (mainObj[c.key] as? JsonArray)?.toList() ?: emptyList()
-            mainObj[c.key] = JsonArray(existing + arr)
-        }
-        return json.encodeToString(JsonObject.serializer(), JsonObject(mainObj))
-    }
-
-    /**
-     * Merge a core import-plan JSON's beans + roasters into the library with the
-     * core's import rule ([mergeBeanImport], the one web uses): new rows are
-     * added, newer same-id rows replace their library ones. Persisted.
-     */
-    private fun applyBeanImportPlan(planJson: String) {
-        val plan = runCatching { json.parseToJsonElement(planJson).jsonObject }.getOrElse {
-            appendLog("Import: malformed plan JSON"); return
-        }
-        fun <T> decodeList(key: String, ser: kotlinx.serialization.KSerializer<T>): List<T> =
-            runCatching { json.decodeFromString(ListSerializer(ser), (plan[key] ?: JsonArray(emptyList())).toString()) }
-                .getOrElse { emptyList() }
-        val wireBeans = decodeList("beans", Bean.serializer())
-        val wireRoasters = decodeList("roasters", Roaster.serializer())
-        // Grinder records (#488): a Crema file carries them; others name grinders only.
-        val wireGrinders = decodeList("grinders", coffee.crema.core.Grinder.serializer())
-
+    private suspend fun applyArchive(read: ReadArchive) {
+        // Not loaded is not empty: with no rows the dedupe would see no shots,
+        // and every brew would land again (#722 review).
+        awaitRows()
         val s = uiState()
+        // A bag "has a photo" when its file is there: one with a ref but no
+        // file (a failed write) takes the import's photo, so importing again
+        // finishes it (#722 review).
+        val hasPhoto: (Bean) -> Boolean = { it.imageRef != null && BeanImageStore.exists(app, it.id) }
+        val plan: (List<Bean>, List<coffee.crema.core.Roaster>, List<coffee.crema.core.Grinder>, List<ShotKey>) -> ArchiveApplyPlan? =
+            { beans, roasters, grinders, keys ->
+                runCatching { planArchiveApply(read, beans, roasters, grinders, keys, hasPhoto) }
+                    .onFailure { appendLog("Import: the core's plan failed: ${it.message}") }
+                    .getOrNull()
+            }
         // Every row, tombstones included, as the merge below reads them: a file
         // row that only meets a tombstone is "nothing new" here too (#488 S5, SF1).
-        val merge = mergeBeanImport(
-            wireBeans, wireRoasters, s.beans.withTombstones(), s.roasters.withTombstones(),
-            wireGrinders = wireGrinders, libGrinders = s.grinders,
-        )
-        val newBeans = merge.newBeans
-        val newRoasters = merge.newRoasters
-        val beanIdRemap: Map<String, String> = merge.beanIdRemap
-
-        // Shots — the core has already mapped BC brews (espresso-only,
-        // metadata, no telemetry); land them as history rows, web parity.
-        // Re-import dedupe: a BC brew's unix-second timestamp is stable
-        // across exports, so (completedAt, bean name) identifies a row —
-        // BC ids aren't carried on the shot, and our own ids are minted.
-        // Imported rows carry no telemetry; staged all the same, so the save writes them whole.
-        val importedShots = buildImportedShots(plan, beanIdRemap).map(::staged)
-
-        if (newBeans.isEmpty() && newRoasters.isEmpty() && merge.updatedBeans.isEmpty() &&
-            merge.updatedRoasters.isEmpty() && importedShots.isEmpty() &&
-            merge.newGrinders.isEmpty() && merge.updatedGrinders.isEmpty()
-        ) {
-            notify(if (merge.skipped > 0u) "Already imported — nothing new to add" else "No beans found in that file")
+        val preview = plan(s.beans.withTombstones(), s.roasters.withTombstones(), s.grinders, shotKeys())
+        if (preview == null) {
+            notify("Import failed — couldn't read that file")
             return
         }
-        // Apply onto the CURRENT state (not the snapshot `s`) so a concurrent
-        // high-rate telemetry / scale update isn't clobbered (issue 11).
-        var mergedShots = HistoryMerge<ShotRow>(emptyList(), emptyList(), 0)
-        // The merge again, on the rows as they stand: the one above read them a
-        // moment ago, to say whether there was anything to import.
-        var landed = merge
+        val m = preview.merge
+        if (m.newBeans.isEmpty() && m.newRoasters.isEmpty() && m.updatedBeans.isEmpty() &&
+            m.updatedRoasters.isEmpty() && preview.shots.isEmpty() && preview.photoBinds.isEmpty() &&
+            m.newGrinders.isEmpty() && m.updatedGrinders.isEmpty()
+        ) {
+            notify(if (m.skipped > 0u || preview.shotDuplicates > 0) "Already imported — nothing new to add" else "No beans found in that file")
+            return
+        }
+        // Planned again on the rows as they stand (issue 11): an edit since the
+        // preview isn't overwritten.
+        var applied: ArchiveApplyPlan? = null
+        val keys = shotKeys()
         editRows(
             { rows ->
-                landed = mergeBeanImport(wireBeans, wireRoasters, rows.beans, rows.roasters, wireGrinders = wireGrinders, libGrinders = rows.grinders)
+                // A retried edit starts clean: a failed retry must not leave the
+                // first attempt's plan to land shots and photos without its bags.
+                applied = null
+                val again = plan(rows.beans, rows.roasters, rows.grinders, keys) ?: return@editRows rows
+                applied = again
+                val merge = again.merge
                 rows.copy(
-                    beans = rows.beans.with(rows.beans.replacingById(landed.updatedBeans) { it.id } + landed.newBeans),
-                    roasters = rows.roasters.with(rows.roasters.replacingById(landed.updatedRoasters) { it.id } + landed.newRoasters),
-                    grinders = rows.grinders.with(rows.grinders.replacingById(landed.updatedGrinders) { it.id } + landed.newGrinders),
+                    beans = rows.beans.with(rows.beans.replacingById(merge.updatedBeans) { it.id } + merge.newBeans),
+                    roasters = rows.roasters.with(rows.roasters.replacingById(merge.updatedRoasters) { it.id } + merge.newRoasters),
+                    grinders = rows.grinders.with(rows.grinders.replacingById(merge.updatedGrinders) { it.id } + merge.newGrinders),
                 )
             },
             // An import never selects a bag (REVIEW-FINAL-2 SF2, as web): "No
@@ -2749,25 +2740,51 @@ class LibraryController(
             // bag selection with its message.
             { it },
         )
+        val landed = applied
+        if (landed == null) {
+            notify("Import failed — couldn't read that file")
+            return
+        }
         persistLibrary()
-        // The shots into the history store's rows as they stand (#310 A3b).
+        // The shots: the core has mapped them (metadata, no telemetry) and
+        // dropped the ones here; staged all the same, so the save writes them whole.
+        val importedShots = buildImportedShots(landed.shots, landed.merge.beanIdRemap).map(::staged)
+        var mergedShots = HistoryMerge<ShotRow>(emptyList(), emptyList(), 0)
         if (importedShots.isNotEmpty()) {
             editHistory { rows -> rows.with(mergeHistory(importedShots, rows, cap = viewCap).also { mergedShots = it }.rows) }
         }
         val landing = mergedShots.kept.mapTo(HashSet()) { it.id }
         historyStore.unstage(importedShots.map { it.id }.filterNot { it in landing })
         if (importedShots.isNotEmpty()) saveHistory()
+        // The photos: a photo that fails leaves its bag without one; importing
+        // the same file again finishes it (the core binds a photo to a bag that has none).
+        val stored = withContext(Dispatchers.IO) {
+            landed.photoBinds.mapNotNull { bind ->
+                val bytes = read.photoBytes[bind.source] ?: return@mapNotNull null
+                runCatching { BeanImageStore.put(app, bind.beanId, bytes) }.getOrNull()?.let { bind.beanId }
+            }.toHashSet()
+        }
+        if (stored.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            editRows(
+                { rows -> rows.copy(beans = rows.beans.mapped { if (it.id in stored) it.copy(imageRef = BeanImageStore.refForBean(it.id), updatedAt = now) else it }) },
+                { it },
+            )
+            persistLibrary()
+        }
         // The grinders the import names (#488): its bags' old grinder fields
         // become records and saved grinds (the library migration), and its
         // shots' grinder names get records too.
         addGrindersNamed(mergedShots.kept.mapNotNull { it.grinderModel })
         migrateGrinderLibrary()
-        val bn = landed.newBeans.size; val rn = landed.newRoasters.size; val sn = mergedShots.kept.size; val un = landed.updatedBeans.size
+        val bn = landed.merge.newBeans.size; val rn = landed.merge.newRoasters.size; val sn = mergedShots.kept.size
+        val un = landed.merge.updatedBeans.size; val pn = stored.size
         updateUi { it.copy(
             status = buildString {
                 append("Imported $bn bean${if (bn == 1) "" else "s"} · $rn roaster${if (rn == 1) "" else "s"}")
                 if (un > 0) append(" · updated $un bean${if (un == 1) "" else "s"}")
                 if (sn > 0) append(" · $sn shot${if (sn == 1) "" else "s"}")
+                if (pn > 0) append(" · $pn photo${if (pn == 1) "" else "s"}")
                 append(droppedNotice(mergedShots.dropped))
             },
         ) }
@@ -2783,21 +2800,16 @@ class LibraryController(
     /**
      * Decode the import plan's `shots` (core `ImportedShot`: the sans-IO
      * `StoredShot` + resolved bean/roaster/grinder strings) into this shell's
-     * flattened [StoredShot] rows, dropping any already in history (same
-     * completed-at ms + same bean name = the same BC brew on a re-import).
-     * Telemetry stays empty — BC's `flow_profile` sidecar parse is deferred,
+     * flattened [StoredShot] rows. The shots already here are dropped by the
+     * core's plan first ([planArchiveApply]). Telemetry stays empty — BC's `flow_profile` sidecar parse is deferred,
      * exactly as on web.
      */
     @androidx.annotation.VisibleForTesting
-    internal fun buildImportedShots(plan: JsonObject, beanIdRemap: Map<String, String>): List<StoredShot> {
-        val entries = plan["shots"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: return emptyList()
-        // Every live row's key and every deleted shot's (#723): the ledger's
-        // entries are already a whole second and a trimmed, lowercased name,
-        // as an imported brew's are.
-        val existingKeys = (
-            allShots().map { it.completedAtMs to it.bean?.name?.trim()?.lowercase().orEmpty() } +
-                deletedShots.map { it.completedAt to it.beanName }
-            ).toHashSet()
+    internal fun buildImportedShots(plan: JsonObject, beanIdRemap: Map<String, String>): List<StoredShot> =
+        buildImportedShots(plan["shots"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: JsonArray(emptyList()), beanIdRemap)
+
+    /** The core's `ImportedShot` [entries] (already deduped by the core's plan) as this shell's rows. */
+    private fun buildImportedShots(entries: List<JsonElement>, beanIdRemap: Map<String, String>): List<StoredShot> {
         val out = ArrayList<StoredShot>(entries.size)
         for (el in entries) {
             val imp = runCatching { el.jsonObject }.getOrNull() ?: continue
@@ -2809,7 +2821,6 @@ class LibraryController(
                 runCatching { (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content }.getOrNull()
             val completedAt = stored.num("completedAt")?.toLong() ?: continue
             val beanName = imp.str("beanName")?.trim().orEmpty()
-            if (!existingKeys.add(completedAt to beanName.lowercase())) continue // re-import dupe
             // Core `record.duration` is a serde `Duration` — `{secs, nanos}`.
             val durationMs = stored["record"]?.let { runCatching { it.jsonObject }.getOrNull() }
                 ?.get("duration")?.let { d ->

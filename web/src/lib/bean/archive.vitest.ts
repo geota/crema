@@ -8,10 +8,11 @@
  */
 
 import { beforeAll, describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { initTestWasm } from '#lib/testing/test-init.js';
+import { addZipEntry } from '#lib/utils/zip.js';
 import { ArchiveFormat } from '#lib/core/crema-core.js';
 import type { StoredShot } from '#lib/history/index.js';
 import type { Bean, Roaster } from './model';
@@ -102,6 +103,56 @@ describe('export goldens', () => {
 			fileExtension: '.crema.zip'
 		});
 		expect(archiveFormat(ArchiveFormat.Beanconqueror).detail).toContain('brews and photos');
+	});
+});
+
+describe('a stashed photo name is never trusted (#704)', () => {
+	it('a bag stashing Beanconqueror.json, a chunk name or notes.txt gets a minted photo, and the main file stays whole', async () => {
+		const l = lib();
+		const stash = (name: string) => ({ beanconqueror: { photo_filenames: [name] } });
+		l.beans[0] = { ...l.beans[0], metadata: stash('Beanconqueror.json') };
+		l.beans[1] = { ...l.beans[1], metadata: stash('Beanconqueror_Brews_2.json') };
+		l.beans[2] = { ...l.beans[2], imageRef: 'img:c', metadata: stash('notes.txt') };
+		l.photoBeanIds = ['bean:a', 'bean:b', 'bean:c'];
+		const entries = unzipSync(await bcZip(l));
+		expect(Object.keys(entries)).toEqual(['Beanconqueror.json', 'photo_a.jpg', 'photo_b.jpg', 'photo_c.jpg']);
+		const main = JSON.parse(strFromU8(entries['Beanconqueror.json']));
+		expect(main.BEANS.map((b: { attachments: string[] }) => b.attachments)).toEqual([
+			['photo_a.jpg'],
+			['photo_b.jpg'],
+			['photo_c.jpg']
+		]);
+	});
+
+	it('the zip writer refuses a second entry of one name', () => {
+		const entries = {};
+		addZipEntry(entries, 'Beanconqueror.json', strToU8('{}'));
+		expect(() => addZipEntry(entries, 'Beanconqueror.json', strToU8('photo'))).toThrow(/already holds Beanconqueror\.json/);
+	});
+});
+
+describe('the web archives Android imports', () => {
+	// `core/de1-domain/tests/fixtures/archives/web-*.zip`, read by Android's
+	// `BeanArchiveTest` (#613: "import web's zip on Android"). Regenerate with
+	// `CREMA_REGEN_ARCHIVE_FIXTURES=1 pnpm vitest run src/lib/bean/archive.vitest.ts`.
+	const committed = (name: string) => unzipSync(new Uint8Array(readFileSync(resolve(FIXTURES, `archives/${name}`))));
+
+	it('regenerates them when asked', async () => {
+		if (process.env.CREMA_REGEN_ARCHIVE_FIXTURES !== '1') return;
+		writeFileSync(resolve(FIXTURES, 'archives/web-library.crema.zip'), await cremaZip());
+		writeFileSync(resolve(FIXTURES, 'archives/web-beanconqueror.zip'), await bcZip());
+	});
+
+	it('the committed ones hold what the web export writes now', async () => {
+		for (const [name, made] of [
+			['web-library.crema.zip', await cremaZip()],
+			['web-beanconqueror.zip', await bcZip()]
+		] as const) {
+			const want = unzipSync(made);
+			const got = committed(name);
+			expect(Object.keys(got)).toEqual(Object.keys(want));
+			for (const k of Object.keys(want)) expect(strFromU8(got[k])).toBe(strFromU8(want[k]));
+		}
 	});
 });
 
@@ -271,6 +322,27 @@ describe('damaged, partial and older files', () => {
 			'Beanconqueror_Beans_3.json': strToU8('[]')
 		});
 		await refused([file(zip, 'bc.zip')], /Beanconqueror_Beans_2\.json is missing/);
+	});
+
+	it('a dropped .jsonl wins over a zip, and two zips are refused (the core picks)', async () => {
+		const shell = new Shell();
+		const text = fixture('beans/android-beans.crema.jsonl');
+		const out = await shell.import([file(await bcZip(), 'bc.zip'), file(text, 'crema-beans.crema.jsonl')]);
+		expect(out).toMatchObject({ newBeans: 2, shots: 0 });
+		await refused([file(await bcZip(), 'a.zip'), file(await cremaZip(), 'b.zip')], /Pick one archive/);
+	});
+
+	it('a photo dropped beside a Beanconqueror zip binds when the zip lacks it', async () => {
+		const l = lib();
+		l.photoBeanIds = ['bean:b']; // the zip carries only b's photo
+		const shell = new Shell();
+		const out = await shell.import([
+			file(await bcZip(l), 'bc.zip'),
+			file(strToU8('beside the zip'), 'photo_bc-b.jpg'),
+			file(strToU8('a, beside'), 'photo_a.jpg')
+		]);
+		expect(out.photos).toBe(1); // bag a's attachments are empty (its photo wasn't held), so only b binds
+		expect(shell.photos.get('bean:b')).toBe('photo of bean:b'); // the zip's own wins over the sibling
 	});
 
 	it('reads an older Android .crema.jsonl', async () => {

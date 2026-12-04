@@ -1,7 +1,6 @@
 package coffee.crema.ui.components
 
 import android.content.ClipData
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -52,12 +51,7 @@ fun CopyDiagnosticsRow(last: Boolean = true) {
             )
             CremaButton(
                 onClick = {
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, "Crema diagnostics")
-                        putExtra(Intent.EXTRA_TEXT, CrashReporter.diagnostics(context))
-                    }
-                    context.startActivity(Intent.createChooser(send, "Share diagnostics"))
+                    coffee.crema.ui.shareText(context, CrashReporter.diagnostics(context), "Crema diagnostics", "Share diagnostics")
                 },
                 variant = CremaButtonVariant.Text,
                 label = "Share",

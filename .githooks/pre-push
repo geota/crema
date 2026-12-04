@@ -39,6 +39,10 @@ START_TS=$(date +%s)
 step "check-confirm-gates"
 scripts/check-confirm-gates.sh || fail "a typed confirm word outside the confirm adapters"
 
+# No file content in an Android share intent; one Android zip writer (#613; ci.yml web job).
+step "check-android-exports"
+scripts/check-android-exports.sh || fail "EXTRA_TEXT outside the text-share helper, or a second Android zip writer"
+
 # Hand-copied shell rules only go down (#652; ci.yml web job).
 step "mirror-ratchet"
 node scripts/mirror-ratchet.mjs || fail "a rule copied between the shells — move it into the core (or lower the baseline)"

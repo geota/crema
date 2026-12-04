@@ -2,6 +2,7 @@
   "cases": [
     {
       "expected": {
+        "openZip": null,
         "plan": {
           "chunkEntries": [],
           "format": "cremaLibrary",
@@ -31,6 +32,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": {
           "chunkEntries": [],
           "format": "cremaLibrary",
@@ -59,6 +61,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": {
           "chunkEntries": [],
           "format": "cremaLibrary",
@@ -78,6 +81,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": null,
         "refusal": {
           "code": "duplicateEntry",
@@ -94,6 +98,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": null,
         "refusal": {
           "code": "fullBackup",
@@ -110,6 +115,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": null,
         "refusal": {
           "code": "notAnArchive",
@@ -126,6 +132,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": {
           "chunkEntries": [
             "Beanconqueror_Beans_1.json",
@@ -158,6 +165,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": null,
         "refusal": {
           "code": "missingChunk",
@@ -175,6 +183,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": null,
         "refusal": {
           "code": "duplicateEntry",
@@ -192,6 +201,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": null,
         "refusal": {
           "code": "missingChunk",
@@ -209,6 +219,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": null,
         "refusal": {
           "code": "duplicateEntry",
@@ -226,6 +237,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": {
           "chunkEntries": [],
           "format": "beanconqueror",
@@ -247,6 +259,7 @@
     },
     {
       "expected": {
+        "openZip": null,
         "plan": null,
         "refusal": {
           "code": "notAnArchive",
@@ -260,6 +273,164 @@
         ]
       },
       "name": "two loose json files"
+    },
+    {
+      "expected": {
+        "openZip": null,
+        "plan": {
+          "chunkEntries": [],
+          "format": "cremaLibrary",
+          "imageEntries": [],
+          "mainEntry": "crema-beans.crema.jsonl",
+          "photoEntries": []
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "crema-beans.crema.jsonl"
+        ]
+      },
+      "name": "a pick: a bare older Android .jsonl"
+    },
+    {
+      "expected": {
+        "openZip": null,
+        "plan": {
+          "chunkEntries": [],
+          "format": "cremaLibrary",
+          "imageEntries": [],
+          "mainEntry": "beans.crema.jsonl",
+          "photoEntries": []
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "export.zip",
+          "beans.crema.jsonl"
+        ]
+      },
+      "name": "a pick: .jsonl beats .zip beats loose json"
+    },
+    {
+      "expected": {
+        "openZip": {
+          "entry": "export.zip",
+          "siblings": [
+            "photo_a.jpg",
+            "IMG_2.HEIC"
+          ]
+        },
+        "plan": null,
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "export.zip",
+          "photo_a.jpg",
+          "IMG_2.HEIC",
+          "notes.txt"
+        ]
+      },
+      "name": "a pick: a zip opens, with the photos beside it"
+    },
+    {
+      "expected": {
+        "openZip": null,
+        "plan": null,
+        "refusal": {
+          "code": "duplicateEntry",
+          "message": "Pick one archive, not 2 .zip files; nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "a.zip",
+          "b.zip"
+        ]
+      },
+      "name": "a pick: two zips"
+    },
+    {
+      "expected": {
+        "openZip": null,
+        "plan": null,
+        "refusal": {
+          "code": "duplicateEntry",
+          "message": "Pick one .jsonl file, not 2; nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "a.jsonl",
+          "b.jsonl"
+        ]
+      },
+      "name": "a pick: two loose .jsonl files"
+    },
+    {
+      "expected": {
+        "openZip": null,
+        "plan": {
+          "chunkEntries": [],
+          "format": "beanconqueror",
+          "imageEntries": [],
+          "mainEntry": "Beanconqueror.json",
+          "photoEntries": [
+            "photo_a.jpg",
+            "photo_b.png"
+          ]
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "photo_a.jpg",
+          "inner.zip"
+        ],
+        "zip": {
+          "siblings": [
+            "photo_a.jpg",
+            "photo_b.png",
+            "notes.txt"
+          ]
+        }
+      },
+      "name": "inside a zip: picked photos join the zip's, a nested zip isn't opened"
+    },
+    {
+      "expected": {
+        "openZip": null,
+        "plan": {
+          "chunkEntries": [],
+          "format": "cremaLibrary",
+          "imageEntries": [
+            {
+              "beanId": "bean:a",
+              "entry": "images/bean:a"
+            }
+          ],
+          "mainEntry": "crema.jsonl",
+          "photoEntries": []
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "crema.jsonl",
+          "images/bean:a"
+        ],
+        "zip": {
+          "siblings": [
+            "photo_x.jpg"
+          ]
+        }
+      },
+      "name": "inside a zip: a library ignores picked photos"
     }
   ],
   "fn": "archive_read_plan"

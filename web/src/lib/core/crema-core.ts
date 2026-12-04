@@ -59,6 +59,19 @@ export interface ArchiveReadPlan {
 	photoEntries: string[];
 }
 
+/**
+ * A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
+ * with them and `siblings`.
+ */
+export interface ArchiveZip {
+	entry: string;
+	/**
+	 * The image files picked beside the zip (Beanconqueror's "with photos"
+	 * export puts them next to it).
+	 */
+	siblings: string[];
+}
+
 /** Why an archive is refused. A refused archive applies nothing. */
 export enum ArchiveRefusalCode {
 	/** Neither a `crema.jsonl` nor a `Beanconqueror.json`. */
@@ -85,9 +98,10 @@ export interface ArchiveRefusal {
 	message: string;
 }
 
-/** [`archive_read_plan`]'s answer: a plan, or a refusal. */
+/** [`archive_read_plan`]'s answer: a plan, a zip to open, or a refusal. */
 export interface ArchiveRead {
 	plan?: ArchiveReadPlan;
+	openZip?: ArchiveZip;
 	refusal?: ArchiveRefusal;
 }
 

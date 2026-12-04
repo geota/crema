@@ -124,6 +124,14 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   already in Crema no longer takes updates from a Beanconqueror file: its
   record time there is when it was created. The rules are the core's, ready
   for Android (#612, #613).
+- **Bean library exports and imports on Android** — Beans › Export writes the
+  same two files as web, from the same core plans: "Crema library (.zip)"
+  with bags, roasters and photos (it was a `.crema.jsonl` without photos), and
+  "Beanconqueror (.zip)" with bags, roasters, every brew and the photos (it
+  had no brews and no photos). Import reads web's `.crema.zip` with its
+  photos, refuses a damaged or incomplete file whole, and adds only what isn't
+  here yet, as on web. Sharing a shot or a profile now sends a file, not text
+  in the share intent, so a long shot no longer fails to share (#612, #613).
 - **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
   Crema sent "tare and start" after every tare, which in Auto starts the
   scale's extraction on an empty cup. Now a Mini in Auto gets a plain tare,

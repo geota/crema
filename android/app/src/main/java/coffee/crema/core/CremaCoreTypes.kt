@@ -68,6 +68,16 @@ data class ArchiveReadPlan (
 	val photoEntries: List<String>
 )
 
+/// A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
+/// with them and `siblings`.
+@Serializable
+data class ArchiveZip (
+	val entry: String,
+	/// The image files picked beside the zip (Beanconqueror's "with photos"
+	/// export puts them next to it).
+	val siblings: List<String>
+)
+
 /// Why an archive is refused. A refused archive applies nothing.
 @Serializable
 enum class ArchiveRefusalCode(val string: String) {
@@ -104,10 +114,11 @@ data class ArchiveRefusal (
 	val message: String
 )
 
-/// [`archive_read_plan`]'s answer: a plan, or a refusal.
+/// [`archive_read_plan`]'s answer: a plan, a zip to open, or a refusal.
 @Serializable
 data class ArchiveRead (
 	val plan: ArchiveReadPlan? = null,
+	val openZip: ArchiveZip? = null,
 	val refusal: ArchiveRefusal? = null
 )
 

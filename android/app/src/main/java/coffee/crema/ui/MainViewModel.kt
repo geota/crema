@@ -1945,17 +1945,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Export a stored shot as JSON via the system share sheet. */
     fun exportShot(id: String) = library.exportShot(id)
 
-    /** Export the whole shot history as a JSON array — Settings → Sharing. */
-    fun exportAllShots() = library.exportAllShots()
+    /** The save picker's file name for the bean library in [format], or null when there's nothing to export. */
+    fun beansArchiveFileName(format: coffee.crema.core.ArchiveFormat): String? = library.beansArchiveFileName(format)
 
-    /** Export the bean library (beans + roasters) as JSON — Settings → Sharing. */
-    fun exportBeansLibrary() = library.exportBeansLibrary()
+    /** Write the bean library in [format] (the core's archive plan, #612, #613) to the picked [uri]. */
+    fun exportBeansArchive(uri: android.net.Uri, format: coffee.crema.core.ArchiveFormat) = library.exportBeansArchive(uri, format)
 
-    /** Bean library as Crema JSON (beans + roasters), or null when empty. */
-    fun beansLibraryJson(): String? = library.beansLibraryJson()
-
-    /** Library in Beanconqueror's format (via the core), or null when empty. */
-    fun beansBeanconquerorJson(): String? = library.beansBeanconquerorJson()
+    /** The bean library in [format] as zip bytes, or null after saying why. */
+    suspend fun beansArchiveBytes(format: coffee.crema.core.ArchiveFormat): ByteArray? = library.beansArchiveBytes(format)
 
     /** Shots as Crema JSON — all (ids null) or only the given ids — each read whole first (#310 P4a). */
     suspend fun shotsJson(ids: List<String>?): String? = library.shotsJson(ids)
