@@ -1018,6 +1018,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             override fun flowCalTryAgain() = bridge.flowCalTryAgain()
             override fun flowCalShotLineJson(shotId: String, profileId: String?) =
                 bridge.flowCalShotLineJson(shotId, profileId)
+            override fun retentionViewJson() = bridge.retentionViewJson()
+            override fun retentionUseDefaults() = bridge.retentionUseDefaults()
+            override fun retentionLearnAgain() = bridge.retentionLearnAgain()
+            override fun retentionShotSuffix(estimateModelShots: UInt?) = bridge.retentionShotSuffix(estimateModelShots)
         },
         deliver = { lane.deliver(it) },
         nameOf = { id -> _ui.value.profiles.firstOrNull { it.id == id }?.name ?: "a profile" },

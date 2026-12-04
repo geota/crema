@@ -172,6 +172,10 @@ data class StoredShot(
      *  `StoredShot.flow_multiplier`, #673): the last verified read-back
      *  before the shot. Null when unknown and on older shots; never uploaded. */
     override val flowMultiplier: Float? = null,
+    /** The weighed shots behind the learned retention that made
+     *  [estimatedYieldG] (core `StoredShot.estimate_model_shots`, #675):
+     *  "learned from 12 weighed shots". Null with the standard values. */
+    override val estimateModelShots: Int? = null,
     /**
      * Per-shot Visualizer privacy override — `"public" | "unlisted" |
      * "private"`, or null to inherit the Sharing default at upload/patch

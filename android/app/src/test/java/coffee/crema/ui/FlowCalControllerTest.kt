@@ -11,6 +11,8 @@ import coffee.crema.core.FlowCalProfileCopy
 import coffee.crema.core.FlowCalStatus
 import coffee.crema.core.FlowCalTone
 import coffee.crema.core.FlowCalView
+import coffee.crema.core.RetentionFit
+import coffee.crema.core.RetentionView
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -57,9 +59,28 @@ class FlowCalControllerTest {
         ),
     )
 
-    private class FakeCore(var views: List<FlowCalView>) : FlowCalController.Core {
+    private fun retention(
+        useDefaults: Boolean = false,
+        enabled: Boolean = true,
+        machine: FlowCalMachine = FlowCalMachine.Ready,
+    ) = RetentionView(
+        machine = machine, useDefaults = useDefaults,
+        fit = RetentionFit(baseG = 9.1f, shots = 12u, maeFit = 0.4f, maeDefault = 1.1f, adopted = !useDefaults),
+        baseInUseG = if (useDefaults) 6f else 9.1f,
+        row = if (useDefaults) "Using standard values: the puck and group hold 0.95 g per g of dose + 6 g."
+        else "Learned from 12 weighed shots: the puck and group hold 0.95 g per g of dose + 9.1 g.",
+        button = if (useDefaults) "Learn again" else "Use defaults",
+        buttonEnabled = enabled,
+        useDefaultsToast = "The weight estimate uses standard values again.",
+    )
+
+    private class FakeCore(
+        var views: List<FlowCalView>,
+        var retentions: List<RetentionView> = emptyList(),
+    ) : FlowCalController.Core {
         val calls = mutableListOf<String>()
         private var i = 0
+        private var r = 0
         private fun out(name: String): String { calls += name; return """{"events":[],"commands":[]}""" }
         override fun flowCalViewJson(): String = coreJson.encodeToString(FlowCalView.serializer(), views[minOf(i++, views.size - 1)])
         override fun flowCalSetSwitch(on: Boolean, nowMs: ULong) = out("switch:$on")
@@ -72,6 +93,13 @@ class FlowCalControllerTest {
         override fun flowCalTryAgain() = out("tryAgain")
         override fun flowCalShotLineJson(shotId: String, profileId: String?) =
             if (shotId == "s1") """{"suffix":" auto \u00b7 5th of 5. Set {name:a} to \u00d71.12"}""" else """{"suffix":""}"""
+        override fun retentionViewJson(): String =
+            if (retentions.isEmpty()) error("no view")
+            else coreJson.encodeToString(RetentionView.serializer(), retentions[minOf(r++, retentions.size - 1)])
+        override fun retentionUseDefaults() = out("useDefaults")
+        override fun retentionLearnAgain() = out("learnAgain")
+        override fun retentionShotSuffix(estimateModelShots: UInt?) =
+            estimateModelShots?.let { " \u00b7 learned from $it weighed shots" } ?: ""
     }
 
     private val delivered = mutableListOf<String>()
@@ -190,5 +218,64 @@ class FlowCalControllerTest {
         assertEquals(listOf("tryAgain", "resolve:false", "dismiss:a", "default:1.2"), core.calls)
         assertEquals(" auto \u00b7 5th of 5. Set D-Flow / Q to \u00d71.12", c.shotLine("s1", "a"))
         assertEquals("", c.shotLine("nope", null))
+    }
+
+    // ---- The weight estimate's model row (#675) ------------------------------
+
+    @Test
+    fun readsTheWeightEstimateRowWithTheView() {
+        val c = controller(FakeCore(listOf(view()), listOf(retention())))
+        c.refresh()
+        assertEquals("Use defaults", c.ui.value.retention?.button)
+        assertTrue(c.ui.value.retention!!.row.startsWith("Learned from 12 weighed shots"))
+    }
+
+    @Test
+    fun useDefaultsOffersAnUndoThatLearnsAgain() {
+        val core = FakeCore(listOf(view()), listOf(retention(), retention(useDefaults = true)))
+        val c = controller(core)
+        c.refresh()
+        c.useRetentionDefaults()
+        val offer = c.ui.value.undo!!
+        assertEquals("The weight estimate uses standard values again.", offer.message)
+        assertTrue(offer.learnAgain)
+        assertEquals("Learn again", c.ui.value.retention?.button)
+        c.learnRetentionAgain()
+        assertEquals(listOf("useDefaults", "learnAgain"), core.calls)
+    }
+
+    @Test
+    fun learnAgainOffersNoUndo() {
+        val core = FakeCore(listOf(view()), listOf(retention(useDefaults = true)))
+        val c = controller(core)
+        c.refresh()
+        c.learnRetentionAgain()
+        assertEquals(listOf("learnAgain"), core.calls)
+        assertNull(c.ui.value.undo)
+    }
+
+    @Test
+    fun aLockedRowDoesNothing() {
+        val core = FakeCore(
+            listOf(view(remote = true)),
+            listOf(retention(enabled = false, machine = FlowCalMachine.Remote)),
+        )
+        val c = controller(core)
+        c.refresh()
+        c.useRetentionDefaults()
+        c.learnRetentionAgain()
+        assertTrue(core.calls.isEmpty())
+        // And with no view yet, nothing either.
+        val none = FakeCore(listOf(view()))
+        controller(none).useRetentionDefaults()
+        assertTrue(none.calls.isEmpty())
+    }
+
+    @Test
+    fun theEstimateSuffixComesFromTheCore() {
+        val c = controller(FakeCore(listOf(view())))
+        assertEquals(" \u00b7 learned from 12 weighed shots", c.estimateSuffix(12))
+        assertEquals("", c.estimateSuffix(null))
+        assertEquals("", c.estimateSuffix(0))
     }
 }

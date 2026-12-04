@@ -9,7 +9,7 @@
  * profile lives here too, so the Brew chip, Settings and shot detail open the
  * one sheet.
  */
-import type { CoreOutput, Event, FlowCalProfileView, FlowCalView } from '#lib/core/crema-core.js';
+import type { CoreOutput, Event, FlowCalProfileView, FlowCalView, RetentionView } from '#lib/core/crema-core.js';
 import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { saveFlowCalibration, type FlowCalibrationCore } from '#lib/state/flow-calibration-store.js';
@@ -27,6 +27,10 @@ export interface FlowCalCore extends FlowCalibrationCore {
 	flowCalDismissSuggestion(profileId: string): Promise<CoreOutput>;
 	flowCalTryAgain(): Promise<CoreOutput>;
 	flowCalShotLine(shotId: string, profileId: string | null): Promise<string>;
+	retentionView(): Promise<RetentionView>;
+	retentionUseDefaults(): Promise<CoreOutput>;
+	retentionLearnAgain(): Promise<CoreOutput>;
+	retentionShotSuffix(estimateModelShots: number | null): Promise<string>;
 }
 
 /** What the store needs from the app. */
@@ -54,6 +58,8 @@ const REFRESH_ON: ReadonlySet<Event['type']> = new Set([
 export class FlowCalStore {
 	/** The core's latest view, `null` before the first read. */
 	view = $state<FlowCalView | null>(null);
+	/** The weight estimate's model row (#675), `null` before the first read. */
+	retention = $state<RetentionView | null>(null);
 	/** The profile whose sheet is open, or `null`. */
 	sheetProfileId = $state<string | null>(null);
 	private host: FlowCalHost | null = null;
@@ -75,6 +81,11 @@ export class FlowCalStore {
 			return;
 		}
 		this.announceAutoChanges(before, this.view);
+		try {
+			this.retention = await host.core.retentionView();
+		} catch {
+			// The row keeps its last state.
+		}
 	}
 
 	/** A core event: refresh on the ones that can move the view, and save the
@@ -209,6 +220,43 @@ export class FlowCalStore {
 	/** Try a write that didn't take again. */
 	async tryAgain(): Promise<void> {
 		await this.run((core) => core.flowCalTryAgain());
+	}
+
+	/** Run a retention action's output, then read the views again. */
+	private async runRetention(action: (core: FlowCalCore) => Promise<CoreOutput>): Promise<boolean> {
+		const host = this.host;
+		if (!host || !this.retention?.buttonEnabled) return false;
+		try {
+			host.apply(await action(host.core));
+		} catch {
+			return false;
+		}
+		await this.refresh();
+		return true;
+	}
+
+	/** "Use defaults" (#675): the estimate takes the standard values and
+	 *  stops learning; the toast's Undo learns again. */
+	async useRetentionDefaults(): Promise<void> {
+		const toastText = this.retention?.useDefaultsToast;
+		if (await this.runRetention((core) => core.retentionUseDefaults())) {
+			if (toastText) toast.action(toastText, 'Undo', () => void this.learnRetentionAgain());
+		}
+	}
+
+	/** "Learn again" (#675), and Undo of "Use defaults". */
+	async learnRetentionAgain(): Promise<void> {
+		await this.runRetention((core) => core.retentionLearnAgain());
+	}
+
+	/** What a stored shot's estimate line adds for its model (#675). */
+	async estimateSuffix(estimateModelShots: number | null | undefined): Promise<string> {
+		if (estimateModelShots == null) return '';
+		try {
+			return (await this.host?.core.retentionShotSuffix(estimateModelShots)) ?? '';
+		} catch {
+			return '';
+		}
 	}
 
 	/**
