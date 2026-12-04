@@ -654,6 +654,8 @@ mod tests {
             weight,
         };
         let profile = Profile {
+            yield_mode: crate::yield_target::YieldMode::Grams,
+            target_ratio: 0.0,
             id: String::new(),
             title: "Soup".to_owned(),
             notes: String::new(),

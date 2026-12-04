@@ -73,6 +73,14 @@ pub struct ShotMetadata {
     /// `workflow.context.drinkerName`; Visualizer has no field for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drinker: Option<String>,
+    /// How the shot's yield target was held (#658): stamped only for a ratio
+    /// target (absent = grams), so a grams shot's JSON is unchanged. The
+    /// target itself is always grams ([`StoredShot::yield_target`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_mode: Option<crate::yield_target::YieldMode>,
+    /// The ratio (1:x) the yield target came from, in ratio mode only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_ratio: Option<f32>,
 }
 
 impl ShotMetadata {
@@ -815,6 +823,8 @@ mod tests {
         let shot = StoredShot::new(1_700_000_000_000, sample_record())
             .with_stop_reason(StopReason::Weight)
             .with_metadata(ShotMetadata {
+                yield_mode: None,
+                target_ratio: None,
                 dose: Some(18.0),
                 yield_out: Some(40.5),
                 beans: Some("washed Ethiopia".to_owned()),

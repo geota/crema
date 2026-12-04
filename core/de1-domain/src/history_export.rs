@@ -802,6 +802,8 @@ mod tests {
         };
         let mut shot = StoredShot::new(1_710_510_622_000, record);
         shot.metadata = ShotMetadata {
+            yield_mode: None,
+            target_ratio: None,
             dose: Some(18.0),
             yield_out: Some(36.0),
             beans: Some("Banibeans · Ethiopia Yirgacheffe".to_string()),
@@ -1454,6 +1456,8 @@ mod tests {
     fn profile_slot_survives_when_a_profile_is_present() {
         let mut shot = fixture();
         let profile = Profile {
+            yield_mode: crate::yield_target::YieldMode::Grams,
+            target_ratio: 0.0,
             id: String::new(),
             title: "Best Practice".to_string(),
             notes: "test".to_string(),

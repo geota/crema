@@ -35,6 +35,7 @@ use crate::crema_profile::{CremaProfile, ProfileSegment};
 use crate::profile_bounds::{
     MAX_FRAME_SECONDS, MAX_TEMPERATURE_C, MIN_BREW_TEMPERATURE_C, MIN_TEMPERATURE_C,
 };
+use crate::yield_target::{YieldMode, YieldTarget, resolve_yield_g};
 use typeshare::typeshare;
 
 /// Two override values closer than this are the same value (half the 0.1
@@ -72,6 +73,12 @@ pub struct BrewOverrides {
     /// segments ([`preinfusion_seconds`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preinf: Option<f32>,
+    /// Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
+    /// so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
+    /// one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
+    /// and a JSON with both keeps the yield ([`normalize_brew_overrides`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f32>,
 }
 
 impl BrewOverrides {
@@ -82,7 +89,53 @@ impl BrewOverrides {
             && self.yield_g.is_none()
             && self.brew_temp.is_none()
             && self.preinf.is_none()
+            && self.ratio.is_none()
     }
+
+    /// The yield target these overrides set, if any: the yield in grams, else
+    /// the ratio (a JSON with both keeps the yield).
+    #[must_use]
+    pub fn yield_target(&self) -> Option<YieldTarget> {
+        self.yield_g
+            .map(YieldTarget::Grams)
+            .or(self.ratio.map(YieldTarget::Ratio))
+    }
+}
+
+/// `qc` with the yield override set to `g` grams (`None` clears it), and the
+/// ratio override cleared: one yield target at a time.
+#[must_use]
+pub fn set_yield_override(qc: &BrewOverrides, g: Option<f32>) -> BrewOverrides {
+    BrewOverrides {
+        yield_g: g,
+        ratio: None,
+        ..*qc
+    }
+}
+
+/// `qc` with the ratio override set to `x` (1:x; `None` clears it), and the
+/// yield override cleared: one yield target at a time.
+#[must_use]
+pub fn set_ratio_override(qc: &BrewOverrides, x: Option<f32>) -> BrewOverrides {
+    BrewOverrides {
+        ratio: x,
+        yield_g: None,
+        ..*qc
+    }
+}
+
+/// The yield a profile and its (normalized) overrides resolve to, grams: the
+/// override's target, else the profile's own, at the override's dose, else
+/// the profile's; the profile's `yield_out` when a ratio has no dose
+/// ([`resolve_yield_g`]). `dose_lock` replaces the dose (a running shot's,
+/// frozen at its start).
+#[must_use]
+pub fn resolved_yield_g(profile: &CremaProfile, qc: &BrewOverrides, dose_lock: Option<f32>) -> f32 {
+    let target = qc
+        .yield_target()
+        .unwrap_or_else(|| profile.own_yield_target());
+    let dose = dose_lock.or(qc.dose).unwrap_or(profile.dose);
+    resolve_yield_g(target, Some(dose), profile.yield_out)
 }
 
 /// The brew-temperature dial's range for one profile, °C (inclusive).
@@ -272,13 +325,23 @@ pub fn normalize_brew_overrides(profile: &CremaProfile, qc: &BrewOverrides) -> B
                 yield_range.clamp_or(y, y)
             }
         })
-        .filter(|y| !same(*y, profile.yield_out));
+        // Equal to a grams profile's own yield: no change. A ratio profile's
+        // yield follows the dose, so a fixed yield there is a change.
+        .filter(|y| !(profile.yield_mode.is_grams() && same(*y, profile.yield_out)));
+    // A ratio: finite and positive; equal to a ratio profile's own, no change.
+    // Never with a yield: a JSON with both keeps the yield.
+    let ratio = qc
+        .ratio
+        .filter(|_| qc.yield_g.is_none_or(|y| !y.is_finite()))
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .filter(|r| !(profile.yield_mode == YieldMode::Ratio && same(*r, profile.target_ratio)));
 
     BrewOverrides {
         dose,
         yield_g,
         brew_temp,
         preinf,
+        ratio,
     }
 }
 
@@ -335,8 +398,23 @@ pub fn effective_crema_profile(profile: &CremaProfile, qc: &BrewOverrides) -> Cr
     if let Some(dose) = qc.dose {
         effective.dose = dose;
     }
-    if let Some(yield_g) = qc.yield_g {
-        effective.yield_out = yield_g;
+    // The yield in grams (#658): the override's, else the profile's own,
+    // resolved at the effective dose; the mode that set it rides along for
+    // the shot record. A grams profile with no yield override is untouched,
+    // so its bytes match the saved profile's.
+    let target = qc
+        .yield_target()
+        .unwrap_or_else(|| profile.own_yield_target());
+    effective.yield_out = resolved_yield_g(profile, &qc, None);
+    match target {
+        YieldTarget::Grams(_) => {
+            effective.yield_mode = YieldMode::Grams;
+            effective.target_ratio = 0.0;
+        }
+        YieldTarget::Ratio(r) => {
+            effective.yield_mode = YieldMode::Ratio;
+            effective.target_ratio = r;
+        }
     }
     effective
 }
@@ -831,6 +909,7 @@ mod tests {
     fn f6_5_overrides_at_the_anchor_are_cleared() {
         let p = declining();
         let at_anchor = BrewOverrides {
+            ratio: None,
             dose: Some(p.dose),
             yield_g: Some(p.yield_out + 0.01),
             brew_temp: Some(94.0),
@@ -848,6 +927,7 @@ mod tests {
         );
         // Non-finite values are no override either.
         let junk = BrewOverrides {
+            ratio: None,
             dose: Some(f32::NAN),
             yield_g: Some(-1.0),
             brew_temp: Some(f32::INFINITY),
@@ -999,5 +1079,140 @@ mod tests {
         // The default 8 s pre-infusion lives on the first segment only.
         assert!(close(preinfusion_seconds(&p), 8.0));
         assert!(close(default_segments()[0].time, 8.0));
+    }
+
+    // ── The yield in grams or as a ratio (#658) ──────────────────────────────
+
+    fn ratio_profile(dose: f32, ratio: f32) -> CremaProfile {
+        CremaProfile {
+            dose,
+            yield_mode: YieldMode::Ratio,
+            target_ratio: ratio,
+            ..blank_profile(&BrewDefaults::default())
+        }
+        .with_ratio_yield()
+    }
+
+    #[test]
+    fn overrides_with_yield_and_ratio_keep_yield() {
+        let p = blank_profile(&BrewDefaults::default());
+        let qc: BrewOverrides = serde_json::from_str(r#"{"yield":40,"ratio":2.5}"#).unwrap();
+        let n = normalize_brew_overrides(&p, &qc);
+        assert_eq!((n.yield_g, n.ratio), (Some(40.0), None));
+        assert!(close(effective_crema_profile(&p, &qc).yield_out, 40.0));
+    }
+
+    #[test]
+    fn set_ratio_override_clears_yield() {
+        let qc = BrewOverrides {
+            dose: Some(19.0),
+            yield_g: Some(40.0),
+            ..BrewOverrides::default()
+        };
+        let r = set_ratio_override(&qc, Some(2.2));
+        assert_eq!((r.yield_g, r.ratio, r.dose), (None, Some(2.2), Some(19.0)));
+        let y = set_yield_override(&r, Some(41.0));
+        assert_eq!((y.yield_g, y.ratio, y.dose), (Some(41.0), None, Some(19.0)));
+        assert!(!set_ratio_override(&r, None).is_empty(), "the dose stays");
+    }
+
+    #[test]
+    fn a_ratio_override_resolves_at_the_override_dose() {
+        let p = blank_profile(&BrewDefaults::default());
+        let qc = BrewOverrides {
+            dose: Some(18.6),
+            ratio: Some(2.0),
+            ..BrewOverrides::default()
+        };
+        let e = effective_crema_profile(&p, &qc);
+        assert!(close(e.yield_out, 37.2));
+        assert_eq!((e.yield_mode, e.target_ratio), (YieldMode::Ratio, 2.0));
+        // Without a dose override, the profile's dose.
+        let e = effective_crema_profile(
+            &p,
+            &set_ratio_override(&BrewOverrides::default(), Some(2.5)),
+        );
+        assert!(close(e.yield_out, p.dose * 2.5));
+    }
+
+    #[test]
+    fn a_ratio_profile_follows_the_dose_and_a_grams_override_fixes_it() {
+        let p = ratio_profile(18.0, 2.0);
+        assert!(close(
+            effective_crema_profile(&p, &BrewOverrides::default()).yield_out,
+            36.0
+        ));
+        let dose = BrewOverrides {
+            dose: Some(20.0),
+            ..BrewOverrides::default()
+        };
+        assert!(close(effective_crema_profile(&p, &dose).yield_out, 40.0));
+        // A grams override equal to the ratio profile's yield is still a change:
+        // it stops the yield following the dose.
+        let fixed = BrewOverrides {
+            dose: Some(20.0),
+            yield_g: Some(36.0),
+            ..BrewOverrides::default()
+        };
+        let e = effective_crema_profile(&p, &fixed);
+        assert!(close(e.yield_out, 36.0));
+        assert_eq!(e.yield_mode, YieldMode::Grams);
+    }
+
+    #[test]
+    fn a_bad_or_unchanged_ratio_is_dropped() {
+        let p = ratio_profile(18.0, 2.0);
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let qc = set_ratio_override(&BrewOverrides::default(), Some(bad));
+            assert_eq!(normalize_brew_overrides(&p, &qc).ratio, None, "{bad}");
+        }
+        let same = set_ratio_override(&BrewOverrides::default(), Some(2.02));
+        assert_eq!(
+            normalize_brew_overrides(&p, &same).ratio,
+            None,
+            "the profile's own ratio"
+        );
+        // On a grams profile, any ratio is a change.
+        let g = blank_profile(&BrewDefaults::default());
+        assert_eq!(normalize_brew_overrides(&g, &same).ratio, Some(2.02));
+    }
+
+    #[test]
+    fn a_grams_profile_effective_bytes_are_unchanged() {
+        let p = blank_profile(&BrewDefaults::default());
+        let e = effective_crema_profile(&p, &BrewOverrides::default());
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(
+            !json.contains("yieldMode") && !json.contains("targetRatio"),
+            "{json}"
+        );
+        assert_eq!(e, with_derived_brew_temp(p));
+    }
+
+    #[test]
+    fn a_ratio_target_never_resolves_below_dose_times_ratio() {
+        // The stop target the shot gets is never short of the dose × ratio the
+        // user set, across the Quick Controls ranges (up to the 150 g top).
+        let top = crate::bounds::quick_control_bounds().override_yield_g.max;
+        let p = blank_profile(&BrewDefaults::default());
+        let mut dose = 5.0_f32;
+        while dose <= 30.0 {
+            let mut ratio = 1.0_f32;
+            while ratio <= 5.0 {
+                let qc = BrewOverrides {
+                    dose: Some(dose),
+                    ratio: Some(ratio),
+                    ..BrewOverrides::default()
+                };
+                let got = resolved_yield_g(&p, &normalize_brew_overrides(&p, &qc), None);
+                let want = (dose * ratio).min(top);
+                assert!(
+                    got >= want - 1e-3,
+                    "{dose} g × {ratio} = {want}, resolved {got}"
+                );
+                ratio += 0.1;
+            }
+            dose += 0.1;
+        }
     }
 }

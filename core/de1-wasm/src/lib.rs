@@ -911,6 +911,16 @@ pub fn new_bag_grind_row_json(input_json: &str) -> Result<String, String> {
 ///
 /// # Errors
 /// Throws on malformed input, or one without `origin` or `lock`.
+/// The yield target in grams (#658): `{ target: { mode, value }, doseG?,
+/// fallbackG }` in, `{ yieldG }` out. See `de1_domain::resolve_yield_g`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = resolveYieldGJson)]
+pub fn resolve_yield_g_json(input_json: &str) -> Result<String, String> {
+    de1_domain::resolve_yield_g_json(input_json)
+}
+
 #[wasm_bindgen(js_name = saveLoadPlanJson)]
 pub fn save_load_plan_json(input_json: &str) -> Result<String, String> {
     de1_domain::save_load_plan_json(input_json)

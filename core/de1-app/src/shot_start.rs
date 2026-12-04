@@ -512,10 +512,15 @@ impl CremaCore {
     /// stop-at-weight precedence, `effective_target_weight`).
     fn stops_on_weight(&self, profile: &CremaProfile, qc: &BrewOverrides) -> bool {
         let positive = |g: f32| g.is_finite() && g > 0.0;
-        let target = qc
-            .yield_g
-            .filter(|g| positive(*g))
-            .or_else(|| Some(profile.yield_out).filter(|g| positive(*g)));
+        // A dialled yield of 0 falls back to the profile's own target (or a
+        // ratio dialled instead), a ratio resolved at the dose (#658).
+        let target = qc.yield_g.filter(|g| positive(*g)).or_else(|| {
+            let rest = BrewOverrides {
+                yield_g: None,
+                ..*qc
+            };
+            Some(de1_domain::resolved_yield_g(profile, &rest, None)).filter(|g| positive(*g))
+        });
         self.stop_on_weight && !self.weight_target_disabled && target.is_some()
     }
 

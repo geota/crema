@@ -22,6 +22,13 @@ use crate::profile::{
     TempSensor, Transition,
 };
 use crate::profile_roast::roast_from_profile;
+use crate::yield_target::{YieldMode, YieldTarget, resolve_yield_g};
+
+/// A serde `skip_serializing_if`: 0 is "none".
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(crate) fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
 
 /// Roast level a recipe is tuned for — a Profiles-page library filter facet
 /// (Light / Med / Dark). Recipe-suitability metadata, **not** bean identity
@@ -144,8 +151,19 @@ pub struct CremaProfile {
     pub last_used: Option<String>,
     /// Dose target, grams.
     pub dose: f32,
-    /// Yield target, grams (round-trips as the wire `target_weight`).
+    /// Yield target, grams (round-trips as the wire `target_weight`). In
+    /// ratio mode it is kept equal to `dose × target_ratio` ([`to_wire`]
+    /// writes the resolved grams), so de1app, Visualizer and older Cremas read
+    /// a sensible gram target.
     pub yield_out: f32,
+    /// How the profile holds its yield (#658): grams (the default, and every
+    /// built-in and new custom profile) or dose × [`target_ratio`](Self::target_ratio).
+    /// Left out of a grams profile's JSON, so its bytes don't change.
+    #[serde(default, skip_serializing_if = "YieldMode::is_grams")]
+    pub yield_mode: YieldMode,
+    /// The ratio (the `x` of 1:x) in ratio mode; 0 = none. Left out when 0.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub target_ratio: f32,
     /// Brew temperature, °C — the first step's temperature, kept derived by
     /// the core ([`crate::with_derived_brew_temp`]); per-segment temps are the
     /// real control, and a change to it shifts every step
@@ -185,6 +203,34 @@ pub struct CremaProfile {
     /// Target tank temperature, °C (0 = no override).
     #[serde(default)]
     pub tank_temperature_c: f32,
+}
+
+impl CremaProfile {
+    /// The profile's own yield target (no Quick Controls): `Grams(yield_out)`,
+    /// or `Ratio(target_ratio)` in ratio mode.
+    #[must_use]
+    pub fn own_yield_target(&self) -> YieldTarget {
+        match self.yield_mode {
+            YieldMode::Grams => YieldTarget::Grams(self.yield_out),
+            YieldMode::Ratio => YieldTarget::Ratio(self.target_ratio),
+        }
+    }
+
+    /// The profile's own yield in grams: `yield_out`, or in ratio mode
+    /// `dose × target_ratio` ([`resolve_yield_g`], `yield_out` when that
+    /// can't be worked out).
+    #[must_use]
+    pub fn own_yield_g(&self) -> f32 {
+        resolve_yield_g(self.own_yield_target(), Some(self.dose), self.yield_out)
+    }
+
+    /// The profile with `yield_out` set to [`own_yield_g`](Self::own_yield_g):
+    /// kept equal to dose × ratio in ratio mode, unchanged in grams mode.
+    #[must_use]
+    pub fn with_ratio_yield(mut self) -> CremaProfile {
+        self.yield_out = self.own_yield_g();
+        self
+    }
 }
 
 /// Serde default for [`CremaProfile::auto_tare`] — matches the core's own
@@ -369,12 +415,15 @@ pub fn from_wire(profile: &Profile) -> CremaProfile {
         } else {
             18.0
         },
-        // The DE1 `target_weight`, falling back to a neutral 36 g.
+        // The DE1 `target_weight`, falling back to a neutral 36 g; in ratio
+        // mode the resolved dose × ratio (below).
         yield_out: if profile.target_weight > 0.0 {
             profile.target_weight
         } else {
             36.0
         },
+        yield_mode: profile.yield_mode,
+        target_ratio: profile.target_ratio,
         // The first step's temperature — the anchor a brew-temp change is
         // measured from ([`crate::brew_temp_anchor`]).
         brew_temp: profile
@@ -392,6 +441,7 @@ pub fn from_wire(profile: &Profile) -> CremaProfile {
         beverage_type: profile.beverage_type,
         tank_temperature_c: profile.tank_temperature,
     }
+    .with_ratio_yield()
 }
 
 /// Map a library [`CremaProfile`] back into a wire [`Profile`] — used before
@@ -415,8 +465,15 @@ pub fn to_wire(p: &CremaProfile) -> Profile {
         minimum_pressure: 0.0,
         maximum_flow: 0.0,
         max_total_volume_ml: p.max_total_volume_ml,
-        target_weight: p.yield_out,
+        // The resolved grams in ratio mode: other apps read only this.
+        target_weight: p.own_yield_g(),
         dose: p.dose,
+        yield_mode: p.yield_mode,
+        target_ratio: if p.yield_mode.is_grams() {
+            0.0
+        } else {
+            p.target_ratio
+        },
         author: p.author.clone(),
         beverage_type: p.beverage_type,
         tank_temperature: p.tank_temperature_c,
@@ -517,6 +574,9 @@ pub fn blank_profile(defaults: &BrewDefaults) -> CremaProfile {
         last_used: None,
         dose: defaults.dose_g,
         yield_out: defaults.dose_g * defaults.ratio,
+        // New custom profiles are grams (decision A2).
+        yield_mode: YieldMode::Grams,
+        target_ratio: 0.0,
         brew_temp: defaults.brew_temp_c,
         stop_on_weight: true,
         auto_tare: true,
@@ -654,6 +714,8 @@ mod tests {
 
     fn wire_profile(steps: Vec<ProfileStep>) -> Profile {
         Profile {
+            yield_mode: crate::yield_target::YieldMode::Grams,
+            target_ratio: 0.0,
             id: "test-id".to_string(),
             title: "Test".to_string(),
             notes: String::new(),
@@ -920,6 +982,66 @@ mod tests {
         assert!(
             crema_profile_to_wire_json(&nulled).is_ok(),
             "a profile with an explicit null beverageType must still convert"
+        );
+    }
+
+    // ── The yield mode on the wire (#658) ────────────────────────────────────
+
+    #[test]
+    fn ratio_profile_round_trips_through_wire() {
+        let p = CremaProfile {
+            dose: 18.6,
+            yield_out: 30.0, // stale: the wire carries the resolved grams
+            yield_mode: YieldMode::Ratio,
+            target_ratio: 2.0,
+            ..blank_profile(&BrewDefaults::default())
+        };
+        let wire = to_wire(&p);
+        assert!(
+            close(wire.target_weight, 37.2),
+            "other apps read the resolved grams"
+        );
+        assert_eq!(
+            (wire.yield_mode, wire.target_ratio),
+            (YieldMode::Ratio, 2.0)
+        );
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(
+            json.contains(r#""yield_mode":"ratio""#) && json.contains(r#""target_ratio":2.0"#),
+            "{json}"
+        );
+        let back = from_wire(&serde_json::from_str(&json).unwrap());
+        assert_eq!(
+            (back.yield_mode, back.target_ratio),
+            (YieldMode::Ratio, 2.0)
+        );
+        assert!(close(back.dose, 18.6));
+        assert!(close(back.yield_out, 37.2));
+    }
+
+    #[test]
+    fn old_profile_json_reads_as_grams() {
+        let wire = to_wire(&blank_profile(&BrewDefaults::default()));
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(
+            !json.contains("yield_mode") && !json.contains("target_ratio"),
+            "a grams profile's bytes don't change: {json}"
+        );
+        let back = from_wire(&serde_json::from_str(&json).unwrap());
+        assert_eq!(
+            (back.yield_mode, back.target_ratio),
+            (YieldMode::Grams, 0.0)
+        );
+        // A library CremaProfile JSON from before the fields.
+        let lib = serde_json::to_value(blank_profile(&BrewDefaults::default())).unwrap();
+        assert!(lib.get("yieldMode").is_none() && lib.get("targetRatio").is_none());
+        let read: CremaProfile = serde_json::from_value(lib).unwrap();
+        assert_eq!(read.yield_mode, YieldMode::Grams);
+        // Every built-in is grams.
+        assert!(
+            crate::builtin::builtin_profiles()
+                .iter()
+                .all(|p| from_wire(p).yield_mode == YieldMode::Grams)
         );
     }
 }

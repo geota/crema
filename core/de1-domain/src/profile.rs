@@ -295,6 +295,18 @@ pub struct Profile {
     /// (e.g. the embedded `builtin.json`) still deserialize.
     #[serde(default)]
     pub dose: f32,
+    /// How the yield is held (#658): grams (the default) or
+    /// `dose × target_ratio`. Crema-only: left out of a grams profile's JSON,
+    /// and other apps read [`target_weight`](Self::target_weight), which is
+    /// kept at the resolved grams.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::yield_target::YieldMode::is_grams"
+    )]
+    pub yield_mode: crate::yield_target::YieldMode,
+    /// The ratio (the `x` of 1:x) in ratio mode; 0 = none, and left out.
+    #[serde(default, skip_serializing_if = "crate::crema_profile::is_zero_f32")]
+    pub target_ratio: f32,
     /// Profile author / creator. Free text, optional.
     ///
     /// Matches reaprime's `Profile.author` + the community v2 JSON
@@ -580,6 +592,8 @@ mod tests {
     /// A profile wrapping the given steps.
     fn profile(steps: Vec<ProfileStep>) -> Profile {
         Profile {
+            yield_mode: crate::yield_target::YieldMode::Grams,
+            target_ratio: 0.0,
             id: String::new(),
             title: "Test".to_string(),
             notes: String::new(),

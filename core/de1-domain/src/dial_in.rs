@@ -201,6 +201,7 @@ pub fn dial_in_from_shot(shot: &DialInShot, live: &DialInContext) -> DialInPlan 
         .filter(|g| !g.is_empty())
         .map(str::to_owned);
     let overrides = BrewOverrides {
+        ratio: None,
         dose: shot.dose.filter(|v| v.is_finite() && *v > 0.0),
         yield_g: shot.yield_target.filter(|v| v.is_finite() && *v > 0.0),
         brew_temp: shot.brew_temp.filter(|v| v.is_finite() && *v > 0.0),

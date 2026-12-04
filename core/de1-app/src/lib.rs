@@ -65,6 +65,8 @@ mod stop_control;
 mod sweep;
 #[cfg(test)]
 mod unknown_substate_tests;
+#[cfg(test)]
+mod yield_mode_tests;
 
 pub use calibration_guard::CalibrationRefusal;
 pub use de1_device::{DeviceKind, DeviceMatch, ScanFilters};
@@ -512,10 +514,18 @@ struct PostShotSettle {
     beverage_type: BeverageType,
 }
 
-/// A profile's target yield with its Quick Controls: the dialled yield, else
-/// its own; 0 is none.
-fn target_yield(profile: &CremaProfile, qc: &BrewOverrides) -> Option<f32> {
-    Some(qc.yield_g.unwrap_or(profile.yield_out)).filter(|g| g.is_finite() && *g > 0.0)
+/// A profile's target yield with its Quick Controls, in grams: the dialled
+/// yield or ratio, else its own, resolved at the dose (#658,
+/// `de1_domain::resolved_yield_g`); 0 is none. `dose_lock` is a running
+/// shot's dose, frozen at its start, so a dose change during the shot never
+/// moves its stop target (a yield or ratio change does, as a yield change
+/// always has).
+pub(crate) fn target_yield(
+    profile: &CremaProfile,
+    qc: &BrewOverrides,
+    dose_lock: Option<f32>,
+) -> Option<f32> {
+    Some(de1_domain::resolved_yield_g(profile, qc, dose_lock)).filter(|g| g.is_finite() && *g > 0.0)
 }
 
 /// Hard cap on the post-stop drip settle (reaprime uses ≤4 s, despresso ≤2 s).
@@ -934,6 +944,10 @@ pub struct CremaCore {
     /// waits for the shot's end (REVIEW-401 S1). `None` when the targets
     /// follow the desired profile.
     target_hold: Option<profile_sync::TargetHold>,
+    /// The running shot's dose, frozen at `ShotEvent::Started` (Crema's start
+    /// or the group head's): a ratio yield (#658) resolves this shot's stop
+    /// target from it. `None` between shots.
+    shot_dose_lock: Option<f32>,
     /// The profile and Quick Controls the DE1 held when the current shot
     /// started (F10) — snapshotted at `ShotStarted` from the profile sync,
     /// `None` when the DE1 holds a profile the core didn't push.
@@ -1387,6 +1401,7 @@ impl CremaCore {
             shot_metrics: ShotMetricsAccumulator::default(),
             post_shot_settle: None,
             target_hold: None,
+            shot_dose_lock: None,
             shot_as_run: None,
             shot_selections: ShotSelections::default(),
             shot_selections_at_start: None,
@@ -1767,14 +1782,14 @@ impl CremaCore {
     /// [`effective_stop_targets`](Self::effective_stop_targets).
     fn effective_target_weight(&self) -> Option<f32> {
         let (profile, qc) = self.target_source()?;
-        target_yield(profile, qc)
+        target_yield(profile, qc, self.shot_dose_lock)
     }
 
     /// The desired profile's target yield: the hot-water ratio's basis, for
     /// the next pour, so a pick mid-shot moves it at once.
     pub(crate) fn desired_target_yield(&self) -> Option<f32> {
         let (profile, qc) = self.profile_sync.desired_profile()?;
-        target_yield(profile, qc)
+        target_yield(profile, qc, None)
     }
 
     /// The desired profile's volume limit (SAV), ml. 0 is no limit.
@@ -6767,6 +6782,9 @@ impl CremaCore {
                     self.finalize_shot_completed(settle, now, out);
                 }
                 self.shot_started = Some(now);
+                // This shot's dose (#658): a ratio yield's stop target follows
+                // it, and a dose change during the shot doesn't move it.
+                self.shot_dose_lock = self.shot_dose_g().filter(|d| d.is_finite() && *d > 0.0);
                 // What this shot runs (F10): the profile the DE1 holds, if the
                 // core pushed it on this connection.
                 self.shot_as_run =
@@ -6915,6 +6933,7 @@ impl CremaCore {
             }
             ShotEvent::Completed(record) => {
                 self.shot_started = None;
+                self.shot_dose_lock = None;
                 self.flow_started = None;
                 self.schedule_on_shot_ended(now);
                 // Read BEFORE the reset two lines down: did this shot have a
@@ -13671,6 +13690,8 @@ mod tests {
 
         fn profile(title: &str, steps: Vec<ProfileStep>) -> Profile {
             Profile {
+                yield_mode: de1_domain::YieldMode::Grams,
+                target_ratio: 0.0,
                 id: String::new(),
                 title: title.to_string(),
                 notes: String::new(),
@@ -15596,6 +15617,47 @@ mod tests {
                     assert_eq!(shot.yield_target, Some(41.0));
                 }
 
+                /// #658: a ratio target is recorded as the grams it resolved
+                /// to, with its mode and ratio beside them.
+                #[test]
+                fn stored_shot_records_yield_mode_and_ratio() {
+                    let mut p = library("Daily");
+                    p.dose = 18.0;
+                    let mut core = connected();
+                    let overrides = BrewOverrides {
+                        dose: Some(18.6),
+                        ratio: Some(2.0),
+                        ..BrewOverrides::default()
+                    };
+                    let _ = desire(&mut core, &p, &overrides, 0);
+                    let first = sweep(&mut core, 0);
+                    let _ = ack_every_frame(&mut core, &first.commands, 1);
+                    pour(&mut core, 1_000);
+                    let shot = core.take_stored_shot(ctx()).expect("a shot");
+                    assert_eq!(shot.yield_target, Some(37.2), "the resolved grams");
+                    assert_eq!(shot.metadata.yield_mode, Some(de1_domain::YieldMode::Ratio));
+                    assert_eq!(shot.metadata.target_ratio, Some(2.0));
+                }
+
+                /// #658: a grams shot's record carries neither field.
+                #[test]
+                fn a_grams_shot_records_no_yield_mode() {
+                    let p = library("Daily");
+                    let mut core = connected();
+                    let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                    let first = sweep(&mut core, 0);
+                    let _ = ack_every_frame(&mut core, &first.commands, 1);
+                    pour(&mut core, 1_000);
+                    let shot = core.take_stored_shot(ctx()).expect("a shot");
+                    assert_eq!(shot.metadata.yield_mode, None);
+                    assert_eq!(shot.metadata.target_ratio, None);
+                    let json = serde_json::to_string(&shot).unwrap();
+                    assert!(
+                        !json.contains("yieldMode") && !json.contains("targetRatio"),
+                        "{json}"
+                    );
+                }
+
                 /// The connected grinder's grind before a shot is stamped on
                 /// it, with its speed (SPEC grinder-ble §4.2), end to end.
                 #[test]
@@ -15990,6 +16052,8 @@ mod tests {
                 })
                 .collect();
             Profile {
+                yield_mode: de1_domain::YieldMode::Grams,
+                target_ratio: 0.0,
                 id: String::new(),
                 title: "Weights".to_string(),
                 notes: String::new(),

@@ -1108,6 +1108,8 @@ fn finish_profile(
     let dose = dose.max(0.0);
 
     Ok(Profile {
+        yield_mode: crate::yield_target::YieldMode::Grams,
+        target_ratio: 0.0,
         // Imported profiles carry no ID — the v2 community contract has no
         // `id` field. The shell mints a fresh ID via the wasm/UniFFI
         // `new_profile_id` bridge before persisting an imported profile.
@@ -1802,6 +1804,8 @@ mod tests {
         // import → export → import.
         let notes_with_newlines = "First line.\nSecond line.\n\nBlank between.\n";
         let original = Profile {
+            yield_mode: crate::yield_target::YieldMode::Grams,
+            target_ratio: 0.0,
             id: String::new(),
             title: "Newline test".into(),
             notes: notes_with_newlines.into(),
@@ -1841,6 +1845,8 @@ mod tests {
         // tank_temperature, version) must reach the JSON; absence on the
         // wire would break community-app interop.
         let original = Profile {
+            yield_mode: crate::yield_target::YieldMode::Grams,
+            target_ratio: 0.0,
             id: String::new(),
             title: "v2 fields".into(),
             notes: "".into(),
