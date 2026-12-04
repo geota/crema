@@ -206,6 +206,7 @@ impl CremaCore {
         self.flow_cal.issued = None;
         self.flow_cal.owed.clear();
         self.flow_cal.recheck = false;
+        self.flow_cal.retrying = false;
         self.flow_cal.not_applied = None;
         self.flow_cal.last_read = None;
         self.flow_cal.check_read_sent = false;

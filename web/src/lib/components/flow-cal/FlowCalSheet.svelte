@@ -170,7 +170,7 @@
 				</div>
 			{/if}
 
-			{#if view.notApplied && active}
+			{#if view.notApplied && active && (view.notApplied.profileId == null || view.notApplied.profileId === id)}
 				<div class="fc-card fc-card-amber" role="alert" data-testid="flow-cal-not-applied">
 					<strong>The value didn't take</strong>
 					<p>{t(machineCopy?.notApplied)}</p>

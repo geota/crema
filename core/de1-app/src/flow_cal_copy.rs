@@ -441,6 +441,7 @@ pub fn machine_copy(view: &FlowCalView, scale_connected: bool) -> FlowCalCopy {
         FlowCalMachine::NoLedger => {
             "Flow calibration couldn't load its data, so it changes nothing.".to_owned()
         }
+        FlowCalMachine::Remote => "Change on the hub.".to_owned(),
         _ if !view.switch_on => "Adjust each profile's flow from what your scale measures. Needs a Bluetooth scale. Never changes during a shot.".to_owned(),
         _ if scale_connected => {
             "Learning from your scale. Profiles with a fixed value keep it.".to_owned()
@@ -528,7 +529,7 @@ pub fn machine_copy(view: &FlowCalView, scale_connected: bool) -> FlowCalCopy {
                 x(n.reads)
             )
         }),
-        status_card: if view.active_profile_id.is_none() {
+        status_card: if view.active_profile_id.is_none() || view.machine != FlowCalMachine::Ready {
             None
         } else if view.not_applied.is_some() {
             Some("The value didn't take".into())
