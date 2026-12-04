@@ -637,6 +637,7 @@ pub fn evaluate_shot(input: &ShotFlowCalInput<'_>) -> Option<LedgerRow> {
 
 /// The value a batch suggests from its `median`, the multiplier `c` its rows
 /// ran with, and whether it is the profile's first update.
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchUpdate {
@@ -690,6 +691,21 @@ pub struct ProfileCheck {
     pub count: u32,
     /// The last batch's update.
     pub last: BatchUpdate,
+}
+
+/// What the ledger says about one shot (§9.6.6).
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShotNote {
+    /// It counted toward its profile's calibration.
+    pub counted: bool,
+    /// Why not, when it didn't.
+    pub reason: Option<FlowCalRejection>,
+    /// Its place in its batch, 1 to [`BATCH_SIZE`], when it counted.
+    pub position: Option<u32>,
+    /// The check it completed, when it was the profile's last one.
+    pub check: Option<BatchUpdate>,
 }
 
 /// The batch a profile is gathering now (derived from the rows).
@@ -927,6 +943,70 @@ impl FlowCalibrationState {
             .iter()
             .rev()
             .find(|r| r.profile_id.as_deref() == Some(profile_id))
+    }
+
+    /// What the ledger says about one shot, for its detail line (§9.6.6):
+    /// whether it counted, why not, and its place in its profile's batch.
+    /// Looked up on every machine (the detail may open with no DE1
+    /// connected). `None` when no row has `shot_id` (trimmed, or never
+    /// measured). The place is derived by walking the profile's kept rows
+    /// as the batch rule does, so after the 200-row trim it can start a
+    /// batch late.
+    #[must_use]
+    pub fn shot_note(&self, shot_id: &str) -> Option<ShotNote> {
+        let (ledger, row) = self
+            .machines
+            .values()
+            .find_map(|l| l.rows.iter().find(|r| r.shot_id == shot_id).map(|r| (l, r)))?;
+        let Some(key) = row.batch_key() else {
+            return Some(ShotNote {
+                counted: false,
+                reason: row.rejection(),
+                position: None,
+                check: None,
+            });
+        };
+        let profile_id = key.profile_id;
+        // A relearn starts the batches over from its floor; a shot before it
+        // is placed in the batches before.
+        let floor = ledger
+            .floors
+            .get(profile_id)
+            .copied()
+            .filter(|f| row.seq >= *f);
+        let mut current: Option<BatchKey<'_>> = None;
+        let mut count = 0_u32;
+        for r in &ledger.rows {
+            if floor.is_some_and(|f| r.seq < f) {
+                continue;
+            }
+            let Some(k) = r.batch_key().filter(|k| k.profile_id == profile_id) else {
+                continue;
+            };
+            if current != Some(k) {
+                current = Some(k);
+                count = 0;
+            }
+            count += 1;
+            if r.seq == row.seq {
+                break;
+            }
+            if count == u32::try_from(BATCH_SIZE).unwrap_or(u32::MAX) {
+                current = None;
+                count = 0;
+            }
+        }
+        let check = ledger
+            .checks
+            .get(profile_id)
+            .filter(|c| c.through_seq == row.seq)
+            .map(|c| c.last);
+        Some(ShotNote {
+            counted: true,
+            reason: None,
+            position: Some(count),
+            check,
+        })
     }
 
     /// Why `profile_id` can't learn on machine `serial`: after
@@ -1562,5 +1642,46 @@ mod tests {
             i.beverage_type = bev;
             assert_eq!(evaluate_shot(&i), None, "{bev:?} is no shot");
         }
+    }
+
+    #[test]
+    fn a_shot_note_places_each_row_in_its_batch() {
+        let mut state = FlowCalibrationState::default();
+        let rowf = |shot: &str, ideal: Option<f32>| {
+            let mut r = row(shot, "p", Some(1.0), Some(ideal.unwrap_or(1.1)));
+            if ideal.is_none() {
+                r.reject(FlowCalRejection::OffTarget);
+            }
+            r
+        };
+        for i in 0..3 {
+            state.append(1, rowf(&format!("a{i}"), Some(1.1)));
+        }
+        state.append(1, rowf("x", None));
+        let n = state.shot_note("a2").unwrap();
+        assert_eq!((n.counted, n.position, n.check), (true, Some(3), None));
+        let x = state.shot_note("x").unwrap();
+        assert_eq!(
+            (x.counted, x.reason),
+            (false, Some(FlowCalRejection::OffTarget))
+        );
+        state.append(1, rowf("a3", Some(1.1)));
+        state.append(1, rowf("a4", Some(1.1)));
+        let done = state.shot_note("a4").unwrap();
+        assert_eq!(done.position, Some(5));
+        assert!(done.check.is_some(), "it completed the check");
+        state.append(1, rowf("b0", Some(1.1)));
+        assert_eq!(
+            state.shot_note("b0").unwrap().position,
+            Some(1),
+            "a new batch"
+        );
+        assert_eq!(state.shot_note("a4").unwrap().position, Some(5));
+        // A relearn starts over; a shot before it keeps its place.
+        state.restart_batches(1, "p");
+        state.append(1, rowf("c0", Some(1.1)));
+        assert_eq!(state.shot_note("c0").unwrap().position, Some(1));
+        assert_eq!(state.shot_note("a2").unwrap().position, Some(3));
+        assert!(state.shot_note("nope").is_none());
     }
 }

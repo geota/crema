@@ -356,7 +356,11 @@ fn a_sleeping_hds_in_a_flowing_shot_reaches_the_dead_timeout() {
     );
     core.on_notification(Source::De1State, &[4, 5], 100);
     // The scale goes to SoftSleep and its wake is lost.
-    let _ = core.hds.as_mut().and_then(HdsNegotiation::enter_sleep);
+    let _ = core
+        .scale
+        .hds
+        .as_mut()
+        .and_then(HdsNegotiation::enter_sleep);
     core.session.as_mut().expect("a session").tared();
     assert_ne!(
         core.scale_link(),

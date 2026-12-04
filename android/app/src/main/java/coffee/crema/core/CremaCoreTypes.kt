@@ -708,6 +708,20 @@ data class BagWeight (
 	val bagSize: Float
 )
 
+/// The value a batch suggests from its `median`, the multiplier `c` its rows
+/// ran with, and whether it is the profile's first update.
+@Serializable
+data class BatchUpdate (
+	/// The batch's median ideal.
+	val median: Float,
+	/// The multiplier its rows ran with.
+	val c: Float,
+	/// The post-EMA, clamped value.
+	val value: Float,
+	/// Whether `value` is more than 3 % away from `c`.
+	val change: Boolean
+)
+
 /// The Beanconqueror archive: write `main_json` as `main_entry`, then each
 /// photo entry's bag photo.
 @Serializable
@@ -4872,6 +4886,54 @@ data class FlowCalAttention (
 	val expects: UInt? = null
 )
 
+/// The Brew chip (§9.6.2).
+@Serializable
+data class FlowCalChip (
+	/// Wide layouts: `×1.12 auto`.
+	val full: String,
+	/// Phone: `×1.12 A`.
+	val compact: String,
+	/// Amber (attention).
+	val amber: Boolean,
+	/// The accessible name ("Flow calibration ×1.12, auto · settled. Open.").
+	val description: String,
+	/// A tap opens the sheet (at rest; inert during a shot).
+	val tappable: Boolean
+)
+
+/// The machine's words.
+@Serializable
+data class FlowCalCopy (
+	/// §9.2: the line under the Auto switch.
+	val machineLine: String,
+	/// "Your scale suggests changes for 2 profiles."
+	val suggestionsLine: String? = null,
+	/// The Brew chip, when shown.
+	val chip: FlowCalChip? = null,
+	/// The sheet's left choice: "Auto" or "Machine default ×1.00".
+	val leftChoice: String,
+	/// The turn-on confirm's body (§9.6.4).
+	val turnOnBody: String,
+	/// The toast after the switch goes off.
+	val switchOffToast: String,
+	/// The outside-change card's text, when one waits.
+	val attention: String? = null,
+	/// Its "Use ×1.12" button, when Crema has a value to put back.
+	val attentionUse: String? = null,
+	/// Its "Keep ×2.00" (or "… as machine default") button.
+	val attentionKeep: String? = null,
+	/// The "didn't take" card's text, when one waits.
+	val notApplied: String? = null,
+	/// The Brew status card's detail, when the user is needed.
+	val statusCard: String? = null,
+	/// Added to a toast while a write waits for an idle machine.
+	val busyNote: String,
+	/// The sheet's note during a shot.
+	val inShotNote: String,
+	/// The sheet's footnote.
+	val footnote: String
+)
+
 /// Which value a history entry changed.
 @Serializable
 enum class FlowCalSlot(val string: String) {
@@ -4927,6 +4989,54 @@ data class FlowCalHistoryEntry (
 	val source: FlowCalSource,
 	/// Shots behind it (a batch's), else 0.
 	val shots: UInt
+)
+
+/// A row's dot (§9.3): `●` copper or green, `○`, `▲` amber.
+@Serializable
+enum class FlowCalTone(val string: String) {
+	/// `●` copper: something is happening.
+	@SerialName("copper")
+	Copper("copper"),
+	/// `●` green: settled.
+	@SerialName("green")
+	Green("green"),
+	/// `○`: nothing to do.
+	@SerialName("plain")
+	Plain("plain"),
+	/// `▲` amber: needs the user.
+	@SerialName("amber")
+	Amber("amber"),
+}
+
+/// One profile's words.
+@Serializable
+data class FlowCalProfileCopy (
+	/// Its row status (§9.3), "Suggests ×1.12 (+12 %)" included.
+	val row: String,
+	/// The row's dot.
+	val tone: FlowCalTone,
+	/// `●` / `○` / `▲`.
+	val dot: String,
+	/// The amber line a high or capped value adds.
+	val flag: String? = null,
+	/// The sheet's state block (learning, can't learn, paused…).
+	val stateBlock: String? = null,
+	/// Its history, newest first.
+	val history: List<String>,
+	/// The suggestion card on the shot that completed its batch.
+	val suggestionCard: String? = null,
+	/// "Use fixed ×2.00", while a Fixed value is remembered in Auto.
+	val useFixed: String? = null,
+	/// The relearn confirm's title and body.
+	val relearnTitle: String,
+	/// See [`relearn_title`](Self::relearn_title).
+	val relearnBody: String,
+	/// The toast after a Fixed value applies.
+	val fixedToast: String? = null,
+	/// The toast after a relearn.
+	val relearnToast: String,
+	/// The toast for its newest history entry, when Auto made it.
+	val autoToast: String? = null
 )
 
 /// A profile's mode on a machine.
@@ -4987,6 +5097,15 @@ data class FlowCalStatusCantLearnInner (
 	val reason: FlowCalRejection
 )
 
+/// Generated type representing the anonymous struct variant `NotApplied` of the `FlowCalStatus` Rust enum
+@Serializable
+data class FlowCalStatusNotAppliedInner (
+	/// What Crema wrote, thousandths.
+	val wanted: UInt,
+	/// What the DE1 reads, thousandths.
+	val reads: UInt
+)
+
 /// Generated type representing the anonymous struct variant `Attention` of the `FlowCalStatus` Rust enum
 @Serializable
 data class FlowCalStatusAttentionInner (
@@ -5039,6 +5158,10 @@ sealed class FlowCalStatus {
 	@Serializable
 	@SerialName("measuringAgain")
 	object MeasuringAgain: FlowCalStatus()
+	/// "Didn't take: the DE1 still reads ×1.00" with Try again.
+	@Serializable
+	@SerialName("notApplied")
+	data class NotApplied(val content: FlowCalStatusNotAppliedInner): FlowCalStatus()
 	/// "Check: changed outside Crema".
 	@Serializable
 	@SerialName("attention")
@@ -5075,7 +5198,16 @@ data class FlowCalProfileView (
 	/// `value` is above the firmware's cap: "Machine limit ×2.00".
 	val aboveCap: Boolean,
 	/// Newest last, at most 10.
-	val history: List<FlowCalHistoryEntry>
+	val history: List<FlowCalHistoryEntry>,
+	/// Its words (the core fills it).
+	val copy: FlowCalProfileCopy? = null
+)
+
+/// What the shot line adds for one stored shot (§9.6.6).
+@Serializable
+data class FlowCalShotLine (
+	/// Added after "Flow ×1.06"; may hold `{name:ID}`.
+	val suffix: String
 )
 
 /// Why the machine can't be calibrated.
@@ -5097,7 +5229,24 @@ enum class FlowCalMachine(val string: String) {
 	/// The ledger isn't loaded, or didn't parse: nothing is written.
 	@SerialName("noLedger")
 	NoLedger("noLedger"),
+	/// A remote: its own core's state isn't the hub's, so the shells hide
+	/// flow calibration ("Change on ‹hub›") until the hub sends its view.
+	@SerialName("remote")
+	Remote("remote"),
 }
+
+/// A write and its one retry both didn't land: the DE1 holds `reads`, not
+/// `wanted`.
+@Serializable
+data class NotApplied (
+	/// The profile it was for (`None`: the machine default, or a hands-off
+	/// write).
+	val profileId: String? = null,
+	/// What Crema wrote, thousandths.
+	val wanted: UInt,
+	/// What the DE1 reads, thousandths.
+	val reads: UInt
+)
 
 /// What a shell shows for flow calibration on the connected DE1.
 @Serializable
@@ -5128,6 +5277,8 @@ data class FlowCalView (
 	val applying: UInt? = null,
 	/// A change made outside Crema, waiting for the user.
 	val attention: FlowCalAttention? = null,
+	/// A write and its retry didn't land (Try again).
+	val notApplied: NotApplied? = null,
 	/// The running shot's multiplier, when a shot runs and it is known.
 	val shotMultiplier: UInt? = null,
 	/// A shot runs: the controls are read-only ("Can't change during a
@@ -5136,7 +5287,9 @@ data class FlowCalView (
 	/// The active profile.
 	val activeProfileId: String? = null,
 	/// Every profile Crema has seen on this machine, and the active one.
-	val profiles: List<FlowCalProfileView>
+	val profiles: List<FlowCalProfileView>,
+	/// The machine's words (the core fills it).
+	val copy: FlowCalCopy? = null
 )
 
 /// One profile frame's configured exit, used to infer
@@ -8256,6 +8409,57 @@ data class ShotMergeInput (
 	val isBrew: Boolean? = null
 )
 
+/// Why a shot gives no `ideal`: one reason per row.
+@Serializable
+enum class FlowCalRejection(val string: String) {
+	/// No scale weighed the shot.
+	@SerialName("noScale")
+	NoScale("noScale"),
+	/// The scale was disturbed, re-zeroed or lost during the shot.
+	@SerialName("scaleDisturbed")
+	ScaleDisturbed("scaleDisturbed"),
+	/// The scale went stale (stopped reporting) during the shot.
+	@SerialName("scaleStale")
+	ScaleStale("scaleStale"),
+	/// The settled weight fell more than [`STREAM_FORCE_G`] under the weight
+	/// at the stop: the cup moved, or the stream pressed on the scale.
+	@SerialName("cupMoved")
+	CupMoved("cupMoved"),
+	/// No stretch of the pour met the steady-window rules.
+	@SerialName("noSteadyWindow")
+	NoSteadyWindow("noSteadyWindow"),
+	/// A flow frame the window touches undershot its target.
+	@SerialName("offTarget")
+	OffTarget("offTarget"),
+	/// The window touches both flow and pressure frames (or a frame the
+	/// profile doesn't have).
+	@SerialName("mixedFrames")
+	MixedFrames("mixedFrames"),
+	/// `ideal / C_shot` fell outside the guard.
+	@SerialName("ratioOutsideGuard")
+	RatioOutsideGuard("ratioOutsideGuard"),
+	/// The multiplier the shot ran with isn't known.
+	@SerialName("multiplierUnknown")
+	MultiplierUnknown("multiplierUnknown"),
+	/// The core didn't see the whole shot as it ran: an estimated stop, an
+	/// unseen start, a mirror, a replay, or a profile it didn't hold.
+	@SerialName("notFullyRecorded")
+	NotFullyRecorded("notFullyRecorded"),
+}
+
+/// What the ledger says about one shot (§9.6.6).
+@Serializable
+data class ShotNote (
+	/// It counted toward its profile's calibration.
+	val counted: Boolean,
+	/// Why not, when it didn't.
+	val reason: FlowCalRejection? = null,
+	/// Its place in its batch, 1 to [`BATCH_SIZE`], when it counted.
+	val position: UInt? = null,
+	/// The check it completed, when it was the profile's last one.
+	val check: BatchUpdate? = null
+)
+
 /// What a pull may change on a row, and nothing else: a merge can't touch a
 /// rating, notes, a bean or a bag debit, because there is no field for them.
 @Serializable
@@ -9727,44 +9931,6 @@ sealed class FlashBlocker {
 	@Serializable
 	@SerialName("LowPower")
 	object LowPower: FlashBlocker()
-}
-
-/// Why a shot gives no `ideal`: one reason per row.
-@Serializable
-enum class FlowCalRejection(val string: String) {
-	/// No scale weighed the shot.
-	@SerialName("noScale")
-	NoScale("noScale"),
-	/// The scale was disturbed, re-zeroed or lost during the shot.
-	@SerialName("scaleDisturbed")
-	ScaleDisturbed("scaleDisturbed"),
-	/// The scale went stale (stopped reporting) during the shot.
-	@SerialName("scaleStale")
-	ScaleStale("scaleStale"),
-	/// The settled weight fell more than [`STREAM_FORCE_G`] under the weight
-	/// at the stop: the cup moved, or the stream pressed on the scale.
-	@SerialName("cupMoved")
-	CupMoved("cupMoved"),
-	/// No stretch of the pour met the steady-window rules.
-	@SerialName("noSteadyWindow")
-	NoSteadyWindow("noSteadyWindow"),
-	/// A flow frame the window touches undershot its target.
-	@SerialName("offTarget")
-	OffTarget("offTarget"),
-	/// The window touches both flow and pressure frames (or a frame the
-	/// profile doesn't have).
-	@SerialName("mixedFrames")
-	MixedFrames("mixedFrames"),
-	/// `ideal / C_shot` fell outside the guard.
-	@SerialName("ratioOutsideGuard")
-	RatioOutsideGuard("ratioOutsideGuard"),
-	/// The multiplier the shot ran with isn't known.
-	@SerialName("multiplierUnknown")
-	MultiplierUnknown("multiplierUnknown"),
-	/// The core didn't see the whole shot as it ran: an estimated stop, an
-	/// unseen start, a mirror, a replay, or a profile it didn't hold.
-	@SerialName("notFullyRecorded")
-	NotFullyRecorded("notFullyRecorded"),
 }
 
 /// Generated type representing the anonymous struct variant `Edited` of the `GrindProvenance` Rust enum

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	/**
 	 * `PhoneDualChip` — one channel pair in the running shot (Android
 	 * `DualChip`): the primary value large, its partner under a hairline. The
@@ -12,7 +13,8 @@
 		secondaryLabel,
 		secondaryValue,
 		secondaryUnit,
-		secondaryColor
+		secondaryColor,
+		labelExtra
 	}: {
 		label: string;
 		value: string;
@@ -22,11 +24,13 @@
 		secondaryValue: string;
 		secondaryUnit: string;
 		secondaryColor: string;
+		/** Something after the label (the flow calibration chip). */
+		labelExtra?: Snippet;
 	} = $props();
 </script>
 
 <div class="pdual">
-	<span class="pdual-l" style:color><span></span>{label}</span>
+	<span class="pdual-l" style:color><span></span>{label}{#if labelExtra}&nbsp;{@render labelExtra()}{/if}</span>
 	<span class="pdual-v" style:color>{value}{#if unit}<em>{unit}</em>{/if}</span>
 	<span class="pdual-sec" style:color={secondaryColor}>
 		<span class="pdual-sl">{secondaryLabel}</span>

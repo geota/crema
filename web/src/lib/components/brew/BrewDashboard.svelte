@@ -68,6 +68,8 @@
 	import ModeChip from './ModeChip.svelte';
 	import ModeCard from './ModeCard.svelte';
 	import BrewStatusCard from './BrewStatusCard.svelte';
+	import FlowCalChip from '../flow-cal/FlowCalChip.svelte';
+	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import {
 		getSettingsStore,
 		convertWeight,
@@ -1966,6 +1968,7 @@
 		void goto(resolve('settings#water'));
 	}
 
+	const flowCal = getFlowCalStore();
 	/** The props of the one {@link BrewStatusCard} Brew shows. */
 	type BrewStatus = {
 		title: string;
@@ -2002,6 +2005,16 @@
 				onClick: openMaintenance,
 				linkLabel: 'Water & maintenance →',
 				onDismiss: dismissMaintenance
+			};
+		}
+		const fc = flowCal.view;
+		if (fc?.copy?.statusCard && fc.activeProfileId) {
+			const id = fc.activeProfileId;
+			return {
+				title: 'Flow calibration',
+				text: fc.copy.statusCard,
+				variant: 'warning',
+				action: { label: 'Review', onClick: () => flowCal.open(id) }
 			};
 		}
 		if (showEmptyBag && beanLibrary.activeBean) {
@@ -2388,7 +2401,9 @@
 							secondaryValue={dispensedVolumeVal}
 							secondaryUnit={dispensedVolumeUnit}
 							secondaryColor="var(--tel-flow-2)"
-						/>
+						>
+							{#snippet labelExtra()}<FlowCalChip compact />{/snippet}
+						</PhoneDualChip>
 						<PhoneDualChip
 							label={tempChannel.label}
 							value={tempChannel.value}
@@ -2644,7 +2659,9 @@
 							secondaryValue={dispensedVolumeVal}
 							secondaryUnit={dispensedVolumeUnit}
 							secondaryColor="var(--tel-flow-2)"
-						/>
+						>
+							{#snippet labelExtra()}<FlowCalChip />{/snippet}
+						</ChannelReadout>
 						<ChannelReadout
 							icon={tempChannel.icon}
 							label={tempChannel.label}

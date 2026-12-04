@@ -80,6 +80,7 @@ import {
 	seedFlowCalibration
 } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
+import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
 import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
@@ -888,6 +889,21 @@ export class CremaApp {
 	 * buffered `shotTelemetry` series intact, so reading `state.current` right
 	 * after the fold yields the complete series to persist.
 	 */
+	/**
+	 * Bind flow calibration's store to this core (#674), once the ledger is
+	 * seeded: it reads the core's view, runs its actions through
+	 * {@link applyCoreOutput}, and names profiles from the library.
+	 */
+	startFlowCalibration(): void {
+		getFlowCalStore().bind({
+			core: this.core,
+			apply: (out) => this.applyCoreOutput(out),
+			nameOf: (id) => getProfileStore().get(id)?.name ?? 'a profile',
+			replaying: () => this.replayFiber !== null,
+			scaleConnected: () => this.state.current.scaleState === 'ready'
+		});
+	}
+
 	private applyCoreOutput(output: CoreOutput): void {
 		this.#coreRecovery.check();
 		for (const event of output.events) {
@@ -895,6 +911,8 @@ export class CremaApp {
 			// transition into an `Error*` substate after the fold below.
 			const priorMachineError = this.state.current.machineError;
 			this.state.applyEvent(event);
+			// Flow calibration (#674): refresh its view, save the ledger.
+			getFlowCalStore().onEvent(event);
 			if (event.type === 'ShotStartProgress') this.state.patch({ shotStarting: true });
 			if (event.type === 'ShotStartEnded') this.onShotStartEnded(event.content.end, event.content.message ?? null);
 			if (event.type === 'StartNotice') {
@@ -3203,7 +3221,9 @@ export async function createCremaApp(runtime: AppRuntime | null = null): Promise
 	// blob is quarantined, not lost (see `saw-model-store.ts`).
 	void seedSawModel(core).catch(() => undefined);
 	// The flow-calibration ledger (#673), the same way.
-	void seedFlowCalibration(core).catch(() => undefined);
+	void seedFlowCalibration(core)
+		.then(() => app.startFlowCalibration())
+		.catch(() => undefined);
 	// The learned warm-ups (#671, time to ready); device-local.
 	void seedWarmupModel(core).catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns

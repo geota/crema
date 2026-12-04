@@ -1276,3 +1276,260 @@ fn a_lost_read_back_is_read_again_and_a_failed_write_retried_once() {
     assert_eq!(writes(&activate(&mut core, "a")), Vec::<u32>::new());
     assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
 }
+
+/// A write and its retry both fail: b reads as not applied, with what the
+/// DE1 holds. Fails the write twice from a fresh hub at 1.000.
+fn not_applied_hub() -> CremaCore {
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(1.4), 1);
+    assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
+    read(&mut core, 1000);
+    assert_eq!(writes(&read(&mut core, 1000)), vec![1400], "the retry");
+    read(&mut core, 1000);
+    let out = read(&mut core, 1000);
+    assert!(writes(&out).is_empty());
+    assert!(changed(&out));
+    core
+}
+
+#[test]
+fn a_write_whose_retry_fails_shows_not_applied_until_try_again() {
+    let mut core = not_applied_hub();
+    let view = core.flow_cal_view();
+    let n = view.not_applied.clone().expect("not applied");
+    assert_eq!(
+        (n.profile_id.as_deref(), n.wanted, n.reads),
+        (Some("b"), 1400, 1000)
+    );
+    let b = view.profiles.iter().find(|p| p.profile_id == "b").unwrap();
+    assert_eq!(
+        b.status,
+        FlowCalStatus::NotApplied {
+            wanted: 1400,
+            reads: 1000
+        }
+    );
+    // Nothing more on its own.
+    assert!(writes(&core.on_tick(5_000)).is_empty());
+    // Try again: the same write, once more, and it clears on success.
+    let out = core.flow_cal_try_again();
+    assert_eq!(writes(&out), vec![1400]);
+    assert!(core.flow_cal_view().not_applied.is_none());
+    read(&mut core, 1400);
+    let b = core.flow_cal_view();
+    let b = b.profiles.iter().find(|p| p.profile_id == "b").unwrap();
+    assert_eq!(b.status, FlowCalStatus::Fixed);
+    // Nothing to try again now.
+    assert!(core.flow_cal_try_again().commands.is_empty());
+}
+
+#[test]
+fn try_again_goes_through_the_same_gate() {
+    // Busy: it waits for Idle.
+    let mut core = not_applied_hub();
+    core.on_notification(Source::De1State, &[5, 7], 6_000);
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+    assert_eq!(
+        writes(&core.on_notification(Source::De1State, &[2, 0], 7_000)),
+        vec![1400]
+    );
+    // A flow request outstanding: held until the machine answers it.
+    let mut core = not_applied_hub();
+    core.set_ghc_info_for_test(Some(0));
+    core.request_machine_state(MachineState::Steam);
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+    assert!(writes(&core.on_tick(6_000)).is_empty());
+    core.on_notification(Source::De1State, &[5, 7], 6_100);
+    assert_eq!(
+        writes(&core.on_notification(Source::De1State, &[2, 0], 6_200)),
+        vec![1400]
+    );
+    // After a drop, nothing until the next link is heard; the drop also
+    // forgets the failure (the next connect checks the register).
+    let mut core = not_applied_hub();
+    core.de1_link_lost();
+    assert!(core.flow_cal_view().not_applied.is_none());
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+    // A remote never writes.
+    let mut core = not_applied_hub();
+    core.read_only = true;
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+    // An outside change waiting for the user holds it too.
+    let mut core = not_applied_hub();
+    read(&mut core, 1777);
+    assert!(control(&core).attention.is_some());
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+}
+
+#[test]
+fn the_shot_note_is_read_only_and_works_with_no_machine() {
+    let mut core = auto_hub(1352, 1000);
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    let blob = core.flow_calibration_json();
+    let note = core.flow_cal_shot_note("s2").expect("a note");
+    assert_eq!((note.counted, note.position), (true, Some(3)));
+    assert_eq!(core.flow_calibration_json(), blob, "nothing changed");
+    let fresh = {
+        let mut c = CremaCore::new();
+        c.load_flow_calibration_json(Some(&blob));
+        c
+    };
+    assert_eq!(
+        fresh.flow_cal_shot_note("s4").and_then(|n| n.position),
+        Some(5)
+    );
+    assert_eq!(fresh.flow_cal_shot_note_json("nope"), "null");
+    assert!(
+        fresh
+            .flow_cal_shot_note_json("s0")
+            .contains("\"position\":1")
+    );
+}
+
+#[test]
+fn the_view_carries_the_words_and_the_shot_line_reads_the_mode_now() {
+    let mut core = auto_hub(1352, 1000);
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    core.on_tick(100);
+    // The line, in the profile's mode now: Auto on a connected machine.
+    let last = core.flow_cal_shot_line("s4", Some("a")).suffix;
+    assert_eq!(last, " auto · 5th of 5. Set {name:a} to ×1.12");
+    assert_eq!(
+        core.flow_cal_shot_line("s2", Some("a")).suffix,
+        " auto · Counted toward calibration (3 of 5)"
+    );
+    assert_eq!(core.flow_cal_shot_line("s2", None).suffix, "");
+    assert!(
+        core.flow_cal_shot_line_json("nope", Some("a"))
+            .contains("\"suffix\"")
+    );
+    core.flow_cal_set_fixed("a", Some(1.5), 1);
+    read(&mut core, 1120);
+    read(&mut core, 1500);
+    assert_eq!(core.flow_cal_shot_line("s2", Some("a")).suffix, " fixed");
+    // The view carries the words, filled for the active profile.
+    let view = core.flow_cal_view();
+    let copy = view.copy.as_ref().expect("machine words");
+    assert_eq!(copy.left_choice, "Auto");
+    assert_eq!(
+        copy.footnote,
+        "Belongs to this DE1. Not part of the profile."
+    );
+    let chip = copy.chip.as_ref().expect("a chip for a Fixed profile");
+    assert!(chip.full.ends_with(" fixed"), "{chip:?}");
+    let a = view.profiles.iter().find(|p| p.profile_id == "a").unwrap();
+    let words = a.copy.as_ref().expect("profile words");
+    assert_eq!(words.row, "Fixed");
+    assert_eq!(
+        words.fixed_toast.as_deref(),
+        Some("{name:a} fixed at ×1.50")
+    );
+}
+
+#[test]
+fn a_new_fixed_value_the_machine_holds_clears_not_applied() {
+    // (a) b's Fixed set to the value the DE1 reads: nothing to write, and the
+    // failed 1.40 no longer describes anything.
+    let mut core = not_applied_hub();
+    let out = core.flow_cal_set_fixed("b", Some(1.0), 10);
+    assert!(writes(&out).is_empty());
+    let view = core.flow_cal_view();
+    assert!(view.not_applied.is_none());
+    let b = view.profiles.iter().find(|p| p.profile_id == "b").unwrap();
+    assert_eq!(b.status, FlowCalStatus::Fixed);
+    assert!(view.copy.unwrap().not_applied.is_none());
+}
+
+#[test]
+fn an_outside_change_kept_clears_not_applied() {
+    // (b) The DE1 moves to 1.777 on its own; the user keeps it.
+    let mut core = not_applied_hub();
+    let out = read(&mut core, 1777);
+    assert!(changed(&out));
+    assert!(
+        core.flow_cal_view().not_applied.is_none(),
+        "a read that differs clears it"
+    );
+    assert!(control(&core).attention.is_some());
+    core.flow_cal_resolve_attention(true, 10);
+    let view = core.flow_cal_view();
+    assert!(view.not_applied.is_none());
+    let b = view.profiles.iter().find(|p| p.profile_id == "b").unwrap();
+    assert!(
+        !matches!(b.status, FlowCalStatus::NotApplied { .. }),
+        "{:?}",
+        b.status
+    );
+}
+
+#[test]
+fn activating_another_profile_clears_not_applied() {
+    // (c) a's value is what the DE1 holds: no write, and b's failure must not
+    // show on a's screen.
+    let mut core = not_applied_hub();
+    let out = activate(&mut core, "a");
+    assert!(writes(&out).is_empty());
+    assert!(changed(&out));
+    let view = core.flow_cal_view();
+    assert!(view.not_applied.is_none());
+    let copy = view.copy.as_ref().unwrap();
+    assert!(copy.not_applied.is_none() && copy.status_card.is_none());
+    let a = view.profiles.iter().find(|p| p.profile_id == "a").unwrap();
+    assert!(!matches!(a.status, FlowCalStatus::NotApplied { .. }));
+    // The view shows only the active profile's record, whatever is stored.
+    core.flow_cal.not_applied = Some(NotApplied {
+        profile_id: Some("b".into()),
+        wanted: 1400,
+        reads: 1000,
+    });
+    assert!(core.flow_cal_view().not_applied.is_none());
+    core.flow_cal.not_applied = Some(NotApplied {
+        profile_id: None,
+        wanted: 1400,
+        reads: 1000,
+    });
+    assert!(
+        core.flow_cal_view().not_applied.is_some(),
+        "the machine default's shows"
+    );
+}
+
+#[test]
+fn a_dropped_write_owes_no_retry_and_a_remote_hides_flow_calibration() {
+    let mut core = not_applied_hub();
+    core.flow_cal.retrying = true;
+    // Activating a: the DE1 holds its value, so the wish ends with no retry.
+    activate(&mut core, "a");
+    assert!(!core.flow_cal.retrying);
+    core.flow_cal.retrying = true;
+    core.load_flow_calibration_json(Some(&core.flow_calibration_json()));
+    assert!(!core.flow_cal.retrying);
+    // A remote's own state isn't the hub's.
+    let mut remote = auto_hub(1352, 1000);
+    remote.read_only = true;
+    let view = remote.flow_cal_view();
+    assert_eq!(view.machine, FlowCalMachine::Remote);
+    let copy = view.copy.unwrap();
+    assert!(copy.chip.is_none() && copy.status_card.is_none());
+    assert_eq!(copy.machine_line, "Change on the hub.");
+}
+
+#[test]
+fn the_machine_line_follows_a_ready_scale() {
+    let mut core = auto_hub(1352, 1000);
+    let line = |c: &CremaCore| c.flow_cal_view().copy.unwrap().machine_line;
+    assert_eq!(
+        line(&core),
+        "Connect a scale to keep learning. Learned values stay in use."
+    );
+    core.connect_scale("BOOKOO_SC", &[]);
+    assert_eq!(
+        line(&core),
+        "Learning from your scale. Profiles with a fixed value keep it."
+    );
+    core.disconnect_scale();
+    assert_eq!(
+        line(&core),
+        "Connect a scale to keep learning. Learned values stay in use."
+    );
+}
