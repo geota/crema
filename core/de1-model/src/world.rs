@@ -1548,6 +1548,14 @@ impl World {
                 self.coverage.unseen_loads += 1;
             }
         }
+        // The unseen load came off on a live reading, where the core sees the
+        // fall. Since #748 a fall like that after the gate takes the load out
+        // of `last`, so the estimate no longer counts it, and I13 judges the
+        // session again: the 2026-12-04 case stopped at a true 28.2 g of 36
+        // on the estimate with I13 skipped.
+        if self.unseen_load && gap_ms <= STEP_MS && load == 0.0 && load_step < 0.0 {
+            self.unseen_load = false;
+        }
         if cup >= 5.0 {
             let since = *self.gate_since.get_or_insert(self.now);
             self.gate_seen |= self.now.saturating_sub(since) >= 1_000;

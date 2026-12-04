@@ -419,7 +419,7 @@ fn ghc_info() -> impl Strategy<Value = Option<u32>> {
 /// N1). A bump drawn on the very instant the pace ends lands in the slow
 /// scale's last gap: its first reading is the first after up to 1.4 s of
 /// silence, a load that landed while the scale wasn't reporting, the same
-/// limit (the 2026-11-23 case, `a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit`).
+/// limit (the 2026-11-23 case, `a_bump_as_a_slow_scale_turns_healthy_stops_near_target`).
 fn without_slow_scale_disturbances(paced: bool, ops: Vec<Op>) -> Vec<Op> {
     // Until the pace has ended and the scale has read at 10 Hz.
     let mut slow = paced;
@@ -2070,10 +2070,10 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 /// ([`without_slow_scale_disturbances`]). This pins what each gap of 10 Hz
 /// readings before the bump does, since some of it no invariant judges
 /// (REVIEW-553 S1):
-/// - 0 ms: the limit. The CI case's 6 g happens to return on the band's
-///   edge, so with `BAND_AMBIGUITY_G` the oracle now counts it unseen and
-///   I13 skips it; an 8 g bump, past the band, still fails I13 at a true
-///   26.8 g, which is why the generator keeps the shape out.
+/// - 0 ms: the CI case's 6 g returns on the band's edge, so with
+///   `BAND_AMBIGUITY_G` the oracle counts it unseen; an 8 g bump, past the
+///   band, failed I13 at a true 26.8 g. Since #748 the bump's lift, on a
+///   live reading, comes out of `last`, and both stop near target.
 /// - 100 ms to 1 s: the core's gate is still shut (on a 1.2 s scale it opens
 ///   only at about 16 g, §3.5's F1), so the bump refuses weight before the
 ///   gate, the session goes `Blind`, and the 114 ml backstop ends the shot at
@@ -2081,9 +2081,12 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 ///   scale, so nothing else judges it.
 /// - 1.1 s and more: the gate has opened, and the estimate stops at 34.8 g.
 ///
-/// A core change that moves any of these shows here.
+/// A core change that moves any of these shows here. The generator rule stays
+/// for now, though this shape now holds: a bump on a slow scale's own pace is
+/// still the known limit, and whether the slow pace stays in the model at all
+/// is the slow-scale audit's to decide.
 #[test]
-fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
+fn a_bump_as_a_slow_scale_turns_healthy_stops_near_target() {
     let case = |gap_ms: Option<u64>, grams: f32| Case {
         params: De1Params {
             preinfusion: false,
@@ -2127,24 +2130,20 @@ fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
         world.stops[0]
     };
 
-    // The CI case: on the band's edge, counted unseen.
+    // The CI case: on the band's edge, counted unseen. Since #748 the bump's
+    // lift, on a live reading, comes out of `last`, so the estimate stops
+    // near target, here and past the band.
     let ci = run(&case(None, 6.0));
     let (reason, grams) = one_stop(&ci);
     assert_eq!(reason, StopReason::EstimatedWeight);
-    assert!((28.0..=29.5).contains(&grams), "{grams} g");
+    assert!((33.0..=36.0).contains(&grams), "{grams} g");
     assert_eq!(ci.coverage.unseen_loads, 1);
     assert!(ci.violations.is_empty(), "{:?}", ci.violations);
-    // Past the band: the known limit, judged.
-    let limit = run(&case(None, 8.0));
-    let (reason, grams) = one_stop(&limit);
+    let past = run(&case(None, 8.0));
+    let (reason, grams) = one_stop(&past);
     assert_eq!(reason, StopReason::EstimatedWeight);
-    assert!((26.0..=27.5).contains(&grams), "{grams} g");
-    assert_eq!(limit.violations.len(), 1, "{:?}", limit.violations);
-    assert_eq!(
-        limit.violations[0].invariant,
-        Invariant::I13,
-        "the known limit (if it now holds, the generator rule can go)"
-    );
+    assert!((33.0..=36.0).contains(&grams), "{grams} g");
+    assert!(past.violations.is_empty(), "{:?}", past.violations);
 
     for gap_ms in [100, 500, 1_000] {
         let world = run(&case(Some(gap_ms), 6.0));
@@ -2198,10 +2197,12 @@ fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
 /// true 27.6 g; the oracle, rebuilding the band from the true cup, had called
 /// the reading refused and so judged the stop: I13, in 58 of 2,196 such cases
 /// (stall start 30.0 to 36.0 s, 1 to 2 s, 5 to 10 g). Inside the oracle's
-/// `BAND_AMBIGUITY_G` the load now counts as unseen, §3.5's limit for a load
-/// that lands while the scale isn't reporting, and I13 skips the session.
+/// `BAND_AMBIGUITY_G` the load counts as unseen, §3.5's limit for a load that
+/// lands while the scale isn't reporting. Since #748 the bump's lift, seen on
+/// a live reading, comes out of `last`, so the estimate stops near target, and
+/// the oracle judges the session again once the load is off.
 #[test]
-fn a_bump_on_the_return_bands_edge_is_the_unseen_load_limit() {
+fn a_bump_on_the_return_bands_edge_comes_out_of_last_when_it_lifts() {
     for (start_ms, stall_ms) in [(30_300, 1_600), (30_300, 1_800), (30_700, 1_600)] {
         let case = Case {
             params: De1Params {
@@ -2249,8 +2250,8 @@ fn a_bump_on_the_return_bands_edge_is_the_unseen_load_limit() {
         let (reason, grams) = world.stops[0];
         assert_eq!(reason, StopReason::EstimatedWeight, "{start_ms}/{stall_ms}");
         assert!(
-            (27.0..=28.5).contains(&grams),
-            "{start_ms}/{stall_ms}: still the limit's {grams} g"
+            (33.0..=40.0).contains(&grams),
+            "{start_ms}/{stall_ms}: a true {grams} g"
         );
     }
 }
@@ -3065,4 +3066,125 @@ fn a_held_target_ends_with_the_shot_a_drop_split() {
         world.apply(&op);
     }
     assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// #748, from the slow-scale audit (on main too). The scale reads 0 g while
+/// the cup fills, stalls 1.3 s, just past de1app's 1 s and the core's stale
+/// window, and comes back with a 7 g touch on the cup for 1.5 s. On main:
+/// - from 10 s, the step was inside the step band and read as coffee, the
+///   gate opened with the touch in `last`, and when it lifted the estimate
+///   counted it: a true 28.2 g of 36. The oracle skipped I13 for the unseen
+///   load, and now judges again once the load is off.
+/// - from 15 and 20 s, the step was past the band, but the water dispensed
+///   could have put it in the cup, so it was adopted: the estimate stopped at
+///   a true 28.2 g, and from 20 s the weight stop fired at 29.8 g.
+///
+/// A live fall now comes out of `last`, and a return past the step band is a
+/// disturbance before the gate, whatever the pour.
+#[test]
+fn a_touch_after_a_stall_of_a_scale_that_read_zero_is_never_coffee() {
+    for t in [10_000, 15_000, 20_000] {
+        let world = run(&case_711(
+            6_000,
+            0.0,
+            None,
+            None,
+            vec![
+                Op::GroupHead(MachineState::Espresso),
+                Op::Scale(ScaleMode::TransientZero),
+                Op::Advance { ms: t },
+                Op::Scale(ScaleMode::Stall),
+                Op::Advance { ms: 1_300 },
+                Op::Scale(ScaleMode::Bump {
+                    grams: 7.0,
+                    ms: 1_500,
+                }),
+                Op::Advance { ms: 100 },
+            ],
+        ));
+        assert!(world.violations.is_empty(), "{t}: {:?}", world.violations);
+        let (reason, grams) = world.stops[0];
+        let weight = matches!(reason, StopReason::Weight | StopReason::EstimatedWeight);
+        assert!(
+            !weight || grams >= 33.0,
+            "{t}: {reason:?} at a true {grams} g"
+        );
+    }
+}
+
+/// #748, model seed `cc bc333960…` as it shrank (on main too): last shot's
+/// cup on the scale, a flapping link, and a 12 g load set down in a gap while
+/// the next shot's tare lands unseen. The wait timed out short of 0.3 g and
+/// the 12 g read as coffee: an 18 g shot stopped by weight at a true 10.0 g.
+/// The untared settle now decides the zero, and the shot ends late.
+#[test]
+fn a_load_set_down_while_a_flapping_scale_tares_is_never_coffee() {
+    use Op::{Advance, GroupHead, Load, Scale};
+    let a = |ms| Advance { ms };
+    let ops = vec![
+        Load {
+            grams: 6.0,
+            ms: Some(1_900),
+        },
+        a(4_300),
+        a(17_000),
+        Op::SetProfileTarget(Some(36.0)),
+        Op::SetVolumeLimit(None),
+        a(22_500),
+        Op::SetMaxTime(None),
+        Load {
+            grams: 15.0,
+            ms: Some(300),
+        },
+        GroupHead(MachineState::HotWater),
+        Op::UserStop,
+        Scale(ScaleMode::Healthy),
+        Op::SetProfileTarget(Some(60.0)),
+        Op::SetVolumeLimit(None),
+        a(7_900),
+        Op::ScaleConnect,
+        a(19_100),
+        Op::LinkDown { ms: 20_900 },
+        a(23_500),
+        a(5_500),
+        a(7_300),
+        a(10_400),
+        a(28_200),
+        Op::SetMaxTime(Some(30.0)),
+        Op::LoseWrites(3),
+        Op::SetStepWeight(Some(3.6)),
+        a(7_100),
+        a(4_600),
+        a(4_500),
+        a(16_100),
+        GroupHead(MachineState::Espresso),
+        a(1_400),
+        Op::MuteSamples { ms: 100 },
+        a(16_600),
+        a(14_500),
+        a(1_100),
+        Op::AppStart { yield_g: 18.0 },
+        Op::LinkDown { ms: 11_300 },
+        a(16_300),
+        a(28_300),
+        GroupHead(MachineState::Espresso),
+        Scale(ScaleMode::Flap { period_ms: 3_000 }),
+        Op::SetStepWeight(None),
+        GroupHead(MachineState::Espresso),
+        a(1_400),
+        Scale(ScaleMode::StepUp { grams: 12.0 }),
+        a(23_900),
+    ];
+    let mut case = case_711(1_000, 0.0, None, None, ops);
+    case.tare_latency_ms = 500;
+    let world = run(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    assert!(
+        !world
+            .stops
+            .iter()
+            .any(|&(reason, grams)| reason == StopReason::Weight && grams < 12.0),
+        "{:?}",
+        world.stops
+    );
 }
