@@ -738,6 +738,9 @@ pub struct CremaCore {
     /// since, ml: what the pour could have put in the cup between the tare
     /// landing and the reading that shows it.
     tare_ref_ml: f32,
+    /// The last reading the tare's wait, or the refusal after it, saw, raw:
+    /// a late landing falls from it.
+    tare_last_g: Option<f32>,
     /// The water dispensed at the last reading the spike gate passed, ml:
     /// how far a pour could have moved the cup since.
     accepted_dispensed_ml: Option<f32>,
@@ -1448,6 +1451,7 @@ impl CremaCore {
             last_device_timer_ms: None,
             tare_unlanded: false,
             tare_ref_ml: 0.0,
+            tare_last_g: None,
             accepted_dispensed_ml: None,
             stop_on_weight: true,
             outage_check: None,
@@ -5104,7 +5108,7 @@ impl CremaCore {
             // offset, the scale zeroed it (REVIEW-404 M1).
             let zeroed = self.saw_zero_offset_g != 0.0
                 && reading.weight_g.abs() < (reading.weight_g - self.saw_zero_offset_g).abs();
-            let landed = self.shows_tare_landed(reading.weight_g) || zeroed;
+            let landed = self.shows_tare_landed(reading.weight_g, false) || zeroed;
             let mut timed_out = now.saturating_sub(tare_sent) >= TARE_SETTLE_TIMEOUT;
             // A tare that didn't land gets the scale's fallback once, and the
             // wait one more window (#654): a Bookoo Mini in Auto *done*
@@ -5148,7 +5152,7 @@ impl CremaCore {
                 self.push_suppressed_reading(&reading, now, out);
                 return;
             }
-        } else if self.tare_unlanded && self.shows_tare_landed(reading.weight_g) {
+        } else if self.tare_unlanded && self.shows_tare_landed(reading.weight_g, true) {
             // The tare landed late: the zero is known again.
             self.tare_landed(now);
         }
@@ -5393,19 +5397,38 @@ impl CremaCore {
     /// pour already under way reads a gram or so by its first reading after
     /// the landing. Each reading moves the reference on, so a reading that
     /// only creeps up with the pour never counts.
-    fn shows_tare_landed(&mut self, weight_g: f32) -> bool {
+    ///
+    /// Inside the wait, the first reading after a stall over the tare passes
+    /// with up to 1.5 × the water dispensed since the tare on it: a load set
+    /// down in the stall, or a lost tare's reading under that, is coffee.
+    /// That's #756's limit for a load inside the bound (7 g at worst), and
+    /// about 1 g at 5 Hz, 2 g at 2 Hz without a stall.
+    ///
+    /// After the wait gave up (`late`), a landing is a fall too: below the
+    /// last reading by more than 0.3 g. The allowance grows with the water
+    /// across a stall, and a return carrying the old zero's offset could
+    /// pass it with the pour on top, which only ever rises.
+    fn shows_tare_landed(&mut self, weight_g: f32, late: bool) -> bool {
         let dispensed = self.volume_integrator.dispensed_ml();
         let since_ml = (dispensed - std::mem::replace(&mut self.tare_ref_ml, dispensed)).max(0.0);
+        let before = self.tare_last_g.replace(weight_g);
         weight_g.abs() <= TARE_SETTLE_G + cup_trust::RETURN_POUR_FACTOR * since_ml
+            && (!late || before.is_some_and(|g| weight_g < g - TARE_SETTLE_G))
     }
 
     /// The shot-start tare was seen landing at `now`: start the post-tare
     /// series clean from this reading.
     fn tare_landed(&mut self, now: Duration) {
-        // Weight refused while the tare went unseen comes back.
+        // Weight refused while the tare went unseen comes back, its stop's
+        // estimate started again: the readings it took through the refusal
+        // (a bump on a return that wasn't the landing) aren't the cup, and
+        // the leg would fire on them at once.
         if std::mem::take(&mut self.tare_unlanded) {
             if let Some(session) = self.session.as_mut() {
                 session.recover(Blocked::ScaleNotTared);
+            }
+            if let Some(flow_stop) = self.auto_stop.as_mut() {
+                flow_stop.stop.restart_weight();
             }
             self.refresh_auto_stop_targets();
         }
@@ -5437,6 +5460,7 @@ impl CremaCore {
         self.tare_gate = Some(now);
         self.tare_fallback_sent = false;
         self.tare_ref_ml = self.volume_integrator.dispensed_ml();
+        self.tare_last_g = None;
     }
 
     /// The untared-cup guard (Decenza `weightprocessor.cpp:242-253`, evolved
@@ -5600,7 +5624,8 @@ impl CremaCore {
             return Some(raw_g - self.saw_zero_offset_g);
         }
         // Weight refused for a tare not seen landing waits for the landing,
-        // not for this guard.
+        // not for this guard: a cup set down late meanwhile never settles,
+        // and a shot whose tare never lands ends on its backstop.
         if self.saw_zero_offset_g == 0.0
             && !self.untared_cup_tripped
             && !self.tare_unlanded

@@ -637,11 +637,20 @@ impl AutoStop {
             .is_some_and(|interval| gap > RESTART_GAP_MIN.max(interval * RESTART_GAP_INTERVALS));
         let off_trend = (step - self.last_flow * gap.as_secs_f32()).abs() > RESTART_OFF_TREND_G;
         if jump || (long && off_trend) {
-            self.flow.reset();
-            self.lead_window.reset();
-            self.lead_offset_g = 0.0;
-            self.lead_trend = 0.0;
+            self.restart_weight();
         }
+    }
+
+    /// The weight's estimate and the lead's flow start again from the next
+    /// reading: what came before no longer describes the cup (a jump on a
+    /// return, or weight coming back after a refusal it kept reading
+    /// through).
+    pub fn restart_weight(&mut self) {
+        self.flow.reset();
+        self.lead_window.reset();
+        self.lead_offset_g = 0.0;
+        self.lead_trend = 0.0;
+        self.last_flow = 0.0;
     }
 
     /// When the session's clock started: first flow for espresso, the
@@ -839,6 +848,36 @@ mod tests {
             frame_number: 0,
             steam_temp: 0.0,
         }
+    }
+
+    /// #412: a return 2 s on, 49 g over the reading before it, is over the
+    /// step band, so the weight's estimate and the lead's flow start again
+    /// from it; kept, the gap's jump would read as a burst of flow. A return
+    /// on the pour's trend keeps them.
+    #[test]
+    fn a_return_over_the_band_starts_the_weights_estimate_again() {
+        let targets = StopTargets {
+            weight: Some(150.0),
+            volume: None,
+            max_time: None,
+        };
+        let ramp = |stop: &mut AutoStop| {
+            for i in 0..10u32 {
+                stop.on_weight(
+                    f32::from(u16::try_from(i).unwrap()) * 2.45,
+                    ms(100 * u64::from(i)),
+                );
+            }
+        };
+        let mut stop = AutoStop::new(targets, immediate_config(), Duration::ZERO);
+        ramp(&mut stop);
+        stop.on_return(22.0 + 49.0, ms(2_900));
+        assert!(stop.flow.newest().is_none(), "over the band: started again");
+        assert_eq!(stop.lead_trend, 0.0);
+        let mut stop = AutoStop::new(targets, immediate_config(), Duration::ZERO);
+        ramp(&mut stop);
+        stop.on_return(22.05 + 2.45, ms(1_000));
+        assert!(stop.flow.newest().is_some(), "on the trend: kept");
     }
 
     #[test]
