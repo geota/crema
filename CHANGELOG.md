@@ -112,6 +112,15 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Imported JSON profiles get the same drink type as a `.tcl` would** — a
+  v2 JSON profile (de1app, Decenza, Visualizer) now reads `filter`, `tea` and
+  `tea_portafilter` as Pourover and `descale` as Cleaning, through the same
+  alias map as `.tcl` import, where it used to call them Espresso. A JSON
+  profile with no drink type takes one from its title: clean, flush or descale
+  is Cleaning, calibrat… is Calibrate, tea, filter, pour over or V60 is
+  Pourover, anything else Espresso. A given type always wins, and profiles
+  already in your library keep theirs. (#660)
+
 - **"Delete on Visualizer too" follows your sync settings on Android** —
   deleting a shot offers to delete its Visualizer copy only when Shots sync
   pushes (Backup or Two-way) and uploads aren't held for an account change, as

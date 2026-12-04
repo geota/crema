@@ -1592,6 +1592,17 @@ pub fn blank_bean_json(input_json: &str) -> Result<String, String> {
     de1_domain::blank_bean_json(input_json)
 }
 
+/// The drink type an imported JSON profile gets (#660): `{ beverageType,
+/// title }` in, the type's wire spelling out. The shared conformance suite
+/// replays it; the import itself applies the same rule in the core.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = importBeverageTypeJson)]
+pub fn import_beverage_type_json(input_json: &str) -> Result<String, String> {
+    de1_domain::import_beverage_type_json(input_json)
+}
+
 /// A new bag copied from a bean (`Bean` JSON in and out): `new_id`,
 /// "<name> (copy)", `now_ms` stamps, and no Visualizer id, Beanconqueror
 /// id, photo ref, tombstone, archive or pin. See
