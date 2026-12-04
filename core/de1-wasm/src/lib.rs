@@ -159,6 +159,12 @@ pub enum NotificationSource {
     /// The connected grinder's notify characteristic — mirrors
     /// `de1_app::Source::GrinderNotify`.
     GrinderNotify,
+    /// The dose scale's weight notification (#664).
+    DoseScaleWeight,
+    /// The dose scale's command notification.
+    DoseScaleCommand,
+    /// The dose scale's button characteristic.
+    DoseScaleButton,
 }
 
 impl From<NotificationSource> for Source {
@@ -178,6 +184,9 @@ impl From<NotificationSource> for Source {
             NotificationSource::De1HeaderAck => Source::De1HeaderAck,
             NotificationSource::ScaleButton => Source::ScaleButton,
             NotificationSource::GrinderNotify => Source::GrinderNotify,
+            NotificationSource::DoseScaleWeight => Source::DoseScaleWeight,
+            NotificationSource::DoseScaleCommand => Source::DoseScaleCommand,
+            NotificationSource::DoseScaleButton => Source::DoseScaleButton,
         }
     }
 }
@@ -913,6 +922,32 @@ pub fn new_bag_grind_row_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = resolveYieldGJson)]
 pub fn resolve_yield_g_json(input_json: &str) -> Result<String, String> {
     de1_domain::resolve_yield_g_json(input_json)
+}
+
+/// Correct a stored shot's dose (#664): `{ shot, doseG }` in, an
+/// `EditedShotDose` JSON out. See `de1_domain::edit_shot_dose`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = editShotDoseJson)]
+pub fn edit_shot_dose_json(input_json: &str) -> Result<String, String> {
+    de1_domain::edit_shot_dose_json(input_json)
+}
+
+/// The actions a scale role's buttons may be set to (#664): `{ role }` in,
+/// the `ButtonAction` array out. See `de1_domain::button_actions_for`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = buttonActionsForJson)]
+pub fn button_actions_for_json(input_json: &str) -> Result<String, String> {
+    de1_domain::button_actions_for_json(input_json)
+}
+
+/// A `ScaleRole` from its JSON spelling (`"cup"`, `"dose"`).
+fn scale_role(role: &str) -> Result<de1_domain::ScaleRole, String> {
+    serde_json::from_value(serde_json::Value::String(role.to_owned()))
+        .map_err(|e| format!("scale role {role:?}: {e}"))
 }
 
 /// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
@@ -4358,6 +4393,149 @@ impl CremaBridge {
     /// its grind again. See `CremaCore::claim_shot_grind`.
     pub fn claim_shot_grind(&self, shot_id: String) {
         self.state().core.claim_shot_grind(&shot_id);
+    }
+
+    // ── The dose scale (#664) ───────────────────────────────────────────
+
+    /// Connect the dose scale: identify it into the dose slot. Its label,
+    /// or `None` for an unknown scale. See
+    /// [`CremaCore::connect_dose_scale`].
+    pub fn connect_dose_scale(
+        &self,
+        advertised_name: String,
+        service_uuids: Vec<String>,
+    ) -> Option<String> {
+        self.state()
+            .core
+            .connect_dose_scale(&advertised_name, &service_uuids)
+    }
+
+    /// The dose scale's link dropped: the follow goes `Stale`, the capture
+    /// stays. A JSON [`CoreOutput`]. See
+    /// [`CremaCore::disconnect_dose_scale`].
+    pub fn disconnect_dose_scale(&self) -> String {
+        json(self.state().core.disconnect_dose_scale())
+    }
+
+    /// Tare the dose scale. A JSON [`CoreOutput`].
+    pub fn tare_dose_scale(&self) -> String {
+        json(self.state().core.tare_dose_scale())
+    }
+
+    /// The dose scale's UUIDs (a `ScaleUuids` JSON), or `None`.
+    pub fn dose_scale_uuids(&self) -> Option<String> {
+        self.state()
+            .core
+            .dose_scale_uuids()
+            .and_then(|uuids| serde_json::to_string(&uuids).ok())
+    }
+
+    /// The dose scale's capabilities (a `ScaleCapabilities` JSON), or `None`.
+    pub fn dose_scale_capabilities(&self) -> Option<String> {
+        self.state()
+            .core
+            .dose_scale_capabilities()
+            .and_then(|caps| serde_json::to_string(&caps).ok())
+    }
+
+    /// Beep the dose scale. A JSON [`CoreOutput`].
+    pub fn dose_scale_beep(&self) -> Result<String, String> {
+        self.state()
+            .core
+            .dose_scale_beep()
+            .map(json)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Power the dose scale off. A JSON [`CoreOutput`].
+    pub fn power_off_dose_scale(&self) -> Result<String, String> {
+        self.state()
+            .core
+            .power_off_dose_scale()
+            .map(json)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Keep the dose scale awake. A JSON [`CoreOutput`].
+    pub fn dose_scale_heartbeat(&self) -> Result<String, String> {
+        self.state()
+            .core
+            .dose_scale_heartbeat()
+            .map(json)
+            .map_err(|e| e.to_string())
+    }
+
+    /// How a dose-scale write went. A JSON [`CoreOutput`] that may carry
+    /// `DoseScaleLinkDead`.
+    pub fn on_dose_scale_write_result(&self, ok: bool) -> String {
+        json(self.state().core.on_dose_scale_write_result(ok))
+    }
+
+    /// Pause (or resume) the dose follow for this session. A JSON
+    /// [`CoreOutput`].
+    pub fn set_dose_follow_paused(&self, paused: bool) -> String {
+        json(self.state().core.set_dose_follow_paused(paused))
+    }
+
+    /// "Fill Brew's dose" on or off. A JSON [`CoreOutput`].
+    pub fn set_dose_fill_enabled(&self, enabled: bool) -> String {
+        json(self.state().core.set_dose_fill_enabled(enabled))
+    }
+
+    /// The dose follow now, a `DoseFollowView` JSON.
+    pub fn dose_follow(&self) -> String {
+        serde_json::to_string(&self.state().core.dose_follow()).unwrap_or_default()
+    }
+
+    /// Swap the cup and dose roles: `false` while a shot runs; otherwise
+    /// both slots disconnect for the shell to reconnect.
+    pub fn swap_scale_roles(&self) -> bool {
+        self.state().core.swap_scale_roles()
+    }
+
+    /// The shell discarded shot `shot_id` (with `release_shot_grind`): the
+    /// dose capture it claimed is unused again. A JSON [`CoreOutput`].
+    pub fn release_shot_dose(&self, shot_id: String, now_ms: u64) -> String {
+        json(self.state().core.release_shot_dose(&shot_id, now_ms))
+    }
+
+    /// The shell's wall clock (`wall_ms`, Unix ms) at core time `now_ms`,
+    /// for a capture's time. Call it with each tick.
+    pub fn set_wall_clock(&self, now_ms: u64, wall_ms: u64) {
+        self.state().core.set_wall_clock(now_ms, wall_ms);
+    }
+
+    /// A scale's beeper volume for `role` (`"cup"` / `"dose"`). A JSON
+    /// [`CoreOutput`].
+    pub fn set_scale_volume_for(&self, role: String, level: u8) -> Result<String, String> {
+        let role = scale_role(&role)?;
+        Ok(json(self.state().core.set_scale_volume_for(role, level)))
+    }
+
+    /// A scale's auto-standby for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_standby_for(&self, role: String, minutes: u8) -> Result<String, String> {
+        let role = scale_role(&role)?;
+        Ok(json(self.state().core.set_scale_standby_for(role, minutes)))
+    }
+
+    /// A scale's flow smoothing for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_flow_smoothing_for(
+        &self,
+        role: String,
+        enabled: bool,
+    ) -> Result<String, String> {
+        let role = scale_role(&role)?;
+        Ok(json(
+            self.state()
+                .core
+                .set_scale_flow_smoothing_for(role, enabled),
+        ))
+    }
+
+    /// A scale's display mode for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_mode_for(&self, role: String, mode_id: u8) -> Result<String, String> {
+        let role = scale_role(&role)?;
+        Ok(json(self.state().core.set_scale_mode_for(role, mode_id)))
     }
 
     /// The last 20 completed grinds and purges, oldest first, as a

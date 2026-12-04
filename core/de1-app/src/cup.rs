@@ -123,6 +123,7 @@ impl CremaCore {
             return CoreOutput::default();
         }
         let profile_id = desired.map(|p| p.id.clone());
+        self.note_wall_clock(now, wall_ms);
         self.cup_event(
             &CupEvent::SetValue {
                 field,
@@ -219,12 +220,64 @@ impl CremaCore {
     /// wall-clock `wall_ms`. The newer of it and a typed dose wins; a kept
     /// shot that started after it spends it.
     pub fn set_cup_dose_reading(&mut self, g: f32, now: Duration, wall_ms: u64) -> CoreOutput {
+        self.note_wall_clock(now, wall_ms);
         let seq = self.cup.seq;
         let out = self.cup_event(&CupEvent::Weigh { g, now_ms: wall_ms }, now);
         if self.cup.dose_reading.is_some_and(|r| r.seq > seq) {
             self.cup_reading_at = Some(now);
         }
         out
+    }
+
+    /// A discarded shot gives back the dose reading `seq` it spent (#664):
+    /// unspent again, it is this cup's dose for the next shot. A no-op for
+    /// any other reading.
+    pub(crate) fn cup_unspend_reading(&mut self, seq: u64, now: Duration) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        if let Some(reading) = &mut self.cup.dose_reading
+            && reading.seq == seq
+            && reading.spent
+        {
+            reading.spent = false;
+            out.events.push(Event::CupChanged);
+            self.refresh_cup_targets(now, &mut out);
+        }
+        out
+    }
+
+    /// The dose scale weighed `g` grams during a shot (#664): held for the
+    /// next shot, its place in the dose order taken now.
+    pub(crate) fn set_cup_held_reading(
+        &mut self,
+        g: f32,
+        now: Duration,
+        wall_ms: u64,
+    ) -> CoreOutput {
+        self.note_wall_clock(now, wall_ms);
+        self.cup_event(&CupEvent::WeighHeld { g, now_ms: wall_ms }, now)
+    }
+
+    /// The shot a weigh was held for is over: the held weigh is this cup's
+    /// reading now, set at `now` (a kept shot after it spends it).
+    pub(crate) fn cup_release_held(&mut self, now: Duration) -> CoreOutput {
+        let Some(held) = self.cup.held_reading else {
+            return CoreOutput::default();
+        };
+        let out = self.cup_event(&CupEvent::ReleaseHeld, now);
+        // Only when the held weigh became the reading (a newer one keeps its
+        // own time).
+        if self.cup.dose_reading.is_some_and(|r| r.seq == held.seq) {
+            self.cup_reading_at = Some(now);
+        }
+        out
+    }
+
+    /// Let a held weigh go ("Fill Brew's dose" off).
+    pub(crate) fn cup_drop_held(&mut self, now: Duration) -> CoreOutput {
+        if self.cup.held_reading.is_none() {
+            return CoreOutput::default();
+        }
+        self.cup_event(&CupEvent::DropHeld, now)
     }
 
     /// Reset all of this cup's changes (reason `Reset`, with Undo).
@@ -379,6 +432,9 @@ impl CremaCore {
         self.cup_reading_at = None;
         self.cup_normalized_away = None;
         let mut out = CoreOutput::default();
+        // A weigh held for a shot (#664) stays held: the machine may still be
+        // pouring that shot. It applies at the next completion, or when the
+        // core first sees the machine out of Espresso with no shot.
         self.refresh_cup_targets(now, &mut out);
         out
     }

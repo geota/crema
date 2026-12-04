@@ -1807,13 +1807,12 @@ export interface ButtonLayout {
 	long_press: boolean;
 }
 
-/**
- * Which scale a press came from. Only the cup scale until the dose slot
- * (dual scale, #664) lands.
- */
+/** Which scale a press came from (dual scale, #664). */
 export enum ScaleRole {
 	/** The scale under the cup. */
 	Cup = "cup",
+	/** The dose scale: it weighs the beans, and has no say in the shot. */
+	Dose = "dose",
 }
 
 /** When a map entry applies. */
@@ -3062,6 +3061,53 @@ export type Event =
 	reason: ScaleLinkDeadReason;
 }}
 	/**
+	 * The dose scale's weight (#664), at most 5 Hz for the UI: the live
+	 * grams and whether they are steady. Never in shot telemetry.
+	 */
+	| { type: "DoseScaleReading", content: {
+	/** Grams. */
+	weight: number;
+	/** Steady for a second (`dose_follow::DOSE_STEADY_MS`). */
+	steady: boolean;
+}}
+	/**
+	 * The dose scale captured a dose for this cup (#664): it is already
+	 * the cup's dose reading in the core, so the shell redraws from
+	 * `ResolvedCup` and writes nothing.
+	 */
+	| { type: "FollowDose", content: {
+	/** The captured dose, grams. */
+	dose_g: number;
+}}
+	/** The dose follow's view changed (#664). */
+	| { type: "DoseFollowChanged", content: {
+	/** Where it is now. */
+	follow: DoseFollowView;
+}}
+	/**
+	 * The dose scale stopped reporting (as [`ScaleStale`](Self::ScaleStale),
+	 * for the dose slot).
+	 */
+	| { type: "DoseScaleStale", content?: undefined }
+	/**
+	 * The dose scale's link looks dead (as
+	 * [`ScaleLinkDead`](Self::ScaleLinkDead), for the dose slot): the shell
+	 * drops it at the transport and its reconnect loop recovers it.
+	 */
+	| { type: "DoseScaleLinkDead", content: {
+	/** Which rule tripped. */
+	reason: ScaleLinkDeadReason;
+}}
+	/**
+	 * A button on the dose scale was pressed (the activity log); what it
+	 * did follows as [`ScaleButtonAction`](Self::ScaleButtonAction) with
+	 * role `Dose`.
+	 */
+	| { type: "DoseScaleButtonPressed", content: {
+	/** The raw button byte the scale reported. */
+	button: number;
+}}
+	/**
 	 * The connected grinder answered: its first valid reading after the
 	 * handshake (a [`GrinderReading`](Self::GrinderReading) follows).
 	 */
@@ -3716,6 +3762,15 @@ export type Command =
 	data: number[];
 }}
 	/**
+	 * Write `data` to the dose scale's command characteristic (#664), as
+	 * [`WriteScale`](Self::WriteScale) for the cup scale. Held on a
+	 * read-only mirror and during a firmware flash.
+	 */
+	| { type: "WriteDoseScale", content: {
+	/** The bytes to write. */
+	data: number[];
+}}
+	/**
 	 * Write `data` to the connected grinder's write characteristic
 	 * (`GrinderUuids::write`), with or without response as
 	 * `GrinderUuids::write_with_response` says, in the order given: the
@@ -3888,6 +3943,14 @@ export interface CupState {
 	 * shot spends it.
 	 */
 	doseReading?: DoseReading;
+	/**
+	 * A weigh made during a shot (#664), for the next one: its place in the
+	 * dose order is taken when it was weighed, so a dose typed after it
+	 * still wins, and it becomes [`dose_reading`](Self::dose_reading) when
+	 * that shot completes ([`CupEvent::ReleaseHeld`]). Persisted with the
+	 * cup, so a restart mid-shot keeps it.
+	 */
+	heldReading?: DoseReading;
 	/** When a value last changed, Unix ms (the "Set yesterday" chip, L4-2). */
 	changedAtMs?: number;
 	/** The last ended set, for Undo, until the next end or shot start. */
@@ -4269,6 +4332,62 @@ export interface DialInShot {
 	stopOnWeight?: boolean;
 	/** Whether auto-tare was armed. */
 	autoTare?: boolean;
+}
+
+/** Where the dose follow is. */
+export enum DoseFollowStatus {
+	/** No dose scale. */
+	Off = "Off",
+	/** Connected, nothing steady in range. */
+	Waiting = "Waiting",
+	/** In range, not steady yet: the stepper shows the live weight greyed. */
+	Weighing = "Weighing",
+	/** An unused capture is this cup's dose. */
+	Captured = "Captured",
+	/** The capture was used by a shot ("last weighed 18.1 g"). */
+	Used = "Used",
+	/** Captured during a shot: for the next one, applied when it ends. */
+	Held = "Held",
+	/** The user paused following for this session. */
+	Paused = "Paused",
+	/** The dose scale dropped or went quiet: the last capture stays. */
+	Stale = "Stale",
+}
+
+/** The dose follow as Brew's dose card shows it. Crosses the FFI as JSON. */
+export interface DoseFollowView {
+	/** Where it is. */
+	status: DoseFollowStatus;
+	/**
+	 * The last capture (the held one while [`DoseFollowStatus::Held`]),
+	 * grams.
+	 */
+	doseG?: number;
+	/** The dose scale's live weight, grams. */
+	liveG?: number;
+	/** The dose scale's model ("Lunar"). */
+	scaleName?: string;
+	/**
+	 * When the capture was made, Unix ms (the shell's wall clock, from
+	 * [`CremaCore::set_wall_clock`]); `None` for a capture made before the
+	 * shell told the core its wall clock.
+	 */
+	capturedAtMs?: number;
+	/**
+	 * The live weight is above the dose range: a cup on the scale that
+	 * wasn't tared ("Tare with the cup on").
+	 */
+	aboveRange?: boolean;
+}
+
+/** The dose-scale capture a shot locked at its start (#664). */
+export interface DoseWeighed {
+	/** The steady weight, grams. */
+	grams: number;
+	/** When it was captured, Unix ms. */
+	atMs: number;
+	/** The dose scale's model ("Lunar"), when known. */
+	scale?: string;
 }
 
 /** A row that failed this run and may hold the cursor. */
@@ -9567,6 +9686,16 @@ export type DecentUploadReply =
 	/** The reply body, trimmed and cut to 200 characters. */
 	detail: string;
 }};
+
+/** Where a shot's dose came from (#664, `dual-scale.md`). */
+export enum DoseSource {
+	/** A dose-scale capture made after the previous shot started. */
+	Scale = "scale",
+	/** Typed (this cup's dose, or a shot-detail edit). */
+	Typed = "typed",
+	/** The profile's dose (or the app defaults' with no profile). */
+	Profile = "profile",
+}
 
 /**
  * The metric an exit condition watches. Lowercase wire spelling

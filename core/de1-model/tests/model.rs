@@ -237,6 +237,25 @@ struct LedgerSpec {
     dose_g: f32,
 }
 
+/// A dose-scale op (#664): a weigh in, under or over the dose range, a lift
+/// (0 g), a drop or a reconnect.
+fn dose_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        5 => prop_oneof![
+            Just(0.0f32),
+            Just(10.0f32),
+            Just(14.0f32),
+            Just(18.0f32),
+            Just(22.0f32),
+            Just(26.0f32),
+            Just(40.0f32),
+        ]
+        .prop_map(|grams| Op::DoseWeigh { grams }),
+        1 => Just(Op::DoseScaleDrop),
+        1 => Just(Op::DoseScaleConnect),
+    ]
+}
+
 fn ledger_spec() -> impl Strategy<Value = LedgerSpec> {
     let honest =
         (any::<bool>(), 30.0f32..45.0, 0.0f32..20.0).prop_map(|(profile_b, settled_g, base)| {
@@ -341,6 +360,12 @@ fn case() -> impl Strategy<Value = Case> {
             // The retention of a machine with no scale: none, or 22 g, where
             // a refit that went under the default would stop shots early.
             prop_oneof![Just(0.0f32), Just(22.0f32)],
+            // Drawn last too (#664): a dose scale weighing, re-weighing (mid-
+            // shot too) and dropping, at points in the ops.
+            prop_oneof![
+                2 => Just(vec![]),
+                1 => prop::collection::vec((any::<prop::sample::Index>(), dose_op()), 1..8),
+            ],
         ),
     )
         .prop_map(
@@ -356,7 +381,7 @@ fn case() -> impl Strategy<Value = Case> {
                 (untared_cup_g, tare_latency_ms),
                 loads,
                 ghc_info,
-                (ledger, estimate_stop, estimate_headspace_ml),
+                (ledger, estimate_stop, estimate_headspace_ml, dose_ops),
             )| {
                 let mut ops = without_slow_scale_disturbances(pace.is_some(), ops);
                 for (at, load) in loads {
@@ -367,6 +392,18 @@ fn case() -> impl Strategy<Value = Case> {
                 // drawn retention when the default reads honest there; with
                 // the scale gone from the start (and never back), at none or
                 // 22 g, just under the default's 23.1 g.
+                // Not with the no-scale estimate cases: the sim's puck keeps a
+                // fixed 22 g whatever the dose, where the estimate's retention
+                // follows the dose (0.95 × dose + 6 g), so a weighed 10 g dose
+                // would read 6.5 g high there for the sim's sake, not the core's.
+                let no_scale_estimate = matches!(estimate_stop, Some((_, false)));
+                if !dose_ops.is_empty() && !no_scale_estimate {
+                    for (at, op) in dose_ops {
+                        let at = at.index(ops.len() + 1);
+                        ops.insert(at, op);
+                    }
+                    ops.insert(0, Op::DoseScaleConnect);
+                }
                 let headspace_ml = match estimate_stop {
                     Some((_, false)) => {
                         ops.retain(|op| *op != Op::ScaleConnect);
@@ -531,6 +568,9 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.ratio_weight_stops += c.ratio_weight_stops;
         total.mid_shot_doses += c.mid_shot_doses;
         total.flow_estimate_stops += c.flow_estimate_stops;
+        total.dose_captures += c.dose_captures;
+        total.held_weighs += c.held_weighs;
+        total.weighed_shots += c.weighed_shots;
         total.cups_ended += c.cups_ended;
     }
     println!("{total:#?}");
@@ -561,6 +601,9 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("ratio weight stops", total.ratio_weight_stops),
         ("mid-shot doses", total.mid_shot_doses),
         ("flow-estimate stops", total.flow_estimate_stops),
+        ("dose captures", total.dose_captures),
+        ("held weighs", total.held_weighs),
+        ("weighed shots", total.weighed_shots),
         ("cups ended by a kept shot", total.cups_ended),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
@@ -3066,6 +3109,50 @@ fn a_held_target_ends_with_the_shot_a_drop_split() {
         world.apply(&op);
     }
     assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// #664: a dose scale weighs 14 g for a 1:2 shot (28 g), the next dose is
+/// weighed at 22 g mid-shot and the dose scale drops before the shot ends.
+/// The shot stops at its own locked dose's target; the held weigh is the next
+/// shot's (44 g). I13 judges both on the sim's true cup.
+#[test]
+fn a_mid_shot_weigh_is_the_next_shots_and_a_drop_changes_nothing() {
+    let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+    for op in [
+        // The profile's own 1:2 (a dialled ratio would end with the cup).
+        Op::SetProfileRatio(Some(2.0)),
+        Op::DoseScaleConnect,
+        Op::DoseWeigh { grams: 14.0 },
+        Op::Advance { ms: 1_500 },
+        Op::DoseWeigh { grams: 0.0 },
+        Op::Advance { ms: 1_500 },
+        Op::GroupHead(MachineState::Espresso),
+        Op::Advance { ms: 8_000 },
+        Op::DoseWeigh { grams: 22.0 },
+        Op::Advance { ms: 1_500 },
+        Op::DoseScaleDrop,
+        Op::Advance { ms: 60_000 },
+    ] {
+        world.apply(&op);
+    }
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let first = world.stops.first().copied().expect("a weight stop");
+    assert_eq!(first.0, StopReason::Weight);
+    assert!(
+        (26.0..30.0).contains(&first.1),
+        "the 14 g dose's 28 g: {first:?}"
+    );
+    assert_eq!(world.coverage.held_weighs, 1);
+    // The next shot runs on the held 22 g: 44 g.
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 90_000 });
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let second = world.stops.last().copied().expect("a second stop");
+    assert!(
+        (42.0..46.0).contains(&second.1),
+        "the held 22 g's 44 g: {second:?}"
+    );
+    assert_eq!(world.coverage.weighed_shots, 2);
 }
 
 /// #748, from the slow-scale audit (on main too). The scale reads 0 g while

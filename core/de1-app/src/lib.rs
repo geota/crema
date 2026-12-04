@@ -23,6 +23,9 @@ mod cup_trust;
 pub mod de1_uuids;
 #[cfg(test)]
 mod desired_targets_tests;
+pub mod dose_follow;
+#[cfg(test)]
+mod dose_follow_tests;
 #[cfg(test)]
 mod drip_learning_tests;
 pub mod error;
@@ -87,6 +90,10 @@ pub use de1_uuids::{
     de1_seed_reads, de1_seed_reads_json, de1_subscriptions, de1_subscriptions_json, de1_uuids,
     de1_uuids_json, de1_write_target_uuid, de1_write_target_uuid_by_name,
 };
+pub use dose_follow::{
+    DOSE_CHANGE_G, DOSE_READING_EVENT_MS, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS,
+    DOSE_STEADY_MS, DOSE_WINDOW_MS, DoseFollowStatus, DoseFollowView,
+};
 pub use error::AppError;
 pub use event::{
     Command, CoreOutput, Event, ProfileUploadFailure, ScaleLinkDeadReason, ScaleTimerStage, Source,
@@ -139,7 +146,7 @@ use de1_domain::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_THRESHOLD_G, AsRunShot, AutoStop, BeverageType, BrewRecipe,
     BrewSessionEvent, BrewSessionMonitor, BrewSessionPhase, CompletedShot, CremaProfile,
     CupChanges, Estimate, FlowAlgorithm, FlowEstimator, HotWaterDose, LineFreqDetector,
-    LowWaterMonitor, MAX_COUNTED_GAP_S, Profile, STOP_WEIGHT_BEFORE, SampleOverlays,
+    LowWaterMonitor, MAX_COUNTED_GAP_S, Profile, STOP_WEIGHT_BEFORE, SampleOverlays, ScaleRole,
     ShotCaptureContext, ShotEvent, ShotMonitor, ShotPhase, ShotRecord, ShotSelections, SteamEvent,
     SteamMonitor, StepWeightExit, StopCapture, StopConfig, StopReason, StopTargets, StoredShot,
     TankLevelSmoother, TareSettleWindow, VolumeIntegrator, WaterEvent, WaterMonitor,
@@ -661,6 +668,18 @@ pub struct CremaCore {
     /// counter, config latch, last reading and recovery throttle (#657). A
     /// device link, so it outlives a DE1 [`reset`](Self::reset).
     scale: scale_slot::ScaleSlot,
+    /// The dose scale's link (#664): a second slot the shot path never
+    /// reads ([`dose_follow`]).
+    dose_scale: scale_slot::ScaleSlot,
+    /// The dose follow: steadiness, the capture, its claim (#664).
+    dose_follow: dose_follow::DoseFollow,
+    /// The dose scale's button debounce (the map is [`Self::scale_buttons`]'s).
+    dose_buttons: scale_buttons::ScaleButtons,
+    /// The running shot's dose provenance, locked at its start (#664).
+    shot_dose: Option<dose_follow::ShotDoseLock>,
+    /// The shell's wall clock minus the core's, ms, once a call carried it
+    /// ([`set_wall_clock`](Self::set_wall_clock)).
+    wall_offset_ms: Option<i64>,
     /// The connected grinder: its driver, grind detection and recent grinds.
     /// A device link like the scale's, kept across a DE1 reset.
     grinder: grinder::GrinderSlot,
@@ -1421,6 +1440,11 @@ impl CremaCore {
             flow_began_on_unknown: false,
             limit_from_ml: 0.0,
             scale: scale_slot::ScaleSlot::default(),
+            dose_scale: scale_slot::ScaleSlot::default(),
+            dose_follow: dose_follow::DoseFollow::default(),
+            dose_buttons: scale_buttons::ScaleButtons::default(),
+            shot_dose: None,
+            wall_offset_ms: None,
             grinder: grinder::GrinderSlot::default(),
             flow: FlowEstimator::new(FlowAlgorithm::default()),
             weight_gate: WeightSpikeGate::new(),
@@ -3715,15 +3739,20 @@ impl CremaCore {
     /// clamped to the scale's [`ScaleCapabilities::volume`] range. Empty
     /// [`CoreOutput`] when no scale is connected or the volume isn't
     /// settable. Routed through the per-scale [`Scale::set_volume_command`].
-    pub fn set_scale_volume(&self, level: u8) -> CoreOutput {
+    pub fn set_scale_volume_for(&self, role: ScaleRole, level: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale.codec
+        if let Some(scale) = &self.scale_slot_for(role).codec
             && let Some(bytes) = scale.set_volume_command(level)
         {
             Self::push_scale_write(&mut out, bytes);
             Self::push_query_settings_command(scale, &mut out);
         }
-        out
+        self.for_role(role, out)
+    }
+
+    /// [`set_scale_volume_for`](Self::set_scale_volume_for) on the cup scale.
+    pub fn set_scale_volume(&self, level: u8) -> CoreOutput {
+        self.set_scale_volume_for(ScaleRole::Cup, level)
     }
 
     /// Build a [`Command`] that sets the connected scale's auto-standby
@@ -3731,29 +3760,39 @@ impl CremaCore {
     /// [`ScaleCapabilities::standby`] range. Empty [`CoreOutput`] when the
     /// scale exposes no configurable standby. Routed through
     /// [`Scale::set_standby_command`].
-    pub fn set_scale_standby(&self, minutes: u8) -> CoreOutput {
+    pub fn set_scale_standby_for(&self, role: ScaleRole, minutes: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale.codec
+        if let Some(scale) = &self.scale_slot_for(role).codec
             && let Some(bytes) = scale.set_standby_command(minutes)
         {
             Self::push_scale_write(&mut out, bytes);
             Self::push_query_settings_command(scale, &mut out);
         }
-        out
+        self.for_role(role, out)
+    }
+
+    /// [`set_scale_standby_for`](Self::set_scale_standby_for) on the cup scale.
+    pub fn set_scale_standby(&self, minutes: u8) -> CoreOutput {
+        self.set_scale_standby_for(ScaleRole::Cup, minutes)
     }
 
     /// Build a [`Command`] that toggles the connected scale's flow
     /// smoothing — empty when the capability is absent. Routed through
     /// [`Scale::set_flow_smoothing_command`].
-    pub fn set_scale_flow_smoothing(&self, enabled: bool) -> CoreOutput {
+    pub fn set_scale_flow_smoothing_for(&self, role: ScaleRole, enabled: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale.codec
+        if let Some(scale) = &self.scale_slot_for(role).codec
             && let Some(bytes) = scale.set_flow_smoothing_command(enabled)
         {
             Self::push_scale_write(&mut out, bytes);
             Self::push_query_settings_command(scale, &mut out);
         }
-        out
+        self.for_role(role, out)
+    }
+
+    /// [`set_scale_flow_smoothing_for`](Self::set_scale_flow_smoothing_for) on the cup scale.
+    pub fn set_scale_flow_smoothing(&self, enabled: bool) -> CoreOutput {
+        self.set_scale_flow_smoothing_for(ScaleRole::Cup, enabled)
     }
 
     /// Build a [`Command`] that toggles the connected scale's
@@ -3776,9 +3815,9 @@ impl CremaCore {
     /// target mode is enabled first, then the other two are disabled —
     /// at least one mode is always enabled mid-sequence). The shell must
     /// perform the returned writes in order.
-    pub fn set_scale_mode(&self, mode_id: u8) -> CoreOutput {
+    pub fn set_scale_mode_for(&self, role: ScaleRole, mode_id: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale.codec
+        if let Some(scale) = &self.scale_slot_for(role).codec
             && let Some(writes) = scale.select_mode_command(mode_id)
         {
             for bytes in writes {
@@ -3786,7 +3825,12 @@ impl CremaCore {
             }
             Self::push_query_settings_command(scale, &mut out);
         }
-        out
+        self.for_role(role, out)
+    }
+
+    /// [`set_scale_mode_for`](Self::set_scale_mode_for) on the cup scale.
+    pub fn set_scale_mode(&self, mode_id: u8) -> CoreOutput {
+        self.set_scale_mode_for(ScaleRole::Cup, mode_id)
     }
 
     /// Build the [`Command`]s that select the connected scale's auto-stop
@@ -3941,6 +3985,18 @@ impl CremaCore {
                 }
             }
             Source::GrinderNotify => self.handle_grinder_notify(data, now_ms, &mut out),
+            Source::DoseScaleWeight => self.handle_dose_scale_weight(data, now, &mut out),
+            Source::DoseScaleCommand => self.handle_dose_scale_command(data),
+            Source::DoseScaleButton => {
+                if let Some(press) = self
+                    .dose_scale
+                    .codec
+                    .as_mut()
+                    .and_then(|s| s.parse_button(data))
+                {
+                    self.on_dose_scale_button(press, now, &mut out);
+                }
+            }
         }
         // Any notification advances the clock the `ErrorNoAc` settle runs on
         // (the tank level streams ~2-4 Hz even at idle), and a late firmware
@@ -3994,6 +4050,9 @@ impl CremaCore {
         if let Some(at) = ended_at {
             self.claim_taken_grind(&shot.id, at);
         }
+        // And the dose capture its start claimed (#664); a discard gives it
+        // back ([`release_shot_dose`](Self::release_shot_dose)).
+        self.dose_shot_taken(&shot.id);
         Some(shot)
     }
 
@@ -4042,6 +4101,10 @@ impl CremaCore {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         self.poll_scale_watch(now, &mut out);
+        // The dose scale's watch, and its capture window, connected or not
+        // (#664).
+        self.poll_dose_scale_watch(now, &mut out);
+        self.expire_dose_capture(now, &mut out);
         // The grinder's first-reading and silence deadlines, and follow mode
         // (Brew's selections may have changed since the last reading).
         self.tick_grinder(now_ms, &mut out);
@@ -4264,6 +4327,12 @@ impl CremaCore {
         // (and its one-shot config-query latch) across; the scale's own drop
         // path ([`disconnect_scale`](Self::disconnect_scale)) still clears it.
         let scale = self.scale.across_de1_reset(self.clock);
+        // The dose scale is a device link too (#664), and its follow is the
+        // user's weigh, not DE1 state.
+        let dose_scale = self.dose_scale.across_de1_reset(self.clock);
+        let dose_follow = std::mem::take(&mut self.dose_follow);
+        let dose_buttons = std::mem::take(&mut self.dose_buttons);
+        let wall_offset_ms = self.wall_offset_ms;
         // The grinder is a device link too, with its own drop path
         // ([`disconnect_grinder`](Self::disconnect_grinder)).
         let grinder = std::mem::take(&mut self.grinder);
@@ -4375,6 +4444,10 @@ impl CremaCore {
         self.read_only = read_only;
         self.brew_session = brew_session;
         self.scale = scale;
+        self.dose_scale = dose_scale;
+        self.dose_follow = dose_follow;
+        self.dose_buttons = dose_buttons;
+        self.wall_offset_ms = wall_offset_ms;
         self.grinder = grinder;
         self.saw_model = saw_model;
         self.warmup = warmup;
@@ -4616,6 +4689,11 @@ impl CremaCore {
                     _ => {}
                 }
             }
+            // "Turn the scale off when the DE1 sleeps" covers the dose scale
+            // too (#664).
+            if info.state == MachineState::Sleep {
+                self.dose_scale_sleep(out);
+            }
             self.steam_off_for_maintenance(prev_state, info.state, out);
             // Espresso ends a requested start, or tells of a group-head one.
             self.start_on_state_entry(prev_state, info.state, out);
@@ -4645,6 +4723,12 @@ impl CremaCore {
             && self.post_shot_settle.is_none()
         {
             self.release_held_activation();
+            // And a dose weigh held for that shot (#664): after a reset or a
+            // relaunch mid-pour it waits here, not for the pour still
+            // running.
+            if self.shot_cup.is_none() {
+                self.dose_shot_completed(now, out);
+            }
         }
         self.begin_flow_on_unknown(now, out);
         let events = if split {
@@ -6861,6 +6945,7 @@ impl CremaCore {
                 .unwrap_or_else(|| self.shot_selections.clone()),
             grinder_observed: self.shot_grinder_observed.take(),
             flow_multiplier,
+            dose: self.shot_dose.take().map(|lock| lock.provenance(now)),
             estimate_model_shots: self
                 .flow_weight_model_shots
                 .take()
@@ -6898,6 +6983,8 @@ impl CremaCore {
         // This cup (#659): a kept shot on the cup's profile ends it, after
         // its ShotCompleted, so the next shot runs the level below.
         self.cup_shot_completed(disposition, now, out);
+        // A weigh held during the shot applies now (#664).
+        self.dose_shot_completed(now, out);
     }
 
     /// Lock a deferred completion once the post-stop drip has settled — the
@@ -6970,6 +7057,10 @@ impl CremaCore {
                 // This cup (#659): the profile this shot runs decides whether
                 // its completion ends the cup; the Undo window closes.
                 self.cup_shot_started(now);
+                // The dose (#664): where it came from is locked now, from
+                // Crema's start or the group head's, and the capture it uses
+                // is claimed. A weigh from here on is the next shot's.
+                self.dose_shot_started();
                 // This shot's dose (#658): a ratio yield's stop target follows
                 // it, and a dose change during the shot doesn't move it.
                 // No usable dose locks "none" (0): the ratio stops at the

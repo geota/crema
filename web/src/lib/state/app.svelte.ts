@@ -1427,6 +1427,11 @@ export class CremaApp {
 				await this.scale.writeScale(data);
 				break;
 			}
+			case 'WriteDoseScale':
+				// The dose scale (#664) has no web manager until #666: nothing
+				// connects one, so the core never writes it.
+				this.state.log('Dose scale write with no dose scale manager (#666)');
+				break;
 			case 'WriteGrinder':
 				// The connect program writes the handshake itself; anything else
 				// the core sends goes to the grinder in order.

@@ -709,6 +709,13 @@ impl CremaCore {
         self.adopt_desired_profile(Some(&profile), &qc);
     }
 
+    /// The DE1 holds the desired profile, as if this connection pushed it:
+    /// a shot starting now runs it (its `as_run`).
+    pub(crate) fn hold_test_desired(&mut self) {
+        let sync = &mut self.profile_sync;
+        sync.last_pushed = sync.desired.as_ref().map(|d| d.fingerprint.clone());
+    }
+
     /// The desired profile's own yield, g (`None` = 0, no target).
     pub(crate) fn set_test_profile_yield(&mut self, grams: Option<f32>) {
         self.edit_test_desired(|p, _| p.yield_out = grams.unwrap_or(0.0));
