@@ -3516,6 +3516,22 @@ export type Event =
 	group_temp: number;
 }}
 	/**
+	 * The time to ready changed (#671): while the DE1 heats after a wake,
+	 * when it should be ready. Emitted when its words or status change,
+	 * never per sample. A remote ignores its own read-only core's (which
+	 * never runs the tracker) and shows the hub's from its snapshot.
+	 */
+	| { type: "TimeToReady", content: {
+	/** The view; [`de1_domain::time_to_ready_copy`] gives its words. */
+	view: TimeToReadyView;
+}}
+	/**
+	 * A warm-up was learned: the shell saves
+	 * [`CremaCore::warmup_model_json`](crate::CremaCore::warmup_model_json)
+	 * (device-local, never in a backup).
+	 */
+	| { type: "WarmupModelChanged", content?: undefined }
+	/**
 	 * The resolved hot-water target changed (the dose, the target yield a
 	 * ratio applies to, or whether a scale is operational). The shells
 	 * render the hot-water readout, chips and mode card from it; its wire
@@ -8196,6 +8212,79 @@ export interface TagMarks {
 	remove?: string[];
 }
 
+/** Where the time to ready stands. */
+export enum TtrStatus {
+	/** Not heating after a wake (or a firmware flash, or a read-only core). */
+	Inactive = "Inactive",
+	/** Heating, the live window still filling and nothing learned to go on. */
+	Learning = "Learning",
+	/** Heating, with an estimate: `secs` is the time still to go. */
+	Estimating = "Estimating",
+	/**
+	 * Heating, under [`ALMOST_READY_S`] to go or the group within
+	 * [`ALMOST_READY_C`] of its target.
+	 */
+	AlmostReady = "AlmostReady",
+	/**
+	 * The firmware left Heating for Ready; `warmed_up_in_s` says how long it
+	 * took. Shown for a minute, then [`TtrStatus::Inactive`].
+	 */
+	Ready = "Ready",
+	/**
+	 * Heating with no estimate: no target yet, the head not warming, or an
+	 * estimate over [`MAX_ETA_S`]. "Heating" plus the temperatures.
+	 */
+	NoEstimate = "NoEstimate",
+}
+
+/** What the estimate rests on. */
+export enum TtrSource {
+	/** Earlier warm-ups on this machine only. */
+	Learned = "Learned",
+	/** The live heating rate only. */
+	Live = "Live",
+	/** Both, the live rate not yet fully trusted. */
+	Blend = "Blend",
+}
+
+/**
+ * The time to ready, as every surface shows it (`Event::TimeToReady`).
+ * Emitted when its words or status change, never per sample.
+ */
+export interface TimeToReadyView {
+	/** Where it stands. */
+	status: TtrStatus;
+	/**
+	 * Whole seconds still to go when this view was made; `null` with no
+	 * estimate. [`time_to_ready_copy`] rounds it for display.
+	 */
+	secs?: number;
+	/**
+	 * When the machine should be ready, in the core's clock (the `now_ms`
+	 * the shell passes in); `null` with no estimate. A shell wanting a wall
+	 * time adds `secs` to its own clock on receipt.
+	 */
+	readyAtMs?: number;
+	/** The group-head temperature, °C; `null` before a sample. */
+	headC?: number;
+	/**
+	 * The group target (`ShotSettingsRead.group_temp`), °C; `null` before
+	 * it's read.
+	 */
+	targetC?: number;
+	/**
+	 * How far from the start temperature to the target the head has come,
+	 * 0–1; `null` without both ends.
+	 */
+	progress?: number;
+	/** What the estimate rests on; `null` with none. */
+	source?: TtrSource;
+	/** The learned warm-ups the prior used (0 when it had none). */
+	priorRows: number;
+	/** With [`TtrStatus::Ready`]: how long the warm-up took, seconds. */
+	warmedUpInS?: number;
+}
+
 /**
  * A telemetry sample tagged with its time since the shot began.
  * 
@@ -8265,6 +8354,41 @@ export interface TimedSample {
 	 * non-upload story as `resistance`.
 	 */
 	resistanceWeight?: number;
+}
+
+/**
+ * The words each surface shows for a [`TimeToReadyView`]. Empty strings
+ * where a surface shows nothing.
+ */
+export interface TtrCopy {
+	/**
+	 * The tablet timer card's eyebrow: "Heating · ready in", "Heating",
+	 * "Almost ready", "Ready".
+	 */
+	eyebrow: string;
+	/** The timer card's readout: "~4 min", "1:45"; empty without a value. */
+	value: string;
+	/** The tablet foot meta: "Heating · ~3 min", "Almost ready", "Heating". */
+	foot: string;
+	/** The phone ready card and remote: "Heating · ready in ~3 min". */
+	phone: string;
+	/** With Ready: "Warmed up in 0:33". */
+	warmed: string;
+	/**
+	 * Where the estimate comes from: "from your last 6 cold starts", "from
+	 * the live heating rate".
+	 */
+	source: string;
+	/**
+	 * Whether to show the temperatures beside the words ("Heating" with no
+	 * estimate shows them).
+	 */
+	showTemps: boolean;
+	/**
+	 * Whether a value is shown: the saver's "ready about 7:42" line and the
+	 * progress bar.
+	 */
+	hasEta: boolean;
 }
 
 /** The water constants the shells' settings UI needs, in one place. */

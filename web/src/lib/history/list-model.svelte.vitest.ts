@@ -77,7 +77,8 @@ function setup() {
 			query: () => q,
 			filters: () => filters,
 			tagsOf: (s) => s.tags ?? [],
-			liveCoffee: () => null
+			liveCoffee: () => null,
+			live: () => ({ beans: [], methods: [] })
 		});
 	});
 	flushSync();

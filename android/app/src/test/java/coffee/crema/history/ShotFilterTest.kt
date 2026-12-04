@@ -4,9 +4,7 @@ import coffee.crema.core.ShotBean
 import coffee.crema.ui.components.personSuggestions
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /**
  * History search + "same coffee" bean filter + person suggestions (dye2 audit
@@ -44,21 +42,44 @@ class ShotFilterTest {
         assertEquals(3, filterAndSortShots(shots, "", "all", null, "date", true, 0L).size)
     }
 
+    private val noLive = coffee.crema.core.HistoryLive(beans = emptyList(), methods = emptyList())
+    private fun hits(rows: List<StoredShot>, q: String, live: coffee.crema.core.HistoryLive = noLive) =
+        historySearch(rows.rows(), q, live)
+
     @Test
-    fun `search reaches the bean, roaster, grinder and people`() {
+    fun `search reaches the bean, roaster, grinder and people (the core rule, #644)`() {
         val s = shot("a", bean("b1", "Kenya AA", "Sey", grinder = "Niche Zero"), barista = "Ana", drinker = "Ben")
         for (q in listOf("kenya", "SEY", "niche", "ana", " ben ", "adaptive")) {
-            assertTrue(shotMatchesQuery(s, q), q)
+            assertEquals(setOf("a"), hits(listOf(s), q), q)
         }
-        assertFalse(shotMatchesQuery(s, "ethiopia"))
-        assertTrue(shotMatchesQuery(s, "  "))
+        assertEquals(emptySet(), hits(listOf(s), "ethiopia"))
+    }
+
+    @Test
+    fun `search under 3 characters is no search`() {
+        val s = shot("a", bean("b1", "Kenya AA", "Sey"))
+        assertEquals(null, hits(listOf(s), "ke"))
+        assertEquals(null, hits(listOf(s), "  "))
+        assertEquals(2, filter(listOf(s, shot("b")), "ke").size, "a short search filters nothing")
+    }
+
+    @Test
+    fun `search folds accents and reaches the effective tags`() {
+        val cafe = shot("a", bean("b1", "Café Kenya", "Sey"))
+        val tagged = shot("b").copy(tags = listOf("Dial-in"))
+        val live = coffee.crema.core.HistoryLive(
+            beans = listOf(coffee.crema.core.HistoryLiveBean(beanId = "b1", name = "Café Kenya", roaster = "Sey", tags = listOf("Floral"))),
+            methods = emptyList(),
+        )
+        assertEquals(setOf("a"), hits(listOf(cafe, tagged), "cafe", live))
+        assertEquals(setOf("b"), hits(listOf(cafe, tagged), "dial", live))
+        assertEquals(setOf("a"), hits(listOf(cafe, tagged), "floral", live), "the live bag's tags, with none of its own")
     }
 
     @Test
     fun `search reaches the shot's own grinder model, like the web (cohort review 06 #14)`() {
         val imported = shot("a").copy(grinderModel = "Niche Zero")
-        assertTrue(shotMatchesQuery(imported, "niche"))
-        assertFalse(shotMatchesQuery(shot("b"), "niche"))
+        assertEquals(setOf("a"), hits(listOf(imported, shot("b")), "niche"))
     }
 
     @Test

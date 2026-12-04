@@ -193,6 +193,8 @@
 	import PhoneModeBanner from './PhoneModeBanner.svelte';
 	import PhoneQuickSheet from './PhoneQuickSheet.svelte';
 	import PhoneReadyCard from './PhoneReadyCard.svelte';
+	import TimeToReadyTimer from './TimeToReadyTimer.svelte';
+	import { isHeating, timeToReadyCopy, ttrBar } from '#lib/brew/time-to-ready.js';
 	import PhoneShotTimer from './PhoneShotTimer.svelte';
 	import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
 
@@ -1791,6 +1793,14 @@
 	const stripBeans = $derived(allStripBeans.slice(0, 3));
 
 	const readiness = $derived(brewReadiness(modeReady, ui.machineStateName, ui.machineSubstate));
+	/**
+	 * The time to ready (#671) at rest, while the DE1 heats after a wake and
+	 * for a minute after Ready: the core's view and its words.
+	 */
+	const ttrView = $derived(
+		modeReady && !ui.shotInProgress && modeState === 'idle' ? ui.timeToReady : null
+	);
+	const ttrCopy = $derived(timeToReadyCopy(ttrView));
 	/** Live, never the pinned chart moment: these describe the machine now. */
 	const liveTel = $derived(ui.latestTelemetry);
 	const liveHeadM = $derived(convertTemp(liveTel?.temp, prefs.tempUnit));
@@ -2404,6 +2414,8 @@
 				{:else}
 					<PhoneReadyCard
 						{readiness}
+						ttr={isHeating(ttrView) || ttrCopy?.warmed ? ttrCopy : null}
+						ttrBar={ttrBar(ttrView)}
 						group={liveTel ? `Group ${formatTemp(liveTel.temp, prefs.tempUnit)}` : 'Group —'}
 						dose={convertWeight(p.dose, prefs.weightUnit)}
 						yieldOut={yieldTarget}
@@ -2549,7 +2561,11 @@
 			<!-- Main grid: timer + targets | readouts + chart -->
 			<div class="crema-dash-main">
 				<div class="crema-dash-timercol">
-					<ExtractionTimer seconds={elapsedSec} step={phaseLabel} />
+					{#if ttrView && ttrCopy}
+						<TimeToReadyTimer view={ttrView} copy={ttrCopy} tempUnit={prefs.tempUnit} />
+					{:else}
+						<ExtractionTimer seconds={elapsedSec} step={phaseLabel} />
+					{/if}
 					<div class="crema-dash-targets">
 						<!-- Stop-conditions (Yield / Volume / Time) — renders nothing when none apply. -->
 						<MaxStopConditionsCard rows={stopConditionRows} none={noStopCondition} />

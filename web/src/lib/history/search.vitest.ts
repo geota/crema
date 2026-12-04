@@ -1,11 +1,11 @@
 /**
  * History search + "same coffee" grouping (dye2 audit #8, #9): the text
- * search reaches the bean, roaster, grinder and people fields, and every
- * bag of one coffee shares a key.
+ * search (the core's rule, #644) reaches the bean, roaster, grinder and
+ * people fields and the effective tags, and every bag of one coffee shares a key.
  */
 import { describe, expect, it } from 'vitest';
 import type { StoredShot } from './model';
-import { coffeeKey, recentNames, shotCoffee, shotMatchesQuery } from './search';
+import { coffeeKey, historySearch, recentNames, shotCoffee } from './search';
 
 function shot(over: Partial<StoredShot> = {}): StoredShot {
 	return {
@@ -19,34 +19,43 @@ function shot(over: Partial<StoredShot> = {}): StoredShot {
 	};
 }
 
-describe('shotMatchesQuery', () => {
+describe('historySearch (the core rule, #644)', () => {
 	const s = shot({
-		bean: { beanId: 'b1', name: 'Kenya AA', roasterName: 'Sey', grinder: 'Niche Zero' },
+		bean: { beanId: 'b1', name: 'Café Kenya AA', roasterName: 'Sey', grinder: 'Niche Zero' },
 		grinderModel: 'EG-1',
-		metadata: { barista: 'Ana', drinker: 'Ben', notes: 'syrupy' }
+		metadata: { barista: 'Ana', drinker: 'Bengt', notes: 'syrupy' }
+	});
+	const tagged = shot({ id: 'shot:2', bean: { beanId: 'b2', name: 'Other' }, tags: ['Dial-in'] });
+	const live = { beans: [{ beanId: 'b1', name: 'Café Kenya AA', roaster: 'Sey', tags: ['Floral'] }], methods: [] } as never;
+	const hits = (text: string) => {
+		const m = historySearch([s, tagged], text, live);
+		return m === null ? null : [...m];
+	};
+
+	it('matches the bag, roaster, grinders and people, folding case and accents', () => {
+		expect(hits('cafe')).toEqual(['shot:1']);
+		expect(hits('SEY')).toEqual(['shot:1']);
+		expect(hits('niche')).toEqual(['shot:1']);
+		expect(hits('eg-1')).toEqual(['shot:1']);
+		expect(hits('ana')).toEqual(['shot:1']);
+		expect(hits(' bengt ')).toEqual(['shot:1']);
+		expect(hits('syrup')).toEqual(['shot:1']);
+		expect(hits('ethiopia')).toEqual([]);
 	});
 
-	it('matches the bean name, roaster and grinders', () => {
-		expect(shotMatchesQuery(s, 'kenya')).toBe(true);
-		expect(shotMatchesQuery(s, 'SEY')).toBe(true);
-		expect(shotMatchesQuery(s, 'niche')).toBe(true);
-		expect(shotMatchesQuery(s, 'eg-1')).toBe(true);
+	it('under 3 characters is no search', () => {
+		expect(hits('ca')).toBeNull();
+		expect(hits('')).toBeNull();
 	});
 
-	it('matches barista and drinker', () => {
-		expect(shotMatchesQuery(s, 'ana')).toBe(true);
-		expect(shotMatchesQuery(s, ' ben ')).toBe(true);
-	});
-
-	it('still matches the profile and notes, and an empty query matches all', () => {
-		expect(shotMatchesQuery(s, 'adaptive')).toBe(true);
-		expect(shotMatchesQuery(s, 'syrup')).toBe(true);
-		expect(shotMatchesQuery(s, '')).toBe(true);
-		expect(shotMatchesQuery(s, 'ethiopia')).toBe(false);
+	it('reaches the effective tags: the row\'s own, else its live bag\'s', () => {
+		expect(hits('dial')).toEqual(['shot:2']);
+		expect(hits('floral')).toEqual(['shot:1']);
 	});
 
 	it('matches the legacy flat bean label on rows without a snapshot', () => {
-		expect(shotMatchesQuery(shot({ metadata: { beans: 'Onyx · Geometry' } }), 'geometry')).toBe(true);
+		const legacy = shot({ id: 'shot:3', metadata: { beans: 'Onyx · Geometry' } });
+		expect([...(historySearch([legacy], 'geometry', live) ?? [])]).toEqual(['shot:3']);
 	});
 });
 

@@ -183,6 +183,22 @@ async function connectedApp(id?: string) {
 	};
 }
 
+/**
+ * Whether the app's own reconnect pass (the one tab return and Bluetooth-on
+ * run) would reconnect the grinder now: not after a Disconnect, a give-up or
+ * a refusal, this session (#617 reversed, X11).
+ */
+async function wouldReconnectGrinder(app: { reconnectLastOnLaunch(b: Bluetooth, only: 'grinder'): Promise<void> }): Promise<boolean> {
+	const known = vi.spyOn(GrinderManager.prototype, 'connectKnown').mockResolvedValue();
+	try {
+		const paired = Object.assign(new EventTarget(), { id: 'grinder-A', name: 'BOOKOO MT80 0011aabb' });
+		await app.reconnectLastOnLaunch({ getDevices: async () => [paired] } as unknown as Bluetooth, 'grinder');
+		return known.mock.calls.length > 0;
+	} finally {
+		known.mockRestore();
+	}
+}
+
 describe('the connected grinder over Web Bluetooth', () => {
 	it('subscribes, then writes the handshake in 20-byte packets with response (§3.4 vector 1)', async () => {
 		const t = await connectedApp();
@@ -218,8 +234,7 @@ describe('the connected grinder over Web Bluetooth', () => {
 		expect(t.view().reading?.grind_rpm).toBe(700);
 		expect(readLastDevices().grinder).toEqual({
 			id: 'grinder-A',
-			name: 'BOOKOO MT80 0011aabb',
-			auto: true
+			name: 'BOOKOO MT80 0011aabb'
 		});
 	});
 
@@ -282,7 +297,9 @@ describe('the connected grinder over Web Bluetooth', () => {
 		expect(t.view().state).toBe('failed');
 		expect(t.view().problem).toEqual({ kind: 'no-data' });
 		expect(t.grinder.device.disconnect).toHaveBeenCalled();
-		expect(readLastDevices().grinder?.auto).toBe(false);
+		// Still remembered for the next launch; this session leaves it alone.
+		expect(readLastDevices().grinder?.id).toBe('grinder-A');
+		expect(await wouldReconnectGrinder(t.app)).toBe(false);
 		// Nothing more happens on its own.
 		for (let n = now; n <= now + 60_000; n += 1_000) await t.tick(n);
 		expect(t.grinder.device.recycle).toHaveBeenCalledTimes(3);
@@ -332,14 +349,14 @@ describe('the connected grinder over Web Bluetooth', () => {
 		expect(t.grinder.device.disconnect).toHaveBeenCalled();
 	});
 
-	it('old firmware ends the link with no retry, and launch leaves it alone', async () => {
+	it('old firmware ends the link with no retry this session', async () => {
 		const t = await connectedApp();
 		await t.send(period(), 100);
 		await t.send(base(102_040_416), 300);
 		expect(t.view().state).toBe('failed');
 		expect(t.view().problem).toMatchObject({ kind: 'firmware' });
 		expect(t.grinder.device.disconnect).toHaveBeenCalled();
-		expect(readLastDevices().grinder?.auto).toBe(false);
+		expect(await wouldReconnectGrinder(t.app)).toBe(false);
 	});
 
 	it('a drop mid-grind reports the grind cut off', async () => {
@@ -387,12 +404,13 @@ describe('the connected grinder over Web Bluetooth', () => {
 		expect(t.log()).toContain(`Grinder linked to ${motto.name}`);
 	});
 
-	it('the user Disconnect forgets the readings and stops launch reconnects', async () => {
+	it('the user Disconnect forgets the readings; no reconnect this session, but the grinder stays remembered', async () => {
 		const t = await connectedApp();
 		await t.send(period(), 200);
 		await t.app.disconnectGrinder();
 		expect(t.view()).toMatchObject({ state: 'disconnected', reading: null, model: null });
-		expect(readLastDevices().grinder?.auto).toBe(false);
+		expect(readLastDevices().grinder?.id).toBe('grinder-A');
+		expect(await wouldReconnectGrinder(t.app)).toBe(false);
 	});
 
 	it('a paired grinder reconnects at launch with no setting to turn on', async () => {

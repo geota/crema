@@ -18,10 +18,15 @@
  * Every successful connect stores the device's identity (`BluetoothDevice.id`
  * + name) per device under {@link LAST_DEVICES_KEY}, through the shared
  * `#lib/utils/storage` helpers. It's device-local (the browser's id is
- * per-origin, per-profile), so it is not part of a backup. A deliberate
- * disconnect (rail menu, Settings) clears `auto` so the next launch leaves
- * that device alone until the user connects it again; an unexpected drop
- * keeps it eligible.
+ * per-origin, per-profile), so it is not part of a backup. A remembered
+ * device reconnects at every launch, even after a deliberate Disconnect in
+ * the previous session (decision X11, as Android: a Disconnect holds for the
+ * session it was made in). Only Forget drops it. Within a session, a
+ * deliberate Disconnect keeps the app from reconnecting that link until the
+ * user connects it again: that's the app's in-memory flag, not this store.
+ *
+ * Entries saved before X11 carry an `auto` field (`false` after a Disconnect);
+ * it's ignored, so such a device reconnects too.
  */
 
 import { isJsonObject, readJson, writeJson } from '#lib/utils/storage.js';
@@ -38,11 +43,8 @@ export interface DeviceIdentity {
 	readonly name: string | null;
 }
 
-/** A remembered device: its identity, and whether launch may reconnect it. */
-export interface RememberedDevice extends DeviceIdentity {
-	/** False after a user-initiated disconnect, until the next connect. */
-	readonly auto: boolean;
-}
+/** A remembered device: launch reconnects it. */
+export type RememberedDevice = DeviceIdentity;
 
 export type LastDevices = Record<DeviceKind, RememberedDevice | null>;
 
@@ -52,13 +54,14 @@ export const LAST_DEVICES_KEY = 'crema.ble.lastDevices.v1';
 /** How long launch waits for the remembered device to advertise, ms. */
 export const ADVERTISEMENT_TIMEOUT_MS = 30_000;
 
+/** A stored entry, whatever its (pre-X11) `auto` says. */
 function isRemembered(v: unknown): v is RememberedDevice {
-	return (
-		isJsonObject(v) &&
-		typeof v.id === 'string' &&
-		(v.name === null || typeof v.name === 'string') &&
-		typeof v.auto === 'boolean'
-	);
+	return isJsonObject(v) && typeof v.id === 'string' && (v.name === null || typeof v.name === 'string');
+}
+
+/** `v` as a remembered device, dropping any old `auto` field. */
+function asRemembered(v: unknown): RememberedDevice | null {
+	return isRemembered(v) ? { id: v.id, name: v.name } : null;
 }
 
 /** Read the remembered devices (missing / malformed entries read as null). */
@@ -67,31 +70,21 @@ export function readLastDevices(): LastDevices {
 		valid: isJsonObject
 	});
 	return {
-		de1: raw && isRemembered(raw.de1) ? raw.de1 : null,
-		scale: raw && isRemembered(raw.scale) ? raw.scale : null,
-		grinder: raw && isRemembered(raw.grinder) ? raw.grinder : null
+		de1: raw ? asRemembered(raw.de1) : null,
+		scale: raw ? asRemembered(raw.scale) : null,
+		grinder: raw ? asRemembered(raw.grinder) : null
 	};
 }
 
-function writeEntry(kind: DeviceKind, entry: RememberedDevice): void {
+/** A successful connect: remember the device for the next launch. */
+export function rememberDevice(kind: DeviceKind, device: DeviceIdentity): void {
 	const prev = readLastDevices();
 	const cur = prev[kind];
-	if (cur && cur.id === entry.id && cur.name === entry.name && cur.auto === entry.auto) return;
-	writeJson(LAST_DEVICES_KEY, { ...prev, [kind]: entry });
+	if (cur && cur.id === device.id && cur.name === device.name) return;
+	writeJson(LAST_DEVICES_KEY, { ...prev, [kind]: { id: device.id, name: device.name } });
 }
 
-/** A successful connect: remember the device and make it eligible again. */
-export function rememberDevice(kind: DeviceKind, device: DeviceIdentity): void {
-	writeEntry(kind, { id: device.id, name: device.name, auto: true });
-}
-
-/** A user-initiated disconnect: keep the identity, but don't auto-reconnect it. */
-export function markUserDisconnect(kind: DeviceKind): void {
-	const cur = readLastDevices()[kind];
-	if (cur) writeEntry(kind, { ...cur, auto: false });
-}
-
-/** Whether a device of `kind` is remembered at all (auto or not). */
+/** Whether a device of `kind` is remembered. */
 export function hasRememberedDevice(kind: DeviceKind): boolean {
 	return readLastDevices()[kind] !== null;
 }
@@ -204,7 +197,7 @@ export async function reconnectOnLaunch(opts: {
 }): Promise<LaunchOutcome> {
 	const { bluetooth, remembered, connect, signal } = opts;
 	if (!supportsLaunchReconnect(bluetooth)) return 'unsupported';
-	if (remembered === null || !remembered.auto) return 'not-remembered';
+	if (remembered === null) return 'not-remembered';
 	let devices: BluetoothDevice[];
 	try {
 		devices = await bluetooth!.getDevices();
@@ -251,7 +244,8 @@ export class LaunchReconnect {
 	}
 
 	/**
-	 * Run the pass: for each device remembered as eligible and still idle,
+	 * Run the pass: for each remembered device the app says may reconnect
+	 * (`isIdle`: idle, and not disconnected by the user this session),
 	 * reconnect it via `connect`. Best effort; a no-op without `getDevices`.
 	 */
 	async run(opts: {
@@ -268,7 +262,7 @@ export class LaunchReconnect {
 		const [de1, scale, grinder] = await Promise.all(
 			DEVICE_KINDS.map(async (kind): Promise<LaunchOutcome> => {
 				const remembered = last[kind];
-				if (remembered === null || !remembered.auto || !opts.isIdle(kind)) return 'not-remembered';
+				if (remembered === null || !opts.isIdle(kind)) return 'not-remembered';
 				// A re-run (the page back in view) replaces an earlier wait: the
 				// browser stops watching advertisements while the page is hidden,
 				// so that wait may never hear the device.

@@ -721,6 +721,10 @@ data class ConfigSnapshot(
     /** The hub core's resolved hot-water target, so a remote shows the hub's
      *  own number without recomputing it. Null until the hub has one. */
     val hotWaterTarget: coffee.crema.core.HotWaterTarget? = null,
+    /** The hub core's time to ready (#671), so a remote's phone card shows
+     *  the hub's estimate (its own read-only core never runs the tracker).
+     *  Null until the hub has one, and from an older hub. Display only. */
+    val timeToReady: coffee.crema.core.TimeToReadyView? = null,
     /** The live Quick-Controls **brew override** (issue 06) — the transient
      *  dose/yield/brew-temp/preinfuse the primary dialled for the next shot, so a
      *  mirror's Brew targets track it. All-null ⟺ no override (use the profile

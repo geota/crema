@@ -24,7 +24,8 @@ import { methodLabel } from '#lib/brew/methods.js';
 import { ListVersions } from './list-versions.svelte';
 import { shotPasses, sortShots, type ListFilters, type SortDir, type SortField } from './list-filter';
 import { brewStatsOf, methodOf, type ShotRow } from './model';
-import { COFFEE_FILTER_PREFIX, shotCoffee } from './search';
+import { COFFEE_FILTER_PREFIX, historySearch, shotCoffee } from './search';
+import type { Live } from '#lib/history-db/protocol.js';
 
 /** How long the search waits after the last keystroke. */
 export const SEARCH_DEBOUNCE_MS = 150;
@@ -55,6 +56,8 @@ export interface ListModelDeps {
 	tagsOf(shot: ShotRow): readonly string[];
 	/** A library bag's live name and roaster, for the coffee key. */
 	liveCoffee(beanId: string): { name: string; roaster: string | null } | null;
+	/** The live libraries, as the index's queries take them: the search reads the bags' tags and the methods' labels. */
+	live(): Live;
 	/**
 	 * Whether the list reads these derivations (#310 W2): while History reads
 	 * the stage-1 index they'd only cost, so the stats don't run. True by
@@ -204,8 +207,10 @@ export class HistoryListModel {
 		if (f.sortField === 'rating') void this.versions.rating;
 		if (query !== '') void this.versions.text;
 		const rows = untrack(() => this.#deps.rows());
+		const live = this.#deps.live();
 		const filters: ListFilters = {
-			query,
+			// The index's rule, over these rows (#644): the same answer when it catches up.
+			textMatches: query === '' ? null : historySearch(rows, this.#query, live),
 			cutoff: f.cutoff,
 			profile: f.profile,
 			pinnedOnly: f.pinnedOnly,

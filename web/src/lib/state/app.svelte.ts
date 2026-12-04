@@ -35,7 +35,8 @@ import type {
 	MaintenanceFailure,
 	ShotBean as CoreShotBean,
 	ShotSelections,
-	StartEnd
+	StartEnd,
+	TimeToReadyView
 } from '#lib/core/crema-core.js';
 import { grindView } from '#lib/brew/grind-view.js';
 import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
@@ -71,6 +72,8 @@ import { writeJson } from '#lib/utils/storage.js';
 import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
 import { SAW_MODEL_KEY, seedSawModel } from './saw-model-store';
+import { saveWarmupModel, seedWarmupModel } from './warmup-model-store';
+import { becameReady, playReadyChime, readyTitle } from '#lib/brew/time-to-ready.js';
 import {
 	reseedFlowCalibrationAfterReset,
 	saveFlowCalibration,
@@ -143,7 +146,6 @@ import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	LaunchReconnect,
 	forgetDevice,
-	markUserDisconnect,
 	rememberDevice,
 	type DeviceKind
 } from '#lib/ble/launch-reconnect.js';
@@ -426,11 +428,15 @@ export class CremaApp {
 	readonly coreResetNotice: CoreResetNotice;
 
 	/**
-	 * Devices the user took over this session with a Connect tap that has not
-	 * reached ready yet (chooser dismissed, a non-DE1 picked, a failed
-	 * connect). Tab-return / Bluetooth-on kicks must not silently reconnect
-	 * the remembered device behind that choice; a connect that reaches ready
-	 * clears it, and the next app launch starts fresh.
+	 * Devices the app must not reconnect on its own this session: the user
+	 * took one over with a Connect tap that has not reached ready yet
+	 * (chooser dismissed, a non-DE1 picked, a failed connect), or with a
+	 * Disconnect, or the grinder gave up (no data) or was refused (firmware
+	 * too old). Tab-return / Bluetooth-on kicks must not silently reconnect
+	 * the remembered device behind that; a connect that reaches ready clears
+	 * it, and the next app launch starts fresh: a remembered device
+	 * reconnects at launch even after a Disconnect (decision X11, as
+	 * Android's in-memory `userInitiated`).
 	 */
 	readonly #userTookOver: Record<DeviceKind, boolean> = { de1: false, scale: false, grinder: false };
 
@@ -763,9 +769,9 @@ export class CremaApp {
 				if (state === 'ready' && was !== 'ready') this.#rememberConnected('grinder');
 			},
 			onProblem: (problem) => {
-				// Auto-reconnect gave up: launch and tab-return kicks leave it
-				// alone too, until the user reconnects.
-				if (problem?.kind === 'no-data') markUserDisconnect('grinder');
+				// Auto-reconnect gave up: tab-return kicks leave it alone too
+				// this session, until the user reconnects.
+				if (problem?.kind === 'no-data') this.#userTookOver.grinder = true;
 				this.#patchGrinder({ problem });
 			},
 			onIdentified: (model, name) => {
@@ -946,8 +952,8 @@ export class CremaApp {
 			if (event.type === 'FollowGrind') this.#followGrind(event.content.grind, event.content.announce);
 			if (event.type === 'GrindCompleted') this.#suggestAfterGrind(event.content.session);
 			if (event.type === 'GrinderUnsupported') {
-				// No retry: launch leaves it alone until the user connects again.
-				markUserDisconnect('grinder');
+				// No retry this session, until the user connects again.
+				this.#userTookOver.grinder = true;
 				this.grinder.unsupported(event.content.firmware, event.content.minimum);
 			}
 			if (event.type === 'ScaleLinkDead') {
@@ -986,6 +992,16 @@ export class CremaApp {
 					.sawModelJson()
 					.then((blob) => writeJson(SAW_MODEL_KEY, blob))
 					.catch(() => undefined);
+			}
+			if (event.type === 'WarmupModelChanged' && this.replayFiber === null) {
+				// A warm-up was learned (#671): save the blob, device-local.
+				void this.core
+					.warmupModelJson()
+					.then(saveWarmupModel)
+					.catch(() => undefined);
+			}
+			if (event.type === 'TimeToReady') {
+				this.onTimeToReady(event.content.view);
 			}
 			if (event.type === 'BrewSessionStarted') {
 				getGuidedBrewStore().started(performance.now());
@@ -1561,7 +1577,8 @@ export class CremaApp {
 		const pouring = (await this.core.disconnectNeedsConfirm().catch(() => false)) === true;
 		if (pouring && !(await confirmDialog(DISCONNECT_WHILE_POURING))) return false;
 		this.#launch.cancel('de1');
-		markUserDisconnect('de1');
+		// No reconnect on its own this session; the next launch reconnects it (X11).
+		this.#userTookOver.de1 = true;
 		// Leave the DE1's USB port charging (Decenza
 		// `BatteryManager::ensureChargerOn`): smart charging may have
 		// switched it off, and nothing would switch it back on once Crema is
@@ -1584,6 +1601,36 @@ export class CremaApp {
 		this.stolenSerial = false;
 		this.state.patch(CLEARED_DE1_READOUT);
 		return true;
+	}
+
+	// ---- Time to ready (#671) ---------------------------------------------
+
+	/** The time to ready last seen, for the Ready transition. */
+	#lastTimeToReady: TimeToReadyView | null = null;
+	/** The visibility listener that takes the "Ready ·" title prefix off. */
+	#readyTitleListener: (() => void) | null = null;
+
+	/**
+	 * The firmware left Heating for Ready after a wake: an in-page chime, and
+	 * the document title starts "Ready ·" while the tab is hidden, until it
+	 * shows again. No system notification on web.
+	 */
+	onTimeToReady(view: TimeToReadyView): void {
+		const ready = becameReady(this.#lastTimeToReady, view);
+		this.#lastTimeToReady = view;
+		if (!ready || this.replayFiber !== null) return;
+		playReadyChime();
+		if (typeof document === 'undefined' || !document.hidden) return;
+		document.title = readyTitle(document.title, true);
+		if (this.#readyTitleListener) return;
+		const clear = (): void => {
+			if (document.hidden) return;
+			document.title = readyTitle(document.title, false);
+			document.removeEventListener('visibilitychange', clear);
+			this.#readyTitleListener = null;
+		};
+		this.#readyTitleListener = clear;
+		document.addEventListener('visibilitychange', clear);
 	}
 
 	// ---- Reconnect on launch ----------------------------------------------
@@ -1718,10 +1765,10 @@ export class CremaApp {
 		if (!(await this.grinder.reconnectStalled())) await this.grinder.connect();
 	}
 
-	/** Disconnect the grinder. A user action: the next launch won't reconnect it. */
+	/** Disconnect the grinder. A user action: no reconnect this session; the next launch reconnects it (X11). */
 	async disconnectGrinder(): Promise<void> {
 		this.#launch.cancel('grinder');
-		markUserDisconnect('grinder');
+		this.#userTookOver.grinder = true;
 		await this.grinder.disconnect();
 		this.#patchGrinder({ ...NO_GRINDER, state: this.state.current.grinder.state });
 	}
@@ -1831,12 +1878,12 @@ export class CremaApp {
 	}
 
 	/**
-	 * Disconnect the scale and clear every scale-derived field. A user action,
-	 * so the next launch won't reconnect it.
+	 * Disconnect the scale and clear every scale-derived field. A user action:
+	 * no reconnect this session; the next launch reconnects it (X11).
 	 */
 	async disconnectScale(): Promise<void> {
 		this.#launch.cancel('scale');
-		markUserDisconnect('scale');
+		this.#userTookOver.scale = true;
 		// Tear down the scale-heartbeat clock before the GATT teardown,
 		// so an in-flight `scaleHeartbeat` write doesn't race against the
 		// disconnect.
@@ -3155,6 +3202,8 @@ export async function createCremaApp(runtime: AppRuntime | null = null): Promise
 	void seedSawModel(core).catch(() => undefined);
 	// The flow-calibration ledger (#673), the same way.
 	void seedFlowCalibration(core).catch(() => undefined);
+	// The learned warm-ups (#671, time to ready); device-local.
+	void seedWarmupModel(core).catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns
 	// the decision; the shell feeds it the setting, DOM activity (pointer,
 	// keyboard, the tab turning visible), the link state and a 30 s tick

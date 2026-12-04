@@ -6,6 +6,7 @@
 	 */
 	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import type { BrewReadiness } from '#lib/brew/phone-brew.js';
+	import type { TtrCopy } from '#lib/core/crema-core.js';
 	import type { ProfileSegment } from '#lib/profiles/index.js';
 	import ProfilePreview from '#lib/components/profiles/ProfilePreview.svelte';
 	import PhoneStat from './PhoneStat.svelte';
@@ -23,9 +24,18 @@
 		temp,
 		preinfSeconds,
 		pressure,
-		estTime
+		estTime,
+		ttr = null,
+		ttrBar = null
 	}: {
 		readiness: BrewReadiness;
+		/**
+		 * The core's time-to-ready words (#671) while the DE1 heats after a
+		 * wake, or for a minute after Ready; `null` otherwise.
+		 */
+		ttr?: TtrCopy | null;
+		/** The warm-up bar's fill, 0–1, or `null` for none. */
+		ttrBar?: number | null;
 		/** `Group 72.5 °C`, or `Group —`. */
 		group: string;
 		dose: Measure;
@@ -47,7 +57,11 @@
 		heating: { text: 'Heating…', tone: 'var(--warning)' },
 		ready: { text: 'Ready to brew', tone: 'var(--success)' }
 	};
-	const badge = $derived(BADGE[readiness]);
+	const badge = $derived(
+		readiness === 'heating' && ttr?.phone
+			? { text: ttr.phone, tone: BADGE.heating.tone }
+			: BADGE[readiness]
+	);
 </script>
 
 <section class="pcard pready" aria-label="Next shot">
@@ -55,6 +69,14 @@
 		<span class="pready-badge" style:color={badge.tone}><span></span>{badge.text}</span>
 		<span class="pready-group">{group}</span>
 	</div>
+	{#if readiness === 'heating' && ttrBar != null}
+		<div class="pready-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(ttrBar * 100)} aria-label="Warm-up">
+			<span style:width="{ttrBar * 100}%"></span>
+		</div>
+	{/if}
+	{#if ttr?.warmed}
+		<p class="pready-warmed">{ttr.warmed}</p>
+	{/if}
 	<div class="pready-target">
 		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
 		<ArrowRightIcon aria-hidden="true" />
@@ -114,6 +136,24 @@
 		font-family: var(--font-mono);
 		font-size: 12px;
 		font-variant-numeric: tabular-nums;
+		color: var(--fg-3);
+	}
+	.pready-bar {
+		height: 4px;
+		overflow: hidden;
+		border-radius: 999px;
+		background: var(--bg-page);
+	}
+	.pready-bar span {
+		display: block;
+		height: 100%;
+		border-radius: 999px;
+		background: var(--warning);
+	}
+	.pready-warmed {
+		margin: 0;
+		font-family: var(--font-sans);
+		font-size: 12px;
 		color: var(--fg-3);
 	}
 	.pready-target {

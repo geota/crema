@@ -65,6 +65,7 @@ mod stop_control;
 mod sweep;
 #[cfg(test)]
 mod unknown_substate_tests;
+mod warmup;
 #[cfg(test)]
 mod yield_mode_tests;
 
@@ -227,6 +228,11 @@ fn ms_to_duration(now_ms: u64) -> Duration {
 /// checked conversion saturates rather than wrapping if it somehow did.
 fn duration_to_u32_ms(d: Duration) -> u32 {
     u32::try_from(d.as_millis()).unwrap_or(u32::MAX)
+}
+
+/// A [`Duration`] back to the shells' `u64` ms, saturating.
+fn duration_to_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Minimum group flow (ml/s) below which puck-resistance is undefined.
@@ -778,6 +784,10 @@ pub struct CremaCore {
     /// `saw_model`), the multiplier read-back and the running shot's
     /// tracking. See [`flow_calibration`].
     flow_cal: flow_calibration::FlowCal,
+    /// Time to ready (#671): the warm-up session and the learned warm-ups
+    /// (persistent, like `saw_model`; survives [`reset`](Self::reset)). See
+    /// [`warmup`].
+    warmup: warmup::WarmupTracker,
     /// Latched when the untared-cup guard gives up on a virtual zero (see
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
@@ -1366,6 +1376,7 @@ impl CremaCore {
             auto_stop: None,
             saw_model: SawLearningModel::default(),
             flow_cal: flow_calibration::FlowCal::default(),
+            warmup: warmup::WarmupTracker::default(),
             untared_cup_tripped: false,
             saw_zero_offset_g: 0.0,
             untared_settle: None,
@@ -1770,6 +1781,27 @@ impl CremaCore {
         let (model, outcome) = SawLearningModel::load_json(json);
         self.saw_model = model;
         outcome
+    }
+
+    /// The learned warm-ups (#671) as a JSON blob, per machine: the shell
+    /// persists it device-locally (never in a backup) after each
+    /// [`Event::WarmupModelChanged`] and re-seeds it at startup via
+    /// [`load_warmup_model_json`](Self::load_warmup_model_json).
+    pub fn warmup_model_json(&self) -> String {
+        self.warmup.model_json()
+    }
+
+    /// Seed the learned warm-ups from their persisted blob (`None` when the
+    /// shell has nothing stored). An unparsable or unknown-version blob loads
+    /// empty: the next warm-up starts it again.
+    pub fn load_warmup_model_json(&mut self, json: Option<&str>) {
+        self.warmup.load_model_json(json);
+    }
+
+    /// The time to ready last emitted ([`Event::TimeToReady`]): what a hub
+    /// puts in its config snapshot for its remotes.
+    pub fn time_to_ready(&self) -> de1_domain::TimeToReadyView {
+        self.warmup.view().clone()
     }
 
     /// The espresso weight target (`DESIGN.md` §3.10): the Quick Controls
@@ -4168,6 +4200,10 @@ impl CremaCore {
         // state — losing it on every DE1 reconnect would silently restart
         // the learning from scratch.
         let saw_model = std::mem::take(&mut self.saw_model);
+        // The learned warm-ups are user data too; the warm-up in progress
+        // went with the link (#671).
+        let mut warmup = std::mem::take(&mut self.warmup);
+        warmup.link_lost(duration_to_ms(self.clock), &mut out.events);
         // The flow-calibration ledger is user data too, and a finished
         // shot's draft row waits for `take_stored_shot` like `pending_shot`;
         // the multiplier read-back belonged to the link.
@@ -4262,6 +4298,7 @@ impl CremaCore {
         self.hds = hds;
         self.scale_config_queried = scale_config_queried;
         self.saw_model = saw_model;
+        self.warmup = warmup;
         self.flow_cal = flow_cal;
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
@@ -4410,6 +4447,17 @@ impl CremaCore {
                 state: info.state,
                 substate: info.substate,
             });
+            // A read-only mirror shows the hub's time to ready, never its own.
+            if !self.read_only {
+                let flashing = self.firmware_locks_writes();
+                self.warmup.on_state(
+                    prev_info,
+                    info,
+                    flashing,
+                    duration_to_ms(now),
+                    &mut out.events,
+                );
+            }
             // A profile upload deferred while the machine was busy (or its
             // state unknown) goes out once it is idle — after the flow that
             // cut an upload short, never during it (Decenza `aa8232e6`).
@@ -4745,6 +4793,10 @@ impl CremaCore {
             estimated_weight,
             counted_ml,
         });
+        if !self.read_only {
+            self.warmup
+                .on_sample(sample.head_temp, duration_to_ms(now), &mut out.events);
+        }
     }
 
     /// Decode and process a scale weight notification.
@@ -6490,10 +6542,12 @@ impl CremaCore {
                     flash.on_build(value, flash.clock_ms());
                 }
             }
-            if register == MmrRegister::SerialNumber
-                && let Some(flash) = self.firmware_flash.as_mut()
-            {
-                flash.on_serial(value, flash.clock_ms());
+            if register == MmrRegister::SerialNumber {
+                // The learned warm-ups are this machine's (#671).
+                self.warmup.on_serial(value);
+                if let Some(flash) = self.firmware_flash.as_mut() {
+                    flash.on_serial(value, flash.clock_ms());
+                }
             }
             let policy_read = register == MmrRegister::GhcInfo;
             if policy_read {

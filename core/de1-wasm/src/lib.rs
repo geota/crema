@@ -1038,6 +1038,16 @@ pub fn press_prompt_json(input_json: &str) -> Result<String, String> {
     de1_domain::press_prompt_json(input_json)
 }
 
+/// The words for a time to ready (#671): a `TimeToReadyView` JSON in, a JSON
+/// `TtrCopy` out. See `de1_domain::time_to_ready_copy`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = timeToReadyCopyJson)]
+pub fn time_to_ready_copy_json(input_json: &str) -> Result<String, String> {
+    de1_domain::time_to_ready_copy_json(input_json)
+}
+
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
 /// JSON in, a JSON boolean out. See `de1_domain::bag_prompt_shows`.
 ///
@@ -1083,6 +1093,17 @@ pub fn rank_for_picker_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = recordDeletedShotsJson)]
 pub fn record_deleted_shots_json(input_json: &str) -> Result<String, String> {
     de1_domain::record_deleted_shots_json(input_json)
+}
+
+/// The History search over rows in memory (#644): `{ rows, text, live }` JSON
+/// in, `{ searched, ids }` JSON out. The fallback while the index can't
+/// answer, by the index's rule. See `de1_history::history_search`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = historySearchJson)]
+pub fn history_search_json(input_json: &str) -> Result<String, String> {
+    de1_history::history_search_json(input_json)
 }
 
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
@@ -4380,6 +4401,29 @@ impl CremaBridge {
     pub fn load_saw_model_json(&self, json: Option<String>) -> String {
         let outcome = self.state().core.load_saw_model_json(json.as_deref());
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
+    }
+
+    /// The learned warm-ups (#671) as a JSON blob, per machine — the shell
+    /// saves it on each `WarmupModelChanged` (device-local, never in a
+    /// backup) and re-seeds it at startup via
+    /// [`load_warmup_model_json`](Self::load_warmup_model_json). Always the
+    /// live core's: a replay's shadow core holds none.
+    pub fn warmup_model_json(&self) -> String {
+        self.state().live_core().warmup_model_json()
+    }
+
+    /// Seed the learned warm-ups from their persisted blob (`None` when
+    /// nothing is stored); an unparsable blob loads empty.
+    pub fn load_warmup_model_json(&self, json: Option<String>) {
+        self.state()
+            .live_core()
+            .load_warmup_model_json(json.as_deref());
+    }
+
+    /// The time to ready last emitted, as a JSON `TimeToReadyView`.
+    pub fn time_to_ready_json(&self) -> String {
+        serde_json::to_string(&self.state().core.time_to_ready())
+            .unwrap_or_else(|_| "{}".to_owned())
     }
 
     /// The flow-calibration ledger (#673) as a JSON blob — the shell

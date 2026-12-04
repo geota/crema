@@ -1,39 +1,33 @@
 /**
- * `#lib/history/search` — the History list's text search and the
- * "same coffee" grouping behind its bean filter. Pure over a
- * {@link AnyShot}; mirrored by Android's `ShotFilter.kt` so both shells
- * match the same shots.
+ * `#lib/history/search` — the History list's text search (the core's, over
+ * the rows in memory, #644) and the "same coffee" grouping behind its bean
+ * filter.
  */
 
-import { methodLabel } from '#lib/brew/methods.js';
-import { methodOf, type AnyShot } from './model';
+import { historySearchJson } from '#lib/wasm/de1_wasm.js';
+import type { Live } from '#lib/history-db/protocol.js';
+import type { AnyShot } from './model';
 
 /**
- * True when the shot's text fields contain `query` (case-insensitive). The
- * fields: profile, brew method, recipe, notes, next-time plan, the bean
- * snapshot's name / roaster / grinder (plus the legacy flat bean label),
- * the shot's grinder model, barista and drinker. Tags are matched by the
- * caller, which resolves them through the live bean. An empty query
- * matches everything.
+ * The ids of `rows` the typed `text` matches, by the index's rule (the core's
+ * `history_search`, #644): folded (case and accents), none under 3
+ * characters, one field at a time (profile, method, recipe, notes, next-time
+ * plan, the bag's name, roaster and grinder, the grinder model, barista,
+ * drinker), the row's live custom-method label, and its effective tags (its
+ * own, else its live bag's). `null` is no search: every row is in. A failed
+ * core call is no search too, so a search can't hide a shot by failing.
  */
-export function shotMatchesQuery(shot: AnyShot, query: string): boolean {
-	const q = query.trim().toLowerCase();
-	if (q === '') return true;
-	const fields = [
-		shot.profileName,
-		methodLabel(methodOf(shot), shot.brewMethodLabel),
-		shot.recipeName,
-		shot.metadata?.notes,
-		shot.metadata?.nextPlan,
-		shot.metadata?.beans,
-		shot.metadata?.barista,
-		shot.metadata?.drinker,
-		shot.bean?.name,
-		shot.bean?.roasterName,
-		shot.bean?.grinder,
-		shot.grinderModel
-	];
-	return fields.some((f) => typeof f === 'string' && f.toLowerCase().includes(q));
+export function historySearch(rows: readonly AnyShot[], text: string, live: Live): ReadonlySet<string> | null {
+	try {
+		const out = JSON.parse(historySearchJson(JSON.stringify({ rows, text, live }))) as {
+			searched: boolean;
+			ids: string[];
+		};
+		return out.searched ? new Set(out.ids) : null;
+	} catch (err) {
+		console.error('History search failed', err);
+		return null;
+	}
 }
 
 /** Prefix that marks a bean-filter value as a coffee key, not a bag id. */

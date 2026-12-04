@@ -326,6 +326,14 @@ impl CremaCore {
             espresso_volume: settings.espresso_volume_ml,
             group_temp: settings.group_temp_c,
         });
+        // The time to ready heats to the machine's group target (#671).
+        if !self.read_only && settings.group_temp_c > 0.0 {
+            self.warmup.on_target(
+                settings.group_temp_c,
+                crate::duration_to_ms(self.clock),
+                &mut out.events,
+            );
+        }
         settings.steam_temp_c = shown_steam;
         self.steam_hotwater_settings = Some(settings);
     }
