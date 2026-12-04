@@ -2682,16 +2682,19 @@ impl World {
                 } else {
                     judged
                 };
-                // A blind shot's water leg (#753) stops past the target by
+                // The water leg (#753) stops past the target by
                 // design: its bound is the high side of what this machine
                 // keeps out of the cup plus a margin, so it can't stop early.
                 // It gets that margin on top of I13-late's 6 g; weight and
                 // estimate stops don't.
-                let late_tolerance = if *reason == StopReason::Volume {
-                    WEIGHT_TOLERANCE_G + de1_domain::retention_fit::BLIND_MARGIN_G
-                } else {
-                    WEIGHT_TOLERANCE_G
-                };
+                // The no-scale stop takes the same water leg (#778), when a
+                // scale connected since is judged.
+                let late_tolerance =
+                    if matches!(*reason, StopReason::Volume | StopReason::FlowEstimate) {
+                        WEIGHT_TOLERANCE_G + de1_domain::retention_fit::BLIND_MARGIN_G
+                    } else {
+                        WEIGHT_TOLERANCE_G
+                    };
                 if self.judged_late()
                     && let Some(target) = self.weight_target()
                     && grams > target + late_tolerance

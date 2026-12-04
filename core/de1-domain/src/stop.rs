@@ -149,6 +149,11 @@ pub struct StopIntent {
     /// What a no-scale shot's water leg takes when the ledger can't say
     /// ([`crate::retention_fit::no_scale_default_bound`], from the dose).
     pub no_scale_bound: Option<crate::retention_fit::BlindBound>,
+    /// What the estimate in use keeps out of the cup, grams (`0.95 × dose +`
+    /// the learned base, or Decenza's 6): the no-scale water leg never stops
+    /// before the cup the estimate shows reaches the target, so it is never
+    /// earlier than the flow-estimate stop it replaced (#778).
+    pub estimate_kept_g: Option<f32>,
 }
 
 /// The estimated leg (`DESIGN.md` §3.5): with the scale lost after flow
@@ -335,7 +340,11 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
     let no_scale = flow_weight
         .zip(intent.blind_bound.or(intent.no_scale_bound))
         .map(|(target, bound)| WaterLeg {
-            at_g: bound.leg_g(target),
+            at_g: bound.leg_g(target).max(
+                intent
+                    .estimate_kept_g
+                    .map_or(f32::NEG_INFINITY, |k| target + k),
+            ),
             reason: StopReason::FlowEstimate,
         });
     ResolvedLegs {
@@ -1176,6 +1185,7 @@ mod tests {
             flow_estimate_latched: false,
             blind_bound: None,
             no_scale_bound: None,
+            estimate_kept_g: None,
         }
     }
 
@@ -1325,6 +1335,17 @@ mod tests {
         assert_eq!(
             legs(with_ledger, no_scale, false).water.map(|w| w.at_g),
             Some(68.0)
+        );
+        // Never before the cup the estimate shows reaches the target: a
+        // learned base above the bound's keeps the stop there.
+        let learned = StopIntent {
+            blind_bound: Some(ledger),
+            estimate_kept_g: Some(17.1 + 15.0),
+            ..i
+        };
+        assert!(
+            (legs(learned, no_scale, false).water.expect("a leg").at_g - (36.0 + 32.1)).abs()
+                < 1e-3
         );
         // Without the opt-in, no water leg: the volume limit as before.
         let off = StopIntent {

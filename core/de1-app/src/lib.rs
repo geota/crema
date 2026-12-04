@@ -788,6 +788,9 @@ pub struct CremaCore {
     /// This shot's blind bound, grams (#753): the most water the machine
     /// keeps out of the cup, from its weighed shots, when they can say.
     blind_bound: Option<de1_domain::retention_fit::BlindBound>,
+    /// What this shot's estimate keeps out of the cup, grams: the no-scale
+    /// water leg never stops before the estimate reads the target.
+    estimate_kept_g: Option<f32>,
     /// The weighed shots behind the learned retention the running shot's
     /// estimate took (#675), `None` with the default.
     flow_weight_model_shots: Option<u32>,
@@ -1395,6 +1398,7 @@ impl CremaCore {
             flow_estimate_stop: false,
             flow_weight: None,
             blind_bound: None,
+            estimate_kept_g: None,
             flow_weight_model_shots: None,
             flow_leg_latched: false,
             max_shot_duration: None,
@@ -1870,6 +1874,7 @@ impl CremaCore {
             no_scale_bound: self
                 .shot_dose_g()
                 .and_then(de1_domain::retention_fit::no_scale_default_bound),
+            estimate_kept_g: self.estimate_kept_g,
         };
         let refused = self
             .session
@@ -6795,6 +6800,7 @@ impl CremaCore {
         // The blind bound is this shot's too: a session no `Started` opens
         // has neither, so the water leg can't count another shot's water.
         self.blind_bound = None;
+        self.estimate_kept_g = None;
         let estimated_weight = self
             .flow_weight
             .take()
@@ -7021,6 +7027,10 @@ impl CremaCore {
                 self.blind_bound = self
                     .flow_weight
                     .and_then(|_| self.blind_bound_in_use(self.shot_dose_g()));
+                self.estimate_kept_g = self
+                    .flow_weight
+                    .and(self.shot_dose_g())
+                    .map(|d| retention.per_dose * d + retention.base_g);
                 self.flow_weight_model_shots = model_shots.filter(|_| self.flow_weight.is_some());
                 // Wipe the previous shot's running peaks so this one starts
                 // from a clean slate. (`Completed` already drains, but the
