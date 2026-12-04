@@ -56,6 +56,7 @@
 pub mod app_settings;
 pub mod archive_plan;
 pub mod auto_tare;
+pub mod backup_due;
 pub mod backup_plan;
 pub mod backup_retention;
 pub mod bag_grind;
@@ -166,6 +167,10 @@ pub use archive_plan::{
 pub use auto_tare::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES, AUTO_TARE_THRESHOLD_G,
     MAX_PRE_SHOT_ZERO_OFFSET_G, TareSettleWindow, pre_shot_zero_offset,
+};
+pub use backup_due::{
+    AUTO_BACKUP_INTERVAL_MS, AutoBackupDueInput, BACKUP_REMINDER_DAYS, BackupReminderInput,
+    ShotSpan, auto_backup_due, auto_backup_due_json, backup_reminder_due, backup_reminder_due_json,
 };
 pub use backup_plan::{
     BackupImport, BackupLine, BackupManifest, BackupRecord, BackupScan, LineError, LocalState,

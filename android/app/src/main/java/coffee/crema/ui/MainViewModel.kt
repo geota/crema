@@ -1329,6 +1329,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The getting-full notice's Dismiss. */
     fun dismissStorageNotice() = library.dismissStorageNotice()
 
+    /** Not now: the backup reminder (#619) stays away for another 14 days, and until there are newer shots. */
+    fun dismissBackupReminder() = library.dismissBackupReminder()
+
     /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty. */
     fun resolveLostHistory(choice: LibraryController.LostChoice) = viewModelScope.launch {
         library.resolveLostHistory(choice)

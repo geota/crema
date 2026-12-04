@@ -9,6 +9,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Backup reminder on Android** — once your last backup (a file or a Drive
+  copy) is two weeks old and there are newer shots, or you've never backed up
+  and your oldest shot is two weeks old, a notice asks for one, with Back up
+  and Dismiss (it stays away for another two weeks, and until there are newer
+  shots). The same rule as the web's reminder, now decided in one place.
 - **Scheduled wake and sleep** — Settings → Machine → Machine sleep gets a
   schedule: wake times on the days you pick, sleep times, and "Sleep after
   the last shot". On a classic DE1 every wake that woke the machine ends in
