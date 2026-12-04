@@ -9,7 +9,9 @@ import { flushSync, mount, unmount } from 'svelte';
 import {
 	FlowCalMachine,
 	FlowCalMode,
-	FlowCalSource,
+	FlowCalTone,
+	type FlowCalCopy,
+	type FlowCalProfileCopy,
 	type FlowCalProfileView,
 	type FlowCalView
 } from '#lib/core/crema-core.js';
@@ -25,7 +27,10 @@ afterEach(() => {
 	getFlowCalStore().view = null;
 });
 
-function profile(over: Partial<FlowCalProfileView> = {}): FlowCalProfileView {
+function profile(
+	over: Partial<FlowCalProfileView> = {},
+	copy: Partial<FlowCalProfileCopy> = {}
+): FlowCalProfileView {
 	return {
 		profileId: 'a',
 		mode: FlowCalMode.Auto,
@@ -35,11 +40,25 @@ function profile(over: Partial<FlowCalProfileView> = {}): FlowCalProfileView {
 		unusuallyHigh: false,
 		aboveCap: false,
 		history: [],
+		copy: {
+			row: 'Auto · settled',
+			tone: FlowCalTone.Green,
+			dot: '●',
+			history: [],
+			relearnTitle: 'Relearn {name:a}?',
+			relearnBody: '',
+			relearnToast: '',
+			...copy
+		},
 		...over
 	};
 }
 
-function render(view: Partial<FlowCalView>, p: FlowCalProfileView = profile()): HTMLElement {
+function render(
+	view: Partial<FlowCalView>,
+	p: FlowCalProfileView = profile(),
+	copy: Partial<FlowCalCopy> = {}
+): HTMLElement {
 	const store = getFlowCalStore();
 	store.view = {
 		machine: FlowCalMachine.Ready,
@@ -56,6 +75,16 @@ function render(view: Partial<FlowCalView>, p: FlowCalProfileView = profile()): 
 		inShot: false,
 		activeProfileId: 'a',
 		profiles: [p],
+		copy: {
+			machineLine: '',
+			leftChoice: 'Auto',
+			turnOnBody: '',
+			switchOffToast: '',
+			busyNote: 'Undo will apply when the machine is idle.',
+			inShotNote: "Can't change during a shot.",
+			footnote: 'Belongs to this DE1. Not part of the profile.',
+			...copy
+		},
 		...view
 	};
 	store.open(p.profileId);
@@ -71,7 +100,7 @@ function buttons(el: HTMLElement): string[] {
 }
 
 describe('FlowCalSheet', () => {
-	it('shows the read-back, the state and Auto | Fixed', () => {
+	it("shows the read-back, the core's state line and Auto | Fixed", () => {
 		const el = render({});
 		expect(el.textContent).toContain('Flow calibration');
 		expect(el.textContent).toContain('×1.12');
@@ -80,10 +109,14 @@ describe('FlowCalSheet', () => {
 		expect(el.textContent).toContain('Belongs to this DE1. Not part of the profile.');
 	});
 
-	it('offers the machine default with the switch off', () => {
+	it("offers the machine default with the switch off, and the core's state block", () => {
 		const el = render(
 			{ switchOn: false },
-			profile({ mode: FlowCalMode.Default, value: 1000, status: { type: 'machineDefault' } })
+			profile(
+				{ mode: FlowCalMode.Default, value: 1000, status: { type: 'machineDefault' } },
+				{ row: 'Machine default', tone: FlowCalTone.Plain, dot: '○', stateBlock: 'Turn on Auto flow calibration in Settings…' }
+			),
+			{ leftChoice: 'Machine default ×1.00' }
 		);
 		expect(buttons(el)).toContain('Machine default ×1.00');
 		expect(buttons(el)).not.toContain('Relearn');
@@ -93,27 +126,25 @@ describe('FlowCalSheet', () => {
 	it('offers Use and Keep for an outside change', () => {
 		const el = render(
 			{ attention: { profileId: 'a', reads: 2000, expects: 1120 } },
-			profile({ status: { type: 'attention', content: { reads: 2000, expects: 1120 } } })
+			profile({ status: { type: 'attention', content: { reads: 2000, expects: 1120 } } }),
+			{
+				attention: 'The DE1 reads ×2.00. {name:a} expects ×1.12. Another app…',
+				attentionUse: 'Use ×1.12',
+				attentionKeep: 'Keep ×2.00'
+			}
 		);
 		const card = el.querySelector('[data-testid="flow-cal-attention"]');
 		expect(card?.textContent).toContain('The DE1 reads ×2.00.');
-		expect(card?.textContent).toContain('expects ×1.12.');
+		expect(card?.textContent).not.toContain('{name:');
 		expect(buttons(el)).toEqual(expect.arrayContaining(['Use ×1.12', 'Keep ×2.00']));
-	});
-
-	it('names the machine default on Keep for a default profile', () => {
-		const el = render(
-			{ switchOn: false, attention: { profileId: 'a', reads: 2000, expects: 1000 } },
-			profile({ mode: FlowCalMode.Default, status: { type: 'attention', content: { reads: 2000 } } })
-		);
-		expect(buttons(el)).toContain('Keep ×2.00 as machine default');
 	});
 
 	it('offers Try again when a write and its retry did not take', () => {
 		const tryAgain = vi.spyOn(getFlowCalStore(), 'tryAgain').mockResolvedValue();
 		const el = render(
 			{ notApplied: { profileId: 'a', wanted: 1400, reads: 1000 } },
-			profile({ mode: FlowCalMode.Fixed, value: 1400, status: { type: 'notApplied', content: { wanted: 1400, reads: 1000 } } })
+			profile({ mode: FlowCalMode.Fixed, value: 1400, status: { type: 'notApplied', content: { wanted: 1400, reads: 1000 } } }),
+			{ notApplied: "Crema couldn't get ×1.40 onto the machine. It still reads ×1.00." }
 		);
 		const card = el.querySelector('[data-testid="flow-cal-not-applied"]');
 		expect(card?.textContent).toContain("Crema couldn't get ×1.40 onto the machine. It still reads ×1.00.");
@@ -122,16 +153,8 @@ describe('FlowCalSheet', () => {
 		expect(tryAgain).toHaveBeenCalledOnce();
 	});
 
-	it('lists history newest first, with Undo only on the newest', () => {
-		const el = render(
-			{},
-			profile({
-				history: [
-					{ slot: 'fixed' as never, old: undefined, new: 1500, source: FlowCalSource.Fixed, shots: 0 },
-					{ slot: 'fixed' as never, old: 1500, new: undefined, source: FlowCalSource.Fixed, shots: 0 }
-				]
-			})
-		);
+	it("lists the core's history newest first, with Undo only on the newest", () => {
+		const el = render({}, profile({}, { history: ['Fixed ×1.50 → none', 'Fixed none → ×1.50'] }));
 		const items = [...el.querySelectorAll('.fc-history li')];
 		expect(items[0]?.textContent).toContain('×1.50 → none');
 		expect(items[1]?.textContent).toContain('none → ×1.50');

@@ -8,8 +8,10 @@ import {
 	FlowCalMachine,
 	FlowCalMode,
 	FlowCalSource,
+	FlowCalTone,
 	type CoreOutput,
 	type Event,
+	type FlowCalProfileCopy,
 	type FlowCalView
 } from '#lib/core/crema-core.js';
 
@@ -29,7 +31,22 @@ import { FlowCalStore, type FlowCalCore } from './store.svelte';
 
 const EMPTY: CoreOutput = { events: [], commands: [] };
 
-function baseView(over: Partial<FlowCalView> = {}): FlowCalView {
+/** The core's words for a profile, as the view carries them. */
+function profileCopy(over: Partial<FlowCalProfileCopy> = {}): FlowCalProfileCopy {
+	return {
+		row: 'Auto · settled',
+		tone: FlowCalTone.Green,
+		dot: '●',
+		history: [],
+		relearnTitle: 'Relearn {name:a}?',
+		relearnBody: 'Its learned ×1.00 is set aside and it starts again from ×1.00. You can undo this.',
+		fixedToast: '{name:a} fixed at ×1.40',
+		relearnToast: '{name:a} will relearn from ×1.00',
+		...over
+	};
+}
+
+function baseView(over: Partial<FlowCalView> = {}, copy: Partial<FlowCalProfileCopy> = {}): FlowCalView {
 	return {
 		machine: FlowCalMachine.Ready,
 		remote: false,
@@ -53,9 +70,19 @@ function baseView(over: Partial<FlowCalView> = {}): FlowCalView {
 				pendingShots: 0,
 				unusuallyHigh: false,
 				aboveCap: false,
-				history: []
+				history: [],
+				copy: profileCopy(copy)
 			}
 		],
+		copy: {
+			machineLine: 'Learning from your scale. Profiles with a fixed value keep it.',
+			leftChoice: 'Auto',
+			turnOnBody: 'Crema will adjust…\n\nReady now (from shots you\'ve already pulled):\n{name:a}  ×1.00 → ×1.12',
+			switchOffToast: 'Auto flow calibration off. Profiles without a fixed value use ×1.00.',
+			busyNote: 'Undo will apply when the machine is idle.',
+			inShotNote: "Can't change during a shot.",
+			footnote: 'Belongs to this DE1. Not part of the profile.'
+		},
 		...over
 	};
 }
@@ -80,7 +107,7 @@ function fakeCore(views: FlowCalView[]): FlowCalCore & { calls: string[] } {
 		flowCalResolveAttention: (keep) => out(`resolve:${keep}`),
 		flowCalDismissSuggestion: (id) => out(`dismiss:${id}`),
 		flowCalTryAgain: () => out('tryAgain'),
-		flowCalShotNote: async (id) => (id === 's1' ? { counted: true, position: 2 } : null)
+		flowCalShotLine: async (id: string) => (id === 's1' ? ' auto · 5th of 5. Set {name:a} to ×1.12' : '')
 	};
 }
 
@@ -136,7 +163,7 @@ describe('FlowCalStore', () => {
 		await tick();
 		await store.setFixed('a', 1.4);
 		const t = getToasts().at(-1);
-		expect(t?.message).toMatch(/^D-Flow \/ Q fixed at ×/);
+		expect(t?.message).toBe('D-Flow / Q fixed at ×1.40');
 		t?.action?.run();
 		await tick();
 		expect(core.calls).toEqual(['fixed:a:1.4', 'undo:a']);
@@ -159,6 +186,9 @@ describe('FlowCalStore', () => {
 		expect(core.calls).toEqual([]);
 		await store.setSwitch(true);
 		expect(confirmDialog).toHaveBeenCalledTimes(2);
+		expect((confirmDialog.mock.calls.at(-1) as unknown as [{ message: string }])[0].message).toContain(
+			'D-Flow / Q  ×1.00 → ×1.12'
+		);
 		expect(core.calls).toEqual(['switch:true']);
 		await store.setSwitch(false);
 		expect(getToasts().at(-1)?.message).toBe(
@@ -167,13 +197,9 @@ describe('FlowCalStore', () => {
 	});
 
 	it('announces an Auto change once, with Undo', async () => {
-		const learned = baseView();
-		learned.profiles = [
-			{
-				...learned.profiles[0]!,
-				value: 1120,
-				history: [{ atMs: 1, slot: 'auto' as never, old: 1000, new: 1120, source: FlowCalSource.Auto, shots: 5 }]
-			}
+		const learned = baseView({}, { autoToast: '{name:a} flow calibration ×1.00 → ×1.12' });
+		learned.profiles[0]!.history = [
+			{ atMs: 1, slot: 'auto' as never, old: 1000, new: 1120, source: FlowCalSource.Auto, shots: 5 }
 		];
 		const core = fakeCore([baseView(), learned, learned]);
 		const store = bind(core);
@@ -182,7 +208,7 @@ describe('FlowCalStore', () => {
 		await tick();
 		store.onEvent({ type: 'FlowCalibrationChanged' } as Event);
 		await tick();
-		const autos = getToasts().filter((t) => t.message.includes('flow calibration ×1.00 → ×1.12'));
+		const autos = getToasts().filter((t) => t.message === 'D-Flow / Q flow calibration ×1.00 → ×1.12');
 		expect(autos).toHaveLength(1);
 		expect(autos[0]?.action?.label).toBe('Undo');
 	});
@@ -196,10 +222,10 @@ describe('FlowCalStore', () => {
 		expect(core.calls).toEqual([]);
 	});
 
-	it('looks up a shot note, null when there is none', async () => {
+	it("reads a shot's line with its names filled", async () => {
 		const store = bind(fakeCore([baseView()]));
-		expect(await store.shotNote('s1')).toEqual({ counted: true, position: 2 });
-		expect(await store.shotNote('nope')).toBeNull();
+		expect(await store.shotLine('s1', 'a')).toBe(' auto · 5th of 5. Set D-Flow / Q to ×1.12');
+		expect(await store.shotLine('nope', null)).toBe('');
 	});
 
 	it('runs Try again and the attention choices', async () => {

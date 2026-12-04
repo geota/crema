@@ -30,7 +30,7 @@ import type {
 	TimedSample
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
-import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, ShotNote } from './crema-core';
+import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type { BrewOverrides, ProfileSyncOutput, ProfileSyncStatus, StartShotResult } from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
@@ -1052,8 +1052,9 @@ export interface CremaCore {
 	flowCalDismissSuggestion(profileId: string): Promise<CoreOutput>;
 	/** Try again after a write and its retry didn't land. */
 	flowCalTryAgain(): Promise<CoreOutput>;
-	/** What the ledger says about a stored shot (read-only), or `null`. */
-	flowCalShotNote(shotId: string): Promise<ShotNote | null>;
+	/** What the shot line adds for a stored shot of a profile (read-only);
+	 *  may hold `{name:ID}`. */
+	flowCalShotLine(shotId: string, profileId: string | null): Promise<string>;
 	/** Set the hot-water phase-1 flow rate, ml/s (scaled `int(10 × rate)` on the wire). MMR `0x803810`, 4-byte LE. */
 	setPhase1FlowRate(mlPerS: number): Promise<CoreOutput>;
 	/** Set the hot-water phase-2 flow rate, ml/s (scaled `int(10 × rate)` on the wire). MMR `0x803814`, 4-byte LE. */
@@ -1772,8 +1773,9 @@ async function createCore(): Promise<CremaCore> {
 		async flowCalTryAgain() {
 			return parseOutput(bridge.flow_cal_try_again());
 		},
-		async flowCalShotNote(shotId) {
-			return JSON.parse(bridge.flow_cal_shot_note_json(shotId)) as ShotNote | null;
+		async flowCalShotLine(shotId, profileId) {
+			const line = JSON.parse(bridge.flow_cal_shot_line_json(shotId, profileId ?? undefined)) as FlowCalShotLine;
+			return line.suffix;
 		},
 		async setPhase1FlowRate(mlPerS) {
 			return parseOutput(bridge.set_phase_1_flow_rate(mlPerS));
