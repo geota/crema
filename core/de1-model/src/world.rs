@@ -1765,7 +1765,7 @@ impl World {
     fn judged(&self) -> bool {
         !self.read_only
             && !self.cup_uncertain
-            && !(self.held_uncertain && self.held_target.is_some())
+            && (!self.held_uncertain || self.held_target.is_none())
             && !self.unseen_load
             && self.opened_near_zero
             && self.open_mode == Some(ActiveMode::Espresso)
