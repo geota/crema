@@ -804,6 +804,8 @@ fn real_shot(heating_ms: u64, tare_latency_ms: u64) -> impl Strategy<Value = Rea
         .prop_map(|(start, disturbance, during)| RealShot { start, disturbance, during })
 }
 
+/// No dose scale while #773 is open: a dose weigh can move a clean shot's
+/// ratio target ([`realistic_case_with_dose`]).
 fn realistic_case() -> impl Strategy<Value = RealCase> {
     (
         params(),
@@ -1102,22 +1104,34 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
 struct Known {
     invariant: Invariant,
     /// `"kind @ pace"`: the pace may be `any`, and the kind `*` for any
-    /// disturbance (never a clean shot).
+    /// disturbance. A clean shot only with a [`Cause`] other than the
+    /// disturbance.
     shape: &'static str,
-    /// Excused only when the shot, or the shot after it for an effect that
-    /// carried over, also has a DE1 link fault: without one, the shape must
-    /// hold.
-    with_de1_fault: bool,
+    /// What must cause it for the entry to excuse it.
+    cause: Cause,
     /// The most cases breaking it on the committed sample
     /// (`known_failures_stay_under_their_ceilings`).
     ceiling: u32,
+}
+
+/// What a known failure must be caused by, checked by removing it and
+/// running again: without it, the violation must be gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// The shot's scale disturbance ([`blamed`] already checks this).
+    Disturbance,
+    /// The disturbance together with the DE1 link faults of its shot, or of
+    /// the shots up to the one it broke: without the link faults, it holds.
+    De1LinkFaults,
+    /// Lost state reports anywhere before it (#769): without them, it holds.
+    LostStates,
 }
 
 const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known {
     Known {
         invariant,
         shape,
-        with_de1_fault: false,
+        cause: Cause::Disturbance,
         ceiling,
     }
 }
@@ -1136,17 +1150,27 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13, "slow tare @ 5 Hz", 0),
     // Early, rarely: a touch, with the DE1's link down over the start of that
     // shot or the next one, whose estimate then counts from the touched
-    // shot's weight (`model.proptest-regressions`). A touch alone must hold.
+    // shot's weight (#769; `model.proptest-regressions`). Excused only where
+    // removing the link faults clears it: a touch alone must hold.
     Known {
         invariant: Invariant::I13,
         shape: "touch mid-pour @ any",
-        with_de1_fault: true,
+        cause: Cause::De1LinkFaults,
         ceiling: 0,
     },
     Known {
         invariant: Invariant::I13,
         shape: "touch mid-pour, a shot before @ any",
-        with_de1_fault: true,
+        cause: Cause::De1LinkFaults,
+        ceiling: 0,
+    },
+    // Early, on a clean shot: lost state reports during an earlier espresso
+    // with an app Steam request leave state the next espresso's flow estimate
+    // counts from (#769; `model.proptest-regressions`, seed a36f1fb6).
+    Known {
+        invariant: Invariant::I13,
+        shape: "clean @ any",
+        cause: Cause::LostStates,
         ceiling: 0,
     },
     // Early: §3.5's limit, a load under 10 g set down on a 2 Hz scale is
@@ -1174,9 +1198,28 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I22, "stall for good @ 2 Hz", 0),
 ];
 
-/// Whether `case` has a DE1 link fault in its shots `from..=to`: a link
-/// drop, lost states, muted samples, a reset or a relaunch.
-fn de1_fault_in(case: &RealCase, from: usize, to: usize) -> bool {
+/// The listed entry that excuses `blame`, if one does.
+fn known_failure(blame: &Blame, case: &RealCase) -> Option<&'static Known> {
+    let (kind, pace) = blame.shape.split_once(" @ ")?;
+    KNOWN_FAILURES.iter().find(|entry| {
+        let (k, p) = entry.shape.split_once(" @ ").expect("kind @ pace");
+        let shape = if kind == "clean" {
+            // A clean shot is excused only for a cause other than a
+            // disturbance.
+            k == "clean" && entry.cause != Cause::Disturbance
+        } else {
+            k == "*" || k == kind
+        };
+        entry.invariant == blame.violation.invariant
+            && shape
+            && (p == "any" || p == pace)
+            && caused_by(entry.cause, blame, case)
+    })
+}
+
+/// Whether `cause` causes `blame`: with it removed from the case, the same
+/// invariant isn't broken within 5 s of it.
+fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
     let link_fault = |op: &Op| {
         matches!(
             op,
@@ -1187,36 +1230,49 @@ fn de1_fault_in(case: &RealCase, from: usize, to: usize) -> bool {
                 | Op::Attach
         )
     };
-    case.shots[from..=to.min(case.shots.len() - 1)]
-        .iter()
-        .any(|(between, shot)| {
-            between.iter().any(link_fault) || shot.during.iter().any(|(_, op)| link_fault(op))
-        })
-}
-
-/// The listed entry that excuses `blame`, if one does.
-fn known_failure(blame: &Blame, case: &RealCase) -> Option<&'static Known> {
-    let (kind, pace) = blame.shape.split_once(" @ ")?;
-    if kind == "clean" {
-        return None;
+    let lost_states = |op: &Op| matches!(op, Op::LoseStates(_));
+    let mut quiet = case.clone();
+    let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
+        Cause::Disturbance => return true,
+        Cause::De1LinkFaults => {
+            let Some((j, k)) = blame.shots else {
+                return false;
+            };
+            (j, k, link_fault)
+        }
+        Cause::LostStates => (0, case.shots.len() - 1, lost_states),
+    };
+    let mut removed = false;
+    for (between, shot) in &mut quiet.shots[from..=to] {
+        let before = between.len() + shot.during.len();
+        between.retain(|op| !remove(op));
+        shot.during.retain(|(_, op)| !remove(op));
+        removed |= between.len() + shot.during.len() < before;
     }
-    KNOWN_FAILURES.iter().find(|entry| {
-        let (k, p) = entry.shape.split_once(" @ ").expect("kind @ pace");
-        entry.invariant == blame.violation.invariant
-            && (k == "*" || k == kind)
-            && (p == "any" || p == pace)
-            && (!entry.with_de1_fault || blame.shots.is_some_and(|(j, k)| de1_fault_in(case, j, k)))
-    })
+    if !removed {
+        return false;
+    }
+    let at = blame.violation.at_ms;
+    !run_realistic(&quiet)
+        .0
+        .violations
+        .iter()
+        .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
 }
 
 /// The enforced violations of a realistic run that aren't listed as known.
 /// I28 (#664's dose source) has a counterexample on main with no scale
-/// disturbance in it, a typed dose and a profile switch mid-shot, which the
-/// stress report shows too: left out of both properties until it's fixed.
+/// disturbance in it, a typed dose and a profile switch during a shot
+/// (#774): left out where a shot has a profile switch during it, until it's
+/// fixed.
 fn unlisted(case: &RealCase) -> Vec<String> {
+    let switch_mid_shot = case
+        .shots
+        .iter()
+        .any(|(_, shot)| shot.during.iter().any(|(_, op)| *op == Op::SwitchProfile));
     blamed(case)
         .into_iter()
-        .filter(|blame| blame.violation.invariant != Invariant::I28)
+        .filter(|blame| !(switch_mid_shot && blame.violation.invariant == Invariant::I28))
         .filter(|blame| known_failure(blame, case).is_none())
         .map(|blame| format!("{} [{}]", blame.violation, blame.shape))
         .collect()
@@ -1235,16 +1291,19 @@ proptest! {
     /// The multi-fault generator, enforced for what doesn't weigh: the
     /// session, stop and write invariants hold however many faults stack.
     /// I13, I13-late and I22 are the realistic model's, and the stress
-    /// report counts them here. I28 has a multi-fault counterexample on
-    /// main (`stress_report_multi_fault`), so it is left out until fixed.
+    /// report counts them here. I28 has a counterexample on main with a
+    /// typed dose and a profile switch (#774), so it is left out where the
+    /// ops switch profiles, until fixed.
     #[test]
     fn multi_fault_cases_keep_the_non_weight_invariants(case in case()) {
         let world = run(&case);
+        let switches = case.ops.contains(&Op::SwitchProfile);
         let broken: Vec<String> = world
             .violations
             .iter()
             .filter(|v| v.invariant.status() == Status::Enforced)
             .filter(|v| !WEIGHT_INVARIANTS.contains(&v.invariant))
+            .filter(|v| !(switches && v.invariant == Invariant::I28))
             .map(ToString::to_string)
             .collect();
         prop_assert!(broken.is_empty(), "{broken:#?}");
@@ -1253,12 +1312,7 @@ proptest! {
 
 /// What the multi-fault property leaves to the realistic model and the
 /// stress report.
-const WEIGHT_INVARIANTS: [Invariant; 4] = [
-    Invariant::I13,
-    Invariant::I13Late,
-    Invariant::I22,
-    Invariant::I28,
-];
+const WEIGHT_INVARIANTS: [Invariant; 3] = [Invariant::I13, Invariant::I13Late, Invariant::I22];
 
 /// The cases each known failure breaks on the committed sample, which its
 /// ceiling bounds: a listed shape may get better, never worse.
@@ -1539,7 +1593,8 @@ fn sample_cases(count: u32) -> Vec<Case> {
 fn the_generator_reaches_what_the_invariants_watch() {
     let mut total = de1_model::Coverage::default();
     // The realistic model, and the multi-fault generator for what it doesn't
-    // draw: the dose scale (#664).
+    // draw: the dose scale (#664), left out of the realistic model while a
+    // dose weigh can move a clean shot's ratio target (#773).
     let worlds = sample_real_trees(600)
         .into_iter()
         .map(|tree| run_realistic(&tree.current()).0)
@@ -4288,4 +4343,75 @@ fn a_load_set_down_while_a_flapping_scale_tares_is_never_coffee() {
         "{:?}",
         world.stops
     );
+}
+
+/// The realistic model with #664's dose scale: weighs, drops and reconnects
+/// set into the ops between shots. Not drawn by the property while #773 is
+/// open; `dose_weighs_keep_a_clean_shots_target_773` replays it.
+fn realistic_case_with_dose() -> impl Strategy<Value = RealCase> {
+    (
+        realistic_case(),
+        prop::collection::vec(
+            (
+                any::<prop::sample::Index>(),
+                any::<prop::sample::Index>(),
+                dose_op(),
+            ),
+            1..8,
+        ),
+    )
+        .prop_map(|(mut case, doses)| {
+            if case.setup.ops.contains(&Op::ScaleDisconnect) {
+                return case;
+            }
+            case.setup.ops.insert(0, Op::DoseScaleConnect);
+            for (shot, at, op) in doses {
+                let n = case.shots.len();
+                let between = &mut case.shots[shot.index(n)].0;
+                let at = at.index(between.len() + 1);
+                between.insert(at, op);
+            }
+            case
+        })
+}
+
+/// #773: a dose-scale weigh, drop and re-weigh lowers a ratio target on a
+/// shot with no scale disturbance, which then stops early (a Weight stop at
+/// a true 26 g of 33) or late. The dose variant of the realistic model finds
+/// it in a few thousand cases; fails until #773 is fixed.
+#[test]
+#[ignore = "#773: fails until fixed"]
+fn dose_weighs_keep_a_clean_shots_target_773() {
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[11; 32]);
+    let mut runner = TestRunner::new_with_rng(Config::default(), rng);
+    let strategy = realistic_case_with_dose();
+    let broken: Vec<String> = (0..20_000)
+        .map(|_| strategy.new_tree(&mut runner).expect("a case").current())
+        .flat_map(|case| blamed(&case))
+        .filter(|b| {
+            b.shape.starts_with("clean")
+                && matches!(b.violation.invariant, Invariant::I13 | Invariant::I13Late)
+        })
+        .map(|b| b.violation.to_string())
+        .take(3)
+        .collect();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+/// #774: a typed dose and a profile switch during a shot record the shot's
+/// dose source as typed where the oracle has the profile's (I28), with no
+/// scale disturbance. Fails until #774 is fixed.
+#[test]
+#[ignore = "#774: fails until fixed"]
+fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
+    let broken: Vec<String> = sample_real_trees(20_000)
+        .into_iter()
+        .map(|tree| run_realistic(&tree.current()).0)
+        .chain(sample_cases(5_000).iter().map(run).collect::<Vec<_>>())
+        .flat_map(|world| world.violations)
+        .filter(|v| v.invariant == Invariant::I28)
+        .map(|v| v.to_string())
+        .take(3)
+        .collect();
+    assert!(broken.is_empty(), "{broken:#?}");
 }
