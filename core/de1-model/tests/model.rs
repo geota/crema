@@ -1446,7 +1446,9 @@ fn sample_cases(count: u32) -> Vec<Case> {
 #[test]
 fn the_generator_reaches_what_the_invariants_watch() {
     let mut total = de1_model::Coverage::default();
-    for tree in sample_real_trees(600) {
+    // 1,000 cases: the ledger draws (#753) moved the fixed seed's cases, and
+    // at 600 the rarest event (a step-weight skip) came up 4 times.
+    for tree in sample_real_trees(1_000) {
         let c = run_realistic(&tree.current()).0.coverage;
         total.shots += c.shots;
         total.water += c.water;
