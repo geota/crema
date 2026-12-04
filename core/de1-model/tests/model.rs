@@ -3906,17 +3906,19 @@ fn estimate_stop_g(world: &World) -> f32 {
         .expect("a flow-estimate stop")
 }
 
-/// #675: the refit fed bad weighings never stops a no-scale shot earlier
-/// than Decenza's default would. I13 judges the stop on the sim's true cup,
-/// not on the estimate or its refit.
+/// #675, #778: bad weighings never stop a no-scale shot early. With no
+/// ledger that can say, the water leg takes the top of the range (0.95 ×
+/// dose + 15 g); a ledger that disagrees with itself bounds nothing, and one
+/// that agrees bounds what its shots kept, never under Decenza's. I13 judges
+/// the stop on the sim's true cup.
 #[test]
 fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
     let default = no_scale_shot_after(&[]);
     let default_g = estimate_stop_g(&default);
     assert!(default.violations.is_empty(), "{:?}", default.violations);
     assert!(
-        (34.0..42.0).contains(&default_g),
-        "the default stops near 36 g: {default_g}"
+        (36.0..50.0).contains(&default_g),
+        "the default stops past 36 g, not before: {default_g}"
     );
     // Outliers: a scale that read the cup and its saucer, settling far above
     // what poured (each says the group keeps under nothing), and a few
@@ -3947,8 +3949,8 @@ fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
             world.violations
         );
         assert!(
-            grams >= default_g - 0.5,
-            "{name}: stopped at a true {grams} g, the default at {default_g} g ({:?})",
+            grams >= 36.0 - 0.5,
+            "{name}: stopped at a true {grams} g of 36 g ({:?})",
             world.retention_view()
         );
         let view = world.retention_view();
@@ -3956,9 +3958,11 @@ fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
     }
 }
 
-/// #675: honest weighings of a machine that keeps more than Decenza's
-/// default (28 g at 18 g: a 10.9 g base) teach the refit, and the stop moves
-/// later, to the sim's true target.
+/// #675, #778: honest weighings of a machine that keeps more than Decenza's
+/// default (28 g at 18 g: a 10.9 g base) teach the refit, and the water leg
+/// stops on what they kept plus the margin: past the target by about the
+/// margin, never before it. The default (0.95 × 18 + 15 = 32.1 g) covers
+/// the 28 g too.
 #[test]
 fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     let honest: Vec<_> = (0..20)
@@ -3974,11 +3978,12 @@ fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     assert!(view.fit.adopted, "{view:?}");
     assert!((view.base_in_use_g - 10.9).abs() < 0.3, "{view:?}");
     assert!(
-        learned_g > default_g + 3.0,
+        (36.0..43.0).contains(&learned_g),
         "learned {learned_g} g, default {default_g} g"
     );
-    assert!((34.0..38.0).contains(&learned_g), "learned {learned_g} g");
+    assert!((36.0..43.0).contains(&default_g), "default {default_g} g");
     assert!(learned.violations.is_empty(), "{:?}", learned.violations);
+    assert!(default.violations.is_empty(), "{:?}", default.violations);
 }
 
 /// #743: a profile switch mid-shot holds that shot's target; when the shot
