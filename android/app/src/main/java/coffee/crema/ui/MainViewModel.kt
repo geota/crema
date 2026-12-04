@@ -15,6 +15,7 @@ import coffee.crema.core.Event
 import coffee.crema.core.MachineRequest
 import coffee.crema.core.WaterSessionKind
 import coffee.crema.core.MmrReg
+import coffee.crema.core.MmrRegister
 import coffee.crema.core.Bean
 import coffee.crema.drive.DriveAuthorizers
 import coffee.crema.drive.DriveStore
@@ -996,6 +997,50 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onMismatch = { grinderController.onMismatch() },
     )
 
+    /**
+     * Flow calibration (#674): the core's view, its actions, the profile
+     * sheet and the Undo snackbars. Refreshed on the events below, which are
+     * registered here, before any output applies.
+     */
+    internal val flowCal: FlowCalController = FlowCalController(
+        core = object : FlowCalController.Core {
+            override fun flowCalViewJson() = bridge.flowCalViewJson()
+            override fun flowCalSetSwitch(on: Boolean, nowMs: ULong) = bridge.flowCalSetSwitch(on, nowMs)
+            override fun flowCalSetFixed(profileId: String, multiplier: Float?, nowMs: ULong) =
+                bridge.flowCalSetFixed(profileId, multiplier, nowMs)
+            override fun flowCalSetMachineDefault(multiplier: Float, nowMs: ULong) =
+                bridge.flowCalSetMachineDefault(multiplier, nowMs)
+            override fun flowCalRelearn(profileId: String, nowMs: ULong) = bridge.flowCalRelearn(profileId, nowMs)
+            override fun flowCalUndo(profileId: String?, nowMs: ULong) = bridge.flowCalUndo(profileId, nowMs)
+            override fun flowCalResolveAttention(keep: Boolean, nowMs: ULong) =
+                bridge.flowCalResolveAttention(keep, nowMs)
+            override fun flowCalDismissSuggestion(profileId: String) = bridge.flowCalDismissSuggestion(profileId)
+            override fun flowCalTryAgain() = bridge.flowCalTryAgain()
+            override fun flowCalShotLineJson(shotId: String, profileId: String?) =
+                bridge.flowCalShotLineJson(shotId, profileId)
+        },
+        deliver = { lane.deliver(it) },
+        nameOf = { id -> _ui.value.profiles.firstOrNull { it.id == id }?.name ?: "This profile" },
+        persist = {
+            val blob = runCatching { bridge.flowCalibrationJson() }.getOrNull()
+            if (blob != null) {
+                viewModelScope.launch {
+                    runCatching { flowCalibrationStore.save(blob) }
+                        .onFailure { appendLog("Flow calibration save failed: ${it.message}") }
+                }
+            }
+        },
+        notify = { notifyUser(it) },
+        scaleConnected = { _ui.value.scaleState == ScaleBleManager.State.READY },
+        log = { appendLog(it) },
+    ).also { fc ->
+        lane.on<Event.FlowCalibrationChanged> { fc.onChanged() }
+        lane.on<Event.MmrValue> { e -> if (e.content.register == MmrRegister.CalibrationFlowMultiplier) fc.refresh() }
+        lane.on<Event.MachineStateChanged> { fc.refresh() }
+        lane.on<Event.ShotStarted> { fc.refresh() }
+        lane.on<Event.ShotCompleted> { fc.refresh() }
+    }
+
     private val grinderController: GrinderController = GrinderController(
         scope = viewModelScope,
         lane = lane,
@@ -1481,6 +1526,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         runCatching {
                             flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
                             flowCalibrationStore.save(bridge.flowCalibrationJson())
+                            flowCal.refresh()
                         }.isSuccess
                     },
                 ),
@@ -1665,6 +1711,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // The flow-calibration ledger (#673), the same way.
             runCatching { flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog) }
                 .onFailure { appendLog("Flow calibration seed failed: ${it.message}") }
+            flowCal.refresh()
             // The learned warm-ups (#671); an unparsable blob loads empty.
             runCatching { warmupModelStore.load().let { bridge.loadWarmupModelJson(it) } }
                 .onFailure { appendLog("Warm-up model seed failed: ${it.message}") }
@@ -3134,12 +3181,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setFlowMultiplier(multiplier: Float) {
         editOwnSetting(Setting.FLOW_MULTIPLIER) {
-            val raw = runCatching { bridge.setCalibrationFlowMultiplier(multiplier) }.getOrElse {
-                appendLog("Set flow multiplier failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
-            runCatching { bridge.readMmr(MmrReg.CALIBRATION_FLOW_MULTIPLIER) }.getOrNull()?.let(lane::deliver)
+            // The machine default (#674): on a managed machine it reaches the
+            // DE1 when the active profile uses it; the core writes only when
+            // the machine is idle, and reads it back itself.
+            flowCal.setMachineDefault(multiplier)
         }
     }
 

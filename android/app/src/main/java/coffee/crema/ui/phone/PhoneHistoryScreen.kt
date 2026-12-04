@@ -951,14 +951,20 @@ private fun PhoneShotDetail(
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
-            // The flow multiplier the shot ran with (#673), on shots that recorded it.
-            flowMultiplierLine(shot.flowMultiplier)?.let {
-                Text(
-                    it,
+            // The flow multiplier the shot ran with (#673), and what flow
+            // calibration made of the shot (#674).
+            val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
+            val uiNow by vm.ui.collectAsStateWithLifecycle()
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                coffee.crema.ui.components.FlowCalShotLineFor(
+                    shotId = shot.id,
+                    profileId = shot.profileId,
+                    multiplier = shot.flowMultiplier,
+                    flow = flowCalUi,
+                    controller = vm.flowCal,
+                    nameOf = { id -> uiNow.profiles.firstOrNull { it.id == id }?.name ?: "this profile" },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
             }

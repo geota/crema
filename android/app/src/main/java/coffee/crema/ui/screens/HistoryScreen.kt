@@ -174,6 +174,7 @@ fun HistoryScreen(
     onConnect: (String) -> Unit,
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
     // Selection, search and every filter / sort live in the hoisted ListMemory
@@ -627,6 +628,18 @@ fun HistoryScreen(
                         ShotDetail(
                             shot = selected,
                             full = full,
+                            flowLine = { st, c ->
+                                coffee.crema.ui.components.FlowCalShotLineFor(
+                                    shotId = selected.id,
+                                    profileId = selected.profileId,
+                                    multiplier = selected.flowMultiplier,
+                                    flow = flowCalUi,
+                                    controller = vm.flowCal,
+                                    nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "this profile" },
+                                    style = st,
+                                    color = c,
+                                )
+                            },
                             loading = load is coffee.crema.ui.ShotLoad.Loading,
                             quality = quality,
                             pourAverages = pourAverages,
@@ -998,6 +1011,10 @@ private fun ShotDetail(
     defaultPrivacy: String = "unlisted",
     /** Per-shot privacy override edit; null reverts to the Sharing default. */
     onPrivacyChange: (String?) -> Unit = {},
+    /** The flow line (#673/#674): the multiplier and calibration's note. */
+    flowLine: @Composable (androidx.compose.ui.text.TextStyle, androidx.compose.ui.graphics.Color) -> Unit = { st, c ->
+        flowMultiplierLine(shot.flowMultiplier)?.let { Text(it, style = st, color = c) }
+    },
     /** The library, for Change bean. */
     beans: List<coffee.crema.core.Bean> = emptyList(),
     roasters: List<coffee.crema.core.Roaster> = emptyList(),
@@ -1374,14 +1391,9 @@ private fun ShotDetail(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        // The flow multiplier the shot ran with (#673), on shots that recorded it.
-        flowMultiplierLine(shot.flowMultiplier)?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        // The flow multiplier the shot ran with (#673), and what flow
+        // calibration made of the shot (#674).
+        flowLine(MaterialTheme.typography.labelMedium, MaterialTheme.colorScheme.onSurfaceVariant)
         Surface(
             // Fixed height inside the scrolling pane — the chart's dominant,
             // pre-quality-card size (it was weight(1f) before the card ate it).

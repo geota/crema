@@ -59,6 +59,13 @@ sealed interface BrewStatus {
     data class MaintenanceDue(override val detail: String, val categories: Set<String>) : BrewStatus {
         override val title get() = "Maintenance due"
     }
+
+    /** Flow calibration needs the user (#674): a change made outside Crema,
+     *  or a write that didn't take. Not dismissible; Review opens the
+     *  profile's sheet. */
+    data class FlowCalibration(override val detail: String) : BrewStatus {
+        override val title get() = "Flow calibration"
+    }
 }
 
 /**
@@ -70,11 +77,13 @@ fun brewStatusOf(
     shotStartError: String?,
     readout: MaintenanceReadout?,
     maintenanceDismissed: Set<String>,
+    /** Flow calibration's detail ([flowCalStatusDetail]), after maintenance. */
+    flowCalibration: String? = null,
 ): BrewStatus? {
     machineError?.let { return BrewStatus.MachineError(it) }
     shotStartError?.let { return BrewStatus.StartBlocked(startBlockerDetail(it)) }
     val due = dueMaintenance(readout) - maintenanceDismissed
-    if (due.isEmpty()) return null
+    if (due.isEmpty()) return flowCalibration?.let { BrewStatus.FlowCalibration(it) }
     // The web's wording and order: "Filter due, Descale due, Clean due, Shower screen due, Burrs due".
     val detail = MAINTENANCE_ORDER.filter { it in due }.joinToString(", ") { "${MAINTENANCE_LABEL.getValue(it)} due" }
     return BrewStatus.MaintenanceDue(detail, due)
@@ -122,20 +131,35 @@ fun BrewStatusCard(
     onOpenMaintenance: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Review: the active profile's flow calibration sheet. */
+    onOpenFlowCalibration: () -> Unit = {},
 ) {
-    val danger = status !is BrewStatus.MaintenanceDue
+    val danger = status !is BrewStatus.MaintenanceDue && status !is BrewStatus.FlowCalibration
     // The theme's danger (error) and the Brew banners' amber, as web's
     // `.is-error` / `.is-warning` use --danger / --warning.
     val tone: Color = if (danger) MaterialTheme.colorScheme.error else CremaTheme.freshness.ok
     val shape = RoundedCornerShape(12.dp)
-    val open = (status as? BrewStatus.MaintenanceDue)?.let { onOpenMaintenance }
+    val open = when (status) {
+        is BrewStatus.MaintenanceDue -> onOpenMaintenance
+        is BrewStatus.FlowCalibration -> onOpenFlowCalibration
+        else -> null
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(tone.copy(alpha = 0.12f))
             .border(1.dp, tone.copy(alpha = 0.5f), shape)
-            .then(if (open != null) Modifier.clickable(onClick = open, onClickLabel = "Open Water & maintenance") else Modifier)
+            .then(
+                if (open != null) {
+                    Modifier.clickable(
+                        onClick = open,
+                        onClickLabel = if (status is BrewStatus.FlowCalibration) "Review flow calibration" else "Open Water & maintenance",
+                    )
+                } else {
+                    Modifier
+                },
+            )
             // role=alert on web: TalkBack reads it out when it appears.
             .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }
             .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 12.dp)
@@ -152,7 +176,7 @@ fun BrewStatusCard(
             PhIcon("warning", sizeDp = 15, tint = tone, contentDescription = null)
         }
         Column(
-            Modifier.weight(1f).padding(top = 4.dp, end = if (status is BrewStatus.MachineError) 10.dp else 0.dp),
+            Modifier.weight(1f).padding(top = 4.dp, end = if (status is BrewStatus.MachineError || status is BrewStatus.FlowCalibration) 10.dp else 0.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
@@ -167,13 +191,13 @@ fun BrewStatusCard(
             )
             if (open != null) {
                 Text(
-                    "Water & maintenance →",
+                    if (status is BrewStatus.FlowCalibration) "Review →" else "Water & maintenance →",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
         }
-        if (status !is BrewStatus.MachineError) {
+        if (status !is BrewStatus.MachineError && status !is BrewStatus.FlowCalibration) {
             // 40dp target; its own clickable consumes the tap, so it doesn't
             // also open Settings like the card body does.
             Box(
