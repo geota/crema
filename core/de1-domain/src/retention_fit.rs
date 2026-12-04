@@ -52,6 +52,9 @@ pub struct RetentionSample {
     pub dose_g: f32,
     /// The settled cup weight, grams.
     pub settled_g: f32,
+    /// The core saw the whole shot (no unseen start, mirror or estimated
+    /// stop): its water isn't undercounted, so it may bound a blind shot.
+    pub fully_recorded: bool,
 }
 
 impl RetentionSample {
@@ -110,6 +113,7 @@ pub fn retention_samples(
                 rescale,
                 dose_g,
                 settled_g,
+                fully_recorded: r.rejection() != Some(FlowCalRejection::NotFullyRecorded),
             })
         })
         .collect()
@@ -261,11 +265,14 @@ pub fn blind_water_bound_g(samples: &[RetentionSample], dose_g: f32) -> Option<f
     if !(dose_g.is_finite() && dose_g > 0.0) {
         return None;
     }
-    let recent = &samples[samples.len().saturating_sub(RETENTION_SHOTS)..];
+    // A shot the core didn't see whole undercounts its water, which reads as
+    // a machine keeping less back: it bounds nothing.
+    let whole: Vec<&RetentionSample> = samples.iter().filter(|s| s.fully_recorded).collect();
+    let recent = &whole[whole.len().saturating_sub(RETENTION_SHOTS)..];
     if recent.len() < MIN_RETENTION_SHOTS {
         return None;
     }
-    let mut residuals: Vec<f32> = recent.iter().map(RetentionSample::residual).collect();
+    let mut residuals: Vec<f32> = recent.iter().map(|s| s.residual()).collect();
     if residuals.iter().any(|r| !r.is_finite()) {
         return None;
     }
@@ -287,8 +294,15 @@ pub fn blind_water_bound_g(samples: &[RetentionSample], dose_g: f32) -> Option<f
     if high - low > BLIND_SPREAD_MAX_G {
         return None;
     }
+    // The margin over the 90th percentile, but never under the shot that
+    // kept the most: a bound for "never before the cup" covers every row.
     let kept = DECENZA_RETENTION.per_dose * dose_g;
-    Some((kept + high + BLIND_MARGIN_G).max(kept + BLIND_FLOOR_G))
+    let most = residuals[last];
+    Some(
+        (kept + high + BLIND_MARGIN_G)
+            .max(kept + most)
+            .max(kept + BLIND_FLOOR_G),
+    )
 }
 
 #[cfg(test)]
@@ -309,6 +323,7 @@ mod tests {
             rescale: 1.0,
             dose_g: dose,
             settled_g: settled,
+            fully_recorded: true,
         }
     }
 
@@ -479,6 +494,7 @@ mod tests {
                     rescale: 0.5 + next(100) / 100.0,
                     dose_g: next(25),
                     settled_g: next(80),
+                    fully_recorded: true,
                 })
                 .collect();
             let fit = fit_retention(&shots);
@@ -597,6 +613,7 @@ mod tests {
             rescale: 1.0,
             dose_g: 18.0,
             settled_g: 36.0,
+            fully_recorded: true,
         }
     }
 
@@ -637,5 +654,24 @@ mod tests {
         let samples: Vec<RetentionSample> = (0..10).map(|_| sample(-10.0)).collect();
         let bound = blind_water_bound_g(&samples, 18.0).expect("a bound");
         assert!((bound - (17.1 + BLIND_FLOOR_G)).abs() < 1e-3, "{bound}");
+    }
+
+    #[test]
+    fn the_blind_bound_covers_the_shot_that_kept_the_most() {
+        // 19 shots at 10 g and one at 14.9 g: the 90th percentile is 10 g,
+        // and the margin alone (15 g) would sit just over the top row; at
+        // 16 g, the top row is the bound.
+        let mut samples: Vec<RetentionSample> = (0..19).map(|_| sample(10.0)).collect();
+        samples.push(sample(16.0));
+        let bound = blind_water_bound_g(&samples, 18.0).expect("a bound");
+        assert!((bound - (17.1 + 16.0)).abs() < 1e-3, "{bound}");
+    }
+
+    #[test]
+    fn a_shot_seen_in_part_bounds_nothing() {
+        let mut samples: Vec<RetentionSample> = (0..8).map(|_| sample(10.0)).collect();
+        assert!(blind_water_bound_g(&samples, 18.0).is_some());
+        samples[3].fully_recorded = false;
+        assert_eq!(blind_water_bound_g(&samples, 18.0), None, "7 whole shots");
     }
 }

@@ -6793,6 +6793,9 @@ impl CremaCore {
         self.pre_shot_zero_offset_g = 0.0;
         // The flow estimate, only for a shot no scale weighed and seen from
         // its start.
+        // The blind bound is this shot's too: a session no `Started` opens
+        // has neither, so the water leg can't count another shot's water.
+        self.blind_bound_g = None;
         let estimated_weight = self
             .flow_weight
             .take()
