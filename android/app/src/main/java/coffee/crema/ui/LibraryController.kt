@@ -2422,8 +2422,10 @@ class LibraryController(
             withContext(NonCancellable) {
                 persistHistory()
                 deleteSavedForTest()
-                historyStore.delete(listOf(id))
+                // The ledger reaches the disk before the row leaves it: a
+                // crash between the two then still keeps a re-import out.
                 ledgerSaved?.join()
+                historyStore.delete(listOf(id))
             }
         }
     }

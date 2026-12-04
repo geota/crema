@@ -162,4 +162,38 @@ class DeletedShotsVmTest {
         assertFalse(shots(again).any { it.id == gone.id }, "the deleted shot stays deleted")
         assertEquals(1, shots(again).size)
     }
+
+    /**
+     * #759 review: the ledger reaches the disk before the row leaves it, so a
+     * crash between the two still keeps a re-import out.
+     */
+    @Test
+    fun `the row's delete waits for the ledger on disk`() {
+        val vm = vmWith()
+        import(vm)
+        VmHarness.idleUntil("the import written") { VmHarness.truthIds(vm).size == 2 }
+        val gone = shots(vm).first()
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        coffee.crema.persist.SafeFile.beforeRename = { tmp ->
+            if (tmp.name.startsWith(DeletedShotStore.FILE_NAME)) {
+                held.countDown()
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        try {
+            val written = checkNotNull(vm.deleteShot(gone.id))
+            VmHarness.idleUntil("the ledger write held") { held.count == 0L }
+            // Give the delete every chance to run ahead of the ledger.
+            repeat(20) { VmHarness.idle(); Thread.sleep(10) }
+            assertTrue(gone.id in VmHarness.truthIds(vm), "the row stays on disk until the ledger is")
+            release.countDown()
+            VmHarness.onMain("the delete written") { written.join() }
+            assertTrue(ledgerFile().exists())
+            assertFalse(gone.id in VmHarness.truthIds(vm), "then the row goes")
+        } finally {
+            release.countDown()
+            coffee.crema.persist.SafeFile.beforeRename = {}
+        }
+    }
 }
