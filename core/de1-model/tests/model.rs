@@ -3948,9 +3948,16 @@ fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
             "{name}: {:?}",
             world.violations
         );
+        // #675's guarantee, kept: never earlier than Decenza's default would
+        // have stopped. That one stopped once the water less 0.95 × 18 + 6 g
+        // reached 36 g, less its look-ahead (under 1 g at the sim's flow);
+        // on this 22 ml machine, a true 37.1 g less that. The bound's floor
+        // and the estimate's own keep (the max guard) are both at least
+        // Decenza's, so no ledger path skips it.
+        let decenza_g = 36.0 + 0.95 * 18.0 + 6.0 - 22.0 - 1.0;
         assert!(
-            grams >= 36.0 - 0.5,
-            "{name}: stopped at a true {grams} g of 36 g ({:?})",
+            grams >= decenza_g,
+            "{name}: stopped at a true {grams} g, Decenza's default at {decenza_g} g ({:?})",
             world.retention_view()
         );
         let view = world.retention_view();
@@ -3982,6 +3989,9 @@ fn an_honest_refit_moves_the_stop_to_the_true_cup() {
         "learned {learned_g} g, default {default_g} g"
     );
     assert!((36.0..43.0).contains(&default_g), "default {default_g} g");
+    // Decenza's 6 g default stopped this 28 g machine early, at a true
+    // 36 + 23.1 - 28 = 31.1 g: the bug #778 fixes. Both stops are past it,
+    // and past the target.
     assert!(learned.violations.is_empty(), "{:?}", learned.violations);
     assert!(default.violations.is_empty(), "{:?}", default.violations);
 }
