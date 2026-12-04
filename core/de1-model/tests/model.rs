@@ -312,12 +312,32 @@ fn ledger_strategy() -> impl Strategy<Value = Vec<LedgerSpec>> {
         dose_g: 18.0,
         machine: true,
     });
+    // The same dose in a basket that keeps up to 10 ml more than the
+    // weighed shots' did (#753): the margin covers it. More than that, and
+    // before a weighed shot shows it, no ledger can see (`DESIGN.md` §3.5;
+    // the stress report draws it).
+    let shifted = (
+        prop_oneof![1 => Just(0.0f32), 1 => 0.0f32..LEDGER_SHIFT_MAX_ML],
+        prop::collection::vec(honest, 8..30),
+    )
+        .prop_map(|(shift, rows)| {
+            rows.into_iter()
+                .map(|r| LedgerSpec {
+                    v_ml: r.v_ml - shift,
+                    ..r
+                })
+                .collect()
+        });
     prop_oneof![
         1 => Just(vec![]),
-        1 => prop::collection::vec(honest, 8..30),
+        1 => shifted,
         1 => prop::collection::vec(ledger_spec(), 1..30),
     ]
 }
+
+/// The most headspace a shot keeps past its ledger's in the enforced
+/// property, ml (#753).
+const LEDGER_SHIFT_MAX_ML: f32 = 10.0;
 
 /// `rows` as a persisted ledger for the sim machine, whose headspace is
 /// `headspace_ml`.
@@ -939,7 +959,13 @@ fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
                 LedgerSpec {
                     profile_b: false,
                     c_shot: 1.0,
-                    v_ml: settled_g + [0.4_f32, -0.6, 1.1, -1.3, 0.0][usize::from(i % 5)],
+                    // `REAL_LEDGER_SHIFT`: the shot keeps that much more
+                    // than these weighed shots did (the stress report).
+                    v_ml: settled_g + [0.4_f32, -0.6, 1.1, -1.3, 0.0][usize::from(i % 5)]
+                        - std::env::var("REAL_LEDGER_SHIFT")
+                            .ok()
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .unwrap_or(0.0),
                     settled_g,
                     dose_g: 18.0,
                     machine: true,

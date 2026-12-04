@@ -18,7 +18,7 @@
 use de1_domain::flow_cal_control::{ActiveProfile, from_milli, write_raw};
 use de1_domain::flow_weight::{DECENZA_RETENTION, RetentionModel};
 use de1_domain::retention_fit::{
-    BASE_MIN_G, RetentionFit, RetentionSample, blind_water_bound_g, fit_retention,
+    BASE_MIN_G, BlindBound, RetentionFit, RetentionSample, blind_bound, fit_retention,
     retention_samples,
 };
 use serde::{Deserialize, Serialize};
@@ -97,10 +97,10 @@ impl CremaCore {
 
     /// The most water a `dose_g` shot on the connected DE1 keeps out of the
     /// cup, grams, when its weighed shots can say (#753,
-    /// [`blind_water_bound_g`]): what a blind espresso stops on. `None` with
+    /// [`blind_bound`]): what a blind espresso stops on. `None` with
     /// no machine, no dose, too few or disagreeing shots, or the user's
     /// "use standard values", which keeps the ledger out of every stop.
-    pub(crate) fn blind_bound_in_use(&self, dose_g: Option<f32>) -> Option<f32> {
+    pub(crate) fn blind_bound_in_use(&self, dose_g: Option<f32>) -> Option<BlindBound> {
         let serial = self.flow_cal_serial()?;
         if self
             .flow_cal
@@ -110,7 +110,7 @@ impl CremaCore {
         {
             return None;
         }
-        blind_water_bound_g(&self.retention_samples_for(serial), dose_g?)
+        blind_bound(&self.retention_samples_for(serial), dose_g?)
     }
 
     /// The model a shot starting now takes, and the weighed shots behind it

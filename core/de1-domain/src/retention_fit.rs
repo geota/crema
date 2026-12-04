@@ -249,27 +249,70 @@ pub const BLIND_SPREAD_MAX_G: f32 = 10.0;
 /// 6 g, the no-scale estimate's own.
 pub const BLIND_FLOOR_G: f32 = DECENZA_RETENTION.base_g;
 
-/// The most water a `dose_g` shot on this machine keeps out of the cup,
-/// grams (#753): what a blind espresso stops on, once the water that reached
-/// the puck less this reaches the target, and so can't stop before the cup
-/// does. From the last [`RETENTION_SHOTS`] samples (`samples` oldest first):
-/// `0.95 × dose` plus their residuals' [`BLIND_QUANTILE`] plus
-/// [`BLIND_MARGIN_G`], and never under `0.95 × dose + `[`BLIND_FLOOR_G`].
+/// The share of the leg's water the margin grows to past [`BLIND_MARGIN_G`]:
+/// the DE1's flow meter reads within a few percent, and its error grows
+/// with the water.
+pub const BLIND_MARGIN_SHARE: f32 = 0.05;
+/// How far this shot's dose may sit from the median dose of the bound's
+/// shots, grams: a basket change usually comes with a new dose, and the
+/// ledger knows nothing of the new basket.
+pub const BLIND_DOSE_MAX_DIFF_G: f32 = 1.5;
+
+/// What this machine keeps out of the cup on a shot, from its weighed shots
+/// (#753): a blind espresso stops once the water that reached the puck
+/// reaches [`BlindBound::leg_g`]. From the last [`RETENTION_SHOTS`] whole
+/// samples, each grams of water past the cup: `0.95 × dose` plus their
+/// residuals' [`BLIND_QUANTILE`]; plus the residual of the shot that kept
+/// the most; and Decenza's `0.95 × dose + `[`BLIND_FLOOR_G`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlindBound {
+    /// `0.95 × dose + p90`, before the margin.
+    pub high_g: f32,
+    /// `0.95 × dose +` the highest residual.
+    pub most_g: f32,
+    /// `0.95 × dose + 6`.
+    pub floor_g: f32,
+}
+
+impl BlindBound {
+    /// The water that reached the puck, grams, at which a blind shot with a
+    /// `target_g` target stops: past the 90th percentile by the margin,
+    /// `max(5 g, 5 % of that water)`, and never under the highest row or
+    /// the floor.
+    #[must_use]
+    pub fn leg_g(&self, target_g: f32) -> f32 {
+        let high = target_g + self.high_g;
+        let with_margin = (high + BLIND_MARGIN_G).max(high / (1.0 - BLIND_MARGIN_SHARE));
+        with_margin
+            .max(target_g + self.most_g)
+            .max(target_g + self.floor_g)
+    }
+}
+
+/// The blind bound for a `dose_g` shot on this machine ([`BlindBound`]).
 ///
-/// `None`, and the backstop alone ends a blind shot, with no dose, under
-/// [`MIN_RETENTION_SHOTS`] samples, or a spread over [`BLIND_SPREAD_MAX_G`].
-/// The window is the ledger's recency: a machine whose shots changed shows
-/// it as spread until the old ones leave it.
+/// `None`, and the backstop alone ends a blind shot: with no dose; under
+/// [`MIN_RETENTION_SHOTS`] whole samples (a shot the core didn't see whole
+/// undercounts its water); a spread (90th less 10th percentile) over
+/// [`BLIND_SPREAD_MAX_G`]; or a dose more than [`BLIND_DOSE_MAX_DIFF_G`]
+/// from the samples' median. The window is the ledger's recency: a machine
+/// whose shots changed shows it as spread until the old ones leave it. A
+/// change no weighed shot shows yet, the same dose in a basket with more
+/// headspace, it can't see (`DESIGN.md` §3.5).
 #[must_use]
-pub fn blind_water_bound_g(samples: &[RetentionSample], dose_g: f32) -> Option<f32> {
+pub fn blind_bound(samples: &[RetentionSample], dose_g: f32) -> Option<BlindBound> {
     if !(dose_g.is_finite() && dose_g > 0.0) {
         return None;
     }
-    // A shot the core didn't see whole undercounts its water, which reads as
-    // a machine keeping less back: it bounds nothing.
     let whole: Vec<&RetentionSample> = samples.iter().filter(|s| s.fully_recorded).collect();
     let recent = &whole[whole.len().saturating_sub(RETENTION_SHOTS)..];
     if recent.len() < MIN_RETENTION_SHOTS {
+        return None;
+    }
+    let mut doses: Vec<f32> = recent.iter().map(|s| s.dose_g).collect();
+    doses.sort_by(f32::total_cmp);
+    let median_dose = doses[doses.len() / 2];
+    if (dose_g - median_dose).abs() > BLIND_DOSE_MAX_DIFF_G {
         return None;
     }
     let mut residuals: Vec<f32> = recent.iter().map(|s| s.residual()).collect();
@@ -294,15 +337,12 @@ pub fn blind_water_bound_g(samples: &[RetentionSample], dose_g: f32) -> Option<f
     if high - low > BLIND_SPREAD_MAX_G {
         return None;
     }
-    // The margin over the 90th percentile, but never under the shot that
-    // kept the most: a bound for "never before the cup" covers every row.
     let kept = DECENZA_RETENTION.per_dose * dose_g;
-    let most = residuals[last];
-    Some(
-        (kept + high + BLIND_MARGIN_G)
-            .max(kept + most)
-            .max(kept + BLIND_FLOOR_G),
-    )
+    Some(BlindBound {
+        high_g: kept + high,
+        most_g: kept + residuals[last],
+        floor_g: kept + BLIND_FLOOR_G,
+    })
 }
 
 #[cfg(test)]
@@ -623,37 +663,38 @@ mod tests {
             (0..20).map(|i| sample(10.0 + 0.2 * i as f32)).collect();
         // Residuals 10.0 to 13.8: the 90th percentile, rounded up, is the
         // second highest (13.6).
-        let bound = blind_water_bound_g(&samples, 18.0).expect("a bound");
+        let bound = blind_bound(&samples, 18.0).expect("a bound");
+        let leg = bound.leg_g(36.0);
         assert!(
-            (bound - (17.1 + 13.6 + BLIND_MARGIN_G)).abs() < 1e-3,
-            "{bound}"
+            (leg - (36.0 + 17.1 + 13.6 + BLIND_MARGIN_G)).abs() < 1e-3,
+            "{leg}"
         );
         // Only the last 20 count: older shots that kept back more don't.
         let mut older: Vec<RetentionSample> = (0..5).map(|_| sample(40.0)).collect();
         older.extend(samples.iter().copied());
-        assert_eq!(blind_water_bound_g(&older, 18.0), Some(bound));
+        assert_eq!(blind_bound(&older, 18.0), Some(bound));
     }
 
     #[test]
     fn the_blind_bound_needs_enough_shots_a_dose_and_agreement() {
         let few: Vec<RetentionSample> = (0..7).map(|_| sample(10.0)).collect();
-        assert_eq!(blind_water_bound_g(&few, 18.0), None, "under 8 shots");
+        assert_eq!(blind_bound(&few, 18.0), None, "under 8 shots");
         let eight: Vec<RetentionSample> = (0..8).map(|_| sample(10.0)).collect();
-        assert!(blind_water_bound_g(&eight, 18.0).is_some());
-        assert_eq!(blind_water_bound_g(&eight, 0.0), None, "no dose");
+        assert!(blind_bound(&eight, 18.0).is_some());
+        assert_eq!(blind_bound(&eight, 0.0), None, "no dose");
         // Shots that disagree by more than 10 g bound nothing: a basket change,
         // a scale reading high on some.
         let mut split: Vec<RetentionSample> = (0..10).map(|_| sample(10.0)).collect();
         split.extend((0..10).map(|_| sample(25.0)));
-        assert_eq!(blind_water_bound_g(&split, 18.0), None);
+        assert_eq!(blind_bound(&split, 18.0), None);
     }
 
     #[test]
     fn the_blind_bound_never_keeps_less_than_decenzas_retention() {
         // A machine whose shots say it keeps back almost nothing.
         let samples: Vec<RetentionSample> = (0..10).map(|_| sample(-10.0)).collect();
-        let bound = blind_water_bound_g(&samples, 18.0).expect("a bound");
-        assert!((bound - (17.1 + BLIND_FLOOR_G)).abs() < 1e-3, "{bound}");
+        let leg = blind_bound(&samples, 18.0).expect("a bound").leg_g(36.0);
+        assert!((leg - (36.0 + 17.1 + BLIND_FLOOR_G)).abs() < 1e-3, "{leg}");
     }
 
     #[test]
@@ -663,15 +704,35 @@ mod tests {
         // 16 g, the top row is the bound.
         let mut samples: Vec<RetentionSample> = (0..19).map(|_| sample(10.0)).collect();
         samples.push(sample(16.0));
-        let bound = blind_water_bound_g(&samples, 18.0).expect("a bound");
-        assert!((bound - (17.1 + 16.0)).abs() < 1e-3, "{bound}");
+        let leg = blind_bound(&samples, 18.0).expect("a bound").leg_g(36.0);
+        assert!((leg - (36.0 + 17.1 + 16.0)).abs() < 1e-3, "{leg}");
     }
 
     #[test]
     fn a_shot_seen_in_part_bounds_nothing() {
         let mut samples: Vec<RetentionSample> = (0..8).map(|_| sample(10.0)).collect();
-        assert!(blind_water_bound_g(&samples, 18.0).is_some());
+        assert!(blind_bound(&samples, 18.0).is_some());
         samples[3].fully_recorded = false;
-        assert_eq!(blind_water_bound_g(&samples, 18.0), None, "7 whole shots");
+        assert_eq!(blind_bound(&samples, 18.0), None, "7 whole shots");
+    }
+
+    #[test]
+    fn a_dose_far_from_the_ledgers_bounds_nothing() {
+        let samples: Vec<RetentionSample> = (0..10).map(|_| sample(10.0)).collect();
+        assert!(blind_bound(&samples, 19.5).is_some(), "1.5 g off");
+        assert_eq!(blind_bound(&samples, 19.6), None, "a new basket, likely");
+        assert_eq!(blind_bound(&samples, 16.4), None);
+    }
+
+    #[test]
+    fn the_margin_grows_with_the_water() {
+        let samples: Vec<RetentionSample> = (0..10).map(|_| sample(10.0)).collect();
+        let bound = blind_bound(&samples, 18.0).expect("a bound");
+        // 36 g: 63.1 g of water past the cup, 5 % of it under 5 g.
+        assert!((bound.leg_g(36.0) - (36.0 + 27.1 + 5.0)).abs() < 1e-3);
+        // 100 g: 127.1 g, the margin 5 % of the leg (6.7 g).
+        let leg = bound.leg_g(100.0);
+        assert!((leg - 127.1 / 0.95).abs() < 1e-2, "{leg}");
+        assert!((leg - 127.1 - 0.05 * leg).abs() < 1e-2);
     }
 }

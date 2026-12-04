@@ -141,11 +141,11 @@ pub struct StopIntent {
     /// scale that connected since isn't trusted, so the volume limit doesn't
     /// come back live past what the cup already holds.
     pub flow_estimate_latched: bool,
-    /// The most water this machine keeps out of the cup on this shot, grams
-    /// (`crate::retention_fit::blind_water_bound_g`), when its ledger can
-    /// say: a blind espresso then stops once the water that reached the puck
-    /// less this reaches the target (#753).
-    pub blind_bound_g: Option<f32>,
+    /// What this machine keeps out of the cup on this shot
+    /// ([`crate::retention_fit::BlindBound`]), when its ledger can say: a
+    /// blind espresso then stops once the water that reached the puck reaches
+    /// its leg for the target (#753).
+    pub blind_bound: Option<crate::retention_fit::BlindBound>,
 }
 
 /// The estimated leg (`DESIGN.md` §3.5): with the scale lost after flow
@@ -314,8 +314,8 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
     // bound stops it far nearer the target, still never before the cup.
     let blind_water = backstop
         .and(intent.weight)
-        .zip(intent.blind_bound_g)
-        .map(|(target, bound)| target + bound);
+        .zip(intent.blind_bound)
+        .map(|(target, bound)| bound.leg_g(target));
     ResolvedLegs {
         weight,
         estimated,
@@ -1196,7 +1196,7 @@ mod tests {
             limit_from_ml: 0.0,
             flow_estimate: false,
             flow_estimate_latched: false,
-            blind_bound_g: None,
+            blind_bound: None,
         }
     }
 
@@ -1443,12 +1443,18 @@ mod tests {
     /// stays behind it. Nowhere else.
     #[test]
     fn a_blind_target_gets_the_water_leg_with_a_bound() {
+        // 27 g kept out at the 90th percentile and at most: 63 g of water
+        // plus the 5 g margin.
         let i = StopIntent {
-            blind_bound_g: Some(27.0),
+            blind_bound: Some(crate::retention_fit::BlindBound {
+                high_g: 27.0,
+                most_g: 27.0,
+                floor_g: 23.1,
+            }),
             ..intent(Some(36.0), None, None)
         };
         let gone = legs(i, WeightAuthority::Blind, true);
-        assert_eq!(gone.blind_water, Some(63.0));
+        assert_eq!(gone.blind_water, Some(68.0));
         assert_eq!(gone.volume, Some(114.0), "the backstop stays");
         let disturbed = resolve_legs(
             i,
@@ -1458,9 +1464,9 @@ mod tests {
                 refused: Some(Blocked::ScaleDisturbed),
             },
         );
-        assert_eq!(disturbed.blind_water, Some(63.0));
+        assert_eq!(disturbed.blind_water, Some(68.0));
         let unseen = legs(i, WeightAuthority::Refused(Blocked::BeganUnseen), false);
-        assert_eq!(unseen.blind_water, Some(63.0));
+        assert_eq!(unseen.blind_water, Some(68.0));
         // A blip, trusted weight, the estimate, or no bound: no water leg.
         assert_eq!(legs(i, WeightAuthority::Blind, false).blind_water, None);
         assert_eq!(legs(i, WeightAuthority::Trusted, false).blind_water, None);

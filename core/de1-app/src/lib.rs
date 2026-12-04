@@ -787,7 +787,7 @@ pub struct CremaCore {
     flow_weight: Option<FlowWeightEstimator>,
     /// This shot's blind bound, grams (#753): the most water the machine
     /// keeps out of the cup, from its weighed shots, when they can say.
-    blind_bound_g: Option<f32>,
+    blind_bound: Option<de1_domain::retention_fit::BlindBound>,
     /// The weighed shots behind the learned retention the running shot's
     /// estimate took (#675), `None` with the default.
     flow_weight_model_shots: Option<u32>,
@@ -1394,7 +1394,7 @@ impl CremaCore {
             volume_stop_with_scale: false,
             flow_estimate_stop: false,
             flow_weight: None,
-            blind_bound_g: None,
+            blind_bound: None,
             flow_weight_model_shots: None,
             flow_leg_latched: false,
             max_shot_duration: None,
@@ -1866,7 +1866,7 @@ impl CremaCore {
             limit_from_ml: self.limit_from_ml,
             flow_estimate: self.flow_estimate_stop && self.flow_estimate_producible(),
             flow_estimate_latched: self.flow_leg_latched,
-            blind_bound_g: self.blind_bound_g,
+            blind_bound: self.blind_bound,
         };
         let refused = self
             .session
@@ -6795,7 +6795,7 @@ impl CremaCore {
         // its start.
         // The blind bound is this shot's too: a session no `Started` opens
         // has neither, so the water leg can't count another shot's water.
-        self.blind_bound_g = None;
+        self.blind_bound = None;
         let estimated_weight = self
             .flow_weight
             .take()
@@ -7019,7 +7019,7 @@ impl CremaCore {
                     .flatten();
                 // The blind water leg counts the same water as the estimate:
                 // with no estimate (no dose, not espresso), the backstop alone.
-                self.blind_bound_g = self
+                self.blind_bound = self
                     .flow_weight
                     .and_then(|_| self.blind_bound_in_use(self.shot_dose_g()));
                 self.flow_weight_model_shots = model_shots.filter(|_| self.flow_weight.is_some());
