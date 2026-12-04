@@ -469,13 +469,6 @@ pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::blank_bean_json(&input_json).map_err(CremaError::from)
 }
 
-/// The drink type an imported JSON profile gets (#660): `{ beverageType,
-/// title }` in, the type's wire spelling out. The shared conformance suite
-/// replays it; the import itself applies the same rule in the core.
-///
-/// # Errors
-///
-/// Returns a [`CremaError`] on malformed input.
 /// The next cup's shot values with their sources (#659, `resolve_cup`): a
 /// `CupInputs` JSON in, a `ResolvedCup` JSON out.
 ///
@@ -499,6 +492,13 @@ pub fn cup_end_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::cup_end_json(&input_json).map_err(CremaError::from)
 }
 
+/// The drink type an imported JSON profile gets (#660): `{ beverageType,
+/// title }` in, the type's wire spelling out. The shared conformance suite
+/// replays it; the import itself applies the same rule in the core.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
 #[uniffi::export]
 pub fn import_beverage_type_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::import_beverage_type_json(&input_json).map_err(CremaError::from)
@@ -4695,17 +4695,27 @@ impl CremaBridge {
     /// One value at a time, normalised against the desired profile; the
     /// desired profile and the stop targets follow. Returns a `CoreOutput`
     /// JSON (`CupChanged`, `CupEnded` on ↺ of the last value, an upload).
-    pub fn set_cup_value(&self, field: String, value: Option<f32>, now_ms: u64) -> String {
-        let out = self.core().set_cup_value_json(&field, value, now_ms);
+    /// `wall_ms` is the wall clock (Unix ms), persisted with the cup.
+    pub fn set_cup_value(
+        &self,
+        field: String,
+        value: Option<f32>,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> String {
+        let out = self
+            .core()
+            .set_cup_value_json(&field, value, now_ms, wall_ms);
         self.emit(out)
     }
 
     /// The dose scale weighed `g` grams for this cup (#664 calls it).
     /// Returns a `CoreOutput` JSON.
-    pub fn set_cup_dose_reading(&self, g: f32, now_ms: u64) -> String {
-        let out = self
-            .core()
-            .set_cup_dose_reading(g, std::time::Duration::from_millis(now_ms));
+    /// `wall_ms` is the wall clock (Unix ms), persisted with the reading.
+    pub fn set_cup_dose_reading(&self, g: f32, now_ms: u64, wall_ms: u64) -> String {
+        let out =
+            self.core()
+                .set_cup_dose_reading(g, std::time::Duration::from_millis(now_ms), wall_ms);
         self.emit(out)
     }
 
@@ -4719,11 +4729,14 @@ impl CremaBridge {
     }
 
     /// Save wrote this cup's changes: end the cup (`CupEnded`, reason
-    /// `saved`). Call after the write. Returns a `CoreOutput` JSON.
-    pub fn cup_saved(&self, now_ms: u64) -> String {
+    /// `saved`) and make `saved_profile_json` (the profile as written;
+    /// `None` = the desired one) the desired profile, in one step. Call after
+    /// the write, instead of re-sending the profile. Returns a `CoreOutput`
+    /// JSON.
+    pub fn cup_saved(&self, saved_profile_json: Option<String>, now_ms: u64) -> String {
         let out = self
             .core()
-            .cup_saved(std::time::Duration::from_millis(now_ms));
+            .cup_saved_json(saved_profile_json.as_deref(), now_ms);
         self.emit(out)
     }
 

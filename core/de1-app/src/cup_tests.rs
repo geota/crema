@@ -15,6 +15,8 @@ use de1_domain::{
     YieldMode,
 };
 
+use crate::scale_estimate_tests::honoured_stop_into_settle;
+use crate::scale_trust_tests::bookoo;
 use crate::{CoreOutput, CremaCore, Event, Source};
 
 fn grams(id: &str, yield_g: f32) -> CremaProfile {
@@ -47,6 +49,12 @@ fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
 
+/// The wall clock (Unix ms) a shell passes with a cup change, `ms` after a
+/// fixed day.
+fn wall(ms: u64) -> u64 {
+    1_796_000_000_000 + ms
+}
+
 fn pick(core: &mut CremaCore, p: &CremaProfile, at: u64) -> CoreOutput {
     core.set_desired_profile(Some(p), &CupChanges::default(), ms(at))
 }
@@ -56,8 +64,8 @@ fn pick(core: &mut CremaCore, p: &CremaProfile, at: u64) -> CoreOutput {
 fn dialled() -> CremaCore {
     let mut core = CremaCore::new_app_start(1);
     pick(&mut core, &grams("a", 36.0), 0);
-    core.set_cup_value(CupField::Yield, Some(40.0), ms(1));
-    core.set_cup_value(CupField::BrewTemp, Some(94.0), ms(2));
+    core.set_cup_value(CupField::Yield, Some(40.0), ms(1), wall(1));
+    core.set_cup_value(CupField::BrewTemp, Some(94.0), ms(2), wall(2));
     assert_eq!(core.effective_target_weight(), Some(40.0));
     core
 }
@@ -90,7 +98,7 @@ fn changed(out: &CoreOutput) -> bool {
 #[test]
 fn kept_shot_ends_one_offs() {
     let mut core = dialled();
-    core.set_cup_dose_reading(18.6, ms(3));
+    core.set_cup_dose_reading(18.6, ms(3), wall(3));
     let out = shot(&mut core, 1_000, 12_000);
     assert_eq!(disposition(&out), Some(ShotDisposition::Record));
     let (reason, cleared) = ended(&out).expect("the kept shot ends the cup");
@@ -110,7 +118,7 @@ fn kept_shot_ends_one_offs() {
 #[test]
 fn aborted_shot_keeps_one_offs() {
     let mut core = dialled();
-    core.set_cup_dose_reading(18.6, ms(3));
+    core.set_cup_dose_reading(18.6, ms(3), wall(3));
     let out = shot(&mut core, 1_000, 5_000);
     assert_eq!(disposition(&out), Some(ShotDisposition::DiscardAborted));
     assert_eq!(ended(&out), None);
@@ -122,11 +130,36 @@ fn aborted_shot_keeps_one_offs() {
 #[test]
 fn save_ends_one_offs() {
     let mut core = dialled();
-    let out = core.cup_saved(ms(10));
+    // The Save wrote 40 g into the profile; the core applies both in one step.
+    let out = core.cup_saved(Some(&grams("a", 40.0)), ms(10));
     assert_eq!(ended(&out).map(|e| e.0), Some(CupEndReason::Saved));
     assert!(core.cup().changes.is_empty());
-    // The shell's save wrote 40 g into the profile, then re-sends it.
-    pick(&mut core, &grams("a", 40.0), 11);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+}
+
+/// MF5: a shell that re-sends the saved profile before `cup_saved` still gets
+/// the `CupEnded`, and no target moves in either order.
+#[test]
+fn save_after_the_profile_was_re_sent_still_reports_the_saved_set() {
+    let mut core = dialled();
+    let out = pick(&mut core, &grams("a", 40.0), 10);
+    assert_eq!(ended(&out), None);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    let out = core.cup_saved(Some(&grams("a", 40.0)), ms(11));
+    let (reason, saved) = ended(&out).expect("the Save reports what it saved");
+    assert_eq!(reason, CupEndReason::Saved);
+    assert_eq!(saved.yield_g, Some(40.0));
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+}
+
+/// MF5: a Save mid-shot never drops the running target to the old profile's.
+#[test]
+fn save_mid_shot_keeps_the_running_target() {
+    let mut core = dialled();
+    core.on_notification(Source::De1State, &[4, 5], 1_000);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    let out = core.cup_saved(Some(&grams("a", 40.0)), ms(1_500));
+    assert_eq!(ended(&out).map(|e| e.0), Some(CupEndReason::Saved));
     assert_eq!(core.effective_target_weight(), Some(40.0));
 }
 
@@ -138,8 +171,8 @@ fn reset_ends_one_offs() {
     assert_eq!(core.effective_target_weight(), Some(36.0));
     // ↺ on the last value is a Reset too.
     core.undo_cup_end(ms(11));
-    core.set_cup_value(CupField::BrewTemp, None, ms(12));
-    let out = core.set_cup_value(CupField::Yield, None, ms(13));
+    core.set_cup_value(CupField::BrewTemp, None, ms(12), wall(12));
+    let out = core.set_cup_value(CupField::Yield, None, ms(13), wall(13));
     let (reason, cleared) = ended(&out).expect("↺ on the last value ends the cup");
     assert_eq!(reason, CupEndReason::Reset);
     assert_eq!(cleared.yield_g, Some(40.0));
@@ -148,7 +181,7 @@ fn reset_ends_one_offs() {
 #[test]
 fn profile_pick_ends_one_offs_with_undo() {
     let mut core = dialled();
-    core.set_cup_dose_reading(18.6, ms(3));
+    core.set_cup_dose_reading(18.6, ms(3), wall(3));
     let out = pick(&mut core, &grams("b", 30.0), 10);
     let (reason, cleared) = ended(&out).expect("a profile change ends the cup");
     assert_eq!(reason, CupEndReason::ProfileChanged);
@@ -229,8 +262,8 @@ fn dial_in_survives_its_own_pick() {
     let mut core = dialled();
     // A dial-in plan: pick the shot's profile, then set this cup from it.
     pick(&mut core, &grams("b", 30.0), 10);
-    core.set_cup_value(CupField::Yield, Some(33.0), ms(11));
-    core.set_cup_value(CupField::Dose, Some(17.0), ms(12));
+    core.set_cup_value(CupField::Yield, Some(33.0), ms(11), wall(11));
+    core.set_cup_value(CupField::Dose, Some(17.0), ms(12), wall(12));
     assert_eq!(core.cup().profile_id.as_deref(), Some("b"));
     assert_eq!(core.effective_target_weight(), Some(33.0));
     // The plan's pick re-sent (the shell's activation) keeps them.
@@ -244,14 +277,14 @@ fn dial_in_survives_its_own_pick() {
 fn ratio_cup_follows_the_newest_dose_and_locks_at_start() {
     let mut core = CremaCore::new_app_start(1);
     pick(&mut core, &ratio("house", 18.0, 2.0), 0);
-    core.set_cup_dose_reading(18.3, ms(1));
+    core.set_cup_dose_reading(18.3, ms(1), wall(1));
     assert_eq!(core.effective_target_weight(), Some(36.6));
-    core.set_cup_value(CupField::Dose, Some(18.0), ms(2));
+    core.set_cup_value(CupField::Dose, Some(18.0), ms(2), wall(2));
     assert_eq!(core.effective_target_weight(), Some(36.0));
-    core.set_cup_dose_reading(18.2, ms(3));
+    core.set_cup_dose_reading(18.2, ms(3), wall(3));
     assert_eq!(core.effective_target_weight(), Some(36.4));
     core.on_notification(Source::De1State, &[4, 5], 1_000);
-    core.set_cup_dose_reading(20.0, ms(1_100));
+    core.set_cup_dose_reading(20.0, ms(1_100), wall(1_100));
     assert_eq!(
         core.effective_target_weight(),
         Some(36.4),
@@ -264,12 +297,12 @@ fn ratio_cup_follows_the_newest_dose_and_locks_at_start() {
 fn a_cup_value_equal_to_the_profile_is_no_change() {
     let mut core = CremaCore::new_app_start(1);
     pick(&mut core, &grams("a", 36.0), 0);
-    let out = core.set_cup_value(CupField::Yield, Some(36.0), ms(1));
+    let out = core.set_cup_value(CupField::Yield, Some(36.0), ms(1), wall(1));
     assert!(!changed(&out));
     assert!(core.cup().changes.is_empty());
     // On a ratio profile a fixed yield is a change (#735).
     pick(&mut core, &ratio("r", 18.0, 2.0), 2);
-    core.set_cup_value(CupField::Yield, Some(36.0), ms(3));
+    core.set_cup_value(CupField::Yield, Some(36.0), ms(3), wall(3));
     assert_eq!(core.cup().changes.yield_g, Some(36.0));
 }
 
@@ -285,7 +318,7 @@ fn the_cup_goes_over_the_shells_quick_controls() {
     };
     core.set_desired_profile(Some(&p), &shell, ms(0));
     assert_eq!(core.effective_target_weight(), Some(38.0));
-    core.set_cup_value(CupField::Ratio, Some(2.5), ms(1));
+    core.set_cup_value(CupField::Ratio, Some(2.5), ms(1), wall(1));
     // 18 g × 2.5: the cup's ratio replaces the shell's yield.
     assert_eq!(core.effective_target_weight(), Some(45.0));
     let qc = core
@@ -295,4 +328,107 @@ fn the_cup_goes_over_the_shells_quick_controls() {
         .unwrap();
     assert_eq!(qc.brew_temp, Some(91.0));
     assert_eq!(qc.yield_g, None);
+}
+
+/// MF1: a DE1 disconnect (the shells' `reset`) keeps this cup.
+#[test]
+fn a_de1_reset_keeps_the_cup() {
+    let mut core = dialled();
+    let _ = core.reset();
+    pick(&mut core, &grams("a", 36.0), 10);
+    assert_eq!(core.cup().changes.yield_g, Some(40.0));
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    assert!(core.cup_json().contains("\"yield\":40"));
+}
+
+/// MF2: the typed dose and the reading compare on the wall clock, across a
+/// relaunch whose core clock starts over.
+#[test]
+fn the_newest_dose_is_judged_on_the_wall_clock_across_a_relaunch() {
+    let mut core = CremaCore::new_app_start(1);
+    pick(&mut core, &ratio("house", 18.0, 2.0), 0);
+    core.set_cup_value(CupField::Dose, Some(17.0), ms(5_000_000), wall(5_000_000));
+    assert_eq!(core.effective_target_weight(), Some(34.0));
+    let saved = core.cup_json();
+    let mut fresh = CremaCore::new_app_start(1);
+    fresh.load_cup_json(Some(&saved), ms(0));
+    pick(&mut fresh, &ratio("house", 18.0, 2.0), 1);
+    // The weigh is later on the wall clock, though earlier on the new core's.
+    fresh.set_cup_dose_reading(18.6, ms(10_000), wall(6_000_000));
+    assert_eq!(fresh.effective_target_weight(), Some(37.2));
+}
+
+/// MF3: a change made in the drip settle is the next cup's; a kept shot ends
+/// only what it ran.
+#[test]
+fn a_change_in_the_drip_settle_survives_the_kept_shot() {
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_auto_tare(false);
+    pick(&mut core, &grams("a", 36.0), 0);
+    core.set_cup_value(CupField::Yield, Some(40.0), ms(1), wall(1));
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 2);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 50);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    let (t, cup) = honoured_stop_into_settle(&mut core);
+    // In the settle: the yield for the next cup.
+    core.set_cup_value(CupField::Yield, Some(42.0), ms(t + 50), wall(t + 50));
+    let mut done = None;
+    for at in (t + 100..t + 4_000).step_by(100) {
+        let mut out = core.on_notification(Source::ScaleWeight, &bookoo(cup + 1.0), at);
+        out.events.extend(core.on_tick(at).events);
+        if disposition(&out).is_some() {
+            done = Some(out);
+            break;
+        }
+    }
+    let out = done.expect("the settle completes the shot");
+    assert_eq!(disposition(&out), Some(ShotDisposition::Record));
+    let (_, cleared) = ended(&out).expect("the shot's own 40 g ends");
+    assert_eq!(cleared.yield_g, Some(40.0));
+    assert_eq!(core.cup().changes.yield_g, Some(42.0));
+    assert_eq!(core.effective_target_weight(), Some(42.0));
+}
+
+/// MF3: a weigh during the shot is the next cup's: the kept shot doesn't
+/// spend it.
+#[test]
+fn a_weigh_during_the_shot_is_not_spent_by_it() {
+    let mut core = dialled();
+    core.on_notification(Source::De1State, &[4, 5], 1_000);
+    core.set_cup_dose_reading(18.6, ms(5_000), wall(5_000));
+    let out = core.on_notification(Source::De1State, &[2, 0], 12_000);
+    assert_eq!(disposition(&out), Some(ShotDisposition::Record));
+    assert!(!core.cup().dose_reading.unwrap().spent);
+}
+
+/// MF4: a set on a maintenance profile is refused and never ends the drink
+/// cup set aside.
+#[test]
+fn a_set_on_a_cleaning_profile_is_refused() {
+    let mut core = dialled();
+    pick(&mut core, &cleaning(), 10);
+    let out = core.set_cup_value(CupField::Yield, Some(30.0), ms(11), wall(11));
+    assert!(out.events.is_empty());
+    assert_eq!(core.cup().changes.yield_g, Some(40.0));
+    pick(&mut core, &grams("a", 36.0), 12);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    // With no cup at all, a Cleaning run doesn't start one either.
+    let mut empty = CremaCore::new_app_start(1);
+    pick(&mut empty, &cleaning(), 0);
+    let out = empty.set_cup_value(CupField::Yield, Some(30.0), ms(1), wall(1));
+    assert!(out.events.is_empty());
+    assert!(empty.cup().changes.is_empty());
+}
+
+/// Undo never overwrites a newer change.
+#[test]
+fn undo_after_a_new_change_restores_nothing() {
+    let mut core = dialled();
+    core.reset_cup(ms(10));
+    core.set_cup_value(CupField::BrewTemp, Some(95.0), ms(11), wall(11));
+    core.undo_cup_end(ms(12));
+    assert_eq!(core.cup().changes.brew_temp, Some(95.0));
+    assert_eq!(core.cup().changes.yield_g, None);
 }

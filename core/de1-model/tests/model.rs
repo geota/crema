@@ -156,7 +156,9 @@ fn user_op() -> impl Strategy<Value = Op> {
         1 => prop_oneof![Just(0.0f32), Just(148.0f32)].prop_map(Op::SetSteamTarget),
         1 => any::<bool>().prop_map(Op::SetAutoTare),
         1 => prop_oneof![Just(None), Just(Some(3.6f32))].prop_map(Op::SetStepWeight),
-        1 => Just(Op::Attach),
+        // A relaunch, or Android's core reset on a DE1 disconnect: this cup
+        // survives both (#659).
+        1 => prop_oneof![Just(Op::Attach), Just(Op::De1Reset)],
         2 => Just(Op::SwitchProfile),
     ]
 }

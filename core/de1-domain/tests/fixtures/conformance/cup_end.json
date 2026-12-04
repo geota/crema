@@ -570,7 +570,7 @@
       }
     },
     {
-      "name": "a dial-in plan survives its own pick",
+      "name": "a dial-in plan survives its own pick, and its first change closes the Undo window",
       "input": {
         "state": {},
         "events": [
@@ -610,14 +610,7 @@
           },
           "profileId": "b",
           "doseTypedAtMs": 3,
-          "changedAtMs": 3,
-          "lastEnded": {
-            "changes": {
-              "yield": 40.0
-            },
-            "profileId": "a",
-            "changedAtMs": 1
-          }
+          "changedAtMs": 3
         },
         "ended": [
           {
@@ -659,6 +652,211 @@
           "changedAtMs": 2
         },
         "ended": []
+      }
+    },
+    {
+      "name": "a kept shot ends what ran at its stop; a change made in the drip settle is the next cup's",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "setValue",
+            "field": "brewTemp",
+            "value": 94.0,
+            "profileId": "a",
+            "nowMs": 2
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 42.0,
+            "profileId": "a",
+            "nowMs": 9
+          },
+          {
+            "event": "shotCompleted",
+            "disposition": "Record",
+            "profileId": "a",
+            "maintenance": false,
+            "atStop": {
+              "yield": 40.0,
+              "brewTemp": 94.0
+            }
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "yield": 42.0
+          },
+          "profileId": "a",
+          "changedAtMs": 9,
+          "lastEnded": {
+            "changes": {
+              "yield": 40.0,
+              "brewTemp": 94.0
+            },
+            "profileId": "a",
+            "changedAtMs": 9
+          }
+        },
+        "ended": [
+          {
+            "reason": "done",
+            "ended": {
+              "yield": 40.0,
+              "brewTemp": 94.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a weigh during the shot is not spent by it",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "weigh",
+            "g": 18.6,
+            "nowMs": 5
+          },
+          {
+            "event": "shotCompleted",
+            "disposition": "Record",
+            "profileId": "a",
+            "maintenance": false,
+            "readingBeforeStart": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {},
+          "doseReading": {
+            "g": 18.6,
+            "atMs": 5,
+            "spent": false
+          },
+          "lastEnded": {
+            "changes": {
+              "yield": 40.0
+            },
+            "profileId": "a",
+            "changedAtMs": 1
+          }
+        },
+        "ended": [
+          {
+            "reason": "done",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a set on a maintenance profile is refused, and the cup set aside stays",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "clean",
+            "maintenance": true
+          },
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 30.0,
+            "profileId": "clean",
+            "nowMs": 2
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "yield": 40.0
+          },
+          "profileId": "a",
+          "changedAtMs": 1
+        },
+        "ended": []
+      }
+    },
+    {
+      "name": "a new change closes the Undo window: Undo never overwrites it",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "reset"
+          },
+          {
+            "event": "setValue",
+            "field": "brewTemp",
+            "value": 95.0,
+            "profileId": "a",
+            "nowMs": 2
+          },
+          {
+            "event": "undo"
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "brewTemp": 95.0
+          },
+          "profileId": "a",
+          "changedAtMs": 2
+        },
+        "ended": [
+          {
+            "reason": "reset",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
       }
     }
   ]

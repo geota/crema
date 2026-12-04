@@ -7,30 +7,36 @@
 //! - **Set.** [`CremaCore::set_cup_value`] sets or clears one value at a
 //!   time, normalised against the active profile (a change equal to the
 //!   profile's own is no change). There is no all-fields setter, so a shell
-//!   can't pin values it never touched (#662's Android payload).
+//!   can't pin values it never touched (#662's Android payload). On a
+//!   maintenance profile it is refused: the cup is set aside.
 //! - **Applied.** While the cup's profile is the desired one, its changes go
 //!   over the shell's Quick Controls into the desired profile
 //!   ([`CremaCore::set_desired_profile`]): the upload, the stop targets and
 //!   the shot's dose lock all see them. A maintenance profile (`Cleaning`,
 //!   `Calibrate`) sets the cup aside: its run applies none of them.
-//! - **Ended.** A kept shot (`ShotCompleted`, disposition `Record`), Save
-//!   ([`CremaCore::cup_saved`]), Reset ([`CremaCore::reset_cup`], or ↺ on the
-//!   last value) and a profile change each end the cup with
-//!   [`Event::CupEnded`]; [`CremaCore::undo_cup_end`] restores it. An aborted
-//!   shot, a pick that keeps the profile, the DE1 sleeping (O3) and a reload
-//!   leave it.
+//! - **Ended.** A kept shot (`ShotCompleted`, disposition `Record`) ends what
+//!   it ran (the cup at its stop; a change made in the drip settle is the
+//!   next cup's), and spends a dose reading from before its start. Save
+//!   ([`CremaCore::cup_saved`], with the saved profile), Reset
+//!   ([`CremaCore::reset_cup`], or ↺ on the last value) and a profile change
+//!   end it too, each with [`Event::CupEnded`]; [`CremaCore::undo_cup_end`]
+//!   restores it until the next change, end or shot start. An aborted shot,
+//!   a pick that keeps the profile, the DE1 sleeping (O3), a DE1 disconnect
+//!   ([`CremaCore::reset`]) and a reload leave it.
 //! - **Persisted.** Every change emits [`Event::CupChanged`]; the shell saves
 //!   [`CremaCore::cup_json`] and seeds it back with
-//!   [`CremaCore::load_cup_json`].
+//!   [`CremaCore::load_cup_json`]. Its times (typed dose, reading, last
+//!   change) are wall-clock Unix ms the shell passes in, so they compare
+//!   across a restart and the "Set yesterday" chip can read them.
 
 use std::time::Duration;
 
 use de1_domain::{
-    BeverageType, CremaProfile, CupChanges, CupEvent, CupField, CupState, ShotDisposition,
-    cup_dose, normalize_cup_changes,
+    BeverageType, CremaProfile, CupChanges, CupEvent, CupField, CupState, EndedCup,
+    ShotDisposition, cup_dose, normalize_cup_changes,
 };
 
-use crate::{CoreOutput, CremaCore, Event, duration_to_ms};
+use crate::{CoreOutput, CremaCore, Event};
 
 /// A `Cleaning` or `Calibrate` profile: it sets the cup aside.
 fn is_maintenance(profile: &CremaProfile) -> bool {
@@ -40,8 +46,8 @@ fn is_maintenance(profile: &CremaProfile) -> bool {
     )
 }
 
-/// The cup as persisted: the Undo set lives only until the next end or shot
-/// start, so it isn't kept across a restart.
+/// The cup as persisted: the Undo set lives only until the next change, end
+/// or shot start, so it isn't kept across a restart.
 fn persisted(cup: &CupState) -> CupState {
     CupState {
         last_ended: None,
@@ -49,24 +55,79 @@ fn persisted(cup: &CupState) -> CupState {
     }
 }
 
+/// The values of `before` that `after` no longer has (the yield and ratio as
+/// one).
+fn dropped_from(before: CupChanges, after: CupChanges) -> CupChanges {
+    let gone = |b: Option<f32>, a: Option<f32>| if a.is_none() { b } else { None };
+    let mut d = CupChanges {
+        dose: gone(before.dose, after.dose),
+        brew_temp: gone(before.brew_temp, after.brew_temp),
+        preinf: gone(before.preinf, after.preinf),
+        ..CupChanges::default()
+    };
+    if after.yield_target().is_none() {
+        d.yield_g = before.yield_g;
+        d.ratio = before.ratio;
+    }
+    d
+}
+
+/// `first`, with the values it lacks taken from `rest` (the yield and ratio
+/// as one).
+fn with_gaps_from(first: CupChanges, rest: CupChanges) -> CupChanges {
+    let mut c = CupChanges {
+        dose: first.dose.or(rest.dose),
+        brew_temp: first.brew_temp.or(rest.brew_temp),
+        preinf: first.preinf.or(rest.preinf),
+        ..first
+    };
+    if first.yield_target().is_none() {
+        c.yield_g = rest.yield_g;
+        c.ratio = rest.ratio;
+    }
+    c
+}
+
+/// The running shot's facts for this cup's end.
+#[derive(Debug, Clone)]
+pub(crate) struct ShotCup {
+    /// The profile it runs, and whether it is a maintenance one.
+    profile_id: Option<String>,
+    maintenance: bool,
+    /// When it started, on the core's clock.
+    started_at: Duration,
+    /// The cup's changes at its stop; `None` until it stops.
+    at_stop: Option<CupChanges>,
+}
+
 impl CremaCore {
     /// Set (`Some`) or clear (`None`, ↺) one of this cup's values, on the
     /// profile now desired. Clearing the last value is a Reset
     /// ([`Event::CupEnded`]); a value equal to the profile's own is no change.
     /// The desired profile, its upload and the stop targets follow at once.
+    /// `wall_ms` is the wall clock (Unix ms): the typed dose's time, which
+    /// the newest-dose rule compares with a reading's, across restarts.
+    ///
+    /// Refused (no change, no output) on a maintenance profile: the cup is
+    /// set aside there, and a Cleaning run takes no one-offs.
     pub fn set_cup_value(
         &mut self,
         field: CupField,
         value: Option<f32>,
         now: Duration,
+        wall_ms: u64,
     ) -> CoreOutput {
-        let profile_id = self.desired_profile_id();
+        let desired = self.profile_sync.desired_profile().map(|(p, _)| p);
+        if desired.is_some_and(is_maintenance) {
+            return CoreOutput::default();
+        }
+        let profile_id = desired.map(|p| p.id.clone());
         self.cup_event(
             &CupEvent::SetValue {
                 field,
                 value,
                 profile_id,
-                now_ms: duration_to_ms(now),
+                now_ms: wall_ms,
             },
             now,
         )
@@ -81,9 +142,10 @@ impl CremaCore {
         field: &str,
         value: Option<f32>,
         now_ms: u64,
+        wall_ms: u64,
     ) -> CoreOutput {
         match serde_json::from_value::<CupField>(serde_json::Value::String(field.to_owned())) {
-            Ok(field) => self.set_cup_value(field, value, crate::ms_to_duration(now_ms)),
+            Ok(field) => self.set_cup_value(field, value, crate::ms_to_duration(now_ms), wall_ms),
             Err(e) => CoreOutput {
                 events: vec![Event::DecodeError {
                     message: format!("cup field {field:?}: {e}"),
@@ -93,16 +155,15 @@ impl CremaCore {
         }
     }
 
-    /// The dose scale weighed `g` grams for this cup (#664 calls it). The
-    /// newer of it and a typed dose wins; a kept shot spends it.
-    pub fn set_cup_dose_reading(&mut self, g: f32, now: Duration) -> CoreOutput {
-        self.cup_event(
-            &CupEvent::Weigh {
-                g,
-                now_ms: duration_to_ms(now),
-            },
-            now,
-        )
+    /// The dose scale weighed `g` grams for this cup (#664 calls it), at
+    /// wall-clock `wall_ms`. The newer of it and a typed dose wins; a kept
+    /// shot that started after it spends it.
+    pub fn set_cup_dose_reading(&mut self, g: f32, now: Duration, wall_ms: u64) -> CoreOutput {
+        let out = self.cup_event(&CupEvent::Weigh { g, now_ms: wall_ms }, now);
+        if self.cup.dose_reading.is_some_and(|r| r.at_ms == wall_ms) {
+            self.cup_reading_at = Some(now);
+        }
+        out
     }
 
     /// Reset all of this cup's changes (reason `Reset`, with Undo).
@@ -111,13 +172,76 @@ impl CremaCore {
     }
 
     /// Save wrote this cup's changes to their owner: end the cup (reason
-    /// `Saved`). Call after the write.
-    pub fn cup_saved(&mut self, now: Duration) -> CoreOutput {
-        self.cup_event(&CupEvent::Saved, now)
+    /// `Saved`) and make `saved` (the profile as written; `None` = the
+    /// desired one, unchanged) the desired profile, in one step, so no
+    /// target moves in between, not even mid-shot. Call after the write,
+    /// instead of re-sending the saved profile. A shell that re-sent it first
+    /// still gets the `CupEnded`: the set the re-send normalised away is the
+    /// one saved.
+    pub fn cup_saved(&mut self, saved: Option<&CremaProfile>, now: Duration) -> CoreOutput {
+        self.clock = self.clock.max(now);
+        let mut out = CoreOutput::default();
+        let before = persisted(&self.cup);
+        // What a re-send of the saved profile normalised away was saved too.
+        let away = self.cup_normalized_away.take();
+        let ended = self.cup.apply(&CupEvent::Saved);
+        let report = match (ended, away) {
+            (Some(e), None) => Some((e.ended, self.cup.last_ended.clone())),
+            (Some(e), Some(away)) => {
+                let all = with_gaps_from(e.ended, away.changes);
+                let undo = self
+                    .cup
+                    .last_ended
+                    .clone()
+                    .map(|u| EndedCup { changes: all, ..u });
+                Some((all, undo))
+            }
+            (None, Some(away)) => Some((away.changes, Some(away))),
+            (None, None) => None,
+        };
+        if let Some((ended, undo)) = report {
+            self.cup.last_ended = undo;
+            out.events.push(Event::CupEnded {
+                reason: de1_domain::CupEndReason::Saved,
+                ended,
+            });
+        }
+        if persisted(&self.cup) != before {
+            out.events.push(Event::CupChanged);
+        }
+        let profile = saved
+            .cloned()
+            .or_else(|| self.profile_sync.desired_profile().map(|(p, _)| p.clone()));
+        if let Some(profile) = profile {
+            let shell = self.shell_qc;
+            let o = self.set_desired_profile_settling(Some(&profile), &shell, now, true);
+            out.events.extend(o.events);
+            out.commands.extend(o.commands);
+        }
+        out
     }
 
-    /// Restore the set the last end cleared (kept until the next end or the
-    /// next shot start). After a profile change, the shell picks the old
+    /// The JSON face of [`cup_saved`](Self::cup_saved) the bridges export:
+    /// `saved_json` is the saved `CremaProfile` (`None` = the desired one). A
+    /// malformed profile comes back as one [`Event::DecodeError`] and ends
+    /// nothing.
+    pub fn cup_saved_json(&mut self, saved_json: Option<&str>, now_ms: u64) -> CoreOutput {
+        match saved_json
+            .map(serde_json::from_str::<CremaProfile>)
+            .transpose()
+        {
+            Ok(saved) => self.cup_saved(saved.as_ref(), crate::ms_to_duration(now_ms)),
+            Err(e) => CoreOutput {
+                events: vec![Event::DecodeError {
+                    message: format!("saved profile JSON parse failed: {e}"),
+                }],
+                commands: Vec::new(),
+            },
+        }
+    }
+
+    /// Restore the set the last end cleared (kept until the next change, end
+    /// or shot start). After a profile change, the shell picks the old
     /// profile back as well; the order doesn't matter.
     pub fn undo_cup_end(&mut self, now: Duration) -> CoreOutput {
         self.cup_event(&CupEvent::Undo, now)
@@ -142,15 +266,11 @@ impl CremaCore {
             .and_then(|j| serde_json::from_str::<CupState>(j).ok())
             .map(|c| persisted(&c))
             .unwrap_or_default();
+        self.cup_reading_at = None;
+        self.cup_normalized_away = None;
         let mut out = CoreOutput::default();
         self.refresh_cup_targets(now, &mut out);
         out
-    }
-
-    fn desired_profile_id(&self) -> Option<String> {
-        self.profile_sync
-            .desired_profile()
-            .map(|(p, _)| p.id.clone())
     }
 
     /// Apply `event` to the cup: emit its end and [`Event::CupChanged`] when
@@ -169,6 +289,7 @@ impl CremaCore {
             self.normalize_cup(&profile);
         }
         if persisted(&self.cup) != before {
+            self.cup_normalized_away = None;
             out.events.push(Event::CupChanged);
             self.refresh_cup_targets(now, &mut out);
         }
@@ -223,7 +344,8 @@ impl CremaCore {
 
     /// The desired profile changed (or was re-sent): a different profile
     /// ends the cup, a maintenance one sets it aside, the same one
-    /// re-normalises it (an edit of the active profile). Called by
+    /// re-normalises it (an edit of the active profile, or the profile a
+    /// Save wrote). Called by
     /// [`set_desired_profile`](Self::set_desired_profile) before it adopts.
     pub(crate) fn cup_profile_picked(
         &mut self,
@@ -231,6 +353,7 @@ impl CremaCore {
         out: &mut CoreOutput,
     ) {
         let before = persisted(&self.cup);
+        let pending = self.cup.clone();
         if let Some(ended) = self.cup.apply(&CupEvent::ProfilePicked {
             profile_id: profile.map(|p| p.id.clone()),
             maintenance: profile.is_some_and(is_maintenance),
@@ -244,6 +367,23 @@ impl CremaCore {
             self.normalize_cup(p);
         }
         if persisted(&self.cup) != before {
+            // The same profile re-sent, with changes now its own: what was
+            // normalised away, for a Save that re-sent first.
+            let dropped = dropped_from(pending.changes, self.cup.changes);
+            self.cup_normalized_away = (self.cup.last_ended == pending.last_ended
+                && !dropped.is_empty())
+            .then(|| EndedCup {
+                changes: with_gaps_from(
+                    dropped,
+                    self.cup_normalized_away
+                        .take()
+                        .map(|a| a.changes)
+                        .unwrap_or_default(),
+                ),
+                profile_id: pending.profile_id,
+                dose_typed_at_ms: pending.dose_typed_at_ms,
+                changed_at_ms: pending.changed_at_ms,
+            });
             out.events.push(Event::CupChanged);
         }
     }
@@ -290,31 +430,51 @@ impl CremaCore {
         }
     }
 
-    /// A shot started: remember the profile it runs, for its end, and close
-    /// the Undo window.
-    pub(crate) fn cup_shot_started(&mut self) {
-        self.shot_cup = Some(
-            self.target_source()
-                .map(|(p, _)| (Some(p.id.clone()), is_maintenance(p)))
-                .unwrap_or((None, false)),
-        );
+    /// A shot started at `now`: remember the profile it runs and when, for
+    /// its end, and close the Undo window.
+    pub(crate) fn cup_shot_started(&mut self, now: Duration) {
+        let (profile_id, maintenance) = self
+            .target_source()
+            .map(|(p, _)| (Some(p.id.clone()), is_maintenance(p)))
+            .unwrap_or((None, false));
+        self.shot_cup = Some(ShotCup {
+            profile_id,
+            maintenance,
+            started_at: now,
+            at_stop: None,
+        });
         self.cup.apply(&CupEvent::ShotStarted);
     }
 
+    /// The shot stopped (the machine left the espresso): what it ran is the
+    /// cup now.
+    pub(crate) fn cup_shot_stopped(&mut self) {
+        if let Some(shot) = &mut self.shot_cup {
+            shot.at_stop = Some(self.cup.changes);
+        }
+    }
+
     /// A shot completed with `disposition`: a kept shot on the cup's profile
-    /// ends the cup (reason `Done`) and spends the reading.
+    /// ends what it ran and spends a reading from before its start.
     pub(crate) fn cup_shot_completed(
         &mut self,
         disposition: ShotDisposition,
         now: Duration,
         out: &mut CoreOutput,
     ) {
-        let (profile_id, maintenance) = self.shot_cup.take().unwrap_or((None, false));
+        let Some(shot) = self.shot_cup.take() else {
+            // A completion with no start the core saw: nothing it ran is
+            // known, so nothing ends.
+            return;
+        };
+        let reading_before_start = self.cup_reading_at.is_none_or(|at| at <= shot.started_at);
         let o = self.cup_event(
             &CupEvent::ShotCompleted {
                 disposition,
-                profile_id,
-                maintenance,
+                profile_id: shot.profile_id,
+                maintenance: shot.maintenance,
+                at_stop: shot.at_stop,
+                reading_before_start,
             },
             now,
         );

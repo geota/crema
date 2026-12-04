@@ -4457,22 +4457,30 @@ impl CremaBridge {
     /// `"preinf"`. One value at a time, normalised against the desired
     /// profile; the desired profile and the stop targets follow. Returns a
     /// `CoreOutput` JSON string.
-    pub fn set_cup_value(&self, field: String, value: Option<f32>, now_ms: f64) -> String {
+    /// `wall_ms` is the wall clock (Unix ms), persisted with the cup.
+    pub fn set_cup_value(
+        &self,
+        field: String,
+        value: Option<f32>,
+        now_ms: f64,
+        wall_ms: f64,
+    ) -> String {
         json(
             self.state()
                 .core
-                .set_cup_value_json(&field, value, now_ms as u64),
+                .set_cup_value_json(&field, value, now_ms as u64, wall_ms as u64),
         )
     }
 
     /// The dose scale weighed `g` grams for this cup (#664 calls it).
     /// Returns a `CoreOutput` JSON string.
-    pub fn set_cup_dose_reading(&self, g: f32, now_ms: f64) -> String {
-        json(
-            self.state()
-                .core
-                .set_cup_dose_reading(g, std::time::Duration::from_millis(now_ms as u64)),
-        )
+    /// `wall_ms` is the wall clock (Unix ms), persisted with the reading.
+    pub fn set_cup_dose_reading(&self, g: f32, now_ms: f64, wall_ms: f64) -> String {
+        json(self.state().core.set_cup_dose_reading(
+            g,
+            std::time::Duration::from_millis(now_ms as u64),
+            wall_ms as u64,
+        ))
     }
 
     /// Reset all of this cup's changes (`CupEnded`, reason `reset`).
@@ -4486,12 +4494,15 @@ impl CremaBridge {
     }
 
     /// Save wrote this cup's changes: end the cup (`CupEnded`, reason
-    /// `saved`). Call after the write. Returns a `CoreOutput` JSON string.
-    pub fn cup_saved(&self, now_ms: f64) -> String {
+    /// `saved`) and make `saved_profile_json` (the profile as written;
+    /// `undefined` = the desired one) the desired profile, in one step. Call
+    /// after the write, instead of re-sending the profile. Returns a
+    /// `CoreOutput` JSON string.
+    pub fn cup_saved(&self, saved_profile_json: Option<String>, now_ms: f64) -> String {
         json(
             self.state()
                 .core
-                .cup_saved(std::time::Duration::from_millis(now_ms as u64)),
+                .cup_saved_json(saved_profile_json.as_deref(), now_ms as u64),
         )
     }
 

@@ -167,6 +167,17 @@ pub enum CupEvent {
         profile_id: Option<String>,
         /// It ran a maintenance profile.
         maintenance: bool,
+        /// The changes as they were at the shot's stop: what this cup ran,
+        /// and all a kept shot ends. A value changed after the stop (during
+        /// the drip settle) is the next cup's and stays. `None` = the
+        /// changes now.
+        #[serde(default)]
+        at_stop: Option<CupChanges>,
+        /// The dose reading was taken before the shot started: only then
+        /// does a kept shot spend it (a weigh during the shot is the next
+        /// cup's).
+        #[serde(default = "yes")]
+        reading_before_start: bool,
     },
     /// Save wrote the changes to their owner.
     Saved,
@@ -199,6 +210,48 @@ impl CupState {
         });
         self.changes = CupChanges::default();
         Some(CupEnded { reason, ended })
+    }
+
+    /// A kept shot ran `ran` (the changes at its stop): end those, and keep
+    /// what changed since, which is the next cup's. The yield and ratio
+    /// count as one value.
+    fn end_done(&mut self, ran: CupChanges) -> Option<CupEnded> {
+        let now = self.changes;
+        let pair = |c: &CupChanges| (c.yield_g, c.ratio);
+        let since = |a: Option<f32>, b: Option<f32>| if a == b { None } else { b };
+        let mut next = CupChanges {
+            dose: since(ran.dose, now.dose),
+            brew_temp: since(ran.brew_temp, now.brew_temp),
+            preinf: since(ran.preinf, now.preinf),
+            ..CupChanges::default()
+        };
+        if pair(&ran) != pair(&now) {
+            next.yield_g = now.yield_g;
+            next.ratio = now.ratio;
+        }
+        let ended = if ran.is_empty() {
+            None
+        } else {
+            self.last_ended = Some(EndedCup {
+                changes: ran,
+                profile_id: self.profile_id.clone(),
+                dose_typed_at_ms: self.dose_typed_at_ms,
+                changed_at_ms: self.changed_at_ms,
+            });
+            Some(CupEnded {
+                reason: CupEndReason::Done,
+                ended: ran,
+            })
+        };
+        self.changes = next;
+        if next.dose.is_none() {
+            self.dose_typed_at_ms = None;
+        }
+        if next.is_empty() {
+            self.profile_id = None;
+            self.changed_at_ms = None;
+        }
+        ended
     }
 
     /// Apply one event; the end it caused, if any.
@@ -242,6 +295,8 @@ impl CupState {
                 disposition,
                 profile_id,
                 maintenance,
+                at_stop,
+                reading_before_start,
             } => {
                 if *disposition != ShotDisposition::Record
                     || *maintenance
@@ -249,10 +304,10 @@ impl CupState {
                 {
                     return None;
                 }
-                if let Some(reading) = &mut self.dose_reading {
+                if *reading_before_start && let Some(reading) = &mut self.dose_reading {
                     reading.spent = true;
                 }
-                self.end(CupEndReason::Done)
+                self.end_done(at_stop.unwrap_or(self.changes))
             }
             CupEvent::Saved => self.end(CupEndReason::Saved),
             CupEvent::Reset => self.end(CupEndReason::Reset),
@@ -275,11 +330,13 @@ impl CupState {
         profile_id: Option<&str>,
         now_ms: u64,
     ) -> Option<CupEnded> {
-        // Changes set aside on another profile end before this cup starts.
-        let mut ended = None;
+        // A cup set aside (on a maintenance profile) takes no changes and
+        // loses none: only the cup's own profile edits it (§2.4).
         if !self.applies_to(profile_id) {
-            ended = self.end(CupEndReason::ProfileChanged);
+            return None;
         }
+        // A new change closes the Undo window: Undo never overwrites it.
+        self.last_ended = None;
         let value = value.filter(|v| v.is_finite());
         let before = self.clone();
         let c = self.changes;
@@ -300,7 +357,7 @@ impl CupState {
             if value.is_none() && !before.changes.is_empty() {
                 // ↺ on the last value: a Reset of what was there.
                 *self = before;
-                return self.end(CupEndReason::Reset).or(ended);
+                return self.end(CupEndReason::Reset);
             }
             self.profile_id = None;
             self.dose_typed_at_ms = None;
@@ -309,8 +366,12 @@ impl CupState {
             self.profile_id = profile_id.map(str::to_owned);
             self.changed_at_ms = Some(now_ms);
         }
-        ended
+        None
     }
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What [`cup_end_json`] reads: a cup and the events that happen to it.
@@ -371,6 +432,8 @@ mod tests {
             disposition,
             profile_id: Some(profile.to_owned()),
             maintenance: false,
+            at_stop: None,
+            reading_before_start: true,
         }
     }
 
@@ -430,6 +493,8 @@ mod tests {
                 disposition: ShotDisposition::Record,
                 profile_id: Some("clean".to_owned()),
                 maintenance: true,
+                at_stop: None,
+                reading_before_start: true,
             }),
             None
         );
@@ -487,13 +552,62 @@ mod tests {
     }
 
     #[test]
-    fn setting_a_value_on_another_profile_ends_the_set_aside_cup() {
+    fn a_set_on_a_maintenance_profile_is_refused_and_keeps_the_cup() {
         let mut cup = dialled();
         cup.apply(&pick("clean", true));
-        let ended = cup.apply(&set(CupField::Yield, 30.0, "clean", 3)).unwrap();
-        assert_eq!(ended.reason, CupEndReason::ProfileChanged);
-        assert_eq!(cup.changes.yield_g, Some(30.0));
+        assert_eq!(cup.apply(&set(CupField::Yield, 30.0, "clean", 3)), None);
+        assert_eq!(cup.changes.yield_g, Some(40.0));
+        assert_eq!(cup.changes.brew_temp, Some(94.0));
+        assert_eq!(cup.profile_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_kept_shot_ends_only_what_ran_and_keeps_changes_made_after_its_stop() {
+        let mut cup = dialled();
+        let at_stop = cup.changes;
+        // During the drip settle: the yield for the next cup.
+        cup.apply(&set(CupField::Yield, 42.0, "a", 9));
+        let ended = cup
+            .apply(&CupEvent::ShotCompleted {
+                disposition: ShotDisposition::Record,
+                profile_id: Some("a".to_owned()),
+                maintenance: false,
+                at_stop: Some(at_stop),
+                reading_before_start: true,
+            })
+            .unwrap();
+        assert_eq!(ended.ended.yield_g, Some(40.0));
+        assert_eq!(ended.ended.brew_temp, Some(94.0));
+        assert_eq!(cup.changes.yield_g, Some(42.0));
         assert_eq!(cup.changes.brew_temp, None);
+        assert_eq!(cup.profile_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_weigh_during_the_shot_is_not_spent() {
+        let mut cup = dialled();
+        cup.apply(&CupEvent::Weigh { g: 18.6, now_ms: 9 });
+        cup.apply(&CupEvent::ShotCompleted {
+            disposition: ShotDisposition::Record,
+            profile_id: Some("a".to_owned()),
+            maintenance: false,
+            at_stop: None,
+            reading_before_start: false,
+        });
+        assert!(!cup.dose_reading.unwrap().spent);
+    }
+
+    #[test]
+    fn a_new_change_closes_the_undo_window() {
+        let mut cup = dialled();
+        cup.apply(&CupEvent::Reset);
+        cup.apply(&set(CupField::BrewTemp, 95.0, "a", 5));
+        cup.apply(&CupEvent::Undo);
+        assert_eq!(cup.changes.brew_temp, Some(95.0));
+        assert_eq!(
+            cup.changes.yield_g, None,
+            "Undo never overwrites a newer change"
+        );
     }
 
     #[test]

@@ -801,9 +801,16 @@ pub struct CremaCore {
     /// The Quick Controls the shell last passed with the desired profile;
     /// this cup's changes go over them ([`CremaCore::cup_qc`]).
     shell_qc: CupChanges,
-    /// The profile the running shot started on (its id, and whether it is a
-    /// maintenance one), for this cup's end at `ShotCompleted`.
-    shot_cup: Option<(Option<String>, bool)>,
+    /// The running shot's facts for this cup's end at `ShotCompleted`: its
+    /// profile, when it started, and the cup at its stop. See [`cup`].
+    shot_cup: Option<cup::ShotCup>,
+    /// When this cup's dose reading arrived, on the core's clock (not
+    /// persisted): a kept shot spends only a reading from before its start.
+    cup_reading_at: Option<Duration>,
+    /// The set a re-send of the same profile normalised away (all of it),
+    /// until the next cup change: a Save whose shell re-sent the saved
+    /// profile first still reports what it saved.
+    cup_normalized_away: Option<de1_domain::EndedCup>,
     /// Latched when the untared-cup guard gives up on a virtual zero (see
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
@@ -1396,6 +1403,8 @@ impl CremaCore {
             cup: de1_domain::CupState::default(),
             shell_qc: CupChanges::default(),
             shot_cup: None,
+            cup_reading_at: None,
+            cup_normalized_away: None,
             untared_cup_tripped: false,
             saw_zero_offset_g: 0.0,
             untared_settle: None,
@@ -4308,7 +4317,15 @@ impl CremaCore {
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
         let unknown_substates_reported = std::mem::take(&mut self.unknown_substates_reported);
+        // This cup is user state the shell persists (#659): a DE1 disconnect
+        // keeps it, with the shell's Quick Controls it goes over.
+        let cup = std::mem::take(&mut self.cup);
+        let shell_qc = self.shell_qc;
+        let cup_reading_at = self.cup_reading_at;
         *self = CremaCore::new();
+        self.cup = cup;
+        self.shell_qc = shell_qc;
+        self.cup_reading_at = cup_reading_at;
         self.pending_shot = pending_shot;
         self.shot_selections = shot_selections;
         self.next_upload_id = next_upload_id;
@@ -6887,7 +6904,7 @@ impl CremaCore {
                 self.shot_started = Some(now);
                 // This cup (#659): the profile this shot runs decides whether
                 // its completion ends the cup; the Undo window closes.
-                self.cup_shot_started();
+                self.cup_shot_started(now);
                 // This shot's dose (#658): a ratio yield's stop target follows
                 // it, and a dose change during the shot doesn't move it.
                 // No usable dose locks "none" (0): the ratio stops at the
@@ -7048,6 +7065,9 @@ impl CremaCore {
                 self.shot_started = None;
                 self.shot_dose_lock = None;
                 self.flow_started = None;
+                // This cup (#659): what the shot ran is the cup at its stop;
+                // a change after it (in the drip settle) is the next cup's.
+                self.cup_shot_stopped();
                 self.schedule_on_shot_ended(now);
                 // Read BEFORE the reset two lines down: did this shot have a
                 // weight/volume/max-time target armed, yet the app never
