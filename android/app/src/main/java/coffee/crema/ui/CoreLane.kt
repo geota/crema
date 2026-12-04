@@ -160,6 +160,9 @@ internal class CoreLane(
                 // one ordered batch. No `else`: a new command must fail the
                 // build here, not be dropped.
                 is Command.WriteScale, is Command.WriteCharacteristic, is Command.WriteGrinder -> {}
+                // The dose scale (#664) has no Android manager until #665:
+                // nothing calls connectDoseScale, so the core never writes it.
+                is Command.WriteDoseScale -> log("Dose scale write with no dose scale manager (#665)")
             }
         }
         val de1Writes = output.commands.filterIsInstance<Command.WriteCharacteristic>()
@@ -264,6 +267,8 @@ internal class CoreLane(
             }
             is Command.WriteCharacteristic -> executeDe1Writes(listOf(command))
             is Command.WriteGrinder -> executeGrinderWrites(listOf(command))
+            // No dose scale manager until #665 (see `apply`).
+            is Command.WriteDoseScale -> {}
             Command.Stop -> executeStop()
             Command.CancelStop -> cancelStaleStop()
             Command.ReadState -> executeReadState()

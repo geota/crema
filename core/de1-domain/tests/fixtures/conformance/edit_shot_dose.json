@@ -1,0 +1,336 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "ratio": 1.9673914,
+        "ratioLabel": "1:2",
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 18.4,
+            "doseSource": "typed",
+            "doseWeighed": {
+              "atMs": 1789999900000,
+              "grams": 18.1,
+              "scale": "Lunar"
+            },
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "tds": null,
+            "waterG": null,
+            "yieldOut": 36.2
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "input": {
+        "doseG": 18.399999618530273,
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 18.100000381469727,
+            "doseSource": "scale",
+            "doseWeighed": {
+              "atMs": 1789999900000,
+              "grams": 18.100000381469727,
+              "scale": "Lunar"
+            },
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "tds": null,
+            "waterG": null,
+            "yieldOut": 36.20000076293945
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "name": "scale to typed keeps the weighed capture"
+    },
+    {
+      "expected": {
+        "ratio": 2.1294117,
+        "ratioLabel": "1:2.1",
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 17.0,
+            "doseSource": "typed",
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "tds": null,
+            "waterG": null,
+            "yieldOut": 36.2
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "input": {
+        "doseG": 17.0,
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 18.0,
+            "doseSource": "profile",
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "tds": null,
+            "waterG": null,
+            "yieldOut": 36.20000076293945
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "name": "profile to typed"
+    },
+    {
+      "expected": {
+        "ratio": 1.8100001,
+        "ratioLabel": "1:1.8",
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 20.0,
+            "doseSource": "typed",
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "targetRatio": 2.0,
+            "tds": null,
+            "waterG": null,
+            "yieldMode": "ratio",
+            "yieldOut": 36.2
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "input": {
+        "doseG": 20.0,
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 18.0,
+            "doseSource": "typed",
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "targetRatio": 2.0,
+            "tds": null,
+            "waterG": null,
+            "yieldMode": "ratio",
+            "yieldOut": 36.20000076293945
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "name": "ratio recomputed, yield and its target untouched"
+    },
+    {
+      "expected": {
+        "ratio": null,
+        "ratioLabel": "1:—",
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 18.0,
+            "doseSource": "typed",
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "tds": null,
+            "waterG": null,
+            "yieldOut": null
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "input": {
+        "doseG": 18.0,
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 18.100000381469727,
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "tds": null,
+            "waterG": null,
+            "yieldOut": null
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "name": "no yield: no ratio"
+    },
+    {
+      "expected": {
+        "ratio": null,
+        "ratioLabel": "1:—",
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": null,
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "tds": null,
+            "waterG": null,
+            "yieldOut": 36.2
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "input": {
+        "doseG": 0.0,
+        "shot": {
+          "completedAt": 1790000000000,
+          "deletedAt": null,
+          "formatVersion": 3,
+          "id": "shot:edit",
+          "metadata": {
+            "beans": null,
+            "dose": 18.100000381469727,
+            "extractionYield": null,
+            "grinderSetting": null,
+            "nextPlan": null,
+            "notes": null,
+            "rating": null,
+            "tds": null,
+            "waterG": null,
+            "yieldOut": 36.20000076293945
+          },
+          "profile": null,
+          "record": {
+            "duration": 30000,
+            "samples": []
+          },
+          "stopReason": null,
+          "visualizerId": null,
+          "yieldTarget": 36.0
+        }
+      },
+      "name": "a dose that is not positive clears it"
+    }
+  ],
+  "fn": "edit_shot_dose"
+}

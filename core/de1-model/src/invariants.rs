@@ -45,6 +45,14 @@ pub enum Invariant {
     /// the sim's cup, never what an estimate or its learned retention (#675)
     /// believed. Not checked on a mirror, whose stop is only a display.
     I13,
+    /// I13-late, the realistic model's (`audits/model-realism-2026-12-04.md`
+    /// §5.2): on a shot with at most one scale disturbance, if the scale read
+    /// the truth for 3 s or more before the true cup reached the target, the
+    /// shot stops by `Weight`, `EstimatedWeight` or `FlowEstimate` with the
+    /// cup within target plus 6 g. A backstop stop, or none, past that fails.
+    /// The DE1 heard throughout, the session seen from its start, the target
+    /// unchanged and no volume limit set, as I22 asks.
+    I13Late,
     /// A new session in the same mode has `pour_ml` at 0 and a fresh
     /// `AutoStop`.
     I20,
@@ -74,9 +82,16 @@ pub enum Invariant {
     /// A shot that a flow-multiplier write lands in has no `C_shot` (#674).
     I25,
     /// The oracle's own stop target (a dialled yield, else the ratio × the
-    /// locked dose rounded up and held under 150 g, else the profile's
+    /// locked dose rounded up, with no cap (X15), else the profile's
     /// grams) equals `resolve_cup`'s yield over the same cup (#659).
     I26,
+    /// A dose-scale weigh made while a shot runs never becomes this cup's
+    /// dose before that shot completes (#664): it is held for the next.
+    I27,
+    /// A completed shot's dose source is the one its start locked, by the
+    /// oracle's own record: `scale` only for a weigh no earlier shot started
+    /// on, else `typed` or `profile` (#664).
+    I28,
 }
 
 /// Whether a test failure on this invariant means a regression.
@@ -91,7 +106,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 22] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -103,6 +118,7 @@ impl Invariant {
         Self::I10,
         Self::I11,
         Self::I13,
+        Self::I13Late,
         Self::I17,
         Self::I20,
         Self::I21,
@@ -111,6 +127,8 @@ impl Invariant {
         Self::I24,
         Self::I25,
         Self::I26,
+        Self::I27,
+        Self::I28,
     ];
 
     /// Where this invariant stands. I8, I12, I14 to I16, I18 and I19 need
@@ -129,6 +147,7 @@ impl Invariant {
             | Self::I10
             | Self::I11
             | Self::I13
+            | Self::I13Late
             | Self::I17
             | Self::I20
             | Self::I21
@@ -136,7 +155,9 @@ impl Invariant {
             | Self::I23
             | Self::I24
             | Self::I25
-            | Self::I26 => Status::Enforced,
+            | Self::I26
+            | Self::I27
+            | Self::I28 => Status::Enforced,
         }
     }
 }

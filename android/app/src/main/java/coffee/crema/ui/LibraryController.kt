@@ -117,8 +117,10 @@ import coffee.crema.visualizer.storedShotFromBackupJson
 import coffee.crema.visualizer.wireShotJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -269,19 +271,10 @@ class LibraryController(
     private val backupStamps = BackupStamps(app)
 
     init {
-        scope.launch {
-            val stored = deletedShotStore.load()
-            val folded = synchronized(ledgerLock) {
-                var ledger = stored
-                for ((shots, at) in ledgerPending) ledger = coffee.crema.history.recordDeletedShots(ledger, shots, at)
-                val any = ledgerPending.isNotEmpty()
-                ledgerPending.clear()
-                deletedShots = ledger
-                ledgerLoaded = true
-                any
-            }
-            if (folded) saveDeletedShots()
-            deletedShotsLoaded.complete(Unit)
+        // A delete held for the load is folded in and saved even if the
+        // ViewModel ends meanwhile (#754): its row's delete still lands.
+        scope.launch(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) { loadDeletedShots() }
         }
         scope.launch {
             val file = backupStamps.fileBackupAtMs
@@ -2425,18 +2418,35 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     internal var backupShotJson: (StoredShot) -> String = { coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
 
-    /** Remove a stored shot from the local history. Persisted. */
-    fun deleteShot(id: String) {
+    /** Test seam: runs between a delete's history save and the row's delete (#754). */
+    @androidx.annotation.VisibleForTesting
+    internal var deleteSavedForTest: suspend () -> Unit = {}
+
+    /**
+     * Remove a stored shot from the local history. Persisted: the returned job
+     * completes once the ledger and the row's delete are on disk.
+     */
+    fun deleteShot(id: String): Job {
         // Its import key goes on the deleted-shots ledger first (#723), so a
         // re-import of the same archive can't bring it back.
-        findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
+        val ledgerSaved = findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
         // Gone from every reader at once.
         historyStore.forget(listOf(id))
         // The one way a row leaves the store: named (#310 P3a). The legacy
-        // backend's list save goes first, so its series go only after.
-        scope.launch {
-            persistHistory()
-            historyStore.delete(listOf(id))
+        // backend's list save goes first, so its series go only after. The
+        // row is already gone from memory, so the delete must reach the disk
+        // even if the ViewModel ends meanwhile (the user leaves right after):
+        // started whatever the scope's state, and not cancelled by it, or the
+        // row comes back at the next launch (#754).
+        return scope.launch(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                persistHistory()
+                deleteSavedForTest()
+                // The ledger reaches the disk before the row leaves it: a
+                // crash between the two then still keeps a re-import out.
+                ledgerSaved?.join()
+                historyStore.delete(listOf(id))
+            }
         }
     }
 
@@ -2444,7 +2454,7 @@ class LibraryController(
      * Add [shots] to the deleted-shots ledger (#723) now, before their rows
      * go, then persist it. Before the first load they wait in [ledgerPending].
      */
-    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>) {
+    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>): Job? {
         val at = System.currentTimeMillis()
         val loaded = synchronized(ledgerLock) {
             if (ledgerLoaded) {
@@ -2454,7 +2464,24 @@ class LibraryController(
             }
             ledgerLoaded
         }
-        if (loaded) scope.launch { saveDeletedShots() }
+        // Started whatever the scope's state, like the row's delete (#754).
+        return if (loaded) scope.launch(start = CoroutineStart.ATOMIC) { withContext(NonCancellable) { saveDeletedShots() } } else null
+    }
+
+    /** Load the ledger, fold in the deletes made before it, and save those. */
+    private suspend fun loadDeletedShots() {
+        val stored = deletedShotStore.load()
+        val folded = synchronized(ledgerLock) {
+            var ledger = stored
+            for ((shots, at) in ledgerPending) ledger = coffee.crema.history.recordDeletedShots(ledger, shots, at)
+            val any = ledgerPending.isNotEmpty()
+            ledgerPending.clear()
+            deletedShots = ledger
+            ledgerLoaded = true
+            any
+        }
+        if (folded) saveDeletedShots()
+        deletedShotsLoaded.complete(Unit)
     }
 
     /** Write the ledger as it stands when the write runs. */

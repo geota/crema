@@ -1717,6 +1717,14 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// shell's Brew follow-mode UI and grind application come with G3 shells.
 		case 'GrinderFollowChanged':
 		case 'FollowGrind':
+		// The dose scale (#664): the core API lands first; the web shell's
+		// dose scale manager and Brew's dose card come with #666.
+		case 'DoseScaleReading':
+		case 'FollowDose':
+		case 'DoseFollowChanged':
+		case 'DoseScaleStale':
+		case 'DoseScaleLinkDead':
+		case 'DoseScaleButtonPressed':
 		// Grinder write replies and presets: no screen shows them yet, and preset
 		// names (the user's own) stay out of the log.
 		case 'GrinderWriteDone':

@@ -513,6 +513,8 @@ fn tcl_metadata(settings: &TclDict) -> ShotMetadata {
     ShotMetadata {
         yield_mode: None,
         target_ratio: None,
+        dose_source: None,
+        dose_weighed: None,
         dose,
         yield_out,
         beans,
@@ -787,6 +789,8 @@ fn v2_metadata(raw: &V2ShotJson) -> ShotMetadata {
     ShotMetadata {
         yield_mode: None,
         target_ratio: None,
+        dose_source: None,
+        dose_weighed: None,
         dose,
         yield_out,
         beans: bean_label,
