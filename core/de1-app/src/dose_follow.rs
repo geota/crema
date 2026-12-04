@@ -963,19 +963,18 @@ impl CremaCore {
             let o = self.cup_release_held(now);
             out.events.extend(o.events);
             out.commands.extend(o.commands);
-            let capture = self
-                .dose_follow
-                .held
-                .take()
-                .filter(|c| c.seq == Some(h.seq))
-                .unwrap_or(Capture {
+            let held = self.dose_follow.held.take();
+            // Dropped for a newer weigh since: that one stays the capture.
+            if self.cup.dose_reading.is_some_and(|r| r.seq == h.seq) {
+                let capture = held.filter(|c| c.seq == Some(h.seq)).unwrap_or(Capture {
                     g: h.g,
                     at: now,
                     wall_ms: h.at_ms,
                     seq: Some(h.seq),
                 });
-            self.dose_follow.capture = Some(capture);
-            out.events.push(Event::FollowDose { dose_g: h.g });
+                self.dose_follow.capture = Some(capture);
+                out.events.push(Event::FollowDose { dose_g: h.g });
+            }
         }
         self.emit_dose_follow(out);
     }

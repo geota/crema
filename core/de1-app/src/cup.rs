@@ -202,11 +202,15 @@ impl CremaCore {
     /// The shot a weigh was held for is over: the held weigh is this cup's
     /// reading now, set at `now` (a kept shot after it spends it).
     pub(crate) fn cup_release_held(&mut self, now: Duration) -> CoreOutput {
-        if self.cup.held_reading.is_none() {
+        let Some(held) = self.cup.held_reading else {
             return CoreOutput::default();
-        }
+        };
         let out = self.cup_event(&CupEvent::ReleaseHeld, now);
-        self.cup_reading_at = Some(now);
+        // Only when the held weigh became the reading (a newer one keeps its
+        // own time).
+        if self.cup.dose_reading.is_some_and(|r| r.seq == held.seq) {
+            self.cup_reading_at = Some(now);
+        }
         out
     }
 

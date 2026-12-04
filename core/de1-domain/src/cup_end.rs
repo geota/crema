@@ -346,7 +346,11 @@ impl CupState {
                 None
             }
             CupEvent::ReleaseHeld => {
-                if let Some(held) = self.held_reading.take() {
+                // A weigh since (after a reset or a relaunch) is newer: it
+                // stays, and the held one goes.
+                if let Some(held) = self.held_reading.take()
+                    && self.dose_reading.is_none_or(|r| held.seq > r.seq)
+                {
                     self.dose_reading = Some(held);
                 }
                 None

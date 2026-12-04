@@ -1037,7 +1037,10 @@ impl World {
     /// The shot a weigh was held for is over: it is the reading now, at the
     /// place in the dose order it took when weighed.
     fn release_held(&mut self) {
-        if let Some((g, seq)) = self.weigh_held.take() {
+        // A weigh since (after a reset or an attach) is newer: it stays.
+        if let Some((g, seq)) = self.weigh_held.take()
+            && self.weighed.is_none_or(|w| seq > w.seq)
+        {
             self.oracle_capture(g, seq);
         }
     }

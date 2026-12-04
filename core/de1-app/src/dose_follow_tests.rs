@@ -1335,3 +1335,42 @@ fn the_window_runs_after_a_drop_and_a_relaunch() {
     next.on_tick(40);
     assert_eq!(next.cup().changes.dose, Some(18.6));
 }
+
+/// #755 final check: a weigh after a reset (before the core sees the machine
+/// out of Espresso) is newer than the held one, so the release keeps it.
+#[test]
+fn a_weigh_after_a_reset_beats_the_held_one() {
+    let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
+    weigh(&mut core, 18.0, 100);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    weigh(&mut core, 14.0, 3_000);
+    assert_eq!(core.dose_follow().status, DoseFollowStatus::Held);
+    let _ = core.reset();
+    weigh(&mut core, 20.0, 6_000);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    let out = core.on_notification(Source::De1State, &[2, 0], 8_000);
+    assert!(
+        follow_doses(&out).is_empty(),
+        "the older held 14 g is dropped"
+    );
+    assert_eq!(core.cup().dose_reading.map(|r| r.g), Some(20.0));
+    assert_eq!(core.cup().held_reading, None);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+}
+
+/// The same for a relaunch: a weigh before the DE1 connects beats the held
+/// one the cup kept.
+#[test]
+fn a_weigh_after_a_relaunch_beats_the_held_one() {
+    let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
+    weigh(&mut core, 18.0, 100);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    weigh(&mut core, 14.0, 3_000);
+    let saved = core.cup_json();
+    let mut next = with_dose_scale(&ratio("house", 18.0, 2.0));
+    next.load_cup_json(Some(&saved), ms(10));
+    weigh(&mut next, 20.0, 100);
+    next.on_notification(Source::De1State, &[2, 0], 2_000);
+    assert_eq!(next.cup().dose_reading.map(|r| r.g), Some(20.0));
+    assert_eq!(next.effective_target_weight(), Some(40.0));
+}
