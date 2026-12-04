@@ -169,6 +169,8 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
         if (forBackup) shot.estimatedYieldG?.let { put("estimatedYield", it) }
         // Local only (#673): backups carry it, uploads never do.
         if (forBackup) shot.flowMultiplier?.let { put("flowMultiplier", it) }
+        // Local only (#675), as the core writes it: omitted when absent.
+        if (forBackup) shot.estimateModelShots?.let { put("estimateModelShots", it) }
         if (forBackup) shot.privacy?.let { put("privacy", it) }
         // Server-assigned on upload (rides as null); preserved for a backup so a
         // restore PATCHes the same Visualizer row instead of duplicating it.
@@ -334,6 +336,7 @@ fun storedShotFromBackupJson(o: JsonObject, json: kotlinx.serialization.json.Jso
         stopByScaleButton = boolOf("stopByScaleButton") == true,
         estimatedYieldG = str("estimatedYield")?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f },
         flowMultiplier = str("flowMultiplier")?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f },
+        estimateModelShots = str("estimateModelShots")?.toIntOrNull()?.takeIf { it > 0 },
         visualizerId = str("visualizerId"),
         yieldTargetG = str("yieldTarget")?.toFloatOrNull(),
         decentId = str("decentId")?.takeIf { it.isNotBlank() },

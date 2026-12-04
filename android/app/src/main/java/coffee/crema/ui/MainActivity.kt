@@ -372,7 +372,8 @@ class MainActivity : ComponentActivity() {
                             offer.message,
                             onUndo = {
                                 viewModel.flowCal.consumeUndo(offer.seq)
-                                viewModel.flowCal.undo(offer.profileId)
+                                if (offer.learnAgain) viewModel.flowCal.learnRetentionAgain()
+                                else viewModel.flowCal.undo(offer.profileId)
                             },
                             onDrop = { viewModel.flowCal.consumeUndo(offer.seq) },
                         )

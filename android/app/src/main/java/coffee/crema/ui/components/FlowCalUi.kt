@@ -38,6 +38,7 @@ import coffee.crema.core.FlowCalProfileView
 import coffee.crema.core.FlowCalStatus
 import coffee.crema.core.FlowCalTone
 import coffee.crema.core.FlowCalView
+import coffee.crema.core.RetentionView
 import coffee.crema.ui.FlowCalController
 import coffee.crema.ui.FlowCalText
 import coffee.crema.ui.theme.CremaTheme
@@ -57,6 +58,26 @@ private fun toneColor(tone: FlowCalTone?): Color = when (tone) {
 }
 
 private val mono = TextStyle(fontFamily = JetBrainsMono, fontSize = 13.sp, fontFeatureSettings = "tnum")
+
+/**
+ * Settings ▸ Brew defaults' "Weight estimate model" row (#675, §9.6.8),
+ * below "Stop on estimated weight without a scale": the core's words and its
+ * Use defaults / Learn again button, dimmed where it can't act (a remote, no
+ * ledger). Nothing before the core has a view.
+ */
+@Composable
+internal fun RetentionRow(view: RetentionView?, onUseDefaults: () -> Unit, onLearnAgain: () -> Unit) {
+    view ?: return
+    CremaSettingsRow("Weight estimate model", view.row) {
+        CremaButton(
+            onClick = { if (view.useDefaults) onLearnAgain() else onUseDefaults() },
+            variant = CremaButtonVariant.Outlined,
+            enabled = view.buttonEnabled,
+            label = view.button,
+            modifier = Modifier.testTag("retention-button"),
+        )
+    }
+}
 
 /**
  * Settings ▸ Calibration ▸ Flow calibration's rows (#674, §9.4): the Auto

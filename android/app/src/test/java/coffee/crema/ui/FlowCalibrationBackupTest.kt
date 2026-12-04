@@ -69,4 +69,16 @@ class FlowCalibrationBackupTest {
         assertEquals("Flow ×1.06", flowMultiplierLine(1.0625f))
         assertNull(flowMultiplierLine(null))
     }
+
+    @Test
+    fun `a shot keeps its estimate model through a backup and never uploads it (#675)`() {
+        val shot = StoredShot(id = "shot:em", completedAtMs = now, durationMs = 28_000, estimatedYieldG = 35f, estimateModelShots = 12)
+        val backup = wireShotJson(shot, forBackup = true)
+        assertEquals(JsonPrimitive(12), backup["estimateModelShots"])
+        assertEquals(12, storedShotFromBackupJson(backup, json)?.estimateModelShots)
+        assertNull(wireShotJson(shot)["estimateModelShots"], "an upload never carries it")
+        val none = wireShotJson(shot.copy(estimateModelShots = null), forBackup = true)
+        assertNull(none["estimateModelShots"], "omitted when absent")
+        assertNull(storedShotFromBackupJson(none, json)?.estimateModelShots)
+    }
 }

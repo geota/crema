@@ -64,6 +64,8 @@ import coffee.crema.ui.formatWeight
 import coffee.crema.ui.relativeAgo
 import coffee.crema.history.ShotMeta
 import coffee.crema.history.StoredShot
+import androidx.compose.ui.platform.testTag
+import coffee.crema.history.estimateModelLine
 import coffee.crema.history.shownEstimateG
 import coffee.crema.history.ShotRow as HistoryRow
 import coffee.crema.history.joined
@@ -628,6 +630,7 @@ fun HistoryScreen(
                         ShotDetail(
                             shot = selected,
                             full = full,
+                            estimateSuffix = vm.flowCal.estimateSuffix(selected.estimateModelShots),
                             flowLine = { st, c ->
                                 coffee.crema.ui.components.FlowCalShotLineFor(
                                     shotId = selected.id,
@@ -1011,6 +1014,8 @@ private fun ShotDetail(
     defaultPrivacy: String = "unlisted",
     /** Per-shot privacy override edit; null reverts to the Sharing default. */
     onPrivacyChange: (String?) -> Unit = {},
+    /** The core's " · learned from 12 weighed shots" for the estimate (#675). */
+    estimateSuffix: String = "",
     /** The flow line (#673/#674): the multiplier and calibration's note. */
     flowLine: @Composable (androidx.compose.ui.text.TextStyle, androidx.compose.ui.graphics.Color) -> Unit = { st, c ->
         flowMultiplierLine(shot.flowMultiplier)?.let { Text(it, style = st, color = c) }
@@ -1394,6 +1399,15 @@ private fun ShotDetail(
         // The flow multiplier the shot ran with (#673), and what flow
         // calibration made of the shot (#674).
         flowLine(MaterialTheme.typography.labelMedium, MaterialTheme.colorScheme.onSurfaceVariant)
+        // The learned retention behind the estimate (#675).
+        shot.estimateModelLine(weightUnit, estimateSuffix)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("estimate-model"),
+            )
+        }
         Surface(
             // Fixed height inside the scrolling pane — the chart's dominant,
             // pre-quality-card size (it was weight(1f) before the card ate it).

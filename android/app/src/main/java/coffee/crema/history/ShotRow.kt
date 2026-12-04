@@ -29,6 +29,15 @@ fun ShotMeta.estimateLabel(weightUnit: String): String? = shownEstimateG?.let {
     "\u2248${m.value}${m.unit} est."
 }
 
+/** "≈ 35.2 g est. · learned from 12 weighed shots" (#675, §9.6.8) for a
+ *  shot whose estimate a learned retention made; [suffix] is the core's
+ *  (empty with the standard values, and then no line). */
+fun ShotMeta.estimateModelLine(weightUnit: String, suffix: String): String? =
+    shownEstimateG?.takeIf { suffix.isNotEmpty() }?.let {
+        val m = coffee.crema.ui.convertWeight(it, weightUnit)
+        "\u2248 ${m.value} ${m.unit} est.$suffix"
+    }
+
 /** What a [StoredShot] and a [ShotRow] share: everything but the heavy parts. */
 interface ShotMeta {
     val id: String
@@ -63,6 +72,9 @@ interface ShotMeta {
     /** The DE1's flow-calibration multiplier the shot ran with (core
      *  `StoredShot::flow_multiplier`, #673); null when unknown or older. */
     val flowMultiplier: Float?
+    /** The weighed shots behind the estimate's learned retention (core
+     *  `StoredShot::estimate_model_shots`, #675); null with the standard values. */
+    val estimateModelShots: Int?
     val privacy: String?
     val visualizerId: String?
     val decentId: String?
@@ -118,6 +130,7 @@ data class ShotRow(
     override val stopByScaleButton: Boolean = false,
     override val estimatedYieldG: Float? = null,
     override val flowMultiplier: Float? = null,
+    override val estimateModelShots: Int? = null,
     override val privacy: String? = null,
     override val visualizerId: String? = null,
     override val decentId: String? = null,
@@ -147,7 +160,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker, grinderModel = grinderModel, grinderId = grinderId,
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
     stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton, estimatedYieldG = estimatedYieldG,
-    flowMultiplier = flowMultiplier, privacy = privacy, visualizerId = visualizerId,
+    flowMultiplier = flowMultiplier, estimateModelShots = estimateModelShots, privacy = privacy, visualizerId = visualizerId,
     decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned, replay = replay, mirrorCopy = mirrorCopy,
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
@@ -171,7 +184,7 @@ fun ShotRow.withHeavy(
     rating = rating, notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker,
     grinderModel = grinderModel, grinderId = grinderId, samples = samples, tags = tags, preinfuseTargetS = preinfuseTargetS,
     stopOnWeight = stopOnWeight, autoTare = autoTare, stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton,
-    estimatedYieldG = estimatedYieldG, flowMultiplier = flowMultiplier,
+    estimatedYieldG = estimatedYieldG, flowMultiplier = flowMultiplier, estimateModelShots = estimateModelShots,
     privacy = privacy, visualizerId = visualizerId, decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt,
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
     machineSerial = machineSerial, machineFirmware = machineFirmware, machineModel = machineModel,
