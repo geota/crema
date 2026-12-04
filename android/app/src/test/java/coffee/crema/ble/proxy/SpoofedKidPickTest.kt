@@ -5,12 +5,12 @@ import androidx.test.core.app.ApplicationProvider
 import coffee.crema.machine.RecordingMachineActions
 import coffee.crema.security.FakeKeystore
 import coffee.crema.ui.ProxyController
+import coffee.crema.ui.REFIND_BACKOFF_MS
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -40,11 +40,13 @@ class SpoofedKidPickTest {
     private val controllers = mutableListOf<ProxyController>()
     private var spoofer: RelayRig? = null
 
+    /** The controllers' coroutines end with the test (#732): none dials,
+     *  logs or runs a handshake into the next test in this JVM. */
     @After
     fun tearDown() {
         controllers.forEach { it.close() }
         spoofer?.stop()
-        scope.cancel()
+        scope.cancelAndAwait("SpoofedKidPickTest")
     }
 
     private fun controller(name: String): ProxyController = ProxyController(
@@ -100,7 +102,8 @@ class SpoofedKidPickTest {
         assertEquals(0, rig.trust.admitted.size, "the spoofer admitted nothing")
 
         // A refused pick goes back to the last welcomed target: the real hub.
-        runBlocking { eventually(ms = 15_000, what = "back on the real hub") { lines.any { "remote log: Multi-device: SECONDARY → ws://127.0.0.1:$port" in it } } }
+        // The first back-off (5 s), then a dial and a handshake: bounded generously.
+        runBlocking { eventually(ms = REFIND_BACKOFF_MS.first() + 25_000, what = "back on the real hub") { lines.any { "remote log: Multi-device: SECONDARY → ws://127.0.0.1:$port" in it } } }
         assertEquals("127.0.0.1" to port, remote.relayStore.hubs.single().let { it.host to it.port })
     }
 
@@ -120,8 +123,9 @@ class SpoofedKidPickTest {
         runBlocking { eventually(what = "the spoofer listed") { remote.state.value.peers.isNotEmpty() } }
         remote.switchToSecondary("127.0.0.1", rig.port)
         runBlocking { eventually(what = "the spoofer refused") { lines.any { "remote log: Hub refused the session" in it } } }
-        // Past the first re-find back-off (5 s).
-        Thread.sleep(7_000)
+        // Past the first re-find back-off (5 s). Waiting for something not to
+        // happen: a slow machine can only make a second dial later, not sooner.
+        Thread.sleep(REFIND_BACKOFF_MS.first() + 2_000)
         val dials = lines.count { "remote log: Multi-device: SECONDARY → ws://127.0.0.1:${rig.port}" in it }
         assertEquals(1, dials, "the spoofer was dialed once, for the pick")
         assertEquals("10.0.0.9" to 41234, remote.relayStore.hubs.single().let { it.host to it.port })

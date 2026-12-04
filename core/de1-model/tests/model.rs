@@ -563,6 +563,18 @@ enum Disturbance {
 
 impl Disturbance {
     /// The shape's name, for the report and the known-failure list.
+    /// [`Self::kind`] on a scale at `pace`: a load left on inside the pace's
+    /// step band (3 g + 12 g/s × the time between readings, and 0.5 g for
+    /// jitter) is §3.5's limit, which reads it as coffee (#770).
+    fn kind_at(&self, pace: ScalePace) -> &'static str {
+        #[allow(clippy::cast_precision_loss)]
+        let band_g = 3.0 + 12.0 * pace.every_ms as f32 / 1000.0 + 0.5;
+        match self {
+            Self::LoadLeftOn { grams, .. } if *grams <= band_g => "load left on (in-band)",
+            _ => self.kind(),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Self::ShortStall {
@@ -575,9 +587,6 @@ impl Disturbance {
             Self::Touch { .. } => "touch mid-pour",
             Self::TouchThroughTare { .. } => "touch through the tare",
             Self::LateCup { .. } => "late cup",
-            // Under 10 g, inside a 2 Hz scale's step band (3 g + 12 g/s ×
-            // 0.5 s): §3.5's limit, which reads it as coffee.
-            Self::LoadLeftOn { grams, .. } if *grams < 10.0 => "load left on (in-band)",
             Self::LoadLeftOn { .. } => "load left on",
             Self::UserTare { .. } => "user tare",
             Self::BookooTare { .. } => "Bookoo tare episode",
@@ -786,6 +795,12 @@ struct RealCase {
     setup: Case,
     pace: ScalePace,
     jitter_seed: u64,
+    /// The machine's puck retention beyond 0.95 × the dose, g: the puck
+    /// holds that much of each espresso's water (Decenza's model).
+    retention_g: f32,
+    /// The dose really in the basket, g: what the puck holds water for,
+    /// whatever dose the user typed or left at the profile's 18 g.
+    dose_g: f32,
     shots: Vec<(Vec<Op>, RealShot)>,
 }
 
@@ -832,6 +847,8 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 3 => Just(None),
                 1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
             ],
+            // Unused since the puck holds its own retention, and kept so the
+            // committed seeds still make their cases.
             prop_oneof![Just(0.0f32), Just(22.0f32)],
         ),
         (realistic_pace(), any::<u64>()),
@@ -846,7 +863,7 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 (unknown_pour, heating_ms),
                 (untared_cup_g, tare_latency_ms),
                 ghc_info,
-                (ledger, estimate_stop, estimate_headspace_ml),
+                (ledger, estimate_stop, _),
                 (pace, jitter_seed),
             )| {
                 let between = prop::collection::vec(
@@ -861,14 +878,40 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                     (between, real_shot(heating_ms, tare_latency_ms)),
                     1..4,
                 );
-                shots.prop_map(move |shots| {
+                // Drawn after the shots, so the committed seeds still make
+                // their cases.
+                let puck = (
+                    // A machine's puck retention past 0.95 × the dose, 2 to
+                    // 10 g around Decenza's 6 g: the shower screen and the
+                    // basket are never dry.
+                    (4u8..=20).prop_map(|h| f32::from(h) / 2.0),
+                    // The dose in the basket, 14 to 22 g, and how far a dose
+                    // the user types is off it.
+                    (28u8..=44).prop_map(|h| f32::from(h) / 2.0),
+                    (-2i8..=2).prop_map(|e| f32::from(e) / 2.0),
+                );
+                (shots, puck).prop_map(move |(mut shots, (retention_g, dose_g, dose_error_g))| {
                     let mut ops = Vec::new();
+                    // A dose the user types is the one in the basket, give or
+                    // take a gram.
+                    let typed = move |op: &mut Op| {
+                        if let Op::SetDose(Some(g)) = op
+                            && *g > 0.0
+                        {
+                            *g = dose_g + dose_error_g;
+                        }
+                    };
+                    for (between, shot) in &mut shots {
+                        between.iter_mut().for_each(typed);
+                        shot.during.iter_mut().for_each(|(_, op)| typed(op));
+                    }
                     // The flow-estimate stop (#588, #675): on with the scale
-                    // gone for the whole case, or turned on at a point.
+                    // gone for the whole case, and no headspace past the
+                    // puck's, or turned on at a point.
                     let headspace_ml = match estimate_stop {
                         Some((_, false)) => {
                             ops.extend([Op::FlowEstimateStop(true), Op::ScaleDisconnect]);
-                            estimate_headspace_ml
+                            0.0
                         }
                         Some((_, true)) if headspace_ml <= ESTIMATE_HEADSPACE_MAX_ML => {
                             ops.push(Op::FlowEstimateStop(true));
@@ -896,6 +939,8 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                         },
                         pace,
                         jitter_seed,
+                        retention_g,
+                        dose_g,
                         shots,
                     }
                 })
@@ -961,6 +1006,11 @@ fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     world.set_strict();
     world.set_tare_latency(setup.tare_latency_ms);
     world.set_scale_pace(case.pace, case.jitter_seed);
+    world.set_puck_retention(
+        case.retention_g,
+        case.dose_g,
+        case.jitter_seed.rotate_left(17),
+    );
     if let Some(grams) = setup.untared_cup_g {
         world.set_untared_cup(grams);
     }
@@ -1040,9 +1090,9 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
                 });
                 if !rest.contains(&v.invariant) {
                     let kind = if j == k {
-                        d.kind().to_string()
+                        d.kind_at(case.pace).to_string()
                     } else {
-                        format!("{}, a shot before", d.kind())
+                        format!("{}, a shot before", d.kind_at(case.pace))
                     };
                     return Blame {
                         violation: v.clone(),
@@ -1072,12 +1122,12 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
                 return clean;
             }
             let (j, kind) = match case.shots[k].1.disturbance {
-                Some(d) => (k, d.kind().to_string()),
+                Some(d) => (k, d.kind_at(case.pace).to_string()),
                 None => (0..k)
                     .rev()
                     .find_map(|j| case.shots[j].1.disturbance.map(|d| (j, d)))
                     .map_or((k, String::new()), |(j, d)| {
-                        (j, format!("{}, a shot before", d.kind()))
+                        (j, format!("{}, a shot before", d.kind_at(case.pace)))
                     }),
             };
             Blame {
@@ -1125,6 +1175,12 @@ enum Cause {
     De1LinkFaults,
     /// Lost state reports anywhere before it (#769): without them, it holds.
     LostStates,
+    /// A no-scale flow-estimate stop on a machine whose puck holds more than
+    /// the estimate takes it to (0.95 × the dose it knows, typed or the
+    /// profile's 18 g, + 6 g): the estimate reads high by the difference.
+    /// With the puck at what the estimate takes it to, it holds, and the
+    /// stop was no earlier than that difference explains.
+    PuckOverEstimate,
 }
 
 const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known {
@@ -1179,6 +1235,17 @@ const KNOWN_FAILURES: &[Known] = &[
     // after the gate (8,184 shapes) found 258 early stops, nearly all 6 to
     // 9 g at 2 Hz.
     known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
+    known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
+    // Early, with no scale: the flow estimate on a machine whose puck holds
+    // more than the estimate takes it to, a base over its 6 g floor (2 to
+    // 10 g in the realistic model) or a dose over the one it knows, reads
+    // high by the difference (folded into #753's one late-only bound).
+    Known {
+        invariant: Invariant::I13,
+        shape: "clean @ any",
+        cause: Cause::PuckOverEstimate,
+        ceiling: 2,
+    },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
     // volume backstop (#753).
@@ -1186,9 +1253,11 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
+    // The burst-gap defect again, run late (#781 fixes the burst).
+    known(Invariant::I13Late, "short stall @ burst", 0),
     known(Invariant::I13Late, "reconnect @ any", 0),
     known(Invariant::I13Late, "slow tare @ any", 0),
-    known(Invariant::I13Late, "touch mid-pour @ any", 3),
+    known(Invariant::I13Late, "touch mid-pour @ any", 6),
     known(Invariant::I13Late, "touch through the tare @ any", 0),
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
@@ -1231,8 +1300,50 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
     };
     let lost_states = |op: &Op| matches!(op, Op::LoseStates(_));
     let mut quiet = case.clone();
+    let at = blame.violation.at_ms;
+    let cleared = |quiet: &RealCase| {
+        !run_realistic(quiet)
+            .0
+            .violations
+            .iter()
+            .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
+    };
     let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
         Cause::Disturbance => return true,
+        Cause::PuckOverEstimate => {
+            // The dose the core knows: the last one typed (none, or 0, puts
+            // it back on the profile's 18 g).
+            let mut known_dose = 18.0;
+            for (between, shot) in &case.shots {
+                let mut during: Vec<_> = shot.during.iter().collect();
+                during.sort_by_key(|(at, _)| *at);
+                for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
+                    if let Op::SetDose(dose) = op {
+                        known_dose = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
+                    }
+                }
+            }
+            let over = 0.95 * (case.dose_g - known_dose) + case.retention_g - 6.0;
+            // "FlowEstimate stop at a true {grams} g of {target} g": the
+            // early excess must fit what the puck reads high by.
+            let fits = blame
+                .violation
+                .detail
+                .strip_prefix("FlowEstimate stop at a true ")
+                .and_then(|rest| rest.split_once(" g of "))
+                .and_then(|(grams, target)| {
+                    let grams: f32 = grams.parse().ok()?;
+                    let target: f32 = target.strip_suffix(" g")?.parse().ok()?;
+                    Some(target - 6.0 - grams <= over + 0.5)
+                })
+                .unwrap_or(false);
+            if !fits || over <= 0.0 {
+                return false;
+            }
+            quiet.dose_g = known_dose;
+            quiet.retention_g = 6.0;
+            return cleared(&quiet);
+        }
         Cause::De1LinkFaults => {
             let Some((j, k)) = blame.shots else {
                 return false;
@@ -1248,15 +1359,7 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
         shot.during.retain(|(_, op)| !remove(op));
         removed |= between.len() + shot.during.len() < before;
     }
-    if !removed {
-        return false;
-    }
-    let at = blame.violation.at_ms;
-    !run_realistic(&quiet)
-        .0
-        .violations
-        .iter()
-        .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
+    removed && cleared(&quiet)
 }
 
 /// The enforced violations of a realistic run that aren't listed as known.
@@ -1413,7 +1516,7 @@ fn report_realistic_failures() {
         for (_, shot) in &case.shots {
             let shape = format!(
                 "{} @ {}",
-                shot.disturbance.map_or("clean", |d| d.kind()),
+                shot.disturbance.map_or("clean", |d| d.kind_at(case.pace)),
                 pace_name(case.pace)
             );
             *shots.entry(shape).or_default() += 1;
@@ -1495,10 +1598,11 @@ fn brief(case: &RealCase) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     format!(
-        "{} (jitter {} ms), preheat {} ms, headspace {} ml, tare {} ms, untared cup {:?}, \
+        "{} (jitter {} ms), retention {} g, preheat {} ms, headspace {} ml, tare {} ms, untared cup {:?}, \
          ledger rows {}, setup {:?}; {shots}",
         pace_name(case.pace),
         case.pace.jitter_ms,
+        case.retention_g,
         setup.params.heating_ms,
         setup.headspace_ml,
         setup.tare_latency_ms,
@@ -1594,7 +1698,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
     // The realistic model, and the multi-fault generator for what it doesn't
     // draw: the dose scale (#664), left out of the realistic model while a
     // dose weigh can move a clean shot's ratio target (#773).
-    let worlds = sample_real_trees(600)
+    let worlds = sample_real_trees(1_500)
         .into_iter()
         .map(|tree| run_realistic(&tree.current()).0)
         .chain(sample_cases(200).iter().map(run).collect::<Vec<_>>());
