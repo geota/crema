@@ -898,7 +898,7 @@ export class CremaApp {
 		getFlowCalStore().bind({
 			core: this.core,
 			apply: (out) => this.applyCoreOutput(out),
-			nameOf: (id) => getProfileStore().get(id)?.name ?? 'This profile',
+			nameOf: (id) => getProfileStore().get(id)?.name ?? 'a profile',
 			replaying: () => this.replayFiber !== null,
 			scaleConnected: () => this.state.current.scaleState === 'ready'
 		});
