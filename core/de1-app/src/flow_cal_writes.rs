@@ -42,7 +42,7 @@ use de1_domain::flow_cal_control::{
     MachineControl, ReadbackOutcome, UNUSUALLY_HIGH_MILLI, WriteGate, decide_write,
     default_range_milli, fixed_range_milli, fw_cap_milli, to_milli, write_raw,
 };
-use de1_domain::flow_calibration::{BatchUpdate, FlowCalRejection};
+use de1_domain::flow_calibration::{BatchUpdate, FlowCalRejection, ShotNote};
 use de1_protocol::{MachineState, MmrRegister};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -1184,6 +1184,22 @@ impl CremaCore {
             }
             _ => FlowCalStatus::Settled,
         }
+    }
+
+    /// What the ledger says about stored shot `shot_id` (§9.6.6): counted
+    /// or why not, and its place in its batch. Read-only; `None` when the
+    /// ledger has no row for it.
+    #[must_use]
+    pub fn flow_cal_shot_note(&self, shot_id: &str) -> Option<ShotNote> {
+        self.flow_cal.state.shot_note(shot_id)
+    }
+
+    /// [`flow_cal_shot_note`](Self::flow_cal_shot_note) as JSON (`null`
+    /// when there is none).
+    #[must_use]
+    pub fn flow_cal_shot_note_json(&self, shot_id: &str) -> String {
+        serde_json::to_string(&self.flow_cal_shot_note(shot_id))
+            .unwrap_or_else(|_| "null".to_owned())
     }
 
     /// [`flow_cal_view`](Self::flow_cal_view) as JSON.

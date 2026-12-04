@@ -744,6 +744,21 @@ export interface BagWeight {
 }
 
 /**
+ * The value a batch suggests from its `median`, the multiplier `c` its rows
+ * ran with, and whether it is the profile's first update.
+ */
+export interface BatchUpdate {
+	/** The batch's median ideal. */
+	median: number;
+	/** The multiplier its rows ran with. */
+	c: number;
+	/** The post-EMA, clamped value. */
+	value: number;
+	/** Whether `value` is more than 3 % away from `c`. */
+	change: boolean;
+}
+
+/**
  * The Beanconqueror archive: write `main_json` as `main_entry`, then each
  * photo entry's bag photo.
  */
@@ -7916,6 +7931,51 @@ export interface ShotMergeInput {
 	isBrew?: boolean;
 }
 
+/** Why a shot gives no `ideal`: one reason per row. */
+export enum FlowCalRejection {
+	/** No scale weighed the shot. */
+	NoScale = "noScale",
+	/** The scale was disturbed, re-zeroed or lost during the shot. */
+	ScaleDisturbed = "scaleDisturbed",
+	/** The scale went stale (stopped reporting) during the shot. */
+	ScaleStale = "scaleStale",
+	/**
+	 * The settled weight fell more than [`STREAM_FORCE_G`] under the weight
+	 * at the stop: the cup moved, or the stream pressed on the scale.
+	 */
+	CupMoved = "cupMoved",
+	/** No stretch of the pour met the steady-window rules. */
+	NoSteadyWindow = "noSteadyWindow",
+	/** A flow frame the window touches undershot its target. */
+	OffTarget = "offTarget",
+	/**
+	 * The window touches both flow and pressure frames (or a frame the
+	 * profile doesn't have).
+	 */
+	MixedFrames = "mixedFrames",
+	/** `ideal / C_shot` fell outside the guard. */
+	RatioOutsideGuard = "ratioOutsideGuard",
+	/** The multiplier the shot ran with isn't known. */
+	MultiplierUnknown = "multiplierUnknown",
+	/**
+	 * The core didn't see the whole shot as it ran: an estimated stop, an
+	 * unseen start, a mirror, a replay, or a profile it didn't hold.
+	 */
+	NotFullyRecorded = "notFullyRecorded",
+}
+
+/** What the ledger says about one shot (§9.6.6). */
+export interface ShotNote {
+	/** It counted toward its profile's calibration. */
+	counted: boolean;
+	/** Why not, when it didn't. */
+	reason?: FlowCalRejection;
+	/** Its place in its batch, 1 to [`BATCH_SIZE`], when it counted. */
+	position?: number;
+	/** The check it completed, when it was the profile's last one. */
+	check?: BatchUpdate;
+}
+
 /**
  * What a pull may change on a row, and nothing else: a merge can't touch a
  * rating, notes, a bean or a bag debit, because there is no field for them.
@@ -9202,39 +9262,6 @@ export type FlashBlocker =
 	| { type: "MaintenanceRunning", content?: undefined }
 	/** The tablet is on battery below 50 % and not charging. */
 	| { type: "LowPower", content?: undefined };
-
-/** Why a shot gives no `ideal`: one reason per row. */
-export enum FlowCalRejection {
-	/** No scale weighed the shot. */
-	NoScale = "noScale",
-	/** The scale was disturbed, re-zeroed or lost during the shot. */
-	ScaleDisturbed = "scaleDisturbed",
-	/** The scale went stale (stopped reporting) during the shot. */
-	ScaleStale = "scaleStale",
-	/**
-	 * The settled weight fell more than [`STREAM_FORCE_G`] under the weight
-	 * at the stop: the cup moved, or the stream pressed on the scale.
-	 */
-	CupMoved = "cupMoved",
-	/** No stretch of the pour met the steady-window rules. */
-	NoSteadyWindow = "noSteadyWindow",
-	/** A flow frame the window touches undershot its target. */
-	OffTarget = "offTarget",
-	/**
-	 * The window touches both flow and pressure frames (or a frame the
-	 * profile doesn't have).
-	 */
-	MixedFrames = "mixedFrames",
-	/** `ideal / C_shot` fell outside the guard. */
-	RatioOutsideGuard = "ratioOutsideGuard",
-	/** The multiplier the shot ran with isn't known. */
-	MultiplierUnknown = "multiplierUnknown",
-	/**
-	 * The core didn't see the whole shot as it ran: an estimated stop, an
-	 * unseen start, a mirror, a replay, or a profile it didn't hold.
-	 */
-	NotFullyRecorded = "notFullyRecorded",
-}
 
 /** How a shot's grind reads beside its observation. */
 export type GrindProvenance = 
