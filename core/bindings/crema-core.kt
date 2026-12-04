@@ -3036,6 +3036,13 @@ data class EventShotSettingsReadInner (
 	val group_temp: Float
 )
 
+/// Generated type representing the anonymous struct variant `TimeToReady` of the `Event` Rust enum
+@Serializable
+data class EventTimeToReadyInner (
+	/// The view; [`de1_domain::time_to_ready_copy`] gives its words.
+	val view: TimeToReadyView
+)
+
 /// Generated type representing the anonymous struct variant `HotWaterTarget` of the `Event` Rust enum
 @Serializable
 data class EventHotWaterTargetInner (
@@ -3612,6 +3619,19 @@ sealed class Event {
 	@Serializable
 	@SerialName("ShotSettingsRead")
 	data class ShotSettingsRead(val content: EventShotSettingsReadInner): Event()
+	/// The time to ready changed (#671): while the DE1 heats after a wake,
+	/// when it should be ready. Emitted when its words or status change,
+	/// never per sample. A remote ignores its own read-only core's (which
+	/// never runs the tracker) and shows the hub's from its snapshot.
+	@Serializable
+	@SerialName("TimeToReady")
+	data class TimeToReady(val content: EventTimeToReadyInner): Event()
+	/// A warm-up was learned: the shell saves
+	/// [`CremaCore::warmup_model_json`](crate::CremaCore::warmup_model_json)
+	/// (device-local, never in a backup).
+	@Serializable
+	@SerialName("WarmupModelChanged")
+	object WarmupModelChanged: Event()
 	/// The resolved hot-water target changed (the dose, the target yield a
 	/// ratio applies to, or whether a scale is operational). The shells
 	/// render the hot-water readout, chips and mode card from it; its wire
@@ -8214,6 +8234,75 @@ data class TagMarks (
 	val remove: List<String>? = null
 )
 
+/// Where the time to ready stands.
+@Serializable
+enum class TtrStatus(val string: String) {
+	/// Not heating after a wake (or a firmware flash, or a read-only core).
+	@SerialName("Inactive")
+	Inactive("Inactive"),
+	/// Heating, the live window still filling and nothing learned to go on.
+	@SerialName("Learning")
+	Learning("Learning"),
+	/// Heating, with an estimate: `secs` is the time still to go.
+	@SerialName("Estimating")
+	Estimating("Estimating"),
+	/// Heating, under [`ALMOST_READY_S`] to go or the group within
+	/// [`ALMOST_READY_C`] of its target.
+	@SerialName("AlmostReady")
+	AlmostReady("AlmostReady"),
+	/// The firmware left Heating for Ready; `warmed_up_in_s` says how long it
+	/// took. Shown for a minute, then [`TtrStatus::Inactive`].
+	@SerialName("Ready")
+	Ready("Ready"),
+	/// Heating with no estimate: no target yet, the head not warming, or an
+	/// estimate over [`MAX_ETA_S`]. "Heating" plus the temperatures.
+	@SerialName("NoEstimate")
+	NoEstimate("NoEstimate"),
+}
+
+/// What the estimate rests on.
+@Serializable
+enum class TtrSource(val string: String) {
+	/// Earlier warm-ups on this machine only.
+	@SerialName("Learned")
+	Learned("Learned"),
+	/// The live heating rate only.
+	@SerialName("Live")
+	Live("Live"),
+	/// Both, the live rate not yet fully trusted.
+	@SerialName("Blend")
+	Blend("Blend"),
+}
+
+/// The time to ready, as every surface shows it (`Event::TimeToReady`).
+/// Emitted when its words or status change, never per sample.
+@Serializable
+data class TimeToReadyView (
+	/// Where it stands.
+	val status: TtrStatus,
+	/// Whole seconds still to go when this view was made; `null` with no
+	/// estimate. [`time_to_ready_copy`] rounds it for display.
+	val secs: UInt? = null,
+	/// When the machine should be ready, in the core's clock (the `now_ms`
+	/// the shell passes in); `null` with no estimate. A shell wanting a wall
+	/// time adds `secs` to its own clock on receipt.
+	val readyAtMs: Long? = null,
+	/// The group-head temperature, °C; `null` before a sample.
+	val headC: Float? = null,
+	/// The group target (`ShotSettingsRead.group_temp`), °C; `null` before
+	/// it's read.
+	val targetC: Float? = null,
+	/// How far from the start temperature to the target the head has come,
+	/// 0–1; `null` without both ends.
+	val progress: Float? = null,
+	/// What the estimate rests on; `null` with none.
+	val source: TtrSource? = null,
+	/// The learned warm-ups the prior used (0 when it had none).
+	val priorRows: UInt,
+	/// With [`TtrStatus::Ready`]: how long the warm-up took, seconds.
+	val warmedUpInS: UInt? = null
+)
+
 /// A telemetry sample tagged with its time since the shot began.
 /// 
 /// The DE1's [`ShotSample`] is the raw protocol decode (pressure, flow,
@@ -8270,6 +8359,32 @@ data class TimedSample (
 	/// this over `resistance` per-sample when present. Same
 	/// non-upload story as `resistance`.
 	val resistanceWeight: Float? = null
+)
+
+/// The words each surface shows for a [`TimeToReadyView`]. Empty strings
+/// where a surface shows nothing.
+@Serializable
+data class TtrCopy (
+	/// The tablet timer card's eyebrow: "Heating · ready in", "Heating",
+	/// "Almost ready", "Ready".
+	val eyebrow: String,
+	/// The timer card's readout: "~4 min", "1:45"; empty without a value.
+	val value: String,
+	/// The tablet foot meta: "Heating · ~3 min", "Almost ready", "Heating".
+	val foot: String,
+	/// The phone ready card and remote: "Heating · ready in ~3 min".
+	val phone: String,
+	/// With Ready: "Warmed up in 0:33".
+	val warmed: String,
+	/// Where the estimate comes from: "from your last 6 cold starts", "from
+	/// the live heating rate".
+	val source: String,
+	/// Whether to show the temperatures beside the words ("Heating" with no
+	/// estimate shows them).
+	val showTemps: Boolean,
+	/// Whether a value is shown: the saver's "ready about 7:42" line and the
+	/// progress bar.
+	val hasEta: Boolean
 )
 
 /// The water constants the shells' settings UI needs, in one place.

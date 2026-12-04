@@ -84,6 +84,9 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
         qcHotWaterTimeNoLimit = cfg.qcHotWaterTimeNoLimit ?: qcHotWaterTimeNoLimit,
         qcHotWaterRatio = cfg.qcHotWaterRatio ?: qcHotWaterRatio,
         hotWaterTarget = cfg.hotWaterTarget,
+        // The hub's time to ready (#671): a remote's own core never runs it.
+        timeToReady = cfg.timeToReady,
+        timeToReadyAtWallMs = null,
         qcFlushTimeS = cfg.qcFlushTimeS,
         qcFlushTempC = cfg.qcFlushTempC,
         qcGrind = cfg.qcGrind,

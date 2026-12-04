@@ -4,6 +4,10 @@ import coffee.crema.ble.proxy.Golden
 import coffee.crema.core.HotWaterBasis
 import coffee.crema.core.HotWaterMode
 import coffee.crema.core.HotWaterTarget
+import coffee.crema.core.TimeToReadyView
+import coffee.crema.core.TtrSource
+import coffee.crema.core.TtrStatus
+import coffee.crema.ui.effective
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.coreJson
 import coffee.crema.ui.knownOnRemote
@@ -35,6 +39,11 @@ class ConfigSnapshotGoldenTest {
             mode = HotWaterMode.Time, timeS = 45f, basis = HotWaterBasis.NotApplicable,
             wireVolumeMl = 0f, wireTimeoutS = 45f,
         ),
+        // #671: the hub's time to ready, for a remote's phone card.
+        timeToReady = TimeToReadyView(
+            status = TtrStatus.Estimating, secs = 170u, readyAtMs = 1_170_000L, headC = 80f, targetC = 88f,
+            progress = 0.5f, source = TtrSource.Blend, priorRows = 6u,
+        ),
         brewDoseG = 20.0, brewYieldG = 40.0, brewTempC = 94.0, brewPreinfuseS = 6.0, primaryName = "Old tablet",
         rev = 7,
         steamEco = true, steamTwoTap = true, fanThresholdC = 58f, waterRefillPointMm = 8f, heaterVoltage = 230,
@@ -47,6 +56,18 @@ class ConfigSnapshotGoldenTest {
             lastGrindMs = 9800, lastGrindSetting = "480",
         ),
     )
+
+    /** #671: a remote shows the hub's time to ready from the snapshot (its own
+     *  read-only core never runs the tracker), and an older hub's has none. */
+    @Test
+    fun `the hub's time to ready reaches a remote's screens`() {
+        val decoded = coreJson.decodeFromString(ConfigSnapshot.serializer(), Golden.require("config-snapshot/schema.json"))
+        val remote = MainUiState(mirror = MirroredSettings().applied(decoded, null, null)).effective()
+        kotlin.test.assertEquals(snapshot.timeToReady, remote.timeToReady)
+        kotlin.test.assertEquals("Heating · ready in ~3 min", coffee.crema.ui.timeToReadyCopy(remote.timeToReady)?.phone)
+        val older = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(timeToReady = null), null, null)).effective()
+        kotlin.test.assertNull(older.timeToReady)
+    }
 
     @Test
     fun `the fixture is what a v4 hub sends`() {

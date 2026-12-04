@@ -117,6 +117,14 @@ import coffee.crema.core.ExitMetric
 import coffee.crema.core.MachineState
 import coffee.crema.core.ModeTargets
 import coffee.crema.core.StopReason
+import coffee.crema.core.TimeToReadyView
+import coffee.crema.core.TtrCopy
+import coffee.crema.core.TtrStatus
+import coffee.crema.ui.TTR_CARD_TAG
+import coffee.crema.ui.TtrBar
+import coffee.crema.ui.heating
+import coffee.crema.ui.timeToReadyCopy
+import coffee.crema.ui.ttrTemps
 import coffee.crema.core.Roaster
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.profiles.rankProfilesForPicker
@@ -322,6 +330,9 @@ fun BrewScreen(
                             modeLabel = if (running) null else mode,
                             substate = ui.machineSubstate,
                             stateKnown = !connected || ui.machineStateName != null,
+                            // #671: while the DE1 heats after a wake, when it will be ready.
+                            ttr = ui.timeToReady,
+                            tempUnit = ui.tempUnit,
                         )
                         RatioCard(active = active, weightG = ratioWeight(ui.lastShot?.yieldG, live.scaleWeightG, running))
                     }
@@ -478,7 +489,22 @@ fun BrewScreen(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
-                        EnlargeableChart(Modifier.fillMaxSize()) { m ->
+                        // #671: at rest while the DE1 heats after a wake, the
+                        // warm-up (head temperature, projection, target).
+                        val warmup = ui.timeToReady?.takeIf {
+                            it.heating && !running && modeLabel(ui.machineStateName) == null
+                        }
+                        if (warmup != null) {
+                            LiveReadouts(vm.live) { live ->
+                                coffee.crema.ui.WarmupChart(
+                                    headC = live.headTemp,
+                                    view = warmup,
+                                    readyAtWallMs = ui.timeToReadyAtWallMs,
+                                    tempUnit = ui.tempUnit,
+                                    modifier = Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+                                )
+                            }
+                        } else EnlargeableChart(Modifier.fillMaxSize()) { m ->
                             LiveReadouts(vm.live) { live ->
                                 CanvasShotChart(
                                     samples = live.shotTelemetry,
@@ -495,7 +521,10 @@ fun BrewScreen(
             val prompts = remember(ui.appMayStart, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
             LiveReadouts(vm.live) { live ->
                 BrewFoot(
-                    machineState = ui.machineState,
+                    // #671: "Heating · ~3 min" while the DE1 heats after a wake.
+                    machineState = ui.timeToReady?.takeIf { it.heating }
+                        ?.let { timeToReadyCopy(it)?.foot?.ifEmpty { null } }
+                        ?: ui.machineState,
                     machineStateName = ui.machineStateName,
                     machineSubstate = ui.machineSubstate,
                     scaleName = ui.scaleName,
@@ -1480,7 +1509,17 @@ private fun TimerCard(
      *  idle eyebrow reads "Syncing…" rather than claiming READY over a link
      *  that hasn't answered (BrewReadiness). */
     stateKnown: Boolean = true,
+    /** The time to ready (#671). At rest, while the DE1 heats after a wake,
+     *  it replaces "Ready · Heating": its eyebrow, its readout, a 4 dp bar,
+     *  and "Warmed up in m:ss" for a minute after Ready. */
+    ttr: TimeToReadyView? = null,
+    tempUnit: String = "C",
 ) {
+    val ttrCopy = if (!running && modeLabel == null && stateKnown) timeToReadyCopy(ttr) else null
+    if (ttr != null && ttrCopy != null) {
+        TimeToReadyCard(ttr, ttrCopy, tempUnit)
+        return
+    }
     val totalSec = elapsedMs / 1000.0
     val mm = (totalSec / 60).toInt()
     val ss = (totalSec % 60).toInt()
@@ -1520,6 +1559,43 @@ private fun TimerCard(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.alignByBaseline(),
                 )
+            }
+        }
+    }
+}
+
+/** [TimerCard] while the DE1 heats after a wake, and for a minute after Ready (#671). */
+@Composable
+private fun TimeToReadyCard(ttr: TimeToReadyView, copy: TtrCopy, tempUnit: String) {
+    CremaCard(Modifier.fillMaxWidth().testTag(TTR_CARD_TAG)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().height(86.dp).padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Eyebrow(copy.eyebrow)
+            // The value, else the temperatures ("Heating" with no estimate),
+            // else the word itself ("Almost ready", "Ready").
+            val readout = copy.value.ifEmpty {
+                (if (copy.showTemps) ttrTemps(ttr, tempUnit) else null) ?: ""
+            }
+            if (readout.isNotEmpty()) {
+                Text(
+                    readout,
+                    style = CremaTheme.readout.readoutMd.copy(fontSize = 34.sp, lineHeight = 38.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+            val progress = ttr.progress
+            when {
+                copy.warmed.isNotEmpty() -> Text(
+                    copy.warmed,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                progress != null && (copy.hasEta || ttr.status == TtrStatus.AlmostReady) ->
+                    TtrBar(progress, Modifier.padding(top = 6.dp))
             }
         }
     }

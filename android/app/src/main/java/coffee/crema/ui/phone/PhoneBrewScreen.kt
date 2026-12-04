@@ -58,6 +58,10 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.MachineState
 import coffee.crema.ui.BrewReadiness
 import coffee.crema.ui.brewReadiness
+import coffee.crema.ui.HeatingAmber
+import coffee.crema.ui.PhoneTtrExtras
+import coffee.crema.ui.phoneHeatingBadge
+import coffee.crema.ui.offersReadyNotify
 import coffee.crema.core.ModeTargets
 import coffee.crema.core.Pump
 import coffee.crema.core.StopReason
@@ -262,6 +266,7 @@ fun PhoneBrewScreen(
                     live = vm.live,
                     status = status,
                     onOpenMaintenance = { onNav("settings") },
+                    onRequestReady = vm::requestReadyNotification,
                     onDismissStatus = {
                         when (status) {
                             is BrewStatus.StartBlocked -> vm.dismissShotStartError()
@@ -1193,6 +1198,8 @@ private fun RestingBody(
     status: BrewStatus? = null,
     onOpenMaintenance: () -> Unit = {},
     onDismissStatus: () -> Unit = {},
+    /** A remote's "Tell me when ready" (#671). */
+    onRequestReady: () -> Unit = {},
 ) {
     val tel = CremaTheme.telemetry
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1204,11 +1211,14 @@ private fun RestingBody(
             ) {
                 // Badge + group temp. "Ready" needs a state the DE1 actually
                 // reported — a link with none yet is syncing (BrewReadiness).
-                val (badge, badgeColor) = when (brewReadiness(connected, ui.machineStateName, ui.machineSubstate)) {
+                val readiness = brewReadiness(connected, ui.machineStateName, ui.machineSubstate)
+                // #671: the time to ready (the hub's on a remote), in the core's words.
+                val ttr = ui.timeToReady?.takeIf { connected }
+                val (badge, badgeColor) = when (readiness) {
                     BrewReadiness.NOT_CONNECTED -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
                     BrewReadiness.SYNCING -> "Syncing with the DE1…" to MaterialTheme.colorScheme.onSurfaceVariant
                     BrewReadiness.ASLEEP -> "Asleep — tap Coffee to wake" to MaterialTheme.colorScheme.onSurfaceVariant
-                    BrewReadiness.HEATING -> "Heating…" to Color(0xFFDBA764)
+                    BrewReadiness.HEATING -> phoneHeatingBadge(ttr) to HeatingAmber
                     BrewReadiness.READY -> "Ready to brew" to tel.success
                 }
                 Row(
@@ -1243,6 +1253,15 @@ private fun RestingBody(
                         )
                     }
                 }
+                // #671: the warm-up bar, "Warmed up in 0:33", and on a remote
+                // "Tell me when ready".
+                PhoneTtrExtras(
+                    ttr = ttr,
+                    heating = readiness == BrewReadiness.HEATING,
+                    remote = ui.offersReadyNotify,
+                    requested = ui.readyNotifyRequested,
+                    onRequestReady = onRequestReady,
+                )
                 // Another hub holds the machine: say how to get it here.
                 if (!connected) HubHoldsMachineNotice(ui, onConnectThrough = onConnectThrough)
                 // Target line: dose → yield, ratio.

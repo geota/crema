@@ -862,6 +862,10 @@ class MainActivity : ComponentActivity() {
                     SaverOverlay(
                         lastShotAtMs = ui.lastShot?.completedAtMs,
                         onWake = viewModel::dismissSaver,
+                        // #671: "ready about 7:42" while the DE1 heats after a wake.
+                        readyAtWallMs = ui.timeToReadyAtWallMs.takeIf {
+                            coffee.crema.ui.timeToReadyCopy(ui.timeToReady)?.hasEta == true
+                        },
                     )
                 }
                 }

@@ -43,6 +43,9 @@
         tools:targetApi="37" />
     <!-- The Visualizer retry queue drains when a network comes back (F17). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Time to ready (#671): a remote's one "Ready to brew" notification,
+         asked on the first tap of "Tell me when ready" (Android 13+). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Guided-brew cue vibration (issue #10): a normal permission, no prompt. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
