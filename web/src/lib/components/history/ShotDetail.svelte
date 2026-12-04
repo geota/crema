@@ -108,7 +108,8 @@
 	import { loadProfile } from '#lib/brew/load-verdict.js';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import { FlowCalMachine } from '#lib/core/crema-core.js';
-	import { percent, times } from '#lib/flow-cal/copy.js';
+	import { percent, shotLineSuffix, times } from '#lib/flow-cal/copy.js';
+	import type { ShotNote } from '#lib/core/crema-core.js';
 
 	let {
 		shot: shotProp,
@@ -502,6 +503,25 @@
 	const flowProfileId = $derived(
 		flowCal.view?.machine === FlowCalMachine.Ready ? (full?.profileId ?? null) : null
 	);
+	/** The ledger's note on this shot (§9.6.6), read once per shot. */
+	let flowNote = $state<ShotNote | null>(null);
+	$effect(() => {
+		const id = full?.id;
+		let live = true;
+		flowNote = null;
+		if (id) void flowCal.shotNote(id).then((n) => live && (flowNote = n));
+		return () => {
+			live = false;
+		};
+	});
+	/** The flow line with what calibration made of the shot. */
+	const flowLineFull = $derived.by(() => {
+		if (!flowLine) return null;
+		const id = flowProfileId;
+		const p = id ? flowCal.view?.profiles.find((x) => x.profileId === id) : undefined;
+		const name = id ? (getProfileStore().get(id)?.name ?? 'this profile') : '';
+		return flowLine + shotLineSuffix(flowNote, p?.mode ?? null, name);
+	});
 	/** The suggestion card this shot carries (§9.6.6), if any. */
 	const flowCard = $derived.by(() => {
 		const id = full?.id;
@@ -998,10 +1018,10 @@
 	{#if flowProfileId}
 		{@const id = flowProfileId}
 		<button type="button" class="{cls} fc-line-link" data-testid="flow-multiplier" onclick={() => flowCal.open(id)}
-			>{flowLine}</button
+			>{flowLineFull}</button
 		>
 	{:else}
-		<p class={cls} data-testid="flow-multiplier">{flowLine}</p>
+		<p class={cls} data-testid="flow-multiplier">{flowLineFull}</p>
 	{/if}
 	{#if flowCard}
 		{@const card = flowCard}

@@ -9,7 +9,7 @@
  * profile lives here too, so the Brew chip, Settings and shot detail open the
  * one sheet.
  */
-import type { CoreOutput, Event, FlowCalView } from '#lib/core/crema-core.js';
+import type { CoreOutput, Event, FlowCalView, ShotNote } from '#lib/core/crema-core.js';
 import { FlowCalMode, FlowCalSource } from '#lib/core/crema-core.js';
 import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
@@ -34,6 +34,7 @@ export interface FlowCalCore extends FlowCalibrationCore {
 	flowCalResolveAttention(keep: boolean, nowMs: number): Promise<CoreOutput>;
 	flowCalDismissSuggestion(profileId: string): Promise<CoreOutput>;
 	flowCalTryAgain(): Promise<CoreOutput>;
+	flowCalShotNote(shotId: string): Promise<ShotNote | null>;
 }
 
 /** What the store needs from the app. */
@@ -210,6 +211,15 @@ export class FlowCalStore {
 	/** Hide `profileId`'s suggestion card. */
 	async dismissSuggestion(profileId: string): Promise<void> {
 		await this.run((core) => core.flowCalDismissSuggestion(profileId));
+	}
+
+	/** What the ledger says about a stored shot (read-only). */
+	async shotNote(shotId: string): Promise<ShotNote | null> {
+		try {
+			return (await this.host?.core.flowCalShotNote(shotId)) ?? null;
+		} catch {
+			return null;
+		}
 	}
 
 	/** Try a write that didn't take again. */
