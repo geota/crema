@@ -59,6 +59,11 @@
 	import StSectionHead from '../StSectionHead.svelte';
 	import StGroup from '../StGroup.svelte';
 	import StRow from '../StRow.svelte';
+	import FlowCalSettings from '../../flow-cal/FlowCalSettings.svelte';
+	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
+	import { FlowCalMode } from '#lib/core/crema-core.js';
+	import { times as flowTimes } from '#lib/flow-cal/copy.js';
+	import { getProfileStore } from '#lib/profiles/index.js';
 	import {
 		getSettingsStore,
 		unitLabel,
@@ -282,13 +287,29 @@
 	// writes `1.000` (the firmware has no per-register factory-reset wire
 	// packet).
 
-	const FLOW_MIN = 0.35;
-	const FLOW_MAX = 2.0;
+	const flowCal = getFlowCalStore();
+	/** The core's range for the machine default: 0.35 to the firmware cap. */
+	const FLOW_MIN = $derived((flowCal.view?.defaultMin ?? 350) / 1000);
+	const FLOW_MAX = $derived((flowCal.view?.cap ?? 2000) / 1000);
+	/**
+	 * On a managed machine the row edits the machine default, which the
+	 * register holds only while the active profile uses it.
+	 */
+	const flowManaged = $derived(flowCal.view?.managed === true);
+	/** The active profile's own value, when it has one (the confirm says so). */
+	const flowOwnValue = $derived.by(() => {
+		const v = flowCal.view;
+		const p = v?.profiles.find((x) => x.profileId === v.activeProfileId);
+		if (!v?.managed || !p || p.mode === FlowCalMode.Default || p.mode === FlowCalMode.Ineligible) return null;
+		return p;
+	});
 	const FLOW_STEP = 0.01;
 	const FLOW_DEFAULT = 1.0;
 
 	/** Raw value from the MMR read, or `null` if not yet read. */
-	const flowMultiplierRaw = $derived(machine.calibrationFlowMultiplier);
+	const flowMultiplierRaw = $derived(
+		flowManaged ? (flowCal.view?.machineDefault ?? null) : machine.calibrationFlowMultiplier
+	);
 	/** Human multiplier (raw / 1000), or `null` until the first read lands. */
 	const flowMultiplier = $derived<number | null>(
 		flowMultiplierRaw != null && Number.isFinite(flowMultiplierRaw)
@@ -376,7 +397,7 @@
 		if (flowEditing == null || !app || !connected || !flowTypedMatches) return;
 		flowApplying = true;
 		try {
-			await app.setCalibrationFlowMultiplier(flowTargetValue);
+			await flowCal.setMachineDefault(flowTargetValue);
 			// Read back so the snapshot's `de1MachineInfo` reflects the
 			// firmware's accepted value; the row's "Current" label re-renders
 			// from the live read, giving the user visible confirmation.
@@ -495,9 +516,32 @@
 	</StRow>
 
 	<StRow
-		title="Flow"
+		title="Last read"
 		needsConnection={!connected}
-		sub="Calibrate when an external scale disagrees with the DE1's estimate."
+		sub="When the calibration values above were last refreshed from the DE1."
+	>
+		{#snippet control()}
+			<div class="cal-refresh">
+				<span class="cal-refresh-label">{lastRefreshedLabel}</span>
+				<button
+					type="button"
+					class="st-btn st-btn-secondary"
+					onclick={refresh}
+					disabled={!connected}
+				>
+					Refresh
+				</button>
+			</div>
+		{/snippet}
+	</StRow>
+</StGroup>
+
+<FlowCalSettings {connected} scaleConnected={snapshot.scaleState === 'ready'}>
+	{#snippet machineDefault()}
+	<StRow
+		title="Machine default"
+		needsConnection={!connected}
+		sub="The multiplier for profiles without their own value."
 	>
 		{#snippet control()}
 			<div class="cal-control">
@@ -537,35 +581,16 @@
 						class="st-btn st-btn-danger"
 						onclick={openFlowReset}
 						disabled={!connected || flowAtDefault}
-						title={flowAtDefault ? 'Already at the default (1.000)' : undefined}
+						title={flowAtDefault ? 'Already at ×1.00' : undefined}
 					>
-						Reset to factory
+						Reset to ×1.00
 					</button>
 				</div>
 			</div>
 		{/snippet}
 	</StRow>
-
-	<StRow
-		title="Last read"
-		needsConnection={!connected}
-		sub="When the calibration values above were last refreshed from the DE1."
-	>
-		{#snippet control()}
-			<div class="cal-refresh">
-				<span class="cal-refresh-label">{lastRefreshedLabel}</span>
-				<button
-					type="button"
-					class="st-btn st-btn-secondary"
-					onclick={refresh}
-					disabled={!connected}
-				>
-					Refresh
-				</button>
-			</div>
-		{/snippet}
-	</StRow>
-</StGroup>
+	{/snippet}
+</FlowCalSettings>
 
 {#if editing != null}
 	{@const target = editing.target}
@@ -742,19 +767,26 @@
 				<div class="t-eyebrow">
 					{flowEditing === 'apply' ? 'Apply calibration' : 'Reset calibration'}
 				</div>
-				<h2 id="cal-flow-modal-title">flow multiplier</h2>
+				<h2 id="cal-flow-modal-title">machine default</h2>
 			</div>
+
+			{#if flowOwnValue}
+				<p class="cal-flow-own" data-testid="flow-cal-own-value">
+					{getProfileStore().get(flowOwnValue.profileId)?.name ?? 'The active profile'} uses its own value
+					({flowTimes(flowOwnValue.value)}). This applies to profiles without one.
+				</p>
+			{/if}
 
 			<div class="cal-modal-warn" role="alert">
 				<WarningOctagonIcon aria-hidden="true" />
 				<span>
 					{#if flowEditing === 'apply'}
-						This changes how the DE1 estimates dispensed mass from its
-						flow-meter on every shot. Verify the new value matches what
-						an external scale shows before proceeding.
+						This changes how the DE1 estimates the water it pours on
+						every shot that uses the machine default. Verify the new
+						value against an external scale before proceeding.
 					{:else}
-						This restores the DE1's flow-calibration multiplier to the
-						no-correction default (1.000). Any prior calibration is
+						This sets the machine default back to ×1.00, the
+						no-correction value. Any prior calibration is
 						overwritten.
 					{/if}
 				</span>
@@ -900,6 +932,11 @@
 	}
 	/* ---- Modal ---------------------------------------------------------- */
 
+	.cal-flow-own {
+		margin: 0;
+		font-size: 13px;
+		color: var(--fg-2);
+	}
 	.cal-modal-scrim {
 		position: fixed;
 		inset: 0;

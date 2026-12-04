@@ -43,6 +43,7 @@
 	import { showsPhoneTabs } from '#lib/shell/nav-items.js';
 	import { page } from '$app/state';
 	import ToastHost from '#lib/components/shared/ToastHost.svelte';
+	import FlowCalSheet from '#lib/components/flow-cal/FlowCalSheet.svelte';
 	import ScaleButtonPill from '#lib/components/scale/ScaleButtonPill.svelte';
 	import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 	import ConfirmDialog from '#lib/components/shared/ConfirmDialog.svelte';
@@ -377,6 +378,9 @@
 	     confirm/alert/prompt. Single instances, driven by the shared stores. -->
 	<ConfirmDialog />
 	<ToastHost overTabBar={tabBar} />
+	<!-- The profile flow sheet (#674): opened from Settings, the Brew chip
+	     and shot detail. -->
+	<FlowCalSheet />
 	<!-- What a press of the scale's own button did (scale-buttons.md). -->
 	<ScaleButtonPill />
 	<!-- The firmware-update flow (alpha) — app-wide so a running flash or its
