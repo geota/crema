@@ -44,6 +44,20 @@ pub struct RetentionView {
     /// The button works here (not on a remote, a machine Crema doesn't
     /// identify, or with no ledger).
     pub button_enabled: bool,
+    /// The toast after "Use defaults", with Undo ("Learn again").
+    pub use_defaults_toast: String,
+}
+
+/// What a stored shot's estimate line adds for its model (#675, §9.6.8):
+/// " · learned from 12 weighed shots" when a learned retention made it, else
+/// nothing ("≈ 36 g est." as before).
+#[must_use]
+pub fn retention_shot_suffix(estimate_model_shots: Option<u32>) -> String {
+    match estimate_model_shots {
+        Some(1) => " · learned from 1 weighed shot".to_owned(),
+        Some(n) if n > 0 => format!(" · learned from {n} weighed shots"),
+        _ => String::new(),
+    }
 }
 
 impl CremaCore {
@@ -151,6 +165,7 @@ impl CremaCore {
             }
             .to_owned(),
             button_enabled: serial.is_some(),
+            use_defaults_toast: "The weight estimate uses standard values again.".to_owned(),
         }
     }
 

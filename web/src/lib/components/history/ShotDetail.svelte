@@ -498,6 +498,18 @@
 	/** The flow multiplier the shot ran with (#673), on shots that recorded it. */
 	const flowLine = $derived(full ? flowMultiplierLine(full) : null);
 	const flowCal = getFlowCalStore();
+	/** " · learned from 12 weighed shots" when a learned retention made the
+	 *  estimate (#675), from the core. */
+	let estimateSuffix = $state('');
+	$effect(() => {
+		const n = full?.estimateModelShots ?? shot.estimateModelShots ?? null;
+		let live = true;
+		estimateSuffix = '';
+		if (n != null) void flowCal.estimateSuffix(n).then((s) => live && (estimateSuffix = s));
+		return () => {
+			live = false;
+		};
+	});
 	/** The shot's profile, when flow calibration can open its sheet (#674). */
 	const flowProfileId = $derived(
 		flowCal.view?.machine === FlowCalMachine.Ready ? (full?.profileId ?? null) : null
@@ -576,7 +588,7 @@
 		}
 		const parts: string[] = [`${(shot.record.duration / 1000).toFixed(0)} s`];
 		if (yieldOut != null) parts.push(`${yieldM.value} ${yieldM.unit}`, ratioLabel(shot));
-		else if (estimateM) parts.push(`≈ ${estimateM.value} ${estimateM.unit} est.`);
+		else if (estimateM) parts.push(`≈ ${estimateM.value} ${estimateM.unit} est.${estimateSuffix}`);
 		return parts.join(' · ');
 	});
 	const beanTitle = $derived.by(() => {
@@ -1378,6 +1390,12 @@
 						<span class="pshot-tile-l">{estimateM ? 'Yield est.' : 'Yield'}</span>
 					</div>
 				</div>
+				{#if estimateM && estimateSuffix}
+					<!-- The learned retention behind the estimate (#675). -->
+					<p class="pshot-more" data-testid="estimate-model">
+						≈ {estimateM.value} {estimateM.unit} est.{estimateSuffix}
+					</p>
+				{/if}
 				<!-- Figures the wide strip shows and Android's four tiles don't. -->
 				<p class="pshot-more">
 					Peak weight {peakWeightM.value} {peakWeightM.unit} · Ratio {ratioLabel(shot)} · {sampleCountOf(shot) ?? '—'} samples

@@ -3,6 +3,7 @@ package coffee.crema.ui
 import coffee.crema.core.FlowCalProfileView
 import coffee.crema.core.FlowCalShotLine
 import coffee.crema.core.FlowCalView
+import coffee.crema.core.RetentionView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +42,10 @@ internal class FlowCalController(
         fun flowCalDismissSuggestion(profileId: String): String
         fun flowCalTryAgain(): String
         fun flowCalShotLineJson(shotId: String, profileId: String?): String
+        fun retentionViewJson(): String
+        fun retentionUseDefaults(): String
+        fun retentionLearnAgain(): String
+        fun retentionShotSuffix(estimateModelShots: UInt?): String
     }
 
     /** A confirm the UI shows. */
@@ -59,8 +64,9 @@ internal class FlowCalController(
         }
     }
 
-    /** An Undo snackbar: [profileId] null undoes the machine default. */
-    data class UndoOffer(val seq: Long, val message: String, val profileId: String?)
+    /** An Undo snackbar: [profileId] null undoes the machine default;
+     *  [learnAgain] undoes "Use defaults" on the weight estimate (#675). */
+    data class UndoOffer(val seq: Long, val message: String, val profileId: String?, val learnAgain: Boolean = false)
 
     data class Ui(
         val view: FlowCalView? = null,
@@ -68,6 +74,8 @@ internal class FlowCalController(
         val sheet: String? = null,
         val confirm: Confirm? = null,
         val undo: UndoOffer? = null,
+        /** The weight estimate's model row (#675). */
+        val retention: RetentionView? = null,
     )
 
     private val _ui = MutableStateFlow(Ui())
@@ -89,7 +97,10 @@ internal class FlowCalController(
                 return
             }
         val before = _ui.value.view
-        _ui.update { it.copy(view = view) }
+        val retention = runCatching { json.decodeFromString(RetentionView.serializer(), core.retentionViewJson()) }
+            .onFailure { log("Weight estimate view failed: ${it.message}") }
+            .getOrNull()
+        _ui.update { it.copy(view = view, retention = retention ?: it.retention) }
         announceAutoChanges(before, view)
     }
 
@@ -195,6 +206,40 @@ internal class FlowCalController(
 
     override fun tryAgain() {
         run("Flow calibration try again") { core.flowCalTryAgain() }
+    }
+
+    /** Run a weight-estimate action when its button works, deliver, refresh. */
+    private fun runRetention(label: String, action: () -> String): Boolean {
+        if (_ui.value.retention?.buttonEnabled != true) return false
+        val raw = runCatching(action).getOrElse {
+            log("$label failed: ${it.message}")
+            return false
+        }
+        deliver(raw)
+        refresh()
+        return true
+    }
+
+    /** "Use defaults" (#675): the standard values, and no learning until
+     *  Learn again; the snackbar's Undo learns again. */
+    fun useRetentionDefaults() {
+        val toast = _ui.value.retention?.useDefaultsToast
+        if (runRetention("Weight estimate use defaults") { core.retentionUseDefaults() } && toast != null) {
+            seq += 1
+            _ui.update { it.copy(undo = UndoOffer(seq, toast, null, learnAgain = true)) }
+        }
+    }
+
+    /** "Learn again" (#675), and Undo of "Use defaults". */
+    fun learnRetentionAgain() {
+        runRetention("Weight estimate learn again") { core.retentionLearnAgain() }
+    }
+
+    /** What a stored shot's estimate adds for its model (#675):
+     *  " · learned from 12 weighed shots", or empty. */
+    fun estimateSuffix(estimateModelShots: Int?): String {
+        val n = estimateModelShots?.takeIf { it > 0 } ?: return ""
+        return runCatching { core.retentionShotSuffix(n.toUInt()) }.getOrDefault("")
     }
 
     /** What the shot line adds for a stored shot (read-only), names filled. */

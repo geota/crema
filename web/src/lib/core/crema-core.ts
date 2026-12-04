@@ -7460,6 +7460,8 @@ export interface RetentionView {
 	 * identify, or with no ledger).
 	 */
 	buttonEnabled: boolean;
+	/** The toast after "Use defaults", with Undo ("Learn again"). */
+	useDefaultsToast: string;
 }
 
 /**

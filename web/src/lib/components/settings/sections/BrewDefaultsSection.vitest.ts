@@ -5,10 +5,12 @@
  * profile eco mode never ran.
  */
 
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { getSettingsStore } from '#lib/settings/index.js';
+import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
+import { FlowCalMachine, type RetentionView } from '#lib/core/crema-core.js';
 import BrewDefaultsSection from './BrewDefaultsSection.svelte';
 
 describe('BrewDefaultsSection steam eco text', () => {
@@ -46,5 +48,118 @@ describe('BrewDefaultsSection steam eco text', () => {
 		);
 		getSettingsStore().set('tempUnit', 'F');
 		expect(ecoSub()).toContain('idles at 277 °F to save power');
+	});
+});
+
+/**
+ * The "Weight estimate model" row (#675, spec §9.6.8) sits below "Stop on
+ * estimated weight without a scale" and shows the core's words and button
+ * for each state; the button runs Use defaults, or Learn again after it.
+ */
+describe('BrewDefaultsSection weight estimate model row', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	beforeAll(async () => {
+		await initTestWasm();
+	});
+
+	afterEach(() => {
+		if (component) unmount(component);
+		component = null;
+		document.body.innerHTML = '';
+		getFlowCalStore().retention = null;
+	});
+
+	function view(over: Partial<RetentionView>): RetentionView {
+		return {
+			machine: FlowCalMachine.Ready,
+			useDefaults: false,
+			fit: { baseG: 6, shots: 0, adopted: false },
+			baseInUseG: 6,
+			row: 'Using standard values. Weigh 8 or more shots with a scale to learn this machine\'s.',
+			button: 'Use defaults',
+			buttonEnabled: true,
+			useDefaultsToast: 'The weight estimate uses standard values again.',
+			...over
+		};
+	}
+
+	function row(): { titles: string[]; sub: string; button: HTMLButtonElement | null } {
+		const target = document.body.appendChild(document.createElement('div'));
+		component = mount(BrewDefaultsSection, { target });
+		flushSync();
+		const rows = [...target.querySelectorAll('.st-row')];
+		const titles = rows.map((r) => r.querySelector('.st-row-title')?.textContent?.trim() ?? '');
+		const el = rows.find(
+			(r) => r.querySelector('.st-row-title')?.textContent?.trim() === 'Weight estimate model'
+		);
+		return {
+			titles,
+			sub: el?.querySelector('.st-row-sub')?.textContent?.trim() ?? '',
+			button: el?.querySelector<HTMLButtonElement>('[data-testid="retention-button"]') ?? null
+		};
+	}
+
+	it('sits below the estimate switch and renders each state', () => {
+		const states: [Partial<RetentionView>, string, string, boolean][] = [
+			[{}, "Using standard values. Weigh 8 or more shots with a scale to learn this machine's.", 'Use defaults', true],
+			[
+				{ row: 'Learned from 12 weighed shots: the puck and group hold 0.95 g per g of dose + 9.1 g.' },
+				'Learned from 12 weighed shots: the puck and group hold 0.95 g per g of dose + 9.1 g.',
+				'Use defaults',
+				true
+			],
+			[
+				{ row: 'Standard values are still more accurate on your shots.' },
+				'Standard values are still more accurate on your shots.',
+				'Use defaults',
+				true
+			],
+			[
+				{ useDefaults: true, button: 'Learn again', row: 'Using standard values: the puck and group hold 0.95 g per g of dose + 6 g.' },
+				'Using standard values: the puck and group hold 0.95 g per g of dose + 6 g.',
+				'Learn again',
+				true
+			],
+			[
+				{ machine: FlowCalMachine.Remote, buttonEnabled: false, row: 'Change on the hub.' },
+				'Change on the hub.',
+				'Use defaults',
+				false
+			]
+		];
+		for (const [over, sub, button, enabled] of states) {
+			getFlowCalStore().retention = view(over);
+			const r = row();
+			const at = r.titles.indexOf('Weight estimate model');
+			expect(r.titles[at - 1]).toBe('Stop on estimated weight without a scale');
+			expect(r.sub).toBe(sub);
+			expect(r.button?.textContent?.trim()).toBe(button);
+			expect(r.button?.disabled).toBe(!enabled);
+			unmount(component!);
+			component = null;
+			document.body.innerHTML = '';
+		}
+	});
+
+	it('runs Use defaults, or Learn again after it', () => {
+		const store = getFlowCalStore();
+		const use = vi.spyOn(store, 'useRetentionDefaults').mockResolvedValue();
+		const again = vi.spyOn(store, 'learnRetentionAgain').mockResolvedValue();
+		store.retention = view({});
+		row().button?.click();
+		expect(use).toHaveBeenCalledTimes(1);
+		unmount(component!);
+		component = null;
+		document.body.innerHTML = '';
+		store.retention = view({ useDefaults: true, button: 'Learn again' });
+		row().button?.click();
+		expect(again).toHaveBeenCalledTimes(1);
+		use.mockRestore();
+		again.mockRestore();
+	});
+
+	it('is hidden before the core has a view', () => {
+		expect(row().titles).not.toContain('Weight estimate model');
 	});
 });

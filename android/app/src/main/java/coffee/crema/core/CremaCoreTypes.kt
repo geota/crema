@@ -7724,7 +7724,9 @@ data class RetentionView (
 	val button: String,
 	/// The button works here (not on a remote, a machine Crema doesn't
 	/// identify, or with no ledger).
-	val buttonEnabled: Boolean
+	val buttonEnabled: Boolean,
+	/// The toast after "Use defaults", with Undo ("Learn again").
+	val useDefaultsToast: String
 )
 
 /// What deleting a roaster does (web `RoasterDeleteSplit` + the store's

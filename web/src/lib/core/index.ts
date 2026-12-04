@@ -30,7 +30,7 @@ import type {
 	TimedSample
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
-import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine } from './crema-core';
+import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type { CupChanges, ProfileSyncOutput, ProfileSyncStatus, StartShotResult } from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
@@ -1055,6 +1055,15 @@ export interface CremaCore {
 	/** What the shot line adds for a stored shot of a profile (read-only);
 	 *  may hold `{name:ID}`. */
 	flowCalShotLine(shotId: string, profileId: string | null): Promise<string>;
+	/** The "Weight estimate model" row of the connected DE1 (#675). */
+	retentionView(): Promise<RetentionView>;
+	/** "Use defaults" on the weight estimate's learned retention (#675). */
+	retentionUseDefaults(): Promise<CoreOutput>;
+	/** "Learn again", and Undo of "Use defaults" (#675). */
+	retentionLearnAgain(): Promise<CoreOutput>;
+	/** What a stored shot's estimate line adds for its model (#675):
+	 *  " · learned from 12 weighed shots", or empty. */
+	retentionShotSuffix(estimateModelShots: number | null): Promise<string>;
 	/** Set the hot-water phase-1 flow rate, ml/s (scaled `int(10 × rate)` on the wire). MMR `0x803810`, 4-byte LE. */
 	setPhase1FlowRate(mlPerS: number): Promise<CoreOutput>;
 	/** Set the hot-water phase-2 flow rate, ml/s (scaled `int(10 × rate)` on the wire). MMR `0x803814`, 4-byte LE. */
@@ -1776,6 +1785,18 @@ async function createCore(): Promise<CremaCore> {
 		async flowCalShotLine(shotId, profileId) {
 			const line = JSON.parse(bridge.flow_cal_shot_line_json(shotId, profileId ?? undefined)) as FlowCalShotLine;
 			return line.suffix;
+		},
+		async retentionView() {
+			return JSON.parse(bridge.retention_view_json()) as RetentionView;
+		},
+		async retentionUseDefaults() {
+			return parseOutput(bridge.retention_use_defaults());
+		},
+		async retentionLearnAgain() {
+			return parseOutput(bridge.retention_learn_again());
+		},
+		async retentionShotSuffix(estimateModelShots) {
+			return bridge.retention_shot_suffix(estimateModelShots ?? undefined);
 		},
 		async setPhase1FlowRate(mlPerS) {
 			return parseOutput(bridge.set_phase_1_flow_rate(mlPerS));

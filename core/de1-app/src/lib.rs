@@ -110,7 +110,7 @@ pub use machine_requests::{
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
-pub use retention::RetentionView;
+pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
     FLOW_ENTRY_TIMEOUT, StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal,

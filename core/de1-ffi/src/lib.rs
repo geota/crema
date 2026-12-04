@@ -4860,6 +4860,12 @@ impl CremaBridge {
         self.core().retention_view_json()
     }
 
+    /// What a stored shot's estimate line adds for the model that made it
+    /// (#675): " · learned from 12 weighed shots", or empty.
+    pub fn retention_shot_suffix(&self, estimate_model_shots: Option<u32>) -> String {
+        de1_app::retention_shot_suffix(estimate_model_shots)
+    }
+
     /// "Use defaults" on the weight estimate's learned retention (#675).
     /// Returns a JSON-encoded [`CoreOutput`].
     pub fn retention_use_defaults(&self) -> String {
