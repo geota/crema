@@ -116,7 +116,7 @@ object MachineCommandCodec {
         is MachineCommand.SetQc -> RelayCommand.SetQc(field.toCore(), value)
         is MachineCommand.SetGrind -> RelayCommand.SetGrind(grind.wellFormed())
         is MachineCommand.AdjustBrew -> RelayCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf)
-        MachineCommand.ResetBrew -> RelayCommand.ResetBrew
+        is MachineCommand.ResetBrew -> RelayCommand.ResetBrew(field?.toRelay())
         is MachineCommand.QuickSave -> RelayCommand.QuickSave(copyName?.wellFormed(), asNew)
     }
 
@@ -141,8 +141,24 @@ object MachineCommandCodec {
         is RelayCommand.SetQc -> MachineCommand.SetQc(field.toQcField(), value)
         is RelayCommand.SetGrind -> MachineCommand.SetGrind(grind)
         is RelayCommand.AdjustBrew -> MachineCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf)
-        RelayCommand.ResetBrew -> MachineCommand.ResetBrew
+        is RelayCommand.ResetBrew -> MachineCommand.ResetBrew(field?.toCup())
         is RelayCommand.QuickSave -> MachineCommand.QuickSave(copyName, asNew)
+    }
+
+    private fun coffee.crema.core.CupField.toRelay(): coffee.crema.core.RelayCupField = when (this) {
+        coffee.crema.core.CupField.Dose -> coffee.crema.core.RelayCupField.DOSE
+        coffee.crema.core.CupField.Yield -> coffee.crema.core.RelayCupField.YIELD
+        coffee.crema.core.CupField.Ratio -> coffee.crema.core.RelayCupField.RATIO
+        coffee.crema.core.CupField.BrewTemp -> coffee.crema.core.RelayCupField.BREW_TEMP
+        coffee.crema.core.CupField.Preinf -> coffee.crema.core.RelayCupField.PREINF
+    }
+
+    private fun coffee.crema.core.RelayCupField.toCup(): coffee.crema.core.CupField = when (this) {
+        coffee.crema.core.RelayCupField.DOSE -> coffee.crema.core.CupField.Dose
+        coffee.crema.core.RelayCupField.YIELD -> coffee.crema.core.CupField.Yield
+        coffee.crema.core.RelayCupField.RATIO -> coffee.crema.core.CupField.Ratio
+        coffee.crema.core.RelayCupField.BREW_TEMP -> coffee.crema.core.CupField.BrewTemp
+        coffee.crema.core.RelayCupField.PREINF -> coffee.crema.core.CupField.Preinf
     }
 
     private fun QcField.toCore(): RelayQcField = when (this) {

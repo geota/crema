@@ -78,8 +78,10 @@ describe('Quick Controls Save on the dashboard', () => {
 		document.body.innerHTML = '';
 	});
 
+	let fake: ReturnType<typeof fakeCupApp> | null = null;
 	async function render(): Promise<HTMLElement> {
-		const app = fakeCupApp({ state: getCremaUiState() }) as unknown as CremaApp;
+		fake = fakeCupApp({ state: getCremaUiState() });
+		const app = fake as unknown as CremaApp;
 		const target = document.body.appendChild(document.createElement('div'));
 		component = mount(WithAppContext, {
 			target,
@@ -141,6 +143,37 @@ describe('Quick Controls Save on the dashboard', () => {
 		expect(getActiveDialog(), 'no name prompt for a grind').toBeNull();
 		expect(savedGrind()).toBe('4.4');
 		expect(getBeanStore().getBean('bean:a')!.grinderSetting, 'the old field is never written').toBe('');
+		// The grind alone saved no cup: the core isn't told (#751 review).
+		expect(fake!.cupSaved).not.toHaveBeenCalled();
+	});
+
+	it('an in-place Save tells the core what it wrote, and its Undo passes the profile it put back', async () => {
+		const profiles = getProfileStore();
+		await profiles.ensureLoaded();
+		const base = profiles.all.find((p) => p.source === 'builtin' && p.dose !== 20)!;
+		const mine: CremaProfile = { ...base, id: 'mine-undo', name: 'Mine', source: 'custom', pinned: false };
+		profiles.save(mine);
+		profiles.setActive(mine.id);
+		activeBag('4.2');
+		const root = sheet(await render());
+		root.querySelector<HTMLButtonElement>('.qchip[aria-label^="20"]')!.click();
+		flushSync();
+		await tick();
+		click(root, 'Save');
+		for (let i = 0; i < 20 && fake!.cupSaved.mock.calls.length === 0; i++) await tick();
+		expect(fake!.cupSaved).toHaveBeenCalledTimes(1);
+		const written = (fake!.cupSaved.mock.calls[0] as unknown[])[0] as CremaProfile;
+		expect(written.id).toBe(mine.id);
+		expect(written.dose).toBe(20);
+		for (let i = 0; i < 20 && !getToasts().some((t) => t.action?.label === 'Undo'); i++) await tick();
+		const toast = getToasts().find((t) => t.action?.label === 'Undo');
+		expect(toast, JSON.stringify(getToasts().map((t) => [t.message, t.action?.label]))).toBeDefined();
+		toast!.action!.run();
+		for (let i = 0; i < 20 && fake!.undoCupEnd.mock.calls.length === 0; i++) await tick();
+		const restored = (fake!.undoCupEnd.mock.calls[0] as unknown[])[0] as CremaProfile;
+		expect(restored.id, 'the profile put back').toBe(mine.id);
+		expect(restored.dose).toBe(mine.dose);
+		profiles.delete(mine.id);
 	});
 
 	it('an unsaved dial survives a shot debit (REVIEW-497 M1)', async () => {

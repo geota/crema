@@ -207,6 +207,9 @@ class LibraryController(
     /** A Save wrote this cup to the profile in [String] (its JSON): the core
      *  ends the cup and takes that profile in one step (#662). */
     private val cupSaved: (String?) -> Unit = {},
+    /** This cup as the core holds it now, after any queued cup change (the
+     *  device holding the machine; `null` on a remote): what Save writes. */
+    private val resolvedCupNow: () -> coffee.crema.core.ResolvedCup? = { null },
     /** Restore what the last cup end cleared (a Save's Undo), with the
      *  profile body it put back. */
     private val undoCupEnd: (String?) -> Unit = {},
@@ -1015,7 +1018,9 @@ class LibraryController(
     fun quickSave(copyName: String? = null, asNew: Boolean = false, now: Long = System.currentTimeMillis()): CommandOutcome {
         // The selections and dials on screen: on the hub (where a remote's Save
         // lands too, review F8) they are its own; a remote sends Save there.
-        val s = effectiveState()
+        // This cup as the core holds it now, so a Save right after a tap
+        // writes the tap (#751 review).
+        val s = effectiveState().let { st -> resolvedCupNow()?.let { st.copy(resolvedCup = it) } ?: st }
         val plan = s.quickSavePlan()
         if (!plan.enabled) return CommandOutcome.Refused("Nothing to save")
         val copying = plan.writesRecipe && (asNew || plan.profileWrite == coffee.crema.core.QuickSaveProfileWrite.Copy)

@@ -245,7 +245,20 @@ impl CremaCore {
         let before = persisted(&self.cup);
         // What a re-send of the saved profile normalised away was saved too.
         let away = self.cup_normalized_away.take();
-        let ended = self.cup.apply(&CupEvent::Saved);
+        // Only a cup that applies to the saved or the desired profile was
+        // saved: one set aside (a maintenance profile is desired, or its own
+        // profile isn't) stays (#662).
+        let desired = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
+        let applies = |p: Option<&CremaProfile>| {
+            p.is_some_and(|p| !is_maintenance(p) && self.cup.applies_to(Some(p.id.as_str())))
+        };
+        let saves = applies(saved) || applies(desired.as_ref());
+        let away = away.filter(|_| saves);
+        let ended = if saves {
+            self.cup.apply(&CupEvent::Saved)
+        } else {
+            None
+        };
         let report = match (ended, away) {
             (Some(e), None) => Some((e.ended, self.cup.last_ended.clone())),
             (Some(e), Some(away)) => {

@@ -70,7 +70,7 @@ internal fun MainUiState.quickSaveInput(): QuickSaveInput {
             cupChanges()
         } else {
             brewParams?.let {
-                CupChanges(dose = it.dose.toFloat(), yield = it.yieldOut.toFloat(), brewTemp = it.brewTemp.toFloat(), preinf = it.preinf?.toFloat())
+                CupChanges(dose = it.dose?.toFloat(), yield = it.yieldOut?.toFloat(), brewTemp = it.brewTemp?.toFloat(), preinf = it.preinf?.toFloat())
             } ?: CupChanges()
         },
         // Whether a copy may be made active (#611): the core decides.

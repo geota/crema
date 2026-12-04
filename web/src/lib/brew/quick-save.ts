@@ -110,6 +110,11 @@ export interface QuickSaveDeps {
 	/** The dial baked into a profile exactly as a shot runs it (`effectiveCremaProfile`). */
 	readonly bake: (profile: CremaProfile, qc: ProfileFingerprintOverrides) => CremaProfile;
 	readonly newId: () => string;
+	/**
+	 * A copy this Save makes active, just before it is: the core ends this
+	 * cup as saved to it first (#662), so the pick ends nothing.
+	 */
+	readonly beforeActivate?: (copy: CremaProfile) => void;
 }
 
 /** What an in-place Save replaced, for its Undo. */
@@ -126,6 +131,12 @@ export interface QuickSaveResult {
 	readonly undo: QuickSaveUndo | null;
 	/** Set for a copy the lock held back: the message offers "Load now" for it. */
 	readonly loadNow: { readonly profileId: string } | null;
+	/**
+	 * The profile an in-place Save wrote, as stored: this cup was saved to
+	 * it (the shell tells the core, #662). `null` for a copy (told before it
+	 * is made active, or held back) or a grind-only Save.
+	 */
+	readonly savedInPlace: CremaProfile | null;
 }
 
 /**
@@ -158,6 +169,7 @@ export function runQuickSave(
 	const parts: string[] = [];
 	let undo: QuickSaveUndo | null = null;
 	let loadNow: QuickSaveResult['loadNow'] = null;
+	let savedInPlace: CremaProfile | null = null;
 	if (baked && profile) {
 		if (copying) {
 			const copy: CremaProfile = {
@@ -170,6 +182,7 @@ export function runQuickSave(
 			};
 			deps.profiles.save(copy);
 			if (plan.activateCopy) {
+				deps.beforeActivate?.(copy);
 				deps.profiles.setActive(copy.id);
 				parts.push(`Saved “${name}”`);
 			} else {
@@ -178,6 +191,7 @@ export function runQuickSave(
 			}
 		} else {
 			deps.profiles.save(baked);
+			savedInPlace = deps.profiles.get(profile.id) ?? baked;
 			undo = {
 				core: {
 					profileId: profile.id,
@@ -218,7 +232,7 @@ export function runQuickSave(
 	if (parts.length === 0) return null;
 	// Why the copy wasn't loaded, last: "Saved “X” · grind … · Finish the current shot first".
 	if (loadNow && plan.copyLoadNote) parts.push(plan.copyLoadNote);
-	return { message: parts.join(' · '), undo, loadNow };
+	return { message: parts.join(' · '), undo, loadNow, savedInPlace };
 }
 
 /**

@@ -117,9 +117,11 @@ internal class RemoteConfigController(
                 // This cup, so a mirror's targets track it (issue 06): the next
                 // cup's values while it has changes, none without (#662; the
                 // relay carries the cup itself in #663).
-                brewDoseG = cupSnapshot?.dose?.value?.toDouble(),
-                brewYieldG = cupSnapshot?.yieldG?.value?.toDouble(),
-                brewTempC = cupSnapshot?.brewTemp?.value?.toDouble(),
+                // Only this cup's own values: a remote lays its edits over
+                // them and relays only what it changes (#751 review).
+                brewDoseG = cupSnapshot?.dose?.value?.toDouble()?.takeIf { ui.fromCup(coffee.crema.core.CupField.Dose) },
+                brewYieldG = cupSnapshot?.yieldG?.value?.toDouble()?.takeIf { ui.fromCup(coffee.crema.core.CupField.Yield) },
+                brewTempC = cupSnapshot?.brewTemp?.value?.toDouble()?.takeIf { ui.fromCup(coffee.crema.core.CupField.BrewTemp) },
                 brewPreinfuseS = cupSnapshot?.preinf?.value?.toDouble()?.takeIf { ui.fromCup(coffee.crema.core.CupField.Preinf) },
                 primaryName = deviceLabel(),
                 authority = "primary",

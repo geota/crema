@@ -48,6 +48,10 @@
         <exclude domain="file" path="restore-pending.json" />
         <exclude domain="file" path="restore-pending.json.bak" />
         <exclude domain="file" path="restore-pending.json.tmp" />
+        <!-- This cup's one-off changes (#662) are for this device's next cup. -->
+        <exclude domain="file" path="cup.json" />
+        <exclude domain="file" path="cup.json.bak" />
+        <exclude domain="file" path="cup.json.tmp" />
         <exclude domain="sharedpref" path="crema.firmware.xml" />
     </cloud-backup>
     <device-transfer>
@@ -71,6 +75,10 @@
         <exclude domain="file" path="restore-pending.json" />
         <exclude domain="file" path="restore-pending.json.bak" />
         <exclude domain="file" path="restore-pending.json.tmp" />
+        <!-- This cup's one-off changes (#662) are for this device's next cup. -->
+        <exclude domain="file" path="cup.json" />
+        <exclude domain="file" path="cup.json.bak" />
+        <exclude domain="file" path="cup.json.tmp" />
         <exclude domain="sharedpref" path="crema.firmware.xml" />
     </device-transfer>
 </data-extraction-rules>

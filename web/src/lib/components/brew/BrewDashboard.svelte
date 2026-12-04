@@ -748,12 +748,17 @@
 		beans: beanLibrary,
 		profiles: profileStore,
 		bake: effectiveCremaProfile,
-		newId: newProfileId
+		newId: newProfileId,
+		// The core ends this cup as saved to the copy before it is picked.
+		beforeActivate: (copy) => void app?.cupSaved(copy)
 	};
 	/** The last Save's message: a newer Save replaces it, so an older Undo can't linger. */
 	let quickSaveToast: number | null = null;
 
 	async function runSave(asNew: boolean): Promise<void> {
+		// This cup as the core holds it now: a Save right after a tap writes
+		// the tap (#751 review).
+		await app?.refreshCup();
 		let copyName: string | null = null;
 		if (quickSave.needsName || (asNew && quickSave.offersSaveAsNew)) {
 			copyName =
@@ -775,10 +780,11 @@
 			asNew
 		});
 		if (!result) return;
-		// The core ends this cup and takes the profile the Save wrote, in one
-		// step (#662): no target moves in between, mid-shot either.
-		const savedId = profileStore.activeId;
-		await app?.cupSaved(savedId ? (profileStore.get(savedId) ?? null) : null);
+		// An in-place write: the core ends this cup and takes the profile the
+		// Save wrote, in one step (#662), so no target moves in between. A copy
+		// made active was told before its pick; a copy held back, or the grind
+		// alone, saved no cup.
+		if (result.savedInPlace) await app?.cupSaved(result.savedInPlace);
 		if (quickSaveToast !== null) dismissToast(quickSaveToast);
 		quickSaveToast = null;
 		const undo = result.undo;

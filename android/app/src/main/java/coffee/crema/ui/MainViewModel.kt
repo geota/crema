@@ -96,6 +96,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import android.net.Uri
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import coffee.crema.decent.DecentClient
 import coffee.crema.decent.DecentStore
@@ -197,6 +200,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pushSchedule = { presence.pushSchedule() },
         applyRelayedDial = { dial -> session.applyRelayedDial(dial) },
         resetCup = { session.resetCup() },
+        clearCupValue = { field -> session.setCupValue(field, null) },
     )
 
     /**
@@ -544,6 +548,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         setActiveProfile = { setActiveProfile(it) },
         pushActiveProfile = { session.pushStopTargets(effectiveState()) },
         cupSaved = { saved -> session.cupSaved(saved) },
+        resolvedCupNow = { session.resolvedCupNow() },
         undoCupEnd = { restored -> if (_ui.value.mirror == null) session.undoCupEnd(restored) },
         onProfileCleared = {
             persistPrefs()
@@ -2743,6 +2748,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (_ui.value.mirror == null) setGrindDial(grind) else machine.execute(MachineCommand.SetGrind(grind))
             }
             override fun adjustBrew(overrides: coffee.crema.core.CupChanges, profileId: String?) {
+                if (_ui.value.mirror != null) {
+                    // A remote sends the shot's own values in one dial, after
+                    // the plan's pick: one the shot didn't record is left out,
+                    // so the hub's new profile keeps its own (#751 review).
+                    val dose = overrides.dose?.toDouble()
+                    val yieldG = overrides.yield?.toDouble()
+                        ?: overrides.ratio?.let { r -> dose?.let { ratioGrams(r.toDouble(), it) } }
+                    val cmd = MachineCommand.AdjustBrew(dose, yieldG, overrides.brewTemp?.toDouble(), overrides.preinf?.toDouble())
+                    if (cmd != MachineCommand.AdjustBrew()) machine.execute(cmd)
+                    session.refreshCupNow()
+                    return
+                }
                 // This cup from the shot, one value at a time (#662), after
                 // the plan's pick: a value the shot didn't record stays the
                 // profile's own.
@@ -2761,47 +2778,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Set ([value]) or clear (null, ↺) one of this cup's values (#659, #662).
      * On the device holding the machine it goes to the core's cup, one value
-     * at a time. A remote relays the hub's dial with just this value changed
-     * (`AdjustBrew`, until the relay carries the cup, #663); the hub's core
-     * sets only what moved, and a ↺ sends the profile's own, which it drops.
+     * at a time. A remote relays just this value (`AdjustBrew` with the rest
+     * left out, until the relay carries the cup, #663), or its ↺ as a clear
+     * of that value (`ResetBrew`), never a value worked out here; the edit
+     * shows at once, laid over the hub's cup until its snapshot shows it.
      */
     fun setCupValue(field: coffee.crema.core.CupField, value: Double?) {
         if (_ui.value.mirror == null) {
             session.setCupValue(field, value)
             return
         }
-        val s = effectiveState()
-        val now = s.effectiveBrew()
-        val below = session.belowCup()
-        val f = coffee.crema.core.CupField.Dose
-        fun pick(of: coffee.crema.core.CupField, cur: Double, own: Float?): Double =
-            if (of != field) cur else value ?: own?.toDouble() ?: cur
-        val dose = pick(f, now.dose, below?.dose?.value)
-        val yieldOut = when (field) {
-            coffee.crema.core.CupField.Ratio -> (value ?: 0.0).takeIf { it > 0 }?.let { it * dose }
-                ?: below?.yieldG?.value?.toDouble() ?: now.yieldOut
-            else -> pick(coffee.crema.core.CupField.Yield, now.yieldOut, below?.yieldG?.value)
+        if (value == null) {
+            machine.execute(MachineCommand.ResetBrew(field))
+        } else {
+            machine.execute(
+                when (field) {
+                    coffee.crema.core.CupField.Dose -> MachineCommand.AdjustBrew(dose = value)
+                    coffee.crema.core.CupField.Yield -> MachineCommand.AdjustBrew(yieldOut = value)
+                    // No ratio on the relay until #663: its grams at the dose on screen.
+                    coffee.crema.core.CupField.Ratio -> MachineCommand.AdjustBrew(
+                        yieldOut = ratioGrams(value, effectiveState().effectiveBrew().dose),
+                    )
+                    coffee.crema.core.CupField.BrewTemp -> MachineCommand.AdjustBrew(brewTemp = value)
+                    coffee.crema.core.CupField.Preinf -> MachineCommand.AdjustBrew(preinf = value)
+                },
+            )
         }
-        relayBrewDial(
-            dose = dose,
-            yieldOut = yieldOut,
-            brewTemp = pick(coffee.crema.core.CupField.BrewTemp, now.brewTemp, below?.brewTemp?.value),
-            preinf = if (field == coffee.crema.core.CupField.Preinf) {
-                value ?: below?.preinf?.value?.toDouble()
-            } else {
-                s.brewParams?.preinf
-            },
-        )
+        session.refreshCupNow()
     }
 
-    /** A remote's whole brew dial, as the relay carries it until #663
-     *  (`AdjustBrew`): the hub's core sets only the values that moved. */
-    fun relayBrewDial(dose: Double, yieldOut: Double, brewTemp: Double, preinf: Double? = null) =
+    /** dose × [ratio] as the core rounds it (up to the tenth). */
+    private fun ratioGrams(ratio: Double, dose: Double): Double = runCatching {
+        val out = coffee.crema.core.resolveYieldGJson(
+            """{"target":{"mode":"ratio","value":$ratio},"doseG":$dose,"fallbackG":${ratio * dose}}""",
+        )
+        json.parseToJsonElement(out).jsonObject["yieldG"]!!.jsonPrimitive.double
+    }.getOrDefault(ratio * dose)
+
+    /** A remote's relayed brew values, as the relay carries them until #663
+     *  (`AdjustBrew`; a value left out stays as the hub has it). */
+    fun relayBrewDial(dose: Double? = null, yieldOut: Double? = null, brewTemp: Double? = null, preinf: Double? = null) =
         machine.execute(MachineCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf))
 
     /** Reset all of this cup's changes (with Undo on the device holding the machine). */
     fun resetCup() {
-        if (_ui.value.mirror == null) session.resetCup() else machine.execute(MachineCommand.ResetBrew)
+        if (_ui.value.mirror == null) session.resetCup() else machine.execute(MachineCommand.ResetBrew())
     }
 
     /** Restore what the last cup end cleared (the device holding the machine). */
@@ -3864,6 +3885,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // And no learned warm-ups (#671).
         lane.post { runCatching { bridge.loadWarmupModelJson(null) } }
+        // This cup goes with the rest (#662): the core starts an empty one.
+        lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
         // Every preference back to its default in memory too (barista name,
         // grinder, units, …): the next persistPrefs would otherwise write the
         // old values straight back.

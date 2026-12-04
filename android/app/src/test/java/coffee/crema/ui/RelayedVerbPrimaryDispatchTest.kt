@@ -76,6 +76,12 @@ class RelayedVerbPrimaryDispatchTest {
         // This cup is the core's (#662): a relayed dial lands in it.
         "quickAdjustBrew" to Effect { it.resolvedCup?.let { c -> c.dose.value == 18f && c.yieldG.value == 36f && c.brewTemp.value == 93f && c.preinf.value == 8f } == true },
         "quickAdjustBrew.noPreinf" to Effect(prime = { it.resetCup(); VmHarness.settleCup(it) }) { it.resolvedCup?.let { c -> c.dose.value == 18f && c.yieldG.value == 36f && c.brewTemp.value == 93f } == true },
+        "quickAdjustBrew.doseOnly" to Effect(prime = { it.resetCup(); VmHarness.settleCup(it) }) {
+            it.resolvedCup?.let { c -> c.dose.value == 18.5f && c.dose.from == coffee.crema.core.Level.Cup && c.yieldG.from != coffee.crema.core.Level.Cup } == true
+        },
+        "resetBrew.yield" to Effect(prime = { it.setCupValue(coffee.crema.core.CupField.Yield, 41.0); it.setCupValue(coffee.crema.core.CupField.BrewTemp, 95.0); VmHarness.settleCup(it) }) {
+            it.resolvedCup?.let { c -> c.yieldG.from != coffee.crema.core.Level.Cup && c.brewTemp.from == coffee.crema.core.Level.Cup } == true
+        },
         "resetBrew" to Effect(prime = { it.setCupValue(coffee.crema.core.CupField.BrewTemp, 95.0); VmHarness.settleCup(it) }) { !it.hasCupChanges() },
         // #488: a grinder this primary owns.
         "setActiveGrinder" to Effect(prime = { vm -> vm.addGrinder(SAMPLE_GRINDER_NAME); vm.setActiveGrinder(null) }) {

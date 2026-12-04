@@ -855,6 +855,26 @@ internal class MachineSessionController(
     }
 
     /**
+     * This cup as the core holds it now, after the cup changes queued on the
+     * lane (a short wait for them, at most 250 ms): what a Save writes. The
+     * device holding the machine only; `null` on a remote.
+     */
+    fun resolvedCupNow(): ResolvedCup? {
+        if (uiState().mirror != null) return null
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeoutOrNull(250) { kotlinx.coroutines.withContext(lane.dispatcher) {} }
+        }
+        val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults())
+        return runCatching { json.decodeFromString(ResolvedCup.serializer(), bridge.resolvedCupJson(defaults)) }.getOrNull()
+    }
+
+    /** Read the next cup now: a remote's is worked out here (no core call
+     *  waits), so its edit shows before the next tap reads it. */
+    fun refreshCupNow() {
+        if (uiState().mirror != null) refreshCupOnLane() else refreshCup()
+    }
+
+    /**
      * The next cup as the core resolves it, into [MainUiState.resolvedCup].
      * The device holding the machine reads its own core; a remote resolves the
      * hub's changes from the snapshot over the profile it shows (until #663).
@@ -999,8 +1019,13 @@ internal class MachineSessionController(
         desiredPushJob = scope.launch(lane.dispatcher) {
             setDesiredOnLane(cremaJson, qcJson)
             refreshCupOnLane()
-            // The targets came with it: re-read them on the UI side.
-            scope.launch { refreshStopTargetProjection() }
+            // The targets came with it: re-read them on the UI side. A hub
+            // tells its remotes after the cup is read again, so a snapshot
+            // never carries the profile before's cup (#751 review).
+            scope.launch {
+                refreshStopTargetProjection()
+                if (uiState().mirror == null) pushConfig()
+            }
         }
     }
 

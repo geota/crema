@@ -606,3 +606,28 @@ fn a_relayed_all_fields_dial_sets_only_what_moved() {
     core.set_cup_value(CupField::Dose, Some(20.0), ms(2), wall(2));
     assert_eq!(core.effective_target_weight(), Some(40.0));
 }
+
+/// #751 review: a Save ends only a cup that applies to the saved or the
+/// desired profile. A grind-only Save on Cleaning keeps the drink cup set
+/// aside; a Save with no profile ends nothing.
+#[test]
+fn a_save_ends_only_a_cup_that_applies() {
+    let mut core = dialled();
+    pick(&mut core, &cleaning(), 10);
+    let out = core.cup_saved(None, ms(20));
+    assert_eq!(ended(&out), None, "the drink cup stays set aside");
+    assert_eq!(core.cup().changes.yield_g, Some(40.0));
+    let out = core.cup_saved(Some(&cleaning()), ms(21));
+    assert_eq!(ended(&out), None);
+    pick(&mut core, &grams("a", 36.0), 30);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    // Saved to its own profile, it ends.
+    let out = core.cup_saved(Some(&grams("a", 40.0)), ms(40));
+    assert_eq!(ended(&out).map(|(r, _)| r), Some(CupEndReason::Saved));
+
+    let mut none = CremaCore::new_app_start(1);
+    none.set_cup_value(CupField::Dose, Some(20.0), ms(1), wall(1));
+    let out = none.cup_saved(None, ms(2));
+    assert_eq!(ended(&out), None, "no profile: nothing was saved");
+    assert_eq!(none.cup().changes.dose, Some(20.0));
+}

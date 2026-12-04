@@ -136,7 +136,7 @@ enum class Setting(
     ),
     BREW_PARAMS(
         B, REL, SettingStore.MEMORY, null, SNAP, "brewDoseG", true,
-        listOf("$VM.setCupValue(CupField, Double?)", "$VM.relayBrewDial(Double, Double, Double, Double?)", "$VM.resetCup()"),
+        listOf("$VM.setCupValue(CupField, Double?)", "$VM.relayBrewDial(Double?, Double?, Double?, Double?)", "$VM.resetCup()"),
         uiField = "brewParams", snapshotExtras = listOf("brewYieldG", "brewTempC", "brewPreinfuseS"),
     ),
 
@@ -353,7 +353,7 @@ fun MachineCommand.Config.setting(): Setting = when (this) {
     is MachineCommand.SetAutoTare -> Setting.AUTO_TARE
     is MachineCommand.SetQc -> field.setting()
     is MachineCommand.SetGrind -> Setting.QC_GRIND
-    is MachineCommand.AdjustBrew, MachineCommand.ResetBrew -> Setting.BREW_PARAMS
+    is MachineCommand.AdjustBrew, is MachineCommand.ResetBrew -> Setting.BREW_PARAMS
 }
 
 /** The setting a Quick-Controls field edits. */

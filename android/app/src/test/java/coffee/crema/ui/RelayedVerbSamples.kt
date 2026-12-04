@@ -70,5 +70,8 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     // the relay's all-fields verb until it carries the cup (#663).
     RelayedVerbSample("quickAdjustBrew", "quickAdjustBrew", "18.0,36.0,93.0,8.0") { it.relayBrewDial(18.0, 36.0, 93.0, 8.0) },
     RelayedVerbSample("quickAdjustBrew.noPreinf", "quickAdjustBrew", "18.0,36.0,93.0,") { it.relayBrewDial(18.0, 36.0, 93.0) },
+    // #751 review: a remote relays just the value it changed, and its ↺ as a clear.
+    RelayedVerbSample("quickAdjustBrew.doseOnly", "quickAdjustBrew", "18.5,,,") { it.setCupValue(coffee.crema.core.CupField.Dose, 18.5) },
     RelayedVerbSample("resetBrew", "resetBrew", "") { it.resetCup() },
+    RelayedVerbSample("resetBrew.yield", "resetBrew", "yield") { it.setCupValue(coffee.crema.core.CupField.Yield, null) },
 )

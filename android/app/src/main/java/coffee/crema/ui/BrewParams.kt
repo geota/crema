@@ -3,17 +3,37 @@ package coffee.crema.ui
 import coffee.crema.profiles.CremaProfile
 
 /**
- * A paired remote's view of the hub's cup changes (dose / yield / brew temp,
- * and pre-infusion once touched), adopted from the hub's snapshot until the
- * relay carries the cup (#663). The device holding the machine keeps its cup
- * in the core and never fills this (#662).
+ * A paired remote's view of the hub's cup changes, adopted from the hub's
+ * snapshot, with the edits it sent and hasn't seen back laid over them
+ * (the mirror's pending edits), until the relay carries the cup (#663). Each
+ * value is set only when it is this cup's. The device holding the machine
+ * keeps its cup in the core and never fills this (#662).
  */
 data class BrewParams(
-    val dose: Double,
-    val yieldOut: Double,
-    val brewTemp: Double,
+    val dose: Double? = null,
+    val yieldOut: Double? = null,
+    val brewTemp: Double? = null,
     val preinf: Double? = null,
-)
+) {
+    /** No value set: the hub's cup has no changes. */
+    val isEmpty: Boolean get() = dose == null && yieldOut == null && brewTemp == null && preinf == null
+
+    /** These changes with [cmd]'s values laid over them. */
+    fun with(cmd: coffee.crema.machine.MachineCommand.AdjustBrew): BrewParams = BrewParams(
+        dose = cmd.dose ?: dose,
+        yieldOut = cmd.yieldOut ?: yieldOut,
+        brewTemp = cmd.brewTemp ?: brewTemp,
+        preinf = cmd.preinf ?: preinf,
+    )
+
+    /** These changes with [field] cleared; `null` when none are left. */
+    fun without(field: coffee.crema.core.CupField): BrewParams? = when (field) {
+        coffee.crema.core.CupField.Dose -> copy(dose = null)
+        coffee.crema.core.CupField.Yield, coffee.crema.core.CupField.Ratio -> copy(yieldOut = null)
+        coffee.crema.core.CupField.BrewTemp -> copy(brewTemp = null)
+        coffee.crema.core.CupField.Preinf -> copy(preinf = null)
+    }.takeUnless { it.isEmpty }
+}
 
 /**
  * The next cup's dose / yield / brew temperature, as shown on Brew, Quick

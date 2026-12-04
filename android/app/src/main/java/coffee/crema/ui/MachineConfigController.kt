@@ -65,6 +65,8 @@ internal class MachineConfigController(
     private val applyRelayedDial: (coffee.crema.core.CupChanges) -> Unit = {},
     /** Reset this cup in the core ([MachineSessionController.resetCup]). */
     private val resetCup: () -> Unit = {},
+    /** Clear one of this cup's values (a remote's ↺). */
+    private val clearCupValue: (coffee.crema.core.CupField) -> Unit = {},
 ) {
     /**
      * Run [edit], the body of a read-only machine or session setter (§7.3),
@@ -92,13 +94,14 @@ internal class MachineConfigController(
             // the values that moved, one at a time, and Reset ends the cup.
             is MachineCommand.AdjustBrew -> applyRelayedDial(
                 coffee.crema.core.CupChanges(
-                    dose = cmd.dose.toFloat(),
-                    yield = cmd.yieldOut.toFloat(),
-                    brewTemp = cmd.brewTemp.toFloat(),
+                    dose = cmd.dose?.toFloat(),
+                    yield = cmd.yieldOut?.toFloat(),
+                    brewTemp = cmd.brewTemp?.toFloat(),
                     preinf = cmd.preinf?.toFloat(),
                 ),
             )
-            MachineCommand.ResetBrew -> resetCup()
+            // A remote's ↺ clears that value; with none, Reset ends the cup.
+            is MachineCommand.ResetBrew -> cmd.field?.let { clearCupValue(it) } ?: resetCup()
             else -> updateUi { cmd.applyTo(it) }
         }
     }
@@ -176,7 +179,7 @@ internal class MachineConfigController(
                 pushStopTargets(effectiveState())
                 pushConfig() // mirrors track the primary's live override (issue 06)
             }
-            MachineCommand.ResetBrew -> {
+            is MachineCommand.ResetBrew -> {
                 pushStopTargets(effectiveState()) // drop the per-shot override; the profile recipe target takes over
                 pushConfig() // mirrors drop their override too (issue 06)
             }

@@ -17,9 +17,9 @@ internal fun BrewParams?.overridesJson(json: Json): String? = this?.let {
     json.encodeToString(
         CupChanges.serializer(),
         CupChanges(
-            dose = it.dose.toFloat(),
-            yield = it.yieldOut.toFloat(),
-            brewTemp = it.brewTemp.toFloat(),
+            dose = it.dose?.toFloat(),
+            yield = it.yieldOut?.toFloat(),
+            brewTemp = it.brewTemp?.toFloat(),
             preinf = it.preinf?.toFloat(),
         ),
     )
