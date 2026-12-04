@@ -163,6 +163,29 @@ pub enum Op {
     /// `bridge.reset()` on every DE1 disconnect), then reconnects: the core
     /// keeps its device links and this cup (#659).
     De1Reset,
+    /// A dose scale connects (#664): it reports what is on its pan, 10 Hz.
+    DoseScaleConnect,
+    /// The dose scale's link drops.
+    DoseScaleDrop,
+    /// Grams on the dose scale's pan from now on: a weigh (or a re-weigh,
+    /// mid-shot too), or 0 for lifting the cup off.
+    DoseWeigh {
+        /// The pan's load, grams.
+        grams: f32,
+    },
+}
+
+/// The oracle's dose reading (#664): a dose-scale capture in this cup.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OracleWeigh {
+    /// Grams.
+    g: f32,
+    /// Its place in the cup's dose order.
+    seq: u64,
+    /// A kept shot that started after it spent it.
+    spent: bool,
+    /// A shot start claimed it.
+    claimed: bool,
 }
 
 /// The ratio-yield top the oracle holds a ratio target under, grams (30 g ×
@@ -259,6 +282,12 @@ pub struct Coverage {
     /// Cups with dials ended by a kept shot (#659): the next shot's target
     /// is the profile's own.
     pub cups_ended: u32,
+    /// Dose-scale captures that became this cup's dose (#664).
+    pub dose_captures: u32,
+    /// Dose-scale captures made during a shot, held for the next.
+    pub held_weighs: u32,
+    /// Espresso sessions that opened on a weighed dose.
+    pub weighed_shots: u32,
     /// Tares.
     pub tares: u32,
     /// `ScaleStale`.
@@ -477,11 +506,37 @@ pub struct World {
     /// "Stop on estimated weight without a scale" (#588), kept across an
     /// attach as the shell's setting is.
     flow_estimate_stop: bool,
+    /// The dose scale (#664): its pan's load while connected.
+    dose_pan: Option<f32>,
+    /// The oracle's steadiness window over the dose readings: `(ms, g)`.
+    dose_window: std::collections::VecDeque<(u64, f32)>,
+    /// A capture was made in this steady episode.
+    dose_episode: bool,
+    /// The last capture the core knows, for the change threshold: the oracle
+    /// forgets it where a new core would.
+    dose_last: Option<(f32, u64)>,
+    /// The oracle's dose reading.
+    weighed: Option<OracleWeigh>,
+    /// A capture made while the core's shot was open: the next shot's.
+    weigh_held: Option<f32>,
+    /// The typed dose's place in the cup's order.
+    typed_seq: Option<u64>,
+    /// The cup's dose order (#740): the newer of a typed dose and a reading
+    /// wins.
+    dose_seq: u64,
+    /// The core reported a shot open (`ShotStarted` .. `ShotCompleted`): a
+    /// capture then is held.
+    core_shot_open: bool,
+    /// The reading the open espresso started on, by its order.
+    weighed_at_open: Option<u64>,
     /// The espresso this cup's end follows (#659).
     oracle_shot: Option<OracleShot>,
     /// A kept-or-not the oracle couldn't call left two possible cups: I13,
     /// I22 and I26 wait until they meet again.
     cup_uncertain: bool,
+    /// Whether a kept-or-not the oracle couldn't call spent the dose reading
+    /// (#664): I13 waits until a new weigh or typed dose decides the dose.
+    dose_uncertain: bool,
     /// The core's active profile may be a cleaning one (`SetStepWeight`
     /// activates the cold-maintenance profile), so a shot may be skipped as
     /// cleaning rather than kept: until a desired profile's upload lands.
@@ -643,8 +698,19 @@ impl World {
             flow_request_at: None,
             held_target: None,
             flow_estimate_stop: false,
+            dose_pan: None,
+            dose_window: std::collections::VecDeque::new(),
+            dose_episode: false,
+            dose_last: None,
+            weighed: None,
+            weigh_held: None,
+            typed_seq: None,
+            dose_seq: 0,
+            core_shot_open: false,
+            weighed_at_open: None,
             oracle_shot: None,
             cup_uncertain: false,
+            dose_uncertain: false,
             beverage_unsure: false,
             held_uncertain: false,
             cup_profile_b: false,
@@ -789,7 +855,24 @@ impl World {
         let cup = self.oracle_cup();
         if !cup.is_empty() {
             let (profile, _) = self.desired();
-            self.set_oracle_cup(de1_domain::normalize_cup_changes(&profile, &cup));
+            let mut n = de1_domain::normalize_cup_changes(&profile, &cup);
+            // A typed dose stays while a dose reading is older than it, or
+            // newer (#740's rule, #664's reading): equal to the profile's or
+            // not, it is what decides against the reading.
+            let reading = self.weighed.filter(|w| !w.spent);
+            let typed = cup.dose.filter(|g| *g > 0.0);
+            if let (Some(t), Some(r)) = (typed, reading) {
+                let typed_newer = self.typed_seq.is_some_and(|seq| seq > r.seq);
+                n.dose = if typed_newer {
+                    n.dose.or(Some(t))
+                } else {
+                    cup.dose
+                };
+            }
+            if n.dose.is_none() {
+                self.typed_seq = None;
+            }
+            self.set_oracle_cup(n);
         }
     }
 
@@ -813,10 +896,112 @@ impl World {
         }
     }
 
-    /// The dose a shot starting now would take: the dial's when it is one (a
-    /// dialled 0 is no dose, so the profile's stands), else the profile's.
+    /// The dose a shot starting now would take: the newer of the dial's (a
+    /// dialled 0 is no dose) and an unspent dose-scale reading (#664, the
+    /// cup's order, never a clock), else the profile's.
     fn dose_now(&self) -> f32 {
-        self.dose_g.filter(|g| *g > 0.0).unwrap_or(PROFILE_DOSE_G)
+        let typed = self.dose_g.filter(|g| *g > 0.0);
+        let reading = self.weighed.filter(|w| !w.spent);
+        match (typed, reading) {
+            (Some(t), Some(r)) if self.typed_seq.is_some_and(|seq| seq > r.seq) => t,
+            (_, Some(r)) => r.g,
+            (Some(t), None) => t,
+            (None, None) => PROFILE_DOSE_G,
+        }
+    }
+
+    /// The dose reading wins over the dial now.
+    fn reading_wins(&self) -> bool {
+        self.weighed.is_some_and(|r| {
+            !r.spent
+                && (self.dose_g.filter(|g| *g > 0.0).is_none()
+                    || self.typed_seq.is_none_or(|seq| seq < r.seq))
+        })
+    }
+
+    /// One dose-scale reading of `g` at now, through the oracle's own
+    /// steadiness rule (`dual-scale.md`: every reading of the last second
+    /// within 0.05 g of their mean, at least five, covering the second).
+    fn oracle_dose_reading(&mut self, g: f32) {
+        let now = self.now;
+        if self.dose_window.back().is_some_and(|(t, _)| *t > now) {
+            self.dose_window.clear();
+        }
+        self.dose_window.push_back((now, g));
+        let from = now.saturating_sub(1_000);
+        while self.dose_window.front().is_some_and(|(t, _)| *t < from) {
+            self.dose_window.pop_front();
+        }
+        let n = self.dose_window.len();
+        let span = self
+            .dose_window
+            .back()
+            .zip(self.dose_window.front())
+            .map_or(0, |(b, f)| b.0 - f.0);
+        #[allow(clippy::cast_precision_loss)]
+        let mean = self.dose_window.iter().map(|(_, g)| *g).sum::<f32>() / n.max(1) as f32;
+        let steady = n >= 5
+            && span >= 900
+            && self
+                .dose_window
+                .iter()
+                .all(|(_, g)| (g - mean).abs() <= 0.05);
+        if steady {
+            self.oracle_dose_steady((mean * 10.0).round() / 10.0);
+        } else {
+            self.dose_episode = false;
+        }
+    }
+
+    /// The dose scale held still at `g`: a capture, once per episode, in the
+    /// dose range, and not within a tenth of the last unused one; held while
+    /// the core's shot is open.
+    fn oracle_dose_steady(&mut self, g: f32) {
+        if !(5.0..=30.0).contains(&g) {
+            self.dose_episode = false;
+            return;
+        }
+        if self.dose_episode {
+            return;
+        }
+        self.dose_episode = true;
+        let unused = self.dose_last.filter(|(_, seq)| {
+            self.weighed
+                .is_some_and(|w| w.seq == *seq && !w.spent && !w.claimed)
+        });
+        let last = self.weigh_held.or(unused.map(|(g, _)| g));
+        if last.is_some_and(|l| (l - g).abs() < 0.1) {
+            return;
+        }
+        if self.core_shot_open {
+            self.weigh_held = Some(g);
+            self.coverage.held_weighs += 1;
+            return;
+        }
+        self.oracle_capture(g);
+    }
+
+    /// A capture becomes this cup's dose reading, newest in its order.
+    fn oracle_capture(&mut self, g: f32) {
+        self.dose_seq += 1;
+        self.weighed = Some(OracleWeigh {
+            g,
+            seq: self.dose_seq,
+            spent: false,
+            claimed: false,
+        });
+        self.dose_last = Some((g, self.dose_seq));
+        self.dose_uncertain = false;
+        self.coverage.dose_captures += 1;
+    }
+
+    /// The core's shot completed (or a reset ended it): a weigh held during
+    /// it applies now.
+    fn release_held_weigh(&mut self) {
+        self.core_shot_open = false;
+        if let Some(g) = self.weigh_held.take() {
+            self.oracle_capture(g);
+        }
     }
 
     /// Set the hot-water dose the next [`Op::SetSteamTarget`] sends, ml.
@@ -1057,6 +1242,20 @@ impl World {
             // own: a change until then may end with it.
             self.blur_pending = true;
         }
+        // The dose reading this shot started on: a kept shot spends it (#664).
+        let started_on = self
+            .weighed_at_open
+            .take()
+            .filter(|seq| self.weighed.is_some_and(|w| w.seq == *seq && !w.spent));
+        match Self::oracle_kept(&shot, &stop) {
+            Some(true) if started_on.is_some() => {
+                if let Some(w) = self.weighed.as_mut() {
+                    w.spent = true;
+                }
+            }
+            None if started_on.is_some() => self.dose_uncertain = true,
+            _ => {}
+        }
         match Self::oracle_kept(&shot, &stop) {
             Some(true) => {
                 if !stop.cup.is_empty() {
@@ -1138,6 +1337,12 @@ impl World {
                 // its start, and so did the oracle), so the session stays
                 // honest: I22 and I13 both judge it against the locked target.
                 self.dose_g = g;
+                // Its place in the cup's order (#740): a weigh after it wins.
+                self.typed_seq = g.map(|_| {
+                    self.dose_seq += 1;
+                    self.dose_seq
+                });
+                self.dose_uncertain = false;
                 self.set_cup(CupField::Dose, g);
             }
             Op::SetVolumeLimit(ml) => {
@@ -1222,6 +1427,27 @@ impl World {
                 }
             }
             Op::FlowEstimateStop(on) => self.set_flow_estimate_stop(on),
+            Op::DoseScaleConnect => {
+                if self.dose_pan.is_none() {
+                    self.core.connect_dose_scale("BOOKOO_SC", &[]);
+                    self.dose_pan = Some(0.0);
+                    self.dose_window.clear();
+                    self.dose_episode = false;
+                }
+            }
+            Op::DoseScaleDrop => {
+                if self.dose_pan.take().is_some() {
+                    let out = self.core.disconnect_dose_scale();
+                    self.ingest(out, Who::Core);
+                    self.dose_window.clear();
+                    self.dose_episode = false;
+                }
+            }
+            Op::DoseWeigh { grams } => {
+                if let Some(pan) = self.dose_pan.as_mut() {
+                    *pan = grams;
+                }
+            }
             Op::SwitchProfile => {
                 if self.open_mode.is_some() && self.held_target.is_none() {
                     self.held_target = Some((self.weight_target(), self.profile_b));
@@ -1266,6 +1492,20 @@ impl World {
                     .core
                     .load_cup_json(Some(&cup), Duration::from_millis(self.now));
                 self.ingest(out, Who::User);
+                // The dose scale reconnects to the new core (#664), which
+                // knows the cup's reading but no capture, claim or held
+                // weigh: those were the old core's.
+                if self.dose_pan.is_some() {
+                    self.core.connect_dose_scale("BOOKOO_SC", &[]);
+                }
+                self.dose_window.clear();
+                self.dose_episode = false;
+                self.dose_last = None;
+                self.weigh_held = None;
+                self.core_shot_open = false;
+                if let Some(w) = self.weighed.as_mut() {
+                    w.claimed = false;
+                }
                 self.apply_targets();
                 self.reported = None;
                 self.heard = None;
@@ -1290,6 +1530,8 @@ impl World {
                 // cup end is decided then); one still pouring never does.
                 let out = self.core.reset();
                 self.ingest(out, Who::Core);
+                // A weigh held for a shot the reset ended applies now (#664).
+                self.release_held_weigh();
                 self.oracle_shot = None;
                 self.blur_pending = false;
                 self.reported = None;
@@ -1559,8 +1801,18 @@ impl World {
     /// I13's zero for a new espresso session: what the scale reads now.
     fn scale_zero_at_open(&mut self) {
         // The dose this espresso started with: a ratio target's, for its whole
-        // pour (the core's `ShotEvent::Started` lock).
+        // pour (the core's `ShotEvent::Started` lock), a weighed one included
+        // (#664); the start claims the weigh, and a kept shot spends the
+        // reading it started on.
         self.dose_lock = Some(self.dose_now());
+        if self.reading_wins()
+            && let Some(w) = self.weighed.as_mut()
+            && !w.claimed
+        {
+            w.claimed = true;
+            self.coverage.weighed_shots += 1;
+        }
+        self.weighed_at_open = self.weighed.filter(|w| !w.spent).map(|w| w.seq);
         self.unseen_load = false;
         self.gate_since = None;
         self.gate_seen = false;
@@ -1747,6 +1999,15 @@ impl World {
                 self.check_replaced();
             }
         }
+        // The dose scale reports its pan, 10 Hz (#664): the core and the
+        // oracle each judge it.
+        if let Some(g) = self.dose_pan {
+            let out =
+                self.core
+                    .on_notification(Source::DoseScaleWeight, &SimScale::frame(g), self.now);
+            self.ingest(out, Who::Core);
+            self.oracle_dose_reading(g);
+        }
         // A re-zero mid-pour is a disturbance; between pours it's the zero.
         let pouring = self.open_mode == Some(ActiveMode::Espresso) && self.flowed;
         if pouring
@@ -1828,6 +2089,7 @@ impl World {
     fn judged(&self) -> bool {
         !self.read_only
             && !self.cup_uncertain
+            && !self.dose_uncertain
             && (!self.held_uncertain || self.held_target.is_none())
             && !self.unseen_load
             && self.opened_near_zero
@@ -2335,7 +2597,11 @@ impl World {
 
     fn watch_event(&mut self, event: &Event) {
         match event {
-            Event::ShotStarted => self.coverage.shots += 1,
+            Event::ShotStarted => {
+                self.coverage.shots += 1;
+                // A weigh from here to the completion is the next shot's.
+                self.core_shot_open = true;
+            }
             // The core completed a shot: the moment this cup's end is
             // decided, on the oracle's own call of kept or not (#659).
             // Only a shot that has stopped: a completion the next start
@@ -2349,9 +2615,11 @@ impl World {
             {
                 self.blur_pending = false;
                 self.decide_oracle_shot(true);
+                self.release_held_weigh();
             }
             Event::ShotCompleted { .. } => {
                 self.blur_pending = false;
+                self.release_held_weigh();
                 // A doubted shot the oracle still sees running, which the core
                 // completed on its own view (a stop lost in an outage): it may
                 // have ended the cup with it.

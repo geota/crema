@@ -92,6 +92,15 @@ pub enum Source {
     /// The connected grinder's notify characteristic
     /// (`de1_grinder::GrinderUuids::notify`; the Motto 80's TX).
     GrinderNotify,
+    /// The dose scale's weight notification (#664): the second scale, which
+    /// weighs the beans and has no say in the shot.
+    DoseScaleWeight,
+    /// The dose scale's command characteristic notification (as
+    /// [`ScaleCommand`](Self::ScaleCommand), for the dose slot).
+    DoseScaleCommand,
+    /// The dose scale's button characteristic (as
+    /// [`ScaleButton`](Self::ScaleButton), for the dose slot).
+    DoseScaleButton,
 }
 
 /// Something the core observed that the UI may want to react to.
@@ -543,6 +552,43 @@ pub enum Event {
     ScaleLinkDead {
         /// Which rule tripped.
         reason: ScaleLinkDeadReason,
+    },
+    /// The dose scale's weight (#664), at most 5 Hz for the UI: the live
+    /// grams and whether they are steady. Never in shot telemetry.
+    DoseScaleReading {
+        /// Grams.
+        weight: f32,
+        /// Steady for a second (`dose_follow::DOSE_STEADY_MS`).
+        steady: bool,
+    },
+    /// The dose scale captured a dose for this cup (#664): it is already
+    /// the cup's dose reading in the core, so the shell redraws from
+    /// `ResolvedCup` and writes nothing.
+    FollowDose {
+        /// The captured dose, grams.
+        dose_g: f32,
+    },
+    /// The dose follow's view changed (#664).
+    DoseFollowChanged {
+        /// Where it is now.
+        follow: crate::dose_follow::DoseFollowView,
+    },
+    /// The dose scale stopped reporting (as [`ScaleStale`](Self::ScaleStale),
+    /// for the dose slot).
+    DoseScaleStale,
+    /// The dose scale's link looks dead (as
+    /// [`ScaleLinkDead`](Self::ScaleLinkDead), for the dose slot): the shell
+    /// drops it at the transport and its reconnect loop recovers it.
+    DoseScaleLinkDead {
+        /// Which rule tripped.
+        reason: ScaleLinkDeadReason,
+    },
+    /// A button on the dose scale was pressed (the activity log); what it
+    /// did follows as [`ScaleButtonAction`](Self::ScaleButtonAction) with
+    /// role `Dose`.
+    DoseScaleButtonPressed {
+        /// The raw button byte the scale reported.
+        button: u8,
     },
     /// The connected grinder answered: its first valid reading after the
     /// handshake (a [`GrinderReading`](Self::GrinderReading) follows).
@@ -1226,6 +1272,13 @@ pub enum Command {
     },
     /// Write `data` to the connected scale's command characteristic.
     WriteScale {
+        /// The bytes to write.
+        data: Vec<u8>,
+    },
+    /// Write `data` to the dose scale's command characteristic (#664), as
+    /// [`WriteScale`](Self::WriteScale) for the cup scale. Held on a
+    /// read-only mirror and during a firmware flash.
+    WriteDoseScale {
         /// The bytes to write.
         data: Vec<u8>,
     },

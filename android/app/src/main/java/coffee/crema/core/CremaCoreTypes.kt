@@ -1683,13 +1683,15 @@ data class ButtonLayout (
 	val long_press: Boolean
 )
 
-/// Which scale a press came from. Only the cup scale until the dose slot
-/// (dual scale, #664) lands.
+/// Which scale a press came from (dual scale, #664).
 @Serializable
 enum class ScaleRole(val string: String) {
 	/// The scale under the cup.
 	@SerialName("cup")
 	Cup("cup"),
+	/// The dose scale: it weighs the beans, and has no say in the shot.
+	@SerialName("dose")
+	Dose("dose"),
 }
 
 /// When a map entry applies.
@@ -2736,6 +2738,43 @@ data class EventScaleLinkDeadInner (
 	val reason: ScaleLinkDeadReason
 )
 
+/// Generated type representing the anonymous struct variant `DoseScaleReading` of the `Event` Rust enum
+@Serializable
+data class EventDoseScaleReadingInner (
+	/// Grams.
+	val weight: Float,
+	/// Steady for a second (`dose_follow::DOSE_STEADY_MS`).
+	val steady: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `FollowDose` of the `Event` Rust enum
+@Serializable
+data class EventFollowDoseInner (
+	/// The captured dose, grams.
+	val dose_g: Float
+)
+
+/// Generated type representing the anonymous struct variant `DoseFollowChanged` of the `Event` Rust enum
+@Serializable
+data class EventDoseFollowChangedInner (
+	/// Where it is now.
+	val follow: DoseFollowView
+)
+
+/// Generated type representing the anonymous struct variant `DoseScaleLinkDead` of the `Event` Rust enum
+@Serializable
+data class EventDoseScaleLinkDeadInner (
+	/// Which rule tripped.
+	val reason: ScaleLinkDeadReason
+)
+
+/// Generated type representing the anonymous struct variant `DoseScaleButtonPressed` of the `Event` Rust enum
+@Serializable
+data class EventDoseScaleButtonPressedInner (
+	/// The raw button byte the scale reported.
+	val button: UByte
+)
+
 /// Generated type representing the anonymous struct variant `GrinderReady` of the `Event` Rust enum
 @Serializable
 data class EventGrinderReadyInner (
@@ -3398,6 +3437,38 @@ sealed class Event {
 	@Serializable
 	@SerialName("ScaleLinkDead")
 	data class ScaleLinkDead(val content: EventScaleLinkDeadInner): Event()
+	/// The dose scale's weight (#664), at most 5 Hz for the UI: the live
+	/// grams and whether they are steady. Never in shot telemetry.
+	@Serializable
+	@SerialName("DoseScaleReading")
+	data class DoseScaleReading(val content: EventDoseScaleReadingInner): Event()
+	/// The dose scale captured a dose for this cup (#664): it is already
+	/// the cup's dose reading in the core, so the shell redraws from
+	/// `ResolvedCup` and writes nothing.
+	@Serializable
+	@SerialName("FollowDose")
+	data class FollowDose(val content: EventFollowDoseInner): Event()
+	/// The dose follow's view changed (#664).
+	@Serializable
+	@SerialName("DoseFollowChanged")
+	data class DoseFollowChanged(val content: EventDoseFollowChangedInner): Event()
+	/// The dose scale stopped reporting (as [`ScaleStale`](Self::ScaleStale),
+	/// for the dose slot).
+	@Serializable
+	@SerialName("DoseScaleStale")
+	object DoseScaleStale: Event()
+	/// The dose scale's link looks dead (as
+	/// [`ScaleLinkDead`](Self::ScaleLinkDead), for the dose slot): the shell
+	/// drops it at the transport and its reconnect loop recovers it.
+	@Serializable
+	@SerialName("DoseScaleLinkDead")
+	data class DoseScaleLinkDead(val content: EventDoseScaleLinkDeadInner): Event()
+	/// A button on the dose scale was pressed (the activity log); what it
+	/// did follows as [`ScaleButtonAction`](Self::ScaleButtonAction) with
+	/// role `Dose`.
+	@Serializable
+	@SerialName("DoseScaleButtonPressed")
+	data class DoseScaleButtonPressed(val content: EventDoseScaleButtonPressedInner): Event()
 	/// The connected grinder answered: its first valid reading after the
 	/// handshake (a [`GrinderReading`](Self::GrinderReading) follows).
 	@Serializable
@@ -3777,6 +3848,13 @@ data class CommandWriteScaleInner (
 	val data: List<UByte>
 )
 
+/// Generated type representing the anonymous struct variant `WriteDoseScale` of the `Command` Rust enum
+@Serializable
+data class CommandWriteDoseScaleInner (
+	/// The bytes to write.
+	val data: List<UByte>
+)
+
 /// Generated type representing the anonymous struct variant `WriteGrinder` of the `Command` Rust enum
 @Serializable
 data class CommandWriteGrinderInner (
@@ -3798,6 +3876,12 @@ sealed class Command {
 	@Serializable
 	@SerialName("WriteScale")
 	data class WriteScale(val content: CommandWriteScaleInner): Command()
+	/// Write `data` to the dose scale's command characteristic (#664), as
+	/// [`WriteScale`](Self::WriteScale) for the cup scale. Held on a
+	/// read-only mirror and during a firmware flash.
+	@Serializable
+	@SerialName("WriteDoseScale")
+	data class WriteDoseScale(val content: CommandWriteDoseScaleInner): Command()
 	/// Write `data` to the connected grinder's write characteristic
 	/// (`GrinderUuids::write`), with or without response as
 	/// `GrinderUuids::write_with_response` says, in the order given: the
@@ -4304,6 +4388,66 @@ data class DialInShot (
 	val stopOnWeight: Boolean? = null,
 	/// Whether auto-tare was armed.
 	val autoTare: Boolean? = null
+)
+
+/// Where the dose follow is.
+@Serializable
+enum class DoseFollowStatus(val string: String) {
+	/// No dose scale.
+	@SerialName("Off")
+	Off("Off"),
+	/// Connected, nothing steady in range.
+	@SerialName("Waiting")
+	Waiting("Waiting"),
+	/// In range, not steady yet: the stepper shows the live weight greyed.
+	@SerialName("Weighing")
+	Weighing("Weighing"),
+	/// An unused capture is this cup's dose.
+	@SerialName("Captured")
+	Captured("Captured"),
+	/// The capture was used by a shot ("last weighed 18.1 g").
+	@SerialName("Used")
+	Used("Used"),
+	/// Captured during a shot: for the next one, applied when it ends.
+	@SerialName("Held")
+	Held("Held"),
+	/// The user paused following for this session.
+	@SerialName("Paused")
+	Paused("Paused"),
+	/// The dose scale dropped or went quiet: the last capture stays.
+	@SerialName("Stale")
+	Stale("Stale"),
+}
+
+/// The dose follow as Brew's dose card shows it. Crosses the FFI as JSON.
+@Serializable
+data class DoseFollowView (
+	/// Where it is.
+	val status: DoseFollowStatus,
+	/// The last capture (the held one while [`DoseFollowStatus::Held`]),
+	/// grams.
+	val doseG: Float? = null,
+	/// The dose scale's live weight, grams.
+	val liveG: Float? = null,
+	/// The dose scale's model ("Lunar").
+	val scaleName: String? = null,
+	/// When the capture was made, Unix ms (the shell's wall clock, from
+	/// [`CremaCore::set_wall_clock`]; the core's clock before one is known).
+	val capturedAtMs: Long? = null,
+	/// The live weight is above the dose range: a cup on the scale that
+	/// wasn't tared ("Tare with the cup on").
+	val aboveRange: Boolean? = null
+)
+
+/// The dose-scale capture a shot locked at its start (#664).
+@Serializable
+data class DoseWeighed (
+	/// The steady weight, grams.
+	val grams: Float,
+	/// When it was captured, Unix ms.
+	val atMs: Long,
+	/// The dose scale's model ("Lunar"), when known.
+	val scale: String? = null
 )
 
 /// A row that failed this run and may hold the cursor.
@@ -9866,6 +10010,20 @@ sealed class DecentUploadReply {
 	@Serializable
 	@SerialName("Retry")
 	data class Retry(val content: DecentUploadReplyRetryInner): DecentUploadReply()
+}
+
+/// Where a shot's dose came from (#664, `dual-scale.md`).
+@Serializable
+enum class DoseSource(val string: String) {
+	/// A dose-scale capture made after the previous shot started.
+	@SerialName("scale")
+	Scale("scale"),
+	/// Typed (this cup's dose, or a shot-detail edit).
+	@SerialName("typed")
+	Typed("typed"),
+	/// The profile's dose (or the app defaults' with no profile).
+	@SerialName("profile")
+	Profile("profile"),
 }
 
 /// The metric an exit condition watches. Lowercase wire spelling

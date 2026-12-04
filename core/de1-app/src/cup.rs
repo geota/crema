@@ -123,6 +123,7 @@ impl CremaCore {
             return CoreOutput::default();
         }
         let profile_id = desired.map(|p| p.id.clone());
+        self.note_wall_clock(now, wall_ms);
         self.cup_event(
             &CupEvent::SetValue {
                 field,
@@ -161,10 +162,27 @@ impl CremaCore {
     /// wall-clock `wall_ms`. The newer of it and a typed dose wins; a kept
     /// shot that started after it spends it.
     pub fn set_cup_dose_reading(&mut self, g: f32, now: Duration, wall_ms: u64) -> CoreOutput {
+        self.note_wall_clock(now, wall_ms);
         let seq = self.cup.seq;
         let out = self.cup_event(&CupEvent::Weigh { g, now_ms: wall_ms }, now);
         if self.cup.dose_reading.is_some_and(|r| r.seq > seq) {
             self.cup_reading_at = Some(now);
+        }
+        out
+    }
+
+    /// A discarded shot gives back the dose reading `seq` it spent (#664):
+    /// unspent again, it is this cup's dose for the next shot. A no-op for
+    /// any other reading.
+    pub(crate) fn cup_unspend_reading(&mut self, seq: u64, now: Duration) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        if let Some(reading) = &mut self.cup.dose_reading
+            && reading.seq == seq
+            && reading.spent
+        {
+            reading.spent = false;
+            out.events.push(Event::CupChanged);
+            self.refresh_cup_targets(now, &mut out);
         }
         out
     }
