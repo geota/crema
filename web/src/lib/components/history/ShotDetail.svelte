@@ -106,6 +106,9 @@
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 	import PushPinIcon from 'phosphor-svelte/lib/PushPinIcon';
 	import { loadProfile } from '#lib/brew/load-verdict.js';
+	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
+	import { FlowCalMachine } from '#lib/core/crema-core.js';
+
 
 	let {
 		shot: shotProp,
@@ -494,6 +497,32 @@
 	 */
 	/** The flow multiplier the shot ran with (#673), on shots that recorded it. */
 	const flowLine = $derived(full ? flowMultiplierLine(full) : null);
+	const flowCal = getFlowCalStore();
+	/** The shot's profile, when flow calibration can open its sheet (#674). */
+	const flowProfileId = $derived(
+		flowCal.view?.machine === FlowCalMachine.Ready ? (full?.profileId ?? null) : null
+	);
+	/** What flow calibration made of this shot (§9.6.6), read once per shot. */
+	let flowSuffix = $state('');
+	$effect(() => {
+		const id = full?.id;
+		const profileId = full?.profileId ?? null;
+		void flowCal.view;
+		let live = true;
+		flowSuffix = '';
+		if (id) void flowCal.shotLine(id, profileId).then((s) => live && (flowSuffix = s));
+		return () => {
+			live = false;
+		};
+	});
+	/** The flow line with what calibration made of the shot. */
+	const flowLineFull = $derived(flowLine ? flowLine + flowSuffix : null);
+	/** The suggestion card this shot carries (§9.6.6), if any. */
+	const flowCard = $derived.by(() => {
+		const id = full?.id;
+		const p = id ? flowCal.view?.profiles.find((x) => x.cardShotId === id) : undefined;
+		return p?.copy?.suggestionCard ? p : null;
+	});
 	const pourAverageLine = $derived.by(() => {
 		if (!full) return null;
 		const a = pourAveragesOf(full);
@@ -980,6 +1009,34 @@
 	}
 </script>
 
+{#snippet flowCalLine(cls: string)}
+	{#if flowProfileId}
+		{@const id = flowProfileId}
+		<button type="button" class="{cls} fc-line-link" data-testid="flow-multiplier" onclick={() => flowCal.open(id)}
+			>{flowLineFull}</button
+		>
+	{:else}
+		<p class={cls} data-testid="flow-multiplier">{flowLineFull}</p>
+	{/if}
+	{#if flowCard}
+		{@const card = flowCard}
+		<div class="fc-suggest" data-testid="flow-cal-suggestion">
+			<p>{card.copy?.suggestionCard}</p>
+			<div class="fc-suggest-actions">
+				<button type="button" class="st-btn st-btn-secondary" disabled={flowCal.view?.remote} onclick={() => flowCal.setSwitch(true)}
+					>Turn on auto calibration</button
+				>
+				<button
+					type="button"
+					class="st-btn st-btn-secondary"
+					disabled={flowCal.view?.remote}
+					onclick={() => flowCal.dismissSuggestion(card.profileId)}>Not now</button
+				>
+			</div>
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet qualityCard()}
 	<!-- Shot quality — the core's Decenza-port analysis of the stored
 	     curves: badge chips, the verdict line, then the prose
@@ -1329,7 +1386,7 @@
 					<p class="pshot-more" data-testid="pour-averages">Pour average {pourAverageLine}</p>
 				{/if}
 				{#if flowLine}
-					<p class="pshot-more" data-testid="flow-multiplier">{flowLine}</p>
+					{@render flowCalLine('pshot-more')}
 				{/if}
 			{/if}
 
@@ -1737,7 +1794,7 @@
 		<p class="hi-pour-avg" data-testid="pour-averages">Pour average {pourAverageLine}</p>
 	{/if}
 	{#if flowLine}
-		<p class="hi-pour-avg" data-testid="flow-multiplier">{flowLine}</p>
+		{@render flowCalLine('hi-pour-avg')}
 	{/if}
 	{/if}
 
@@ -1878,6 +1935,32 @@
 {/if}
 
 <style>
+	.fc-line-link {
+		background: none;
+		border: none;
+		padding: 0;
+		text-align: left;
+		text-decoration: underline dotted;
+		cursor: pointer;
+		color: inherit;
+		font: inherit;
+	}
+	.fc-suggest {
+		margin: 8px 0;
+		padding: 12px;
+		border-radius: 8px;
+		border: 1px solid rgba(var(--copper-rgb), 0.45);
+		background: rgba(var(--copper-rgb), 0.08);
+		font-size: 13px;
+	}
+	.fc-suggest p {
+		margin: 0 0 8px;
+	}
+	.fc-suggest-actions {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
 	.hi-detail {
 		background: var(--bg-surface);
 		border: 1px solid rgba(var(--tint-rgb), 0.05);

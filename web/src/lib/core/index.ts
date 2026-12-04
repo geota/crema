@@ -30,7 +30,7 @@ import type {
 	TimedSample
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
-import type { ShotQualityInput, ShotQualityReport, SawModelLoad } from './crema-core';
+import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type { BrewOverrides, ProfileSyncOutput, ProfileSyncStatus, StartShotResult } from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
@@ -1034,6 +1034,27 @@ export interface CremaCore {
 	setCupWarmerTemp(celsius: number): Promise<CoreOutput>;
 	/** Set the flow-calibration multiplier (scaled `int(1000 × multiplier)`). */
 	setCalibrationFlowMultiplier(multiplier: number): Promise<CoreOutput>;
+	/** The flow-calibration view of the connected DE1 (#674). */
+	flowCalView(): Promise<FlowCalView>;
+	/** Turn Auto flow calibration on or off (`nowMs`: wall clock). */
+	flowCalSetSwitch(on: boolean, nowMs: number): Promise<CoreOutput>;
+	/** Set a profile's Fixed multiplier, or turn it off (`null`). */
+	flowCalSetFixed(profileId: string, multiplier: number | null, nowMs: number): Promise<CoreOutput>;
+	/** Set the machine default multiplier, recorded in its history. */
+	flowCalSetMachineDefault(multiplier: number, nowMs: number): Promise<CoreOutput>;
+	/** Relearn a profile's Auto value. */
+	flowCalRelearn(profileId: string, nowMs: number): Promise<CoreOutput>;
+	/** Undo a profile's newest change (`null`: the machine default's). */
+	flowCalUndo(profileId: string | null, nowMs: number): Promise<CoreOutput>;
+	/** Keep the DE1's changed value, or put Crema's back. */
+	flowCalResolveAttention(keep: boolean, nowMs: number): Promise<CoreOutput>;
+	/** Hide a profile's suggestion card ("Not now"). */
+	flowCalDismissSuggestion(profileId: string): Promise<CoreOutput>;
+	/** Try again after a write and its retry didn't land. */
+	flowCalTryAgain(): Promise<CoreOutput>;
+	/** What the shot line adds for a stored shot of a profile (read-only);
+	 *  may hold `{name:ID}`. */
+	flowCalShotLine(shotId: string, profileId: string | null): Promise<string>;
 	/** Set the hot-water phase-1 flow rate, ml/s (scaled `int(10 × rate)` on the wire). MMR `0x803810`, 4-byte LE. */
 	setPhase1FlowRate(mlPerS: number): Promise<CoreOutput>;
 	/** Set the hot-water phase-2 flow rate, ml/s (scaled `int(10 × rate)` on the wire). MMR `0x803814`, 4-byte LE. */
@@ -1724,6 +1745,37 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setCalibrationFlowMultiplier(multiplier) {
 			return parseOutput(bridge.set_calibration_flow_multiplier(multiplier));
+		},
+		async flowCalView() {
+			return JSON.parse(bridge.flow_cal_view_json()) as FlowCalView;
+		},
+		async flowCalSetSwitch(on, nowMs) {
+			return parseOutput(bridge.flow_cal_set_switch(on, nowMs));
+		},
+		async flowCalSetFixed(profileId, multiplier, nowMs) {
+			return parseOutput(bridge.flow_cal_set_fixed(profileId, multiplier ?? undefined, nowMs));
+		},
+		async flowCalSetMachineDefault(multiplier, nowMs) {
+			return parseOutput(bridge.flow_cal_set_machine_default(multiplier, nowMs));
+		},
+		async flowCalRelearn(profileId, nowMs) {
+			return parseOutput(bridge.flow_cal_relearn(profileId, nowMs));
+		},
+		async flowCalUndo(profileId, nowMs) {
+			return parseOutput(bridge.flow_cal_undo(profileId ?? undefined, nowMs));
+		},
+		async flowCalResolveAttention(keep, nowMs) {
+			return parseOutput(bridge.flow_cal_resolve_attention(keep, nowMs));
+		},
+		async flowCalDismissSuggestion(profileId) {
+			return parseOutput(bridge.flow_cal_dismiss_suggestion(profileId));
+		},
+		async flowCalTryAgain() {
+			return parseOutput(bridge.flow_cal_try_again());
+		},
+		async flowCalShotLine(shotId, profileId) {
+			const line = JSON.parse(bridge.flow_cal_shot_line_json(shotId, profileId ?? undefined)) as FlowCalShotLine;
+			return line.suffix;
 		},
 		async setPhase1FlowRate(mlPerS) {
 			return parseOutput(bridge.set_phase_1_flow_rate(mlPerS));

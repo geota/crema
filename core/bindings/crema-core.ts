@@ -744,6 +744,21 @@ export interface BagWeight {
 }
 
 /**
+ * The value a batch suggests from its `median`, the multiplier `c` its rows
+ * ran with, and whether it is the profile's first update.
+ */
+export interface BatchUpdate {
+	/** The batch's median ideal. */
+	median: number;
+	/** The multiplier its rows ran with. */
+	c: number;
+	/** The post-EMA, clamped value. */
+	value: number;
+	/** Whether `value` is more than 3 % away from `c`. */
+	change: boolean;
+}
+
+/**
  * The Beanconqueror archive: write `main_json` as `main_entry`, then each
  * photo entry's bag photo.
  */
@@ -4608,6 +4623,52 @@ export interface FlowCalAttention {
 	expects?: number;
 }
 
+/** The Brew chip (§9.6.2). */
+export interface FlowCalChip {
+	/** Wide layouts: `×1.12 auto`. */
+	full: string;
+	/** Phone: `×1.12 A`. */
+	compact: string;
+	/** Amber (attention). */
+	amber: boolean;
+	/** The accessible name ("Flow calibration ×1.12, auto · settled. Open."). */
+	description: string;
+	/** A tap opens the sheet (at rest; inert during a shot). */
+	tappable: boolean;
+}
+
+/** The machine's words. */
+export interface FlowCalCopy {
+	/** §9.2: the line under the Auto switch. */
+	machineLine: string;
+	/** "Your scale suggests changes for 2 profiles." */
+	suggestionsLine?: string;
+	/** The Brew chip, when shown. */
+	chip?: FlowCalChip;
+	/** The sheet's left choice: "Auto" or "Machine default ×1.00". */
+	leftChoice: string;
+	/** The turn-on confirm's body (§9.6.4). */
+	turnOnBody: string;
+	/** The toast after the switch goes off. */
+	switchOffToast: string;
+	/** The outside-change card's text, when one waits. */
+	attention?: string;
+	/** Its "Use ×1.12" button, when Crema has a value to put back. */
+	attentionUse?: string;
+	/** Its "Keep ×2.00" (or "… as machine default") button. */
+	attentionKeep?: string;
+	/** The "didn't take" card's text, when one waits. */
+	notApplied?: string;
+	/** The Brew status card's detail, when the user is needed. */
+	statusCard?: string;
+	/** Added to a toast while a write waits for an idle machine. */
+	busyNote: string;
+	/** The sheet's note during a shot. */
+	inShotNote: string;
+	/** The sheet's footnote. */
+	footnote: string;
+}
+
 /** Which value a history entry changed. */
 export enum FlowCalSlot {
 	/** The profile's Auto value. */
@@ -4650,6 +4711,48 @@ export interface FlowCalHistoryEntry {
 	source: FlowCalSource;
 	/** Shots behind it (a batch's), else 0. */
 	shots: number;
+}
+
+/** A row's dot (§9.3): `●` copper or green, `○`, `▲` amber. */
+export enum FlowCalTone {
+	/** `●` copper: something is happening. */
+	Copper = "copper",
+	/** `●` green: settled. */
+	Green = "green",
+	/** `○`: nothing to do. */
+	Plain = "plain",
+	/** `▲` amber: needs the user. */
+	Amber = "amber",
+}
+
+/** One profile's words. */
+export interface FlowCalProfileCopy {
+	/** Its row status (§9.3), "Suggests ×1.12 (+12 %)" included. */
+	row: string;
+	/** The row's dot. */
+	tone: FlowCalTone;
+	/** `●` / `○` / `▲`. */
+	dot: string;
+	/** The amber line a high or capped value adds. */
+	flag?: string;
+	/** The sheet's state block (learning, can't learn, paused…). */
+	stateBlock?: string;
+	/** Its history, newest first. */
+	history: string[];
+	/** The suggestion card on the shot that completed its batch. */
+	suggestionCard?: string;
+	/** "Use fixed ×2.00", while a Fixed value is remembered in Auto. */
+	useFixed?: string;
+	/** The relearn confirm's title and body. */
+	relearnTitle: string;
+	/** See [`relearn_title`](Self::relearn_title). */
+	relearnBody: string;
+	/** The toast after a Fixed value applies. */
+	fixedToast?: string;
+	/** The toast after a relearn. */
+	relearnToast: string;
+	/** The toast for its newest history entry, when Auto made it. */
+	autoToast?: string;
 }
 
 /** A profile's mode on a machine. */
@@ -4707,6 +4810,13 @@ export type FlowCalStatus =
 	| { type: "pausedNoScale", content?: undefined }
 	/** "Measuring again · profile changed". */
 	| { type: "measuringAgain", content?: undefined }
+	/** "Didn't take: the DE1 still reads ×1.00" with Try again. */
+	| { type: "notApplied", content: {
+	/** What Crema wrote, thousandths. */
+	wanted: number;
+	/** What the DE1 reads, thousandths. */
+	reads: number;
+}}
 	/** "Check: changed outside Crema". */
 	| { type: "attention", content: {
 	/** What the DE1 reads, thousandths. */
@@ -4743,6 +4853,14 @@ export interface FlowCalProfileView {
 	aboveCap: boolean;
 	/** Newest last, at most 10. */
 	history: FlowCalHistoryEntry[];
+	/** Its words (the core fills it). */
+	copy?: FlowCalProfileCopy;
+}
+
+/** What the shot line adds for one stored shot (§9.6.6). */
+export interface FlowCalShotLine {
+	/** Added after "Flow ×1.06"; may hold `{name:ID}`. */
+	suffix: string;
 }
 
 /** Why the machine can't be calibrated. */
@@ -4760,6 +4878,27 @@ export enum FlowCalMachine {
 	Bengle = "bengle",
 	/** The ledger isn't loaded, or didn't parse: nothing is written. */
 	NoLedger = "noLedger",
+	/**
+	 * A remote: its own core's state isn't the hub's, so the shells hide
+	 * flow calibration ("Change on ‹hub›") until the hub sends its view.
+	 */
+	Remote = "remote",
+}
+
+/**
+ * A write and its one retry both didn't land: the DE1 holds `reads`, not
+ * `wanted`.
+ */
+export interface NotApplied {
+	/**
+	 * The profile it was for (`None`: the machine default, or a hands-off
+	 * write).
+	 */
+	profileId?: string;
+	/** What Crema wrote, thousandths. */
+	wanted: number;
+	/** What the DE1 reads, thousandths. */
+	reads: number;
 }
 
 /** What a shell shows for flow calibration on the connected DE1. */
@@ -4790,6 +4929,8 @@ export interface FlowCalView {
 	applying?: number;
 	/** A change made outside Crema, waiting for the user. */
 	attention?: FlowCalAttention;
+	/** A write and its retry didn't land (Try again). */
+	notApplied?: NotApplied;
 	/** The running shot's multiplier, when a shot runs and it is known. */
 	shotMultiplier?: number;
 	/**
@@ -4801,6 +4942,8 @@ export interface FlowCalView {
 	activeProfileId?: string;
 	/** Every profile Crema has seen on this machine, and the active one. */
 	profiles: FlowCalProfileView[];
+	/** The machine's words (the core fills it). */
+	copy?: FlowCalCopy;
 }
 
 /**
@@ -7891,6 +8034,51 @@ export interface ShotMergeInput {
 	isBrew?: boolean;
 }
 
+/** Why a shot gives no `ideal`: one reason per row. */
+export enum FlowCalRejection {
+	/** No scale weighed the shot. */
+	NoScale = "noScale",
+	/** The scale was disturbed, re-zeroed or lost during the shot. */
+	ScaleDisturbed = "scaleDisturbed",
+	/** The scale went stale (stopped reporting) during the shot. */
+	ScaleStale = "scaleStale",
+	/**
+	 * The settled weight fell more than [`STREAM_FORCE_G`] under the weight
+	 * at the stop: the cup moved, or the stream pressed on the scale.
+	 */
+	CupMoved = "cupMoved",
+	/** No stretch of the pour met the steady-window rules. */
+	NoSteadyWindow = "noSteadyWindow",
+	/** A flow frame the window touches undershot its target. */
+	OffTarget = "offTarget",
+	/**
+	 * The window touches both flow and pressure frames (or a frame the
+	 * profile doesn't have).
+	 */
+	MixedFrames = "mixedFrames",
+	/** `ideal / C_shot` fell outside the guard. */
+	RatioOutsideGuard = "ratioOutsideGuard",
+	/** The multiplier the shot ran with isn't known. */
+	MultiplierUnknown = "multiplierUnknown",
+	/**
+	 * The core didn't see the whole shot as it ran: an estimated stop, an
+	 * unseen start, a mirror, a replay, or a profile it didn't hold.
+	 */
+	NotFullyRecorded = "notFullyRecorded",
+}
+
+/** What the ledger says about one shot (§9.6.6). */
+export interface ShotNote {
+	/** It counted toward its profile's calibration. */
+	counted: boolean;
+	/** Why not, when it didn't. */
+	reason?: FlowCalRejection;
+	/** Its place in its batch, 1 to [`BATCH_SIZE`], when it counted. */
+	position?: number;
+	/** The check it completed, when it was the profile's last one. */
+	check?: BatchUpdate;
+}
+
 /**
  * What a pull may change on a row, and nothing else: a merge can't touch a
  * rating, notes, a bean or a bag debit, because there is no field for them.
@@ -9177,39 +9365,6 @@ export type FlashBlocker =
 	| { type: "MaintenanceRunning", content?: undefined }
 	/** The tablet is on battery below 50 % and not charging. */
 	| { type: "LowPower", content?: undefined };
-
-/** Why a shot gives no `ideal`: one reason per row. */
-export enum FlowCalRejection {
-	/** No scale weighed the shot. */
-	NoScale = "noScale",
-	/** The scale was disturbed, re-zeroed or lost during the shot. */
-	ScaleDisturbed = "scaleDisturbed",
-	/** The scale went stale (stopped reporting) during the shot. */
-	ScaleStale = "scaleStale",
-	/**
-	 * The settled weight fell more than [`STREAM_FORCE_G`] under the weight
-	 * at the stop: the cup moved, or the stream pressed on the scale.
-	 */
-	CupMoved = "cupMoved",
-	/** No stretch of the pour met the steady-window rules. */
-	NoSteadyWindow = "noSteadyWindow",
-	/** A flow frame the window touches undershot its target. */
-	OffTarget = "offTarget",
-	/**
-	 * The window touches both flow and pressure frames (or a frame the
-	 * profile doesn't have).
-	 */
-	MixedFrames = "mixedFrames",
-	/** `ideal / C_shot` fell outside the guard. */
-	RatioOutsideGuard = "ratioOutsideGuard",
-	/** The multiplier the shot ran with isn't known. */
-	MultiplierUnknown = "multiplierUnknown",
-	/**
-	 * The core didn't see the whole shot as it ran: an estimated stop, an
-	 * unseen start, a mirror, a replay, or a profile it didn't hold.
-	 */
-	NotFullyRecorded = "notFullyRecorded",
-}
 
 /** How a shot's grind reads beside its observation. */
 export type GrindProvenance = 

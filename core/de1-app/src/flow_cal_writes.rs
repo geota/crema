@@ -42,11 +42,14 @@ use de1_domain::flow_cal_control::{
     MachineControl, ReadbackOutcome, UNUSUALLY_HIGH_MILLI, WriteGate, decide_write,
     default_range_milli, fixed_range_milli, fw_cap_milli, to_milli, write_raw,
 };
-use de1_domain::flow_calibration::{BatchUpdate, FlowCalRejection};
+use de1_domain::flow_calibration::{BatchUpdate, FlowCalRejection, ShotNote};
 use de1_protocol::{MachineState, MmrRegister};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::flow_cal_copy::{
+    FlowCalCopy, FlowCalProfileCopy, FlowCalShotLine, machine_copy, profile_copy, shot_line_suffix,
+};
 use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
 
 /// Read-backs remembered as owed (a run of rapid switches).
@@ -64,6 +67,21 @@ pub(crate) struct Intent {
     pub(crate) generation: u64,
     /// It is the one retry of a write that didn't land.
     pub(crate) retry: bool,
+}
+
+/// A write and its one retry both didn't land: the DE1 holds `reads`, not
+/// `wanted`.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotApplied {
+    /// The profile it was for (`None`: the machine default, or a hands-off
+    /// write).
+    pub profile_id: Option<String>,
+    /// What Crema wrote, thousandths.
+    pub wanted: u32,
+    /// What the DE1 reads, thousandths.
+    pub reads: u32,
 }
 
 /// A read-back Crema owes itself: the DE1 answers reads in order.
@@ -98,6 +116,9 @@ pub enum FlowCalMachine {
     Bengle,
     /// The ledger isn't loaded, or didn't parse: nothing is written.
     NoLedger,
+    /// A remote: its own core's state isn't the hub's, so the shells hide
+    /// flow calibration ("Change on ‹hub›") until the hub sends its view.
+    Remote,
 }
 
 /// A profile's row in Settings ▸ Calibration ▸ Flow calibration (§9.3).
@@ -147,6 +168,13 @@ pub enum FlowCalStatus {
     PausedNoScale,
     /// "Measuring again · profile changed".
     MeasuringAgain,
+    /// "Didn't take: the DE1 still reads ×1.00" with Try again.
+    NotApplied {
+        /// What Crema wrote, thousandths.
+        wanted: u32,
+        /// What the DE1 reads, thousandths.
+        reads: u32,
+    },
     /// "Check: changed outside Crema".
     Attention {
         /// What the DE1 reads, thousandths.
@@ -187,6 +215,8 @@ pub struct FlowCalProfileView {
     pub above_cap: bool,
     /// Newest last, at most 10.
     pub history: Vec<FlowCalHistoryEntry>,
+    /// Its words (the core fills it).
+    pub copy: Option<FlowCalProfileCopy>,
 }
 
 /// What a shell shows for flow calibration on the connected DE1.
@@ -220,6 +250,8 @@ pub struct FlowCalView {
     pub applying: Option<u32>,
     /// A change made outside Crema, waiting for the user.
     pub attention: Option<FlowCalAttention>,
+    /// A write and its retry didn't land (Try again).
+    pub not_applied: Option<NotApplied>,
     /// The running shot's multiplier, when a shot runs and it is known.
     pub shot_multiplier: Option<u32>,
     /// A shot runs: the controls are read-only ("Can't change during a
@@ -229,6 +261,8 @@ pub struct FlowCalView {
     pub active_profile_id: Option<String>,
     /// Every profile Crema has seen on this machine, and the active one.
     pub profiles: Vec<FlowCalProfileView>,
+    /// The machine's words (the core fills it).
+    pub copy: Option<FlowCalCopy>,
 }
 
 impl CremaCore {
@@ -353,6 +387,7 @@ impl CremaCore {
             recheck: false,
         });
         self.flow_cal.recheck = false;
+        self.flow_cal.not_applied = None;
         while self.flow_cal.owed.len() > OWED_MAX {
             self.flow_cal.owed.pop_front();
         }
@@ -416,6 +451,11 @@ impl CremaCore {
         let desired = self.flow_cal_desired_profile();
         if desired.as_ref().map(|d| &d.0) != self.flow_cal.active.as_ref().map(|a| &a.0) {
             self.flow_cal.active = desired;
+            // Another profile's write that didn't take no longer describes
+            // what Crema wants.
+            if self.flow_cal.not_applied.take().is_some() {
+                Self::flow_cal_changed(out);
+            }
             if let Some(serial) = self.flow_cal_serial() {
                 if let Some(active) = self.flow_cal.active.clone() {
                     self.flow_cal
@@ -463,6 +503,7 @@ impl CremaCore {
         }
         let Some(serial) = self.flow_cal_serial() else {
             self.flow_cal.want = false;
+            self.flow_cal.retrying = false;
             return;
         };
         if let Some(active) = self.flow_cal.active.clone() {
@@ -498,7 +539,16 @@ impl CremaCore {
                 Self::flow_cal_changed(out);
             }
             Err(hold) if hold.waits() => {}
-            Err(_) => self.flow_cal.want = false,
+            // Nothing to write after all (the DE1 holds it, hands-off, no
+            // value, a change waiting for the user): no retry is owed, and a
+            // write that didn't take is no longer what Crema wants.
+            Err(_) => {
+                self.flow_cal.want = false;
+                self.flow_cal.retrying = false;
+                if self.flow_cal.not_applied.take().is_some() {
+                    Self::flow_cal_changed(out);
+                }
+            }
         }
     }
 
@@ -519,6 +569,17 @@ impl CremaCore {
     /// comparison with the newest write.
     pub(crate) fn flow_cal_on_read(&mut self, raw: u32, out: &mut CoreOutput) {
         self.flow_cal.last_read = Some(raw);
+        // The DE1 reads something else now: the write that didn't take no
+        // longer describes it.
+        if self
+            .flow_cal
+            .not_applied
+            .as_ref()
+            .is_some_and(|n| n.reads != raw)
+        {
+            self.flow_cal.not_applied = None;
+            Self::flow_cal_changed(out);
+        }
         // The DE1 answers reads in order: this is the front write's
         // read-back when it holds that write's value. An older write's
         // read-back never confirms a newer one, even with the same value.
@@ -545,6 +606,7 @@ impl CremaCore {
                 self.flow_cal.issued = None;
                 self.flow_cal.owed.clear();
                 self.flow_cal.recheck = false;
+                self.flow_cal.not_applied = None;
                 self.flow_cal.readback = Some(raw);
             }
             // A write waits: not what the DE1 will hold.
@@ -553,10 +615,21 @@ impl CremaCore {
             // nothing else owed. Write once more on the next trigger.
             _ => {
                 if failed {
-                    let retry = self.flow_cal.issued.take().is_some_and(|i| !i.retry);
+                    let dropped = self.flow_cal.issued.take();
+                    let retry = dropped.as_ref().is_some_and(|i| !i.retry);
                     self.flow_cal.owed.clear();
                     self.flow_cal.want |= retry;
                     self.flow_cal.retrying = retry;
+                    // The retry didn't land either: tell the user, and wait
+                    // for them (or the next trigger).
+                    if let Some(intent) = dropped.filter(|i| i.retry) {
+                        self.flow_cal.not_applied = Some(NotApplied {
+                            profile_id: intent.profile_id,
+                            wanted: intent.raw,
+                            reads: raw,
+                        });
+                        Self::flow_cal_changed(out);
+                    }
                 }
                 self.flow_cal.readback = Some(raw).filter(|r| *r > 0);
             }
@@ -722,6 +795,9 @@ impl CremaCore {
     /// machine default once, and its next arming adopts again.
     fn flow_cal_after_action(&mut self, serial: u32, at_ms: u64, out: &mut CoreOutput) {
         Self::flow_cal_changed(out);
+        // The action changed what Crema wants: a write that didn't take
+        // describes the old wish.
+        self.flow_cal.not_applied = None;
         let build = self.flow_cal_build();
         let readback = self
             .flow_cal
@@ -922,6 +998,24 @@ impl CremaCore {
         out
     }
 
+    /// Try again after a write and its retry didn't land: a write trigger
+    /// like any other. The write goes through the same decision and gate
+    /// (a managed, checked link with its state heard, Idle or Sleep, nothing
+    /// running, no request outstanding), so it may wait for the machine to go
+    /// quiet, and it is retried once more if it fails. Nothing on a remote,
+    /// with no ledger, or with nothing to try again.
+    pub fn flow_cal_try_again(&mut self) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        if self.flow_cal_serial().is_none() || self.flow_cal.not_applied.take().is_none() {
+            return out;
+        }
+        Self::flow_cal_changed(&mut out);
+        self.flow_cal.retrying = false;
+        self.flow_cal.want = true;
+        self.flow_cal_pump(&mut out);
+        out
+    }
+
     /// Hide `profile_id`'s suggestion card ("Not now"). After two, it gets
     /// no more cards.
     pub fn flow_cal_dismiss_suggestion(&mut self, profile_id: &str) -> CoreOutput {
@@ -948,6 +1042,8 @@ impl CremaCore {
         let (fixed_min, fixed_max) = fixed_range_milli(build);
         let (default_min, _) = default_range_milli(build);
         let machine = match self.flow_cal_machine() {
+            // A remote's own state isn't the hub's: shells hide it.
+            _ if self.read_only => FlowCalMachine::Remote,
             Ok(_) if !self.flow_cal.ledger_ok => FlowCalMachine::NoLedger,
             Ok(_) => FlowCalMachine::Ready,
             Err(m) => m,
@@ -991,7 +1087,7 @@ impl CremaCore {
                 ))
             })
             .collect();
-        FlowCalView {
+        let mut view = FlowCalView {
             machine,
             remote: self.read_only,
             switch_on: control.switch_on,
@@ -1005,11 +1101,30 @@ impl CremaCore {
             read_back: self.flow_cal.readback,
             applying,
             attention: control.attention.clone(),
+            // Only the active profile's (or the machine default's).
+            not_applied: self.flow_cal.not_applied.clone().filter(|n| {
+                n.profile_id.is_none()
+                    || n.profile_id == self.flow_cal.active.as_ref().map(|a| a.0.clone())
+            }),
             shot_multiplier: in_shot.then_some(shot).flatten(),
             in_shot,
             active_profile_id: self.flow_cal.active.as_ref().map(|a| a.0.clone()),
             profiles,
+            copy: None,
+        };
+        // The words, from the finished view.
+        let copies: Vec<FlowCalProfileCopy> = view
+            .profiles
+            .iter()
+            .map(|p| profile_copy(p, &view))
+            .collect();
+        for (p, c) in view.profiles.iter_mut().zip(copies) {
+            p.copy = Some(c);
         }
+        // A scale that's ready: connected and identified, its link not gone.
+        let scale_ready = self.scale.codec.is_some() && !self.scale_link().is_gone();
+        view.copy = Some(machine_copy(&view, scale_ready));
+        view
     }
 
     fn flow_cal_profile_view(
@@ -1048,6 +1163,13 @@ impl CremaCore {
                 reads: a.reads,
                 expects: a.expects,
             }
+        } else if let Some(n) = self.flow_cal.not_applied.as_ref().filter(|n| {
+            active && control.managed() && n.profile_id.as_deref().is_none_or(|id| id == profile.id)
+        }) {
+            FlowCalStatus::NotApplied {
+                wanted: n.wanted,
+                reads: n.reads,
+            }
         } else if let Some(to) = applying.filter(|_| active && control.managed()) {
             FlowCalStatus::Applying {
                 from: self.flow_cal.readback,
@@ -1076,6 +1198,7 @@ impl CremaCore {
             unusually_high: value.is_some_and(|v| v > UNUSUALLY_HIGH_MILLI),
             above_cap: value.is_some_and(|v| v > fw_cap_milli(build)),
             history: own.map(|p| p.history.clone()).unwrap_or_default(),
+            copy: None,
         }
     }
 
@@ -1118,6 +1241,49 @@ impl CremaCore {
             }
             _ => FlowCalStatus::Settled,
         }
+    }
+
+    /// What the ledger says about stored shot `shot_id` (§9.6.6): counted
+    /// or why not, and its place in its batch. Read-only; `None` when the
+    /// ledger has no row for it.
+    #[must_use]
+    pub fn flow_cal_shot_note(&self, shot_id: &str) -> Option<ShotNote> {
+        self.flow_cal.state.shot_note(shot_id)
+    }
+
+    /// [`flow_cal_shot_note`](Self::flow_cal_shot_note) as JSON (`null`
+    /// when there is none).
+    #[must_use]
+    pub fn flow_cal_shot_note_json(&self, shot_id: &str) -> String {
+        serde_json::to_string(&self.flow_cal_shot_note(shot_id))
+            .unwrap_or_else(|_| "null".to_owned())
+    }
+
+    /// What the shot line adds after "Flow ×v" for stored shot `shot_id` of
+    /// profile `profile_id` (§9.6.6): its note, read in the profile's mode
+    /// now. Read-only.
+    #[must_use]
+    pub fn flow_cal_shot_line(&self, shot_id: &str, profile_id: Option<&str>) -> FlowCalShotLine {
+        let mode = profile_id.and_then(|id| {
+            let serial = self.flow_cal_machine().ok()?;
+            let control = self.flow_cal.state.control(serial)?;
+            let beverage = self.flow_cal_beverage(serial, id)?;
+            Some(control.mode(ActiveProfile { id, beverage }))
+        });
+        FlowCalShotLine {
+            suffix: shot_line_suffix(
+                self.flow_cal_shot_note(shot_id).as_ref(),
+                mode,
+                profile_id.unwrap_or_default(),
+            ),
+        }
+    }
+
+    /// [`flow_cal_shot_line`](Self::flow_cal_shot_line) as JSON.
+    #[must_use]
+    pub fn flow_cal_shot_line_json(&self, shot_id: &str, profile_id: Option<&str>) -> String {
+        serde_json::to_string(&self.flow_cal_shot_line(shot_id, profile_id))
+            .unwrap_or_else(|_| r#"{"suffix":""}"#.to_owned())
     }
 
     /// [`flow_cal_view`](Self::flow_cal_view) as JSON.

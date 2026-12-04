@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	/**
 	 * `ChannelReadout` — one telemetry-channel tile, ported from the design's
@@ -26,7 +27,8 @@
 		secondaryUnit,
 		secondaryColor,
 		onclick,
-		flash = false
+		flash = false,
+		labelExtra
 	}: {
 		/** Phosphor icon name (e.g. 'gauge', 'drop', 'thermometer', 'scales'). */
 		icon: string;
@@ -53,6 +55,8 @@
 		onclick?: () => void;
 		/** Brief copper pulse after the tap action fired (the tare flash). */
 		flash?: boolean;
+		/** Something at the end of the label row (the flow calibration chip). */
+		labelExtra?: Snippet;
 	} = $props();
 
 	const hasSecondary = $derived(secondaryLabel != null && secondaryValue != null);
@@ -85,6 +89,7 @@
 				aria-hidden="true"
 			 />
 			<span class="crema-readout-label" style="color:{color}">{label}</span>
+			{#if labelExtra}<span class="crema-readout-extra">{@render labelExtra()}</span>{/if}
 		</div>
 		<div class="crema-readout-val">
 			<span class="crema-readout-num" style="color:{color}">{value}</span>
@@ -112,6 +117,9 @@
 </div>
 
 <style>
+	.crema-readout-extra {
+		margin-left: auto;
+	}
 	.crema-readout.has-secondary {
 		display: grid;
 		grid-template-columns: 1fr 1fr;

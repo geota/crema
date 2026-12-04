@@ -26,6 +26,7 @@ pub mod error;
 pub mod event;
 pub mod firmware_flash;
 pub mod firmware_info;
+mod flow_cal_copy;
 mod flow_cal_writes;
 #[cfg(test)]
 mod flow_cal_writes_tests;
@@ -91,7 +92,12 @@ pub use firmware_flash::{
     FLASHABLE_MODELS, FirmwareFlash, FlashAction, FlashBlocker, FlashFailure, FlashPhase,
     FlashShellConditions, FlashStartError, FlashStatus, FlashStep,
 };
-pub use flow_cal_writes::{FlowCalMachine, FlowCalProfileView, FlowCalStatus, FlowCalView};
+pub use flow_cal_copy::{
+    FlowCalChip, FlowCalCopy, FlowCalProfileCopy, FlowCalShotLine, FlowCalTone,
+};
+pub use flow_cal_writes::{
+    FlowCalMachine, FlowCalProfileView, FlowCalStatus, FlowCalView, NotApplied,
+};
 pub use ghc_read::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
 pub use grinder::{RECENT_GRINDS, device_scan_filters, grinder_shown_name, identify_device};
 pub use machine_requests::{

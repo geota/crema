@@ -38,11 +38,13 @@ describe('CalibrationSection factory reset', () => {
 	it('does not render the command-2 Reset to factory controls', () => {
 		const root = render();
 		const labels = buttonLabels(root);
-		// Temperature, Pressure, Flow each keep Apply.
+		// Temperature, Pressure and the Machine default each keep Apply.
 		expect(labels.filter((l) => l === 'Apply')).toHaveLength(3);
-		// Only the Flow row's reset (an MMR write of 1.000, not cmd 2) remains.
+		// No command-2 reset; the Machine default's (an MMR write of 1.000,
+		// #674: "Reset to ×1.00") is the one reset left.
+		expect(labels).not.toContain('Reset to factory');
 		const resets = [...root.querySelectorAll('button')].filter(
-			(b) => b.textContent?.trim() === 'Reset to factory'
+			(b) => b.textContent?.trim() === 'Reset to ×1.00'
 		);
 		expect(resets).toHaveLength(1);
 		expect(resets[0].closest('.cal-control')?.querySelector('input[aria-label="Flow calibration multiplier"]')).not.toBeNull();

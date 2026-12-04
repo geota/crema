@@ -4743,6 +4743,19 @@ impl CremaBridge {
         self.emit(self.core().flow_cal_resolve_attention(keep, now_ms))
     }
 
+    /// What the shot line adds for a stored shot of a profile, as a JSON
+    /// `FlowCalShotLine`. Read-only. See `CremaCore::flow_cal_shot_line`.
+    pub fn flow_cal_shot_line_json(&self, shot_id: String, profile_id: Option<String>) -> String {
+        self.core()
+            .flow_cal_shot_line_json(&shot_id, profile_id.as_deref())
+    }
+
+    /// Try again after a write and its retry didn't land. Returns a
+    /// JSON-encoded [`CoreOutput`]. See `CremaCore::flow_cal_try_again`.
+    pub fn flow_cal_try_again(&self) -> String {
+        self.emit(self.core().flow_cal_try_again())
+    }
+
     /// Hide a profile's suggestion card ("Not now"). Returns a JSON-encoded
     /// [`CoreOutput`]. See `CremaCore::flow_cal_dismiss_suggestion`.
     pub fn flow_cal_dismiss_suggestion(&self, profile_id: String) -> String {
