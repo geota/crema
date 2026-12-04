@@ -509,6 +509,7 @@ private fun PeripheralsSection(
 
 @Composable
 private fun BrewDefaultsSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiState) {
+    val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     SettingsGroup("Targets") {
         val setDefs = { d: Float, r: Float, t: Float, p: Float -> vm.setBrewDefaults(d, r, t, p) }
         val dD = ui.defaultDoseG; val dR = ui.defaultRatio; val dT = ui.defaultBrewTempC; val dP = ui.defaultPreinfuseS
@@ -540,6 +541,7 @@ private fun BrewDefaultsSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiSta
         CremaSettingsRow("Stop on weight", "End the shot once the target yield is reached.", gate = ui.gate(Setting.STOP_ON_WEIGHT)) { CremaSwitch(ui.stopOnWeight, vm::setStopOnWeight) }
         CremaSettingsRow("Volume stop with scale", "Also stop at the profile's max volume while a scale is connected. Off = volume only applies without a scale.", gate = ui.gate(Setting.VOLUME_STOP_WITH_SCALE)) { CremaSwitch(ui.volumeStopWithScale, vm::setVolumeStopWithScale) }
         CremaSettingsRow("Stop on estimated weight without a scale", "With no scale connected, estimate the cup from the machine's flow (less what the puck and group hold back) and stop at the weight target. Shown as ≈ g est.", gate = ui.gate(Setting.FLOW_ESTIMATE_STOP)) { CremaSwitch(ui.flowEstimateStop, vm::setFlowEstimateStop) }
+        coffee.crema.ui.components.RetentionRow(flowCalUi.retention, vm.flowCal::useRetentionDefaults, vm.flowCal::learnRetentionAgain)
         CremaSettingsRow("Require scale to start", "Refuse to start a shot that has a weight target while no scale is connected — instead of the default warn-and-continue.", gate = ui.gate(Setting.REQUIRE_SCALE)) { CremaSwitch(ui.requireScale, vm::setRequireScale) }
         CremaSettingsRow(
             "Max shot duration", "Hard time cap — also a Brew stop condition.",

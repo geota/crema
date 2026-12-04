@@ -460,3 +460,17 @@ fn a_weighed_shot_on_a_learned_machine_records_no_model_shots() {
     assert_eq!(shot.estimated_yield, None);
     assert_eq!(shot.estimate_model_shots, None);
 }
+
+#[test]
+fn the_shot_suffix_names_the_weighed_shots() {
+    assert_eq!(
+        retention_shot_suffix(Some(12)),
+        " · learned from 12 weighed shots"
+    );
+    assert_eq!(
+        retention_shot_suffix(Some(1)),
+        " · learned from 1 weighed shot"
+    );
+    assert_eq!(retention_shot_suffix(Some(0)), "");
+    assert_eq!(retention_shot_suffix(None), "");
+}

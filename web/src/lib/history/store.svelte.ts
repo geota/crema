@@ -4450,6 +4450,11 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 		...(typeof obj.flowMultiplier === 'number' && Number.isFinite(obj.flowMultiplier)
 			? { flowMultiplier: obj.flowMultiplier as number }
 			: {}),
+		...(typeof obj.estimateModelShots === 'number' &&
+		Number.isInteger(obj.estimateModelShots) &&
+		obj.estimateModelShots > 0
+			? { estimateModelShots: obj.estimateModelShots as number }
+			: {}),
 		metadata,
 		record: recordField,
 		bean,

@@ -320,6 +320,10 @@ export interface StoredShot {
 	 *  `StoredShot.flow_multiplier`, #673). Absent when unknown and on shots
 	 *  from before the field; never uploaded. */
 	readonly flowMultiplier?: number;
+	/** The weighed shots behind the learned retention that made
+	 *  `estimatedYield` (core `StoredShot.estimate_model_shots`, #675).
+	 *  Absent with the standard values. */
+	readonly estimateModelShots?: number;
 	/** Barista journal metadata (dose / yield / rating / notes …). */
 	metadata: ShotMetadata;
 	/**

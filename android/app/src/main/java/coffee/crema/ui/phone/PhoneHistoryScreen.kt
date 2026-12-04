@@ -36,6 +36,8 @@ import coffee.crema.history.StoredShot
 import coffee.crema.history.ShotRow as HistoryRow
 import coffee.crema.history.hasBrewSeries
 import coffee.crema.history.estimateLabel
+import androidx.compose.ui.platform.testTag
+import coffee.crema.history.estimateModelLine
 import coffee.crema.history.shownEstimateG
 import coffee.crema.core.daysOffRoast as coreDaysOffRoast
 import coffee.crema.ui.freshnessColor
@@ -948,6 +950,16 @@ private fun PhoneShotDetail(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+            // The learned retention behind the estimate (#675).
+            shot.estimateModelLine(weightUnit, vm.flowCal.estimateSuffix(shot.estimateModelShots))?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().testTag("estimate-model"),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
