@@ -1513,3 +1513,23 @@ fn a_dropped_write_owes_no_retry_and_a_remote_hides_flow_calibration() {
     assert!(copy.chip.is_none() && copy.status_card.is_none());
     assert_eq!(copy.machine_line, "Change on the hub.");
 }
+
+#[test]
+fn the_machine_line_follows_a_ready_scale() {
+    let mut core = auto_hub(1352, 1000);
+    let line = |c: &CremaCore| c.flow_cal_view().copy.unwrap().machine_line;
+    assert_eq!(
+        line(&core),
+        "Connect a scale to keep learning. Learned values stay in use."
+    );
+    core.connect_scale("BOOKOO_SC", &[]);
+    assert_eq!(
+        line(&core),
+        "Learning from your scale. Profiles with a fixed value keep it."
+    );
+    core.disconnect_scale();
+    assert_eq!(
+        line(&core),
+        "Connect a scale to keep learning. Learned values stay in use."
+    );
+}

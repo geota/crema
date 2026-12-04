@@ -1121,7 +1121,9 @@ impl CremaCore {
         for (p, c) in view.profiles.iter_mut().zip(copies) {
             p.copy = Some(c);
         }
-        view.copy = Some(machine_copy(&view, self.scale.is_some()));
+        // A scale that's ready: connected and identified, its link not gone.
+        let scale_ready = self.scale.codec.is_some() && !self.scale_link().is_gone();
+        view.copy = Some(machine_copy(&view, scale_ready));
         view
     }
 
