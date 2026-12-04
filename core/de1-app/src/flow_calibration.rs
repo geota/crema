@@ -30,8 +30,9 @@ use de1_domain::{
 };
 
 use de1_domain::flow_cal_control::from_milli;
+use de1_protocol::MachineState;
 
-use crate::flow_cal_writes::Intent;
+use crate::flow_cal_writes::{Intent, Owed};
 use crate::{CoreOutput, CremaCore};
 
 /// The flow-calibration state the core keeps.
@@ -55,12 +56,28 @@ pub(crate) struct FlowCal {
     pub(crate) last_read: Option<u32>,
     /// This link's connect check ran.
     pub(crate) checked: bool,
+    /// The firmware build read on this link: the cap follows it, never a
+    /// build from an earlier link.
+    pub(crate) link_build: Option<u32>,
+    /// The serial was read on this link.
+    pub(crate) link_serial: bool,
+    /// The connect check's own read of the register went out on this link.
+    pub(crate) check_read_sent: bool,
+    /// A state request that enters a flow (or a maintenance cycle) went out
+    /// and no report has shown the machine take it yet: the state asked
+    /// for, the state the machine was in, and when.
+    pub(crate) requested: Option<(MachineState, Option<MachineState>, std::time::Duration)>,
+    /// The newest write's read-back went missing or didn't match: read the
+    /// register again at the next quiet moment.
+    pub(crate) recheck: bool,
+    /// The next write is the one retry of a write that didn't land.
+    pub(crate) retrying: bool,
     /// The newest write sent and not yet read back.
     pub(crate) issued: Option<Intent>,
     /// The read-backs owed for the writes sent, oldest first, as
     /// `(generation, raw)`: the DE1 answers in order, so only the front
     /// can be the next one, and only the newest's confirms.
-    pub(crate) owed: std::collections::VecDeque<(u64, u32)>,
+    pub(crate) owed: std::collections::VecDeque<Owed>,
     /// A write trigger waits for the machine to go quiet.
     pub(crate) want: bool,
     /// A user's write on a hands-off machine, waiting for it to go quiet.
@@ -75,18 +92,32 @@ pub(crate) struct FlowCal {
 }
 
 impl FlowCal {
-    /// The DE1 link went away: its read-back, connect check, waiting writes
-    /// and the running shot's tracking go; the ledger, the write state and a
-    /// finished shot's draft row stay. A write sent and not read back stays
-    /// in the machine's state: the next connect resolves it.
-    pub(crate) fn link_lost(&mut self) {
+    /// The DE1 link dropped (an unexpected drop, the core kept): this link's
+    /// read-back, identity, connect check and waiting writes go. The running
+    /// shot's tracking stays (the drop may be brief; the shot's record knows
+    /// it wasn't fully recorded). A write sent and not read back stays in the
+    /// machine's state: the next connect resolves it.
+    pub(crate) fn link_dropped(&mut self) {
         self.readback = None;
         self.last_read = None;
+        self.link_build = None;
+        self.link_serial = false;
+        self.check_read_sent = false;
         self.checked = false;
         self.issued = None;
         self.owed.clear();
+        self.recheck = false;
+        self.retrying = false;
         self.want = false;
         self.manual = None;
+        self.requested = None;
+    }
+
+    /// The core is torn down (a reset): as [`link_dropped`](Self::link_dropped),
+    /// and the running shot's tracking goes too; the ledger, the write state
+    /// and a finished shot's draft row stay.
+    pub(crate) fn link_lost(&mut self) {
+        self.link_dropped();
         self.shot = None;
     }
 }
@@ -164,9 +195,17 @@ impl CremaCore {
         let (state, outcome) = FlowCalibrationState::load_json(json);
         self.flow_cal.state = state;
         self.flow_cal.ledger_ok = !matches!(outcome, SawModelLoad::Corrupt { .. });
-        // The new state checks the register again before any write.
+        // The new state checks the register again, on a fresh read, before
+        // any write; writes waiting for read-backs belonged to the old one.
         self.flow_cal.want = false;
+        self.flow_cal.manual = None;
         self.flow_cal.checked = false;
+        self.flow_cal.issued = None;
+        self.flow_cal.owed.clear();
+        self.flow_cal.recheck = false;
+        self.flow_cal.last_read = None;
+        self.flow_cal.check_read_sent = false;
+        self.flow_cal.readback = None;
         outcome
     }
 

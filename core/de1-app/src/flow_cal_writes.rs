@@ -43,7 +43,7 @@ use de1_domain::flow_cal_control::{
     default_range_milli, fixed_range_milli, fw_cap_milli, to_milli, write_raw,
 };
 use de1_domain::flow_calibration::{BatchUpdate, FlowCalRejection};
-use de1_protocol::MmrRegister;
+use de1_protocol::{MachineState, MmrRegister};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
@@ -62,7 +62,25 @@ pub(crate) struct Intent {
     pub(crate) raw: u32,
     /// Its generation: a newer write supersedes it.
     pub(crate) generation: u64,
+    /// It is the one retry of a write that didn't land.
+    pub(crate) retry: bool,
 }
+
+/// A read-back Crema owes itself: the DE1 answers reads in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Owed {
+    /// The write's generation.
+    pub(crate) generation: u64,
+    /// Its raw value.
+    pub(crate) raw: u32,
+    /// A second read of the newest write, after its read-back went missing
+    /// or didn't match.
+    pub(crate) recheck: bool,
+}
+
+/// How long a state request Crema wrote holds the writes while the machine
+/// still reports Idle or Sleep (a request it ignores lapses).
+pub(crate) const REQUEST_HOLD: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Why the machine can't be calibrated.
 #[typeshare]
@@ -219,7 +237,11 @@ impl CremaCore {
     /// Bengle.
     pub(crate) fn flow_cal_machine(&self) -> Result<u32, FlowCalMachine> {
         let meta = self.capture.meta_snapshot();
-        let serial = meta.de1_serial_number.ok_or(FlowCalMachine::NotConnected)?;
+        // Only a serial read on this link: a drop may bring back another DE1.
+        let serial = meta
+            .de1_serial_number
+            .filter(|_| self.flow_cal.link_serial)
+            .ok_or(FlowCalMachine::NotConnected)?;
         if serial == 0 {
             return Err(FlowCalMachine::NoSerial);
         }
@@ -243,8 +265,10 @@ impl CremaCore {
         self.flow_cal_machine().ok()
     }
 
-    fn flow_cal_build(&self) -> Option<u32> {
-        self.de1_firmware_build.or(self.capture.firmware_build())
+    /// The firmware build read on this link (the cap follows it; `None`
+    /// takes the narrow cap).
+    pub(crate) fn flow_cal_build(&self) -> Option<u32> {
+        self.flow_cal.link_build
     }
 
     /// The machine's quiet check.
@@ -252,7 +276,12 @@ impl CremaCore {
         WriteGate {
             mirror: self.read_only,
             flashing: self.firmware_locks_writes(),
-            state: self.last_state.map(|s| s.state),
+            // Unknown until this link's first report: after a drop the last
+            // state is the old link's.
+            state: self
+                .last_state
+                .filter(|_| self.link.state_seen)
+                .map(|s| s.state),
             session_open: self.session.is_some() || self.monitor.is_shot_in_progress(),
             settling: self.post_shot_settle.is_some(),
             // A profile activation's write follows its upload (Decenza
@@ -261,6 +290,8 @@ impl CremaCore {
                 || self.parked_upload.is_some()
                 || self.profile_sync_upload_owed(),
             starting: self.start_running() || self.maintenance.is_some(),
+            // The pump lapses a request ignored for `REQUEST_HOLD`.
+            requesting: self.flow_cal.requested.is_some(),
         }
     }
 
@@ -314,8 +345,14 @@ impl CremaCore {
             profile_id,
             raw,
             generation,
+            retry: std::mem::take(&mut self.flow_cal.retrying),
         });
-        self.flow_cal.owed.push_back((generation, raw));
+        self.flow_cal.owed.push_back(Owed {
+            generation,
+            raw,
+            recheck: false,
+        });
+        self.flow_cal.recheck = false;
         while self.flow_cal.owed.len() > OWED_MAX {
             self.flow_cal.owed.pop_front();
         }
@@ -328,6 +365,45 @@ impl CremaCore {
             self.read_mmr(MmrRegister::CalibrationFlowMultiplier)
                 .commands,
         );
+    }
+
+    /// The reads flow calibration owes itself: the register for a connect
+    /// check that has no read on this link yet (a ledger seeded mid-link, a
+    /// first arming), and a second read of the newest write whose read-back
+    /// went missing. Reads need this link's state (a flash refuses them in
+    /// `read_mmr`, and a remote has no machine to check).
+    fn flow_cal_reads(&mut self, gate: &WriteGate, out: &mut CoreOutput) {
+        if !self.link.state_seen {
+            return;
+        }
+        let check_read = !self.flow_cal.checked
+            && self.flow_cal.last_read.is_none()
+            && !self.flow_cal.check_read_sent
+            && self.flow_cal_serial().is_some();
+        if check_read {
+            self.flow_cal.check_read_sent = true;
+            out.commands.extend(
+                self.read_mmr(MmrRegister::CalibrationFlowMultiplier)
+                    .commands,
+            );
+        }
+        if self.flow_cal.recheck && gate.hold().is_none() {
+            if let Some(issued) = self.flow_cal.issued.as_ref() {
+                let owed = Owed {
+                    generation: issued.generation,
+                    raw: issued.raw,
+                    recheck: true,
+                };
+                self.flow_cal.recheck = false;
+                self.flow_cal.owed.push_back(owed);
+                out.commands.extend(
+                    self.read_mmr(MmrRegister::CalibrationFlowMultiplier)
+                        .commands,
+                );
+            } else {
+                self.flow_cal.recheck = false;
+            }
+        }
     }
 
     /// Send what is due, if the machine allows. Runs after every input:
@@ -358,10 +434,19 @@ impl CremaCore {
                 active.1 = beverage;
             }
         }
+        // A state request ignored too long no longer holds the writes.
+        if self
+            .flow_cal
+            .requested
+            .is_some_and(|(_, _, at)| self.clock >= at + REQUEST_HOLD)
+        {
+            self.flow_cal.requested = None;
+        }
         // A connect check still owed (a ledger seeded after the read, or the
         // serial landing late).
         self.flow_cal_connect_check(out);
         let gate = self.flow_cal_gate();
+        self.flow_cal_reads(&gate, out);
         // A user's write on a hands-off (or unidentified) machine.
         if let Some(raw) = self.flow_cal.manual {
             match gate.hold() {
@@ -417,6 +502,18 @@ impl CremaCore {
         }
     }
 
+    /// A state report: a state request Crema wrote is answered once the
+    /// machine reports the state asked for, or a flow other than the one it
+    /// was in (an Idle on the way, as when a flow is bounced, is not).
+    pub(crate) fn flow_cal_state_report(&mut self, state: MachineState) {
+        if let Some((asked, from, _)) = self.flow_cal.requested {
+            let quiet = matches!(state, MachineState::Idle | MachineState::Sleep);
+            if state == asked || (!quiet && Some(state) != from) {
+                self.flow_cal.requested = None;
+            }
+        }
+    }
+
     /// A `CalibrationFlowMultiplier` read (raw thousandths): the link's
     /// read-back, the connect check on the link's first read, and the
     /// comparison with the newest write.
@@ -426,24 +523,45 @@ impl CremaCore {
         // read-back when it holds that write's value. An older write's
         // read-back never confirms a newer one, even with the same value.
         let newest = self.flow_cal.issued.as_ref().map(|i| i.generation);
-        let front = self.flow_cal.owed.front().copied();
-        let confirms = newest.map(|newest| match front {
-            Some((generation, owed)) if owed == raw => {
-                self.flow_cal.owed.pop_front();
-                generation == newest
+        let mut failed = false;
+        let confirms = newest.map(|newest| match self.flow_cal.owed.pop_front() {
+            Some(owed) if owed.raw == raw => owed.generation == newest,
+            Some(owed) => {
+                // A lost or failed write (or a read sent before it). A
+                // second read of the newest write that still disagrees
+                // means it didn't land.
+                failed = owed.recheck;
+                // (After a failed recheck the write is dropped below, and
+                // a recheck with no write waiting reads nothing.)
+                if self.flow_cal.owed.is_empty() {
+                    self.flow_cal.recheck = true;
+                }
+                false
             }
-            _ => false,
+            None => false,
         });
         match confirms {
             Some(true) => {
                 self.flow_cal.issued = None;
                 self.flow_cal.owed.clear();
+                self.flow_cal.recheck = false;
                 self.flow_cal.readback = Some(raw);
             }
             // A write waits: not what the DE1 will hold.
-            Some(false) => {}
-            None => self.flow_cal.readback = Some(raw).filter(|r| *r > 0),
+            Some(false) if !failed => {}
+            // The newest write didn't land: the DE1 holds `raw`, read with
+            // nothing else owed. Write once more on the next trigger.
+            _ => {
+                if failed {
+                    let retry = self.flow_cal.issued.take().is_some_and(|i| !i.retry);
+                    self.flow_cal.owed.clear();
+                    self.flow_cal.want |= retry;
+                    self.flow_cal.retrying = retry;
+                }
+                self.flow_cal.readback = Some(raw).filter(|r| *r > 0);
+            }
         }
+        let confirms = confirms.filter(|_| !failed);
         if !self.flow_cal.checked {
             self.flow_cal_connect_check(out);
             return;
@@ -622,10 +740,7 @@ impl CremaCore {
                         // The next read is the connect check's.
                         self.flow_cal.checked = false;
                         self.flow_cal.last_read = None;
-                        out.commands.extend(
-                            self.read_mmr(MmrRegister::CalibrationFlowMultiplier)
-                                .commands,
-                        );
+                        self.flow_cal.check_read_sent = false;
                         self.flow_cal_pump(out);
                         return;
                     }

@@ -64,6 +64,21 @@ fn writes(out: &CoreOutput) -> Vec<u32> {
     found
 }
 
+/// Reads of `0x80383C` in `out` with no write before them.
+fn register_reads(out: &CoreOutput) -> usize {
+    let reads = out
+        .commands
+        .iter()
+        .filter(|c| {
+            matches!(c, Command::WriteCharacteristic {
+                target: WriteTarget::De1MmrRequest,
+                data,
+            } if data[1..4] == [0x80, 0x38, 0x3C])
+        })
+        .count();
+    reads - writes(out).len()
+}
+
 fn changed(out: &CoreOutput) -> bool {
     out.events
         .iter()
@@ -778,8 +793,10 @@ impl Lcg {
 
 /// Random runs of states, activations, read-backs, reconnects, firmware
 /// builds and user actions. After every step:
-/// - every write is within 0.35 and the firmware's cap, and only while the
-///   machine is Idle or Sleep with no shot or flow running;
+/// - every write is within the firmware's cap and 0.35 (or a value the
+///   register read: adopted or kept), and only while the link is up, its
+///   state heard, Idle or Sleep, no shot or flow running and no state
+///   request outstanding;
 /// - a step that isn't a user action writes nothing on a machine that was
 ///   hands-off before it (but a user's write that waited for it);
 /// - every write is followed by its read-back ([`writes`]).
@@ -800,7 +817,13 @@ fn writes_hold_their_invariants_over_random_runs() {
         let mut g = Lcg(seed);
         let mut build = [1336, 1337, 1352][g.next(3) as usize];
         let mut core = hub(build, 1000);
+        core.set_ghc_info_for_test(Some(0));
         let mut last_written: Option<u32> = None;
+        // Values the register read: an adopted or kept value below 0.35 is
+        // the user's own and may be written back (§2.2).
+        let mut seen: Vec<u32> = vec![1000];
+        // A flow request the core wrote that no report has answered yet.
+        let mut requested = false;
         for step in 0..120 {
             let hands_off_before = core
                 .flow_calibration()
@@ -808,11 +831,41 @@ fn writes_hold_their_invariants_over_random_runs() {
                 .is_none_or(|c| !c.managed());
             // A user's write that waited for the machine to go quiet.
             let user_waiting = core.flow_cal.manual.is_some();
-            let (out, user) = match g.next(14) {
-                0..=2 => (
-                    core.on_notification(Source::De1State, &STATES[g.next(8) as usize], 100),
-                    false,
-                ),
+            let op = g.next(17);
+            let (out, user) = match op {
+                14 => {
+                    requested = false;
+                    (core.de1_link_lost(), false)
+                }
+                15 => {
+                    let state = [
+                        MachineState::Steam,
+                        MachineState::HotWater,
+                        MachineState::Espresso,
+                        MachineState::HotWaterRinse,
+                    ][g.next(4) as usize];
+                    let out = core.request_machine_state(state);
+                    requested |= out.commands.iter().any(|c| {
+                        matches!(
+                            c,
+                            Command::WriteCharacteristic {
+                                target: WriteTarget::De1RequestedState,
+                                data,
+                            } if !matches!(data.first(), Some(0 | 2))
+                        )
+                    });
+                    (out, true)
+                }
+                16 => {
+                    let reg = last_written.unwrap_or(1000);
+                    seen.push(reg);
+                    (connect(&mut core, build, reg), false)
+                }
+                0..=2 => {
+                    let state = STATES[g.next(8) as usize];
+                    requested &= matches!(state[0], 0 | 2);
+                    (core.on_notification(Source::De1State, &state, 100), false)
+                }
                 3 | 4 => {
                     let id = ["a", "b", "c", "f"][g.next(4) as usize];
                     let bev = if id == "f" {
@@ -825,10 +878,11 @@ fn writes_hold_their_invariants_over_random_runs() {
                 5 => {
                     // The DE1 answers the newest write, or something else.
                     let raw = if g.next(4) == 0 {
-                        350 + g.next(2650) as u32
+                        100 + g.next(2900) as u32
                     } else {
                         last_written.unwrap_or(1000)
                     };
+                    seen.push(raw);
                     (read(&mut core, raw), false)
                 }
                 6 => (core.on_tick(1_000 + step), false),
@@ -837,7 +891,9 @@ fn writes_hold_their_invariants_over_random_runs() {
                         build = [1336, 1337, 1352][g.next(3) as usize];
                     }
                     core.reset();
+                    requested = false;
                     let reg = last_written.unwrap_or(1000);
+                    seen.push(reg);
                     (connect(&mut core, build, reg), false)
                 }
                 8 => (core.flow_cal_set_switch(g.next(2) == 0, 1), true),
@@ -871,6 +927,26 @@ fn writes_hold_their_invariants_over_random_runs() {
                 continue;
             }
             total += written.len();
+            // A request step's own output holds only the request.
+            assert!(
+                !user
+                    || !out.commands.iter().any(|c| matches!(
+                        c,
+                        Command::WriteCharacteristic {
+                            target: WriteTarget::De1RequestedState,
+                            ..
+                        }
+                    )),
+                "seed {seed} step {step}: a write beside a state request"
+            );
+            assert!(
+                core.link.state_seen,
+                "seed {seed} step {step}: wrote {written:?} with no link state heard"
+            );
+            assert!(
+                !requested,
+                "seed {seed} step {step} (op {op}): wrote with a state request outstanding"
+            );
             let state = core.last_state.map(|s| s.state);
             assert!(
                 matches!(state, Some(MachineState::Idle | MachineState::Sleep)),
@@ -885,8 +961,8 @@ fn writes_hold_their_invariants_over_random_runs() {
             let cap = de1_domain::flow_cal_control::fw_cap_milli(Some(build));
             for w in &written {
                 assert!(
-                    (350..=cap).contains(w),
-                    "seed {seed} step {step}: {w} outside 350..={cap}"
+                    *w <= cap && (*w >= 350 || seen.contains(w)),
+                    "seed {seed} step {step}: {w} outside 350..={cap} and never read"
                 );
             }
             assert!(
@@ -910,14 +986,20 @@ fn a_ledger_seeded_after_the_connect_checks_before_writing() {
     activate(&mut core, "b");
     assert!(writes(&connect(&mut core, 1352, 1000)).is_empty());
     core.load_flow_calibration_json(Some(&blob));
+    // A fresh read of the register first, once.
     let out = core.on_tick(100);
+    assert!(writes(&out).is_empty());
+    assert_eq!(register_reads(&out), 1);
+    assert_eq!(register_reads(&core.on_tick(200)), 0);
+    let out = read(&mut core, 1000);
     assert_eq!(writes(&out), vec![1400]);
     // The same with a register Crema never wrote: attention, no write.
     let mut core = CremaCore::new();
     activate(&mut core, "b");
     connect(&mut core, 1352, 1900);
     core.load_flow_calibration_json(Some(&blob));
-    assert!(writes(&core.on_tick(100)).is_empty());
+    core.on_tick(100);
+    assert!(writes(&read(&mut core, 1900)).is_empty());
     assert!(control(&core).attention.is_some());
 }
 
@@ -1021,4 +1103,176 @@ fn any_profile_upload_holds_a_write() {
     assert!(core.profile_upload.is_some() || core.parked_upload.is_some());
     assert!(writes(&core.flow_cal_set_fixed("a", Some(1.3), 1)).is_empty());
     assert!(writes(&core.on_tick(200)).is_empty());
+}
+
+#[test]
+fn an_unexpected_drop_writes_nothing_until_the_next_link_reports() {
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(1.5), 1);
+    core.de1_link_lost();
+    // No link: an activation and ticks send nothing.
+    assert!(writes(&activate(&mut core, "b")).is_empty());
+    assert!(writes(&core.on_tick(100)).is_empty());
+    assert!(core.flow_cal_view().applying.is_none() || core.flow_cal.issued.is_none());
+    // The next link's identity, before its first state report: nothing.
+    let mut sent = Vec::new();
+    for (reg, value) in [
+        (MmrRegister::FirmwareVersion, 1352),
+        (MmrRegister::MachineModel, 2),
+        (MmrRegister::SerialNumber, SERIAL),
+        (MmrRegister::CalibrationFlowMultiplier, 1000),
+    ] {
+        sent.extend(writes(&mmr(&mut core, reg, value, 200)));
+    }
+    sent.extend(writes(&core.on_tick(300)));
+    assert!(sent.is_empty(), "{sent:?}");
+    // Its first report: exactly one write.
+    sent.extend(writes(&core.on_notification(
+        Source::De1State,
+        &[2, 0],
+        400,
+    )));
+    sent.extend(writes(&core.on_tick(500)));
+    assert_eq!(sent, vec![1500]);
+}
+
+#[test]
+fn a_write_in_flight_at_a_drop_is_written_again_on_the_next_link() {
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(1.5), 1);
+    assert_eq!(writes(&activate(&mut core, "b")), vec![1500]);
+    core.de1_link_lost();
+    assert!(core.flow_cal.issued.is_none(), "no wedge");
+    // The write never landed: the register still reads Crema's 1.000.
+    let out = connect(&mut core, 1352, 1000);
+    assert_eq!(writes(&out), vec![1500]);
+}
+
+#[test]
+fn the_cap_follows_the_build_read_on_this_link() {
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(2.3), 1);
+    core.de1_link_lost();
+    activate(&mut core, "b");
+    // A reconnect whose build read hasn't landed: the narrow cap.
+    core.on_notification(Source::De1State, &[2, 0], 100);
+    mmr(&mut core, MmrRegister::MachineModel, 2, 100);
+    mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 100);
+    let out = mmr(&mut core, MmrRegister::CalibrationFlowMultiplier, 1000, 100);
+    assert_eq!(writes(&out), vec![2000]);
+}
+
+#[test]
+fn a_requested_flow_holds_the_write_until_the_machine_returns_to_idle() {
+    for (state, report) in [
+        (MachineState::Steam, [5_u8, 7_u8]),
+        (MachineState::HotWater, [6, 5]),
+        (MachineState::HotWaterRinse, [0x0F, 0]),
+        (MachineState::Espresso, [4, 5]),
+    ] {
+        let mut core = auto_hub(1352, 1000);
+        core.set_ghc_info_for_test(Some(0));
+        batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+        let out = core.request_machine_state(state);
+        assert!(writes(&out).is_empty(), "{state:?}");
+        assert!(
+            writes(&core.on_tick(100)).is_empty(),
+            "{state:?}: before the report"
+        );
+        let out = core.on_notification(Source::De1State, &report, 200);
+        assert!(writes(&out).is_empty(), "{state:?}: in the flow");
+        let mut sent = writes(&core.on_notification(Source::De1State, &[2, 0], 30_000));
+        for t in (30_100..40_000).step_by(500) {
+            if !sent.is_empty() {
+                break;
+            }
+            sent = writes(&core.on_tick(t));
+            let _ = core.take_stored_shot(ShotCaptureContext::default());
+        }
+        assert_eq!(sent, vec![1120], "{state:?}: back at Idle");
+    }
+    // A request the machine ignores lapses, 10 s on.
+    let mut core = auto_hub(1352, 1000);
+    core.set_ghc_info_for_test(Some(0));
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    core.request_machine_state(MachineState::Steam);
+    let at = u64::try_from(core.clock.as_millis()).unwrap();
+    assert!(writes(&core.on_tick(at + 9_999)).is_empty());
+    assert_eq!(writes(&core.on_tick(at + 10_000)), vec![1120]);
+    // Answered at once: the write goes at the next Idle, well inside 10 s.
+    let mut core = auto_hub(1352, 1000);
+    core.set_ghc_info_for_test(Some(0));
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    core.request_machine_state(MachineState::Steam);
+    assert!(writes(&core.on_notification(Source::De1State, &[5, 7], 300)).is_empty());
+    assert_eq!(
+        writes(&core.on_notification(Source::De1State, &[2, 0], 600)),
+        vec![1120]
+    );
+    // Another flow than the one asked for (a group-head press) answers it
+    // too: the machine left Idle.
+    let mut core = auto_hub(1352, 1000);
+    core.set_ghc_info_for_test(Some(0));
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    core.request_machine_state(MachineState::Steam);
+    assert!(writes(&core.on_notification(Source::De1State, &[6, 5], 300)).is_empty());
+    assert_eq!(
+        writes(&core.on_notification(Source::De1State, &[2, 0], 600)),
+        vec![1120]
+    );
+    // A bounce: hot water asked for during steam. The Idle on the way and a
+    // repeat of the steam answer nothing; the hot water does.
+    let mut core = auto_hub(1352, 1000);
+    core.set_ghc_info_for_test(Some(0));
+    core.on_notification(Source::De1State, &[5, 7], 100);
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    core.request_machine_state(MachineState::HotWater);
+    assert!(writes(&core.on_notification(Source::De1State, &[5, 6], 200)).is_empty());
+    assert!(writes(&core.on_notification(Source::De1State, &[2, 0], 300)).is_empty());
+    assert!(writes(&core.on_notification(Source::De1State, &[6, 5], 400)).is_empty());
+    assert_eq!(
+        writes(&core.on_notification(Source::De1State, &[2, 0], 500)),
+        vec![1120]
+    );
+}
+
+#[test]
+fn a_lost_read_back_is_read_again_and_a_failed_write_retried_once() {
+    // A read sent before the write answers first: it reads again at once
+    // (the machine is quiet) and confirms on that read.
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(1.4), 1);
+    assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
+    let out = read(&mut core, 1000);
+    assert_eq!(register_reads(&out), 1, "read again");
+    assert_eq!(core.flow_cal_view().read_back, None);
+    read(&mut core, 1400);
+    assert_eq!(core.flow_cal_view().read_back, Some(1400));
+    assert!(core.flow_cal.issued.is_none());
+    // Busy when the read-back goes missing: the second read waits for Idle.
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(1.4), 1);
+    assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
+    core.on_notification(Source::De1State, &[5, 7], 100);
+    assert_eq!(register_reads(&read(&mut core, 1000)), 0);
+    let out = core.on_notification(Source::De1State, &[2, 0], 200);
+    assert_eq!(register_reads(&out), 1);
+    // A write that fails: read again, then written once more.
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(1.4), 1);
+    assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
+    assert_eq!(register_reads(&read(&mut core, 1000)), 1);
+    let out = read(&mut core, 1000);
+    assert_eq!(writes(&out), vec![1400], "retried once");
+    assert!(control(&core).attention.is_none());
+    // It fails again: no more writes; the DE1's value is what it reads.
+    assert_eq!(register_reads(&read(&mut core, 1000)), 1);
+    let out = read(&mut core, 1000);
+    assert!(writes(&out).is_empty());
+    assert!(writes(&core.on_tick(300)).is_empty());
+    assert_eq!(core.flow_cal_view().read_back, Some(1000));
+    assert!(!core.flow_cal_unconfirmed());
+    // A new trigger tries again.
+    assert_eq!(writes(&activate(&mut core, "a")), Vec::<u32>::new());
+    assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
 }

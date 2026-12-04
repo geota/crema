@@ -349,6 +349,9 @@ pub struct WriteGate {
     pub uploading: bool,
     /// A shot start is running (its sync, flush or request).
     pub starting: bool,
+    /// Crema asked for a flow state (or a maintenance cycle) and no report
+    /// has shown the machine leave Idle or Sleep yet.
+    pub requesting: bool,
 }
 
 /// Why Crema writes nothing now.
@@ -399,7 +402,12 @@ impl WriteGate {
             .is_some_and(|s| matches!(s, MachineState::Idle | MachineState::Sleep))
         {
             Some(Hold::NotQuiet)
-        } else if self.session_open || self.settling || self.uploading || self.starting {
+        } else if self.session_open
+            || self.settling
+            || self.uploading
+            || self.starting
+            || self.requesting
+        {
             Some(Hold::Busy)
         } else {
             None
@@ -1061,6 +1069,7 @@ mod tests {
             settling: false,
             uploading: false,
             starting: false,
+            requesting: false,
         }
     }
 
@@ -1177,6 +1186,13 @@ mod tests {
             (
                 WriteGate {
                     starting: true,
+                    ..quiet()
+                },
+                Hold::Busy,
+            ),
+            (
+                WriteGate {
+                    requesting: true,
                     ..quiet()
                 },
                 Hold::Busy,

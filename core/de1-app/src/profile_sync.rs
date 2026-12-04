@@ -239,9 +239,10 @@ impl ProfileSync {
         due.then(|| desired.clone())
     }
 
-    /// An upload of the desired profile is waiting out its settle or running
-    /// on a settled link: a flow-calibration write goes after it (#674). Not
-    /// while failures are retried, nor for a rejected profile.
+    /// A sync upload is running, or the desired profile differs from what
+    /// this settled link last pushed and its upload is due once the settle
+    /// ends (no failure streak, not rejected): a flow-calibration write goes
+    /// after it (#674).
     fn upload_owed(&self, link: LinkSession) -> bool {
         let Some(desired) = self.desired.as_ref() else {
             return false;

@@ -191,6 +191,12 @@ impl CremaCore {
     /// request that never started lapses — and any other request supersedes
     /// it.
     fn note_state_written(&mut self, state: MachineState) {
+        // A flow or a maintenance cycle on its way: no flow-calibration write
+        // until a report shows the machine took it (#674).
+        if !matches!(state, MachineState::Idle | MachineState::Sleep) {
+            let from = self.last_state.map(|s| s.state);
+            self.flow_cal.requested = Some((state, from, self.clock));
+        }
         self.request_guard.steam_rinse = match (state, self.request_guard.steam_rinse) {
             (MachineState::SteamRinse, _) => Some(SteamRinseIntent::Requested(self.clock)),
             (MachineState::Idle, intent) => intent,

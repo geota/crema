@@ -2319,9 +2319,7 @@ impl CremaCore {
         // The flow multiplier goes through flow calibration (#674): clamped,
         // idle only, read back.
         if register == MmrRegister::CalibrationFlowMultiplier {
-            let (lo, hi) = de1_domain::flow_cal_control::default_range_milli(
-                self.de1_firmware_build.or(self.capture.firmware_build()),
-            );
+            let (lo, hi) = de1_domain::flow_cal_control::default_range_milli(self.flow_cal_build());
             return self.flow_cal_user_write(value.clamp(lo, hi), None);
         }
         mmr_write_command(register, value, byte_len)
@@ -2750,9 +2748,7 @@ impl CremaCore {
         let Some(raw) = de1_domain::flow_cal_control::to_milli(multiplier) else {
             return CoreOutput::default();
         };
-        let (lo, hi) = de1_domain::flow_cal_control::default_range_milli(
-            self.de1_firmware_build.or(self.capture.firmware_build()),
-        );
+        let (lo, hi) = de1_domain::flow_cal_control::default_range_milli(self.flow_cal_build());
         self.flow_cal_user_write(raw.clamp(lo, hi), None)
     }
 
@@ -4113,6 +4109,9 @@ impl CremaCore {
             self.fail_profile_upload(ProfileUploadFailure::Aborted, &mut out);
         }
         self.idle_sleep.link(false);
+        // Flow calibration's link state: nothing may be written for, or
+        // confirmed by, the link that went (#674).
+        self.flow_cal.link_dropped();
         self.gate_read_only(out)
     }
 
@@ -4419,6 +4418,7 @@ impl CremaCore {
             out.events.push(Event::UnknownMachineByte { byte });
         }
         let first_on_link = self.link_state_seen(info, out);
+        self.flow_cal_state_report(info.state);
         // The start policy needs GhcInfo: ask again if the shells' read
         // doesn't land (#653).
         if first_on_link {
@@ -6545,11 +6545,13 @@ impl CremaCore {
             // `ErrorNoAc` filter (see `de1_firmware_build`).
             if register == MmrRegister::FirmwareVersion {
                 self.de1_firmware_build = Some(value);
+                self.flow_cal.link_build = Some(value);
                 if let Some(flash) = self.firmware_flash.as_mut() {
                     flash.on_build(value, flash.clock_ms());
                 }
             }
             if register == MmrRegister::SerialNumber {
+                self.flow_cal.link_serial = true;
                 // The learned warm-ups are this machine's (#671).
                 self.warmup.on_serial(value);
                 if let Some(flash) = self.firmware_flash.as_mut() {

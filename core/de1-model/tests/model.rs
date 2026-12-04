@@ -133,6 +133,7 @@ fn user_op() -> impl Strategy<Value = Op> {
         1 => any::<bool>().prop_map(Op::SetAutoTare),
         1 => prop_oneof![Just(None), Just(Some(3.6f32))].prop_map(Op::SetStepWeight),
         1 => Just(Op::Attach),
+        2 => Just(Op::SwitchProfile),
     ]
 }
 
@@ -391,6 +392,8 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.drops += c.drops;
         total.starts += c.starts;
         total.started += c.started;
+        total.flow_writes += c.flow_writes;
+        total.flow_writes_in_shot += c.flow_writes_in_shot;
     }
     println!("{total:#?}");
     for (name, count) in [
@@ -416,6 +419,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("drops", total.drops),
         ("starts", total.starts),
         ("started", total.started),
+        ("flow writes", total.flow_writes),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
     }
@@ -2663,4 +2667,50 @@ fn a_preheat_reconnect_re_judges_a_stale_zero() {
     let (reason, grams) = world.stops[0];
     assert_eq!(reason, StopReason::Weight, "a true {grams} g");
     assert!((33.0..40.0).contains(&grams), "a true {grams} g");
+}
+
+/// #674: a flow-multiplier write held in the shell's lane lands after a
+/// group-head shot began: that shot has no `C_shot` (I25), and no write went
+/// out of the core while it ran or before the machine was heard Idle (I24).
+#[test]
+fn a_flow_write_landing_in_a_shot_leaves_its_multiplier_unknown() {
+    let mut world = plain_world();
+    world.apply(&Op::Advance { ms: 2_000 });
+    world.apply(&Op::SwitchProfile);
+    // The write goes out after the profile's upload; catch it in the lane.
+    while world.coverage.flow_writes == 0 {
+        world.apply(&Op::Advance { ms: 100 });
+        assert!(world.now_ms() < 20_000, "a flow write");
+    }
+    world.apply(&Op::DelayWrite { ms: 2_500 });
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 4_000 });
+    assert_eq!(
+        world.coverage.flow_writes_in_shot, 1,
+        "{:?}",
+        world.coverage
+    );
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// #674: a profile switch during a flow and across a link drop: no write
+/// until the machine is heard Idle on a live link (I24).
+#[test]
+fn a_profile_switch_mid_flow_or_offline_waits_for_a_quiet_link() {
+    let mut world = plain_world();
+    world.apply(&Op::GroupHead(MachineState::Steam));
+    world.apply(&Op::Advance { ms: 500 });
+    world.apply(&Op::SwitchProfile);
+    world.apply(&Op::Advance { ms: 3_000 });
+    world.apply(&Op::LinkDown { ms: 2_000 });
+    world.apply(&Op::SwitchProfile);
+    world.apply(&Op::Advance { ms: 60_000 });
+    world.apply(&Op::AppRequest(MachineState::HotWater));
+    world.apply(&Op::SwitchProfile);
+    world.apply(&Op::Advance { ms: 60_000 });
+    // b's write never went (a flow, then no link); back on a, the DE1 holds
+    // a's ×1.00 already; then b's goes out once the hot water is over.
+    assert_eq!(world.coverage.flow_writes, 1, "{:?}", world.coverage);
+    assert_eq!(world.flow_cal_view().read_back, Some(1400));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
