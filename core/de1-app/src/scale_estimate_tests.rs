@@ -238,7 +238,11 @@ fn a_return_no_pour_explains_goes_the_late_way() {
     });
     let (reason, cup) = stop.expect("a stop");
     assert_eq!(reason, StopReason::Volume, "stopped at a true {cup} g");
-    assert!(cup >= 57.0, "stopped at a true {cup} g of 60");
+    // The cost: the backstop, 60 + 1.5 × 60 = 150 ml, ends it about 90 g over.
+    assert!(
+        (57.0..=151.0).contains(&cup),
+        "stopped at a true {cup} g of 60"
+    );
     assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
 }
 
@@ -489,6 +493,40 @@ fn q6_a_physical_tare_mid_shot_stops_near_target_on_estimate() {
         reading: Some(if cup >= 20.0 { cup - 20.0 } else { cup }),
     });
     near_target(stop, StopReason::EstimatedWeight);
+}
+
+/// Q6 on a 5 Hz scale, and with a tare that lands reading 0.5 g: the first
+/// reading after it is over the 0.3 g a tare lands within, by what the pour
+/// added since the reading before (#750's review). It is still a tare, which
+/// `last` outlives, not a load coming off: the estimate stops near target,
+/// not 10 to 25 g over.
+#[test]
+fn q6_a_physical_tare_on_a_5_hz_scale_or_landing_at_half_a_gram_stops_near_target() {
+    // (report interval ms, what the tare leaves on the scale, g)
+    for (every, left) in [(200, 0.0), (100, 0.5), (200, 0.5)] {
+        for tare_at in [12.0, 20.0, 28.0] {
+            let mut core = espresso(36.0);
+            let mut pour = Pour::from(100, 10.0);
+            let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
+                sample: true,
+                reading: t.is_multiple_of(every).then_some(if cup >= tare_at {
+                    cup - tare_at + left
+                } else {
+                    cup
+                }),
+            });
+            let (reason, cup) = stop.expect("a stop");
+            assert_eq!(
+                reason,
+                StopReason::EstimatedWeight,
+                "{every} ms, {left} g, tare at {tare_at} g: a true {cup} g"
+            );
+            assert!(
+                (33.0..39.0).contains(&cup),
+                "{every} ms, {left} g, tare at {tare_at} g: a true {cup} g"
+            );
+        }
+    }
 }
 
 /// §3.5, before the gate: a spoon set on the scale while the cup is still
@@ -1603,4 +1641,77 @@ fn a_load_set_down_while_the_tare_lands_unseen_is_never_coffee() {
         "{stop:?}"
     );
     assert_eq!(core.weight_stop_blocked_by(), Some("untared-cup"));
+}
+
+/// An espresso with a 36 g target, auto-tare off, entering `substate` at
+/// 100 ms (#721's review harness). Then 100 ms steps up to 120 s: a sample
+/// each, the true cup being the water dispensed past `headspace` ml, and the
+/// scale's reading from `read(t, cup)`; preinfusion turns to pouring at
+/// `pour_at`. Returns the first stop and the true cup then.
+fn slow_shot(
+    target: f32,
+    substate: u8,
+    pour_at: u64,
+    headspace: f32,
+    mut read: impl FnMut(u64, f32) -> Option<f32>,
+) -> (CremaCore, Option<(StopReason, f32)>) {
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_auto_tare(false);
+    core.set_test_profile_yield(Some(target));
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 50);
+    core.on_notification(Source::De1State, &[4, substate], 100);
+    let mut t = 100;
+    while t < 120_000 {
+        t += 100;
+        if t == pour_at {
+            core.on_notification(Source::De1State, &[4, 5], t);
+        }
+        let mut reasons = vec![];
+        let o = core.on_notification(Source::De1ShotSample, &sample((t / 8) as u16), t);
+        reasons.extend(stop_reasons(&o));
+        let cup = (core.volume_integrator.dispensed_ml() - headspace).max(0.0);
+        if let Some(g) = read(t, cup) {
+            let o = core.on_notification(Source::ScaleWeight, &bookoo(g), t + 1);
+            reasons.extend(stop_reasons(&o));
+        }
+        let o = core.on_tick(t + 2);
+        reasons.extend(stop_reasons(&o));
+        if let Some(reason) = reasons.first() {
+            return (core, Some((*reason, cup)));
+        }
+    }
+    (core, None)
+}
+
+/// #721's review: #412's scale that reads 0 g while the cup fills, then a
+/// 1.6 s gap and the truth, with the gap just after preinfusion. #721 adopted
+/// the return because the water dispensed, preinfusion's included, could
+/// explain it, and the shot stopped by weight. Since #748 a return past the
+/// step band is a disturbance whatever the pour: `Blind`, and the backstop
+/// ends it, by the pour's 150 ml plus the preinfusion's water. This records
+/// that cost (#750's review).
+#[test]
+fn a_return_after_preinfusion_goes_the_late_way() {
+    for (pour_at, gap_at_g) in [(8_000, 20.0), (12_000, 30.0)] {
+        let mut gap = 0..0;
+        let (core, stop) = slow_shot(60.0, 4, pour_at, 0.0, |t, cup| {
+            if gap.is_empty() && cup >= gap_at_g {
+                gap = t..t + 1_600;
+            }
+            if gap.contains(&t) {
+                None
+            } else if gap.is_empty() {
+                Some(0.0)
+            } else {
+                Some(cup)
+            }
+        });
+        let (reason, cup) = stop.expect("a stop");
+        assert_eq!(reason, StopReason::Volume, "{pour_at}: a true {cup} g");
+        assert!((57.0..=185.0).contains(&cup), "{pour_at}: a true {cup} g");
+        assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+    }
 }

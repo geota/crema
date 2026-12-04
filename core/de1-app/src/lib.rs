@@ -722,8 +722,11 @@ pub struct CremaCore {
     tare_load: Option<(f32, Duration)>,
     /// The held readings fell past the band during the tare's wait to a
     /// level over the landing's 0.3 g: the tare may have landed between
-    /// readings with something on the cup since (#748).
+    /// readings with something on the cup since (model seed bc333960).
     tare_fell: bool,
+    /// The water dispensed at the last reading the spike gate passed, ml:
+    /// how far a pour could have moved the cup since.
+    accepted_dispensed_ml: Option<f32>,
     /// Whether stop-at-weight (SAW) is enabled. Latched flag, default
     /// `true`; the shell pushes the user pref via
     /// [`set_stop_on_weight`](Self::set_stop_on_weight). Even when `true`,
@@ -1372,6 +1375,7 @@ impl CremaCore {
             tare_held: None,
             tare_load: None,
             tare_fell: false,
+            accepted_dispensed_ml: None,
             stop_on_weight: true,
             outage_check: None,
             last_frame: None,
@@ -5039,25 +5043,25 @@ impl CremaCore {
                 }
                 // A wait that gave up after its readings fell past the band,
                 // the one that ends it included, but not to the landing's
-                // 0.3 g, onto more than the
-                // water dispensed could put in the cup: the tare may have
-                // landed between readings with something set on the cup since,
-                // so the zero isn't known. The untared settle decides, as for
-                // an untared cup: at rest it's a virtual zero, still moving the
-                // weight stop is off (#748: a load set down across a dropout
-                // while the tare was in flight read as coffee). Coffee already
+                // 0.3 g, onto more than the water dispensed could put in the
+                // cup: the tare may have landed between readings with
+                // something set on the cup since, so the zero isn't known. The
+                // untared settle decides, as for an untared cup: at rest it's
+                // a virtual zero, still moving the weight stop is off (model
+                // seed bc333960: on a flapping link, a 12 g load set down
+                // while the tare landed unseen read as coffee). Coffee already
                 // landing when the tare does stays inside that bound.
                 let raw_g = reading.weight_g - self.pre_shot_zero_offset_g;
                 let fell = std::mem::take(&mut self.tare_fell)
                     || held
                         .zip(edge)
                         .is_some_and(|((g, _), edge)| reading.weight_g - g < -edge);
-                let cup_could_hold = cup_trust::RETURN_POUR_FACTOR
+                let pour_bound_g = cup_trust::RETURN_POUR_FACTOR
                     * self.volume_integrator.dispensed_ml()
                     + cup_trust::RETURN_ABOVE_G;
                 if !landed
                     && fell
-                    && raw_g > cup_could_hold.max(TARE_SETTLE_G)
+                    && raw_g > pour_bound_g.max(TARE_SETTLE_G)
                     && self.saw_zero_offset_g == 0.0
                     && self.untared_settle.is_none()
                     && self.weight_intent().is_some()
@@ -5150,6 +5154,11 @@ impl CremaCore {
         if verdict == WeightVerdict::Reject {
             return;
         }
+        let dispensed = self.volume_integrator.dispensed_ml();
+        let since_ml = self
+            .accepted_dispensed_ml
+            .replace(dispensed)
+            .map_or(0.0, |at| (dispensed - at).max(0.0));
         if std::mem::take(&mut self.scale_returning) {
             self.check_returning_scale(net_weight);
             // A step across the gap no pour could make isn't a flow: the
@@ -5164,7 +5173,7 @@ impl CremaCore {
         }
         match verdict {
             WeightVerdict::Reject => return,
-            WeightVerdict::Disturbed if self.on_disturbed(from_net, raw_g, now) => {
+            WeightVerdict::Disturbed if self.on_disturbed(from_net, raw_g, since_ml, now) => {
                 Self::push_settling_reading(
                     &mut self.last_scale_estimate,
                     &reading,

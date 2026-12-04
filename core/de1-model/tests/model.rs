@@ -313,7 +313,7 @@ fn ghc_info() -> impl Strategy<Value = Option<u32>> {
 /// N1). A bump drawn on the very instant the pace ends lands in the slow
 /// scale's last gap: its first reading is the first after up to 1.4 s of
 /// silence, a load that landed while the scale wasn't reporting, the same
-/// limit (the 2026-11-23 case, `a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit`).
+/// limit (the 2026-11-23 case, `a_bump_as_a_slow_scale_turns_healthy_stops_near_target`).
 fn without_slow_scale_disturbances(paced: bool, ops: Vec<Op>) -> Vec<Op> {
     // Until the pace has ended and the scale has read at 10 Hz.
     let mut slow = paced;
@@ -1958,10 +1958,10 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 /// ([`without_slow_scale_disturbances`]). This pins what each gap of 10 Hz
 /// readings before the bump does, since some of it no invariant judges
 /// (REVIEW-553 S1):
-/// - 0 ms: the limit. The CI case's 6 g happens to return on the band's
-///   edge, so with `BAND_AMBIGUITY_G` the oracle now counts it unseen and
-///   I13 skips it; an 8 g bump, past the band, still fails I13 at a true
-///   26.8 g, which is why the generator keeps the shape out.
+/// - 0 ms: the CI case's 6 g returns on the band's edge, so with
+///   `BAND_AMBIGUITY_G` the oracle counts it unseen; an 8 g bump, past the
+///   band, failed I13 at a true 26.8 g. Since #748 the bump's lift, on a
+///   live reading, comes out of `last`, and both stop near target.
 /// - 100 ms to 1 s: the core's gate is still shut (on a 1.2 s scale it opens
 ///   only at about 16 g, §3.5's F1), so the bump refuses weight before the
 ///   gate, the session goes `Blind`, and the 114 ml backstop ends the shot at
@@ -1969,9 +1969,12 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 ///   scale, so nothing else judges it.
 /// - 1.1 s and more: the gate has opened, and the estimate stops at 34.8 g.
 ///
-/// A core change that moves any of these shows here.
+/// A core change that moves any of these shows here. The generator rule stays
+/// for now, though this shape now holds: a bump on a slow scale's own pace is
+/// still the known limit, and whether the slow pace stays in the model at all
+/// is the slow-scale audit's to decide.
 #[test]
-fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
+fn a_bump_as_a_slow_scale_turns_healthy_stops_near_target() {
     let case = |gap_ms: Option<u64>, grams: f32| Case {
         params: De1Params {
             preinfusion: false,

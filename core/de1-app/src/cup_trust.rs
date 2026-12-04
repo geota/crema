@@ -131,6 +131,7 @@ impl CremaCore {
         &mut self,
         from_net: Option<f32>,
         raw_g: f32,
+        since_ml: f32,
         now: Duration,
     ) -> bool {
         let mode = if self.watching_preheat() {
@@ -148,11 +149,14 @@ impl CremaCore {
                 // load coming off: one set down where no reading saw it land,
                 // in a stall, so `last` carries it, and the estimate would
                 // count it as coffee (#748). `last` drops by the fall. A fall
-                // to a tare's landing (0.3 g or less) is a re-zero or a tare,
-                // which `last` outlives.
+                // to a tare's landing is a re-zero or a tare, which `last`
+                // outlives: 0.3 g, plus what the pour could add between the
+                // readings, so a tare on a 5 Hz scale that reads 0.5 g by its
+                // first reading still counts (Q6). After the gate the cup
+                // holds 5 g or so, so a load coming off can't land that low.
                 if let Some(from) = from_net
                     && net_g < from
-                    && net_g > crate::TARE_SETTLE_G
+                    && net_g > crate::TARE_SETTLE_G + RETURN_POUR_FACTOR * since_ml
                 {
                     session.trusted(LastTrusted {
                         weight_g: (last.weight_g - (from - net_g)).max(0.0),
