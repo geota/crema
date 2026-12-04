@@ -2602,3 +2602,34 @@ fn a_preheat_reconnect_judges_the_new_link_on_its_own() {
         assert!((33.0..40.0).contains(&grams), "{first} g: a true {grams} g");
     }
 }
+
+/// #726's review: the stale zero #715 re-judges in preheat. A 6 g bump is on
+/// the cup when the shot-start tare lands; it lifts, and the step detector
+/// moves the zero back by 6 g. The scale reconnects before flow, on the empty
+/// cup's zero: its first reading is judged against the detector's last, the
+/// step moves the zero again, and the shot stops near 36 g. Resetting the
+/// detector on every disconnect left nothing to judge it against, so the
+/// stale zero stayed and the shot stopped at a true 29.0 g.
+#[test]
+fn a_preheat_reconnect_re_judges_a_stale_zero() {
+    let world = run(&case_711(
+        6_000,
+        0.0,
+        None,
+        None,
+        vec![
+            Op::GroupHead(MachineState::Espresso),
+            Op::Scale(ScaleMode::Bump {
+                grams: 6.0,
+                ms: 600,
+            }),
+            Op::Advance { ms: 3_000 },
+            Op::ScaleDisconnect,
+            Op::ScaleConnect,
+        ],
+    ));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let (reason, grams) = world.stops[0];
+    assert_eq!(reason, StopReason::Weight, "a true {grams} g");
+    assert!((33.0..40.0).contains(&grams), "a true {grams} g");
+}

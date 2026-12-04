@@ -1570,11 +1570,16 @@ impl CremaCore {
             self.untared_cup_tripped = false;
             self.saw_zero_offset_g = 0.0;
         }
-        self.untared_settle = None;
-        // The step detector's last reading was the old link's: a new link,
-        // or this one back on another zero, is never judged against it
-        // (#717). The returning check compares with `last`, not with it.
-        self.weight_gate.reset();
+        // A settle in flight held its readings back from the step detector,
+        // so the detector's last reading is the one that opened the settle,
+        // a level the cup may have left: the new link isn't judged against it
+        // (#717). With no settle, the detector's last reading is the cup's,
+        // and judging the new link's first reading against it is what catches
+        // a stale zero in preheat (#715) and a load set down across the gap
+        // (#711).
+        if self.untared_settle.take().is_some() {
+            self.weight_gate.reset();
+        }
         // A scale vanishing mid-shot drops the SAW leg of an armed AutoStop
         // (its weight stream is gone; volume / max-time keep the shot bounded).
         self.refresh_auto_stop_targets();

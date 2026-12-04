@@ -1549,3 +1549,46 @@ fn a_tare_that_lands_ends_a_settle_in_flight() {
         "the settle ended with the tare"
     );
 }
+
+/// #726's review: before the gate, a scale disconnects and comes back heavy
+/// by a load set down across the gap. The step detector's last reading was
+/// the cup's, so the new link's first is judged against it, and a step no
+/// pour makes in that gap is a disturbance: `Blind`, and the backstop ends
+/// the shot. Resetting the detector on every disconnect lost that and stopped
+/// these early (a true 16.8 to 22.8 g of 36). It resets only when a settle
+/// held its readings back (#717).
+#[test]
+fn a_load_set_down_across_a_reconnect_before_the_gate_is_a_disturbance() {
+    // (gap ms, load g)
+    for (gap, load) in [(300, 12.0), (1_000, 18.0), (2_000, 25.0)] {
+        let mut core = espresso(36.0);
+        let mut pour = Pour::from(100, 0.0);
+        let before = run(&mut core, &mut pour, 1_500, |_, cup| Step {
+            sample: true,
+            reading: Some(cup),
+        });
+        assert_eq!(before, None);
+        core.disconnect_scale();
+        let gapped = run(&mut core, &mut pour, 1_500 + gap, |_, _| Step {
+            sample: true,
+            reading: None,
+        });
+        assert_eq!(gapped, None);
+        core.connect_scale("BOOKOO_SC", &[]);
+        let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+            sample: true,
+            reading: Some(cup + load),
+        });
+        let (reason, cup) = stop.expect("the backstop");
+        assert_eq!(
+            reason,
+            StopReason::Volume,
+            "{gap} ms, {load} g: a true {cup} g"
+        );
+        assert_eq!(
+            core.weight_stop_blocked_by(),
+            Some("scale-disturbed"),
+            "{gap} ms, {load} g"
+        );
+    }
+}
