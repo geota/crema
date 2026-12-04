@@ -141,6 +141,11 @@ pub struct StopIntent {
     /// scale that connected since isn't trusted, so the volume limit doesn't
     /// come back live past what the cup already holds.
     pub flow_estimate_latched: bool,
+    /// The most water this machine keeps out of the cup on this shot, grams
+    /// (`crate::retention_fit::blind_water_bound_g`), when its ledger can
+    /// say: a blind espresso then stops once the water that reached the puck
+    /// less this reaches the target (#753).
+    pub blind_bound_g: Option<f32>,
 }
 
 /// The estimated leg (`DESIGN.md` §3.5): with the scale lost after flow
@@ -175,6 +180,10 @@ pub struct ResolvedLegs {
     pub flow_weight: Option<f32>,
     /// The volume leg, ml: the limit, or a backstop.
     pub volume: Option<f32>,
+    /// The blind water leg, grams of water that reached the puck: a blind
+    /// espresso stops there, `target + blind bound`, with the backstop still
+    /// behind it (#753). It can't stop before the cup holds the target.
+    pub blind_water: Option<f32>,
     /// The time leg, seconds.
     pub max_time: Option<f32>,
     /// Why a configured weight target isn't live.
@@ -301,10 +310,17 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
     // The flow estimate never takes every volume bound away: a stalled or
     // missing estimate still meets the backstop (114 ml at 36 g).
     let flow_backstop = flow_weight.map(|target| espresso_backstop_ml(intent.volume_limit, target));
+    // Wherever the backstop stands for a blind weight target, the machine's
+    // bound stops it far nearer the target, still never before the cup.
+    let blind_water = backstop
+        .and(intent.weight)
+        .zip(intent.blind_bound_g)
+        .map(|(target, bound)| target + bound);
     ResolvedLegs {
         weight,
         estimated,
         flow_weight,
+        blind_water,
         volume: limit.or(backstop).or(flow_backstop),
         max_time: intent.max_time,
         blocked,
@@ -581,6 +597,23 @@ impl AutoStop {
             return Some(StopReason::FlowEstimate);
         }
         None
+    }
+
+    /// Judge the water that reached the puck, grams, against a blind
+    /// espresso's water leg (`ResolvedLegs::blind_water`): fires
+    /// [`StopReason::Volume`] once it reaches `leg_g`. Armed as the volume
+    /// legs are.
+    pub fn on_blind_water(
+        &mut self,
+        water_g: f32,
+        leg_g: f32,
+        now: Duration,
+    ) -> Option<StopReason> {
+        if self.triggered || !self.is_armed(now) || !water_g.is_finite() || water_g < leg_g {
+            return None;
+        }
+        self.triggered = true;
+        Some(StopReason::Volume)
     }
 
     /// The weight leg's lead at its last live reading, grams.
@@ -1163,6 +1196,7 @@ mod tests {
             limit_from_ml: 0.0,
             flow_estimate: false,
             flow_estimate_latched: false,
+            blind_bound_g: None,
         }
     }
 
@@ -1402,6 +1436,60 @@ mod tests {
             ..i
         };
         assert_eq!(legs(racing, Trusted, false).volume, Some(36.0));
+    }
+
+    /// #753: wherever the backstop stands for a blind weight target, the
+    /// machine's bound adds a water leg at `target + bound`; the backstop
+    /// stays behind it. Nowhere else.
+    #[test]
+    fn a_blind_target_gets_the_water_leg_with_a_bound() {
+        let i = StopIntent {
+            blind_bound_g: Some(27.0),
+            ..intent(Some(36.0), None, None)
+        };
+        let gone = legs(i, WeightAuthority::Blind, true);
+        assert_eq!(gone.blind_water, Some(63.0));
+        assert_eq!(gone.volume, Some(114.0), "the backstop stays");
+        let disturbed = resolve_legs(
+            i,
+            LegContext {
+                authority: WeightAuthority::Blind,
+                scale_gone: false,
+                refused: Some(Blocked::ScaleDisturbed),
+            },
+        );
+        assert_eq!(disturbed.blind_water, Some(63.0));
+        let unseen = legs(i, WeightAuthority::Refused(Blocked::BeganUnseen), false);
+        assert_eq!(unseen.blind_water, Some(63.0));
+        // A blip, trusted weight, the estimate, or no bound: no water leg.
+        assert_eq!(legs(i, WeightAuthority::Blind, false).blind_water, None);
+        assert_eq!(legs(i, WeightAuthority::Trusted, false).blind_water, None);
+        let lost = WeightAuthority::Lost(LastTrusted {
+            weight_g: 20.0,
+            pour_ml: 30.0,
+            at: Duration::ZERO,
+        });
+        assert_eq!(legs(i, lost, false).blind_water, None);
+        assert_eq!(
+            legs(intent(Some(36.0), None, None), WeightAuthority::Blind, true).blind_water,
+            None
+        );
+    }
+
+    #[test]
+    fn the_water_leg_fires_on_the_water_alone() {
+        let targets = StopTargets {
+            weight: None,
+            volume: Some(114.0),
+            max_time: None,
+        };
+        let mut stop = AutoStop::new(targets, immediate_config(), Duration::ZERO);
+        assert_eq!(stop.on_blind_water(62.9, 63.0, ms(10_000)), None);
+        assert_eq!(
+            stop.on_blind_water(63.0, 63.0, ms(10_100)),
+            Some(StopReason::Volume)
+        );
+        assert_eq!(stop.on_blind_water(80.0, 63.0, ms(10_200)), None, "once");
     }
 
     #[test]

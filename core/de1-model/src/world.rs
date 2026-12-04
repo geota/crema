@@ -500,6 +500,10 @@ pub struct World {
     /// then, grams (what a pinned case asserts about a stop no invariant
     /// judges, such as a backstop).
     pub stops: Vec<(StopReason, f32)>,
+    /// Every blind espresso volume stop (a weight target, no volume limit,
+    /// judged by I13): the pour into the cup since the session opened, less
+    /// the target, grams. What the reports measure the water leg (#753) by.
+    pub blind_overs: Vec<f32>,
     /// Every requested-state write the core sent, in order, with a
     /// `Command::Stop` as its Idle byte and `true` for a stop.
     pub requests: Vec<(u8, bool)>,
@@ -685,6 +689,7 @@ impl World {
             coverage: Coverage::default(),
             violations: Vec::new(),
             stops: Vec::new(),
+            blind_overs: Vec::new(),
             requests: Vec::new(),
             flow_register: 1000,
             profile_b: false,
@@ -2744,6 +2749,29 @@ impl World {
                     }
                     StopReason::Volume => {
                         self.coverage.volume_stops += 1;
+                        // With no limit set and a weight target, a volume
+                        // stop is a blind shot's: the water leg (#753) or the
+                        // backstop. Late is fine; before the cup, never. It
+                        // counts no scale, so it's judged on what poured into
+                        // the cup since the session opened, not since a tare
+                        // that may have landed mid-shot.
+                        let poured = self.cup.grams - self.open_cup_g;
+                        if judged_i13
+                            && self.limit_free
+                            && let Some(target) = self.weight_target()
+                        {
+                            self.blind_overs.push(poured - target);
+                        }
+                        if judged_i13
+                            && self.limit_free
+                            && let Some(target) = self.weight_target()
+                            && poured < target - WEIGHT_TOLERANCE_G
+                        {
+                            self.violate(
+                                Invariant::I13,
+                                format!("blind Volume stop with {poured} g poured of {target} g"),
+                            );
+                        }
                         // With no limit set, a volume stop is the backstop,
                         // which an honest session never needs: the weight leg
                         // or, with the scale lost after the gate, the
