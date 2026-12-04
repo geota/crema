@@ -6568,6 +6568,37 @@ data class RemainingEdit (
 	val remainingTouched: Boolean
 )
 
+/// The account's state, as far as uploads care. Both flags are required.
+@Serializable
+data class UploadHold (
+	/// `/me` hasn't said whose this session is yet.
+	val accountUnconfirmed: Boolean,
+	/// The signed-in account changed and the user hasn't answered.
+	val accountChangeAsk: Boolean
+)
+
+/// [`can_push_shots`]' input. Every field is required.
+@Serializable
+data class ShotPushInput (
+	/// Signed in to Visualizer (tokens held).
+	val signedIn: Boolean,
+	/// The shots sync direction.
+	val shotsDirection: String,
+	/// The account's state.
+	val hold: UploadHold
+)
+
+/// [`can_delete_remote`]'s input. Every field is required.
+@Serializable
+data class RemoteDeleteInput (
+	/// Whether shots may go up, as [`can_push_shots`] reads it.
+	val push: ShotPushInput,
+	/// The shot has a Visualizer id.
+	val hasRemoteId: Boolean,
+	/// The shot's upload is queued or in flight.
+	val uploadPending: Boolean
+)
+
 /// Bean snapshot at shot start; nested under [`ReplayMeta::bean`].
 /// 
 /// All fields optional; absent on the connect-phase prelude, present

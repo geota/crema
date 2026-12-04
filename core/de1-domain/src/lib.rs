@@ -149,6 +149,7 @@ pub mod tank;
 pub mod units;
 pub mod visualizer_catalogue;
 pub mod visualizer_error;
+pub mod visualizer_gate;
 pub mod visualizer_sync;
 pub mod visualizer_wire;
 pub mod volume;
@@ -528,6 +529,10 @@ pub use visualizer_error::{
     VISUALIZER_DEFAULT_DAILY_LIMIT, VisualizerCallError, classify_token_refresh_failure,
     is_recoverable, retry_backoff_ms, upload_refused_no_samples, upload_refused_shot,
     visualizer_queue_decision, visualizer_queue_decision_json, visualizer_quota_limit,
+};
+pub use visualizer_gate::{
+    RemoteDeleteInput, ShotPushInput, UploadHold, can_delete_remote, can_delete_remote_json,
+    can_push_shots, can_push_shots_json, direction_pulls, direction_pushes, uploads_held,
 };
 pub use visualizer_sync::{
     BeanReconcileAction, GuardedVisualizerPrefs, LocalShotRef, PulledBag, ReconcileAction,
