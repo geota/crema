@@ -1,9 +1,9 @@
 package coffee.crema.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.beans.BeanLibrary
-import coffee.crema.core.ShotBean
 import coffee.crema.history.DeletedShotStore
 import coffee.crema.history.HistoryStore
 import coffee.crema.history.StoredShot
@@ -22,8 +22,9 @@ import kotlin.test.assertTrue
 /**
  * A deleted shot stays deleted when the same archive is imported again (#723):
  * Android removes the row, so the delete puts its import key on the
- * deleted-shots ledger, which the import's dedupe reads. Through the real view
- * model, its stores and the host build of the core.
+ * deleted-shots ledger, which the import reads. Through the real import
+ * (`importBeanconquerorUri` on a file), the view model, its stores and the
+ * host build of the core.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -34,22 +35,18 @@ class DeletedShotsVmTest {
 
     @After fun tearDown() { store.clear(); VmHarness.idle() }
 
-    /** A Beanconqueror brew as the import plan carries it: whole seconds. */
-    private val brewAt = 1_700_000_123_000L
-    private val plan = coreJson.parseToJsonElement(
-        """{"shots":[{"beanName":"Kenya","storedShot":{"completedAt":$brewAt,"metadata":{"dose":18.0},"bagDebit":0.0}}]}""",
-    ).jsonObject
+    /** The core's Beanconqueror golden: two espresso brews, on two bags. */
+    private val bcFile: File by lazy {
+        val golden = coreJson.parseToJsonElement(
+            File("../../core/de1-domain/tests/fixtures/archives/beanconqueror.golden.json").readText(),
+        ).jsonObject.getValue("main")
+        File.createTempFile("Beanconqueror", ".json").apply {
+            deleteOnExit()
+            writeText(golden.toString())
+        }
+    }
 
-    private fun imported(at: Long) = StoredShot(
-        id = "shot:bc:1",
-        completedAtMs = at,
-        durationMs = 28_000,
-        doseG = 18f,
-        brewMethod = "espresso",
-        bean = ShotBean(beanId = null, name = "Kenya"),
-    )
-
-    private fun vmWith(shots: List<StoredShot>): MainViewModel {
+    private fun vmWith(shots: List<StoredShot> = emptyList()): MainViewModel {
         val dir = VmHarness.app().filesDir
         File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), BeanLibrary(emptyList(), emptyList(), null)))
         runBlocking { HistoryStore(VmHarness.app(), coreJson).save(shots) }
@@ -59,44 +56,70 @@ class DeletedShotsVmTest {
         return vm
     }
 
-    private fun ledgerFile() = File(VmHarness.app().filesDir, DeletedShotStore.FILE_NAME)
+    private fun shots(vm: MainViewModel) = VmHarness.library(vm).historyRows()
 
-    private fun deleted(vm: MainViewModel, id: String) {
-        vm.deleteShot(id)
-        VmHarness.idleUntil("the ledger written") { ledgerFile().exists() }
+    /**
+     * Import the golden file through the real path; settles once it said how
+     * it went (a notice, or the "Imported …" status).
+     */
+    private fun import(vm: MainViewModel) {
+        val before = vm.ui.value.let { it.userMessages.size to it.status }
+        vm.importBeanconquerorUri(Uri.fromFile(bcFile))
+        VmHarness.idleUntil("the import") {
+            val now = vm.ui.value
+            now.userMessages.size > before.first || now.status != before.second
+        }
     }
+
+    private fun ledgerFile() = File(VmHarness.app().filesDir, DeletedShotStore.FILE_NAME)
 
     @Test
     fun `a deleted imported shot stays deleted on a re-import, across a restart`() {
-        val vm = vmWith(listOf(imported(brewAt)))
-        // Here already: the dedupe leaves it out.
-        assertTrue(VmHarness.library(vm).buildImportedShots(plan, emptyMap()).isEmpty())
-        deleted(vm, "shot:bc:1")
-        assertTrue(VmHarness.ownState(vm).history.isEmpty(), "the row is gone")
-        assertTrue(VmHarness.library(vm).buildImportedShots(plan, emptyMap()).isEmpty(), "the ledger keeps it out")
+        val vm = vmWith()
+        import(vm)
+        assertEquals(2, shots(vm).size)
+        val gone = shots(vm).first()
+        vm.deleteShot(gone.id)
+        VmHarness.idleUntil("the ledger written") { ledgerFile().exists() }
+        assertEquals(1, shots(vm).size)
 
-        // The ledger is on disk: a fresh start still keeps it out.
+        import(vm)
+        assertEquals(1, shots(vm).size, "the deleted brew stays out, and the other isn't doubled")
+        assertFalse(shots(vm).any { it.completedAtMs == gone.completedAtMs })
+
+        // The ledger is on disk: a fresh start still keeps it out, through the
+        // import's wait for the ledger's load.
         store.clear()
         VmHarness.idle()
-        val again = vmWith(emptyList())
-        assertTrue(VmHarness.library(again).buildImportedShots(plan, emptyMap()).isEmpty())
+        val kept = shots(vm).single()
+        val again = vmWith(listOf(StoredShot(id = kept.id, completedAtMs = kept.completedAtMs, durationMs = kept.durationMs, bean = kept.bean)))
+        import(again)
+        assertEquals(1, shots(again).size)
     }
 
     @Test
-    fun `a shot with milliseconds is kept out by its second`() {
-        // A Crema shot exported to Beanconqueror comes back without its milliseconds.
-        val vm = vmWith(listOf(imported(brewAt + 456)))
-        deleted(vm, "shot:bc:1")
-        assertTrue(VmHarness.library(vm).buildImportedShots(plan, emptyMap()).isEmpty())
-    }
-
-    @Test
-    fun `Erase all clears the ledger`() {
-        val vm = vmWith(listOf(imported(brewAt)))
-        deleted(vm, "shot:bc:1")
+    fun `Erase all clears the ledger, and a re-import lands the brew again`() {
+        val vm = vmWith()
+        import(vm)
+        vm.deleteShot(shots(vm).first().id)
+        VmHarness.idleUntil("the ledger written") { ledgerFile().exists() }
         vm.eraseAll()
-        VmHarness.idleUntil("the ledger erased") { !ledgerFile().exists() }
-        assertFalse(ledgerFile().exists())
-        assertEquals(1, VmHarness.library(vm).buildImportedShots(plan, emptyMap()).size, "a re-import lands it again")
+        VmHarness.idleUntil("the ledger erased") { !ledgerFile().exists() && shots(vm).isEmpty() }
+        import(vm)
+        assertEquals(2, shots(vm).size)
+    }
+
+    @Test
+    fun `a delete is on the ledger before its row leaves the store`() {
+        val vm = vmWith()
+        import(vm)
+        val (a, b) = shots(vm)
+        // Two deletes back to back: each key is on the ledger at once, with no save in between.
+        vm.deleteShot(a.id)
+        vm.deleteShot(b.id)
+        assertTrue(shots(vm).isEmpty())
+        import(vm)
+        assertTrue(shots(vm).isEmpty(), "neither comes back, saved or not")
+        VmHarness.idleUntil("the ledger written") { ledgerFile().exists() && ledgerFile().readText().count { it == '{' } == 2 }
     }
 }

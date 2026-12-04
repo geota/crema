@@ -61,9 +61,12 @@ class DeletedShotStore(private val context: Context) {
         }
     }
 
-    /** Persist [ledger]; whether it landed. */
-    suspend fun save(ledger: List<DeletedShot>): Boolean =
-        saveStore(file, WHAT) { ledgerJson.encodeToString(ledgerSerializer, ledger) }
+    /**
+     * Persist the ledger [current] gives when the write runs (saveStore keeps
+     * the writes in call order, so the last one is the newest); whether it landed.
+     */
+    suspend fun save(current: () -> List<DeletedShot>): Boolean =
+        saveStore(file, WHAT) { ledgerJson.encodeToString(ledgerSerializer, current()) }
 
     /** Delete the file and every copy of it (Erase all data). */
     suspend fun erase() {
