@@ -1270,12 +1270,6 @@ enum Cause {
     De1LinkFaults,
     /// Lost state reports anywhere before it (#769): without them, it holds.
     LostStates,
-    /// A no-scale flow-estimate stop on a machine whose puck holds more than
-    /// the estimate takes it to (0.95 × the dose it knows, typed or the
-    /// profile's 18 g, + 6 g): the estimate reads high by the difference.
-    /// With the puck at what the estimate takes it to, it holds, and the
-    /// stop was no earlier than that difference explains.
-    PuckOverEstimate,
 }
 
 const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known {
@@ -1332,18 +1326,6 @@ const KNOWN_FAILURES: &[Known] = &[
     // 9 g at 2 Hz.
     known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
     known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
-    // Early, with no scale: the flow estimate on a machine whose puck holds
-    // more than the estimate takes it to, a base over its 6 g floor (2 to
-    // 10 g in the realistic model) or a dose over the one it knows, reads
-    // high by the difference (folded into #753's one late-only bound). The
-    // ledger draws (#753 step 1) moved the committed sample's cases: 4 of
-    // them here, though over 5,000 cases clean early stops fell from 29 to 8.
-    Known {
-        invariant: Invariant::I13,
-        shape: "clean @ any",
-        cause: Cause::PuckOverEstimate,
-        ceiling: 4,
-    },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
     // volume backstop (#753).
@@ -1408,40 +1390,6 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
     };
     let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
         Cause::Disturbance => return true,
-        Cause::PuckOverEstimate => {
-            // The dose the core knows: the last one typed (none, or 0, puts
-            // it back on the profile's 18 g).
-            let mut known_dose = 18.0;
-            for (between, shot) in &case.shots {
-                let mut during: Vec<_> = shot.during.iter().collect();
-                during.sort_by_key(|(at, _)| *at);
-                for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
-                    if let Op::SetDose(dose) = op {
-                        known_dose = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
-                    }
-                }
-            }
-            let over = 0.95 * (case.dose_g - known_dose) + case.retention_g - 6.0;
-            // "FlowEstimate stop at a true {grams} g of {target} g": the
-            // early excess must fit what the puck reads high by.
-            let fits = blame
-                .violation
-                .detail
-                .strip_prefix("FlowEstimate stop at a true ")
-                .and_then(|rest| rest.split_once(" g of "))
-                .and_then(|(grams, target)| {
-                    let grams: f32 = grams.parse().ok()?;
-                    let target: f32 = target.strip_suffix(" g")?.parse().ok()?;
-                    Some(target - 6.0 - grams <= over + 0.5)
-                })
-                .unwrap_or(false);
-            if !fits || over <= 0.0 {
-                return false;
-            }
-            quiet.dose_g = known_dose;
-            quiet.retention_g = 6.0;
-            return cleared(&quiet);
-        }
         Cause::De1LinkFaults => {
             let Some((j, k)) = blame.shots else {
                 return false;
@@ -1674,13 +1622,14 @@ fn report_realistic_failures() {
     }
 }
 
-/// Where blind espresso shots stop (#753): every judged blind volume stop's
-/// pour into the cup less its target, as median, 95th percentile and
-/// buckets, over `REAL_CASES` cases (5,000 if unset), apart for pours the
-/// core heard whole and the rest (a DE1 reset or outage mid-pour, or a shot
-/// that began unseen, where it counts from a full puck and lands late by
-/// what the puck holds). `REAL_LEDGER=machine` gives every case a qualifying
-/// ledger. Run with `--ignored --nocapture`.
+/// Where blind espresso shots stop (#753), and no-scale ones (#778): every
+/// judged blind volume stop's and no-scale stop's pour into the cup since
+/// its session opened, less its target, as median, 95th percentile and buckets,
+/// over `REAL_CASES` cases (5,000 if unset), apart for pours the core heard
+/// whole and the rest (a DE1 reset or outage mid-pour, or a shot that began
+/// unseen, where it counts from a full puck and lands late by what the puck
+/// holds). `REAL_LEDGER=machine` gives every case a qualifying ledger. Run
+/// with `--ignored --nocapture`.
 #[test]
 #[ignore = "a report, not a gate"]
 fn report_blind_stops() {
@@ -1688,18 +1637,23 @@ fn report_blind_stops() {
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(5_000);
-    let (mut whole, mut part): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+    let mut groups: [(&str, Vec<f32>); 4] = [
+        ("blind, whole pour heard", Vec::new()),
+        ("blind, part of the pour heard", Vec::new()),
+        ("no scale, whole pour heard", Vec::new()),
+        ("no scale, part of the pour heard", Vec::new()),
+    ];
     for tree in sample_real_trees(count) {
         let (world, _) = run_realistic(&tree.current());
         for (over, heard_whole) in world.blind_overs {
-            if heard_whole { &mut whole } else { &mut part }.push(over);
+            groups[usize::from(!heard_whole)].1.push(over);
+        }
+        for (over, heard_whole) in world.no_scale_overs {
+            groups[2 + usize::from(!heard_whole)].1.push(over);
         }
     }
     println!("{count} cases");
-    for (what, mut over) in [
-        ("whole pour heard", whole),
-        ("part of the pour heard", part),
-    ] {
+    for (what, mut over) in groups {
         over.sort_by(f32::total_cmp);
         #[allow(
             clippy::cast_possible_truncation,
@@ -1713,7 +1667,7 @@ fn report_blind_stops() {
         };
         let bucket = |lo: f32, hi: f32| over.iter().filter(|g| **g >= lo && **g < hi).count();
         println!(
-            "{what}: {} blind volume stops, grams over target median {:.1}, p95 {:.1}; \
+            "{what}: {} stops, grams over target median {:.1}, p95 {:.1}; \
              under -6: {}, -6..6: {}, 6..12: {}, 12..30: {}, 30..: {}",
             over.len(),
             q(0.5),

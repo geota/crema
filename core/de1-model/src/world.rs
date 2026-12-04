@@ -555,6 +555,10 @@ pub struct World {
     /// pour it heard only part of, the core counts from a puck already full,
     /// and the leg lands late by what the puck holds.
     pub blind_overs: Vec<(f32, bool)>,
+    /// As [`Self::blind_overs`], for every judged no-scale (`FlowEstimate`)
+    /// stop (#778): the pour into the cup since the session opened (a cup
+    /// no scale tares may hold earlier shots), less the target, grams.
+    pub no_scale_overs: Vec<(f32, bool)>,
     /// Every requested-state write the core sent, in order, with a
     /// `Command::Stop` as its Idle byte and `true` for a stop.
     pub requests: Vec<(u8, bool)>,
@@ -771,6 +775,7 @@ impl World {
             violations: Vec::new(),
             stops: Vec::new(),
             blind_overs: Vec::new(),
+            no_scale_overs: Vec::new(),
             requests: Vec::new(),
             flow_register: 1000,
             profile_b: false,
@@ -3112,13 +3117,12 @@ impl World {
                 } else {
                     judged
                 };
-                // The water leg (#753) stops past the target by
-                // design: its bound is the high side of what this machine
-                // keeps out of the cup plus a margin, so it can't stop early.
-                // It gets that margin on top of I13-late's 6 g; weight and
-                // estimate stops don't.
-                // The no-scale stop takes the same water leg (#778), when a
-                // scale connected since is judged.
+                // The water legs, blind (#753) and no-scale (#778), stop
+                // past the target by design: their bound is the high side of
+                // what this machine keeps out of the cup plus a margin, so
+                // they can't stop early. They get that margin on top of
+                // I13-late's 6 g; weight stops don't. A no-scale stop is
+                // judged here when a scale connected since reads the truth.
                 let late_tolerance =
                     if matches!(*reason, StopReason::Volume | StopReason::FlowEstimate) {
                         WEIGHT_TOLERANCE_G + de1_domain::retention_fit::BLIND_MARGIN_G
@@ -3180,6 +3184,11 @@ impl World {
                     // what the estimate or its refit believed.
                     StopReason::FlowEstimate => {
                         self.coverage.flow_estimate_stops += 1;
+                        if judged_i13 && let Some(target) = self.weight_target() {
+                            let poured = self.cup.grams - self.open_cup_g;
+                            self.no_scale_overs
+                                .push((poured - target, self.opened_dry && self.de1_honest));
+                        }
                         if judged_i13
                             && let Some(target) = self.weight_target()
                             && grams < target - WEIGHT_TOLERANCE_G
