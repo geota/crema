@@ -31,7 +31,8 @@ import type {
 	GrinderCapabilities,
 	GrinderInfo,
 	GrinderReading,
-	HotWaterTarget
+	HotWaterTarget,
+	TimeToReadyView
 } from '#lib/core/crema-core.js';
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import type { GrinderProblem } from '#lib/ble/grinder.js';
@@ -468,6 +469,12 @@ export interface UiSnapshot {
 	 */
 	readonly hotWaterTarget: HotWaterTarget | null;
 	/**
+	 * The time to ready while the DE1 heats after a wake (#671, the core's
+	 * `TimeToReady` events). `null` before the first: the surfaces show plain
+	 * "Heating".
+	 */
+	readonly timeToReady: TimeToReadyView | null;
+	/**
 	 * Readable text for the machine's current error substate (R5), or `null`
 	 * when the machine is healthy. Set from `MachineStateChanged` whenever the
 	 * substate is one of the DE1's `Error*` fault codes; cleared on any
@@ -771,6 +778,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	de1Calibration: EMPTY_DE1_CALIBRATION,
 	de1ShotSettings: null,
 	hotWaterTarget: null,
+	timeToReady: null,
 	machineError: null,
 	maintenance: null,
 	idleSince: null,
@@ -1483,6 +1491,11 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return snapshot;
 		case 'HotWaterTarget':
 			return { ...snapshot, hotWaterTarget: event.content.target };
+		case 'TimeToReady':
+			return { ...snapshot, timeToReady: event.content.view };
+		case 'WarmupModelChanged':
+			// The app's fold saves the learned warm-ups.
+			return snapshot;
 		case 'ShotSettingsForeignChange':
 			return {
 				...snapshot,

@@ -807,6 +807,14 @@ export interface CremaCore {
 	 */
 	loadFlowCalibrationJson(json: string | null): Promise<SawModelLoad>;
 	/**
+	 * The learned warm-ups (#671, time to ready) as a JSON blob, per machine
+	 * — saved by the shell on each `WarmupModelChanged` (device-local, never
+	 * in a backup) and re-seeded at startup via {@link loadWarmupModelJson}.
+	 */
+	warmupModelJson(): Promise<string>;
+	/** Seed the learned warm-ups (`null` when nothing is stored); an unparsable blob loads empty. */
+	loadWarmupModelJson(json: string | null): Promise<void>;
+	/**
 	 * Run the pure shot-quality analysis (the Decenza port —
 	 * `de1_domain::shot_quality::analyze_shot`) over a stored shot's
 	 * series. Stateless: a pure function of `input`, untouched by the
@@ -1521,6 +1529,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async loadFlowCalibrationJson(json) {
 			return JSON.parse(bridge.load_flow_calibration_json(json)) as SawModelLoad;
+		},
+		async warmupModelJson() {
+			return bridge.warmup_model_json();
+		},
+		async loadWarmupModelJson(json) {
+			bridge.load_warmup_model_json(json);
 		},
 		async analyzeShotQuality(input) {
 			// The bridge returns `Result<String, String>`; wasm-bindgen

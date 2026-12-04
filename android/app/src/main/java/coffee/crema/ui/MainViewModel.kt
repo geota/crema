@@ -233,6 +233,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         de1Ready = { ble.state.value == De1BleManager.State.READY },
         de1Address = { ble.connectedAddress },
         writeDe1 = { target, bytes -> ble.writeCharacteristic(target, bytes) },
+        persistWarmupModel = {
+            val blob = bridge.warmupModelJson()
+            viewModelScope.launch {
+                runCatching { warmupModelStore.save(blob) }
+                    .onFailure { appendLog("Warm-up model save failed: ${it.message}") }
+            }
+        },
+        postReadyNotification = { ReadyNotifier.post(app) },
     )
 
     /**
@@ -310,6 +318,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Learned SAW drip-model persistence — an opaque core-owned JSON blob. */
     private val sawModelStore = SawModelStore(app)
     private val flowCalibrationStore = FlowCalibrationStore(app)
+    /** The learned warm-ups (#671): device-local, never in a backup. */
+    private val warmupModelStore = coffee.crema.settings.WarmupModelStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
     private val maintenance: MaintenanceController = MaintenanceController(
         lane = lane,
@@ -1655,6 +1665,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // The flow-calibration ledger (#673), the same way.
             runCatching { flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog) }
                 .onFailure { appendLog("Flow calibration seed failed: ${it.message}") }
+            // The learned warm-ups (#671); an unparsable blob loads empty.
+            runCatching { warmupModelStore.load().let { bridge.loadWarmupModelJson(it) } }
+                .onFailure { appendLog("Warm-up model seed failed: ${it.message}") }
             library.loadProfileMeta()
             library.loadCustomProfiles()
             // Seed the core's stop targets from the profile just restored.
@@ -2821,6 +2834,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The ✕ on Brew's "Can't start shot" card. */
     fun dismissShotStartError() = _ui.update { it.copy(shotStartError = null) }
 
+    /** A remote's "Tell me when ready" (#671): one notification on the
+     *  firmware's Ready, then the request clears (MachineSessionController). */
+    fun requestReadyNotification() = _ui.update { it.copy(readyNotifyRequested = true) }
+
     /** The ✕ on Brew's "Maintenance due" card: every category due now stays
      *  hidden for this session; one that comes due later still shows. */
     fun dismissMaintenance() = _ui.update {
@@ -3743,6 +3760,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // And an empty flow-calibration ledger (#673): the next shot's save
         // would otherwise write the old rows straight back.
         lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
+        // And no learned warm-ups (#671).
+        lane.post { runCatching { bridge.loadWarmupModelJson(null) } }
         // Every preference back to its default in memory too (barista name,
         // grinder, units, …): the next persistPrefs would otherwise write the
         // old values straight back.
@@ -3757,6 +3776,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             maintenance.eraseStored(freshMaintenance)
             sawModelStore.erase()
             flowCalibrationStore.erase()
+            warmupModelStore.erase()
             // Sign-ins are personal data too (review 05 P2-1), and so are the
             // sync logs, settings and cursors (final review 04 P3-3).
             visualizer.eraseAll()

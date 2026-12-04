@@ -92,6 +92,16 @@ data class MainUiState(
      *  re-read after this device's own input changes): the chips and mode
      *  card show its amount. Null until the core has a dose. */
     val hotWaterTarget: coffee.crema.core.HotWaterTarget? = null,
+    /** The time to ready while the DE1 heats after a wake (#671,
+     *  `Event.TimeToReady`; on a remote, the hub's from its snapshot). Null
+     *  before the first one: the surfaces show plain "Heating". */
+    val timeToReady: coffee.crema.core.TimeToReadyView? = null,
+    /** Wall-clock ms the machine should be ready, stamped from
+     *  [timeToReady]'s `secs` on receipt: the saver's "ready about 7:42". */
+    val timeToReadyAtWallMs: Long? = null,
+    /** A remote asked "Tell me when ready" (#671): one notification on the
+     *  firmware's Ready, then cleared. */
+    val readyNotifyRequested: Boolean = false,
     /** Monotonic ms when the DE1 entered the current service mode (Steam /
      *  HotWater / HotWaterRinse), or null when no service mode is running. */
     val modeStartedAtMs: Long? = null,

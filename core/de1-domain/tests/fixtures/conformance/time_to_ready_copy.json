@@ -1,0 +1,341 @@
+{
+  "fn": "time_to_ready_copy",
+  "cases": [
+    {
+      "name": "Inactive: nothing shown",
+      "input": {
+        "status": "Inactive",
+        "secs": null,
+        "readyAtMs": null,
+        "headC": null,
+        "targetC": null,
+        "progress": null,
+        "source": null,
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "",
+        "value": "",
+        "foot": "",
+        "phone": "",
+        "warmed": "",
+        "source": "",
+        "showTemps": false,
+        "hasEta": false
+      }
+    },
+    {
+      "name": "Learning: Heating with the temperatures",
+      "input": {
+        "status": "Learning",
+        "secs": null,
+        "readyAtMs": null,
+        "headC": 72.5,
+        "targetC": 88.0,
+        "progress": null,
+        "source": null,
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating",
+        "value": "",
+        "foot": "Heating",
+        "phone": "Heating",
+        "warmed": "",
+        "source": "",
+        "showTemps": true,
+        "hasEta": false
+      }
+    },
+    {
+      "name": "No estimate: Heating with the temperatures",
+      "input": {
+        "status": "NoEstimate",
+        "secs": null,
+        "readyAtMs": null,
+        "headC": 72.5,
+        "targetC": 88.0,
+        "progress": null,
+        "source": null,
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating",
+        "value": "",
+        "foot": "Heating",
+        "phone": "Heating",
+        "warmed": "",
+        "source": "",
+        "showTemps": true,
+        "hasEta": false
+      }
+    },
+    {
+      "name": "Over two minutes: whole minutes, rounded",
+      "input": {
+        "status": "Estimating",
+        "secs": 210,
+        "readyAtMs": 310000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Blend",
+        "priorRows": 6,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating · ready in",
+        "value": "~4 min",
+        "foot": "Heating · ~4 min",
+        "phone": "Heating · ready in ~4 min",
+        "warmed": "",
+        "source": "from your last 6 cold starts",
+        "showTemps": false,
+        "hasEta": true
+      }
+    },
+    {
+      "name": "121 s: minutes",
+      "input": {
+        "status": "Estimating",
+        "secs": 121,
+        "readyAtMs": 221000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Learned",
+        "priorRows": 6,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating · ready in",
+        "value": "~2 min",
+        "foot": "Heating · ~2 min",
+        "phone": "Heating · ready in ~2 min",
+        "warmed": "",
+        "source": "from your last 6 cold starts",
+        "showTemps": false,
+        "hasEta": true
+      }
+    },
+    {
+      "name": "120 s: the clock",
+      "input": {
+        "status": "Estimating",
+        "secs": 120,
+        "readyAtMs": 220000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Live",
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating · ready in",
+        "value": "2:00",
+        "foot": "Heating · 2:00",
+        "phone": "Heating · ready in 2:00",
+        "warmed": "",
+        "source": "from the live heating rate",
+        "showTemps": false,
+        "hasEta": true
+      }
+    },
+    {
+      "name": "119 s: up to the next 15 s",
+      "input": {
+        "status": "Estimating",
+        "secs": 119,
+        "readyAtMs": 219000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Live",
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating · ready in",
+        "value": "2:00",
+        "foot": "Heating · 2:00",
+        "phone": "Heating · ready in 2:00",
+        "warmed": "",
+        "source": "from the live heating rate",
+        "showTemps": false,
+        "hasEta": true
+      }
+    },
+    {
+      "name": "105 s: 1:45",
+      "input": {
+        "status": "Estimating",
+        "secs": 105,
+        "readyAtMs": 205000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Live",
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating · ready in",
+        "value": "1:45",
+        "foot": "Heating · 1:45",
+        "phone": "Heating · ready in 1:45",
+        "warmed": "",
+        "source": "from the live heating rate",
+        "showTemps": false,
+        "hasEta": true
+      }
+    },
+    {
+      "name": "16 s: up to 0:30",
+      "input": {
+        "status": "Estimating",
+        "secs": 16,
+        "readyAtMs": 116000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Live",
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating · ready in",
+        "value": "0:30",
+        "foot": "Heating · 0:30",
+        "phone": "Heating · ready in 0:30",
+        "warmed": "",
+        "source": "from the live heating rate",
+        "showTemps": false,
+        "hasEta": true
+      }
+    },
+    {
+      "name": "15 s: 0:15",
+      "input": {
+        "status": "Estimating",
+        "secs": 15,
+        "readyAtMs": 115000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Live",
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating · ready in",
+        "value": "0:15",
+        "foot": "Heating · 0:15",
+        "phone": "Heating · ready in 0:15",
+        "warmed": "",
+        "source": "from the live heating rate",
+        "showTemps": false,
+        "hasEta": true
+      }
+    },
+    {
+      "name": "14 s: Almost ready",
+      "input": {
+        "status": "Estimating",
+        "secs": 14,
+        "readyAtMs": 114000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Live",
+        "priorRows": 0,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Almost ready",
+        "value": "",
+        "foot": "Almost ready",
+        "phone": "Almost ready",
+        "warmed": "",
+        "source": "from the live heating rate",
+        "showTemps": false,
+        "hasEta": false
+      }
+    },
+    {
+      "name": "Almost ready status (within 0.3 °C)",
+      "input": {
+        "status": "AlmostReady",
+        "secs": 40,
+        "readyAtMs": 140000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Blend",
+        "priorRows": 4,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Almost ready",
+        "value": "",
+        "foot": "Almost ready",
+        "phone": "Almost ready",
+        "warmed": "",
+        "source": "from your last 4 cold starts",
+        "showTemps": false,
+        "hasEta": false
+      }
+    },
+    {
+      "name": "One learned row: singular",
+      "input": {
+        "status": "Estimating",
+        "secs": 300,
+        "readyAtMs": 400000,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": "Learned",
+        "priorRows": 1,
+        "warmedUpInS": null
+      },
+      "expected": {
+        "eyebrow": "Heating · ready in",
+        "value": "~5 min",
+        "foot": "Heating · ~5 min",
+        "phone": "Heating · ready in ~5 min",
+        "warmed": "",
+        "source": "from your last 1 cold start",
+        "showTemps": false,
+        "hasEta": true
+      }
+    },
+    {
+      "name": "Ready: how long it took",
+      "input": {
+        "status": "Ready",
+        "secs": null,
+        "readyAtMs": null,
+        "headC": null,
+        "targetC": 88.0,
+        "progress": null,
+        "source": null,
+        "priorRows": 0,
+        "warmedUpInS": 93
+      },
+      "expected": {
+        "eyebrow": "Ready",
+        "value": "",
+        "foot": "Ready",
+        "phone": "Ready",
+        "warmed": "Warmed up in 1:33",
+        "source": "",
+        "showTemps": false,
+        "hasEta": false
+      }
+    }
+  ]
+}

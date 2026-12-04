@@ -42,6 +42,9 @@ fun SaverOverlay(
     /** Epoch ms the last shot completed, or null — drives the sub-line. */
     lastShotAtMs: Long?,
     onWake: () -> Unit,
+    /** Wall-clock ms the warming DE1 should be ready (#671), or null: one
+     *  line under the clock, "ready about 7:42". */
+    readyAtWallMs: Long? = null,
 ) {
     // Minute-tick clock; also drives the OLED pixel-shift.
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -81,6 +84,14 @@ fun SaverOverlay(
                 ),
                 color = Color(0xFF8A8A8A),
             )
+            if (readyAtWallMs != null) {
+                androidx.compose.material3.Text(
+                    "ready about ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(readyAtWallMs))}",
+                    style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp),
+                    color = Color(0xFF8A6A3E),
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
             if (lastShotAtMs != null) {
                 androidx.compose.material3.Text(
                     "last shot · ${relativeAgo(lastShotAtMs)}",

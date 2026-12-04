@@ -156,6 +156,7 @@ pub mod visualizer_sync;
 pub mod visualizer_wire;
 pub mod volume;
 pub mod wake_schedule;
+pub mod warmup;
 pub mod water;
 pub mod weight_gate;
 
@@ -559,5 +560,9 @@ pub use visualizer_wire::{
     visualizer_shot_patch_json, wire_shot_from_detail, wire_shot_from_detail_json,
 };
 pub use volume::{LineFreqDetector, VolumeIntegrator};
+pub use warmup::{
+    TimeToReadyView, TtrCopy, TtrSource, TtrStatus, WarmupModel, WarmupRow, time_to_ready_copy,
+    time_to_ready_copy_json,
+};
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};

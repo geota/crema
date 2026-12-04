@@ -35,7 +35,8 @@ import type {
 	MaintenanceFailure,
 	ShotBean as CoreShotBean,
 	ShotSelections,
-	StartEnd
+	StartEnd,
+	TimeToReadyView
 } from '#lib/core/crema-core.js';
 import { grindView } from '#lib/brew/grind-view.js';
 import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
@@ -71,6 +72,8 @@ import { writeJson } from '#lib/utils/storage.js';
 import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
 import { SAW_MODEL_KEY, seedSawModel } from './saw-model-store';
+import { saveWarmupModel, seedWarmupModel } from './warmup-model-store';
+import { becameReady, playReadyChime, readyTitle } from '#lib/brew/time-to-ready.js';
 import {
 	reseedFlowCalibrationAfterReset,
 	saveFlowCalibration,
@@ -987,6 +990,16 @@ export class CremaApp {
 					.then((blob) => writeJson(SAW_MODEL_KEY, blob))
 					.catch(() => undefined);
 			}
+			if (event.type === 'WarmupModelChanged' && this.replayFiber === null) {
+				// A warm-up was learned (#671): save the blob, device-local.
+				void this.core
+					.warmupModelJson()
+					.then(saveWarmupModel)
+					.catch(() => undefined);
+			}
+			if (event.type === 'TimeToReady') {
+				this.onTimeToReady(event.content.view);
+			}
 			if (event.type === 'BrewSessionStarted') {
 				getGuidedBrewStore().started(performance.now());
 			}
@@ -1584,6 +1597,36 @@ export class CremaApp {
 		this.stolenSerial = false;
 		this.state.patch(CLEARED_DE1_READOUT);
 		return true;
+	}
+
+	// ---- Time to ready (#671) ---------------------------------------------
+
+	/** The time to ready last seen, for the Ready transition. */
+	#lastTimeToReady: TimeToReadyView | null = null;
+	/** The visibility listener that takes the "Ready ·" title prefix off. */
+	#readyTitleListener: (() => void) | null = null;
+
+	/**
+	 * The firmware left Heating for Ready after a wake: an in-page chime, and
+	 * the document title starts "Ready ·" while the tab is hidden, until it
+	 * shows again. No system notification on web.
+	 */
+	onTimeToReady(view: TimeToReadyView): void {
+		const ready = becameReady(this.#lastTimeToReady, view);
+		this.#lastTimeToReady = view;
+		if (!ready || this.replayFiber !== null) return;
+		playReadyChime();
+		if (typeof document === 'undefined' || !document.hidden) return;
+		document.title = readyTitle(document.title, true);
+		if (this.#readyTitleListener) return;
+		const clear = (): void => {
+			if (document.hidden) return;
+			document.title = readyTitle(document.title, false);
+			document.removeEventListener('visibilitychange', clear);
+			this.#readyTitleListener = null;
+		};
+		this.#readyTitleListener = clear;
+		document.addEventListener('visibilitychange', clear);
 	}
 
 	// ---- Reconnect on launch ----------------------------------------------
@@ -3155,6 +3198,8 @@ export async function createCremaApp(runtime: AppRuntime | null = null): Promise
 	void seedSawModel(core).catch(() => undefined);
 	// The flow-calibration ledger (#673), the same way.
 	void seedFlowCalibration(core).catch(() => undefined);
+	// The learned warm-ups (#671, time to ready); device-local.
+	void seedWarmupModel(core).catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns
 	// the decision; the shell feeds it the setting, DOM activity (pointer,
 	// keyboard, the tab turning visible), the link state and a 30 s tick

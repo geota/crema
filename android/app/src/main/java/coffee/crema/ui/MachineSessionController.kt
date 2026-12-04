@@ -23,6 +23,7 @@ import coffee.crema.core.StartPhase
 import coffee.crema.core.StartRefusal
 import coffee.crema.core.StartShotResult
 import coffee.crema.core.StopReason
+import coffee.crema.core.SubState
 import coffee.crema.core.WriteTarget
 import coffee.crema.core.cremaProfileToWire
 import coffee.crema.core.newShotId
@@ -108,6 +109,10 @@ internal class MachineSessionController(
     private val de1Address: () -> String?,
     /** One direct DE1 write, outside the lane (sleep-on-quit). */
     private val writeDe1: suspend (WriteTarget, ByteArray) -> Boolean,
+    /** Save the core's learned warm-ups (#671; device-local, not in backups). */
+    private val persistWarmupModel: () -> Unit = {},
+    /** Post the remote's one "ready" notification (#671 "Tell me when ready"). */
+    private val postReadyNotification: () -> Unit = {},
 ) {
     /** Ticker driving [LiveTelemetry.modeElapsedMs] while a service mode runs. */
     private var modeTickerJob: Job? = null
@@ -182,6 +187,16 @@ internal class MachineSessionController(
                 c.state == MachineState.HotWaterRinse
             // The screensaver ↔ machine-sleep coupling, before this state is shown.
             onMachineState(uiState().machineStateName, c.state, mode)
+            // #671 "Tell me when ready": one notification when the firmware
+            // leaves Heating for Ready, then the request clears. Sleep or a
+            // mode before then drops it unsent.
+            if (uiState().readyNotifyRequested) {
+                val idle = c.state == MachineState.Idle || c.state == MachineState.SchedIdle
+                val ready = idle && (c.substate == SubState.Ready || c.substate == SubState.Stabilising)
+                val heating = idle && (c.substate == SubState.Heating || c.substate == SubState.FinalHeating)
+                if (ready) postReadyNotification()
+                if (!heating) updateUi { it.copy(readyNotifyRequested = false) }
+            }
             updateUi { prev ->
                 val started = when {
                     !mode -> null
@@ -366,6 +381,18 @@ internal class MachineSessionController(
             val left = formatTankLevel(event.content.level, s.waterLevelUnit, s.volumeUnit)
             notify("Water low — ${left.value} ${left.unit} left, refill soon")
         }
+        lane.on<Event.TimeToReady> { event ->
+            // #671. A remote's own core is a read-only mirror that never runs
+            // the tracker: it shows the hub's, from the snapshot.
+            if (uiState().mirror == null) {
+                val view = event.content.view
+                val wall = view.secs?.let { System.currentTimeMillis() + it.toLong() * 1000L }
+                updateUi { it.copy(timeToReady = view, timeToReadyAtWallMs = wall) }
+                // A hub tells its remotes.
+                pushConfig()
+            }
+        }
+        lane.on<Event.WarmupModelChanged> { persistWarmupModel() }
         lane.on<Event.HotWaterTarget> { event ->
             // A remote's own core is a read-only mirror: not the hub's number.
             if (uiState().mirror == null) setHotWaterTarget(event.content.target)
