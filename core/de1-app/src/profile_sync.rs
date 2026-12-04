@@ -239,6 +239,21 @@ impl ProfileSync {
         due.then(|| desired.clone())
     }
 
+    /// An upload of the desired profile is waiting out its settle or running
+    /// on a settled link: a flow-calibration write goes after it (#674). Not
+    /// while failures are retried, nor for a rejected profile.
+    fn upload_owed(&self, link: LinkSession) -> bool {
+        let Some(desired) = self.desired.as_ref() else {
+            return false;
+        };
+        self.in_flight.is_some()
+            || (link.settled
+                && self.attempt == 0
+                && self.retry_at.is_none()
+                && self.last_pushed.as_ref() != Some(&desired.fingerprint)
+                && self.rejected.as_ref() != Some(&desired.fingerprint))
+    }
+
     /// A sync upload of `fingerprint` started: its tag.
     fn started(&mut self, fingerprint: String, generation: u32) -> SyncTag {
         let tag = SyncTag {
@@ -325,7 +340,11 @@ impl CremaCore {
         qc: &BrewOverrides,
         now: Duration,
     ) -> CoreOutput {
-        self.set_desired_profile_settling(profile, qc, now, true)
+        let mut out = self.set_desired_profile_settling(profile, qc, now, true);
+        // A profile activation writes its flow multiplier (#674), after the
+        // upload when one runs.
+        self.flow_cal_pump(&mut out);
+        out
     }
 
     /// [`set_desired_profile`](Self::set_desired_profile), already settled:
@@ -472,6 +491,11 @@ impl CremaCore {
             output,
             status: self.profile_sync_status(),
         }
+    }
+
+    /// The desired profile's upload is owed (see `ProfileSync::upload_owed`).
+    pub(crate) fn profile_sync_upload_owed(&self) -> bool {
+        self.profile_sync.upload_owed(self.link)
     }
 
     /// The profile sync's state — whether the DE1 holds the desired profile,

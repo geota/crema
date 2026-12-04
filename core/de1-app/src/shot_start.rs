@@ -589,6 +589,11 @@ impl CremaCore {
         }
     }
 
+    /// A start is running, at any stage.
+    pub(crate) fn start_running(&self) -> bool {
+        self.starter.start.is_some()
+    }
+
     /// A start is past its sync stage: the profile sync must not upload.
     pub(crate) fn start_past_sync(&self) -> bool {
         self.starter

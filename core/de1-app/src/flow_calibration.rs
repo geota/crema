@@ -29,16 +29,44 @@ use de1_domain::{
     effective_crema_profile, to_wire,
 };
 
-use crate::CremaCore;
+use de1_domain::flow_cal_control::from_milli;
+
+use crate::flow_cal_writes::Intent;
+use crate::{CoreOutput, CremaCore};
 
 /// The flow-calibration state the core keeps.
 #[derive(Debug, Default)]
 pub(crate) struct FlowCal {
-    /// The ledger: persistent user data, carried across a reset.
+    /// The ledger and each machine's write state: persistent user data,
+    /// carried across a reset.
     pub(crate) state: FlowCalibrationState,
-    /// The last verified multiplier read-back on this link; `None` before
-    /// one and after any multiplier write.
-    readback: Option<f32>,
+    /// The shell seeded the ledger and it parsed: until then (and after a
+    /// blob that didn't), nothing writes or changes write state (#674).
+    pub(crate) ledger_ok: bool,
+    /// The profile the DE1 is meant to hold, as last seen: a change is a
+    /// profile activation.
+    pub(crate) active: Option<(String, BeverageType)>,
+    /// The generation of the newest write.
+    pub(crate) generation: u64,
+    /// The last confirmed multiplier read-back on this link (raw
+    /// thousandths); `None` before one and while a write waits.
+    pub(crate) readback: Option<u32>,
+    /// The link's latest register read, confirmed or not.
+    pub(crate) last_read: Option<u32>,
+    /// This link's connect check ran.
+    pub(crate) checked: bool,
+    /// The newest write sent and not yet read back.
+    pub(crate) issued: Option<Intent>,
+    /// The read-backs owed for the writes sent, oldest first, as
+    /// `(generation, raw)`: the DE1 answers in order, so only the front
+    /// can be the next one, and only the newest's confirms.
+    pub(crate) owed: std::collections::VecDeque<(u64, u32)>,
+    /// A write trigger waits for the machine to go quiet.
+    pub(crate) want: bool,
+    /// A user's write on a hands-off machine, waiting for it to go quiet.
+    pub(crate) manual: Option<u32>,
+    /// The state changed with no output to say so: the next one does.
+    pub(crate) dirty: bool,
     /// The running shot's tracking.
     shot: Option<ShotTrack>,
     /// The last finished shot's draft row and its machine, waiting for
@@ -47,10 +75,18 @@ pub(crate) struct FlowCal {
 }
 
 impl FlowCal {
-    /// The DE1 link went away: its read-back and the running shot's
-    /// tracking go; the ledger and a finished shot's draft row stay.
+    /// The DE1 link went away: its read-back, connect check, waiting writes
+    /// and the running shot's tracking go; the ledger, the write state and a
+    /// finished shot's draft row stay. A write sent and not read back stays
+    /// in the machine's state: the next connect resolves it.
     pub(crate) fn link_lost(&mut self) {
         self.readback = None;
+        self.last_read = None;
+        self.checked = false;
+        self.issued = None;
+        self.owed.clear();
+        self.want = false;
+        self.manual = None;
         self.shot = None;
     }
 }
@@ -58,8 +94,9 @@ impl FlowCal {
 /// What one shot gathers while it runs.
 #[derive(Debug, Clone, Copy)]
 struct ShotTrack {
-    /// The multiplier it runs with, `None` when unknown or written to.
-    c_shot: Option<f32>,
+    /// The multiplier it runs with (raw thousandths), `None` when unknown or
+    /// written to.
+    c_shot: Option<u32>,
     /// Its beverage type at the start.
     beverage: BeverageType,
     /// Water that reached the puck, ml.
@@ -118,9 +155,18 @@ impl CremaCore {
     /// nothing is stored). A blob that doesn't parse starts the ledger fresh
     /// and comes back as `Corrupt` for the shell to keep aside, as
     /// [`load_saw_model_json`](Self::load_saw_model_json) does.
+    ///
+    /// Writes (#674) need a seeded ledger: none happen before this call, nor
+    /// after a `Corrupt` one, until a seed that parses. Every
+    /// [`Event::FlowCalibrationChanged`](crate::Event::FlowCalibrationChanged)
+    /// asks the shell to persist the blob again.
     pub fn load_flow_calibration_json(&mut self, json: Option<&str>) -> SawModelLoad {
         let (state, outcome) = FlowCalibrationState::load_json(json);
         self.flow_cal.state = state;
+        self.flow_cal.ledger_ok = !matches!(outcome, SawModelLoad::Corrupt { .. });
+        // The new state checks the register again before any write.
+        self.flow_cal.want = false;
+        self.flow_cal.checked = false;
         outcome
     }
 
@@ -128,13 +174,6 @@ impl CremaCore {
     #[must_use]
     pub fn flow_calibration(&self) -> &FlowCalibrationState {
         &self.flow_cal.state
-    }
-
-    /// A verified `CalibrationFlowMultiplier` read-back (raw thousandths).
-    pub(crate) fn flow_cal_readback(&mut self, raw: u32) {
-        #[allow(clippy::cast_precision_loss)]
-        let c = raw as f32 / 1000.0;
-        self.flow_cal.readback = Some(c).filter(|c| *c > 0.0);
     }
 
     /// A multiplier write went out: the read-back no longer says what the DE1
@@ -146,10 +185,16 @@ impl CremaCore {
         }
     }
 
-    /// A shot started: latch `C_shot` and start its tracking.
+    /// A shot started: latch `C_shot` from the last confirmed read-back,
+    /// unless a write is sent or wanted and not yet confirmed (§5.2), and
+    /// start its tracking.
     pub(crate) fn flow_cal_shot_started(&mut self) {
+        let c_shot = self
+            .flow_cal
+            .readback
+            .filter(|_| !self.flow_cal_unconfirmed());
         self.flow_cal.shot = Some(ShotTrack {
-            c_shot: self.flow_cal.readback,
+            c_shot,
             beverage: self.active_beverage_type,
             cup_ml: 0.0,
             stop_at_s: None,
@@ -207,7 +252,18 @@ impl CremaCore {
         let shot = self.flow_cal.shot.take()?;
         self.flow_cal.pending =
             self.flow_cal_draft(&shot, samples, stop_reason, began_unseen, settled_g);
-        shot.c_shot
+        shot.c_shot.map(from_milli)
+    }
+
+    /// A shot's tracking runs.
+    #[cfg(test)]
+    pub(crate) fn flow_cal_shot_running(&self) -> bool {
+        self.flow_cal.shot.is_some()
+    }
+
+    /// The running shot's multiplier (raw thousandths), when known.
+    pub(crate) fn flow_cal_shot_multiplier(&self) -> Option<u32> {
+        self.flow_cal.shot.as_ref().and_then(|s| s.c_shot)
     }
 
     /// The draft row for `shot` on this machine, or `None` when the machine
@@ -245,7 +301,7 @@ impl CremaCore {
             beverage_type: shot.beverage,
             fw_build: self.de1_firmware_build.or(self.capture.firmware_build()),
             scale_model: self.scale.as_ref().map(|s| s.label().to_owned()),
-            c_shot: shot.c_shot,
+            c_shot: shot.c_shot.map(from_milli),
             samples,
             stop_at_s: shot.stop_at_s,
             scale: shot.verdict(self.scale.is_some()),
@@ -262,6 +318,12 @@ impl CremaCore {
     /// id and profile id, a mirror copy is not fully recorded, and the row
     /// joins the ledger. A replay adds no row: it measured nothing new and
     /// would only fill the ledger's cap.
+    ///
+    /// A row that completes a batch is the profile's check (#674): Auto
+    /// takes its value (written once the machine is quiet, when the profile
+    /// is active), or, with the switch off, it may show a suggestion card.
+    /// [`take_stored_shot`](CremaCore::take_stored_shot) returns no output:
+    /// the change event and any write go out with the next one.
     pub(crate) fn flow_cal_shot_stored(&mut self, shot: &StoredShot, ctx: &ShotCaptureContext) {
         let Some((serial, mut row)) = self.flow_cal.pending.take() else {
             return;
@@ -274,6 +336,20 @@ impl CremaCore {
         if ctx.mirror_copy {
             row.reject(FlowCalRejection::NotFullyRecorded);
         }
-        self.flow_cal.state.append(serial, row);
+        let profile_id = row.profile_id.clone();
+        let beverage = row.beverage_type;
+        let update = self.flow_cal.state.append(serial, row);
+        if let (Some(update), Some(profile_id)) = (update, profile_id) {
+            let mut out = CoreOutput::default();
+            self.flow_cal_batch(
+                serial,
+                &profile_id,
+                beverage,
+                &update,
+                (&shot.id, shot.completed_at),
+                &mut out,
+            );
+            self.flow_cal.dirty |= !out.events.is_empty();
+        }
     }
 }

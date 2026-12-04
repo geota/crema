@@ -30,6 +30,9 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
+
+use crate::flow_cal_control::MachineControl;
 
 use crate::profile::{BeverageType, Profile, Pump};
 use crate::saw_learning::SawModelLoad;
@@ -98,6 +101,7 @@ const CLAMP_MAX_WIDE: f32 = 2.7;
 const WIDE_CLAMP_BUILD: u32 = 1337;
 
 /// Why a shot gives no `ideal`: one reason per row.
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FlowCalRejection {
@@ -712,6 +716,12 @@ struct MachineLedger {
     next_seq: u64,
     /// Each profile's last check.
     checks: BTreeMap<String, ProfileCheck>,
+    /// Per profile, the first `seq` a batch may take after a relearn.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    floors: BTreeMap<String, u64>,
+    /// The machine's write state (#674).
+    #[serde(skip_serializing_if = "MachineControl::is_untouched")]
+    control: MachineControl,
 }
 
 /// The rows of a ledger that read, skipping any that don't.
@@ -731,10 +741,11 @@ impl MachineLedger {
     /// cut at the first that doesn't share the newest one's batch key.
     fn batch_rows(&self, profile_id: &str) -> Vec<&LedgerRow> {
         let after = self.checks.get(profile_id).map(|c| c.through_seq);
+        let floor = self.floors.get(profile_id).copied();
         let mut key = None;
         let mut rows = Vec::new();
         for row in self.rows.iter().rev() {
-            if after.is_some_and(|seq| row.seq <= seq) {
+            if after.is_some_and(|seq| row.seq <= seq) || floor.is_some_and(|f| row.seq < f) {
                 break;
             }
             let Some(k) = row.batch_key().filter(|k| k.profile_id == profile_id) else {
@@ -870,6 +881,74 @@ impl FlowCalibrationState {
             .checks
             .get(profile_id)
             .copied()
+    }
+
+    /// Machine `serial`'s write state, if it has one.
+    #[must_use]
+    pub fn control(&self, serial: u32) -> Option<&MachineControl> {
+        self.machines.get(&serial.to_string()).map(|l| &l.control)
+    }
+
+    /// Machine `serial`'s write state, made when missing.
+    pub fn control_mut(&mut self, serial: u32) -> &mut MachineControl {
+        &mut self.machines.entry(serial.to_string()).or_default().control
+    }
+
+    /// `profile_id`'s last check on machine `serial` when it suggests a
+    /// change: its newest row's `seq` and its update.
+    #[must_use]
+    pub fn waiting_check(&self, serial: u32, profile_id: &str) -> Option<(u64, BatchUpdate)> {
+        self.last_check(serial, profile_id)
+            .filter(|c| c.last.change)
+            .map(|c| (c.through_seq, c.last))
+    }
+
+    /// Start `profile_id`'s batches over on machine `serial` (a relearn):
+    /// older rows no longer count, and the next batch is a first update.
+    pub fn restart_batches(&mut self, serial: u32, profile_id: &str) {
+        let ledger = self.machines.entry(serial.to_string()).or_default();
+        ledger.checks.remove(profile_id);
+        ledger.floors.insert(profile_id.to_owned(), ledger.next_seq);
+    }
+
+    /// Whether `profile_id` has an accepted row on machine `serial` (a
+    /// qualifying shot).
+    #[must_use]
+    pub fn has_accepted_rows(&self, serial: u32, profile_id: &str) -> bool {
+        self.rows(serial)
+            .iter()
+            .any(|r| r.profile_id.as_deref() == Some(profile_id) && r.ideal().is_some())
+    }
+
+    /// `profile_id`'s newest row on machine `serial`.
+    #[must_use]
+    pub fn last_row(&self, serial: u32, profile_id: &str) -> Option<&LedgerRow> {
+        self.rows(serial)
+            .iter()
+            .rev()
+            .find(|r| r.profile_id.as_deref() == Some(profile_id))
+    }
+
+    /// Why `profile_id` can't learn on machine `serial`: after
+    /// [`BATCH_SIZE`] rejected rows in a row (Decenza's cumulative marker,
+    /// `maincontroller.cpp:3565-3567`), the most frequent reason among
+    /// them, the newest on a tie.
+    #[must_use]
+    pub fn cant_learn(&self, serial: u32, profile_id: &str) -> Option<FlowCalRejection> {
+        let run: Vec<FlowCalRejection> = self
+            .rows(serial)
+            .iter()
+            .rev()
+            .filter(|r| r.profile_id.as_deref() == Some(profile_id))
+            .map_while(LedgerRow::rejection)
+            .collect();
+        if run.len() < BATCH_SIZE {
+            return None;
+        }
+        let count = |why: FlowCalRejection| run.iter().filter(|r| **r == why).count();
+        // `run` is newest first: `max_by_key` keeps the last maximum, so
+        // walk it oldest first to keep the newest on a tie.
+        run.iter().rev().copied().max_by_key(|why| count(*why))
     }
 }
 
