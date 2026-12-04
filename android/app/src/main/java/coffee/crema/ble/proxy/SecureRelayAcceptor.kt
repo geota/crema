@@ -148,6 +148,8 @@ class SecureRelayAcceptor(
     internal val clock: () -> Long = System::currentTimeMillis,
     /** How long [closeAll] waits for each session's close before cancelling its socket. */
     private val closeTimeoutMs: Long = CLOSE_ALL_TIMEOUT_MS,
+    /** How long an early code waits for the remote's PAKE_A (tests shorten or lengthen it, #732). */
+    internal val pakeAWaitMs: Long = PAKE_A_WAIT_MS,
     /** Serves one admitted session: [RelayHub.serve] (tests record or script the link). */
     private val serve: suspend (link: FrameLink, peer: RemotePeer) -> Unit = { link, peer ->
         // Checked again once the session is listed: a Forget that ran between
@@ -255,7 +257,7 @@ class SecureRelayAcceptor(
          * the core takes the code only once it is in (`InvalidState` before).
          * It is applied after the next inbound message ([onInboundHandled]),
          * and dropped when the attempt ends, is cancelled or the connection
-         * closes, or after [PAKE_A_WAIT_MS]. The pairing secret, never logged.
+         * closes, or after [pakeAWaitMs]. The pairing secret, never logged.
          * Held here as a CharArray cleared when used or dropped: best effort
          * only, since the code also passes through immutable Strings (the
          * dialog's field, the `enter_code` FFI call).
@@ -309,7 +311,7 @@ class SecureRelayAcceptor(
                 pendingCode = code
                 pendingTimer?.cancel()
                 pendingTimer = scope.launch {
-                    delay(PAKE_A_WAIT_MS)
+                    delay(acceptor.pakeAWaitMs)
                     if (dropPending()) {
                         Log.i(TAG, "code entry refused: the remote's PAKE_A didn't arrive")
                         wire?.call { tick(it) }
