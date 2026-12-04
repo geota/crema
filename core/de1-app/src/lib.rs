@@ -1571,6 +1571,10 @@ impl CremaCore {
             self.saw_zero_offset_g = 0.0;
         }
         self.untared_settle = None;
+        // The step detector's last reading was the old link's: a new link,
+        // or this one back on another zero, is never judged against it
+        // (#717). The returning check compares with `last`, not with it.
+        self.weight_gate.reset();
         // A scale vanishing mid-shot drops the SAW leg of an armed AutoStop
         // (its weight stream is gone; volume / max-time keep the shot bounded).
         self.refresh_auto_stop_targets();
@@ -4803,6 +4807,12 @@ impl CremaCore {
                     && reading.weight_g.abs() < (reading.weight_g - self.saw_zero_offset_g).abs();
                 if landed || zeroed {
                     self.saw_zero_offset_g = 0.0;
+                }
+                // A tare that landed zeroed whatever a settle in flight was
+                // weighing too: settled later, it would move the zero by a step
+                // measured from before the tare (#717).
+                if landed {
+                    self.untared_settle = None;
                 }
                 // The session's zero is known.
                 if let Some(session) = self.session.as_mut() {

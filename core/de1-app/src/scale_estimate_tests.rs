@@ -1473,3 +1473,79 @@ fn a_return_after_preinfusion_counts_its_water() {
         assert!((57.0..63.0).contains(&cup), "{pour_at}: a true {cup} g");
     }
 }
+
+/// #717: in preheat a 12 g bump opens a settle, and the scale disconnects
+/// before it ends. The step detector kept the bump as the old link's last
+/// reading, so the new link's first, at the empty cup, opened a settle from
+/// 12 g; it outlived the late-cup re-tare that a 6 g hand set off, and when
+/// the hand lifted the zero latched at -18 g, not -6: 12 g early. A
+/// disconnect now drops the detector's last reading, and a tare that lands
+/// ends a settle in flight, so the zero moves by the hand alone.
+#[test]
+fn a_preheat_reconnect_judges_the_new_link_on_its_own() {
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 100);
+    let mut tares = vec![];
+    let mut zeroed = vec![];
+    let mut feed = |core: &mut CremaCore, from: u64, to: u64, g: &dyn Fn(u64) -> f32| {
+        for t in (from..to).step_by(100) {
+            let o = core.on_notification(Source::ScaleWeight, &bookoo(g(t)), t);
+            if o.commands
+                .iter()
+                .any(|c| matches!(c, Command::WriteScale { .. }))
+            {
+                tares.push(t);
+            }
+            zeroed.extend(o.events.iter().filter_map(|e| match e {
+                Event::SawAutoZeroed { offset_g } => Some(*offset_g),
+                _ => None,
+            }));
+        }
+    };
+    // The shot-start tare lands; a 12 g bump at 1 s opens a settle.
+    feed(&mut core, 200, 1_600, &|t| match t {
+        1_000..1_300 => 12.0,
+        _ => 0.0,
+    });
+    core.disconnect_scale();
+    core.connect_scale("BOOKOO_SC", &[]);
+    // Back on the empty cup. A 6 g hand sets off the re-tare, which lands
+    // with the hand on; then the hand lifts.
+    feed(&mut core, 2_100, 6_000, &|t| match t {
+        ..2_600 => 0.0,
+        2_600..3_000 => 6.0,
+        3_000..3_300 => 0.0,
+        _ => -6.0,
+    });
+    assert_eq!(tares.last(), Some(&2_900), "the re-tare: {tares:?}");
+    assert_eq!(zeroed, vec![-6.0], "the hand's lift alone moves the zero");
+    core.on_notification(Source::De1State, &[4, 5], 6_000);
+    let mut pour = Pour::from(6_000, 30.0);
+    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+        sample: true,
+        reading: Some(cup - 6.0),
+    });
+    near_target(stop, StopReason::Weight);
+}
+
+/// #717: a tare that lands zeroes whatever a settle in flight was weighing,
+/// so the settle ends with it: settled later, it would move the zero by a
+/// step measured from before the tare. Here the late-cup re-tare lands over
+/// a spoon still settling.
+#[test]
+fn a_tare_that_lands_ends_a_settle_in_flight() {
+    let (core, tares, zeroed) = preheat_then_flow(100, 2_700, |t| match t {
+        2_000..2_500 => 6.0,
+        _ => 0.0,
+    });
+    assert_eq!(tares.get(1), Some(&2_300), "the re-tare");
+    assert!(zeroed.is_empty(), "{zeroed:?}");
+    assert!(
+        core.untared_settle.is_none(),
+        "the settle ended with the tare"
+    );
+}

@@ -2559,3 +2559,46 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
         );
     }
 }
+
+/// #717, from #715's review (on main too). In preheat a 12 g bump comes and
+/// goes, the scale reconnects, and a 6 g bump follows. The step detector
+/// judged the new link's first reading against the old link's last, so the
+/// second bump's settle measured from a stale level and the zero latched at
+/// -18 g instead of -6: the weight stop fired at a true 23.0 g of 36 (27.0 g
+/// and 29.0 g after an 8 g and a 6 g first bump). A disconnect now drops the
+/// detector's last reading, and a tare that lands drops a settle in flight.
+#[test]
+fn a_preheat_reconnect_judges_the_new_link_on_its_own() {
+    for first in [12.0, 8.0, 6.0] {
+        let world = run(&case_711(
+            6_000,
+            0.0,
+            None,
+            None,
+            vec![
+                Op::GroupHead(MachineState::Espresso),
+                Op::Advance { ms: 1_000 },
+                Op::Scale(ScaleMode::Bump {
+                    grams: first,
+                    ms: 300,
+                }),
+                Op::Advance { ms: 500 },
+                Op::ScaleDisconnect,
+                Op::ScaleConnect,
+                Op::Advance { ms: 500 },
+                Op::Scale(ScaleMode::Bump {
+                    grams: 6.0,
+                    ms: 600,
+                }),
+            ],
+        ));
+        assert!(
+            world.violations.is_empty(),
+            "{first} g: {:?}",
+            world.violations
+        );
+        let (reason, grams) = world.stops[0];
+        assert_eq!(reason, StopReason::Weight, "{first} g: a true {grams} g");
+        assert!((33.0..40.0).contains(&grams), "{first} g: a true {grams} g");
+    }
+}
