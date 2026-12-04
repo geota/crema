@@ -267,4 +267,16 @@ class BeanArchiveTest {
         }
         assertTrue(e.message!!.contains("already holds Beanconqueror.json"), e.message)
     }
+
+    @Test
+    fun `a bag with a photo ref but no photo file takes the import's photo again`() {
+        val shell = Shell()
+        shell.import("crema-library.crema.zip", libraryZip())
+        val read = readArchive("crema-library.crema.zip", libraryZip(), 1)
+        val refs = planArchiveApply(read, shell.beans, shell.roasters, shell.grinders, emptyList())
+        assertEquals(0, refs.photoBinds.size, "a ref alone counts as a photo by default")
+        // The controller also checks the file: a write that failed left a ref and no file.
+        val files = planArchiveApply(read, shell.beans, shell.roasters, shell.grinders, emptyList(), hasPhoto = { false })
+        assertEquals(listOf("bean:a", "bean:b"), files.photoBinds.map { it.beanId })
+    }
 }

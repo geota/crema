@@ -1098,3 +1098,64 @@ fn a_stashed_name_that_isnt_a_free_photo_name_gets_a_minted_one() {
         "Photo_A.JPG is photo_a.jpg on such a disk"
     );
 }
+
+#[test]
+fn a_stash_never_takes_another_bags_minted_name() {
+    let mut input = bc_input();
+    // Bag a stashes the name bag b would mint; b has a photo and no stash.
+    input.beans[0].metadata = json!({ "beanconqueror": { "photo_filenames": ["photo_b.jpg"] } });
+    input.beans[1].metadata = json!({});
+    input.photo_bean_ids = vec!["bean:a".into(), "bean:b".into()];
+    let plan = bc_archive_plan(&input).unwrap();
+    let got: Vec<(&str, &str)> = plan
+        .photo_entries
+        .iter()
+        .map(|e| (e.bean_id.as_str(), e.entry.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [("bean:a", "photo_a.jpg"), ("bean:b", "photo_b.jpg")],
+        "both bags ship a photo"
+    );
+}
+
+#[test]
+fn a_stash_outside_plain_ascii_is_minted() {
+    let mut input = bc_input();
+    let stash = |name: &str| json!({ "beanconqueror": { "photo_filenames": [name] } });
+    // One file on a case-folding or normalizing file system, three names here.
+    input.beans[0].metadata = stash("Ä.jpg");
+    input.beans[1].metadata = stash("ä.jpg");
+    input.beans[2].metadata = stash("a\u{301}.jpg");
+    input.beans[2].image_ref = Some("img:c".into());
+    input.photo_bean_ids = vec!["bean:a".into(), "bean:b".into(), "bean:c".into()];
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(entries, ["photo_a.jpg", "photo_b.jpg", "photo_c.jpg"]);
+}
+
+#[test]
+fn two_bags_minting_one_name_get_two() {
+    let mut input = bc_input();
+    // `bean:x` and `x` both mint photo_x.jpg; a bag id outside plain ASCII mints by place.
+    input.beans[0].id = "bean:x".into();
+    input.beans[1].id = "x".into();
+    input.beans[2].id = "bean:ü".into();
+    input.beans[2].image_ref = Some("img:c".into());
+    for b in &mut input.beans {
+        b.metadata = json!({});
+    }
+    input.photo_bean_ids = vec!["bean:x".into(), "x".into(), "bean:ü".into()];
+    input.shots.clear();
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(entries, ["photo_x.jpg", "photo_x-2.jpg", "photo_bag2.jpg"]);
+}

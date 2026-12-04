@@ -322,6 +322,8 @@ fun planArchiveApply(
     libRoasters: List<Roaster>,
     libGrinders: List<Grinder>,
     existing: List<ShotKey>,
+    /** Whether a library bag has its photo (the controller also checks its file is there). */
+    hasPhoto: (Bean) -> Boolean = { it.imageRef != null },
 ): ArchiveApplyPlan {
     val merge = mergeBeanImport(read.beans, read.roasters, libBeans, libRoasters, wireGrinders = read.grinders, libGrinders = libGrinders)
     fun key(at: Long?, name: String?) = buildJsonObject {
@@ -344,7 +346,7 @@ fun planArchiveApply(
         put("beanIdRemap", JsonObject(merge.beanIdRemap.mapValues { JsonPrimitive(it.value) }))
         putJsonArray("importedBeanIds") { (merge.newBeans + merge.updatedBeans).forEach { add(JsonPrimitive(it.id)) } }
         putJsonArray("libraryBeansWithoutPhoto") {
-            libBeans.filter { it.deletedAt == null && it.imageRef == null }.forEach { add(JsonPrimitive(it.id)) }
+            libBeans.filter { it.deletedAt == null && !hasPhoto(it) }.forEach { add(JsonPrimitive(it.id)) }
         }
     }
     val binds = archiveJson.decodeFromString(ArchivePhotoBinds.serializer(), archivePhotoBindsJson(bindInput.toString()))

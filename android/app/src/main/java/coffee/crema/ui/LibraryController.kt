@@ -60,6 +60,7 @@ import coffee.crema.history.HistoryStore
 import coffee.crema.history.effectiveGrindSetting
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.beans.savedGrind
+import coffee.crema.beans.ArchiveApplyPlan
 import coffee.crema.beans.ArchiveRefused
 import coffee.crema.beans.ReadArchive
 import coffee.crema.beans.ShotKey
@@ -526,6 +527,12 @@ class LibraryController(
     /** Load the persisted bean library into the UI snapshot at startup. */
     suspend fun loadLibrary() {
         val lib = library.load()
+        // Photos stored under the old, colliding file names move to the new
+        // ones before anything reads them (#722 review); those with a photo first.
+        withContext(Dispatchers.IO) {
+            runCatching { BeanImageStore.migrateLegacyNames(app, lib.beans.sortedByDescending { it.imageRef != null }.map { it.id }) }
+                .onFailure { appendLog("Bag photos: couldn't move to the new file names: ${it.message}") }
+        }
         editRows(
             { it.copy(beans = it.beans.with(lib.beans), roasters = it.roasters.with(lib.roasters), grinders = it.grinders.with(lib.grinders)) },
             // No bean is picked for the user: "none", once chosen or left by a
@@ -1447,7 +1454,7 @@ class LibraryController(
     }
 
     // ── Export-content builders (file export via SAF; a share intent can't carry
-    //    file content — the Binder transaction limit, and #613's EXTRA_TEXT
+    //    file content — the Binder transaction limit, and #613's text-share
     //    guard). Return null + set a status when there's nothing to export. ──
 
     /**
@@ -2609,10 +2616,27 @@ class LibraryController(
      * Persisted.
      */
     private suspend fun applyArchive(read: ReadArchive) {
+        // Not loaded is not empty: with no rows the dedupe would see no shots,
+        // and every brew would land again (#722 review).
+        awaitRows()
         val s = uiState()
+        // A bag "has a photo" when its file is there: one with a ref but no
+        // file (a failed write) takes the import's photo, so importing again
+        // finishes it (#722 review).
+        val hasPhoto: (Bean) -> Boolean = { it.imageRef != null && BeanImageStore.exists(app, it.id) }
+        val plan: (List<Bean>, List<coffee.crema.core.Roaster>, List<coffee.crema.core.Grinder>, List<ShotKey>) -> ArchiveApplyPlan? =
+            { beans, roasters, grinders, keys ->
+                runCatching { planArchiveApply(read, beans, roasters, grinders, keys, hasPhoto) }
+                    .onFailure { appendLog("Import: the core's plan failed: ${it.message}") }
+                    .getOrNull()
+            }
         // Every row, tombstones included, as the merge below reads them: a file
         // row that only meets a tombstone is "nothing new" here too (#488 S5, SF1).
-        val preview = planArchiveApply(read, s.beans.withTombstones(), s.roasters.withTombstones(), s.grinders, shotKeys())
+        val preview = plan(s.beans.withTombstones(), s.roasters.withTombstones(), s.grinders, shotKeys())
+        if (preview == null) {
+            notify("Import failed — couldn't read that file")
+            return
+        }
         val m = preview.merge
         if (m.newBeans.isEmpty() && m.newRoasters.isEmpty() && m.updatedBeans.isEmpty() &&
             m.updatedRoasters.isEmpty() && preview.shots.isEmpty() && preview.photoBinds.isEmpty() &&
@@ -2623,12 +2647,13 @@ class LibraryController(
         }
         // Planned again on the rows as they stand (issue 11): an edit since the
         // preview isn't overwritten.
-        var landed = preview
+        var applied: ArchiveApplyPlan? = null
         val keys = shotKeys()
         editRows(
             { rows ->
-                landed = planArchiveApply(read, rows.beans, rows.roasters, rows.grinders, keys)
-                val merge = landed.merge
+                val again = plan(rows.beans, rows.roasters, rows.grinders, keys) ?: return@editRows rows
+                applied = again
+                val merge = again.merge
                 rows.copy(
                     beans = rows.beans.with(rows.beans.replacingById(merge.updatedBeans) { it.id } + merge.newBeans),
                     roasters = rows.roasters.with(rows.roasters.replacingById(merge.updatedRoasters) { it.id } + merge.newRoasters),
@@ -2640,6 +2665,11 @@ class LibraryController(
             // bag selection with its message.
             { it },
         )
+        val landed = applied
+        if (landed == null) {
+            notify("Import failed — couldn't read that file")
+            return
+        }
         persistLibrary()
         // The shots: the core has mapped them (metadata, no telemetry) and
         // dropped the ones here; staged all the same, so the save writes them whole.
