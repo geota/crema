@@ -58,6 +58,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The web reconnects your machine at launch even after a Disconnect** — a
+  remembered DE1, scale or grinder now reconnects when Crema starts, as it
+  does on Android, even if you disconnected it last time. Disconnect still
+  holds for the rest of that session: nothing reconnects on its own until you
+  tap Connect. Forget is how to stop the next launch reconnecting.
 - **Visualizer "Auto-sync" is gone from the web** — the switch under
   Settings › Visualizer › Sync turned nothing off: background pushes follow
   each list's sync direction, as on Android. Set a direction to Pull or Off to
