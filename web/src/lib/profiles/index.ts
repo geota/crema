@@ -49,7 +49,7 @@ export {
 export {
 	profileFingerprint,
 	effectiveCremaProfile,
-	normalizeBrewOverrides,
+	normalizeCupChanges,
 	brewTempRange,
 	preinfusionSeconds,
 	preinfusionDial,

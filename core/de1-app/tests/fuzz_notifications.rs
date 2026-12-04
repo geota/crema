@@ -100,7 +100,7 @@ fn no_notification_panics_the_core() {
             };
             let _ = core.set_desired_profile(
                 Some(&profile),
-                &de1_domain::BrewOverrides::default(),
+                &de1_domain::CupChanges::default(),
                 std::time::Duration::ZERO,
             );
             let mut now_ms = 0u64;

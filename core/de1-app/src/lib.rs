@@ -16,6 +16,9 @@ mod auto_stop_tests;
 mod bookoo_tare_tests;
 pub mod calibration_guard;
 mod capture;
+mod cup;
+#[cfg(test)]
+mod cup_tests;
 mod cup_trust;
 pub mod de1_uuids;
 #[cfg(test)]
@@ -133,9 +136,9 @@ use de1_domain::session::{
 };
 use de1_domain::stop::{LegContext, ResolvedLegs, StopIntent, resolve_legs};
 use de1_domain::{
-    AUTO_TARE_HOLDOFF_MS, AUTO_TARE_THRESHOLD_G, AsRunShot, AutoStop, BeverageType, BrewOverrides,
-    BrewRecipe, BrewSessionEvent, BrewSessionMonitor, BrewSessionPhase, CompletedShot,
-    CremaProfile, Estimate, FlowAlgorithm, FlowEstimator, HotWaterDose, LineFreqDetector,
+    AUTO_TARE_HOLDOFF_MS, AUTO_TARE_THRESHOLD_G, AsRunShot, AutoStop, BeverageType, BrewRecipe,
+    BrewSessionEvent, BrewSessionMonitor, BrewSessionPhase, CompletedShot, CremaProfile,
+    CupChanges, Estimate, FlowAlgorithm, FlowEstimator, HotWaterDose, LineFreqDetector,
     LowWaterMonitor, MAX_COUNTED_GAP_S, Profile, STOP_WEIGHT_BEFORE, SampleOverlays,
     ShotCaptureContext, ShotEvent, ShotMonitor, ShotPhase, ShotRecord, ShotSelections, SteamEvent,
     SteamMonitor, StepWeightExit, StopCapture, StopConfig, StopReason, StopTargets, StoredShot,
@@ -539,7 +542,7 @@ struct PostShotSettle {
 /// always has).
 pub(crate) fn target_yield(
     profile: &CremaProfile,
-    qc: &BrewOverrides,
+    qc: &CupChanges,
     dose_lock: Option<f32>,
 ) -> Option<f32> {
     Some(de1_domain::resolved_yield_g(profile, qc, dose_lock)).filter(|g| g.is_finite() && *g > 0.0)
@@ -804,6 +807,22 @@ pub struct CremaCore {
     /// (persistent, like `saw_model`; survives [`reset`](Self::reset)). See
     /// [`warmup`].
     warmup: warmup::WarmupTracker,
+    /// This cup (#659): its one-off changes, their profile, the dose reading
+    /// and the last ended set. See [`cup`].
+    cup: de1_domain::CupState,
+    /// The Quick Controls the shell last passed with the desired profile;
+    /// this cup's changes go over them ([`CremaCore::cup_qc`]).
+    shell_qc: CupChanges,
+    /// The running shot's facts for this cup's end at `ShotCompleted`: its
+    /// profile, when it started, and the cup at its stop. See [`cup`].
+    shot_cup: Option<cup::ShotCup>,
+    /// When this cup's dose reading arrived, on the core's clock (not
+    /// persisted): a kept shot spends only a reading from before its start.
+    cup_reading_at: Option<Duration>,
+    /// The set a re-send of the same profile normalised away (all of it),
+    /// until the next cup change: a Save whose shell re-sent the saved
+    /// profile first still reports what it saved.
+    cup_normalized_away: Option<de1_domain::EndedCup>,
     /// Latched when the untared-cup guard gives up on a virtual zero (see
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
@@ -1370,6 +1389,11 @@ impl CremaCore {
             saw_model: SawLearningModel::default(),
             flow_cal: flow_calibration::FlowCal::default(),
             warmup: warmup::WarmupTracker::default(),
+            cup: de1_domain::CupState::default(),
+            shell_qc: CupChanges::default(),
+            shot_cup: None,
+            cup_reading_at: None,
+            cup_normalized_away: None,
             untared_cup_tripped: false,
             saw_zero_offset_g: 0.0,
             untared_settle: None,
@@ -4257,7 +4281,15 @@ impl CremaCore {
         let next_upload_id = self.next_upload_id;
         // A diagnostic: a reconnect doesn't make a byte new again.
         let unknown_substates_reported = std::mem::take(&mut self.unknown_substates_reported);
+        // This cup is user state the shell persists (#659): a DE1 disconnect
+        // keeps it, with the shell's Quick Controls it goes over.
+        let cup = std::mem::take(&mut self.cup);
+        let shell_qc = self.shell_qc;
+        let cup_reading_at = self.cup_reading_at;
         *self = CremaCore::new();
+        self.cup = cup;
+        self.shell_qc = shell_qc;
+        self.cup_reading_at = cup_reading_at;
         self.pending_shot = pending_shot;
         self.shot_selections = shot_selections;
         self.next_upload_id = next_upload_id;
@@ -5978,7 +6010,7 @@ impl CremaCore {
     pub(crate) fn upload_crema_profile(
         &mut self,
         profile: &CremaProfile,
-        qc: &BrewOverrides,
+        qc: &CupChanges,
         now: Duration,
     ) -> Result<(CoreOutput, String), AppError> {
         let effective = de1_domain::effective_crema_profile(profile, qc);
@@ -6701,6 +6733,9 @@ impl CremaCore {
             .take()
             .map(|e| e.cup_g())
             .filter(|_| peak_weight.is_none() && final_weight.is_none() && !began_unseen);
+        // Classified here so both shells act on the same rule (previously
+        // each re-implemented the aborted thresholds + cleaning-profile lookup).
+        let disposition = shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type);
         out.events.push(Event::ShotCompleted {
             duration: duration_ms,
             sample_count,
@@ -6709,9 +6744,7 @@ impl CremaCore {
             peak_weight,
             final_weight,
             estimated_weight,
-            // Classified here so both shells act on the same rule (previously
-            // each re-implemented the aborted thresholds + cleaning-profile lookup).
-            disposition: shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type),
+            disposition,
             ended_without_triggering_stop,
         });
         // Flow calibration (#673): the multiplier the shot ran with, and its
@@ -6774,6 +6807,9 @@ impl CremaCore {
         // The shot is recorded, its disposition decided on its own beverage
         // type: what was set while it ran applies now.
         self.release_held_activation();
+        // This cup (#659): a kept shot on the cup's profile ends it, after
+        // its ShotCompleted, so the next shot runs the level below.
+        self.cup_shot_completed(disposition, now, out);
     }
 
     /// Lock a deferred completion once the post-stop drip has settled — the
@@ -6843,6 +6879,9 @@ impl CremaCore {
                     self.finalize_shot_completed(settle, now, out);
                 }
                 self.shot_started = Some(now);
+                // This cup (#659): the profile this shot runs decides whether
+                // its completion ends the cup; the Undo window closes.
+                self.cup_shot_started(now);
                 // This shot's dose (#658): a ratio yield's stop target follows
                 // it, and a dose change during the shot doesn't move it.
                 // No usable dose locks "none" (0): the ratio stops at the
@@ -7008,6 +7047,9 @@ impl CremaCore {
                 self.shot_started = None;
                 self.shot_dose_lock = None;
                 self.flow_started = None;
+                // This cup (#659): what the shot ran is the cup at its stop;
+                // a change after it (in the drip settle) is the next cup's.
+                self.cup_shot_stopped();
                 self.schedule_on_shot_ended(now);
                 // Read BEFORE the reset two lines down: did this shot have a
                 // weight/volume/max-time target armed, yet the app never
@@ -7404,8 +7446,7 @@ fn assemble(
 /// empty fallback never matches a real fingerprint, so it can only cost a
 /// redundant upload.
 fn effective_fingerprint(effective: &CremaProfile) -> String {
-    de1_domain::effective_profile_fingerprint(effective, &BrewOverrides::default())
-        .unwrap_or_default()
+    de1_domain::effective_profile_fingerprint(effective, &CupChanges::default()).unwrap_or_default()
 }
 
 /// The frame encoding a machine model takes: BLE v2 on a Bengle (de1app
@@ -13981,10 +14022,10 @@ mod tests {
         #[test]
         fn f6_upload_crema_profile_sends_the_effective_bytes_and_their_fingerprint() {
             let p = declining_library_profile();
-            let qc = BrewOverrides {
+            let qc = CupChanges {
                 brew_temp: Some(96.0),
                 preinf: Some(12.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             };
             let mut core = CremaCore::new_app_start(1);
             let (out, fp) = core.upload_crema_profile(&p, &qc, Duration::ZERO).unwrap();
@@ -14010,7 +14051,7 @@ mod tests {
             // No overrides: the saved profile's own bytes and fingerprint.
             let mut bare = CremaCore::new_app_start(1);
             let (bare_out, bare_fp) = bare
-                .upload_crema_profile(&p, &BrewOverrides::default(), Duration::ZERO)
+                .upload_crema_profile(&p, &CupChanges::default(), Duration::ZERO)
                 .unwrap();
             let bare_temps: Vec<f32> = uploaded_frames(&bare_out)
                 .iter()
@@ -14024,9 +14065,9 @@ mod tests {
         fn upload_crema_profile_clamps_or_refuses_an_out_of_range_brew_temp() {
             let temps_for = |brew_temp: f32| {
                 let p = declining_library_profile();
-                let qc = BrewOverrides {
+                let qc = CupChanges {
                     brew_temp: Some(brew_temp),
-                    ..BrewOverrides::default()
+                    ..CupChanges::default()
                 };
                 let mut core = CremaCore::new_app_start(1);
                 let (out, _) = core.upload_crema_profile(&p, &qc, Duration::ZERO).unwrap();
@@ -15047,7 +15088,7 @@ mod tests {
         /// never while busy and never on a mirror.
         mod sync {
             use super::*;
-            use de1_domain::{BrewOverrides, ConnectSweepSettings, CremaProfile};
+            use de1_domain::{ConnectSweepSettings, CremaProfile, CupChanges};
 
             fn library(title: &str) -> CremaProfile {
                 let mut wire = two_step();
@@ -15055,10 +15096,10 @@ mod tests {
                 de1_domain::from_wire(&wire)
             }
 
-            fn qc(brew_temp: f32) -> BrewOverrides {
-                BrewOverrides {
+            fn qc(brew_temp: f32) -> CupChanges {
+                CupChanges {
                     brew_temp: Some(brew_temp),
-                    ..BrewOverrides::default()
+                    ..CupChanges::default()
                 }
             }
 
@@ -15073,7 +15114,7 @@ mod tests {
             fn desire(
                 core: &mut CremaCore,
                 p: &CremaProfile,
-                qc: &BrewOverrides,
+                qc: &CupChanges,
                 now_ms: u64,
             ) -> CoreOutput {
                 // Settled at once: these tests are about the sync, not the
@@ -15105,7 +15146,7 @@ mod tests {
                     .collect()
             }
 
-            fn fingerprint(p: &CremaProfile, qc: &BrewOverrides) -> String {
+            fn fingerprint(p: &CremaProfile, qc: &CupChanges) -> String {
                 de1_domain::effective_profile_fingerprint(p, qc).unwrap()
             }
 
@@ -15187,15 +15228,12 @@ mod tests {
             fn f7_1_uploads_on_every_connect_and_reconnect() {
                 let p = library("Daily");
                 let mut core = connected();
-                let early = desire(&mut core, &p, &BrewOverrides::default(), 10);
+                let early = desire(&mut core, &p, &CupChanges::default(), 10);
                 assert_eq!(uploads(&early), 0, "not before the connection settles");
                 let first = sweep(&mut core, 20);
                 assert_eq!(uploads(&first), 1, "after the connect sweep");
                 let done = ack_every_frame(&mut core, &first.commands, 1);
-                assert_eq!(
-                    holds(&done),
-                    Some(fingerprint(&p, &BrewOverrides::default()))
-                );
+                assert_eq!(holds(&done), Some(fingerprint(&p, &CupChanges::default())));
                 assert!(core.profile_sync_status().holds_desired());
 
                 // A link drop, then the reconnect's sweep: uploads again.
@@ -15298,7 +15336,7 @@ mod tests {
                 let p = library("Daily");
                 let mut core = connected();
                 machine_packet(&mut core);
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 10);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 10);
                 let first = sweep(&mut core, 20);
                 assert_eq!(steam_packets(&first)[0].group_temp_c, 92.0);
                 let _ = land(&mut core, &first.commands, 30);
@@ -15378,7 +15416,7 @@ mod tests {
             fn f7_3_a_drop_fails_the_running_upload_and_the_reconnect_sends_at_once() {
                 let p = library("Daily");
                 let mut core = connected();
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                 let first = sweep(&mut core, 10);
                 assert_eq!(uploads(&first), 1);
                 // The link drops mid-upload (no teardown).
@@ -15424,7 +15462,7 @@ mod tests {
             fn a_reconnect_waits_for_a_fresh_state_before_uploading() {
                 let p = library("Daily");
                 let mut core = connected();
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                 let first = sweep(&mut core, 10);
                 let _ = ack_every_frame(&mut core, &first.commands, 1);
                 let _ = core.de1_link_lost();
@@ -15444,7 +15482,7 @@ mod tests {
             fn f7_4_failed_uploads_retry_after_3_10_30_then_30_s() {
                 let p = library("Daily");
                 let mut core = connected();
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                 let mut out = sweep(&mut core, 0);
                 let mut started_at = 0u64;
                 let mut warned = Vec::new();
@@ -15483,7 +15521,7 @@ mod tests {
                 let p = library("Daily");
                 let mut core = CremaCore::new_app_start(1);
                 let _ = core.on_notification(Source::De1State, &[4, 5], 0); // Espresso
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                 assert_eq!(uploads(&sweep(&mut core, 10)), 0, "mid-shot");
                 assert_eq!(uploads(&desire(&mut core, &p, &qc(94.0), 20)), 0);
                 assert_eq!(uploads(&core.on_tick(30_000)), 0);
@@ -15492,7 +15530,7 @@ mod tests {
                 assert_eq!(uploads(&idle(&mut core, 40_000)), 1, "once idle");
                 // Unknown state (a fresh connection before the seed read): wait.
                 let mut fresh = CremaCore::new_app_start(1);
-                let _ = desire(&mut fresh, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut fresh, &p, &CupChanges::default(), 0);
                 assert_eq!(uploads(&sweep(&mut fresh, 10)), 0, "state not known yet");
                 assert_eq!(uploads(&idle(&mut fresh, 20)), 1);
             }
@@ -15503,7 +15541,7 @@ mod tests {
                 let p = library("Daily");
                 let mut core = connected();
                 core.set_read_only(true);
-                let mut outs = vec![desire(&mut core, &p, &BrewOverrides::default(), 0)];
+                let mut outs = vec![desire(&mut core, &p, &CupChanges::default(), 0)];
                 outs.push(sweep(&mut core, 10));
                 outs.push(idle(&mut core, 20));
                 outs.push(desire(&mut core, &p, &qc(95.0), 30));
@@ -15522,7 +15560,7 @@ mod tests {
             fn a_restore_while_the_de1_is_down_does_not_skip_the_reconnect_upload() {
                 let p = library("Daily");
                 let mut core = connected();
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                 let first = sweep(&mut core, 10);
                 let _ = ack_every_frame(&mut core, &first.commands, 1);
                 assert!(core.profile_sync_status().holds_desired());
@@ -15561,7 +15599,7 @@ mod tests {
             fn no_upload_while_a_firmware_flash_holds_the_link() {
                 let p = library("Daily");
                 let mut core = connected();
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                 let _ = sweep(&mut core, 0);
                 let out = core.cancel_profile_upload(); // a sync upload aborted
                 assert!(!out.events.is_empty());
@@ -15576,7 +15614,7 @@ mod tests {
                 let p = library("Daily");
                 let mut core = CremaCore::new();
                 let _ = idle(&mut core, 0);
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                 let parked = sweep(&mut core, 0);
                 assert!(
                     parked
@@ -15600,7 +15638,7 @@ mod tests {
                 let seg = long.segments[0].clone();
                 long.segments = vec![seg; 21];
                 let mut core = connected();
-                let _ = desire(&mut core, &long, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &long, &CupChanges::default(), 0);
                 let out = sweep(&mut core, 0);
                 assert!(
                     out.events
@@ -15622,7 +15660,7 @@ mod tests {
                     uploads(&desire(
                         &mut core,
                         &library("Short"),
-                        &BrewOverrides::default(),
+                        &CupChanges::default(),
                         121_000
                     )),
                     1
@@ -15635,7 +15673,7 @@ mod tests {
             fn the_desired_profile_returns_after_a_foreign_upload() {
                 let p = library("Daily");
                 let mut core = connected();
-                let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                 let first = sweep(&mut core, 0);
                 let _ = ack_every_frame(&mut core, &first.commands, 1);
                 // Something else is uploaded and completes.
@@ -15751,9 +15789,9 @@ mod tests {
                     let mut p = library("Daily");
                     p.id = "profile:daily".to_owned();
                     let mut core = connected();
-                    let overrides = BrewOverrides {
+                    let overrides = CupChanges {
                         brew_temp: Some(p.brew_temp + 2.0),
-                        ..BrewOverrides::default()
+                        ..CupChanges::default()
                     };
                     let _ = desire(&mut core, &p, &overrides, 0);
                     let first = sweep(&mut core, 0);
@@ -15774,10 +15812,10 @@ mod tests {
                     let mut p = library("Daily");
                     p.dose = 18.0;
                     let mut core = connected();
-                    let overrides = BrewOverrides {
+                    let overrides = CupChanges {
                         dose: Some(20.5),
                         yield_g: Some(41.0),
-                        ..BrewOverrides::default()
+                        ..CupChanges::default()
                     };
                     let _ = desire(&mut core, &p, &overrides, 0);
                     let first = sweep(&mut core, 0);
@@ -15795,10 +15833,10 @@ mod tests {
                     let mut p = library("Daily");
                     p.dose = 18.0;
                     let mut core = connected();
-                    let overrides = BrewOverrides {
+                    let overrides = CupChanges {
                         dose: Some(18.6),
                         ratio: Some(2.0),
-                        ..BrewOverrides::default()
+                        ..CupChanges::default()
                     };
                     let _ = desire(&mut core, &p, &overrides, 0);
                     let first = sweep(&mut core, 0);
@@ -15815,7 +15853,7 @@ mod tests {
                 fn a_grams_shot_records_no_yield_mode() {
                     let p = library("Daily");
                     let mut core = connected();
-                    let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                    let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                     let first = sweep(&mut core, 0);
                     let _ = ack_every_frame(&mut core, &first.commands, 1);
                     pour(&mut core, 1_000);
@@ -15978,7 +16016,7 @@ mod tests {
                         // follow-up 8).
                         let p = library("Profile A");
                         let mut core = connected();
-                        let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
+                        let _ = desire(&mut core, &p, &CupChanges::default(), 0);
                         let first = sweep(&mut core, 0);
                         let _ = ack_every_frame(&mut core, &first.commands, 1);
                         core.set_shot_selections(selections("A", "14"));
@@ -15986,7 +16024,7 @@ mod tests {
                         if app_start {
                             let r = core.start_shot(
                                 &p,
-                                &BrewOverrides::default(),
+                                &CupChanges::default(),
                                 Duration::from_millis(600),
                             );
                             assert!(r.accepted, "{:?}", r.refusal);

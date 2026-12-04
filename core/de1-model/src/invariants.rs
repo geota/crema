@@ -73,6 +73,10 @@ pub enum Invariant {
     I24,
     /// A shot that a flow-multiplier write lands in has no `C_shot` (#674).
     I25,
+    /// The oracle's own stop target (a dialled yield, else the ratio × the
+    /// locked dose rounded up and held under 150 g, else the profile's
+    /// grams) equals `resolve_cup`'s yield over the same cup (#659).
+    I26,
 }
 
 /// Whether a test failure on this invariant means a regression.
@@ -87,7 +91,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -106,6 +110,7 @@ impl Invariant {
         Self::I23,
         Self::I24,
         Self::I25,
+        Self::I26,
     ];
 
     /// Where this invariant stands. I8, I12, I14 to I16, I18 and I19 need
@@ -130,7 +135,8 @@ impl Invariant {
             | Self::I22
             | Self::I23
             | Self::I24
-            | Self::I25 => Status::Enforced,
+            | Self::I25
+            | Self::I26 => Status::Enforced,
         }
     }
 }

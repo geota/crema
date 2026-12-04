@@ -1500,6 +1500,10 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'WarmupModelChanged':
 			// The app's fold saves the learned warm-ups.
 			return snapshot;
+		case 'CupChanged':
+		case 'CupEnded':
+			// This cup (#659): the shells read it from the core in #662.
+			return snapshot;
 		case 'ShotSettingsForeignChange':
 			return {
 				...snapshot,

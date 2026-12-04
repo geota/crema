@@ -7,7 +7,7 @@ import coffee.crema.core.MmrReg
 import coffee.crema.core.SteamHotWaterTargets
 import coffee.crema.core.WeightUnit
 import coffee.crema.core.brewTempRange
-import coffee.crema.core.normalizeBrewOverrides
+import coffee.crema.core.normalizeCupChanges
 import coffee.crema.core.preinfusionDial
 import coffee.crema.machine.MachineCommand
 import coffee.crema.machine.QcField
@@ -93,7 +93,7 @@ internal class MachineConfigController(
             updateUi {
                 it.copy(
                     brewParams = normalizedBrewParams(
-                        it.brewParams, activeJson, json, ::normalizeBrewOverrides, ::brewTempRange,
+                        it.brewParams, activeJson, json, ::normalizeCupChanges, ::brewTempRange,
                     ),
                 )
             }

@@ -168,6 +168,13 @@ impl SimDe1 {
         self.active() || self.group_flow > 0.0
     }
 
+    /// Whether espresso's flowing substates go out unnamed (`unknown_pour`):
+    /// the core hears no flow it can name.
+    #[must_use]
+    pub fn unknown_pour(&self) -> bool {
+        self.params.unknown_pour
+    }
+
     /// The wire form of the state report.
     #[must_use]
     pub fn state_bytes(&self) -> [u8; 2] {

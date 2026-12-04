@@ -45,7 +45,7 @@ use typeshare::typeshare;
 
 use crate::bean::ShotBean;
 use crate::crema_profile::{CremaProfile, to_wire};
-use crate::effective_profile::{BrewOverrides, effective_crema_profile, preinfusion_seconds};
+use crate::effective_profile::{CupChanges, effective_crema_profile, preinfusion_seconds};
 use crate::history::{ShotMachine, StoredShot};
 use crate::shot::ShotRecord;
 use crate::stop::StopReason;
@@ -130,7 +130,7 @@ pub struct AsRunShot {
     /// The library profile.
     pub profile: CremaProfile,
     /// The Quick Controls overrides it was uploaded with.
-    pub qc: BrewOverrides,
+    pub qc: CupChanges,
 }
 
 /// What the core measured and decided for one finished shot.
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn the_effective_values_come_from_the_profile_the_de1_held() {
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             ratio: None,
             dose: Some(20.0),
             yield_g: Some(40.0),
@@ -443,7 +443,7 @@ mod tests {
                 },
                 completed(Some(AsRunShot {
                     profile: held.clone(),
-                    qc: BrewOverrides::default(),
+                    qc: CupChanges::default(),
                 })),
             ),
             ShotCaptureContext::default(),
@@ -485,7 +485,7 @@ mod tests {
                     sel,
                     completed(Some(AsRunShot {
                         profile: held.clone(),
-                        qc: BrewOverrides::default(),
+                        qc: CupChanges::default(),
                     })),
                 ),
                 ShotCaptureContext::default(),

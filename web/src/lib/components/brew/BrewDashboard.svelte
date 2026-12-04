@@ -85,7 +85,7 @@
 		effectiveCremaProfile,
 		getProfileStore,
 		newProfileId,
-		normalizeBrewOverrides,
+		normalizeCupChanges,
 		preinfusionDial,
 		type CremaProfile,
 		type ProfileFingerprintOverrides
@@ -645,7 +645,7 @@
 	 */
 	function effectiveOverrides(): ProfileFingerprintOverrides {
 		const qc = params.qcOverrides();
-		return activeProfile ? normalizeBrewOverrides(activeProfile, qc) : qc;
+		return activeProfile ? normalizeCupChanges(activeProfile, qc) : qc;
 	}
 
 	/**

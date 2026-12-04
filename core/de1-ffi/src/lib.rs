@@ -469,6 +469,29 @@ pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::blank_bean_json(&input_json).map_err(CremaError::from)
 }
 
+/// The next cup's shot values with their sources (#659, `resolve_cup`): a
+/// `CupInputs` JSON in, a `ResolvedCup` JSON out.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn resolve_cup_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::resolve_cup_json(&input_json).map_err(CremaError::from)
+}
+
+/// This cup's state machine over a list of events (#659): a `CupEndInput`
+/// JSON in, a `CupEndOutput` JSON out. The shared conformance suite replays
+/// it; the core runs the same rule on its own events.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn cup_end_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::cup_end_json(&input_json).map_err(CremaError::from)
+}
+
 /// The drink type an imported JSON profile gets (#660): `{ beverageType,
 /// title }` in, the type's wire spelling out. The shared conformance suite
 /// replays it; the import itself applies the same rule in the core.
@@ -3021,19 +3044,19 @@ pub fn export_profile_file(profiles_json: String) -> Result<String, CremaError> 
 }
 
 /// The Quick Controls overrides after the core's lifecycle rule
-/// ([`de1_domain::normalize_brew_overrides`]): brew temperature clamped into
+/// ([`de1_domain::normalize_cup_changes`]): brew temperature clamped into
 /// the profile's range, values equal to the profile's own dropped. JSON
-/// `BrewOverrides` in and out.
+/// `CupChanges` in and out.
 ///
 /// # Errors
 ///
 /// Returns the JSON parse error string on malformed input.
 #[uniffi::export]
-pub fn normalize_brew_overrides(
+pub fn normalize_cup_changes(
     profile_json: String,
     qc_json: Option<String>,
 ) -> Result<String, CremaError> {
-    de1_domain::normalize_brew_overrides_json(&profile_json, qc_json.as_deref()).map_err(crema_err)
+    de1_domain::normalize_cup_changes_json(&profile_json, qc_json.as_deref()).map_err(crema_err)
 }
 
 /// The brew-temperature dial's range for a `CremaProfile` JSON, as a JSON
@@ -4667,6 +4690,81 @@ impl CremaBridge {
         self.core().load_warmup_model_json(json.as_deref());
     }
 
+    /// Set (`Some`) or clear (`None`, ↺) one of this cup's values (#659):
+    /// `field` is `"dose"`, `"yield"`, `"ratio"`, `"brewTemp"` or `"preinf"`.
+    /// One value at a time, normalised against the desired profile; the
+    /// desired profile and the stop targets follow. Returns a `CoreOutput`
+    /// JSON (`CupChanged`, `CupEnded` on ↺ of the last value, an upload).
+    /// `wall_ms` is the wall clock (Unix ms), persisted with the cup.
+    pub fn set_cup_value(
+        &self,
+        field: String,
+        value: Option<f32>,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> String {
+        let out = self
+            .core()
+            .set_cup_value_json(&field, value, now_ms, wall_ms);
+        self.emit(out)
+    }
+
+    /// The dose scale weighed `g` grams for this cup (#664 calls it).
+    /// Returns a `CoreOutput` JSON.
+    /// `wall_ms` is the wall clock (Unix ms), persisted with the reading.
+    pub fn set_cup_dose_reading(&self, g: f32, now_ms: u64, wall_ms: u64) -> String {
+        let out =
+            self.core()
+                .set_cup_dose_reading(g, std::time::Duration::from_millis(now_ms), wall_ms);
+        self.emit(out)
+    }
+
+    /// Reset all of this cup's changes (`CupEnded`, reason `reset`).
+    /// Returns a `CoreOutput` JSON.
+    pub fn reset_cup(&self, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .reset_cup(std::time::Duration::from_millis(now_ms));
+        self.emit(out)
+    }
+
+    /// Save wrote this cup's changes: end the cup (`CupEnded`, reason
+    /// `saved`) and make `saved_profile_json` (the profile as written;
+    /// `None` = the desired one) the desired profile, in one step. Call after
+    /// the write, instead of re-sending the profile. Returns a `CoreOutput`
+    /// JSON.
+    pub fn cup_saved(&self, saved_profile_json: Option<String>, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .cup_saved_json(saved_profile_json.as_deref(), now_ms);
+        self.emit(out)
+    }
+
+    /// Restore the set the last `CupEnded` cleared. Returns a `CoreOutput`
+    /// JSON.
+    pub fn undo_cup_end(&self, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .undo_cup_end(std::time::Duration::from_millis(now_ms));
+        self.emit(out)
+    }
+
+    /// This cup as a JSON `CupState`, saved on each `CupChanged` (persisted
+    /// until the cup ends).
+    pub fn cup_json(&self) -> String {
+        self.core().cup_json()
+    }
+
+    /// Seed this cup from its persisted blob (`None` when nothing is
+    /// stored); an unparsable blob starts an empty cup. Returns a
+    /// `CoreOutput` JSON (the desired profile follows).
+    pub fn load_cup_json(&self, json: Option<String>, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .load_cup_json(json.as_deref(), std::time::Duration::from_millis(now_ms));
+        self.emit(out)
+    }
+
     /// The time to ready last emitted, as a JSON `TimeToReadyView`: what a
     /// hub puts in its config snapshot.
     pub fn time_to_ready_json(&self) -> String {
@@ -5582,7 +5680,7 @@ impl CremaBridge {
     }
 
     /// Start an espresso shot with the library `CremaProfile` JSON and an
-    /// optional `BrewOverrides` JSON — the core runs the whole start (sync,
+    /// optional `CupChanges` JSON — the core runs the whole start (sync,
     /// guard, pre-flush, Espresso). See
     /// [`CremaCore::start_shot`](de1_app::CremaCore::start_shot). Returns a
     /// JSON `StartShotResult`.

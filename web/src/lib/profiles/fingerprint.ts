@@ -12,7 +12,7 @@
  *  - pre-infusion is the total time of the leading pre-infusion segments
  *    ({@link preinfusionSeconds}), rescaled by an override;
  *  - an override equal to the profile's own value is no override
- *    ({@link normalizeBrewOverrides}).
+ *    ({@link normalizeCupChanges}).
  *
  * The fingerprint ({@link profileFingerprint}) is the hash of the effective
  * profile — exactly the bytes the core's profile sync uploads for
@@ -23,19 +23,19 @@ import {
 	brewTempRange as wasmBrewTempRange,
 	effectiveCremaProfile as wasmEffectiveCremaProfile,
 	effectiveProfileFingerprint as wasmEffectiveProfileFingerprint,
-	normalizeBrewOverrides as wasmNormalizeBrewOverrides,
+	normalizeCupChanges as wasmNormalizeCupChanges,
 	preinfusionDial as wasmPreinfusionDial,
 	preinfusionSeconds as wasmPreinfusionSeconds,
 	withDerivedBrewTemp as wasmWithDerivedBrewTemp
 } from '#lib/wasm/de1_wasm.js';
-import type { BrewOverrides, BrewTempRange, PreinfusionDial } from '#lib/core/crema-core.js';
+import type { CupChanges, BrewTempRange, PreinfusionDial } from '#lib/core/crema-core.js';
 import type { CremaProfile } from './model';
 
 /**
  * The per-shot Quick Controls overrides — absolute values, each optional
- * (absent = the profile's own value). The core's `BrewOverrides`.
+ * (absent = the profile's own value). The core's `CupChanges`.
  */
-export type ProfileFingerprintOverrides = BrewOverrides;
+export type ProfileFingerprintOverrides = CupChanges;
 
 export type { BrewTempRange, PreinfusionDial };
 
@@ -67,12 +67,12 @@ export function effectiveCremaProfile(
  * `qc` after the core's override lifecycle rule: the brew temperature clamped
  * into the profile's range, every value equal to the profile's own dropped.
  */
-export function normalizeBrewOverrides(
+export function normalizeCupChanges(
 	profile: CremaProfile,
 	qc: ProfileFingerprintOverrides
 ): ProfileFingerprintOverrides {
 	return JSON.parse(
-		wasmNormalizeBrewOverrides(JSON.stringify(profile), JSON.stringify(qc))
+		wasmNormalizeCupChanges(JSON.stringify(profile), JSON.stringify(qc))
 	) as ProfileFingerprintOverrides;
 }
 

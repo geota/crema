@@ -11,7 +11,7 @@ use std::time::Duration;
 use de1_domain::flow_cal_control::{FlowCalMode, FlowCalSource, MachineControl};
 use de1_domain::flow_calibration::{LedgerRow, RULE_VERSION, RowOutcome};
 use de1_domain::saw_learning::SawModelLoad;
-use de1_domain::{BeverageType, BrewDefaults, BrewOverrides, CremaProfile, blank_profile};
+use de1_domain::{BeverageType, BrewDefaults, CremaProfile, CupChanges, blank_profile};
 use de1_protocol::{MachineState, MmrRegister};
 
 use crate::*;
@@ -101,7 +101,7 @@ fn activate(core: &mut CremaCore, id: &str) -> CoreOutput {
 fn activate_as(core: &mut CremaCore, id: &str, beverage: BeverageType) -> CoreOutput {
     core.set_desired_profile(
         Some(&profile(id, beverage)),
-        &BrewOverrides::default(),
+        &CupChanges::default(),
         Duration::from_millis(10),
     )
 }
@@ -1075,7 +1075,7 @@ fn a_shot_start_running_holds_a_write() {
     let mut core = auto_hub(1352, 1000);
     core.set_ghc_info_for_test(Some(0));
     let p = profile("a", BeverageType::Espresso);
-    let _ = core.start_shot(&p, &BrewOverrides::default(), Duration::from_millis(500));
+    let _ = core.start_shot(&p, &CupChanges::default(), Duration::from_millis(500));
     assert!(core.start_running());
     assert!(writes(&core.flow_cal_set_fixed("a", Some(1.3), 1)).is_empty());
     assert!(writes(&core.on_tick(600)).is_empty());
@@ -1098,7 +1098,7 @@ fn any_profile_upload_holds_a_write() {
     // An upload outside the sync (the cold-maintenance profile, a start's).
     let mut core = auto_hub(1352, 1000);
     let p = profile("x", BeverageType::Espresso);
-    core.upload_crema_profile(&p, &BrewOverrides::default(), Duration::from_millis(100))
+    core.upload_crema_profile(&p, &CupChanges::default(), Duration::from_millis(100))
         .expect("an upload");
     assert!(core.profile_upload.is_some() || core.parked_upload.is_some());
     assert!(writes(&core.flow_cal_set_fixed("a", Some(1.3), 1)).is_empty());

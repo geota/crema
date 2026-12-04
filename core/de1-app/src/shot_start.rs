@@ -60,7 +60,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{BrewOverrides, CremaProfile, profile_bounds::MAX_PROFILE_STEPS};
+use de1_domain::{CremaProfile, CupChanges, profile_bounds::MAX_PROFILE_STEPS};
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -367,7 +367,7 @@ impl CremaCore {
     pub fn start_shot(
         &mut self,
         profile: &CremaProfile,
-        qc: &BrewOverrides,
+        qc: &CupChanges,
         now: Duration,
     ) -> StartShotResult {
         self.clock = self.clock.max(now);
@@ -380,7 +380,9 @@ impl CremaCore {
                 output: self.gate_read_only(out),
             };
         }
-        if self.stops_on_weight(profile, qc) && !self.scale_link().is_fresh() {
+        // This cup's changes go over the start's Quick Controls (#659).
+        let merged = self.cup_qc_over(Some(profile), qc);
+        if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
             out.events.push(Event::StartNotice {
                 notice: self.no_scale_check().into(),
             });
@@ -431,7 +433,7 @@ impl CremaCore {
     }
 
     /// [`start_shot`](Self::start_shot) from JSON (a library `CremaProfile`
-    /// and an optional `BrewOverrides`), for the bridges. A malformed payload
+    /// and an optional `CupChanges`), for the bridges. A malformed payload
     /// is one [`Event::DecodeError`] and no start.
     pub fn start_shot_json(
         &mut self,
@@ -442,7 +444,7 @@ impl CremaCore {
         let parsed = serde_json::from_str::<CremaProfile>(profile_json)
             .map_err(|e| format!("profile JSON parse failed: {e}"))
             .and_then(|p| {
-                de1_domain::parse_brew_overrides(qc_json)
+                de1_domain::parse_cup_changes(qc_json)
                     .map(|qc| (p, qc))
                     .map_err(|e| format!("overrides JSON parse failed: {e}"))
             });
@@ -478,7 +480,7 @@ impl CremaCore {
     }
 
     /// Why a start can't be accepted now, if so.
-    fn start_refusal(&self, profile: &CremaProfile, qc: &BrewOverrides) -> Option<StartRefusal> {
+    fn start_refusal(&self, profile: &CremaProfile, qc: &CupChanges) -> Option<StartRefusal> {
         let current = self.last_state.map(|info| info.state);
         if self.firmware_locks_writes() {
             Some(StartRefusal::FirmwareLocked)
@@ -510,12 +512,12 @@ impl CremaCore {
     /// Whether this shot stops on weight: stop-on-weight on and a weight
     /// target — the Quick Controls yield if set, else the profile's (the
     /// stop-at-weight precedence, `effective_target_weight`).
-    fn stops_on_weight(&self, profile: &CremaProfile, qc: &BrewOverrides) -> bool {
+    fn stops_on_weight(&self, profile: &CremaProfile, qc: &CupChanges) -> bool {
         let positive = |g: f32| g.is_finite() && g > 0.0;
         // A dialled yield of 0 falls back to the profile's own target (or a
         // ratio dialled instead), a ratio resolved at the dose (#658).
         let target = qc.yield_g.filter(|g| positive(*g)).or_else(|| {
-            let rest = BrewOverrides {
+            let rest = CupChanges {
                 yield_g: None,
                 ..*qc
             };
@@ -869,7 +871,7 @@ impl CremaCore {
 
 #[cfg(test)]
 mod tests {
-    use de1_domain::{BrewDefaults, BrewOverrides, ConnectSweepSettings, blank_profile};
+    use de1_domain::{BrewDefaults, ConnectSweepSettings, CupChanges, blank_profile};
     use de1_protocol::{StateInfo, requested_state};
 
     use super::*;
@@ -965,7 +967,7 @@ mod tests {
     }
 
     fn start(core: &mut CremaCore, p: &CremaProfile, at_ms: u64) -> StartShotResult {
-        core.start_shot(p, &BrewOverrides::default(), Duration::from_millis(at_ms))
+        core.start_shot(p, &CupChanges::default(), Duration::from_millis(at_ms))
     }
 
     /// AC-F16.5: sync → guard → pre-flush → Espresso → started.
@@ -1007,7 +1009,7 @@ mod tests {
         let p = profile(36.0);
         let first = core.set_desired_profile_settled(
             Some(&p),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_500),
         );
         let _ = ack(&mut core, &first, 1_600);
@@ -1258,7 +1260,7 @@ mod tests {
         let p = profile(36.0);
         let first = core.set_desired_profile_settled(
             Some(&p),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_100),
         );
         let _ = ack(&mut core, &first, 1_200);
@@ -1280,9 +1282,9 @@ mod tests {
     /// Controls yield of 0 falls back to the profile's 36 g.
     #[test]
     fn f16_6_the_scale_gate_uses_saws_target() {
-        let zero = BrewOverrides {
+        let zero = CupChanges {
             yield_g: Some(0.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         // Require-scale: refused, nothing written.
         let mut core = connected(false);
@@ -1405,15 +1407,15 @@ mod tests {
         let p = profile(36.0);
         let first = core.set_desired_profile_settled(
             Some(&p),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_500),
         );
         let _ = core.request_machine_state(MachineState::Steam); // held behind the upload
         // Coffee with the dial moved: the start waits for its own profile,
         // after the one uploading now.
-        let dialled = BrewOverrides {
+        let dialled = CupChanges {
             brew_temp: Some(p.segments[0].temp + 1.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         let r = core.start_shot(&p, &dialled, Duration::from_millis(1_600));
         assert!(r.accepted);
@@ -1435,12 +1437,12 @@ mod tests {
         // brew temperature: the start waits for its own profile.
         let _ = core.set_desired_profile_settled(
             Some(&p),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_500),
         );
-        let dialled = BrewOverrides {
+        let dialled = CupChanges {
             brew_temp: Some(p.segments[0].temp + 1.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         let r = core.start_shot(&p, &dialled, Duration::from_millis(1_600));
         assert!(r.accepted);
@@ -1463,7 +1465,7 @@ mod tests {
         let p = profile(36.0);
         let _ = core.set_desired_profile_settled(
             Some(&p),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_500),
         );
         let out = report(&mut core, ESPRESSO, 2_000);
@@ -1480,7 +1482,7 @@ mod tests {
         let mut core = connected(false);
         let first = core.set_desired_profile_settled(
             Some(&p),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_500),
         );
         let _ = ack(&mut core, &first, 1_600);
