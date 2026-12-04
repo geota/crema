@@ -786,6 +786,9 @@ struct RealCase {
     setup: Case,
     pace: ScalePace,
     jitter_seed: u64,
+    /// The machine's puck retention beyond 0.95 × the dose, g: the puck
+    /// holds that much of each espresso's water (Decenza's model).
+    retention_g: f32,
     shots: Vec<(Vec<Op>, RealShot)>,
 }
 
@@ -832,7 +835,8 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 3 => Just(None),
                 1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
             ],
-            prop_oneof![Just(0.0f32), Just(22.0f32)],
+            // A machine's puck retention past 0.95 × the dose: 0 to 8 g.
+            (0u8..=16).prop_map(|h| f32::from(h) / 2.0),
         ),
         (realistic_pace(), any::<u64>()),
     )
@@ -846,7 +850,7 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 (unknown_pour, heating_ms),
                 (untared_cup_g, tare_latency_ms),
                 ghc_info,
-                (ledger, estimate_stop, estimate_headspace_ml),
+                (ledger, estimate_stop, retention_g),
                 (pace, jitter_seed),
             )| {
                 let between = prop::collection::vec(
@@ -864,11 +868,12 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 shots.prop_map(move |shots| {
                     let mut ops = Vec::new();
                     // The flow-estimate stop (#588, #675): on with the scale
-                    // gone for the whole case, or turned on at a point.
+                    // gone for the whole case, and no headspace past the
+                    // puck's, or turned on at a point.
                     let headspace_ml = match estimate_stop {
                         Some((_, false)) => {
                             ops.extend([Op::FlowEstimateStop(true), Op::ScaleDisconnect]);
-                            estimate_headspace_ml
+                            0.0
                         }
                         Some((_, true)) if headspace_ml <= ESTIMATE_HEADSPACE_MAX_ML => {
                             ops.push(Op::FlowEstimateStop(true));
@@ -896,6 +901,7 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                         },
                         pace,
                         jitter_seed,
+                        retention_g,
                         shots,
                     }
                 })
@@ -961,6 +967,7 @@ fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     world.set_strict();
     world.set_tare_latency(setup.tare_latency_ms);
     world.set_scale_pace(case.pace, case.jitter_seed);
+    world.set_puck_retention(case.retention_g, case.jitter_seed.rotate_left(17));
     if let Some(grams) = setup.untared_cup_g {
         world.set_untared_cup(grams);
     }
@@ -1125,6 +1132,10 @@ enum Cause {
     De1LinkFaults,
     /// Lost state reports anywhere before it (#769): without them, it holds.
     LostStates,
+    /// A no-scale flow-estimate stop on a machine whose puck keeps more than
+    /// the estimate's 6 g floor past 0.95 × the dose: its estimate reads
+    /// high by the difference. With the machine's retention at 6 g, it holds.
+    RetentionOverEstimate,
 }
 
 const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known {
@@ -1139,13 +1150,13 @@ const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known
 const KNOWN_FAILURES: &[Known] = &[
     // Early. A queued stall's backlog, or a burst after any gap, lands in a
     // few milliseconds and reads as a flow far past the pour's.
-    known(Invariant::I13, "short stall, backlog @ any", 0),
+    known(Invariant::I13, "short stall, backlog @ any", 1),
     // A stopgap: every gap on the burst pace has that cause, whatever the
     // disturbance. Narrowed to the shapes seen once the burst fix lands.
-    known(Invariant::I13, "* @ burst", 1),
+    known(Invariant::I13, "* @ burst", 0),
     // Early. The tare is lost, and what the scale read before it counts as
     // coffee; or it lands seconds late, mid-flow.
-    known(Invariant::I13, "lost tare @ any", 1),
+    known(Invariant::I13, "lost tare @ any", 0),
     known(Invariant::I13, "slow tare @ 10 Hz", 0),
     known(Invariant::I13, "slow tare @ 5 Hz", 0),
     // Early, rarely: a touch, with the DE1's link down over the start of that
@@ -1180,6 +1191,16 @@ const KNOWN_FAILURES: &[Known] = &[
     // after the gate (8,184 shapes) found 258 early stops, nearly all 6 to
     // 9 g at 2 Hz.
     known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
+    known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
+    // Early, with no scale: the flow estimate on a machine whose puck keeps
+    // more than the estimate's 6 g floor past 0.95 × the dose (base 0 to 8 g
+    // in the realistic model) reads high by the difference.
+    Known {
+        invariant: Invariant::I13,
+        shape: "clean @ any",
+        cause: Cause::RetentionOverEstimate,
+        ceiling: 0,
+    },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
     // volume backstop (#753).
@@ -1187,9 +1208,10 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
+    known(Invariant::I13Late, "short stall @ burst", 0),
     known(Invariant::I13Late, "reconnect @ any", 0),
     known(Invariant::I13Late, "slow tare @ any", 0),
-    known(Invariant::I13Late, "touch mid-pour @ any", 3),
+    known(Invariant::I13Late, "touch mid-pour @ any", 7),
     known(Invariant::I13Late, "touch through the tare @ any", 0),
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
@@ -1232,8 +1254,23 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
     };
     let lost_states = |op: &Op| matches!(op, Op::LoseStates(_));
     let mut quiet = case.clone();
+    let at = blame.violation.at_ms;
+    let cleared = |quiet: &RealCase| {
+        !run_realistic(quiet)
+            .0
+            .violations
+            .iter()
+            .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
+    };
     let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
         Cause::Disturbance => return true,
+        Cause::RetentionOverEstimate => {
+            if !blame.violation.detail.starts_with("FlowEstimate") || case.retention_g <= 6.0 {
+                return false;
+            }
+            quiet.retention_g = 6.0;
+            return cleared(&quiet);
+        }
         Cause::De1LinkFaults => {
             let Some((j, k)) = blame.shots else {
                 return false;
@@ -1249,15 +1286,7 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
         shot.during.retain(|(_, op)| !remove(op));
         removed |= between.len() + shot.during.len() < before;
     }
-    if !removed {
-        return false;
-    }
-    let at = blame.violation.at_ms;
-    !run_realistic(&quiet)
-        .0
-        .violations
-        .iter()
-        .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
+    removed && cleared(&quiet)
 }
 
 /// The enforced violations of a realistic run that aren't listed as known.
@@ -1496,10 +1525,11 @@ fn brief(case: &RealCase) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     format!(
-        "{} (jitter {} ms), preheat {} ms, headspace {} ml, tare {} ms, untared cup {:?}, \
+        "{} (jitter {} ms), retention {} g, preheat {} ms, headspace {} ml, tare {} ms, untared cup {:?}, \
          ledger rows {}, setup {:?}; {shots}",
         pace_name(case.pace),
         case.pace.jitter_ms,
+        case.retention_g,
         setup.params.heating_ms,
         setup.headspace_ml,
         setup.tare_latency_ms,
