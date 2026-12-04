@@ -46,11 +46,7 @@ private fun MainUiState.project(m: MirroredSettings): MainUiState {
 private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): MainUiState {
     val overlay = m.profileOverlay
     val profileId = cfg.activeProfileId?.takeIf { id -> overlay?.id == id || profiles.any { it.id == id } } ?: activeProfileId
-    val brew = if (cfg.brewDoseG != null && cfg.brewYieldG != null && cfg.brewTempC != null) {
-        BrewParams(cfg.brewDoseG, cfg.brewYieldG, cfg.brewTempC, cfg.brewPreinfuseS)
-    } else {
-        null
-    }
+    val brew = BrewParams(cfg.brewDoseG, cfg.brewYieldG, cfg.brewTempC, cfg.brewPreinfuseS).takeUnless { it.isEmpty }
     return copy(
         activeProfileId = profileId,
         mirroredProfile = overlay,
@@ -161,8 +157,9 @@ fun MachineCommand.Config.applyTo(s: MainUiState): MainUiState = when (this) {
         QcField.FLUSH_TIME -> s.copy(qcFlushTimeS = value)
         QcField.FLUSH_TEMP -> s.copy(qcFlushTempC = value)
     }
-    is MachineCommand.AdjustBrew -> s.copy(brewParams = BrewParams(dose, yieldOut, brewTemp, preinf))
-    MachineCommand.ResetBrew -> s.copy(brewParams = null)
+    // A remote's edit, laid over the hub's cup until the hub's snapshot shows it.
+    is MachineCommand.AdjustBrew -> s.copy(brewParams = (s.brewParams ?: BrewParams()).with(this))
+    is MachineCommand.ResetBrew -> s.copy(brewParams = field?.let { s.brewParams?.without(it) })
 }
 
 /** A remote is waiting for its hub's first snapshot: derived readouts (mode

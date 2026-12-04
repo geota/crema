@@ -75,19 +75,22 @@ pub enum RelayCommand {
         /// The grind.
         grind: String,
     },
-    /// The live brew override.
+    /// This cup's values a remote sets on the hub; `None` = left as it is.
     AdjustBrew {
         /// Dose, g.
-        dose: f64,
+        dose: Option<f64>,
         /// Yield, g.
-        yield_out: f64,
+        yield_out: Option<f64>,
         /// Brew temperature, °C.
-        brew_temp: f64,
+        brew_temp: Option<f64>,
         /// Pre-infusion, s.
         preinf: Option<f64>,
     },
-    /// Drop the brew override.
-    ResetBrew,
+    /// Clear one of this cup's values, or all of them with none.
+    ResetBrew {
+        /// The value to clear; `None` = all.
+        field: Option<RelayCupField>,
+    },
     /// Quick Controls' Save.
     QuickSave {
         /// A copy's name.
@@ -114,6 +117,46 @@ pub enum RelayQcField {
     FlushTime,
     /// Flush temperature.
     FlushTemp,
+}
+
+/// One of this cup's values ([`de1_domain::CupField`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayCupField {
+    /// Dose.
+    Dose,
+    /// Yield, grams.
+    Yield,
+    /// Yield as a ratio.
+    Ratio,
+    /// Brew temperature.
+    BrewTemp,
+    /// Pre-infusion.
+    Preinf,
+}
+
+impl From<de1_domain::CupField> for RelayCupField {
+    fn from(f: de1_domain::CupField) -> Self {
+        use de1_domain::CupField as F;
+        match f {
+            F::Dose => Self::Dose,
+            F::Yield => Self::Yield,
+            F::Ratio => Self::Ratio,
+            F::BrewTemp => Self::BrewTemp,
+            F::Preinf => Self::Preinf,
+        }
+    }
+}
+
+impl From<RelayCupField> for de1_domain::CupField {
+    fn from(f: RelayCupField) -> Self {
+        match f {
+            RelayCupField::Dose => Self::Dose,
+            RelayCupField::Yield => Self::Yield,
+            RelayCupField::Ratio => Self::Ratio,
+            RelayCupField::BrewTemp => Self::BrewTemp,
+            RelayCupField::Preinf => Self::Preinf,
+        }
+    }
 }
 
 /// A command's `control` frame method and arguments.
@@ -205,7 +248,9 @@ impl From<RelayCommand> for app::RelayCommand {
                 brew_temp,
                 preinf,
             },
-            F::ResetBrew => Self::ResetBrew,
+            F::ResetBrew { field } => Self::ResetBrew {
+                field: field.map(Into::into),
+            },
             F::QuickSave { copy_name, as_new } => Self::QuickSave { copy_name, as_new },
         }
     }
@@ -248,7 +293,9 @@ impl From<app::RelayCommand> for RelayCommand {
                 brew_temp,
                 preinf,
             },
-            A::ResetBrew => Self::ResetBrew,
+            A::ResetBrew { field } => Self::ResetBrew {
+                field: field.map(Into::into),
+            },
             A::QuickSave { copy_name, as_new } => Self::QuickSave { copy_name, as_new },
         }
     }

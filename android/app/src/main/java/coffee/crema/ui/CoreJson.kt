@@ -29,6 +29,10 @@ internal val kindTaggedCoreEnums: SerializersModule = SerializersModule {
     polymorphicDefaultDeserializer(MachineRequestDrop::class) { KindTagged(MachineRequestDrop.serializer()) }
     polymorphicDefaultDeserializer(coffee.crema.core.ButtonOutcome::class) { KindTagged(coffee.crema.core.ButtonOutcome.serializer()) }
     polymorphicDefaultDeserializer(coffee.crema.core.ButtonRefusal::class) { KindTagged(coffee.crema.core.ButtonRefusal.serializer()) }
+    // `YieldTarget` is tagged `mode` (`{"mode":"ratio","value":2}`, #659).
+    polymorphicDefaultDeserializer(coffee.crema.core.YieldTarget::class) {
+        KindTagged(coffee.crema.core.YieldTarget.serializer(), tag = "mode")
+    }
 }
 
 /**
@@ -56,10 +60,14 @@ internal val coreJson: Json = Json {
 
 /**
  * Reached when a [sealed] value arrives without the `type` discriminator:
- * re-tags its `kind` as `type` and decodes it with the generated serializer
- * (the variant payload stays under `details`, the generated field name).
+ * re-tags its [tag] (`kind`, or `mode` for `YieldTarget`) as `type` and
+ * decodes it with the generated serializer (the variant payload stays under
+ * its generated field name: `details`, or `value`).
  */
-private class KindTagged<T : Any>(private val sealed: KSerializer<T>) : DeserializationStrategy<T> {
+private class KindTagged<T : Any>(
+    private val sealed: KSerializer<T>,
+    private val tag: String = "kind",
+) : DeserializationStrategy<T> {
     override val descriptor: SerialDescriptor =
         buildClassSerialDescriptor("KindTagged(${sealed.descriptor.serialName})")
 
@@ -67,9 +75,9 @@ private class KindTagged<T : Any>(private val sealed: KSerializer<T>) : Deserial
         val input = decoder as? JsonDecoder
             ?: throw SerializationException("${sealed.descriptor.serialName} decodes from JSON only")
         val tagged = input.decodeJsonElement().jsonObject
-        val kind = tagged["kind"]
-            ?: throw SerializationException("${sealed.descriptor.serialName} has neither `type` nor `kind`")
-        return input.json.decodeFromJsonElement(sealed, JsonObject(tagged - "kind" + ("type" to kind)))
+        val kind = tagged[tag]
+            ?: throw SerializationException("${sealed.descriptor.serialName} has neither `type` nor `$tag`")
+        return input.json.decodeFromJsonElement(sealed, JsonObject(tagged - tag + ("type" to kind)))
     }
 }
 

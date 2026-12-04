@@ -290,8 +290,14 @@ data class MainUiState(
      *  Manual. Per device, never relayed; persisted beside [activeProfileId]
      *  (AppPrefs.activeRecipeId). Read it through [brewView]. */
     val activeRecipeId: String? = null,
-    /** Transient Quick-Controls brew override, or null = use the active profile. */
+    /** A paired remote's view of the hub's cup changes, from its snapshot
+     *  (until the relay carries the cup, #663). Always null on the device
+     *  holding the machine: its cup is the core's ([resolvedCup]). */
     val brewParams: BrewParams? = null,
+    /** The next cup as the core resolves it (#659, #662): dose, yield, brew
+     *  temperature and pre-infusion, each with its source. What Brew, Quick
+     *  Controls and the Scale target show; null until the first read. */
+    val resolvedCup: coffee.crema.core.ResolvedCup? = null,
     /**
      * True while a profile is being uploaded to the DE1 (between
      * `ProfileUploadStarted` and `ProfileUploadCompleted`/`Failed`) — drives the

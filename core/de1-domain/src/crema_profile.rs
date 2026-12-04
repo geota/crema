@@ -323,6 +323,18 @@ impl Default for BrewDefaults {
     }
 }
 
+/// JSON facade for [`CremaProfile::with_ratio_yield`]: a profile JSON in, the
+/// same profile out with `yieldOut` kept equal to dose × ratio in ratio mode
+/// (unchanged in grams mode). Shells save every profile through it, so a
+/// ratio profile's stored grams never go stale (#662).
+///
+/// # Errors
+/// The JSON error string on malformed input.
+pub fn with_ratio_yield_json(profile_json: &str) -> Result<String, String> {
+    let p: CremaProfile = serde_json::from_str(profile_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&p.with_ratio_yield()).map_err(|e| e.to_string())
+}
+
 /// The out-of-box [`BrewDefaults`] as a camelCase JSON object
 /// (`doseG` / `ratio` / `brewTempC` / `preinfusionS`) — the seed values a
 /// shell's settings store starts from. Both shells read this instead of
@@ -1044,5 +1056,20 @@ mod tests {
                 .iter()
                 .all(|p| from_wire(p).yield_mode == YieldMode::Grams)
         );
+    }
+
+    /// X15 (#764): a ratio profile's stored yield and its wire target follow
+    /// dose × ratio with no cap: 15 g at 1:17 is 255 g.
+    #[test]
+    fn a_ratio_profiles_stored_and_wire_yield_have_no_cap() {
+        let p = CremaProfile {
+            dose: 15.0,
+            yield_mode: crate::yield_target::YieldMode::Ratio,
+            target_ratio: 17.0,
+            ..blank_profile(&BrewDefaults::default())
+        }
+        .with_ratio_yield();
+        assert!((p.yield_out - 255.0).abs() < 1e-3, "{}", p.yield_out);
+        assert!((to_wire(&p).target_weight - 255.0).abs() < 1e-3);
     }
 }

@@ -43,8 +43,8 @@ describe('Brew in Manual mode (wide)', () => {
 
 	async function render(ui: Partial<UiSnapshot> = {}): Promise<HTMLElement> {
 		app = {
-			brewOverridesFor: () => ({}),
-			setBrewOverrides: vi.fn(),
+			setCupValue: vi.fn(async () => {}),
+		refreshCup: vi.fn(async () => {}),
 			state: getCremaUiState(),
 			brewSessionArm: vi.fn(async () => {}),
 			brewSessionBegin: vi.fn(async () => {})

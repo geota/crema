@@ -26,7 +26,8 @@ import {
 	normalizeCupChanges as wasmNormalizeCupChanges,
 	preinfusionDial as wasmPreinfusionDial,
 	preinfusionSeconds as wasmPreinfusionSeconds,
-	withDerivedBrewTemp as wasmWithDerivedBrewTemp
+	withDerivedBrewTemp as wasmWithDerivedBrewTemp,
+	withRatioYieldJson as wasmWithRatioYield
 } from '#lib/wasm/de1_wasm.js';
 import type { CupChanges, BrewTempRange, PreinfusionDial } from '#lib/core/crema-core.js';
 import type { CremaProfile } from './model';
@@ -101,6 +102,19 @@ export function preinfusionDial(profile: CremaProfile): PreinfusionDial {
  * editor show the same number. Applied on load and save. A profile the core
  * can't read is returned as it is.
  */
+/**
+ * `profile` with its stored grams kept equal to dose × ratio in ratio mode
+ * (the core's `with_ratio_yield`; unchanged in grams mode): every save goes
+ * through it, so a ratio profile's `yieldOut` never goes stale (#662).
+ */
+export function withRatioYield(profile: CremaProfile): CremaProfile {
+	try {
+		return JSON.parse(wasmWithRatioYield(JSON.stringify(profile))) as CremaProfile;
+	} catch {
+		return profile;
+	}
+}
+
 export function withDerivedBrewTemp(profile: CremaProfile): CremaProfile {
 	try {
 		return JSON.parse(wasmWithDerivedBrewTemp(JSON.stringify(profile))) as CremaProfile;

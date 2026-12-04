@@ -91,9 +91,9 @@ class SaveBoundariesVmTest {
     private fun dialDose(vm: MainViewModel): Double {
         val p = assertNotNull(vm.ui.value.activeProfile())
         val dose = p.dose + 1.0
-        vm.quickAdjustBrew(dose, p.yieldOut.toDouble(), vm.brewDial()?.anchor ?: p.brewTemp.toDouble(), null)
-        VmHarness.idle()
-        assertNotNull(vm.ui.value.brewParams, "the dial is an override")
+        vm.setCupValue(coffee.crema.core.CupField.Dose, dose)
+        VmHarness.settleCup(vm)
+        assertTrue(vm.ui.value.hasCupChanges(), "the dial is this cup's change")
         return dose
     }
 
@@ -160,18 +160,19 @@ class SaveBoundariesVmTest {
         assertFalse(plan.needsName)
         assertTrue(plan.offersSaveAsNew)
         vm.quickSave()
-        VmHarness.idle()
+        VmHarness.settleCup(vm)
         assertEquals(1, vm.customs().size, "no copy")
         assertEquals(dose.toFloat(), vm.customs().single().dose)
         assertEquals(custom.id, vm.ui.value.activeProfileId)
-        assertNull(vm.ui.value.brewParams, "the dial lives in the profile now")
+        assertFalse(vm.ui.value.hasCupChanges(), "the dial lives in the profile now")
         val undo = assertNotNull(vm.ui.value.quickSaveUndo, "the message offers Undo")
         assertEquals("“Mine” updated", undo.message)
 
         vm.undoQuickSave(undo.seq)
-        VmHarness.idle()
+        VmHarness.settleCup(vm)
         assertEquals(custom.dose, vm.customs().single().dose, "the previous body")
-        assertEquals(dose, vm.ui.value.brewParams?.dose, "and the dial as it was")
+        assertEquals(dose.toFloat(), vm.ui.value.resolvedCup?.dose?.value, "and the dial as it was")
+        assertTrue(vm.ui.value.hasCupChanges(), "this cup is back")
         assertNull(vm.ui.value.quickSaveUndo)
     }
 
@@ -249,7 +250,8 @@ class SaveBoundariesVmTest {
         vm.undoQuickSave(undo.seq); VmHarness.idle()
         assertEquals(pinned, vm.customs().single().pinned, "Undo must not revert the later pin")
         assertTrue("“Mine” changed since; not undone" in vm.messages(), "${vm.messages()}")
-        assertNull(vm.ui.value.brewParams, "no dial back without its profile body")
+        VmHarness.settleCup(vm)
+        assertFalse(vm.ui.value.hasCupChanges(), "no dial back without its profile body")
     }
 
     /** PLAN follow-up 3: a newer Save retires the older Save's Undo, even one
@@ -259,7 +261,8 @@ class SaveBoundariesVmTest {
         val vm = vmWith()
         activeCustom(vm)
         val dose = dialDose(vm)
-        vm.quickSave(); VmHarness.idle()
+        // The Save ends this cup in the core (#662): let it settle first.
+        vm.quickSave(); VmHarness.settleCup(vm)
         val first = assertNotNull(vm.ui.value.quickSaveUndo, "the first Save offers Undo")
         // Then a grind-only Save: no Undo of its own.
         vm.setQcGrind(6f); VmHarness.idle()

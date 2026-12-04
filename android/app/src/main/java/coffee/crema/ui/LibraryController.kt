@@ -117,8 +117,10 @@ import coffee.crema.visualizer.storedShotFromBackupJson
 import coffee.crema.visualizer.wireShotJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -204,10 +206,15 @@ class LibraryController(
     /** Push the active profile on screen to the core again (its bytes changed
      *  in place without a load); the core's profile sync waits for Idle. */
     private val pushActiveProfile: () -> Unit,
-    /** The VM's resetBrewParams — relay-aware; clears the QC override. */
-    private val resetBrewParams: () -> Unit,
-    /** The VM's quickAdjustBrew: put a Quick-Controls override back (a Save's Undo). */
-    private val restoreBrewParams: (BrewParams) -> Unit = {},
+    /** A Save wrote this cup to the profile in [String] (its JSON): the core
+     *  ends the cup and takes that profile in one step (#662). */
+    private val cupSaved: (String?) -> Unit = {},
+    /** This cup as the core holds it now, after any queued cup change (the
+     *  device holding the machine; `null` on a remote): what Save writes. */
+    private val resolvedCupNow: () -> coffee.crema.core.ResolvedCup? = { null },
+    /** Restore what the last cup end cleared (a Save's Undo), with the
+     *  profile body it put back. */
+    private val undoCupEnd: (String?) -> Unit = {},
     /** The active profile was cleared (its profile deleted or hidden): persist
      *  the selection and push the stop targets and the desired profile, as a
      *  pick would. */
@@ -264,19 +271,10 @@ class LibraryController(
     private val backupStamps = BackupStamps(app)
 
     init {
-        scope.launch {
-            val stored = deletedShotStore.load()
-            val folded = synchronized(ledgerLock) {
-                var ledger = stored
-                for ((shots, at) in ledgerPending) ledger = coffee.crema.history.recordDeletedShots(ledger, shots, at)
-                val any = ledgerPending.isNotEmpty()
-                ledgerPending.clear()
-                deletedShots = ledger
-                ledgerLoaded = true
-                any
-            }
-            if (folded) saveDeletedShots()
-            deletedShotsLoaded.complete(Unit)
+        // A delete held for the load is folded in and saved even if the
+        // ViewModel ends meanwhile (#754): its row's delete still lands.
+        scope.launch(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) { loadDeletedShots() }
         }
         scope.launch {
             val file = backupStamps.fileBackupAtMs
@@ -870,7 +868,12 @@ class LibraryController(
     /** [raw] with its top-level brew temp derived from its first step by the
      *  core, so the cards, the dial and the editor show the same number; a
      *  profile the core can't read is kept as it is. */
-    private fun derivedBrewTemp(raw: String): String = runCatching { withDerivedBrewTemp(raw) }.getOrDefault(raw)
+    /** [raw] with its brew temp derived from the first step, and a ratio
+     *  profile's grams kept equal to dose × ratio (#662): every save and load
+     *  goes through it, so a stored `yieldOut` never goes stale. */
+    private fun derivedBrewTemp(raw: String): String = runCatching {
+        coffee.crema.core.withRatioYieldJson(withDerivedBrewTemp(raw))
+    }.getOrDefault(raw)
 
     /**
      * The editor's segments after its Brew temp field moved to [target]: the
@@ -987,8 +990,6 @@ class LibraryController(
         val wrote: coffee.crema.core.QuickSaveUndo,
         /** The profile's body before the Save. */
         val previousJson: String,
-        /** The Quick-Controls override the Save folded into the profile. */
-        val previousBrew: BrewParams?,
     )
 
     private var quickSaveUndo: QuickSaveUndo? = null
@@ -1010,7 +1011,9 @@ class LibraryController(
     fun quickSave(copyName: String? = null, asNew: Boolean = false, now: Long = System.currentTimeMillis()): CommandOutcome {
         // The selections and dials on screen: on the hub (where a remote's Save
         // lands too, review F8) they are its own; a remote sends Save there.
-        val s = effectiveState()
+        // This cup as the core holds it now, so a Save right after a tap
+        // writes the tap (#751 review).
+        val s = effectiveState().let { st -> resolvedCupNow()?.let { st.copy(resolvedCup = it) } ?: st }
         val plan = s.quickSavePlan()
         if (!plan.enabled) return CommandOutcome.Refused("Nothing to save")
         val copying = plan.writesRecipe && (asNew || plan.profileWrite == coffee.crema.core.QuickSaveProfileWrite.Copy)
@@ -1025,7 +1028,8 @@ class LibraryController(
             // The dial baked in by the core exactly as a shot runs it: brew temp
             // shifts every segment, pre-infusion rescales the leading segments,
             // dose / yield replace (id / name / everything else preserved).
-            val effective = runCatching { effectiveCremaProfile(base, s.brewParams.overridesJson(json)) }.getOrElse {
+            val cup = json.encodeToString(coffee.crema.core.CupChanges.serializer(), s.cupChanges())
+            val effective = runCatching { effectiveCremaProfile(base, cup) }.getOrElse {
                 appendLog("Save profile failed: ${it.message}")
                 return CommandOutcome.Refused("Save failed")
             }
@@ -1052,21 +1056,29 @@ class LibraryController(
                 // profile (a shot, its start or a guided brew: §4, #611). The
                 // core's plan decides; held back, the message offers Load now.
                 val copyId = profileIdOf(written, json)
-                if (plan.activateCopy) copyId?.let { setActiveProfile(it) } else heldCopy = copyId
+                if (plan.activateCopy) {
+                    // The copy holds this cup's values: the core ends the cup
+                    // and takes the copy in one step, before the pick.
+                    cupSaved(written)
+                    copyId?.let { setActiveProfile(it) }
+                } else {
+                    heldCopy = copyId
+                }
                 parts += "Saved “$name”"
             } else {
                 customProfilesJson = customProfilesJson.map { if (profileIdOf(it, json) == id) written else it }
                 refreshProfiles()
                 persistCustomProfiles()
-                // The values live in the profile now.
-                resetBrewParams()
+                // The values live in the profile now: the core ends this cup and
+                // takes the profile as written in one step (no target moves).
+                cupSaved(written)
                 parts += "“${plan.profileName}” updated"
                 val wrote = coffee.crema.core.QuickSaveUndo(
                     profileId = id,
                     profileName = plan.profileName.orEmpty(),
                     writtenProfile = json.parseToJsonElement(written),
                 )
-                undo = QuickSaveUndo(++quickSaveSeq, wrote, base, s.brewParams)
+                undo = QuickSaveUndo(++quickSaveSeq, wrote, base)
             }
         }
         val grind = plan.grind
@@ -1164,8 +1176,9 @@ class LibraryController(
             customProfilesJson = customProfilesJson.map { if (profileIdOf(it, json) == profileId) u.previousJson else it }
             refreshProfiles()
             persistCustomProfiles()
-            val st = uiState()
-            if (st.activeProfileId == profileId && st.brewParams == null) u.previousBrew?.let(restoreBrewParams)
+            // This cup comes back unless a value moved since (the core closes
+            // its Undo window on any new change).
+            if (uiState().activeProfileId == profileId) undoCupEnd(u.previousJson)
         }
         // A bag that had no rows before the Save goes back to none, not []: the
         // core's restore carries it (`grindsWereNone`, #44), so no guard here.
@@ -2405,18 +2418,35 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     internal var backupShotJson: (StoredShot) -> String = { coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
 
-    /** Remove a stored shot from the local history. Persisted. */
-    fun deleteShot(id: String) {
+    /** Test seam: runs between a delete's history save and the row's delete (#754). */
+    @androidx.annotation.VisibleForTesting
+    internal var deleteSavedForTest: suspend () -> Unit = {}
+
+    /**
+     * Remove a stored shot from the local history. Persisted: the returned job
+     * completes once the ledger and the row's delete are on disk.
+     */
+    fun deleteShot(id: String): Job {
         // Its import key goes on the deleted-shots ledger first (#723), so a
         // re-import of the same archive can't bring it back.
-        findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
+        val ledgerSaved = findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
         // Gone from every reader at once.
         historyStore.forget(listOf(id))
         // The one way a row leaves the store: named (#310 P3a). The legacy
-        // backend's list save goes first, so its series go only after.
-        scope.launch {
-            persistHistory()
-            historyStore.delete(listOf(id))
+        // backend's list save goes first, so its series go only after. The
+        // row is already gone from memory, so the delete must reach the disk
+        // even if the ViewModel ends meanwhile (the user leaves right after):
+        // started whatever the scope's state, and not cancelled by it, or the
+        // row comes back at the next launch (#754).
+        return scope.launch(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                persistHistory()
+                deleteSavedForTest()
+                // The ledger reaches the disk before the row leaves it: a
+                // crash between the two then still keeps a re-import out.
+                ledgerSaved?.join()
+                historyStore.delete(listOf(id))
+            }
         }
     }
 
@@ -2424,7 +2454,7 @@ class LibraryController(
      * Add [shots] to the deleted-shots ledger (#723) now, before their rows
      * go, then persist it. Before the first load they wait in [ledgerPending].
      */
-    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>) {
+    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>): Job? {
         val at = System.currentTimeMillis()
         val loaded = synchronized(ledgerLock) {
             if (ledgerLoaded) {
@@ -2434,7 +2464,24 @@ class LibraryController(
             }
             ledgerLoaded
         }
-        if (loaded) scope.launch { saveDeletedShots() }
+        // Started whatever the scope's state, like the row's delete (#754).
+        return if (loaded) scope.launch(start = CoroutineStart.ATOMIC) { withContext(NonCancellable) { saveDeletedShots() } } else null
+    }
+
+    /** Load the ledger, fold in the deletes made before it, and save those. */
+    private suspend fun loadDeletedShots() {
+        val stored = deletedShotStore.load()
+        val folded = synchronized(ledgerLock) {
+            var ledger = stored
+            for ((shots, at) in ledgerPending) ledger = coffee.crema.history.recordDeletedShots(ledger, shots, at)
+            val any = ledgerPending.isNotEmpty()
+            ledgerPending.clear()
+            deletedShots = ledger
+            ledgerLoaded = true
+            any
+        }
+        if (folded) saveDeletedShots()
+        deletedShotsLoaded.complete(Unit)
     }
 
     /** Write the ledger as it stands when the write runs. */

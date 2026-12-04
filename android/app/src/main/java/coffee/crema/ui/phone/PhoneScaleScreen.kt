@@ -63,8 +63,8 @@ fun PhoneScaleScreen(
     val connected = ui.scaleState == ScaleBleManager.State.READY
     val caps = if (connected) ui.scaleCapabilities else null
     val activeProfile = ui.activeProfile()
-    // Dose target = the QC override when set, else the active profile's dose.
-    val target = effectiveBrew(ui.brewParams, activeProfile).dose
+    // Dose target = the next cup's dose as the core resolves it (#639, #662).
+    val target = ui.effectiveBrew().dose
 
     // Tare flashes the readout copper for ~500ms.
     var pulse by remember { mutableStateOf(false) }
@@ -247,19 +247,10 @@ private fun ConnectedBody(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Nudges the next shot's dose target by +0.5 g (a transient
-                // Quick-Controls override, not a profile edit) — same seam QC uses.
+                // Nudges this cup's dose by +0.5 g through the same setter
+                // Quick Controls uses (#662): one value, not a profile edit.
                 TextButton(enabled = ui.gate(Setting.BREW_PARAMS).editable, onClick = {
-                    val active = ui.activeProfile()
-                    val base = effectiveBrew(ui.brewParams, active)
-                    val dose = base.dose + 0.5
-                    // Yield's last-ditch default tracks the *bumped* dose (dose * 2),
-                    // whereas effectiveBrew's tracks the base dose — so compute it here.
-                    val yieldOut = ui.brewParams?.yieldOut ?: active?.yieldOut?.toDouble() ?: (dose * 2)
-                    // The live override, else the profile's own as the core
-                    // anchors it (its first step) — never a model default.
-                    val temp = ui.brewParams?.brewTemp ?: vm.brewDial()?.anchor ?: base.brewTemp
-                    vm.quickAdjustBrew(dose, yieldOut, temp, ui.brewParams?.preinf)
+                    vm.setCupValue(coffee.crema.core.CupField.Dose, ui.effectiveBrew().dose + 0.5)
                 }) {
                     PhIcon("plus", sizeDp = 16); Spacer(Modifier.width(4.dp)); Text("Add 0.5 g")
                 }

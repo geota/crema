@@ -1,16 +1,15 @@
 /**
  * The shot start uploads the dialled profile (F6 validation): a real wasm core
  * in a real `CremaApp` with a runtime, the DE1's GATT write replaced. A start
- * with Quick Controls overrides must put them in the frames it uploads, and
- * what the core then holds as pushed is those bytes' fingerprint. A shell that
- * drops the overrides at start fails here. The dial's own push (F7) is
- * checked too: debounced, it puts the overridden profile on the DE1 so a
- * group-head start runs it.
+ * with this cup's changes (#662, the core's own cup) must put them in the
+ * frames it uploads, and what the core then holds as pushed is those bytes'
+ * fingerprint. The dial's own push (F7) is checked too: debounced, it puts
+ * the changed profile on the DE1 so a group-head start runs it.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Effect, Layer, ManagedRuntime } from 'effect';
-import type { CoreOutput } from '#lib/core/crema-core.js';
+import { CupField, type CoreOutput } from '#lib/core/crema-core.js';
 import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 
 const IDLE = 2;
@@ -74,7 +73,9 @@ describe('the shot start uploads the dialled profile', () => {
 		const runtime = ManagedRuntime.make(layer);
 		const core = await loadCore();
 		core.reset();
-		await core.setDesiredProfile(null, {}, 0);
+		await core.setDesiredProfile(null, 0);
+		// A reset keeps this cup (#662): start each test with none.
+		await core.loadCupJson(null, 0);
 		const app = new CremaApp(core, runtime as never);
 		const internals = app as unknown as {
 			de1: { callbacks: { onState(s: string): void } };
@@ -100,7 +101,11 @@ describe('the shot start uploads the dialled profile', () => {
 
 		const anchor = brewTempRange(profile).anchor;
 		const qc = { brewTemp: anchor + 2 };
-		void app.startShot(qc);
+		// The active profile is the desired one (the boot push does it), and
+		// this cup is set on it.
+		await app.setDesiredProfile(profile);
+		await app.setCupValue(CupField.BrewTemp, anchor + 2);
+		void app.startShot();
 		await vi.advanceTimersByTimeAsync(1_000);
 
 		// ShotFrame byte 3: the temperature in half degrees. Frame 0 is the
@@ -134,7 +139,7 @@ describe('a failed start leaves no dial snapshot behind', () => {
 			stopOnWeight: true,
 			autoTare: true
 		});
-		await expect(app.startShot({ brewTemp: 95 })).rejects.toThrow();
+		await expect(app.startShot()).rejects.toThrow();
 		expect((app as unknown as { brewParamsAtShotStart: unknown }).brewParamsAtShotStart).toBeNull();
 	});
 });
@@ -158,7 +163,9 @@ describe('the dial is part of the desired profile (F7, validation P2)', () => {
 		);
 		const core = await loadCore();
 		core.reset();
-		await core.setDesiredProfile(null, {}, 0);
+		await core.setDesiredProfile(null, 0);
+		// A reset keeps this cup (#662): start each test with none.
+		await core.loadCupJson(null, 0);
 		const app = new CremaApp(core, null);
 		const internals = app as unknown as {
 			de1: { callbacks: { onState(s: string): void } };
@@ -184,10 +191,10 @@ describe('the dial is part of the desired profile (F7, validation P2)', () => {
 
 		// The dial moves +2 °C (several steps): nothing goes out while it moves.
 		const anchor = brewTempRange(profile).anchor;
-		app.setBrewOverrides(profile, { brewTemp: anchor + 1 });
+		await app.setCupValue(CupField.BrewTemp, anchor + 1);
 		await vi.advanceTimersByTimeAsync(200);
 		const qc = { brewTemp: anchor + 2 };
-		app.setBrewOverrides(profile, qc);
+		await app.setCupValue(CupField.BrewTemp, anchor + 2);
 		await vi.advanceTimersByTimeAsync(400);
 		expect(frames, "the core's settle: nothing before the dial rests 0.5 s").toEqual([]);
 		await vi.advanceTimersByTimeAsync(200);
@@ -203,14 +210,15 @@ describe('the dial is part of the desired profile (F7, validation P2)', () => {
 		await vi.advanceTimersByTimeAsync(10);
 		expect(frames).toEqual([]);
 		expect((await core.profileSyncStatus()).desired).toBe(profileFingerprint(profile, qc));
-		// No Brew screen was involved: the overrides live at app level.
-		expect(app.brewOverridesFor(profile)).toEqual(qc);
+		// No Brew screen was involved: this cup lives in the core.
+		expect(app.resolvedCup?.brewTemp.value).toBe(anchor + 2);
+		expect(app.resolvedCup?.brewTemp.from).toBe('cup');
 
-		// Another profile becomes active: the dial goes, and it stays gone
-		// when the first profile comes back.
+		// Another profile becomes active: this cup ends, and it stays ended
+		// when the first profile comes back (Undo is how it returns).
 		const other = profiles.all.find((p) => p.id !== profile.id && p.segments.length <= 20)!;
 		await app.setDesiredProfile(other);
-		expect(app.brewOverridesFor(profile)).toEqual({});
+		expect(app.resolvedCup?.brewTemp.from).toBe('profile');
 		await app.setDesiredProfile(profile);
 		expect((await core.profileSyncStatus()).desired).toBe(profileFingerprint(profile, {}));
 	});
@@ -227,7 +235,9 @@ describe('a group-head shot records the dial (F7 validation P2)', () => {
 		const { getSettingsStore } = await import('#lib/settings/index.js');
 		const core = await loadCore();
 		core.reset();
-		await core.setDesiredProfile(null, {}, 0);
+		await core.setDesiredProfile(null, 0);
+		// A reset keeps this cup (#662): start each test with none.
+		await core.loadCupJson(null, 0);
 		const app = new CremaApp(core, null);
 		const internals = app as unknown as { applyCoreOutput(o: CoreOutput): void };
 		const profiles = getProfileStore();
@@ -247,8 +257,9 @@ describe('a group-head shot records the dial (F7 validation P2)', () => {
 		// The dial moves, rests, and goes to the core; no Coffee tap follows.
 		const anchor = brewTempRange(profile).anchor;
 		const preinf = preinfusionDial(profile).seconds + 2;
-		const qc = { brewTemp: anchor + 2, preinf, yield: profile.yieldOut + 4 };
-		app.setBrewOverrides(profile, qc);
+		await app.setCupValue(CupField.BrewTemp, anchor + 2);
+		await app.setCupValue(CupField.Preinf, preinf);
+		await app.setCupValue(CupField.Yield, profile.yieldOut + 4);
 		await vi.advanceTimersByTimeAsync(600);
 
 		// The shot starts at the group head.

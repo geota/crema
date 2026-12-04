@@ -205,10 +205,10 @@ fn quick_save() {
 
 #[test]
 fn brew_override() {
-    let brew = |dose, yield_out, brew_temp, preinf| C::AdjustBrew {
-        dose,
-        yield_out,
-        brew_temp,
+    let brew = |dose: f64, yield_out: f64, brew_temp: f64, preinf| C::AdjustBrew {
+        dose: Some(dose),
+        yield_out: Some(yield_out),
+        brew_temp: Some(brew_temp),
         preinf,
     };
     assert_eq!(
@@ -235,6 +235,25 @@ fn brew_override() {
         encode_command(&brew(18.0, 36.0, 93.0, None)),
         w("quickAdjustBrew", "18.0,36.0,93.0,")
     );
+    // One value alone (#662): the rest are left as they are on the hub.
+    let dose_only = C::AdjustBrew {
+        dose: Some(18.5),
+        yield_out: None,
+        brew_temp: None,
+        preinf: None,
+    };
+    assert_eq!(ok("quickAdjustBrew", "18.5,,,"), dose_only);
+    assert_eq!(ok("quickAdjustBrew", "18.5,,"), dose_only);
+    assert_eq!(encode_command(&dose_only), w("quickAdjustBrew", "18.5,,,"));
+    assert_eq!(
+        ok("quickAdjustBrew", ",,94.0,"),
+        C::AdjustBrew {
+            dose: None,
+            yield_out: None,
+            brew_temp: Some(94.0),
+            preinf: None
+        }
+    );
     let shape = "quickAdjustBrew needs dose,yield,temp[,preinf]";
     for bad in [
         "18.0,36.0",
@@ -242,6 +261,8 @@ fn brew_override() {
         "18,36,93,abc",
         "18,36,inf,",
         "",
+        ",,,",
+        ",,",
     ] {
         assert_eq!(refused("quickAdjustBrew", bad), shape, "{bad}");
     }
@@ -285,10 +306,28 @@ fn flags_ids_and_no_argument_verbs() {
     assert_eq!(refused("setActiveProfile", "a\nb"), "malformed id");
     assert_eq!(ok("setActiveBean", ""), C::SetActiveBean { id: None });
     assert_eq!(refused("setActiveBean", "a\u{0}b"), "malformed id");
-    for v in ["startShot", "cancelMaintenance", "tareScale", "resetBrew"] {
+    for v in ["startShot", "cancelMaintenance", "tareScale"] {
         ok(v, "");
         assert_eq!(refused(v, "x"), format!("{v} takes no arguments"));
     }
+    // Reset all of this cup, or clear one value (#662: a remote's ↺).
+    assert_eq!(ok("resetBrew", ""), C::ResetBrew { field: None });
+    assert_eq!(
+        ok("resetBrew", "yield"),
+        C::ResetBrew {
+            field: Some(de1_domain::CupField::Yield)
+        }
+    );
+    assert_eq!(
+        encode_command(&C::ResetBrew {
+            field: Some(de1_domain::CupField::BrewTemp)
+        }),
+        w("resetBrew", "brewTemp")
+    );
+    assert_eq!(
+        refused("resetBrew", "x"),
+        "resetBrew takes nothing or a cup value"
+    );
 }
 
 #[test]

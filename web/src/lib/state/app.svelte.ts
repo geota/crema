@@ -28,8 +28,11 @@ import {
 } from '#lib/core/index.js';
 import { FollowStatus, MachineState, MmrRegister, WriteTarget } from '#lib/core/crema-core.js';
 import type {
+	BrewDefaults,
 	BrewRecipe,
 	ButtonMapEntry,
+	CupField,
+	ResolvedCup,
 	GrindSession,
 	MachineSchedule,
 	MaintenanceFailure,
@@ -65,14 +68,14 @@ import {
 	getProfileStore,
 	effectiveCremaProfile,
 	preinfusionSeconds,
-	type CremaProfile,
-	type ProfileFingerprintOverrides
+	type CremaProfile
 } from '#lib/profiles/index.js';
 import { writeJson } from '#lib/utils/storage.js';
 import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
 import { SAW_MODEL_KEY, seedSawModel } from './saw-model-store';
 import { saveWarmupModel, seedWarmupModel } from './warmup-model-store';
+import { saveCup, seedCup } from './cup-store';
 import { becameReady, playReadyChime, readyTitle } from '#lib/brew/time-to-ready.js';
 import {
 	reseedFlowCalibrationAfterReset,
@@ -295,12 +298,6 @@ function toCoreShotBean(snap: HistoryShotBean): CoreShotBean {
 	};
 }
 
-/** Two override sets with the same values (absent = absent). */
-function sameOverrides(a: ProfileFingerprintOverrides, b: ProfileFingerprintOverrides): boolean {
-	return (
-		a.dose === b.dose && a.yield === b.yield && a.brewTemp === b.brewTemp && a.preinf === b.preinf
-	);
-}
 
 /**
  * The replay-specific helpers — `composeReplayStartMessage`,
@@ -1011,6 +1008,19 @@ export class CremaApp {
 					.then((blob) => writeJson(SAW_MODEL_KEY, blob))
 					.catch(() => undefined);
 			}
+			if (
+				(event.type === 'CupChanged' || event.type === 'CupEnded') &&
+				this.replayFiber === null
+			) {
+				// This cup changed (#662): save it, and read the next cup again.
+				if (event.type === 'CupChanged') {
+					void this.core
+						.cupJson()
+						.then(saveCup)
+						.catch(() => undefined);
+				}
+				void this.refreshCup();
+			}
 			if (event.type === 'WarmupModelChanged' && this.replayFiber === null) {
 				// A warm-up was learned (#671): save the blob, device-local.
 				void this.core
@@ -1294,18 +1304,17 @@ export class CremaApp {
 
 	/**
 	 * The shot-start snapshot for a shot the app did not start (the group
-	 * head): `profile` with the overrides last given to the core as its
-	 * desired profile — what the DE1 runs — or, before any, the live dial.
+	 * head): the next cup as the core resolves it (#662) — what the DE1 was
+	 * given — or, before the first read, `profile` bare.
 	 */
 	private pushedBrewParams(profile: CremaProfile): ShotStartBrewParams {
-		const desired = this.#desiredOverrides;
-		const qc = desired?.profileId === profile.id ? desired.qc : this.brewOverridesFor(profile);
-		const run = effectiveCremaProfile(profile, qc);
+		const cup = this.resolvedCup;
+		const run = cup ? null : effectiveCremaProfile(profile, {});
 		const settings = getSettingsStore().current;
 		return {
-			yieldTarget: run.yieldOut,
-			brewTemp: run.brewTemp,
-			preinfuseTarget: preinfusionSeconds(run),
+			yieldTarget: cup ? cup.yieldG.value : (run?.yieldOut ?? profile.yieldOut),
+			brewTemp: cup ? cup.brewTemp.value : (run?.brewTemp ?? profile.brewTemp),
+			preinfuseTarget: cup ? cup.preinf.value : preinfusionSeconds(run ?? profile),
 			stopOnWeight: settings.stopOnWeight,
 			autoTare: settings.autoTareOnShotStart
 		};
@@ -1418,6 +1427,11 @@ export class CremaApp {
 				await this.scale.writeScale(data);
 				break;
 			}
+			case 'WriteDoseScale':
+				// The dose scale (#664) has no web manager until #666: nothing
+				// connects one, so the core never writes it.
+				this.state.log('Dose scale write with no dose scale manager (#666)');
+				break;
 			case 'WriteGrinder':
 				// The connect program writes the handshake itself; anything else
 				// the core sends goes to the grinder in order.
@@ -1997,67 +2011,99 @@ export class CremaApp {
 	}
 
 	/**
-	 * The live Quick Controls overrides and the profile they were dialled on —
-	 * app-level state, the one source of truth whichever screen is showing:
-	 * the Brew dashboard's dial reads them when it mounts and writes them as it
-	 * moves. They are part of what the DE1 should hold, so a group-head start
-	 * runs the dialled profile. Not persisted (like Android's `brewParams`): a
-	 * restart starts with none. A profile change clears them.
+	 * The next cup as the core resolves it (#659, #662): dose, yield, brew
+	 * temperature and pre-infusion, each with its source. The one thing Brew
+	 * shows; edits go to the core's cup setters below, one value at a time.
+	 * `null` until the first read.
 	 */
-	#brewOverrides = $state.raw<{ profileId: string; qc: ProfileFingerprintOverrides } | null>(
-		null
-	);
+	resolvedCup = $state.raw<ResolvedCup | null>(null);
 
-	/** The profile and overrides last given to the core as its desired profile. */
-	#desiredOverrides: { profileId: string; qc: ProfileFingerprintOverrides } | null = null;
 	/** A capture replay owns the core's shot selections (from start to its end). */
 	#replaying = false;
 
-	/**
-	 * Set the live overrides for `profile` (the dial moved). They become the
-	 * core's desired profile at once; the core waits for the dial to rest
-	 * (de1app's 0.5 s) before it uploads, on a `WakeAt` deadline, so stepping
-	 * the dial uploads once, not per step. A repeat of the current overrides
-	 * changes nothing.
-	 */
-	setBrewOverrides(profile: CremaProfile, qc: ProfileFingerprintOverrides): void {
-		const cur = this.#brewOverrides;
-		if (cur?.profileId === profile.id && sameOverrides(cur.qc, qc)) return;
-		this.#brewOverrides = { profileId: profile.id, qc };
-		void this.setDesiredProfile(profile, qc);
+	/** Settings › Brew defaults, as the core's `BrewDefaults`: the level under a profile. */
+	private brewDefaults(): BrewDefaults {
+		const s = getSettingsStore().current;
+		return {
+			doseG: s.defaultDoseG,
+			ratio: s.defaultRatio,
+			brewTempC: s.defaultBrewTempC,
+			preinfusionS: s.defaultPreinfusionS
+		};
+	}
+
+	/** Seed this cup from its saved blob at boot, then read the next cup. */
+	async seedCup(): Promise<void> {
+		this.applyCoreOutput(await seedCup(this.core, performance.now()));
+		await this.refreshCup();
+	}
+
+	/** Read the next cup from the core again. */
+	async refreshCup(): Promise<void> {
+		try {
+			this.resolvedCup = await this.core.resolvedCup(this.brewDefaults());
+		} catch {
+			// A core that can't answer keeps the last read.
+		}
 	}
 
 	/**
-	 * The live overrides dialled on `profile`, or none — what the dial shows
-	 * when it mounts, and what goes with that profile to the DE1. Reactive.
+	 * Set (`value`) or clear (`null`, ↺) one of this cup's values: the core
+	 * normalises it against the profile, the desired profile and the stop
+	 * targets follow, and `CupChanged` saves the cup.
 	 */
-	brewOverridesFor(profile: CremaProfile | null): ProfileFingerprintOverrides {
-		const cur = this.#brewOverrides;
-		return profile !== null && cur?.profileId === profile.id ? cur.qc : {};
+	async setCupValue(field: CupField, value: number | null): Promise<void> {
+		this.applyCoreOutput(
+			await this.core.setCupValue(field, value, performance.now(), Date.now())
+		);
+		await this.refreshCup();
+		await this.refreshStopTargets();
+	}
+
+	/** Reset all of this cup's changes (with Undo through {@link undoCupEnd}). */
+	async resetCup(): Promise<void> {
+		this.applyCoreOutput(await this.core.resetCup(performance.now()));
+		await this.refreshCup();
+		await this.refreshStopTargets();
+	}
+
+	/** Restore what the last cup end cleared. */
+	async undoCupEnd(restored?: CremaProfile | null): Promise<void> {
+		// A Save's Undo puts the profile body back first, so the restored cup
+		// isn't judged against the body the Save wrote.
+		if (restored !== undefined) {
+			this.applyCoreOutput((await this.core.setDesiredProfile(restored, performance.now())).output);
+		}
+		this.applyCoreOutput(await this.core.undoCupEnd(performance.now()));
+		await this.refreshCup();
+		await this.refreshStopTargets();
+	}
+
+	/**
+	 * A Save wrote this cup's changes to `saved` (the profile as written):
+	 * the core ends the cup and makes `saved` the desired profile in one step,
+	 * so no target moves in between.
+	 */
+	async cupSaved(saved: CremaProfile | null): Promise<void> {
+		this.applyCoreOutput(await this.core.cupSaved(saved, performance.now()));
+		await this.refreshCup();
+		await this.refreshStopTargets();
 	}
 
 	/**
 	 * Tell the core which profile the DE1 should hold: the library `profile`
-	 * (`null` = none active) with the Quick Controls overrides `qc` — by
-	 * default the live ones dialled on that profile, so activation, edits and
-	 * the boot push the overridden profile, never a bare one over a dial. The
-	 * core's profile sync uploads it (the shell's only way to put a profile on
-	 * the DE1) — on every connect, on a change, coalesced while an upload
-	 * runs, retried with backoff, never while the machine is busy. The core
-	 * ignores a repeat. Any upload it starts is applied like every other
-	 * output. Returns the sync's status.
+	 * (`null` = none active), run with this cup's changes, which the core
+	 * keeps (a different profile ends them, with Undo). The core's profile
+	 * sync uploads it (the shell's only way to put a profile on the DE1) — on
+	 * every connect, on a change, coalesced while an upload runs, retried with
+	 * backoff, never while the machine is busy. The core ignores a repeat. Any
+	 * upload it starts is applied like every other output. Returns the sync's
+	 * status.
 	 */
-	async setDesiredProfile(
-		profile: CremaProfile | null,
-		qc: ProfileFingerprintOverrides = this.brewOverridesFor(profile)
-	): Promise<ProfileSyncStatus> {
-		// Another profile (or none) is active: the old dial no longer applies.
-		if (this.#brewOverrides !== null && this.#brewOverrides.profileId !== profile?.id) {
-			this.#brewOverrides = null;
-		}
-		this.#desiredOverrides = profile === null ? null : { profileId: profile.id, qc };
-		const { output, status } = await this.core.setDesiredProfile(profile, qc, performance.now());
+	async setDesiredProfile(profile: CremaProfile | null): Promise<ProfileSyncStatus> {
+		const { output, status } = await this.core.setDesiredProfile(profile, performance.now());
 		this.applyCoreOutput(output);
+		await this.refreshCup();
 		// The stop targets and the dot come from the desired profile (§3.10).
 		await this.refreshStopTargets();
 		return status;
@@ -2888,7 +2934,7 @@ export class CremaApp {
 	 * @param qc Per-shot Quick Controls overrides — the live
 	 *   `BrewParamState.current` fields. Defaults to none (the profile bare).
 	 */
-	async startShot(qc: ProfileFingerprintOverrides = {}): Promise<void> {
+	async startShot(): Promise<void> {
 		const requests = this.#machineRequests;
 		const profiles = getProfileStore();
 		await profiles.ensureLoaded();
@@ -2901,9 +2947,8 @@ export class CremaApp {
 			this.brewParamsAtShotStart = null;
 			throw new NoActiveProfileError();
 		}
-		this.#desiredOverrides = { profileId: profile.id, qc };
 		await this.pushStartSettings();
-		const result = await this.core.startShot(profile, qc, performance.now());
+		const result = await this.core.startShot(profile, performance.now());
 		const ended = result.accepted
 			? new Promise<void>((resolve, reject) => {
 					this.#startWaiter = { resolve, reject };
@@ -3226,6 +3271,8 @@ export async function createCremaApp(runtime: AppRuntime | null = null): Promise
 		.catch(() => undefined);
 	// The learned warm-ups (#671, time to ready); device-local.
 	void seedWarmupModel(core).catch(() => undefined);
+	// This cup (#662): persisted until it ends, device-local.
+	void app.seedCup().catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns
 	// the decision; the shell feeds it the setting, DOM activity (pointer,
 	// keyboard, the tab turning visible), the link state and a 30 s tick

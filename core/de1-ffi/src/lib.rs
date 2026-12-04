@@ -114,6 +114,15 @@ pub enum NotificationSource {
     /// The connected grinder's notify characteristic — mirrors
     /// `de1_app::Source::GrinderNotify`.
     GrinderNotify,
+    /// The dose scale's weight notification — mirrors
+    /// `de1_app::Source::DoseScaleWeight` (#664).
+    DoseScaleWeight,
+    /// The dose scale's command notification — mirrors
+    /// `de1_app::Source::DoseScaleCommand`.
+    DoseScaleCommand,
+    /// The dose scale's button characteristic — mirrors
+    /// `de1_app::Source::DoseScaleButton`.
+    DoseScaleButton,
 }
 
 impl From<NotificationSource> for Source {
@@ -133,6 +142,9 @@ impl From<NotificationSource> for Source {
             NotificationSource::De1HeaderAck => Source::De1HeaderAck,
             NotificationSource::ScaleButton => Source::ScaleButton,
             NotificationSource::GrinderNotify => Source::GrinderNotify,
+            NotificationSource::DoseScaleWeight => Source::DoseScaleWeight,
+            NotificationSource::DoseScaleCommand => Source::DoseScaleCommand,
+            NotificationSource::DoseScaleButton => Source::DoseScaleButton,
         }
     }
 }
@@ -467,6 +479,18 @@ pub fn roaster_tombstone_json(
 #[uniffi::export]
 pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::blank_bean_json(&input_json).map_err(CremaError::from)
+}
+
+/// A profile with `yieldOut` kept equal to dose × ratio in ratio mode (#662):
+/// every profile is saved through it, so a ratio profile's grams never go
+/// stale.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn with_ratio_yield_json(profile_json: String) -> Result<String, CremaError> {
+    de1_domain::with_ratio_yield_json(&profile_json).map_err(CremaError::from)
 }
 
 /// The next cup's shot values with their sources (#659, `resolve_cup`): a
@@ -1140,6 +1164,34 @@ pub fn new_bag_grind_row_json(input_json: String) -> Result<String, CremaError> 
 #[uniffi::export]
 pub fn resolve_yield_g_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::resolve_yield_g_json(&input_json).map_err(crema_err)
+}
+
+/// Correct a stored shot's dose (#664): `{ shot, doseG }` in, an
+/// `EditedShotDose` JSON (`shot`, `ratio`, `ratioLabel`) out. The source
+/// becomes typed; the weighed capture, the yield and its target stay. See
+/// [`de1_domain::edit_shot_dose`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn edit_shot_dose_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::edit_shot_dose_json(&input_json).map_err(crema_err)
+}
+
+/// The actions a scale role's buttons may be set to (#664): `{ role }` in,
+/// the `ButtonAction` array out. See [`de1_domain::button_actions_for`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn button_actions_for_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::button_actions_for_json(&input_json).map_err(crema_err)
+}
+
+/// A `ScaleRole` from its JSON spelling (`"cup"`, `"dose"`).
+fn scale_role(role: &str) -> Result<de1_domain::ScaleRole, CremaError> {
+    serde_json::from_value(serde_json::Value::String(role.to_owned()))
+        .map_err(|e| crema_err(format!("scale role {role:?}: {e}")))
 }
 
 /// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
@@ -4576,6 +4628,136 @@ impl CremaBridge {
         self.core().claim_shot_grind(&shot_id);
     }
 
+    // ── The dose scale (#664) ───────────────────────────────────────────
+
+    /// Connect the dose scale: identify it into the dose slot. Its label,
+    /// or `None` for an unknown scale. See
+    /// [`de1_app::CremaCore::connect_dose_scale`].
+    pub fn connect_dose_scale(
+        &self,
+        advertised_name: String,
+        service_uuids: Vec<String>,
+    ) -> Option<String> {
+        self.core()
+            .connect_dose_scale(&advertised_name, &service_uuids)
+    }
+
+    /// The dose scale's link dropped: the follow goes `Stale`, the capture
+    /// stays. A JSON [`CoreOutput`]. See
+    /// [`de1_app::CremaCore::disconnect_dose_scale`].
+    pub fn disconnect_dose_scale(&self) -> String {
+        self.emit(self.core().disconnect_dose_scale())
+    }
+
+    /// Tare the dose scale. A JSON [`CoreOutput`].
+    pub fn tare_dose_scale(&self) -> String {
+        self.emit(self.core().tare_dose_scale())
+    }
+
+    /// The dose scale's UUIDs (a `ScaleUuids` JSON), or `None`.
+    pub fn dose_scale_uuids(&self) -> Option<String> {
+        self.core()
+            .dose_scale_uuids()
+            .and_then(|uuids| serde_json::to_string(&uuids).ok())
+    }
+
+    /// The dose scale's capabilities (a `ScaleCapabilities` JSON), or `None`.
+    pub fn dose_scale_capabilities(&self) -> Option<String> {
+        self.core()
+            .dose_scale_capabilities()
+            .and_then(|caps| serde_json::to_string(&caps).ok())
+    }
+
+    /// Beep the dose scale. A JSON [`CoreOutput`].
+    pub fn dose_scale_beep(&self) -> Result<String, CremaError> {
+        self.core().dose_scale_beep().map(json).map_err(crema_err)
+    }
+
+    /// Power the dose scale off. A JSON [`CoreOutput`].
+    pub fn power_off_dose_scale(&self) -> Result<String, CremaError> {
+        self.core()
+            .power_off_dose_scale()
+            .map(json)
+            .map_err(crema_err)
+    }
+
+    /// Keep the dose scale awake. A JSON [`CoreOutput`].
+    pub fn dose_scale_heartbeat(&self) -> Result<String, CremaError> {
+        self.core()
+            .dose_scale_heartbeat()
+            .map(json)
+            .map_err(crema_err)
+    }
+
+    /// How a dose-scale write went. A JSON [`CoreOutput`] that may carry
+    /// `DoseScaleLinkDead`.
+    pub fn on_dose_scale_write_result(&self, ok: bool) -> String {
+        self.emit(self.core().on_dose_scale_write_result(ok))
+    }
+
+    /// Pause (or resume) the dose follow for this session. A JSON
+    /// [`CoreOutput`].
+    pub fn set_dose_follow_paused(&self, paused: bool) -> String {
+        self.emit(self.core().set_dose_follow_paused(paused))
+    }
+
+    /// "Fill Brew's dose" on or off. A JSON [`CoreOutput`].
+    pub fn set_dose_fill_enabled(&self, enabled: bool) -> String {
+        self.emit(self.core().set_dose_fill_enabled(enabled))
+    }
+
+    /// The dose follow now, a `DoseFollowView` JSON.
+    pub fn dose_follow(&self) -> String {
+        serde_json::to_string(&self.core().dose_follow()).unwrap_or_default()
+    }
+
+    /// Swap the cup and dose roles: `false` while a shot runs; otherwise
+    /// both slots disconnect for the shell to reconnect.
+    pub fn swap_scale_roles(&self) -> bool {
+        self.core().swap_scale_roles()
+    }
+
+    /// The shell discarded shot `shot_id` (with `release_shot_grind`): the
+    /// dose capture it claimed is unused again. A JSON [`CoreOutput`].
+    pub fn release_shot_dose(&self, shot_id: String, now_ms: u64) -> String {
+        self.emit(self.core().release_shot_dose(&shot_id, now_ms))
+    }
+
+    /// The shell's wall clock (`wall_ms`, Unix ms) at core time `now_ms`,
+    /// for a capture's time. Call it with each tick.
+    pub fn set_wall_clock(&self, now_ms: u64, wall_ms: u64) {
+        self.core().set_wall_clock(now_ms, wall_ms);
+    }
+
+    /// A scale's beeper volume for `role` (`"cup"` / `"dose"`). A JSON
+    /// [`CoreOutput`].
+    pub fn set_scale_volume_for(&self, role: String, level: u8) -> Result<String, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.emit(self.core().set_scale_volume_for(role, level)))
+    }
+
+    /// A scale's auto-standby for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_standby_for(&self, role: String, minutes: u8) -> Result<String, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.emit(self.core().set_scale_standby_for(role, minutes)))
+    }
+
+    /// A scale's flow smoothing for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_flow_smoothing_for(
+        &self,
+        role: String,
+        enabled: bool,
+    ) -> Result<String, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.emit(self.core().set_scale_flow_smoothing_for(role, enabled)))
+    }
+
+    /// A scale's display mode for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_mode_for(&self, role: String, mode_id: u8) -> Result<String, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.emit(self.core().set_scale_mode_for(role, mode_id)))
+    }
+
     /// The last 20 completed grinds and purges, oldest first, as a
     /// `GrindSession[]` JSON. In memory only.
     pub fn recent_grinds(&self) -> String {
@@ -4709,6 +4891,23 @@ impl CremaBridge {
         self.emit(out)
     }
 
+    /// A paired remote's relayed all-fields dial (`AdjustBrew`, until #663):
+    /// set only the values that differ from the next cup as resolved here.
+    /// `dial_json` is a `CupChanges`, `defaults_json` a `BrewDefaults`.
+    /// Returns a `CoreOutput` JSON.
+    pub fn set_cup_from_dial(
+        &self,
+        dial_json: String,
+        defaults_json: String,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> String {
+        let out = self
+            .core()
+            .set_cup_from_dial_json(&dial_json, &defaults_json, now_ms, wall_ms);
+        self.emit(out)
+    }
+
     /// The dose scale weighed `g` grams for this cup (#664 calls it).
     /// Returns a `CoreOutput` JSON.
     /// `wall_ms` is the wall clock (Unix ms), persisted with the reading.
@@ -4753,6 +4952,19 @@ impl CremaBridge {
     /// until the cup ends).
     pub fn cup_json(&self) -> String {
         self.core().cup_json()
+    }
+
+    /// The next cup's values with their sources (#662), as a JSON
+    /// `ResolvedCup`, over the desired profile, this cup and the app
+    /// defaults in `defaults_json` (a `BrewDefaults`). What the shells show.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CremaError`] on malformed defaults.
+    pub fn resolved_cup_json(&self, defaults_json: String) -> Result<String, CremaError> {
+        self.core()
+            .resolved_cup_json(&defaults_json)
+            .map_err(CremaError::from)
     }
 
     /// Seed this cup from its persisted blob (`None` when nothing is
@@ -5685,15 +5897,13 @@ impl CremaBridge {
         self.core().builtin_profiles_json()
     }
 
-    /// Start an espresso shot with the library `CremaProfile` JSON and an
-    /// optional `CupChanges` JSON — the core runs the whole start (sync,
-    /// guard, pre-flush, Espresso). See
+    /// Start an espresso shot with the library `CremaProfile` JSON, run
+    /// with this cup's changes (the core's own cup, #662) — the core runs the
+    /// whole start (sync, guard, pre-flush, Espresso). See
     /// [`CremaCore::start_shot`](de1_app::CremaCore::start_shot). Returns a
     /// JSON `StartShotResult`.
-    pub fn start_shot(&self, profile_json: String, qc_json: Option<String>, now_ms: u64) -> String {
-        let mut result = self
-            .core()
-            .start_shot_json(&profile_json, qc_json.as_deref(), now_ms);
+    pub fn start_shot(&self, profile_json: String, now_ms: u64) -> String {
+        let mut result = self.core().start_shot_json(&profile_json, None, now_ms);
         if self.read_only.load(Ordering::Relaxed) {
             result.output.commands.clear();
         }
@@ -5734,25 +5944,28 @@ impl CremaBridge {
     }
 
     /// Tell the core which profile the DE1 should hold: the library
-    /// `CremaProfile` in `profile_json` (`null` = no active profile) with the
-    /// Quick Controls overrides in `qc_json` (`{dose, yield, brewTemp,
-    /// preinf}`; `null` = none). Call on every activation, edit, override
-    /// change and restore. The core's profile sync uploads it — the only way
+    /// `CremaProfile` in `profile_json` (`null` = no active profile), run with
+    /// this cup's changes. Call on every activation, edit and restore. The core's profile sync uploads it — the only way
     /// a profile reaches the DE1 (AC-F6.6) — on every connect, on a change,
     /// with retries, never while the machine is busy and never on a read-only
     /// mirror. See [`CremaCore::set_desired_profile`](de1_app::CremaCore::set_desired_profile).
     ///
     /// Returns a JSON `ProfileSyncOutput`: `output` (an upload this started,
     /// or one `DecodeError` on malformed JSON) and `status`.
+    ///
+    /// `mirror_qc_json` is only for a paired remote's read-only mirror: the
+    /// hub's cup changes it shows, until the relay carries the cup (#663).
+    /// The device holding the machine passes `None`: its own cup is the
+    /// core's (#662), set one value at a time with `set_cup_value`.
     pub fn set_desired_profile(
         &self,
         profile_json: Option<String>,
-        qc_json: Option<String>,
+        mirror_qc_json: Option<String>,
         now_ms: u64,
     ) -> String {
         let mut sync = self.core().set_desired_profile_json(
             profile_json.as_deref(),
-            qc_json.as_deref(),
+            mirror_qc_json.as_deref(),
             now_ms,
         );
         if self.read_only.load(Ordering::Relaxed) {

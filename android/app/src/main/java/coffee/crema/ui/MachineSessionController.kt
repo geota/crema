@@ -5,8 +5,13 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import android.util.Log
 import coffee.crema.ProcessScope
+import coffee.crema.core.BrewDefaults
 import coffee.crema.core.Command
 import coffee.crema.core.ConnectSweepSettings
+import coffee.crema.core.CupChanges
+import coffee.crema.core.CupField
+import coffee.crema.core.ResolvedCup
+import coffee.crema.core.resolveCupJson
 import coffee.crema.core.CoreOutput
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
@@ -111,6 +116,8 @@ internal class MachineSessionController(
     private val writeDe1: suspend (WriteTarget, ByteArray) -> Boolean,
     /** Save the core's learned warm-ups (#671; device-local, not in backups). */
     private val persistWarmupModel: () -> Unit = {},
+    /** Save this cup (#662; device-local, not in backups) on each `CupChanged`. */
+    private val persistCup: () -> Unit = {},
     /** Post the remote's one "ready" notification (#671 "Tell me when ready"). */
     private val postReadyNotification: () -> Unit = {},
 ) {
@@ -393,6 +400,16 @@ internal class MachineSessionController(
             }
         }
         lane.on<Event.WarmupModelChanged> { persistWarmupModel() }
+        // This cup (#662): saved until it ends, and the next cup read again.
+        lane.on<Event.CupChanged> {
+            refreshCupOnLane()
+            if (uiState().mirror == null) {
+                persistCup()
+                // A hub tells its remotes (the snapshot's brew fields).
+                pushConfig()
+            }
+        }
+        lane.on<Event.CupEnded> { refreshCupOnLane() }
         lane.on<Event.HotWaterTarget> { event ->
             // A remote's own core is a read-only mirror: not the hub's number.
             if (uiState().mirror == null) setHotWaterTarget(event.content.target)
@@ -757,6 +774,132 @@ internal class MachineSessionController(
      * beat to ride. This covers that: called wherever the shell itself changes
      * an input, which is the one moment it knows the picture moved.
      */
+    // ── This cup (#659, #662) ────────────────────────────────────────────────
+
+    /** Settings › Brew defaults, as the core's `BrewDefaults`: the level under
+     *  a profile, and what Brew shows with none (never 18 g, × 2, 93 °C). */
+    private fun brewDefaults(s: MainUiState = uiState()): BrewDefaults =
+        BrewDefaults(doseG = s.defaultDoseG, ratio = s.defaultRatio, brewTempC = s.defaultBrewTempC, preinfusionS = s.defaultPreinfuseS)
+
+    private fun nowMs(): ULong = SystemClock.elapsedRealtime().toULong()
+    private fun wallMs(): ULong = System.currentTimeMillis().toULong()
+
+    /** Run a cup call on the lane, apply its output, and read the next cup. */
+    private fun cupCall(label: String, call: () -> String) {
+        scope.launch(lane.dispatcher) {
+            val raw = runCatching(call).getOrElse {
+                appendLog("$label failed: ${it.message}")
+                return@launch
+            }
+            lane.applyJson(raw)
+            refreshCupOnLane()
+            scope.launch { refreshStopTargetProjection() }
+        }
+    }
+
+    /** Set ([value]) or clear (null, ↺) one of this cup's values in the core,
+     *  one value at a time. The device holding the machine only. */
+    fun setCupValue(field: CupField, value: Double?) =
+        cupCall("Set ${field.string}") { bridge.setCupValue(field.string, value?.toFloat(), nowMs(), wallMs()) }
+
+    /** Reset all of this cup's changes (with Undo). */
+    fun resetCup() = cupCall("Reset this cup") { bridge.resetCup(nowMs()) }
+
+    /** Restore what the last cup end cleared. A Save's Undo passes the profile
+     *  body it put back ([restoredProfileJson]), made the desired profile
+     *  first, so the restored cup isn't judged against the saved one. */
+    fun undoCupEnd(restoredProfileJson: String? = null) = cupCall("Undo the cup end") {
+        restoredProfileJson?.let { setDesiredOnLane(it, null) }
+        bridge.undoCupEnd(nowMs())
+    }
+
+    /** A Save wrote this cup's changes to [savedJson] (the profile as
+     *  written): the core ends the cup and takes the profile in one step. */
+    fun cupSaved(savedJson: String?) = cupCall("Save this cup") { bridge.cupSaved(savedJson, nowMs()) }
+
+    /** A paired remote's relayed all-fields dial (`AdjustBrew`, until #663):
+     *  the core sets only the values that differ from the next cup here. */
+    fun applyRelayedDial(dial: CupChanges) = cupCall("Apply a remote's dial") {
+        bridge.setCupFromDial(
+            json.encodeToString(CupChanges.serializer(), dial),
+            json.encodeToString(BrewDefaults.serializer(), brewDefaults()),
+            nowMs(),
+            wallMs(),
+        )
+    }
+
+    /** Seed this cup from its saved blob at startup (null = none). */
+    fun loadCup(blob: String?) = cupCall("Load this cup") { bridge.loadCupJson(blob, nowMs()) }
+
+    /** This cup as the core's JSON, for saving. */
+    fun cupJson(): String = bridge.cupJson()
+
+    /** The next cup with none of this cup's changes (the profile's own, or the
+     *  defaults): what a remote's ↺ sends back. A pure core function. */
+    fun belowCup(): ResolvedCup? {
+        val s = effectiveState()
+        val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults(s))
+        val profile = s.mirroredProfileJson?.takeIf { uiState().mirror != null }
+            ?: s.activeProfile()?.id?.let { profileJson(it) } ?: s.mirroredProfileJson
+        return runCatching {
+            json.decodeFromString(
+                ResolvedCup.serializer(),
+                resolveCupJson("{\"profile\":${profile ?: "null"},\"defaults\":$defaults}"),
+            )
+        }.getOrNull()
+    }
+
+    /** Read the next cup again, on the lane. */
+    fun refreshCup() {
+        scope.launch(lane.dispatcher) { refreshCupOnLane() }
+    }
+
+    /**
+     * This cup as the core holds it now, after the cup changes queued on the
+     * lane (a short wait for them, at most 250 ms): what a Save writes. The
+     * device holding the machine only; `null` on a remote.
+     */
+    fun resolvedCupNow(): ResolvedCup? {
+        if (uiState().mirror != null) return null
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeoutOrNull(250) { kotlinx.coroutines.withContext(lane.dispatcher) {} }
+        }
+        val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults())
+        return runCatching { json.decodeFromString(ResolvedCup.serializer(), bridge.resolvedCupJson(defaults)) }.getOrNull()
+    }
+
+    /** Read the next cup now: a remote's is worked out here (no core call
+     *  waits), so its edit shows before the next tap reads it. */
+    fun refreshCupNow() {
+        if (uiState().mirror != null) refreshCupOnLane() else refreshCup()
+    }
+
+    /**
+     * The next cup as the core resolves it, into [MainUiState.resolvedCup].
+     * The device holding the machine reads its own core; a remote resolves the
+     * hub's changes from the snapshot over the profile it shows (until #663).
+     * Must run on the lane.
+     */
+    private fun refreshCupOnLane() {
+        val s = effectiveState()
+        val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults(s))
+        val raw = runCatching {
+            if (uiState().mirror == null) {
+                bridge.resolvedCupJson(defaults)
+            } else {
+                val profile = s.mirroredProfileJson?.takeIf { uiState().mirror != null }
+                    ?: s.activeProfile()?.id?.let { profileJson(it) } ?: s.mirroredProfileJson
+                val changes = s.brewParams.overridesJson(json) ?: "{}"
+                resolveCupJson("{\"changes\":$changes,\"profile\":${profile ?: "null"},\"defaults\":$defaults}")
+            }
+        }.getOrElse {
+            appendLog("Reading the next cup failed: ${it.message}")
+            return
+        }
+        val cup = runCatching { json.decodeFromString(ResolvedCup.serializer(), raw) }.getOrNull() ?: return
+        updateUi { it.copy(resolvedCup = cup) }
+    }
+
     fun refreshStopTargetProjection() {
         // The target yield is also the hot-water ratio's basis.
         refreshHotWaterTarget()
@@ -803,7 +946,7 @@ internal class MachineSessionController(
         val result = runCatching {
             json.decodeFromString(
                 StartShotResult.serializer(),
-                bridge.startShot(cremaJson, s.brewParams.overridesJson(json), SystemClock.elapsedRealtime().toULong()),
+                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong()),
             )
         }.getOrElse {
             appendLog("Start shot failed: ${it.message}")
@@ -866,14 +1009,23 @@ internal class MachineSessionController(
         // library's (possibly out-of-date) one, as in [MachineConfigController.brewDial].
         val cremaJson = s.mirroredProfileJson?.takeIf { uiState().mirror != null }
             ?: s.activeProfile()?.id?.let { profileJson(it) } ?: s.mirroredProfileJson
-        val qcJson = s.brewParams.overridesJson(json)
+        // The device holding the machine runs its own cup, in the core (#662).
+        // A remote's read-only mirror shows the hub's changes from the
+        // snapshot until the relay carries the cup (#663).
+        val qcJson = if (uiState().mirror != null) s.brewParams.overridesJson(json) else null
         // The latest push wins. The core waits for a dial to rest (de1app's
         // 0.5 s) before it uploads, on a WakeAt deadline: no timer here.
         desiredPushJob?.cancel()
         desiredPushJob = scope.launch(lane.dispatcher) {
             setDesiredOnLane(cremaJson, qcJson)
-            // The targets came with it: re-read them on the UI side.
-            scope.launch { refreshStopTargetProjection() }
+            refreshCupOnLane()
+            // The targets came with it: re-read them on the UI side. A hub
+            // tells its remotes after the cup is read again, so a snapshot
+            // never carries the profile before's cup (#751 review).
+            scope.launch {
+                refreshStopTargetProjection()
+                if (uiState().mirror == null) pushConfig()
+            }
         }
     }
 

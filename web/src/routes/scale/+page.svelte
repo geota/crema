@@ -191,14 +191,16 @@
 	}
 
 	// ── Dose helper ──────────────────────────────────────────────────────
-	// The active profile's dose is the natural target. The shell's CremaProfile
-	// carries a `dose` (grams); when no profile is active a sensible 18 g stands
-	// in. The dose target itself is not a scale capability — it is profile data.
+	// The target is the next cup's dose as the core resolves it (#639, #662):
+	// this cup's, else the profile's, else the app default — the same value
+	// Brew shows.
 	const activeProfile = $derived(
 		profiles.activeId ? profiles.get(profiles.activeId) : undefined
 	);
 	/** The dose target the helper aims at, grams. */
-	const targetDose = $derived(activeProfile?.dose ?? 18.0);
+	const targetDose = $derived(
+		app?.resolvedCup?.dose.value ?? activeProfile?.dose ?? getSettingsStore().current.defaultDoseG
+	);
 	/** The active profile's name, for the dose-helper caption. */
 	const targetProfileName = $derived(activeProfile?.name ?? snap?.activeProfileName ?? null);
 
