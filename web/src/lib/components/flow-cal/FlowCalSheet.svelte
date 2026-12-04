@@ -52,7 +52,10 @@
 	let draft = $derived(seedFor(id));
 	/** Whether the Fixed editor is open (the Fixed choice, before Apply);
 	 *  closed when another profile opens. */
-	let editingFixed = $derived(id != null && false);
+	let editingFixed = $derived.by<boolean>(() => {
+		void id;
+		return false;
+	});
 
 	const fixedMin = $derived((view?.fixedMin ?? 500) / 1000);
 	const fixedMax = $derived((view?.fixedMax ?? 2000) / 1000);
