@@ -1,29 +1,8 @@
 package coffee.crema.conformance
 
-import coffee.crema.core.beanListViewJson
-import coffee.crema.core.listSortKeysJson
-import coffee.crema.core.profileLoadVerdictJson
-import coffee.crema.core.canDeleteRemoteJson
-import coffee.crema.core.canPushShotsJson
-import coffee.crema.core.autoBackupDueJson
-import coffee.crema.core.backupReminderDueJson
-import coffee.crema.core.bagPromptShowsJson
-import coffee.crema.core.dialInFromShotJson
-import coffee.crema.core.recordDeletedShotsJson
-import coffee.crema.core.archivePhotoBindsJson
-import coffee.crema.core.archiveReadPlanJson
-import coffee.crema.core.bcArchiveImportJson
-import coffee.crema.core.importedShotPlanJson
-import coffee.crema.core.libraryArchiveImportJson
-import coffee.crema.core.profileLibraryViewJson
-import coffee.crema.core.rankForPickerJson
-import coffee.crema.core.holdsScreenJson
-import coffee.crema.core.pressPromptJson
-import coffee.crema.core.startPolicyJson
-import coffee.crema.core.quickSavePlanJson
-import coffee.crema.core.roasterListViewJson
-import coffee.crema.core.saveLoadPlanJson
 import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Modifier
 import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -40,39 +19,39 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+/** `fn` → the binding that answers it, or `null` when there is none. */
+private typealias Dispatch = (String) -> ((String) -> String)?
+
 /**
- * `fn` → the UniFFI binding that answers it ([ConformanceTest]). Each entry
- * only hands the JSON to the core's bridge and back: an entry that does more
- * than call one binding is a review failure.
+ * The Kotlin facade UniFFI generates for de1-ffi's top-level functions
+ * (`coffee/crema/core/de1_ffi.kt`), where every `#[uniffi::export] fn x_json`
+ * lands as `xJson(String): String`.
  */
-val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
-    "save_load_plan" to ::saveLoadPlanJson,
-    "profile_load_verdict" to ::profileLoadVerdictJson,
-    "quick_save_plan" to ::quickSavePlanJson,
-    "dial_in_from_shot" to ::dialInFromShotJson,
-    "can_push_shots" to ::canPushShotsJson,
-    "can_delete_remote" to ::canDeleteRemoteJson,
-    "dial_in_from_shot" to ::dialInFromShotJson,
-    "record_deleted_shots" to ::recordDeletedShotsJson,
-    "backup_reminder_due" to ::backupReminderDueJson,
-    "auto_backup_due" to ::autoBackupDueJson,
-    "dial_in_from_shot" to ::dialInFromShotJson,
-    "profile_library_view" to ::profileLibraryViewJson,
-    "rank_for_picker" to ::rankForPickerJson,
-    "dial_in_from_shot" to ::dialInFromShotJson,
-    "archive_read_plan" to ::archiveReadPlanJson,
-    "library_archive_import" to ::libraryArchiveImportJson,
-    "bc_archive_import" to ::bcArchiveImportJson,
-    "imported_shot_plan" to ::importedShotPlanJson,
-    "archive_photo_binds" to ::archivePhotoBindsJson,
-    "bag_prompt_shows" to ::bagPromptShowsJson,
-    "bean_list_view" to ::beanListViewJson,
-    "roaster_list_view" to ::roasterListViewJson,
-    "list_sort_keys" to ::listSortKeysJson,
-    "holds_screen" to ::holdsScreenJson,
-    "start_policy" to ::startPolicyJson,
-    "press_prompt" to ::pressPromptJson,
-)
+private const val BINDINGS_CLASS = "coffee.crema.core.De1_ffiKt"
+
+private val bindings: Class<*> by lazy { Class.forName(BINDINGS_CLASS) }
+
+/** The UniFFI function that answers `fn`: `save_load_plan` → `saveLoadPlanJson`. */
+private fun bridgeName(fn: String): String = Regex("_([a-z0-9])").replace(fn) { it.groupValues[1].uppercase() } + "Json"
+
+/**
+ * The real UniFFI binding for `fn`, found by name on [BINDINGS_CLASS]: no list
+ * to keep in step with the vector files. It only hands the JSON to the core's
+ * bridge and back, rethrowing the binding's own error.
+ */
+private val conformanceDispatch: Dispatch = dispatch@{ fn ->
+    if (!Regex("[a-z][a-z0-9_]*").matches(fn)) return@dispatch null
+    val method = runCatching { bindings.getMethod(bridgeName(fn), String::class.java) }.getOrNull()
+        ?.takeIf { Modifier.isStatic(it.modifiers) && it.returnType == String::class.java }
+        ?: return@dispatch null
+    return@dispatch { input: String ->
+        try {
+            method.invoke(null, input) as String
+        } catch (e: InvocationTargetException) {
+            throw e.targetException
+        }
+    }
+}
 
 /**
  * The shared conformance suite (#652), Android's runner: every vector file in
@@ -82,10 +61,15 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
  * (`web/src/lib/core/conformance.vitest.ts`), so a rule can't pass on one
  * shell while the other lacks it.
  *
- * - A file whose `fn` isn't in [ConformanceDispatch] fails, naming the file
- *   and the function: adding a vector file makes every shell wire it.
+ * - Each file's `fn` is answered by the real UniFFI function of the same
+ *   name, `{camelFn}Json` (`save_load_plan` → `saveLoadPlanJson`), looked up
+ *   by reflection: there is no list here to edit when a rule is added.
+ * - A file whose `fn` has no such binding fails, naming the file and the
+ *   function: adding a vector file makes every shell export it.
  * - An empty folder, or a file with no cases, fails too.
  * - Cases compare whole JSON values: field order aside, numbers exactly.
+ *
+ * Adding a rule: see "Adding a rule" in `core/de1-domain/tests/conformance.rs`.
  */
 class ConformanceTest {
     private val fixtures = File("../../core/de1-domain/tests/fixtures")
@@ -96,21 +80,26 @@ class ConformanceTest {
     @Test
     fun `replays every vector file through the FFI core`() {
         for (folder in folders) {
-            assertTrue(replay(File(fixtures, folder), ConformanceDispatch) > 0, folder)
+            assertTrue(replay(File(fixtures, folder), conformanceDispatch) > 0, folder)
         }
     }
 
     @Test
     fun `fails on a file whose fn is not dispatched`() {
         val dir = scratch("no_such_fn.json" to """{"fn":"no_such_fn","cases":[{"name":"x","input":{},"expected":{}}]}""")
-        val e = assertFailsWith<AssertionError> { replay(dir, ConformanceDispatch) }
+        val e = assertFailsWith<AssertionError> { replay(dir, conformanceDispatch) }
         assertTrue(e.message!!.contains("no_such_fn.json: fn `no_such_fn` is not dispatched"), e.message)
     }
 
     @Test
-    fun `names a dispatch entry that went missing`() {
-        for (fn in ConformanceDispatch.keys) {
-            val e = assertFailsWith<AssertionError> { replay(File(fixtures, "conformance"), ConformanceDispatch - fn) }
+    fun `names a binding that went missing`() {
+        val dir = File(fixtures, "conformance")
+        val fns = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
+            .map { json.parseToJsonElement(it.readText()).jsonObject.getValue("fn").jsonPrimitive.content }
+        assertTrue(fns.isNotEmpty())
+        for (fn in fns) {
+            val without: Dispatch = { f -> if (f == fn) null else conformanceDispatch(f) }
+            val e = assertFailsWith<AssertionError> { replay(dir, without) }
             assertTrue(e.message!!.contains("$fn.json: fn `$fn` is not dispatched"), e.message)
         }
     }
@@ -118,10 +107,10 @@ class ConformanceTest {
     @Test
     fun `fails on an empty folder, a missing one, or a file with no cases`() {
         val empty = scratch()
-        assertTrue(assertFailsWith<AssertionError> { replay(empty, ConformanceDispatch) }.message!!.contains("no vector files"))
-        assertFailsWith<AssertionError> { replay(File(empty, "missing"), ConformanceDispatch) }
+        assertTrue(assertFailsWith<AssertionError> { replay(empty, conformanceDispatch) }.message!!.contains("no vector files"))
+        assertFailsWith<AssertionError> { replay(File(empty, "missing"), conformanceDispatch) }
         val noCases = scratch("save_load_plan.json" to """{"fn":"save_load_plan","cases":[]}""")
-        val e = assertFailsWith<AssertionError> { replay(noCases, ConformanceDispatch) }
+        val e = assertFailsWith<AssertionError> { replay(noCases, conformanceDispatch) }
         assertTrue(e.message!!.contains("save_load_plan.json: no cases"), e.message)
     }
 
@@ -131,7 +120,7 @@ class ConformanceTest {
             "profile_load_verdict.json" to
                 """{"fn":"profile_load_verdict","cases":[{"name":"shot","input":{"lock":{"shotRunning":true,"guidedBrewRunning":false}},"expected":{"load":true,"message":null}}]}""",
         )
-        val e = assertFailsWith<AssertionError> { replay(dir, ConformanceDispatch) }
+        val e = assertFailsWith<AssertionError> { replay(dir, conformanceDispatch) }
         assertTrue(e.message!!.contains("profile_load_verdict / shot"), e.message)
     }
 
@@ -151,7 +140,7 @@ class ConformanceTest {
     private val json = Json
 
     /** Replay every file in [dir]; the number of cases run, or an [AssertionError] listing every failure by file. */
-    private fun replay(dir: File, dispatch: Map<String, (String) -> String>): Int {
+    private fun replay(dir: File, dispatch: Dispatch): Int {
         val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
             ?.sortedBy { it.name }
             ?: throw AssertionError("${dir.path}: not a folder")
@@ -161,9 +150,9 @@ class ConformanceTest {
         for (file in files) {
             val vectors = json.parseToJsonElement(file.readText()).jsonObject
             val fn = vectors.getValue("fn").jsonPrimitive.content
-            val call = dispatch[fn]
+            val call = dispatch(fn)
             if (call == null) {
-                failures += "${file.path}: fn `$fn` is not dispatched"
+                failures += "${file.path}: fn `$fn` is not dispatched (no binding `${bridgeName(fn)}` in $BINDINGS_CLASS)"
                 continue
             }
             val cases = vectors["cases"]?.jsonArray.orEmpty()
