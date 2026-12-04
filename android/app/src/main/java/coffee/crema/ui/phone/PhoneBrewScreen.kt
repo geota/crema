@@ -79,6 +79,9 @@ import coffee.crema.profiles.CremaProfile
 import coffee.crema.profiles.rankProfilesForPicker
 import coffee.crema.beans.rankBeansForPicker
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.hasCupChanges
+import coffee.crema.ui.fromCup
+import coffee.crema.ui.effectivePreinf
 import coffee.crema.ui.activeBag
 import coffee.crema.ui.activeGrinder
 import coffee.crema.ui.activeGrindScale
@@ -386,8 +389,8 @@ fun PhoneBrewScreen(
                     onNav("profile-edit")
                 })
                 add(SheetItem("shapes", "Browse profile library") { onNav("profiles") })
-                if (ui.brewParams != null) {
-                    add(SheetItem("arrow-counter-clockwise", "Reset changes to saved", sub = "Clear the Quick-Controls override") { vm.resetBrewParams() })
+                if (ui.hasCupChanges()) {
+                    add(SheetItem("arrow-counter-clockwise", "Reset changes to saved", sub = "Clear this cup's changes") { vm.resetCup() })
                 }
                 add(SheetItem(divider = true))
                 add(
@@ -1329,7 +1332,7 @@ private fun RestingBody(
                     val readyTemp = convertTemp(ui.effectiveBrew().brewTemp.toFloat(), ui.tempUnit)
                     val readyPress = convertPressure(peakBar?.toFloat(), ui.pressureUnit)
                     ReadyParam("TEMP", if (ui.awaitingHubValues) UNKNOWN_VALUE else readyTemp.value, if (ui.awaitingHubValues) "" else readyTemp.unit, Modifier.weight(1f))
-                    val readyPreinf = ui.brewParams?.preinf?.let { Math.round(it) } ?: active?.preinfuseSeconds ?: 0
+                    val readyPreinf = Math.round(ui.effectivePreinf())
                     ReadyParam("PRE-INF", "$readyPreinf", "s", Modifier.weight(1f))
                     ReadyParam("PRESSURE", if (peakBar != null) readyPress.value else "—", if (peakBar != null) readyPress.unit else "", Modifier.weight(1f))
                     ReadyParam("EST. TIME", estTime?.let { "~$it" } ?: "—", if (estTime != null) "s" else "", Modifier.weight(1f))

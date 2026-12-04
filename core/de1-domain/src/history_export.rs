@@ -804,6 +804,8 @@ mod tests {
         shot.metadata = ShotMetadata {
             yield_mode: None,
             target_ratio: None,
+            dose_source: None,
+            dose_weighed: None,
             dose: Some(18.0),
             yield_out: Some(36.0),
             beans: Some("Banibeans · Ethiopia Yirgacheffe".to_string()),

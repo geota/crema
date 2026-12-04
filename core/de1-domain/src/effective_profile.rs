@@ -1346,8 +1346,7 @@ mod tests {
     #[test]
     fn a_ratio_target_never_resolves_below_dose_times_ratio() {
         // The stop target the shot gets is never short of the dose × ratio the
-        // user set, across the Quick Controls ranges (up to the 150 g top).
-        let top = crate::bounds::quick_control_bounds().override_yield_g.max;
+        // user set, across the Quick Controls ranges, with no cap (X15).
         let p = blank_profile(&BrewDefaults::default());
         let mut dose = 5.0_f32;
         while dose <= 30.0 {
@@ -1359,7 +1358,7 @@ mod tests {
                     ..CupChanges::default()
                 };
                 let got = resolved_yield_g(&p, &normalize_cup_changes(&p, &qc), None);
-                let want = (dose * ratio).min(top);
+                let want = dose * ratio;
                 assert!(
                     got >= want - 1e-3,
                     "{dose} g × {ratio} = {want}, resolved {got}"

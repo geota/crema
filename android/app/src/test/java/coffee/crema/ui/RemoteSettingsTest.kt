@@ -71,7 +71,7 @@ class RemoteSettingsTest {
         val vm = fixture.start()
         fixture.push()
         vm.setStopOnWeight(true) // relayed (P has it off)
-        vm.quickAdjustBrew(18.0, 36.0, 92.0) // a brew-dial edit, relayed
+        vm.setCupValue(coffee.crema.core.CupField.BrewTemp, 92.0) // a brew-dial edit, relayed
         idleRelays(2)
         vm.setThemeMode("dark")
         vm.setWeightUnit("g")

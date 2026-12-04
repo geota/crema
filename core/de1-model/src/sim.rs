@@ -129,6 +129,12 @@ impl SimDe1 {
         self.state.is_flow_state()
     }
 
+    /// The water this flow has delivered so far, ml.
+    #[must_use]
+    pub fn poured_ml(&self) -> f32 {
+        self.poured_ml
+    }
+
     /// The water really leaving the group now, ml/s.
     #[must_use]
     pub fn flow_ml_s(&self) -> f32 {
@@ -485,10 +491,17 @@ pub enum ScaleMode {
         /// How long it's silent, ms.
         ms: u64,
     },
-    /// Stops sending but keeps weighing: the readings it took arrive in one
+    /// Stops sending but keeps weighing: the readings it took arrive in a
     /// burst once another mode sends again, as a stalled transport queues
-    /// rather than drops (Decenza's rate calibration notes).
-    StallQueued,
+    /// rather than drops (Decenza's rate calibration notes). Only the latest
+    /// `keep_pct` percent of them arrive (a partial catch-up, as Decenza's
+    /// field log shows), `spacing_ms` apart.
+    StallQueued {
+        /// The share of the backlog that arrives, percent.
+        keep_pct: u8,
+        /// The time between its readings, ms.
+        spacing_ms: u64,
+    },
     /// A Bookoo's tare episode (Decenza #341), armed until the next tare
     /// lands: then it reads wild swings of up to ±400 g for `swing_ms`, then
     /// 0 g for `zero_ms`, at about 0.5 Hz throughout, and then the truth
@@ -532,6 +545,31 @@ impl Default for ScalePace {
     }
 }
 
+/// One reading the scale delivers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reading {
+    /// How far past the step it lands, ms.
+    pub late_ms: u64,
+    /// What it says, grams.
+    pub grams: f32,
+    /// What it should have said when it was weighed: the true net then,
+    /// grams.
+    pub truth_g: f32,
+    /// When it was weighed, ms.
+    pub weighed_ms: u64,
+}
+
+/// What the scale did that a run should count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScaleCounts {
+    /// Bookoo tare episodes begun.
+    pub episodes: u32,
+    /// Garbage readings sent.
+    pub garbage: u32,
+    /// Tares it ignored.
+    pub lost_tares: u32,
+}
+
 /// The swing a Bookoo's tare episode reads at each of its readings, grams.
 const BOOKOO_SWINGS_G: [f32; 4] = [380.0, -350.0, 290.0, -400.0];
 /// A Bookoo reads about every this long during a tare episode, ms.
@@ -563,9 +601,13 @@ pub struct SimScale {
     extra: Option<(f32, Option<u64>)>,
     /// Its own pace.
     pace: ScalePace,
-    /// Readings taken but not yet delivered: a burst being gathered, or a
-    /// queued stall's backlog.
-    queue: Vec<f32>,
+    /// Readings taken but not yet delivered, with the truth and the time
+    /// each was weighed: a burst being gathered, or a queued stall's backlog.
+    queue: Vec<(f32, f32, u64)>,
+    /// A queued stall's catch-up: its share and spacing.
+    backlog: Option<(u8, u64)>,
+    /// What it did since the world last asked.
+    counts: ScaleCounts,
     /// The jitter's generator state.
     rng: u64,
     /// The next tare write is lost: it reaches the scale, which ignores it.
@@ -595,6 +637,8 @@ impl SimScale {
             extra: None,
             pace: ScalePace::default(),
             queue: Vec::new(),
+            backlog: None,
+            counts: ScaleCounts::default(),
             rng: 0,
             lose_next_tare: false,
             tare_lost: false,
@@ -717,42 +761,66 @@ impl SimScale {
             }
     }
 
-    /// The readings delivered at `now`, each with how far past `now` it
-    /// lands, ms: none, one, or a burst (a gathered batch, or a queued
-    /// stall's backlog ahead of the live reading). At the default pace it's
-    /// at most one, landing at `now`.
-    pub fn readings(&mut self, now: u64, cup_g: f32) -> Vec<(u64, f32)> {
+    /// The readings delivered at `now`: none, one, or a burst (a gathered
+    /// batch, or a queued stall's backlog ahead of the live reading). At the
+    /// default pace it's at most one, landing at `now`.
+    pub fn readings(&mut self, now: u64, cup_g: f32) -> Vec<Reading> {
         let due = now.is_multiple_of(self.pace.every_ms.max(1));
         let Some(grams) = self.measure(now, cup_g, due) else {
             return Vec::new();
         };
+        let truth_g = self.true_net(cup_g);
         if self.pace.burst_ms > 0 {
-            self.queue.push(grams);
+            self.queue.push((grams, truth_g, now));
             if !now.is_multiple_of(self.pace.burst_ms) {
                 return Vec::new();
             }
-            return self
-                .queue
-                .drain(..)
-                .zip(0u64..)
-                .map(|(g, i)| (i, g))
-                .collect();
+            return Self::spaced(self.queue.drain(..), 1, 0);
         }
-        let mut out: Vec<(u64, f32)> = self
-            .queue
-            .drain(..)
-            .zip(0u64..)
-            .map(|(g, i)| (i, g))
-            .collect();
-        let late = out.len() as u64 + self.jitter();
-        out.push((late, grams));
+        // A backlog arrives in part, the latest readings, spaced so the
+        // burst lands inside its 100 ms step.
+        let (keep_pct, spacing_ms) = self.backlog.take().unwrap_or((100, 1));
+        let n = self.queue.len();
+        let keep = (n * usize::from(keep_pct)).div_ceil(100);
+        let spacing_ms = spacing_ms.min(80 / (keep as u64 + 1)).max(1);
+        let backlog: Vec<_> = self.queue.drain(..).skip(n - keep).collect();
+        let late = backlog.len() as u64 * spacing_ms + self.jitter();
+        let mut out = Self::spaced(backlog.into_iter(), spacing_ms, 0);
+        out.push(Reading {
+            late_ms: late,
+            grams,
+            truth_g,
+            weighed_ms: now,
+        });
         out
+    }
+
+    /// `readings` delivered `spacing_ms` apart from the step.
+    fn spaced(
+        readings: impl Iterator<Item = (f32, f32, u64)>,
+        spacing_ms: u64,
+        from_ms: u64,
+    ) -> Vec<Reading> {
+        readings
+            .zip(0u64..)
+            .map(|((grams, truth_g, weighed_ms), i)| Reading {
+                late_ms: from_ms + i * spacing_ms,
+                grams,
+                truth_g,
+                weighed_ms,
+            })
+            .collect()
+    }
+
+    /// What it did since the last call, for the run's coverage.
+    pub fn take_counts(&mut self) -> ScaleCounts {
+        std::mem::take(&mut self.counts)
     }
 
     /// The last reading delivered at `now`, for the unit tests.
     #[cfg(test)]
     fn reading(&mut self, now: u64, cup_g: f32) -> Option<f32> {
-        self.readings(now, cup_g).last().map(|&(_, g)| g)
+        self.readings(now, cup_g).last().map(|r| r.grams)
     }
 
     /// What it weighs at `now`, if it sends that: `due`, its pace says this
@@ -764,6 +832,7 @@ impl SimScale {
             // Ignored: the person meant the cup now as the zero.
             self.tare_at = None;
             self.tared_cup_g = cup_g;
+            self.counts.lost_tares += 1;
         }
         if self.tare_at.is_some_and(|at| now >= at) {
             self.tare_at = None;
@@ -771,8 +840,9 @@ impl SimScale {
             self.zero_g = gross;
             self.tared_cup_g = cup_g;
             self.zeroed_load_g = gross - cup_g;
-            if matches!(self.mode, ScaleMode::Bookoo { .. }) {
-                self.episode_at.get_or_insert(now);
+            if matches!(self.mode, ScaleMode::Bookoo { .. }) && self.episode_at.is_none() {
+                self.episode_at = Some(now);
+                self.counts.episodes += 1;
             }
         }
         let net = gross - self.zero_g;
@@ -781,9 +851,13 @@ impl SimScale {
                 due.then_some(net)
             }
             ScaleMode::Stall | ScaleMode::Silent => None,
-            ScaleMode::StallQueued => {
+            ScaleMode::StallQueued {
+                keep_pct,
+                spacing_ms,
+            } => {
                 if due {
-                    self.queue.push(net);
+                    self.queue.push((net, self.true_net(cup_g), now));
+                    self.backlog = Some((keep_pct, spacing_ms));
                 }
                 None
             }
@@ -810,6 +884,7 @@ impl SimScale {
             }
             ScaleMode::Garbage { grams } if due => {
                 self.mode = ScaleMode::Healthy;
+                self.counts.garbage += 1;
                 Some(grams)
             }
             ScaleMode::Garbage { .. } => None,

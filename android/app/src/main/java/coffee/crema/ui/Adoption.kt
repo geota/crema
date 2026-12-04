@@ -45,11 +45,7 @@ internal fun hubValue(cfg: ConfigSnapshot, setting: Setting): Any? = when (setti
     Setting.QC_GRIND -> cfg.qcGrind
     Setting.ACTIVE_PROFILE -> cfg.activeProfileId
     Setting.ACTIVE_BEAN -> cfg.activeBeanId
-    Setting.BREW_PARAMS -> if (cfg.brewDoseG != null && cfg.brewYieldG != null && cfg.brewTempC != null) {
-        BrewParams(cfg.brewDoseG, cfg.brewYieldG, cfg.brewTempC, cfg.brewPreinfuseS)
-    } else {
-        null
-    }
+    Setting.BREW_PARAMS -> BrewParams(cfg.brewDoseG, cfg.brewYieldG, cfg.brewTempC, cfg.brewPreinfuseS).takeUnless { it.isEmpty }
     else -> null
 }
 

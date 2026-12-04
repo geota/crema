@@ -8,16 +8,14 @@
  * the user mutates a control.
  *
  * Wiring status (kept here so changes stay coherent with the orchestrator):
- *   - `dose`, `brewTemp`, `preinf` — wired as profile QC overrides, applied
- *     by the core to the uploaded profile at shot start (see `qcOverrides()`
- *     below and `BrewParamSeedKey`). `brewTemp` is an absolute target: the
- *     core shifts every step by its difference from the profile's own brew
- *     temperature, inside the range {@link BrewParamState.brewTempBounds}
- *     reports.
- *   - `yield` — one of the four `qcOverrides()` keys. The overrides become
- *     the core's desired profile on every change (Reset included), and the
- *     core takes the SAW target and the hot-water ratio's basis from there
- *     (`DESIGN.md` §3.10).
+ *   - `dose`, `yield`, `brewTemp`, `preinf` — this cup's values (#659,
+ *     #662). The seed is the next cup as the core resolves it (`ResolvedCup`,
+ *     with this cup's changes already in), and an edit goes to the core's cup
+ *     setter for that one value ({@link CupAccess}); the core applies it to
+ *     the desired profile, the SAW target and the hot-water ratio's basis
+ *     (`DESIGN.md` §3.10). `brewTemp` is an absolute target: the core shifts
+ *     every step by its difference from the profile's own brew temperature,
+ *     inside the range {@link BrewParamState.brewTempBounds} reports.
  *   - the grind is not here: it is the bag's, not the profile's, and lives
  *     in `#lib/brew/grind-session` (#488), read through the core's
  *     `brew_grind_view`.
@@ -34,7 +32,6 @@
  *     `startShot`.
  */
 
-import { untrack } from 'svelte';
 import { quickControlBounds } from '#lib/core/bounds.js';
 
 /** The full mode-aware Quick Sheet parameter set — mirrors `DEFAULT_PARAMS_V2`. */
@@ -116,6 +113,24 @@ export type BrewParamSeed = Pick<BrewParams, 'dose' | 'yield' | 'brewTemp' | 'pr
 export type BrewParamSeedKey = keyof BrewParamSeed;
 
 /**
+ * This cup in the core (#662): which values are this cup's (italics, ↺),
+ * and the setters an edit, a ↺ and Reset go to. With it, the seed is the
+ * resolved cup and the four seed keys are never local state.
+ */
+export interface CupAccess {
+	/** The value comes from this cup, not the profile or the defaults. */
+	fromCup(key: BrewParamSeedKey): boolean;
+	/** Set (`value`) or clear (`null`, ↺) one value in the core's cup. */
+	write(key: BrewParamSeedKey, value: number | null): void;
+	/** Reset all of this cup's changes. */
+	reset(): void;
+	/** The level under this cup (the profile's, or the app defaults): Reset's target. */
+	below(): BrewParamSeed;
+	/** This cup's changes, as values (absent = the level below's). */
+	changes(): Partial<BrewParamSeed>;
+}
+
+/**
  * The reactive Quick Sheet parameter store — a `$derived`-backed `BrewParams`.
  *
  * It is constructed with a *seed* getter (the active profile's targets, or the
@@ -141,11 +156,7 @@ export class BrewParamState {
 		return {
 			...DEFAULT_BREW_PARAMS,
 			...this.qcSeed?.(),
-			...seed,
-			// The app-level overrides for this profile (read untracked: the
-			// dial writes them as it moves, which must not re-seed it), so a
-			// remounted dial shows what it was left at.
-			...untrack(() => this.overrides?.() ?? {})
+			...seed
 		};
 	});
 
@@ -177,18 +188,19 @@ export class BrewParamState {
 		 * Optional getter for the active profile's pre-infusion dial (the core's
 		 * `preinfusionDial`), or `null` with no active profile.
 		 */
-		/**
-		 * Optional getter for the live overrides kept at app level for the
-		 * active profile (`CremaApp.brewOverridesFor`): the dial starts from
-		 * them, so leaving Brew and coming back keeps the dial.
-		 */
-		private readonly overrides?: () => Partial<BrewParamSeed>,
 		private readonly preinfusionDial?: () => {
 			min: number;
 			max: number;
 			adjustable: boolean;
-		} | null
+		} | null,
+		/** This cup in the core: with it, the four seed keys are the core's. */
+		private readonly cup?: CupAccess
 	) {}
+
+	/** The value a seed key goes back to on ↺: the level under this cup. */
+	private below(): BrewParamSeed {
+		return this.cup?.below() ?? this.seed();
+	}
 
 	/**
 	 * The pre-infusion dial's bounds and whether it applies: the core's range
@@ -217,11 +229,15 @@ export class BrewParamState {
 	 * hint.
 	 */
 	brewTempOffset(): number {
-		return this.current.brewTemp - this.seed().brewTemp;
+		return this.current.brewTemp - this.below().brewTemp;
 	}
 
-	/** Put one seed-tracking field back to the profile's value — a dial's Reset. */
+	/** Put one seed-tracking field back to the profile's value — a dial's Reset (↺). */
 	resetKey(key: BrewParamSeedKey): void {
+		if (this.cup) {
+			this.cup.write(key, null);
+			return;
+		}
 		this.set(key, this.seed()[key]);
 	}
 
@@ -233,11 +249,18 @@ export class BrewParamState {
 		// `$derived` overrides the seed with a local edit either way.
 		this.current = { ...this.current, [key]: value };
 		this.onWrite?.(key, value);
+		if (this.cup && isSeedKey(key) && typeof value === 'number') {
+			this.cup.write(key, value);
+		}
 	}
 
 	/** Restore the params to the current seed — the sheet's "Reset" action.
 	 *  The grind isn't a param: Reset leaves it (it is the bag's, not the profile's). */
 	reset(): void {
+		if (this.cup) {
+			this.cup.reset();
+			return;
+		}
 		this.current = { ...DEFAULT_BREW_PARAMS, ...this.qcSeed?.(), ...this.seed() };
 	}
 
@@ -254,6 +277,7 @@ export class BrewParamState {
 	 * practice.
 	 */
 	isOverridden(key: BrewParamSeedKey): boolean {
+		if (this.cup) return this.cup.fromCup(key);
 		return this.current[key] !== this.seed()[key];
 	}
 
@@ -266,7 +290,7 @@ export class BrewParamState {
 	 * re-evaluates when the active profile or Settings default changes.
 	 */
 	seedOf(key: BrewParamSeedKey): number {
-		return this.seed()[key];
+		return this.below()[key];
 	}
 
 	/**
@@ -283,6 +307,7 @@ export class BrewParamState {
 	 * "dose dial untouched" hash.
 	 */
 	qcOverrides(): Partial<BrewParamSeed> {
+		if (this.cup) return this.cup.changes();
 		const cur = this.current;
 		const seed = this.seed();
 		const out: Partial<BrewParamSeed> = {};
@@ -292,4 +317,9 @@ export class BrewParamState {
 		if (cur.preinf !== seed.preinf) out.preinf = cur.preinf;
 		return out;
 	}
+}
+
+/** The four keys that are this cup's values. */
+function isSeedKey(key: keyof BrewParams): key is BrewParamSeedKey {
+	return key === 'dose' || key === 'yield' || key === 'brewTemp' || key === 'preinf';
 }

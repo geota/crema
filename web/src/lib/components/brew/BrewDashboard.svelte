@@ -59,7 +59,15 @@
 		ScaleRequiredError,
 		type UiSnapshot
 	} from '#lib/state/index.js';
-	import { ShotPhase, MachineState, MmrRegister, HotWaterMode } from '#lib/core/crema-core.js';
+	import {
+		CupField,
+		HotWaterMode,
+		Level,
+		MachineState,
+		MmrRegister,
+		ShotPhase,
+		SourceNote
+	} from '#lib/core/crema-core.js';
 	import {
 		hotWaterRestingAmount,
 		hotWaterRunning,
@@ -85,7 +93,6 @@
 		effectiveCremaProfile,
 		getProfileStore,
 		newProfileId,
-		normalizeCupChanges,
 		preinfusionDial,
 		type CremaProfile,
 		type ProfileFingerprintOverrides
@@ -552,7 +559,8 @@
 	const activeBrewTempRange = $derived(activeProfile ? brewTempRange(activeProfile) : null);
 	/** The active profile's pre-infusion dial (core-owned range, seed, adjustable). */
 	const activePreinfusionDial = $derived(activeProfile ? preinfusionDial(activeProfile) : null);
-	const paramSeed = $derived.by<BrewParamSeed>(() => {
+	/** The level under this cup: the profile's own values, or the app defaults (↺'s target). */
+	const belowSeed = $derived.by<BrewParamSeed>(() => {
 		if (activeProfile) {
 			// The core's anchor (the profile's own brew temp) and pre-infusion
 			// total — the values an override is measured from.
@@ -570,6 +578,54 @@
 			preinf: prefs.defaultPreinfusionS
 		};
 	});
+	/**
+	 * The next cup as the core resolves it (#662): this cup's changes over the
+	 * profile, or the app defaults with none. The steppers show it; until the
+	 * first read, the level below.
+	 */
+	const resolved = $derived(app?.resolvedCup ?? null);
+	// Settings › Brew defaults are the level under a profile: the core
+	// resolves the next cup again when they change.
+	$effect(() => {
+		void [prefs.defaultDoseG, prefs.defaultRatio, prefs.defaultBrewTempC, prefs.defaultPreinfusionS];
+		untrack(() => void app?.refreshCup());
+	});
+	const paramSeed = $derived.by<BrewParamSeed>(() =>
+		resolved
+			? {
+					dose: resolved.dose.value,
+					yield: resolved.yieldG.value,
+					brewTemp: resolved.brewTemp.value,
+					preinf: resolved.preinf.value
+				}
+			: belowSeed
+	);
+	/** The core's cup field for each of the Quick Sheet's four cup keys. */
+	const CUP_FIELD: Record<keyof BrewParamSeed, CupField> = {
+		dose: CupField.Dose,
+		yield: CupField.Yield,
+		brewTemp: CupField.BrewTemp,
+		preinf: CupField.Preinf
+	};
+	/** A value this cup set (typed: a weighed dose is upright, and stays on Save). */
+	function fromCup(key: keyof BrewParamSeed): boolean {
+		if (!resolved) return false;
+		const v = key === 'yield' ? resolved.yieldG : resolved[key];
+		return v.from === Level.Cup && v.note !== SourceNote.Weighed;
+	}
+	/** This cup's changes as the core's `CupChanges`: what a Save writes to the profile. */
+	function cupChanges(): ProfileFingerprintOverrides {
+		if (!resolved) return {};
+		const out: ProfileFingerprintOverrides = {};
+		if (fromCup('dose')) out.dose = resolved.dose.value;
+		if (fromCup('yield')) {
+			if (resolved.yieldTarget.mode === 'ratio') out.ratio = resolved.yieldTarget.value;
+			else out.yield = resolved.yieldG.value;
+		}
+		if (fromCup('brewTemp')) out.brewTemp = resolved.brewTemp.value;
+		if (fromCup('preinf')) out.preinf = resolved.preinf.value;
+		return out;
+	}
 	/**
 	 * The Quick Sheet's parameter model. Its dose / yield / temp / pre-infusion
 	 * track {@link paramSeed} so the header, the ratio readout and the steppers
@@ -634,18 +690,30 @@
 				flushTemp: prefs.qcFlushTempC
 			})),
 		() => activeBrewTempRange,
-		// The dial starts from the app-level overrides for this profile.
-		() => (app ? app.brewOverridesFor(activeProfile ?? null) : {}),
-		() => activePreinfusionDial
+		() => activePreinfusionDial,
+		// The four cup keys are the core's (#662): edits go to its cup setters.
+		{
+			fromCup,
+			write: (key, value) => void app?.setCupValue(CUP_FIELD[key], value),
+			reset: () => void app?.resetCup(),
+			below: () => belowSeed,
+			changes: () => {
+				const c = cupChanges();
+				const out: Partial<BrewParamSeed> = {};
+				if (c.dose !== undefined) out.dose = c.dose;
+				if (c.yield !== undefined) out.yield = c.yield;
+				if (c.brewTemp !== undefined) out.brewTemp = c.brewTemp;
+				if (c.preinf !== undefined) out.preinf = c.preinf;
+				return out;
+			}
+		}
 	);
 	/**
-	 * The Quick Sheet overrides after the core's lifecycle rule (brew temp
-	 * clamped into the profile's range, values equal to the profile's own
-	 * dropped) — what the shot actually runs with and what history records.
+	 * This cup's changes as the core keeps them (already normalised against
+	 * the profile) — what the shot runs with and what a Save writes.
 	 */
 	function effectiveOverrides(): ProfileFingerprintOverrides {
-		const qc = params.qcOverrides();
-		return activeProfile ? normalizeCupChanges(activeProfile, qc) : qc;
+		return cupChanges();
 	}
 
 	/**
@@ -680,12 +748,17 @@
 		beans: beanLibrary,
 		profiles: profileStore,
 		bake: effectiveCremaProfile,
-		newId: newProfileId
+		newId: newProfileId,
+		// The core ends this cup as saved to the copy before it is picked.
+		beforeActivate: (copy) => void app?.cupSaved(copy)
 	};
 	/** The last Save's message: a newer Save replaces it, so an older Undo can't linger. */
 	let quickSaveToast: number | null = null;
 
 	async function runSave(asNew: boolean): Promise<void> {
+		// This cup as the core holds it now: a Save right after a tap writes
+		// the tap (#751 review).
+		await app?.refreshCup();
 		let copyName: string | null = null;
 		if (quickSave.needsName || (asNew && quickSave.offersSaveAsNew)) {
 			copyName =
@@ -700,8 +773,6 @@
 			if (!copyName) return;
 		}
 		const profile = activeProfile ?? null;
-		// The dial the Save folds into the profile, for its Undo.
-		const dialled = params.qcOverrides();
 		const result = runQuickSave(quickSave, quickSaveDeps, {
 			profile,
 			overrides: profile ? effectiveOverrides() : {},
@@ -709,12 +780,17 @@
 			asNew
 		});
 		if (!result) return;
+		// An in-place write: the core ends this cup and takes the profile the
+		// Save wrote, in one step (#662), so no target moves in between. A copy
+		// made active was told before its pick; a copy held back, or the grind
+		// alone, saved no cup.
+		if (result.savedInPlace) await app?.cupSaved(result.savedInPlace);
 		if (quickSaveToast !== null) dismissToast(quickSaveToast);
 		quickSaveToast = null;
 		const undo = result.undo;
 		const loadNow = result.loadNow;
 		if (undo) {
-			quickSaveToast = toast.action(result.message, 'Undo', () => void undoSave(undo, dialled));
+			quickSaveToast = toast.action(result.message, 'Undo', () => void undoSave(undo));
 		} else if (loadNow) {
 			quickSaveToast = toast.action(result.message, 'Load now', () => {
 				quickSaveToast = null;
@@ -725,35 +801,18 @@
 		}
 	}
 
-	/** Undo an in-place Save: the profile (if unchanged since) and the dial it folded in. */
-	async function undoSave(u: QuickSaveUndo, dialled: Partial<BrewParamSeed>): Promise<void> {
+	/** Undo an in-place Save: the profile (if unchanged since) and this cup it ended. */
+	async function undoSave(u: QuickSaveUndo): Promise<void> {
 		quickSaveToast = null;
 		const r = undoQuickSave(u, quickSaveDeps);
 		if (r.profileRestored && profileStore.activeId === u.core.profileId) {
 			await tick();
-			// The dial comes back only if it wasn't moved since the Save.
-			if (Object.keys(params.qcOverrides()).length === 0) {
-				for (const [key, value] of Object.entries(dialled)) {
-					params.set(key as keyof BrewParamSeed, value);
-				}
-			}
+			// The cup comes back unless a value moved since (the core closes
+			// its Undo window on any new change).
+			await app?.undoCupEnd(u.previous);
 		}
 		toast.info(r.message);
 	}
-	/**
-	 * The dial is part of what the DE1 should hold: every change of the active
-	 * profile or its overrides is reported to the app, which makes them the
-	 * core's desired profile at once; the core uploads them once they rest
-	 * 0.5 s (de1app's dial debounce) through its profile sync (coalesced while an upload runs,
-	 * never while the machine is busy) — like Decenza re-uploading on a
-	 * temperature override. So a group-head start runs the dialled profile.
-	 */
-	$effect(() => {
-		const profile = activeProfile;
-		const qc = effectiveOverrides();
-		if (!app || !profile) return;
-		app.setBrewOverrides(profile, qc);
-	});
 	/**
 	 * Whether the Quick Sheet is docked open. Starts hidden — the dashboard is
 	 * the primary view; the header's QuickPill opens the sheet, and its Close
@@ -2111,11 +2170,10 @@
 			const live = params.current;
 			// The brew temp and pre-infusion the shot actually runs with
 			// (after the core's clamp), so history records what was sent.
-			const qc = effectiveOverrides();
 			app.setBrewParamsSnapshot({
-				yieldTarget: live.yield,
-				brewTemp: qc.brewTemp ?? paramSeed.brewTemp,
-				preinfuseTarget: qc.preinf ?? paramSeed.preinf,
+				yieldTarget: paramSeed.yield,
+				brewTemp: paramSeed.brewTemp,
+				preinfuseTarget: paramSeed.preinf,
 				stopOnWeight: live.stopOnWeight,
 				autoTare: live.autoTare
 			});
@@ -2123,7 +2181,7 @@
 			// `startShot()`; when no upload is needed the call returns
 			// promptly. `profileUploadProgress` (above) is the visible
 			// indicator during a genuine upload window.
-			await app.startShot(qc);
+			await app.startShot();
 		} catch (e) {
 			if (
 				e instanceof NoActiveProfileError ||

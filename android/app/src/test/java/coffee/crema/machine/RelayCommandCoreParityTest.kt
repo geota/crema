@@ -105,7 +105,12 @@ class RelayCommandCoreParityTest {
                 2 -> MachineCommand.SetActiveGrinder(if (random.nextBoolean()) text() else null, if (random.nextBoolean()) text(140) else null)
                 3 -> MachineCommand.SetQc(QcField.entries.random(random), float())
                 4 -> MachineCommand.SetGrind(text())
-                5 -> MachineCommand.AdjustBrew(number(), number(), number(), if (random.nextBoolean()) number() else null)
+                5 -> MachineCommand.AdjustBrew(
+                    if (random.nextBoolean()) number() else null,
+                    if (random.nextBoolean()) number() else null,
+                    if (random.nextBoolean()) number() else null,
+                    if (random.nextBoolean()) number() else null,
+                )
                 6 -> MachineCommand.QuickSave(if (random.nextBoolean()) text(140) else null, random.nextBoolean())
                 else -> listOf(MachineCommand.SetStopOnWeight(random.nextBoolean()), MachineCommand.SetAutoTare(random.nextBoolean()), MachineCommand.Wake).random(random)
             }
@@ -165,8 +170,8 @@ class RelayCommandCoreParityTest {
             is MachineCommand.SetQc -> null
             is MachineCommand.SetGrind -> MachineCommandCodec.Wire(SET_QC_GRIND, cmd.grind)
             is MachineCommand.AdjustBrew ->
-                MachineCommandCodec.Wire(QUICK_ADJUST_BREW, "${cmd.dose},${cmd.yieldOut},${cmd.brewTemp},${cmd.preinf ?: ""}")
-            MachineCommand.ResetBrew -> MachineCommandCodec.Wire(RESET_BREW, "")
+                MachineCommandCodec.Wire(QUICK_ADJUST_BREW, "${cmd.dose ?: ""},${cmd.yieldOut ?: ""},${cmd.brewTemp ?: ""},${cmd.preinf ?: ""}")
+            is MachineCommand.ResetBrew -> MachineCommandCodec.Wire(RESET_BREW, cmd.field?.string ?: "")
         }
 
         fun decode(method: String, args: String): MachineCommandCodec.Decoded {
@@ -213,11 +218,15 @@ class RelayCommandCoreParityTest {
             is MachineCommand.AdjustBrew -> {
                 val q = CoreBounds.qc
                 val yieldRange = q.overrideYieldG.min.toDouble()..q.overrideYieldG.max.toDouble()
-                val inRange = cmd.dose.within(q.doseG.min.toDouble()..q.doseG.max.toDouble()) &&
-                    (cmd.yieldOut == 0.0 || cmd.yieldOut.within(yieldRange)) &&
-                    cmd.brewTemp.within(0.0..ProfileBounds.INSTANCE.maxTemperatureC.toDouble()) &&
+                val inRange = (cmd.dose == null || cmd.dose.within(q.doseG.min.toDouble()..q.doseG.max.toDouble())) &&
+                    (cmd.yieldOut == null || cmd.yieldOut == 0.0 || cmd.yieldOut.within(yieldRange)) &&
+                    (cmd.brewTemp == null || cmd.brewTemp.within(0.0..ProfileBounds.INSTANCE.maxTemperatureC.toDouble())) &&
                     (cmd.preinf == null || cmd.preinf.within(0.0..MAX_PREINF_S))
-                if (inRange) null else "brew override out of range"
+                when {
+                    cmd == MachineCommand.AdjustBrew() -> "a brew change needs a value"
+                    inRange -> null
+                    else -> "brew override out of range"
+                }
             }
             is MachineCommand.QuickSave -> when {
                 cmd.copyName == null -> if (cmd.asNew) "Save as new needs a name" else null
@@ -246,7 +255,11 @@ class RelayCommandCoreParityTest {
             START_SHOT -> MachineCommand.StartShot.takeIf { args.isEmpty() }
             CANCEL_MAINTENANCE -> MachineCommand.CancelMaintenance.takeIf { args.isEmpty() }
             TARE_SCALE -> MachineCommand.TareScale.takeIf { args.isEmpty() }
-            RESET_BREW -> MachineCommand.ResetBrew.takeIf { args.isEmpty() }
+            RESET_BREW -> if (args.isEmpty()) {
+                MachineCommand.ResetBrew()
+            } else {
+                coffee.crema.core.CupField.entries.firstOrNull { it.string == args }?.let { MachineCommand.ResetBrew(it) }
+            }
             MACHINE_STATE -> stateRequests[args]
             SET_ACTIVE_PROFILE -> MachineCommand.SetActiveProfile(args)
             SET_ACTIVE_BEAN -> MachineCommand.SetActiveBean(args.ifEmpty { null })
@@ -275,6 +288,7 @@ class RelayCommandCoreParityTest {
             method == MACHINE_STATE -> "machine state not relayable: ${args.take(32)}"
             method == SET_STOP_ON_WEIGHT || method == SET_AUTO_TARE -> "$method needs true or false"
             method == QUICK_ADJUST_BREW -> "quickAdjustBrew needs dose,yield,temp[,preinf]"
+            method == RESET_BREW -> "resetBrew takes nothing or a cup value"
             method == QUICK_SAVE -> "quickSave takes nothing, copy:<name> or new:<name>"
             method in METHODS -> "$method takes no arguments"
             else -> "unknown relayed control: ${method.take(32)}"
@@ -289,12 +303,15 @@ class RelayCommandCoreParityTest {
         private fun brew(args: String): MachineCommand.AdjustBrew? {
             val p = args.split(",")
             if (p.size !in 3..4) return null
-            val dose = p[0].toDoubleOrNull() ?: return null
-            val yieldOut = p[1].toDoubleOrNull() ?: return null
-            val brewTemp = p[2].toDoubleOrNull() ?: return null
-            val preinfText = p.getOrNull(3)?.takeIf { it.isNotEmpty() }
-            val preinf = preinfText?.let { it.toDoubleOrNull() ?: return null }
-            return MachineCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf)
+            fun value(i: Int): Result<Double?> = when (val t = p.getOrNull(i)?.takeIf { it.isNotEmpty() }) {
+                null -> Result.success(null)
+                else -> t.toDoubleOrNull()?.let { Result.success(it) } ?: Result.failure(IllegalArgumentException(t))
+            }
+            val dose = value(0).getOrElse { return null }
+            val yieldOut = value(1).getOrElse { return null }
+            val brewTemp = value(2).getOrElse { return null }
+            val preinf = value(3).getOrElse { return null }
+            return MachineCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf).takeUnless { it == MachineCommand.AdjustBrew() }
         }
 
         private fun idRefusal(id: String): String? = when {

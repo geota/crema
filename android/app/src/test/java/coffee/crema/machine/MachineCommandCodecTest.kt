@@ -33,6 +33,9 @@ class MachineCommandCodecTest {
         MachineCommand.SetAutoTare(false),
         MachineCommand.AdjustBrew(18.0, 36.0, 93.0, 8.0),
         MachineCommand.AdjustBrew(18.0, 36.0, 93.0, null),
+        MachineCommand.AdjustBrew(dose = 18.5),
+        MachineCommand.ResetBrew(),
+        MachineCommand.ResetBrew(coffee.crema.core.CupField.Yield),
         MachineCommand.SetHotWaterDose(HotWaterDose(HotWaterMode.Ratio, 30f, false, 150f, 3f)),
     ) + QcField.entries.map { MachineCommand.SetQc(it, inRange(it)) } +
         MachineCommand::class.leaves().mapNotNull { it.objectInstance as MachineCommand? }

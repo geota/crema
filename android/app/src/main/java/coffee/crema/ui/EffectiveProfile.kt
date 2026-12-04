@@ -17,45 +17,12 @@ internal fun BrewParams?.overridesJson(json: Json): String? = this?.let {
     json.encodeToString(
         CupChanges.serializer(),
         CupChanges(
-            dose = it.dose.toFloat(),
-            yield = it.yieldOut.toFloat(),
-            brewTemp = it.brewTemp.toFloat(),
+            dose = it.dose?.toFloat(),
+            yield = it.yieldOut?.toFloat(),
+            brewTemp = it.brewTemp?.toFloat(),
             preinf = it.preinf?.toFloat(),
         ),
     )
-}
-
-/**
- * The override after the core's lifecycle rule (Decenza
- * `applyTemperatureOverride`), applied where the override is stored — the
- * device holding the machine, for its own dial and a remote's relayed one
- * alike: brew temp clamped into the active profile's range, values equal to
- * the profile's own dropped. Nothing left → `null` (the profile's recipe
- * applies; the Reset state). No active profile → [params] unchanged.
- *
- * [normalize] is the core's `normalizeCupChanges(profileJson, qcJson)` and
- * [range] its `brewTempRange(profileJson)`; injected so this stays pure.
- */
-internal fun normalizedBrewParams(
-    params: BrewParams?,
-    activeCremaJson: String?,
-    json: Json,
-    normalize: (String, String?) -> String,
-    range: (String) -> String,
-): BrewParams? {
-    if (params == null || activeCremaJson == null) return params
-    return runCatching {
-        val qc = json.decodeFromString(CupChanges.serializer(), normalize(activeCremaJson, params.overridesJson(json)))
-        if (qc.dose == null && qc.yield == null && qc.brewTemp == null && qc.preinf == null) return null
-        val anchor = json.decodeFromString(BrewTempRange.serializer(), range(activeCremaJson)).anchor
-        BrewParams(
-            // A dropped dose / yield equals the profile's own (within 0.05).
-            dose = qc.dose?.toDouble() ?: params.dose,
-            yieldOut = qc.yield?.toDouble() ?: params.yieldOut,
-            brewTemp = (qc.brewTemp ?: anchor).toDouble(),
-            preinf = qc.preinf?.toDouble(),
-        )
-    }.getOrDefault(params)
 }
 
 /**

@@ -169,7 +169,7 @@ pub enum ButtonOutcome {
 #[derive(Debug, Default)]
 pub(crate) struct ScaleButtons {
     /// The stored map (`CommonSettings::scale_buttons`).
-    map: Vec<ButtonMapEntry>,
+    pub(crate) map: Vec<ButtonMapEntry>,
     /// When each `(button, long)` was last handled.
     last: Vec<((u8, bool), Duration)>,
     /// The scale timer was last started by a press.
@@ -181,7 +181,7 @@ pub(crate) struct ScaleButtons {
 impl ScaleButtons {
     /// A press of `(button, long)` at `now` repeats one handled within
     /// [`BUTTON_DEBOUNCE`]; otherwise it is recorded as handled.
-    fn debounced(&mut self, button: u8, long: bool, now: Duration) -> bool {
+    pub(crate) fn debounced(&mut self, button: u8, long: bool, now: Duration) -> bool {
         let key = (button, long);
         if let Some((_, at)) = self.last.iter_mut().find(|(k, _)| *k == key) {
             if now.saturating_sub(*at) < BUTTON_DEBOUNCE {
@@ -356,7 +356,7 @@ impl CremaCore {
     }
 
     /// The DE1 is connected and asleep.
-    fn de1_asleep(&self) -> bool {
+    pub(crate) fn de1_asleep(&self) -> bool {
         matches!(
             self.last_state.map(|info| info.state),
             Some(MachineState::Sleep | MachineState::GoingToSleep)
@@ -388,7 +388,9 @@ impl CremaCore {
         Self::outcome(done)
     }
 
-    fn outcome(done: Result<&'static str, ButtonRefusal>) -> (ButtonOutcome, Option<String>) {
+    pub(crate) fn outcome(
+        done: Result<&'static str, ButtonRefusal>,
+    ) -> (ButtonOutcome, Option<String>) {
         match done {
             Ok(message) => (ButtonOutcome::Done, Some(message.to_owned())),
             Err(reason) => {
@@ -470,7 +472,10 @@ impl CremaCore {
         }
     }
 
-    fn button_stop_running(&mut self, out: &mut CoreOutput) -> Result<&'static str, ButtonRefusal> {
+    pub(crate) fn button_stop_running(
+        &mut self,
+        out: &mut CoreOutput,
+    ) -> Result<&'static str, ButtonRefusal> {
         if self.firmware_locks_writes() {
             return Err(ButtonRefusal::FirmwareUpdate);
         }
@@ -537,7 +542,7 @@ impl CremaCore {
     /// Wake / sleep, through the power button's requests: Idle wakes a
     /// sleeping DE1, Sleep puts an awake one to sleep — not while anything
     /// pours or a start is pending.
-    fn button_wake_sleep(
+    pub(crate) fn button_wake_sleep(
         &mut self,
         asleep: bool,
         out: &mut CoreOutput,
