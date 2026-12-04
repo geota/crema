@@ -1385,3 +1385,43 @@ fn the_shot_note_is_read_only_and_works_with_no_machine() {
             .contains("\"position\":1")
     );
 }
+
+#[test]
+fn the_view_carries_the_words_and_the_shot_line_reads_the_mode_now() {
+    let mut core = auto_hub(1352, 1000);
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    core.on_tick(100);
+    // The line, in the profile's mode now: Auto on a connected machine.
+    let last = core.flow_cal_shot_line("s4", Some("a")).suffix;
+    assert_eq!(last, " auto · 5th of 5. Set {name:a} to ×1.12");
+    assert_eq!(
+        core.flow_cal_shot_line("s2", Some("a")).suffix,
+        " auto · Counted toward calibration (3 of 5)"
+    );
+    assert_eq!(core.flow_cal_shot_line("s2", None).suffix, "");
+    assert!(
+        core.flow_cal_shot_line_json("nope", Some("a"))
+            .contains("\"suffix\"")
+    );
+    core.flow_cal_set_fixed("a", Some(1.5), 1);
+    read(&mut core, 1120);
+    read(&mut core, 1500);
+    assert_eq!(core.flow_cal_shot_line("s2", Some("a")).suffix, " fixed");
+    // The view carries the words, filled for the active profile.
+    let view = core.flow_cal_view();
+    let copy = view.copy.as_ref().expect("machine words");
+    assert_eq!(copy.left_choice, "Auto");
+    assert_eq!(
+        copy.footnote,
+        "Belongs to this DE1. Not part of the profile."
+    );
+    let chip = copy.chip.as_ref().expect("a chip for a Fixed profile");
+    assert!(chip.full.ends_with(" fixed"), "{chip:?}");
+    let a = view.profiles.iter().find(|p| p.profile_id == "a").unwrap();
+    let words = a.copy.as_ref().expect("profile words");
+    assert_eq!(words.row, "Fixed");
+    assert_eq!(
+        words.fixed_toast.as_deref(),
+        Some("{name:a} fixed at ×1.50")
+    );
+}

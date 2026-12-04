@@ -4748,6 +4748,54 @@ data class FlowCalAttention (
 	val expects: UInt? = null
 )
 
+/// The Brew chip (§9.6.2).
+@Serializable
+data class FlowCalChip (
+	/// Wide layouts: `×1.12 auto`.
+	val full: String,
+	/// Phone: `×1.12 A`.
+	val compact: String,
+	/// Amber (attention).
+	val amber: Boolean,
+	/// The accessible name ("Flow calibration ×1.12, auto · settled. Open.").
+	val description: String,
+	/// A tap opens the sheet (at rest; inert during a shot).
+	val tappable: Boolean
+)
+
+/// The machine's words.
+@Serializable
+data class FlowCalCopy (
+	/// §9.2: the line under the Auto switch.
+	val machineLine: String,
+	/// "Your scale suggests changes for 2 profiles."
+	val suggestionsLine: String? = null,
+	/// The Brew chip, when shown.
+	val chip: FlowCalChip? = null,
+	/// The sheet's left choice: "Auto" or "Machine default ×1.00".
+	val leftChoice: String,
+	/// The turn-on confirm's body (§9.6.4).
+	val turnOnBody: String,
+	/// The toast after the switch goes off.
+	val switchOffToast: String,
+	/// The outside-change card's text, when one waits.
+	val attention: String? = null,
+	/// Its "Use ×1.12" button, when Crema has a value to put back.
+	val attentionUse: String? = null,
+	/// Its "Keep ×2.00" (or "… as machine default") button.
+	val attentionKeep: String? = null,
+	/// The "didn't take" card's text, when one waits.
+	val notApplied: String? = null,
+	/// The Brew status card's detail, when the user is needed.
+	val statusCard: String? = null,
+	/// Added to a toast while a write waits for an idle machine.
+	val busyNote: String,
+	/// The sheet's note during a shot.
+	val inShotNote: String,
+	/// The sheet's footnote.
+	val footnote: String
+)
+
 /// Which value a history entry changed.
 @Serializable
 enum class FlowCalSlot(val string: String) {
@@ -4803,6 +4851,54 @@ data class FlowCalHistoryEntry (
 	val source: FlowCalSource,
 	/// Shots behind it (a batch's), else 0.
 	val shots: UInt
+)
+
+/// A row's dot (§9.3): `●` copper or green, `○`, `▲` amber.
+@Serializable
+enum class FlowCalTone(val string: String) {
+	/// `●` copper: something is happening.
+	@SerialName("copper")
+	Copper("copper"),
+	/// `●` green: settled.
+	@SerialName("green")
+	Green("green"),
+	/// `○`: nothing to do.
+	@SerialName("plain")
+	Plain("plain"),
+	/// `▲` amber: needs the user.
+	@SerialName("amber")
+	Amber("amber"),
+}
+
+/// One profile's words.
+@Serializable
+data class FlowCalProfileCopy (
+	/// Its row status (§9.3), "Suggests ×1.12 (+12 %)" included.
+	val row: String,
+	/// The row's dot.
+	val tone: FlowCalTone,
+	/// `●` / `○` / `▲`.
+	val dot: String,
+	/// The amber line a high or capped value adds.
+	val flag: String? = null,
+	/// The sheet's state block (learning, can't learn, paused…).
+	val stateBlock: String? = null,
+	/// Its history, newest first.
+	val history: List<String>,
+	/// The suggestion card on the shot that completed its batch.
+	val suggestionCard: String? = null,
+	/// "Use fixed ×2.00", while a Fixed value is remembered in Auto.
+	val useFixed: String? = null,
+	/// The relearn confirm's title and body.
+	val relearnTitle: String,
+	/// See [`relearn_title`](Self::relearn_title).
+	val relearnBody: String,
+	/// The toast after a Fixed value applies.
+	val fixedToast: String? = null,
+	/// The toast after a relearn.
+	val relearnToast: String,
+	/// The toast for its newest history entry, when Auto made it.
+	val autoToast: String? = null
 )
 
 /// A profile's mode on a machine.
@@ -4964,7 +5060,16 @@ data class FlowCalProfileView (
 	/// `value` is above the firmware's cap: "Machine limit ×2.00".
 	val aboveCap: Boolean,
 	/// Newest last, at most 10.
-	val history: List<FlowCalHistoryEntry>
+	val history: List<FlowCalHistoryEntry>,
+	/// Its words (the core fills it).
+	val copy: FlowCalProfileCopy? = null
+)
+
+/// What the shot line adds for one stored shot (§9.6.6).
+@Serializable
+data class FlowCalShotLine (
+	/// Added after "Flow ×1.06"; may hold `{name:ID}`.
+	val suffix: String
 )
 
 /// Why the machine can't be calibrated.
@@ -5040,7 +5145,9 @@ data class FlowCalView (
 	/// The active profile.
 	val activeProfileId: String? = null,
 	/// Every profile Crema has seen on this machine, and the active one.
-	val profiles: List<FlowCalProfileView>
+	val profiles: List<FlowCalProfileView>,
+	/// The machine's words (the core fills it).
+	val copy: FlowCalCopy? = null
 )
 
 /// One profile frame's configured exit, used to infer
