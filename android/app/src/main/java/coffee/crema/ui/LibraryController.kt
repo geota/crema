@@ -116,6 +116,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import coffee.crema.history.deleting
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -234,10 +236,24 @@ class LibraryController(
     /** Shot-history persistence — a JSON file in filesDir. */
     private val historyStore = HistoryStore(app, json)
 
+    /**
+     * The deleted-shots ledger (#723): a deleted shot's import key, so a
+     * re-import of the same archive can't bring it back. Loaded once at start;
+     * every change waits for that load, so a delete can't save over it.
+     */
+    private val deletedShotStore = coffee.crema.history.DeletedShotStore(app)
+    @Volatile private var deletedShots: List<coffee.crema.core.DeletedShot> = emptyList()
+    private val deletedShotsLoaded = CompletableDeferred<Unit>()
+    private val deletedShotsLock = kotlinx.coroutines.sync.Mutex()
+
     /** When a backup file was last saved and the reminder dismissed (#619). */
     private val backupStamps = BackupStamps(app)
 
     init {
+        scope.launch {
+            deletedShots = deletedShotStore.load()
+            deletedShotsLoaded.complete(Unit)
+        }
         scope.launch {
             val file = backupStamps.fileBackupAtMs
             val dismissed = backupStamps.reminderDismissedAtMs
@@ -2320,6 +2336,9 @@ class LibraryController(
 
     /** Remove a stored shot from the local history. Persisted. */
     fun deleteShot(id: String) {
+        // Its import key goes on the deleted-shots ledger first (#723), so a
+        // re-import of the same archive can't bring it back.
+        findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
         // Gone from every reader at once.
         historyStore.forget(listOf(id))
         // The one way a row leaves the store: named (#310 P3a). The legacy
@@ -2327,6 +2346,18 @@ class LibraryController(
         scope.launch {
             persistHistory()
             historyStore.delete(listOf(id))
+        }
+    }
+
+    /** Add [shots] to the deleted-shots ledger (#723) and persist it, after its first load. */
+    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>) {
+        val at = System.currentTimeMillis()
+        scope.launch {
+            deletedShotsLoaded.await()
+            deletedShotsLock.withLock {
+                deletedShots = coffee.crema.history.recordDeletedShots(deletedShots, shots, at)
+                deletedShotStore.save(deletedShots)
+            }
         }
     }
 
@@ -2377,6 +2408,11 @@ class LibraryController(
         customProfileStore.erase()
         pinnedProfileStore.erase()
         hiddenProfileStore.erase()
+        deletedShotsLoaded.await()
+        deletedShotsLock.withLock {
+            deletedShots = emptyList()
+            deletedShotStore.erase()
+        }
         withContext(Dispatchers.IO) { profileUseStore.erase() }
         withContext(Dispatchers.IO) {
             BeanImageStore.deleteAll(app)
@@ -2541,6 +2577,8 @@ class LibraryController(
      */
     fun importBeanconquerorUri(uri: Uri) {
         scope.launch {
+            // The dedupe reads the deleted-shots ledger (#723).
+            deletedShotsLoaded.await()
             lastTooLarge = null
             val merged = withContext(Dispatchers.IO) {
                 capped {
@@ -2726,9 +2764,13 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     internal fun buildImportedShots(plan: JsonObject, beanIdRemap: Map<String, String>): List<StoredShot> {
         val entries = plan["shots"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: return emptyList()
-        val existingKeys = allShots()
-            .map { it.completedAtMs to it.bean?.name?.trim()?.lowercase().orEmpty() }
-            .toHashSet()
+        // Every live row's key and every deleted shot's (#723): the ledger's
+        // entries are already a whole second and a trimmed, lowercased name,
+        // as an imported brew's are.
+        val existingKeys = (
+            allShots().map { it.completedAtMs to it.bean?.name?.trim()?.lowercase().orEmpty() } +
+                deletedShots.map { it.completedAt to it.beanName }
+            ).toHashSet()
         val out = ArrayList<StoredShot>(entries.size)
         for (el in entries) {
             val imp = runCatching { el.jsonObject }.getOrNull() ?: continue

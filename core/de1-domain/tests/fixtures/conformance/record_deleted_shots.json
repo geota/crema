@@ -1,0 +1,175 @@
+{
+  "fn": "record_deleted_shots",
+  "cases": [
+    {
+      "name": "a first delete: the key to the second, the bag trimmed and lowercased",
+      "input": {
+        "ledger": [],
+        "deleted": [
+          {
+            "completedAt": 1700000123456,
+            "beanName": "  Kenya AA "
+          }
+        ],
+        "nowMs": 1795000000000
+      },
+      "expected": [
+        {
+          "completedAt": 1700000123000,
+          "beanName": "kenya aa",
+          "deletedAt": 1795000000000
+        }
+      ]
+    },
+    {
+      "name": "a shot with no bag",
+      "input": {
+        "ledger": [],
+        "deleted": [
+          {
+            "completedAt": 1700000123999
+          }
+        ],
+        "nowMs": 5
+      },
+      "expected": [
+        {
+          "completedAt": 1700000123000,
+          "beanName": "",
+          "deletedAt": 5
+        }
+      ]
+    },
+    {
+      "name": "newest delete first",
+      "input": {
+        "ledger": [
+          {
+            "completedAt": 1000,
+            "beanName": "a",
+            "deletedAt": 1
+          }
+        ],
+        "deleted": [
+          {
+            "completedAt": 2000,
+            "beanName": "b"
+          }
+        ],
+        "nowMs": 2
+      },
+      "expected": [
+        {
+          "completedAt": 2000,
+          "beanName": "b",
+          "deletedAt": 2
+        },
+        {
+          "completedAt": 1000,
+          "beanName": "a",
+          "deletedAt": 1
+        }
+      ]
+    },
+    {
+      "name": "the same shot deleted again is one entry, with the newer time",
+      "input": {
+        "ledger": [
+          {
+            "completedAt": 1000000,
+            "beanName": "kenya",
+            "deletedAt": 1
+          }
+        ],
+        "deleted": [
+          {
+            "completedAt": 1000999,
+            "beanName": "Kenya"
+          }
+        ],
+        "nowMs": 7
+      },
+      "expected": [
+        {
+          "completedAt": 1000000,
+          "beanName": "kenya",
+          "deletedAt": 7
+        }
+      ]
+    },
+    {
+      "name": "two deletes of one key in one call are one entry",
+      "input": {
+        "ledger": [],
+        "deleted": [
+          {
+            "completedAt": 5000,
+            "beanName": "X"
+          },
+          {
+            "completedAt": 5400,
+            "beanName": "x "
+          }
+        ],
+        "nowMs": 3
+      },
+      "expected": [
+        {
+          "completedAt": 5000,
+          "beanName": "x",
+          "deletedAt": 3
+        }
+      ]
+    },
+    {
+      "name": "the same second with another bag is another shot",
+      "input": {
+        "ledger": [],
+        "deleted": [
+          {
+            "completedAt": 5000,
+            "beanName": "a"
+          },
+          {
+            "completedAt": 5000,
+            "beanName": "b"
+          }
+        ],
+        "nowMs": 3
+      },
+      "expected": [
+        {
+          "completedAt": 5000,
+          "beanName": "a",
+          "deletedAt": 3
+        },
+        {
+          "completedAt": 5000,
+          "beanName": "b",
+          "deletedAt": 3
+        }
+      ]
+    },
+    {
+      "name": "nothing deleted keeps the ledger as it is",
+      "input": {
+        "ledger": [
+          {
+            "completedAt": 1000,
+            "beanName": "a",
+            "deletedAt": 1
+          }
+        ],
+        "deleted": [],
+        "nowMs": 9
+      },
+      "expected": [
+        {
+          "completedAt": 1000,
+          "beanName": "a",
+          "deletedAt": 1
+        }
+      ]
+    }
+  ]
+}

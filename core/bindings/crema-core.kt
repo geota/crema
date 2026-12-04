@@ -3739,6 +3739,27 @@ data class DecentMachine (
 	val sku: String
 )
 
+/// One deleted shot, as the ledger keeps it. Its first two fields are a shot
+/// key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+@Serializable
+data class DeletedShot (
+	/// When the shot completed, Unix ms, down to the whole second.
+	val completedAt: Long,
+	/// Its bag's name, trimmed and lowercased; empty for a shot with no bag.
+	val beanName: String,
+	/// When it was deleted, Unix ms.
+	val deletedAt: Long
+)
+
+/// A shot being deleted, as the shell has it.
+@Serializable
+data class DeletingShot (
+	/// When it completed, Unix ms.
+	val completedAt: Long,
+	/// Its bag's name, as stored; `None` for a shot with no bag.
+	val beanName: String? = null
+)
+
 /// Structured detector outputs — the typed values behind the prose lines,
 /// mirroring Decenza's `DetectorResults` (`shotanalysis.h:479-600`).
 /// `*_checked == false` means the detector was suppressed (pour-truncated
@@ -6375,6 +6396,17 @@ data class RecipeSummary (
 	/// [`BrewRecipe::estimated_duration`]; `None` = show no time.
 	val estimated: RecipeTimeEstimate? = null,
 	val stepCount: UInt
+)
+
+/// [`record_deleted_shots`]' input. Every field is required.
+@Serializable
+data class RecordDeletedInput (
+	/// The ledger as it stands.
+	val ledger: List<DeletedShot>,
+	/// The shots just deleted.
+	val deleted: List<DeletingShot>,
+	/// Now, Unix ms: the entries' `deletedAt`.
+	val nowMs: Long
 )
 
 /// What [`edited_remaining`] reads: the bag editor's size and remaining.

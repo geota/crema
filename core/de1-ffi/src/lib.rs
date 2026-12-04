@@ -1176,6 +1176,19 @@ pub fn rank_for_picker_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::rank_for_picker_json(&input_json).map_err(crema_err)
 }
 
+/// The deleted-shots ledger after a delete (#723): a `RecordDeletedInput` JSON
+/// (`ledger`, `deleted`, `nowMs`) in, the ledger JSON out, newest first and
+/// capped. Its entries pass to `imported_shot_plan_json` as `existing`, so a
+/// re-import can't bring a deleted shot back. See
+/// [`de1_domain::record_deleted_shots`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn record_deleted_shots_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::record_deleted_shots_json(&input_json).map_err(crema_err)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
 /// the grind, the next-shot overrides and the message. Never a global

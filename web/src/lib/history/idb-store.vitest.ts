@@ -18,6 +18,7 @@ import type { LockManagerLike } from '#lib/restore/tab-safety.js';
 import { getCaptureStore } from '#lib/capture/store.js';
 import { pruneCaptures } from '#lib/capture/prune.js';
 import { HistoryStore, type ChannelLike } from './store.svelte';
+import { DELETED_SHOTS_KEY, deletedShots } from './deleted-shots';
 import { summarize } from './summary';
 import { boot, freshStorage, historyDbExists, rawDb, settled, stored, whole, writeOldCopy, LEGACY_KEY } from './idb-test-kit';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
@@ -337,6 +338,20 @@ describe('saves upsert, and only a delete by name removes', () => {
 		expect(rows.size).toBe(19);
 		expect(rows.has(shots[3].id)).toBe(false);
 		expect(details.has(shots[3].id)).toBe(false);
+	});
+
+	it('a delete puts the shot on the deleted-shots ledger, removed or kept as a tombstone (#723)', async () => {
+		localStorage.removeItem(DELETED_SHOTS_KEY);
+		const shots = small(4).map((s, i) => ({ ...s, visualizerId: i === 1 ? 'vz-1' : null }));
+		await seedStore(shots);
+		const store = await boot();
+		store.delete(shots[0].id); // never uploaded: removed outright
+		store.delete(shots[1].id); // uploaded: kept as a tombstone
+		await store.flushed();
+		const keys = deletedShots().map((d) => d.completedAt);
+		expect(keys.sort()).toEqual(
+			[shots[0].completedAt, shots[1].completedAt].map((t) => Math.floor(t / 1000) * 1000).sort()
+		);
 	});
 
 	it('a details write never thins a stored curve or profile', async () => {
