@@ -11,7 +11,9 @@ use de1_protocol::{MachineState, ShotSample, ShotSettings, SubState, requested_s
 use std::time::Duration;
 
 use crate::invariants::{Invariant, Violation};
-use crate::sim::{De1Params, ScaleMode, SimCup, SimDe1, SimLane, SimLink, SimScale, Write};
+use crate::sim::{
+    De1Params, Reading, ScaleMode, ScalePace, SimCup, SimDe1, SimLane, SimLink, SimScale, Write,
+};
 
 /// The simulator's step.
 const STEP_MS: u64 = 100;
@@ -31,6 +33,13 @@ const SAMPLE_MS: u64 = 200;
 const TICK_MS: u64 = 1_000;
 /// I13's tolerance to start with (`DESIGN.md` §7), and I22's.
 const WEIGHT_TOLERANCE_G: f32 = 6.0;
+/// I13-late judges a shot whose scale read the truth for this long before
+/// the true cup reached the target, ms.
+const TRUTH_BEFORE_TARGET_MS: u64 = 3_000;
+/// A reading within this of the true cup is the truth, grams.
+const TRUTH_G: f32 = 0.5;
+/// A scale silent this long has stopped reading the truth, ms.
+const TRUTH_GAP_MS: u64 = 1_000;
 
 /// The model profile's own dose, grams (#658: a ratio's dose when none is
 /// dialled).
@@ -126,6 +135,21 @@ pub enum Op {
     ScaleDisconnect,
     /// A scale connects.
     ScaleConnect,
+    /// The scale's link drops while the scale keeps its own zero and keeps
+    /// weighing: nothing it weighs or is sent crosses until
+    /// [`Op::ScaleLinkUp`] (a reconnect with a real gap).
+    ScaleLinkDown,
+    /// The scale's link is back: the shells connect it to the core again, and
+    /// its zero is the one it kept.
+    ScaleLinkUp,
+    /// Between shots, the user puts things right: anything set on the scale
+    /// comes off, the scale reports as its pace does, a lost link is back,
+    /// and a stall waiting at a point in the pour is dropped.
+    ScaleHeal,
+    /// The next tare write reaches the scale, which ignores it.
+    LoseTare,
+    /// The scale's tare latency becomes this, ms.
+    SetTareLatency(u64),
     /// Requested-state writes get lost.
     LoseWrites(u32),
     /// Requested-state writes land twice.
@@ -287,6 +311,15 @@ pub struct Coverage {
     pub held_weighs: u32,
     /// Espresso sessions that opened on a weighed dose.
     pub weighed_shots: u32,
+    /// Espresso shots I13-late judges: the scale read the truth for 3 s
+    /// before the true cup reached the target (the realistic model).
+    pub late_judged: u32,
+    /// Bookoo tare episodes begun.
+    pub bookoo_episodes: u32,
+    /// Garbage readings the scale sent.
+    pub garbage_readings: u32,
+    /// Tares the scale ignored.
+    pub lost_tares: u32,
     /// Tares.
     pub tares: u32,
     /// `ScaleStale`.
@@ -432,6 +465,27 @@ pub struct World {
     /// A scale connected since the last reading: its first reading is a
     /// return with nothing before it, as the core sees it.
     scale_fresh: bool,
+    /// The scale's link is down while the scale itself carries on
+    /// ([`Op::ScaleLinkDown`]).
+    scale_link_down: bool,
+    /// The realistic model's oracle: I13 judges every single-fault shot,
+    /// unseen loads included, and I13-late is checked.
+    strict: bool,
+    /// I13-late's session: as [`Self::honest`], but a scale disturbance
+    /// doesn't end it. The DE1's link stayed up with its states and samples
+    /// heard, and the target stayed put, since the session opened.
+    de1_honest: bool,
+    /// Since when every reading has been the truth when weighed, with no gap
+    /// over [`TRUTH_GAP_MS`] between weighings: a backlog arriving late still
+    /// counts as the truth it weighed.
+    truth_since: Option<u64>,
+    /// When the last reading was weighed, ms.
+    last_weighed_ms: Option<u64>,
+    /// I13-late judges this session: the true cup reached the target after
+    /// the scale had read the truth for [`TRUTH_BEFORE_TARGET_MS`].
+    late_due: Option<bool>,
+    /// I13-late already fired on this session.
+    late_failed: bool,
     /// The oracle's gate: since when the true cup has held 5 g with the
     /// scale reporting, and whether that held 1 s.
     gate_since: Option<u64>,
@@ -673,6 +727,13 @@ impl World {
             unknown_flow: false,
             unseen_load: false,
             scale_fresh: false,
+            scale_link_down: false,
+            strict: false,
+            de1_honest: false,
+            truth_since: None,
+            last_weighed_ms: None,
+            late_due: None,
+            late_failed: false,
             gate_since: None,
             gate_seen: false,
             trust_flow: FlowEstimator::new(FlowAlgorithm::default()),
@@ -1062,6 +1123,19 @@ impl World {
         }
     }
 
+    /// Judge with the realistic model's oracle: I13 on every single-fault
+    /// shot, unseen loads included, and I13-late.
+    pub fn set_strict(&mut self) {
+        self.strict = true;
+    }
+
+    /// The scale weighs at `pace`, its jitter drawn from `seed`.
+    pub fn set_scale_pace(&mut self, pace: ScalePace, seed: u64) {
+        if let Some(scale) = self.scale.as_mut() {
+            scale.set_pace(pace, seed);
+        }
+    }
+
     /// The scale's write-to-effect tare latency, ms, for this scale and any
     /// connected later.
     pub fn set_tare_latency(&mut self, ms: u64) {
@@ -1349,13 +1423,17 @@ impl World {
                 self.ingest(out, Who::User);
             }
             Op::SetProfileTarget(g) => {
-                self.honest &= g == self.profile_target_g;
+                let same = g == self.profile_target_g;
+                self.honest &= same;
+                self.de1_honest &= same;
                 self.profile_target_g = g;
                 self.apply_targets();
             }
             Op::Dial(g) => {
                 // A changed target ends the session's honesty (I22), as before.
-                self.honest &= g == self.dial_g && self.dial_ratio.is_none();
+                let same = g == self.dial_g && self.dial_ratio.is_none();
+                self.honest &= same;
+                self.de1_honest &= same;
                 // One yield target at a time (`set_yield_override`): setting
                 // or clearing the yield clears a ratio, as this cup's ↺ on
                 // the yield does (#659).
@@ -1364,13 +1442,17 @@ impl World {
                 self.set_cup(CupField::Yield, g);
             }
             Op::DialRatio(r) => {
-                self.honest &= r == self.dial_ratio && self.dial_g.is_none();
+                let same = r == self.dial_ratio && self.dial_g.is_none();
+                self.honest &= same;
+                self.de1_honest &= same;
                 self.dial_ratio = r;
                 self.dial_g = None;
                 self.set_cup(CupField::Ratio, r);
             }
             Op::SetProfileRatio(r) => {
-                self.honest &= r == self.profile_ratio;
+                let same = r == self.profile_ratio;
+                self.honest &= same;
+                self.de1_honest &= same;
                 self.profile_ratio = r;
                 self.apply_targets();
             }
@@ -1429,10 +1511,38 @@ impl World {
                     self.last_load = 0.0;
                 }
             }
+            Op::ScaleLinkDown => {
+                if self.scale.is_some() && !self.scale_link_down {
+                    self.honest = false;
+                    self.scale_link_down = true;
+                    if let Some(scale) = &mut self.scale {
+                        scale.drop_queue();
+                    }
+                    self.core.disconnect_scale();
+                    self.core_has_scale = false;
+                }
+            }
+            Op::ScaleLinkUp => self.scale_link_up(),
+            Op::ScaleHeal => {
+                self.scale_link_up();
+                self.stall_at_g = None;
+                if let Some(scale) = &mut self.scale {
+                    scale.clear_load();
+                    scale.lose_next_tare(false);
+                }
+                self.set_scale_mode(ScaleMode::Healthy);
+            }
+            Op::LoseTare => {
+                if let Some(scale) = &mut self.scale {
+                    scale.lose_next_tare(true);
+                }
+            }
+            Op::SetTareLatency(ms) => self.set_tare_latency(ms),
             Op::LoseWrites(n) => self.link.lose_writes += n,
             Op::DuplicateWrites(n) => self.link.duplicate_writes += n,
             Op::LoseStates(n) => {
                 self.honest = false;
+                self.de1_honest = false;
                 // The core may miss the shot's stop: its view of it blurs.
                 if let Some(shot) = &mut self.oracle_shot {
                     shot.blurred = true;
@@ -1441,6 +1551,7 @@ impl World {
             }
             Op::MuteSamples { ms } => {
                 self.honest = false;
+                self.de1_honest = false;
                 self.link.samples_muted_until = self.now + ms;
             }
             Op::HangWrite => self.lane.hang_next = true,
@@ -1448,6 +1559,7 @@ impl World {
             Op::DelayWrite { ms } => self.lane.delay_next_ms = ms,
             Op::LinkDown { ms } => {
                 self.honest = false;
+                self.de1_honest = false;
                 if !self.link.down(self.now) {
                     self.coverage.drops += 1;
                     self.link.down_until = Some(self.now + ms);
@@ -1504,6 +1616,7 @@ impl World {
                 // changes: the session's target moved, as by a dial.
                 if self.open_mode.is_some() && !self.oracle_cup().is_empty() {
                     self.honest = false;
+                    self.de1_honest = false;
                 }
                 self.set_oracle_cup(CupChanges::default());
                 self.cup_uncertain = false;
@@ -1517,6 +1630,7 @@ impl World {
             }
             Op::Attach => {
                 self.honest = false;
+                self.de1_honest = false;
                 // This cup is persisted until it ends (#659), and so is the
                 // flow ledger: a shell seeds the new core with both, as after a
                 // reload.
@@ -1567,9 +1681,18 @@ impl World {
                 if !self.link.down(self.now) {
                     self.attach();
                 }
+                // The relaunched app connects the scale again, which kept
+                // its own zero; the multi-fault model leaves that to a
+                // drawn `ScaleConnect`.
+                if self.strict && self.scale.is_some() && !self.scale_link_down {
+                    self.core.connect_scale("BOOKOO_SC", &[]);
+                    self.core_has_scale = true;
+                    self.scale_fresh = true;
+                }
             }
             Op::De1Reset => {
                 self.honest = false;
+                self.de1_honest = false;
                 self.flow_request_at = None;
                 // A shot in its drip settle completes in the reset (and its
                 // cup end is decided then); one still pouring never does.
@@ -1600,6 +1723,17 @@ impl World {
         }
     }
 
+    /// The scale's link is back after [`Op::ScaleLinkDown`].
+    fn scale_link_up(&mut self) {
+        if !std::mem::take(&mut self.scale_link_down) {
+            return;
+        }
+        self.honest = false;
+        self.core.connect_scale("BOOKOO_SC", &[]);
+        self.core_has_scale = true;
+        self.scale_fresh = true;
+    }
+
     /// The scale starts misbehaving. For I22, an honest scale that stops
     /// sending after the gate leaves the session honest, since the estimate
     /// owns the stop from there; one that stops before it leaves the session
@@ -1625,7 +1759,9 @@ impl World {
         // The user sets the profile's yield, which a shell makes the desired
         // profile at once, and taps Start on it with the dial as it is: a
         // second start of the same one needs no upload.
-        self.honest &= self.profile_target_g == Some(yield_g);
+        let same = self.profile_target_g == Some(yield_g);
+        self.honest &= same;
+        self.de1_honest &= same;
         self.profile_target_g = Some(yield_g);
         self.apply_targets();
         let (profile, qc) = self.desired();
@@ -1910,6 +2046,12 @@ impl World {
             && !self.link.down(self.now)
             && self.link.lose_states == 0
             && self.now >= self.link.samples_muted_until;
+        self.de1_honest = heard_zero
+            && !self.link.down(self.now)
+            && self.link.lose_states == 0
+            && self.now >= self.link.samples_muted_until;
+        self.late_due = None;
+        self.late_failed = false;
         self.scale_lost = false;
         self.limit_free = self.volume_limit_ml.is_none();
         self.overshot = false;
@@ -2100,17 +2242,27 @@ impl World {
         }
         // A re-zero mid-pour is a disturbance; between pours it's the zero.
         let pouring = self.open_mode == Some(ActiveMode::Espresso) && self.flowed;
-        if pouring
-            && self.scale.is_some()
-            && self.stall_at_g.is_some_and(|g| self.true_cup_g() >= g)
-        {
+        // The realistic model counts the pour since the session opened, which
+        // a tare still landing doesn't move.
+        let cup_so_far = if self.strict {
+            self.cup.grams - self.open_cup_g
+        } else {
+            self.true_cup_g()
+        };
+        if pouring && self.scale.is_some() && self.stall_at_g.is_some_and(|g| cup_so_far >= g) {
             self.stall_at_g = None;
             self.set_scale_mode(ScaleMode::Stall);
         }
-        let reading = self
+        let (now, cup_now) = (self.now, self.cup.grams);
+        let mut readings = self
             .scale
             .as_mut()
-            .and_then(|s| s.reading(self.now, self.cup.grams));
+            .map(|s| s.readings(now, cup_now))
+            .unwrap_or_default();
+        // A link that's down carries nothing the scale weighs.
+        if self.scale_link_down {
+            readings.clear();
+        }
         if self.scale.as_mut().is_some_and(SimScale::take_tare_landed) {
             self.restart_trust();
         }
@@ -2137,19 +2289,17 @@ impl World {
         {
             self.coverage.unseen_loads += 1;
         }
-        if let Some(grams) = reading {
-            self.watch_unseen_load();
-            self.watch_trust(grams);
-            self.stale_open = false;
-            self.dead_open = false;
-            self.weights_heard += 1;
-            self.last_weight_ms = Some(self.now);
-            self.last_reading_g = Some(grams);
-            let frame = SimScale::frame(grams);
-            let out = self
-                .core
-                .on_notification(Source::ScaleWeight, &frame, self.now);
-            self.ingest(out, Who::Core);
+        // Readings landing on the step go before the tick, as ever; a late
+        // one (jitter, or the rest of a burst) after it, at its own time.
+        if let Some(scale) = self.scale.as_mut() {
+            let counts = scale.take_counts();
+            self.coverage.bookoo_episodes += counts.episodes;
+            self.coverage.garbage_readings += counts.garbage;
+            self.coverage.lost_tares += counts.lost_tares;
+        }
+        let (on_step, late): (Vec<_>, Vec<_>) = readings.into_iter().partition(|r| r.late_ms == 0);
+        for reading in on_step {
+            self.deliver_reading(reading);
         }
         let woken = self.wake_at.is_some_and(|at| at <= self.now);
         if self.now.is_multiple_of(TICK_MS) || woken {
@@ -2159,6 +2309,10 @@ impl World {
             let out = self.core.on_tick(self.now);
             self.ingest(out, Who::Core);
         }
+        for reading in late {
+            self.deliver_reading(reading);
+        }
+        self.watch_late_due();
         if self
             .return_check
             .is_some_and(|(_, at, _)| self.now.saturating_sub(at) >= 1_000)
@@ -2168,9 +2322,111 @@ impl World {
         }
         self.check_session();
         self.check_overshoot();
+        self.check_late();
         self.check_legs();
         self.check_auto_stop();
         self.check_retries(down);
+    }
+
+    /// One scale reading reaches the core, landing at `at`.
+    fn deliver_reading(&mut self, reading: Reading) {
+        let grams = reading.grams;
+        let at = self.now + reading.late_ms;
+        self.watch_unseen_load();
+        self.watch_trust(grams);
+        // The truth when weighed, with no gap since the last weighing.
+        let gap = self
+            .last_weighed_ms
+            .is_none_or(|last| reading.weighed_ms.saturating_sub(last) > TRUTH_GAP_MS);
+        self.last_weighed_ms = Some(reading.weighed_ms);
+        if self.core_has_scale && (grams - reading.truth_g).abs() <= TRUTH_G {
+            if gap {
+                self.truth_since = None;
+            }
+            self.truth_since.get_or_insert(reading.weighed_ms);
+        } else {
+            self.truth_since = None;
+        }
+        self.stale_open = false;
+        self.dead_open = false;
+        self.weights_heard += 1;
+        self.last_weight_ms = Some(at);
+        self.last_reading_g = Some(grams);
+        let frame = SimScale::frame(grams);
+        let out = self.core.on_notification(Source::ScaleWeight, &frame, at);
+        self.ingest(out, Who::Core);
+    }
+
+    /// Once the open espresso's true cup reaches its target: whether the
+    /// scale had read the truth for [`TRUTH_BEFORE_TARGET_MS`] by then, which
+    /// is what I13-late judges.
+    fn watch_late_due(&mut self) {
+        if self.late_due.is_some() || self.open_mode != Some(ActiveMode::Espresso) {
+            return;
+        }
+        // The pour since the session opened: a tare still landing leaves the
+        // true net on the last shot's zero.
+        if let Some(target) = self.weight_target()
+            && self.cup.grams - self.open_cup_g >= target
+        {
+            // The truth for long enough, and still: a scale silent past
+            // the gap now isn't reading it.
+            let current = self
+                .last_weighed_ms
+                .is_some_and(|at| self.now.saturating_sub(at) <= TRUTH_GAP_MS);
+            self.late_due = Some(
+                current
+                    && self
+                        .truth_since
+                        .is_some_and(|at| self.now.saturating_sub(at) >= TRUTH_BEFORE_TARGET_MS),
+            );
+            if self.judged_late() {
+                self.coverage.late_judged += 1;
+            }
+        }
+    }
+
+    /// Whether I13-late judges the open espresso now.
+    fn judged_late(&self) -> bool {
+        self.strict
+            && !self.late_failed
+            && self.late_due == Some(true)
+            && self.de1_honest
+            && self.limit_free
+            && !self.unseen
+            && self.judged_strict()
+    }
+
+    /// I13-late with no stop at all: the pour passes target plus 6 g with
+    /// nothing asked to stop it, as I22's check.
+    fn check_late(&mut self) {
+        let pouring = matches!(self.de1.sub, SubState::Preinfusion | SubState::Pouring);
+        if !self.judged_late() || !pouring || self.stopped_this_flow || self.owed_last.is_some() {
+            return;
+        }
+        let Some(target) = self.weight_target() else {
+            return;
+        };
+        let grams = self.cup.grams - self.open_cup_g;
+        if grams > target + WEIGHT_TOLERANCE_G {
+            self.late_failed = true;
+            self.violate(
+                Invariant::I13Late,
+                format!("no stop with {grams} g poured of {target} g, the scale back on the truth"),
+            );
+        }
+    }
+
+    /// I13 on the realistic model: as [`Self::judged`], a load the core
+    /// couldn't see included, since a shot with one disturbance must still
+    /// not stop early.
+    fn judged_strict(&self) -> bool {
+        !self.read_only
+            && !self.cup_uncertain
+            && (!self.held_uncertain || self.held_target.is_none())
+            && self.opened_near_zero
+            && self.open_mode == Some(ActiveMode::Espresso)
+            && self.de1.state == MachineState::Espresso
     }
 
     /// Whether I13 and I22 judge a stop on the open espresso now: the core
@@ -2674,6 +2930,7 @@ impl World {
                         self.violate(Invariant::I6, "tare while unseen".into());
                     }
                     if weight_is_tare(&data)
+                        && !self.scale_link_down
                         && let Some(scale) = &mut self.scale
                     {
                         self.coverage.tares += 1;
@@ -2801,6 +3058,23 @@ impl World {
                 if judged {
                     self.check_cup_target();
                 }
+                // I13 on the realistic model judges a load the core
+                // couldn't see too.
+                let judged_i13 = if self.strict {
+                    self.judged_strict()
+                } else {
+                    judged
+                };
+                if self.judged_late()
+                    && let Some(target) = self.weight_target()
+                    && grams > target + WEIGHT_TOLERANCE_G
+                {
+                    self.late_failed = true;
+                    self.violate(
+                        Invariant::I13Late,
+                        format!("{reason:?} stop at a true {grams} g of {target} g, the scale back on the truth"),
+                    );
+                }
                 let lost = if self.scale_lost {
                     ", lost after the gate"
                 } else {
@@ -2820,7 +3094,7 @@ impl World {
                         if self.unseen {
                             self.violate(Invariant::I6, format!("{reason:?} stop while unseen"));
                         }
-                        if judged
+                        if judged_i13
                             && let Some(target) = self.weight_target()
                             && grams < target - WEIGHT_TOLERANCE_G
                         {
@@ -2846,7 +3120,7 @@ impl World {
                     // what the estimate or its refit believed.
                     StopReason::FlowEstimate => {
                         self.coverage.flow_estimate_stops += 1;
-                        if judged
+                        if judged_i13
                             && let Some(target) = self.weight_target()
                             && grams < target - WEIGHT_TOLERANCE_G
                         {

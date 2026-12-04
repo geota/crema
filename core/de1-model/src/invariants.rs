@@ -45,6 +45,14 @@ pub enum Invariant {
     /// the sim's cup, never what an estimate or its learned retention (#675)
     /// believed. Not checked on a mirror, whose stop is only a display.
     I13,
+    /// I13-late, the realistic model's (`audits/model-realism-2026-12-04.md`
+    /// §5.2): on a shot with at most one scale disturbance, if the scale read
+    /// the truth for 3 s or more before the true cup reached the target, the
+    /// shot stops by `Weight`, `EstimatedWeight` or `FlowEstimate` with the
+    /// cup within target plus 6 g. A backstop stop, or none, past that fails.
+    /// The DE1 heard throughout, the session seen from its start, the target
+    /// unchanged and no volume limit set, as I22 asks.
+    I13Late,
     /// A new session in the same mode has `pour_ml` at 0 and a fresh
     /// `AutoStop`.
     I20,
@@ -98,7 +106,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -110,6 +118,7 @@ impl Invariant {
         Self::I10,
         Self::I11,
         Self::I13,
+        Self::I13Late,
         Self::I17,
         Self::I20,
         Self::I21,
@@ -138,6 +147,7 @@ impl Invariant {
             | Self::I10
             | Self::I11
             | Self::I13
+            | Self::I13Late
             | Self::I17
             | Self::I20
             | Self::I21
