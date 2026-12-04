@@ -87,4 +87,21 @@ class BeanImageStoreNamesTest {
         migrate(listOf("bean:1"))
         assertEquals("one", photo("bean:1"))
     }
+
+    @Test
+    fun `a second migration keeps the first one's kept-aside files`() {
+        legacy.mkdirs()
+        File(legacy, "orphan-1").writeText("kept by the first")
+        migrate(listOf("bean:1"))
+        assertEquals("kept by the first", File(done, "orphan-1").readText())
+        // The old folder comes back (a downgrade, then an upgrade).
+        legacy.mkdirs()
+        File(legacy, "orphan-2").writeText("kept by the second")
+        File(legacy, "bean_1").writeText("one")
+        migrate(listOf("bean:1"))
+        assertEquals("kept by the first", File(done, "orphan-1").readText(), "never deleted")
+        assertEquals("kept by the second", File(tmp.root, "bean-images-old-2/orphan-2").readText())
+        assertEquals("one", photo("bean:1"))
+        assertFalse(legacy.exists())
+    }
 }

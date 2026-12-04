@@ -33,7 +33,9 @@ object BeanImageStore {
     private const val LEGACY_DIR = "bean-images"
 
     /** The old folder once migrated, with the files no bag claimed. Kept, not
-     *  deleted: a library that loaded short must not cost a photo. */
+     *  deleted: a library that loaded short must not cost a photo. A later
+     *  migration (the old folder back again) sets its own aside as
+     *  `bean-images-old-2`, `-3`, …, never over this one. */
     private const val MIGRATED_DIR = "bean-images-old"
 
     /** The Android-local `imageRef` marker for a bean that has a stored photo.
@@ -65,7 +67,8 @@ object BeanImageStore {
      * (#722 review). For each bag, its old-named file in `bean-images/` is
      * renamed (atomically, one file at a time) to its new name in
      * `bean-images-v2/`; then the old folder, with whatever no bag claimed,
-     * is renamed `bean-images-old/`: that is the mark that it's done. With no
+     * is renamed `bean-images-old/` (or `bean-images-old-2/`, … when an
+     * earlier one is there): that is the mark that it's done. With no
      * bags at all (a library that couldn't load) it waits for a launch that
      * has them. A crash part-way leaves
      * the old folder, still holding only old-named files, so the next launch
@@ -104,11 +107,16 @@ object BeanImageStore {
             val to = File(dir, sanitize(id))
             if (!from.isFile || to.exists()) continue
             if (stopAfter != null && moved >= stopAfter) throw IllegalStateException("simulated crash after $moved photos")
-            if (from.renameTo(to)) moved++
+            if (from.renameTo(to)) moved++ else log("Bag photos: couldn't move $id's photo to the new folder")
         }
-        doneDir.deleteRecursively()
+        // Never over an earlier migration's kept-aside files (the old folder
+        // comes back after a downgrade and upgrade, or a transfer from an
+        // older build): a second one gets a name of its own.
+        var target = doneDir
+        var n = 2
+        while (target.exists()) target = File(doneDir.parentFile, "${doneDir.name}-${n++}")
         // A rename that fails leaves the old folder: the next launch tries again.
-        legacyDir.renameTo(doneDir)
+        if (!legacyDir.renameTo(target)) log("Bag photos: couldn't set the old photo folder aside; the next launch tries again")
     }
 
     /** The on-disk photo file for a bean (pure path — may not exist; does no I/O). */
@@ -129,7 +137,8 @@ object BeanImageStore {
     fun deleteAll(context: Context) {
         deleteAllIn(File(context.filesDir, DIR))
         deleteAllIn(File(context.filesDir, LEGACY_DIR))
-        deleteAllIn(File(context.filesDir, MIGRATED_DIR))
+        context.filesDir.listFiles { f -> f.name == MIGRATED_DIR || f.name.startsWith("$MIGRATED_DIR-") }
+            ?.forEach { deleteAllIn(it) }
     }
 
     /** Delete the photo directory [dir] and everything in it (pure file I/O, unit-tested). */
