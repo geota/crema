@@ -1233,6 +1233,62 @@ struct UntaredSettle {
     disturbed_from: Option<f32>,
 }
 
+/// Where an [`UntaredSettle`] starts: the one thing its entry points differ
+/// by. The entry fixes the first band's count and what a settle that never
+/// holds still means; [`UntaredSettle::window_closed`] gives every entry the
+/// same window rule.
+#[derive(Debug, Clone, Copy)]
+enum SettleEntry {
+    /// A heavy reading right after first flow ([`CremaCore::untared_guard`]'s
+    /// trip): the reading is the band's first.
+    UntaredTrip,
+    /// A load on the cup in the tare wait (#750): the reading opens the band
+    /// without counting in it.
+    TareWaitLoad,
+    /// A step off a tared baseline (`cup_trust`'s step detector), from the
+    /// net weight `from` before it: the reading is the band's first.
+    Disturbance {
+        /// The net weight before the step.
+        from: f32,
+    },
+}
+
+impl UntaredSettle {
+    /// A settle opened at `now` on reading `raw_g`, from `entry`.
+    fn start(entry: SettleEntry, raw_g: f32, now: Duration) -> Self {
+        let (band_count, disturbed_from) = match entry {
+            SettleEntry::UntaredTrip => (1, None),
+            SettleEntry::TareWaitLoad => (0, None),
+            SettleEntry::Disturbance { from } => (1, Some(from)),
+        };
+        Self {
+            started: now,
+            band_started: now,
+            band_min: raw_g,
+            band_max: raw_g,
+            band_count,
+            disturbed_from,
+        }
+    }
+
+    /// When the settle's [`UNTARED_SETTLE_WINDOW`] counts from: the settle's
+    /// start for an untared cup; for a disturbance, the later of the start
+    /// and the first flow (`flowing`), so a hand in preheat has until 2 s into
+    /// the flow (#389), and no time at all runs before flow (`None`).
+    fn window_from(&self, flowing: Option<Duration>) -> Option<Duration> {
+        match self.disturbed_from {
+            None => Some(self.started),
+            Some(_) => flowing.map(|fs| fs.max(self.started)),
+        }
+    }
+
+    /// The window ran out at `now` without the reading holding still.
+    fn window_closed(&self, now: Duration, flowing: Option<Duration>) -> bool {
+        self.window_from(flowing)
+            .is_some_and(|at| now.saturating_sub(at) >= UNTARED_SETTLE_WINDOW)
+    }
+}
+
 #[derive(Debug)]
 struct ProfileUpload {
     /// This upload's number ([`Event::ProfileUploadStarted`] `upload_id`).
@@ -5070,14 +5126,8 @@ impl CremaCore {
                     && self.untared_settle.is_none()
                     && self.weight_intent().is_some()
                 {
-                    self.untared_settle = Some(UntaredSettle {
-                        started: now,
-                        band_started: now,
-                        band_min: raw_g,
-                        band_max: raw_g,
-                        band_count: 0,
-                        disturbed_from: None,
-                    });
+                    self.untared_settle =
+                        Some(UntaredSettle::start(SettleEntry::TareWaitLoad, raw_g, now));
                 }
             } else {
                 // Still pre-tare — report zero so neither the live chart nor the
@@ -5426,26 +5476,23 @@ impl CremaCore {
                 }
                 return Some(raw_g - offset);
             }
-            if settle.disturbed_from.is_some() {
+            // The first flow, whichever of the state and the samples showed
+            // it first: a disturbance's window counts from it.
+            let flowing = [self.flow_started, self.sample_flow_at]
+                .into_iter()
+                .flatten()
+                .min();
+            if settle.window_closed(now, flowing) && settle.disturbed_from.is_some() {
                 // Still moving: a hand, not a cup at rest. Weight is off for
                 // the session and the backstop bounds it. Before flow there's
-                // no coffee to lose, so a hand in preheat has until 2 s into
-                // the flow (#389), whichever of the state and the samples
-                // showed it first.
-                let flowing = [self.flow_started, self.sample_flow_at]
-                    .into_iter()
-                    .flatten()
-                    .min();
-                let since = flowing.map(|fs| fs.max(settle.started));
-                if since.is_some_and(|at| now.saturating_sub(at) >= UNTARED_SETTLE_WINDOW) {
-                    self.untared_settle = None;
-                    if let Some(session) = self.session.as_mut() {
-                        session.refuse(Blocked::ScaleDisturbed);
-                    }
-                    self.refresh_auto_stop_targets();
-                    return Some(raw_g - self.saw_zero_offset_g);
+                // no coffee to lose.
+                self.untared_settle = None;
+                if let Some(session) = self.session.as_mut() {
+                    session.refuse(Blocked::ScaleDisturbed);
                 }
-            } else if now.saturating_sub(settle.started) >= UNTARED_SETTLE_WINDOW {
+                self.refresh_auto_stop_targets();
+                return Some(raw_g - self.saw_zero_offset_g);
+            } else if settle.window_closed(now, flowing) {
                 // Never settled: the conservative fallback — SAW off for the
                 // shot, everything else (volume / max-time) still bounds it.
                 self.untared_settle = None;
@@ -5516,14 +5563,7 @@ impl CremaCore {
             && raw_g > threshold
             && weight_target.is_some()
         {
-            self.untared_settle = Some(UntaredSettle {
-                started: now,
-                band_started: now,
-                band_min: raw_g,
-                band_max: raw_g,
-                band_count: 1,
-                disturbed_from: None,
-            });
+            self.untared_settle = Some(UntaredSettle::start(SettleEntry::UntaredTrip, raw_g, now));
             return None;
         }
         Some(raw_g - self.saw_zero_offset_g)
@@ -11312,6 +11352,28 @@ mod tests {
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
+    }
+
+    /// The untared trip's reading is the settle band's first: readings a
+    /// second apart latch on the third (pins `SettleEntry::UntaredTrip`).
+    #[test]
+    fn an_untared_trip_counts_its_first_reading() {
+        let mut core = CremaCore::new();
+        core.connect_scale("BOOKOO_SC", &[]);
+        core.set_test_profile_yield(Some(30.0));
+        core.on_notification(Source::De1State, &[2, 0], 0);
+        core.on_notification(Source::De1State, &[4, 5], 0);
+        let zeroed = |out: &CoreOutput| {
+            out.events
+                .iter()
+                .any(|e| matches!(e, Event::SawAutoZeroed { .. }))
+        };
+        let trip = core.on_notification(Source::ScaleWeight, &bookoo_packet(30_000), 1_600);
+        assert!(!zeroed(&trip));
+        let second = core.on_notification(Source::ScaleWeight, &bookoo_packet(30_010), 2_700);
+        assert!(!zeroed(&second), "two readings: not yet");
+        let third = core.on_notification(Source::ScaleWeight, &bookoo_packet(29_995), 3_000);
+        assert!(zeroed(&third), "the third reading, the trip's counted");
     }
 
     #[test]
