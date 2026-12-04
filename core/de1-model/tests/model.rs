@@ -1011,10 +1011,11 @@ fn blamed(case: &RealCase) -> Vec<(de1_model::Violation, String)> {
 /// disturbance causes the failure ([`blamed`]). `report_realistic_failures`
 /// counts each, and `REAL_SHRINK=1` shrinks an example of each.
 const KNOWN_FAILURES: &[(Invariant, &str)] = &[
-    // Early. A queued stall's backlog, or a burst after any gap, lands in a
-    // few milliseconds and reads as a flow far past the pour's.
-    (Invariant::I13, "short stall, backlog @ any"),
-    (Invariant::I13, "* @ burst"),
+    // Early, at burst pace only: the Bookoo's truth after its zeros. Not the
+    // backlog's flow (#763's burst rows, which the flow estimator's
+    // same-reading rule fixed): this one fails as often with the rule as
+    // without, and goes with the truth-return work.
+    (Invariant::I13, "Bookoo tare episode @ burst"),
     // Early. The tare is lost, and what the scale read before it counts as
     // coffee; or it lands seconds late, mid-flow.
     (Invariant::I13, "lost tare @ any"),

@@ -112,6 +112,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A scale that catches up no longer stops the shot early** — when a scale
+  stalls for a moment and then delivers its missed readings all at once, or
+  sends them in bursts, those readings land milliseconds apart and read as
+  a huge flow. Stop-at-weight could end the shot at a fraction of the
+  target. Readings that arrive closer than 50 ms are now treated as one.
 - **Imported JSON profiles get the same drink type as a `.tcl` would** — a
   v2 JSON profile (de1app, Decenza, Visualizer) now reads `filter`, `tea` and
   `tea_portafilter` as Pourover and `descale` as Cleaning, through the same
