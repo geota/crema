@@ -590,9 +590,9 @@ jobs:
       # the shell starts offline, every wasm file is precached, Google Fonts
       # are runtime-cached, and a new deploy is offered, never auto-applied.
       # web/tests/browser/pwa.spec.ts.
+      # Cached browsers and system packages (#766).
       - name: Install Playwright's Chromium and WebKit
-        working-directory: web
-        run: pnpm exec playwright install --with-deps chromium webkit
+        uses: ./.github/actions/playwright
 
       - name: Service worker (Playwright)
         working-directory: web
@@ -738,7 +738,8 @@ jobs:
     runs-on: ubuntu-26.04
     needs: history-wasm
     if: github.event_name != 'schedule'
-    timeout-minutes: 45
+    # 60 (#766): room for a cold Playwright install on a slow mirror.
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -765,9 +766,9 @@ jobs:
           name: history-wasm
           path: web/src/lib/history-db/wasm/
 
+      # Cached browsers and system packages (#766).
       - name: Install Playwright's Chromium and WebKit
-        working-directory: web
-        run: pnpm exec playwright install --with-deps chromium webkit
+        uses: ./.github/actions/playwright
 
       - name: pnpm test:browser
         working-directory: web
