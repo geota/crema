@@ -3,6 +3,7 @@ package coffee.crema.ui
 import android.app.Application
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -125,13 +126,70 @@ class StartPolicyVmTest {
     }
 
     @Test
-    fun `before the GhcInfo read Brew shows the prompt too`() {
+    fun `before the GhcInfo read Brew says it is checking the machine`() {
         val vm = build()
         idle(vm)
         compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
         compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(4)
+        compose.onAllNodesWithContentDescription("Checking the machine\u2026", useUnmergedTree = true).assertCountEquals(4)
         compose.onAllNodesWithText("Coffee").assertCountEquals(0)
+        compose.onAllNodesWithText("Press Espresso on the group head", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    /** A steam the machine didn't begin in 5 s, with its Try again offered. */
+    private fun offered(vm: MainViewModel): FlowRetryOffer {
+        idle(vm)
+        ghcInfo(vm, 0)
+        vm.steam()
+        settle(vm)
+        tick(vm, clock + 6_000uL)
+        return assertNotNull(vm.ui.value.flowRetryOffer, "offered")
+    }
+
+    private fun report(vm: MainViewModel, state: Byte, sub: Byte, atMs: ULong) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state, sub), atMs))
+        settle(vm)
+    }
+
+    /**
+     * #653 review: a flow that begins after the offer (the steam entering
+     * late, a shot started at the group head) takes the offer down, and a tap
+     * that raced it asks for nothing. Had Steam gone out, the core would time
+     * it once the flow ended in Idle and offer again.
+     */
+    private fun tryAgainNeverStops(late: Byte) {
+        val vm = build()
+        val offer = offered(vm)
+        report(vm, late, 4, clock + 6_500uL)
+        assertNull(vm.ui.value.flowRetryOffer, "the offer went with the flow")
+        vm.retryFlow(offer.seq)
+        settle(vm)
+        report(vm, 2, 0, clock + 7_000uL)
+        tick(vm, clock + 20_000uL)
+        assertNull(vm.ui.value.flowRetryOffer, "nothing was asked for")
+    }
+
+    @Test
+    fun `Try again never stops a steam that entered late`() = tryAgainNeverStops(5)
+
+    @Test
+    fun `Try again never stops a shot started at the group head`() = tryAgainNeverStops(4)
+
+    /** Outside Idle and Sleep the retry sends nothing, even with the offer up
+     *  (the machine refilling, say). */
+    @Test
+    fun `a retry outside Idle or Sleep sends nothing`() {
+        val vm = build()
+        val offer = offered(vm)
+        report(vm, 17, 0, clock + 6_500uL) // Refill: not a flow, the offer stays
+        assertNotNull(vm.ui.value.flowRetryOffer)
+        vm.retryFlow(offer.seq)
+        settle(vm)
+        assertNull(vm.ui.value.flowRetryOffer, "consumed")
+        // Had Steam gone out, the machine still in Refill would time it.
+        tick(vm, clock + 20_000uL)
+        assertNull(vm.ui.value.flowRetryOffer, "no steam was asked for")
     }
 
     @Test
@@ -151,8 +209,8 @@ class StartPolicyVmTest {
         tick(vm, clock + 6_000uL)
         val offer = assertNotNull(vm.ui.value.flowRetryOffer)
         assertEquals(MachineState.Steam, offer.state)
-        assertEquals("Didn’t start · press it on the machine", offer.message)
-        // Try again asks again (a fresh watch), and the offer is consumed.
+        assertEquals("Didn\u2019t start \u00b7 press it on the machine", offer.message)
+        // Try again (from Idle) asks again (a fresh watch), and the offer is consumed.
         vm.retryFlow(offer.seq)
         settle(vm)
         assertNull(vm.ui.value.flowRetryOffer)

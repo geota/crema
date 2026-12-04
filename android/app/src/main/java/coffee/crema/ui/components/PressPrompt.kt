@@ -44,7 +44,7 @@ const val PRESS_PROMPT_TAG = "press-prompt"
 
 /** The prompt's sentence with the button's name in bold. */
 fun pressPromptText(prompt: PressPrompt): AnnotatedString = buildAnnotatedString {
-    val at = prompt.message.indexOf(prompt.button)
+    val at = if (prompt.button.isEmpty()) -1 else prompt.message.indexOf(prompt.button)
     if (at < 0) {
         append(prompt.message)
     } else {

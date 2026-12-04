@@ -71,7 +71,7 @@
 	/** The prompt's words around the button's name, which is set in bold. */
 	const promptParts = $derived.by(() => {
 		if (!prompt) return null;
-		const at = prompt.message.indexOf(prompt.button);
+		const at = prompt.button ? prompt.message.indexOf(prompt.button) : -1;
 		return at < 0
 			? { before: prompt.message, after: '' }
 			: { before: prompt.message.slice(0, at), after: prompt.message.slice(at + prompt.button.length) };
@@ -99,7 +99,7 @@
 	<Icon name={icon} weight="duotone" aria-hidden="true" />
 	<span class="mc-chip-text">
 		{#if prompting && prompt && promptParts}
-			<span class="mc-chip-prompt">{promptParts.before}<strong>{prompt.button}</strong>{promptParts.after}</span>
+			<span class="mc-chip-prompt">{promptParts.before}{#if prompt.button}<strong>{prompt.button}</strong>{/if}{promptParts.after}</span>
 			{#if prompt.reason}
 				<span class="mc-chip-sub">{prompt.reason}</span>
 			{/if}

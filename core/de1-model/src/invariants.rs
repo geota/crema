@@ -61,6 +61,11 @@ pub enum Invariant {
     /// where the estimate should have), and so does a pour past target plus
     /// 6 g with no stop asked for.
     I22,
+    /// No flow start (an Espresso, Steam, HotWater or HotWaterRinse
+    /// requested-state write) unless the core's start policy is `AppStart`:
+    /// a machine that starts flows only from its group head, or whose
+    /// `GhcInfo` was never read, gets none (#653).
+    I23,
 }
 
 /// Whether a test failure on this invariant means a regression.
@@ -75,7 +80,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -91,6 +96,7 @@ impl Invariant {
         Self::I20,
         Self::I21,
         Self::I22,
+        Self::I23,
     ];
 
     /// Where this invariant stands. I8, I12, I14 to I16, I18 and I19 need
@@ -112,7 +118,8 @@ impl Invariant {
             | Self::I17
             | Self::I20
             | Self::I21
-            | Self::I22 => Status::Enforced,
+            | Self::I22
+            | Self::I23 => Status::Enforced,
         }
     }
 }

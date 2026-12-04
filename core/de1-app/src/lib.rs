@@ -31,6 +31,7 @@ mod flow_calibration;
 mod flow_calibration_tests;
 #[cfg(test)]
 mod flow_weight_tests;
+mod ghc_read;
 pub mod grinder;
 #[cfg(test)]
 mod hds_sleep_tests;
@@ -83,6 +84,7 @@ pub use firmware_flash::{
     FLASHABLE_MODELS, FirmwareFlash, FlashAction, FlashBlocker, FlashFailure, FlashPhase,
     FlashShellConditions, FlashStartError, FlashStatus, FlashStep,
 };
+pub use ghc_read::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
 pub use grinder::{RECENT_GRINDS, device_scan_filters, grinder_shown_name, identify_device};
 pub use machine_requests::{
     MAX_HOLD, MachineRequestDrop, MachineRequestRefusal, PROFILE_DOWNLOAD_GUARD,
@@ -1074,6 +1076,9 @@ pub struct CremaCore {
     /// the cold-maintenance gate needs to know whether a GHC is fitted, and
     /// the start policy whether it is required ([`Self::start_policy`]).
     de1_ghc_info: Option<u32>,
+    /// The core's own `GhcInfo` re-reads while it is unread
+    /// ([`ghc_read`](crate::ghc_read)).
+    ghc_read: ghc_read::GhcRead,
     /// The latest timestamp the shell has handed the core (notification or
     /// tick) — the clock for work started from a call that carries none
     /// (the cold-maintenance profile upload inside `request_machine_state`).
@@ -1412,6 +1417,7 @@ impl CremaCore {
             pre_shot_zero_offset_g: 0.0,
             maintenance_steam_off: false,
             de1_ghc_info: None,
+            ghc_read: ghc_read::GhcRead::default(),
             clock: Duration::ZERO,
             maintenance: None,
             descale: de1_domain::DescaleTracker::default(),
@@ -1941,6 +1947,11 @@ impl CremaCore {
     #[must_use]
     pub fn start_policy(&self) -> de1_domain::StartPolicy {
         de1_domain::start_policy(self.de1_ghc_info)
+    }
+
+    /// The DE1's `GhcInfo` has been read on this core.
+    pub(crate) fn ghc_info_read(&self) -> bool {
+        self.de1_ghc_info.is_some()
     }
 
     /// Build a [`Command`] that asks the DE1 to enter `state` — e.g.
@@ -3942,6 +3953,8 @@ impl CremaCore {
         self.drive_shot_start(now, &mut out);
         // A scale button's pending LCD-off.
         self.drive_scale_buttons(now, &mut out);
+        // The start policy's GhcInfo, re-read while unread (#653).
+        self.drive_ghc_read(now, &mut out);
         self.rearm_wake(&mut out);
         // Backstop for the post-stop drip settle (#64): guarantees a deferred
         // completion finalizes on the [`POST_SHOT_SETTLE_MAX`] deadline even if
@@ -4029,6 +4042,7 @@ impl CremaCore {
         self.abandon_shot_start(&mut out);
         self.drop_held_request();
         self.forget_steam_rinse();
+        self.settle_ghc_read();
         // An upload in flight cannot finish over a dead link: fail it now so
         // the reconnect's sync upload need not wait for its ack timeout. The
         // sync ignores the failure — it belongs to the generation just ended.
@@ -4337,6 +4351,11 @@ impl CremaCore {
             out.events.push(Event::UnknownMachineByte { byte });
         }
         let first_on_link = self.link_state_seen(info, out);
+        // The start policy needs GhcInfo: ask again if the shells' read
+        // doesn't land (#653).
+        if first_on_link {
+            self.arm_ghc_read();
+        }
         let (session, change) = Session::on_state(self.session, info, first_on_link);
         self.session = session;
         // The user's zero waits on the session it was taken for.
@@ -6449,6 +6468,7 @@ impl CremaCore {
             let policy_read = register == MmrRegister::GhcInfo;
             if policy_read {
                 self.de1_ghc_info = Some(value);
+                self.settle_ghc_read();
             }
             if register == MmrRegister::CalibrationFlowMultiplier {
                 self.flow_cal_readback(value);
@@ -12009,6 +12029,8 @@ mod tests {
     #[test]
     fn steam_eco_mode_engages_on_tick_and_writes_the_eco_temperature() {
         let mut core = CremaCore::new();
+        // GhcInfo read: no re-read deadline in the ticks below.
+        core.set_ghc_info_for_test(Some(0));
         set_packet(&mut core, hotwater_settings(50.0));
         core.enable_steam_eco_mode(true, 0);
         // Before the 600 s idle delay: nothing.
@@ -12030,6 +12052,8 @@ mod tests {
     #[test]
     fn disabling_steam_eco_mode_restores_the_normal_target() {
         let mut core = CremaCore::new();
+        // GhcInfo read: no re-read deadline in the ticks below.
+        core.set_ghc_info_for_test(Some(0));
         set_packet(&mut core, hotwater_settings(50.0));
         core.enable_steam_eco_mode(true, 0);
         core.on_tick(600_000); // engages eco mode
@@ -12048,6 +12072,8 @@ mod tests {
     #[test]
     fn a_steam_session_disengages_eco_mode() {
         let mut core = CremaCore::new();
+        // GhcInfo read: no re-read deadline in the ticks below.
+        core.set_ghc_info_for_test(Some(0));
         set_packet(&mut core, hotwater_settings(50.0));
         core.enable_steam_eco_mode(true, 0);
         core.on_tick(600_000); // engages eco mode
@@ -12069,6 +12095,8 @@ mod tests {
             kind: IdleActivity::Touch,
         };
         let mut core = CremaCore::new();
+        // GhcInfo read: no re-read deadline in the ticks below.
+        core.set_ghc_info_for_test(Some(0));
         set_packet(&mut core, hotwater_settings(50.0));
         core.enable_steam_eco_mode(true, 0);
         // The user is busy at 500 s (core clock): no eco at 600 s.
@@ -12113,6 +12141,8 @@ mod tests {
             kind: IdleActivity::Touch,
         };
         let mut core = CremaCore::new();
+        // GhcInfo read: no re-read deadline in the ticks below.
+        core.set_ghc_info_for_test(Some(0));
         set_packet(&mut core, hotwater_settings(50.0));
         core.enable_steam_eco_mode(true, 0);
         core.set_read_only(true);

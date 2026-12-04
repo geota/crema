@@ -2073,10 +2073,10 @@ internal fun cupWarmerTempValue(info: Map<MmrRegister, UInt>): Int? =
 internal fun flowMultiplierValue(info: Map<MmrRegister, UInt>): Double? =
     info[MmrRegister.CalibrationFlowMultiplier]?.let { it.toInt() / 1000.0 }
 
-/** Whether a Group Head Controller is fitted — any non-zero GhcInfo, matching
+/** Whether a Group Head Controller is fitted — a non-zero GhcInfo low byte (de1app Data0), matching
  *  de1app's `ghc_is_installed != 0` (de1_comms.tcl:827). Null when unread. */
 internal fun ghcPresent(info: Map<MmrRegister, UInt>): Boolean? =
-    info[MmrRegister.GhcInfo]?.let { it.toInt() != 0 }
+    info[MmrRegister.GhcInfo]?.let { (it.toInt() and 0xFF) != 0 }
 
 /** The Settings GHC row's (label, sub-line): whether the app may start flows
  *  is the core's start policy (#653, `MainUiState.startPolicy`); "fitted" is

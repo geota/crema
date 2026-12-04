@@ -5999,6 +5999,21 @@ data class PressPrompt (
 	val reason: String? = null
 )
 
+/// Whether the app may start a flow (espresso, steam, hot water, flush).
+@Serializable
+enum class StartPolicy(val string: String) {
+	/// The app may start flows.
+	@SerialName("AppStart")
+	AppStart("AppStart"),
+	/// The machine starts flows only from its group head: the app shows the
+	/// press prompt and sends no start.
+	@SerialName("GroupHeadOnly")
+	GroupHeadOnly("GroupHeadOnly"),
+	/// `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`.
+	@SerialName("Unknown")
+	Unknown("Unknown"),
+}
+
 /// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
 /// `0..=20` are operational substates, `200..=217` are error codes.
 @Serializable
@@ -6116,6 +6131,8 @@ enum class SubState(val string: String) {
 data class PressPromptInput (
 	/// The flow the app would start.
 	val state: MachineState,
+	/// The start policy the shell shows (`StartPolicyChanged`).
+	val policy: StartPolicy,
 	/// The machine's state, `null` before it first reports.
 	val machineState: MachineState? = null,
 	/// The machine's substate, `null` before it first reports.
@@ -10265,21 +10282,6 @@ enum class StartPhase(val string: String) {
 	/// Espresso was requested; waiting for the machine to report it.
 	@SerialName("Requested")
 	Requested("Requested"),
-}
-
-/// Whether the app may start a flow (espresso, steam, hot water, flush).
-@Serializable
-enum class StartPolicy(val string: String) {
-	/// The app may start flows.
-	@SerialName("AppStart")
-	AppStart("AppStart"),
-	/// The machine starts flows only from its group head: the app shows the
-	/// press prompt and sends no start.
-	@SerialName("GroupHeadOnly")
-	GroupHeadOnly("GroupHeadOnly"),
-	/// `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`.
-	@SerialName("Unknown")
-	Unknown("Unknown"),
 }
 
 /// Why a steam-clog warning was raised — which threshold the telemetry tripped.

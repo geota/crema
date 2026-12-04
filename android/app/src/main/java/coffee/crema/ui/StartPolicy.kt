@@ -19,14 +19,22 @@ import kotlinx.serialization.json.buildJsonObject
  */
 
 /**
- * The core's prompt for starting [state] with the machine as it reports now
- * ([machineState], the raw [substate] name), or null for a state the app
- * doesn't start. A failed core call (never expected) is null.
+ * The core's prompt for starting [state] under [policy] with the machine as
+ * it reports now ([machineState], the raw [substate] name): null under
+ * `AppStart` or for a state the app doesn't start; "Checking the machine…"
+ * (static, no button) while `Unknown`. A failed core call (never expected) is
+ * null.
  */
-fun pressPrompt(state: MachineState, machineState: MachineState? = null, substate: String? = null): PressPrompt? =
+fun pressPrompt(
+    state: MachineState,
+    policy: StartPolicy,
+    machineState: MachineState? = null,
+    substate: String? = null,
+): PressPrompt? =
     runCatching {
         val input = buildJsonObject {
             put("state", JsonPrimitive(state.string))
+            put("policy", JsonPrimitive(policy.string))
             put("machineState", machineState?.let { JsonPrimitive(it.string) } ?: JsonNull)
             put("substate", substate?.let { JsonPrimitive(it) } ?: JsonNull)
         }
@@ -43,7 +51,7 @@ val MainUiState.appMayStart: Boolean
 
 /** The prompt Brew draws instead of starting [state], or null when it may start it. */
 fun MainUiState.pressPromptFor(state: MachineState): PressPrompt? =
-    if (appMayStart) null else pressPrompt(state, machineStateName, machineSubstate)
+    if (appMayStart) null else pressPrompt(state, startPolicy, machineStateName, machineSubstate)
 
 /** The four prompts Brew draws (null where the app may start), for one composition. */
 data class StartPrompts(
@@ -66,3 +74,8 @@ fun MainUiState.startPrompts(): StartPrompts =
         pressPromptFor(MachineState.HotWater),
         pressPromptFor(MachineState.HotWaterRinse),
     )
+
+/** A flow the app starts: espresso, steam, hot water or a flush. */
+fun MachineState.isAppStartedFlow(): Boolean =
+    this == MachineState.Espresso || this == MachineState.Steam ||
+        this == MachineState.HotWater || this == MachineState.HotWaterRinse

@@ -14,7 +14,7 @@ internal fun machineRequestRefusalText(state: MachineState, reason: MachineReque
             "Wait for the DE1 to report its state, then start ${state.string} again."
         // #653: the machine starts flows only from its group head.
         is MachineRequestRefusal.PressOnGroupHead ->
-            pressPrompt(state)?.message ?: "${state.string} was not started."
+            pressPrompt(state, reason.details.policy)?.message ?: "${state.string} was not started."
     }
 
 /** Whether the Settings "Run now" buttons may start a cycle: the core's rule

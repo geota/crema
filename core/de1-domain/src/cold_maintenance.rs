@@ -122,8 +122,9 @@ pub fn is_machine_heating(info: StateInfo) -> bool {
 /// All of: a maintenance state, firmware that drops cold requests (unknown
 /// counts as old — see [`firmware_drops_cold_requests`]), a Group Head
 /// Controller fitted, and the machine currently heating. `ghc_info` is the raw
-/// MMR `GhcInfo` word; any non-zero value is "fitted" (crema's reading, the
-/// same both shells use); `Some(0)` is headless.
+/// MMR `GhcInfo` word; a non-zero low byte is "fitted" (de1app
+/// `ghc_is_installed` is Data0, Decenza `d[4]`; see
+/// [`crate::start_policy::ghc_byte`]); a zero low byte is headless.
 ///
 /// **An unread GHC register counts as fitted**, as Decenza does since
 /// `d5f405fb` (`de1device.cpp`: `ghcPresent = !m_ghcStatusKnown ||
@@ -143,7 +144,7 @@ pub fn needs_cold_workaround(
 ) -> bool {
     is_maintenance_state(requested)
         && firmware_drops_cold_requests(firmware_build)
-        && ghc_info.is_none_or(|ghc| ghc != 0)
+        && ghc_info.is_none_or(|ghc| crate::start_policy::ghc_byte(ghc) != 0)
         && current.is_some_and(is_machine_heating)
 }
 
@@ -427,6 +428,20 @@ mod tests {
             MachineState::Descale,
             Some(1355),
             Some(0),
+            heating
+        ));
+        // Only the low byte counts (de1app Data0, Decenza d[4]): a high byte
+        // alone is still headless, a low byte with high bits set is fitted.
+        for word in [0x100, 0x0100_0000, 0x8000_0000] {
+            assert!(
+                !needs_cold_workaround(MachineState::Descale, Some(1355), Some(word), heating),
+                "{word:#x}"
+            );
+        }
+        assert!(needs_cold_workaround(
+            MachineState::Descale,
+            Some(1355),
+            Some(0x8000_0003),
             heating
         ));
         // Warm machine.

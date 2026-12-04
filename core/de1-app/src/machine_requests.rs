@@ -510,6 +510,11 @@ impl CremaCore {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        // The start policy's GhcInfo re-read (`ghc_read`).
+        let guard = match (guard, self.ghc_read_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         // A settling or retrying desired profile uploads at its deadline.
         let guard = match (guard, self.profile_sync.upload_deadline(self.clock)) {
             (Some(a), Some(b)) => Some(a.min(b)),

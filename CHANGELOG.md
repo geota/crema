@@ -65,7 +65,8 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   press will work and saying why not while the machine heats or sleeps. Crema
   sends no start there, a scale button doesn't either, and the post-steam
   purge is skipped. Until the machine's group head setting is read on
-  connect, Brew shows the prompt too. Stop always works, and shots started at
+  connect, Brew says "Checking the machine…" and Crema asks again until it
+  knows. Stop always works, and shots started at
   the group head are followed as before. An app steam, hot water or flush the
   machine doesn't begin within 5 s now says "Didn't start · press it on the
   machine", with Try again. Android and web.

@@ -188,11 +188,15 @@ internal class MachineSessionController(
                     prev.machineStateName != c.state -> SystemClock.elapsedRealtime()
                     else -> prev.modeStartedAtMs
                 }
+                // #653: a flow began (the late entry, or one at the group
+                // head): a "Try again" now would bounce it through Idle.
+                val flowBegan = c.state.isAppStartedFlow() && prev.machineStateName != c.state
                 prev.copy(
                     machineState = "${c.state.string} / ${c.substate.string}",
                     machineStateName = c.state,
                     machineSubstate = c.substate.string,
                     modeStartedAtMs = started,
+                    flowRetryOffer = if (flowBegan) null else prev.flowRetryOffer,
                 )
             }
             // After the state: the mode's card leaves with it, so its timer

@@ -377,9 +377,13 @@ class MainActivity : ComponentActivity() {
                 }
                 // A steam / hot water / flush the machine never began (#653):
                 // "Try again" asks for it again.
+                // The offer going (a flow began) takes the message down.
+                val flowRetryShow = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
                 LaunchedEffect(ui.flowRetryOffer) {
+                    flowRetryShow[0]?.cancel()
+                    flowRetryShow[0] = null
                     val offer = ui.flowRetryOffer ?: return@LaunchedEffect
-                    snackbarScope.launch {
+                    flowRetryShow[0] = snackbarScope.launch {
                         snackbarHostState.showActionMessage(
                             offer.message,
                             "Try again",

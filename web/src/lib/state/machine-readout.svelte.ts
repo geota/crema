@@ -124,7 +124,8 @@ export class MachineReadout {
 	 * matching de1app's `ghc_is_installed != 0` (`de1_comms.tcl:827`).
 	 */
 	get ghcPresent(): boolean {
-		return this.ghcInfo !== 0;
+		// Only the low byte counts, as de1app's Data0 and the core read it.
+		return (this.ghcInfo & 0xff) !== 0;
 	}
 
 	/**

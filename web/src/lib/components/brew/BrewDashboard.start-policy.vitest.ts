@@ -81,31 +81,47 @@ describe('Brew under the start policy (#653)', () => {
 		expect(await policyFor(0)).toBe(StartPolicy.AppStart);
 	});
 
-	for (const ghc of [3, null]) {
-		it(`GhcInfo ${ghc ?? 'unread'}: Brew shows the prompt and tapping sends nothing`, async () => {
-			const startPolicy = ghc === null ? StartPolicy.Unknown : await policyFor(ghc);
-			const { target, requestMachineState, startShot } = await render({ startPolicy });
-			const prompt = target.querySelector<HTMLElement>('[data-testid="press-prompt"]');
-			expect(prompt).not.toBeNull();
-			expect(prompt!.textContent).toContain('Press Espresso on the group head');
-			expect(prompt!.querySelector('strong')?.textContent).toBe('Espresso');
-			expect(prompt!.classList.contains('is-live')).toBe(true);
-			expect(target.querySelector('button.crema-bigbtn')).toBeNull();
-			prompt!.click();
-			expect(chips(target).map((c) => c.getAttribute('aria-label'))).toEqual([
-				'Press Steam on the group head',
-				'Press Water on the group head',
-				'Press Flush on the group head'
-			]);
-			for (const c of chips(target)) {
-				expect(c.classList.contains('is-prompt')).toBe(true);
-				c.click();
-			}
-			await tick();
-			expect(startShot).not.toHaveBeenCalled();
-			expect(requestMachineState).not.toHaveBeenCalled();
-		});
-	}
+	it('GhcInfo 3: Brew shows the prompt and tapping sends nothing', async () => {
+		const startPolicy = await policyFor(3);
+		const { target, requestMachineState, startShot } = await render({ startPolicy });
+		const prompt = target.querySelector<HTMLElement>('[data-testid="press-prompt"]');
+		expect(prompt).not.toBeNull();
+		expect(prompt!.textContent).toContain('Press Espresso on the group head');
+		expect(prompt!.querySelector('strong')?.textContent).toBe('Espresso');
+		expect(prompt!.classList.contains('is-live')).toBe(true);
+		expect(target.querySelector('button.crema-bigbtn')).toBeNull();
+		prompt!.click();
+		expect(chips(target).map((c) => c.getAttribute('aria-label'))).toEqual([
+			'Press Steam on the group head',
+			'Press Water on the group head',
+			'Press Flush on the group head'
+		]);
+		for (const c of chips(target)) {
+			expect(c.classList.contains('is-prompt')).toBe(true);
+			c.click();
+		}
+		await tick();
+		expect(startShot).not.toHaveBeenCalled();
+		expect(requestMachineState).not.toHaveBeenCalled();
+	});
+
+	it('GhcInfo unread: Brew says it is checking the machine, static, and tapping sends nothing', async () => {
+		const { target, requestMachineState, startShot } = await render({ startPolicy: StartPolicy.Unknown });
+		const prompt = target.querySelector<HTMLElement>('[data-testid="press-prompt"]');
+		expect(prompt!.textContent?.trim()).toBe('Checking the machine…');
+		expect(prompt!.querySelector('strong')).toBeNull();
+		expect(prompt!.classList.contains('is-live')).toBe(false);
+		expect(target.querySelector('button.crema-bigbtn')).toBeNull();
+		prompt!.click();
+		for (const c of chips(target)) {
+			expect(c.getAttribute('aria-label')).toBe('Checking the machine…');
+			expect(c.classList.contains('is-live')).toBe(false);
+			c.click();
+		}
+		await tick();
+		expect(startShot).not.toHaveBeenCalled();
+		expect(requestMachineState).not.toHaveBeenCalled();
+	});
 
 	it('GhcInfo 0: Coffee starts and the chips send', async () => {
 		const startPolicy = await policyFor(0);

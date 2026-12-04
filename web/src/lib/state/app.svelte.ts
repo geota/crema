@@ -78,6 +78,7 @@ import {
 } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
+import { isAppStartedFlow } from './start-policy';
 import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
@@ -910,8 +911,12 @@ export class CremaApp {
 			}
 			if (event.type === 'FlowNotEntered') {
 				// #653: the app's steam / water / flush never began.
-				const state = event.content.state;
-				toast.action(event.content.message, 'Try again', () => void this.requestMachineState(state), 8000);
+				this.#offerFlowRetry(event.content.state, event.content.message);
+			}
+			if (event.type === 'MachineStateChanged' && isAppStartedFlow(event.content.state)) {
+				// #653: a flow began (a late entry, or one at the group head):
+				// a Try again now would bounce it through Idle — take it down.
+				this.#dropFlowRetry();
 			}
 			if (event.type === 'StopNotHonoured') {
 				// The machine ignores Crema's stop: the user must press it.
@@ -2916,6 +2921,42 @@ export class CremaApp {
 				break;
 		}
 		waiter?.resolve();
+	}
+
+	/** The "Didn't start" toast's id while it shows (#653). */
+	#flowRetryToast: number | null = null;
+
+	/**
+	 * Offer Try again for a steam / hot water / flush that never began. The
+	 * retry goes out only from Idle or Sleep: over a running flow (a late
+	 * entry, a group-head shot) it would bounce that flow through Idle.
+	 */
+	#offerFlowRetry(state: MachineState, message: string): void {
+		this.#dropFlowRetry();
+		const id = toast.action(
+			message,
+			'Try again',
+			() => {
+				const now = this.state.current.machineStateName;
+				if (now !== MachineState.Idle && now !== MachineState.Sleep) return;
+				void this.requestMachineState(state);
+			},
+			8000,
+			'info',
+			{
+				onDismiss: () => {
+					if (this.#flowRetryToast === id) this.#flowRetryToast = null;
+				}
+			}
+		);
+		this.#flowRetryToast = id;
+	}
+
+	/** Take the Try again down, if it shows. */
+	#dropFlowRetry(): void {
+		if (this.#flowRetryToast === null) return;
+		dismissToast(this.#flowRetryToast);
+		this.#flowRetryToast = null;
 	}
 
 	/** The group-head banner's toast (pinned until the shot ends or a tap). */

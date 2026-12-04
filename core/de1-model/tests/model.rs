@@ -190,6 +190,9 @@ struct Case {
     /// The scale's tare latency, ms: a real one lands in 50 to 500 ms, and a
     /// slow scale's up to a second (REVIEW-454 B1).
     tare_latency_ms: u64,
+    /// The machine's `GhcInfo` word, `None` for a read that never lands
+    /// (#653: the start policy).
+    ghc_info: Option<u32>,
     ops: Vec<Op>,
 }
 
@@ -221,6 +224,10 @@ fn case() -> impl Strategy<Value = Case> {
             4 => Just(vec![]),
             1 => prop::collection::vec((any::<prop::sample::Index>(), load_op()), 1..3),
         ],
+        // Drawn last as well: the machine's GhcInfo (#653). Mostly a machine
+        // that takes app starts, so the starts stay exercised; the rest
+        // starts only from its group head, or never answers the read.
+        ghc_info(),
     )
         .prop_map(
             |(
@@ -234,6 +241,7 @@ fn case() -> impl Strategy<Value = Case> {
                 pace,
                 (untared_cup_g, tare_latency_ms),
                 loads,
+                ghc_info,
             )| {
                 let mut ops = without_slow_scale_disturbances(pace.is_some(), ops);
                 for (at, load) in loads {
@@ -253,10 +261,22 @@ fn case() -> impl Strategy<Value = Case> {
                     pace,
                     untared_cup_g,
                     tare_latency_ms,
+                    ghc_info,
                     ops,
                 }
             },
         )
+}
+
+/// A `GhcInfo` word: de1app's app-start values (0, 1, 2, 4; a high byte
+/// set reads as its low one), group-head-only ones, or no answer.
+fn ghc_info() -> impl Strategy<Value = Option<u32>> {
+    prop_oneof![
+        12 => Just(Some(0u32)),
+        1 => prop_oneof![Just(Some(1u32)), Just(Some(2)), Just(Some(4)), Just(Some(0x100)), Just(Some(0x8000_0002))],
+        1 => prop_oneof![Just(Some(3u32)), Just(Some(5)), Just(Some(0xFF))],
+        1 => Just(None),
+    ]
 }
 
 /// A step or a bump while the scale is still slow is §3.5's known limit: the
@@ -290,12 +310,13 @@ fn without_slow_scale_disturbances(paced: bool, ops: Vec<Op>) -> Vec<Op> {
 }
 
 fn run(case: &Case) -> World {
-    let mut world = World::new(
+    let mut world = World::new_with_ghc(
         case.params,
         case.headspace_ml,
         case.lane_timeout_ms,
         case.read_only,
         case.pre_flush,
+        case.ghc_info,
     );
     world.set_tare_latency(case.tare_latency_ms);
     if let Some(grams) = case.untared_cup_g {
@@ -1405,6 +1426,7 @@ fn committed_cases_the_pace_moved() {
         pace: None,
         untared_cup_g: None,
         tare_latency_ms: 200,
+        ghc_info: Some(0),
         ops: Vec::new(),
     };
     let cases = [
@@ -1744,6 +1766,7 @@ fn a_stop_retried_after_a_split_is_not_one_while_winding_down() {
         pace: None,
         untared_cup_g: None,
         tare_latency_ms: 200,
+        ghc_info: Some(0),
         ops: vec![
             Op::GroupHead(MachineState::Espresso),
             Op::LoseWrites(5),
@@ -1932,6 +1955,7 @@ fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
         }),
         untared_cup_g: None,
         tare_latency_ms: 200,
+        ghc_info: Some(0),
         ops: [
             Op::UserStop,
             Op::Advance { ms: 100 },
@@ -2046,6 +2070,7 @@ fn a_bump_on_the_return_bands_edge_is_the_unseen_load_limit() {
             pace: None,
             untared_cup_g: None,
             tare_latency_ms: 200,
+            ghc_info: Some(0),
             ops: vec![
                 Op::UserStop,
                 Op::Advance { ms: 100 },
@@ -2107,6 +2132,7 @@ fn a_load_in_a_stall_across_an_auto_tare_off_open_is_judged() {
         pace: None,
         untared_cup_g: None,
         tare_latency_ms: 200,
+        ghc_info: Some(0),
         ops: vec![
             Op::Advance { ms: 100 },
             Op::Advance { ms: 100 },
@@ -2201,6 +2227,7 @@ fn a_light_load_on_the_empty_cup_moves_the_zero() {
             pace: None,
             untared_cup_g: None,
             tare_latency_ms: 200,
+            ghc_info: Some(0),
             ops,
         };
         let world = run(&case);
@@ -2244,6 +2271,7 @@ fn case_711(
         pace,
         untared_cup_g,
         tare_latency_ms: 200,
+        ghc_info: Some(0),
         ops,
     }
 }
@@ -2425,6 +2453,7 @@ fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
             pace: None,
             untared_cup_g: None,
             tare_latency_ms: 200,
+            ghc_info: Some(0),
             ops: vec![
                 Op::ScaleDisconnect,
                 Op::GroupHead(MachineState::Espresso),
@@ -2472,6 +2501,7 @@ fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
             pace: None,
             untared_cup_g: None,
             tare_latency_ms: 200,
+            ghc_info: Some(0),
             ops: vec![
                 Op::GroupHead(MachineState::Espresso),
                 Op::Scale(ScaleMode::Bump {
@@ -2539,6 +2569,7 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
             pace: None,
             untared_cup_g: None,
             tare_latency_ms: 200,
+            ghc_info: Some(0),
             ops,
         };
         let world = run(&case);

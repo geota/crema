@@ -20,7 +20,7 @@ export function machineRequestRefusalText(state: MachineState, reason: MachineRe
 			return `Wait for the DE1 to report its state, then start ${state} again.`;
 		case 'PressOnGroupHead':
 			// #653: the machine starts flows only from its group head.
-			return pressPrompt(state)?.message ?? `${state} was not started.`;
+			return pressPrompt(state, reason.details.policy)?.message ?? `${state} was not started.`;
 		default:
 			return `${state} was not started.`;
 	}

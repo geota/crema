@@ -2780,6 +2780,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun retryFlow(seq: Long) {
         val offer = _ui.value.flowRetryOffer?.takeIf { it.seq == seq } ?: return
         consumeFlowRetryOffer(seq)
+        // Never over a running flow: the request would bounce it through Idle
+        // (a late entry, a group-head shot). Only from Idle or Sleep.
+        val at = _ui.value.machineStateName
+        if (at != coffee.crema.core.MachineState.Idle && at != coffee.crema.core.MachineState.Sleep) return
         when (offer.state) {
             coffee.crema.core.MachineState.Steam -> steam()
             coffee.crema.core.MachineState.HotWater -> hotWater()

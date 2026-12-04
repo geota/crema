@@ -376,6 +376,8 @@ fn a_sleeping_hds_in_a_flowing_shot_reaches_the_dead_timeout() {
 #[test]
 fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
     let mut core = CremaCore::new();
+    // GhcInfo read: no re-read deadline in the wakes below.
+    core.set_ghc_info_for_test(Some(0));
     core.set_test_profile_yield(Some(36.0));
     core.on_notification(Source::De1State, &[2, 0], 10);
     core.on_notification(Source::De1State, &[4, 5], 200);

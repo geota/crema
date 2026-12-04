@@ -5867,6 +5867,19 @@ export interface PressPrompt {
 	reason?: string;
 }
 
+/** Whether the app may start a flow (espresso, steam, hot water, flush). */
+export enum StartPolicy {
+	/** The app may start flows. */
+	AppStart = "AppStart",
+	/**
+	 * The machine starts flows only from its group head: the app shows the
+	 * press prompt and sends no start.
+	 */
+	GroupHeadOnly = "GroupHeadOnly",
+	/** `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`. */
+	Unknown = "Unknown",
+}
+
 /**
  * DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
  * `0..=20` are operational substates, `200..=217` are error codes.
@@ -5948,6 +5961,8 @@ export enum SubState {
 export interface PressPromptInput {
 	/** The flow the app would start. */
 	state: MachineState;
+	/** The start policy the shell shows (`StartPolicyChanged`). */
+	policy: StartPolicy;
 	/** The machine's state, `null` before it first reports. */
 	machineState?: MachineState;
 	/** The machine's substate, `null` before it first reports. */
@@ -9662,19 +9677,6 @@ export enum StartPhase {
 	Flushing = "Flushing",
 	/** Espresso was requested; waiting for the machine to report it. */
 	Requested = "Requested",
-}
-
-/** Whether the app may start a flow (espresso, steam, hot water, flush). */
-export enum StartPolicy {
-	/** The app may start flows. */
-	AppStart = "AppStart",
-	/**
-	 * The machine starts flows only from its group head: the app shows the
-	 * press prompt and sends no start.
-	 */
-	GroupHeadOnly = "GroupHeadOnly",
-	/** `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`. */
-	Unknown = "Unknown",
 }
 
 /**

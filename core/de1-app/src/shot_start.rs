@@ -81,7 +81,10 @@ pub const PRESHOT_FLUSH_ENTRY_TIMEOUT: Duration = Duration::from_secs(10);
 /// request.
 pub const ESPRESSO_ENTRY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long an app steam, hot water or flush request waits for the machine to
-/// report it, from the write: the same as espresso's.
+/// report it, from the write: the same as espresso's. The write's time is the
+/// core's clock (`request_machine_state` takes none): the last notification
+/// or tick, so at most one shell tick (1 s) before the tap. The watch can end
+/// up to that much early, never late; a real entry takes well under it.
 pub const FLOW_ENTRY_TIMEOUT: Duration = ESPRESSO_ENTRY_TIMEOUT;
 /// The wait before a post-steam auto-purge, so a shot started straight away
 /// wins the group.
@@ -144,6 +147,9 @@ impl StartRefusal {
             }
             Self::FirmwareLocked => "Shot not started — a firmware update is running".to_owned(),
             Self::NotConnected => "Shot not started — the machine isn’t connected".to_owned(),
+            Self::PressOnGroupHead {
+                policy: de1_domain::StartPolicy::Unknown,
+            } => de1_domain::CHECKING_MESSAGE.to_owned(),
             Self::PressOnGroupHead { .. } => {
                 de1_domain::press_message(MachineState::Espresso).unwrap_or_default()
             }

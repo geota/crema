@@ -7,8 +7,12 @@
 //! (`de1plus/vars.tcl:3740-3755`), which gates `start_espresso`,
 //! `start_steam`, `start_water` and `start_flush` (`de1plus/machine.tcl`):
 //!
-//! - a `GhcInfo` word (MMR `0x80381C`) of 0, 1, 2 or 4 is [`StartPolicy::AppStart`];
+//! - a `GhcInfo` (MMR `0x80381C`) of 0, 1, 2 or 4 is [`StartPolicy::AppStart`];
 //! - any other value is [`StartPolicy::GroupHeadOnly`];
+//! - only the word's low byte counts ([`ghc_byte`]): de1app's
+//!   `ghc_is_installed` is Data0 alone, an unsigned char
+//!   (`bluetooth.tcl:2898`, `de1_comms.tcl:372`), and Decenza reads `d[4]`
+//!   (`de1device.cpp:1224`), so `0x100` is 0 and starts from the app;
 //! - not read yet is [`StartPolicy::Unknown`], which fails closed: the app
 //!   draws the press prompt, as for `GroupHeadOnly`, until the read lands.
 //!
@@ -44,14 +48,23 @@ impl StartPolicy {
     }
 }
 
-/// The start policy for a `GhcInfo` word, `None` before it is read: see the
-/// module docs.
+/// The part of the raw `GhcInfo` word the reference apps read: its low byte
+/// (de1app `ghc_is_installed` is Data0, an unsigned char; Decenza `d[4]`).
+#[must_use]
+pub const fn ghc_byte(ghc_info: u32) -> u8 {
+    (ghc_info & 0xFF) as u8
+}
+
+/// The start policy for a raw `GhcInfo` word, `None` before it is read: see
+/// the module docs. Only its low byte counts ([`ghc_byte`]).
 #[must_use]
 pub const fn start_policy(ghc_info: Option<u32>) -> StartPolicy {
     match ghc_info {
         None => StartPolicy::Unknown,
-        Some(0 | 1 | 2 | 4) => StartPolicy::AppStart,
-        Some(_) => StartPolicy::GroupHeadOnly,
+        Some(word) => match ghc_byte(word) {
+            0 | 1 | 2 | 4 => StartPolicy::AppStart,
+            _ => StartPolicy::GroupHeadOnly,
+        },
     }
 }
 
@@ -133,15 +146,35 @@ pub const fn press_blocker(
     }
 }
 
-/// The press prompt for starting `state` with the machine as it reports now —
-/// or `None` for a state that isn't an app-started flow.
+/// What the app shows in place of Start while `GhcInfo` hasn't been read
+/// ([`StartPolicy::Unknown`]): static, no button named.
+pub const CHECKING_MESSAGE: &str = "Checking the machine…";
+
+/// What the app shows in place of Start for `state` under `policy`, with the
+/// machine as it reports now — or `None` when the app may start it
+/// (`AppStart`) or it isn't an app-started flow. `Unknown` is
+/// [`CHECKING_MESSAGE`], static, with an empty `button`; `GroupHeadOnly` is
+/// "Press … on the group head", live when a press would work.
 #[must_use]
 pub fn press_prompt(
     state: MachineState,
+    policy: StartPolicy,
     machine_state: Option<MachineState>,
     substate: Option<SubState>,
 ) -> Option<PressPrompt> {
     let button = group_head_button(state)?;
+    match policy {
+        StartPolicy::AppStart => return None,
+        StartPolicy::Unknown => {
+            return Some(PressPrompt {
+                button: String::new(),
+                message: CHECKING_MESSAGE.to_owned(),
+                live: false,
+                reason: None,
+            });
+        }
+        StartPolicy::GroupHeadOnly => {}
+    }
     let reason = press_blocker(machine_state, substate);
     Some(PressPrompt {
         button: button.to_owned(),
@@ -158,6 +191,8 @@ pub fn press_prompt(
 pub struct PressPromptInput {
     /// The flow the app would start.
     pub state: MachineState,
+    /// The start policy the shell shows (`StartPolicyChanged`).
+    pub policy: StartPolicy,
     /// The machine's state, `null` before it first reports.
     pub machine_state: Option<MachineState>,
     /// The machine's substate, `null` before it first reports.
@@ -173,6 +208,7 @@ pub fn press_prompt_json(input_json: &str) -> Result<String, String> {
     let input: PressPromptInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     serde_json::to_string(&press_prompt(
         input.state,
+        input.policy,
         input.machine_state,
         input.substate,
     ))
@@ -201,6 +237,12 @@ mod tests {
             (Some(5), StartPolicy::GroupHeadOnly),
             (Some(8), StartPolicy::GroupHeadOnly),
             (Some(0xFFFF_FFFF), StartPolicy::GroupHeadOnly),
+            // Only the low byte counts, as de1app's Data0 and Decenza's d[4].
+            (Some(0x100), StartPolicy::AppStart),
+            (Some(0x0100_0000), StartPolicy::AppStart),
+            (Some(0x8000_0000), StartPolicy::AppStart),
+            (Some(0x8000_0004), StartPolicy::AppStart),
+            (Some(0x0000_0103), StartPolicy::GroupHeadOnly),
         ];
         for (ghc, want) in cases {
             assert_eq!(start_policy(ghc), want, "{ghc:?}");
@@ -225,7 +267,14 @@ mod tests {
 
     #[test]
     fn press_prompts_name_the_group_head_button() {
-        let ready = |s| press_prompt(s, Some(MachineState::Idle), Some(SubState::Ready));
+        let ready = |s| {
+            press_prompt(
+                s,
+                StartPolicy::GroupHeadOnly,
+                Some(MachineState::Idle),
+                Some(SubState::Ready),
+            )
+        };
         for (state, button) in [
             (MachineState::Espresso, "Espresso"),
             (MachineState::Steam, "Steam"),
@@ -278,11 +327,43 @@ mod tests {
             (None, None, Some("Not connected")),
         ];
         for (machine, sub, reason) in cases {
-            let p = press_prompt(MachineState::Steam, machine, sub).unwrap();
+            let p = press_prompt(
+                MachineState::Steam,
+                StartPolicy::GroupHeadOnly,
+                machine,
+                sub,
+            )
+            .unwrap();
             assert_eq!(p.reason.as_deref(), reason, "{machine:?} {sub:?}");
             assert_eq!(p.live, reason.is_none(), "{machine:?} {sub:?}");
             assert_eq!(p.message, "Press Steam on the group head");
         }
+    }
+
+    /// AppStart draws no prompt; Unknown says it is checking, static.
+    #[test]
+    fn the_prompt_follows_the_policy() {
+        let idle = (Some(MachineState::Idle), Some(SubState::Ready));
+        for state in [MachineState::Espresso, MachineState::Steam] {
+            assert_eq!(
+                press_prompt(state, StartPolicy::AppStart, idle.0, idle.1),
+                None
+            );
+            assert_eq!(
+                press_prompt(state, StartPolicy::Unknown, idle.0, idle.1),
+                Some(PressPrompt {
+                    button: String::new(),
+                    message: "Checking the machine…".to_owned(),
+                    live: false,
+                    reason: None,
+                })
+            );
+            assert!(press_prompt(state, StartPolicy::GroupHeadOnly, idle.0, idle.1).is_some());
+        }
+        assert_eq!(
+            press_prompt(MachineState::Idle, StartPolicy::Unknown, idle.0, idle.1),
+            None
+        );
     }
 
     #[test]
@@ -303,12 +384,17 @@ mod tests {
         assert!(start_policy_json(r#"{"ghc":0}"#).is_err());
         assert!(start_policy_json(r#"{"ghcInfo":-1}"#).is_err());
         assert_eq!(
-            press_prompt_json(r#"{"state":"HotWater","machineState":"Idle","substate":"Ready"}"#)
+            press_prompt_json(
+                r#"{"state":"HotWater","policy":"GroupHeadOnly","machineState":"Idle","substate":"Ready"}"#
+            )
                 .unwrap(),
             r#"{"button":"Water","message":"Press Water on the group head","live":true,"reason":null}"#
         );
         assert_eq!(
-            press_prompt_json(r#"{"state":"Idle","machineState":null,"substate":null}"#).unwrap(),
+            press_prompt_json(
+                r#"{"state":"Idle","policy":"GroupHeadOnly","machineState":null,"substate":null}"#
+            )
+            .unwrap(),
             "null"
         );
         assert!(press_prompt_json("{}").is_err());

@@ -234,10 +234,12 @@ fn start_refused_unless_app_start() {
             Some(StartRefusal::PressOnGroupHead { policy }),
             "{ghc:?}"
         );
-        assert_eq!(
-            r.message.as_deref(),
-            Some("Press Espresso on the group head")
-        );
+        let words = if ghc.is_none() {
+            "Checking the machine…"
+        } else {
+            "Press Espresso on the group head"
+        };
+        assert_eq!(r.message.as_deref(), Some(words), "{ghc:?}");
         assert!(r.output.commands.is_empty(), "{ghc:?}: {:?}", r.output);
         assert!(!core.shot_starting(), "{ghc:?}");
         assert!(machine_writes(&core.on_tick(20_000)).is_empty(), "{ghc:?}");
@@ -584,5 +586,83 @@ fn group_head_start_is_unchanged() {
             "{ghc:?}: {out:?}"
         );
         assert!(not_entered(&core.on_tick(30_000)).is_empty());
+    }
+}
+
+// ── The GhcInfo read, asked again while unread ────────────────────────────
+
+/// The `GhcInfo` read requests in `out`.
+fn ghc_reads(out: &CoreOutput) -> usize {
+    let read = CremaCore::new().read_mmr(MmrRegister::GhcInfo).commands;
+    out.commands.iter().filter(|c| read.contains(c)).count()
+}
+
+/// A first read whose reply is dropped is asked again by the core, with the
+/// gap doubling up to 30 s; the reply landing ends it, and the app can start.
+#[test]
+fn a_dropped_ghc_read_is_asked_again_until_it_lands() {
+    use crate::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
+    assert_eq!(GHC_READ_FIRST_RETRY, Duration::from_secs(3));
+    assert_eq!(GHC_READ_MAX_GAP, Duration::from_secs(30));
+    // The shells' read went out with the identity; its reply never lands.
+    let mut core = connected(None);
+    assert_eq!(core.start_policy(), StartPolicy::Unknown);
+    // The link's first state was at 1 s: the first retry at 4 s.
+    assert_eq!(ghc_reads(&core.on_tick(3_999)), 0);
+    let first = core.on_tick(4_000);
+    assert_eq!(ghc_reads(&first), 1, "{first:?}");
+    assert!(
+        wakes(&first).contains(&10_000.0),
+        "the next try is hinted: {first:?}"
+    );
+    // Still unread: 6 s, 12 s, 24 s, then every 30 s.
+    let mut sent = Vec::new();
+    for t in (4_001..=140_000).step_by(1_000) {
+        let out = core.on_tick(t);
+        if ghc_reads(&out) > 0 {
+            sent.push(t);
+        }
+    }
+    assert_eq!(sent, vec![10_001, 22_001, 46_001, 76_001, 106_001, 136_001]);
+    // Meanwhile nothing starts.
+    assert!(!start(&mut core, 140_500).accepted);
+    // A retry's reply lands: AppStart, no more reads, the start goes.
+    let landed = read_ghc(&mut core, 0, 141_000);
+    assert_eq!(policies(&landed), vec![StartPolicy::AppStart]);
+    for t in (142_000..=300_000).step_by(1_000) {
+        assert_eq!(ghc_reads(&core.on_tick(t)), 0, "@ {t}");
+    }
+    assert!(start(&mut core, 300_500).accepted);
+}
+
+/// A word read before the link's first state is never asked again; a link
+/// drop stops the reads, and the next link starts them over.
+#[test]
+fn the_reads_follow_the_link() {
+    let mut core = connected(Some(0));
+    for t in (1_000..=60_000).step_by(1_000) {
+        assert_eq!(ghc_reads(&core.on_tick(t)), 0, "read already: @ {t}");
+    }
+    let mut core = connected(None);
+    let _ = core.de1_link_lost();
+    for t in (1_000..=60_000).step_by(1_000) {
+        assert_eq!(ghc_reads(&core.on_tick(t)), 0, "link down: @ {t}");
+    }
+    // The next link's first state arms it again.
+    let _ = report(&mut core, IDLE, 61_000);
+    assert_eq!(ghc_reads(&core.on_tick(64_000)), 1);
+    // A reset (the shells' disconnect) forgets it until the next link.
+    let _ = core.reset();
+    assert_eq!(ghc_reads(&core.on_tick(120_000)), 0);
+}
+
+/// A read-only mirror never asks.
+#[test]
+fn a_mirror_never_asks_for_the_ghc_word() {
+    let mut core = CremaCore::new_with_model(1);
+    core.set_read_only(true);
+    let _ = report(&mut core, IDLE, 1_000);
+    for t in (1_000..=60_000).step_by(1_000) {
+        assert!(core.on_tick(t).commands.is_empty(), "@ {t}");
     }
 }

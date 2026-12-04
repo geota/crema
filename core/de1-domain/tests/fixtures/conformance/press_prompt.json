@@ -5,6 +5,7 @@
       "name": "Espresso, idle and ready: live",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Ready"
       },
@@ -19,6 +20,7 @@
       "name": "Steam, idle and ready: live",
       "input": {
         "state": "Steam",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Ready"
       },
@@ -33,6 +35,7 @@
       "name": "HotWater, idle and ready: live",
       "input": {
         "state": "HotWater",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Ready"
       },
@@ -47,6 +50,7 @@
       "name": "HotWaterRinse, idle and ready: live",
       "input": {
         "state": "HotWaterRinse",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Ready"
       },
@@ -61,6 +65,7 @@
       "name": "Espresso, Idle Heating: static, Heating",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Heating"
       },
@@ -75,6 +80,7 @@
       "name": "Espresso, Idle FinalHeating: static, Heating",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "FinalHeating"
       },
@@ -89,6 +95,7 @@
       "name": "Espresso, Idle Stabilising: static, Heating",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Stabilising"
       },
@@ -103,6 +110,7 @@
       "name": "Espresso, Idle RefillStopped: static, Not ready",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "RefillStopped"
       },
@@ -117,6 +125,7 @@
       "name": "Espresso, Sleep Ready: static, Asleep",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "Sleep",
         "substate": "Ready"
       },
@@ -131,6 +140,7 @@
       "name": "Espresso, GoingToSleep Ready: static, Asleep",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "GoingToSleep",
         "substate": "Ready"
       },
@@ -145,6 +155,7 @@
       "name": "Espresso, Refill Ready: static, Refilling",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "Refill",
         "substate": "Ready"
       },
@@ -159,6 +170,7 @@
       "name": "Espresso, Steam Steaming: static, Busy",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": "Steam",
         "substate": "Steaming"
       },
@@ -173,6 +185,7 @@
       "name": "Espresso, None None: static, Not connected",
       "input": {
         "state": "Espresso",
+        "policy": "GroupHeadOnly",
         "machineState": null,
         "substate": null
       },
@@ -187,6 +200,7 @@
       "name": "Idle: no prompt",
       "input": {
         "state": "Idle",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Ready"
       },
@@ -196,6 +210,7 @@
       "name": "Sleep: no prompt",
       "input": {
         "state": "Sleep",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Ready"
       },
@@ -205,10 +220,36 @@
       "name": "Descale: no prompt",
       "input": {
         "state": "Descale",
+        "policy": "GroupHeadOnly",
         "machineState": "Idle",
         "substate": "Ready"
       },
       "expected": null
+    },
+    {
+      "name": "Steam under AppStart: no prompt",
+      "input": {
+        "state": "Steam",
+        "policy": "AppStart",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": null
+    },
+    {
+      "name": "Espresso before the GhcInfo read: checking, static",
+      "input": {
+        "state": "Espresso",
+        "policy": "Unknown",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "",
+        "message": "Checking the machine…",
+        "live": false,
+        "reason": null
+      }
     }
   ]
 }

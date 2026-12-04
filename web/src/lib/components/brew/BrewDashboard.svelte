@@ -247,7 +247,7 @@
 	const mayStart = $derived(appMayStart(ui.startPolicy));
 	/** The core's prompt for starting `state`, or `null` when the app may. */
 	function promptFor(state: MachineState): PressPrompt | null {
-		return mayStart ? null : pressPrompt(state, ui.machineStateName, ui.machineSubstate);
+		return mayStart ? null : pressPrompt(state, ui.startPolicy, ui.machineStateName, ui.machineSubstate);
 	}
 	const espressoPrompt = $derived(promptFor(MachineState.Espresso));
 	const steamPrompt = $derived(promptFor(MachineState.Steam));
@@ -2247,7 +2247,7 @@
 		data-testid="press-prompt"
 	>
 		<span class="crema-press-prompt-text">
-			{#if at >= 0}{espressoPrompt.message.slice(0, at)}<strong>{espressoPrompt.button}</strong>{espressoPrompt.message.slice(at + espressoPrompt.button.length)}{:else}{espressoPrompt.message}{/if}
+			{#if espressoPrompt.button && at >= 0}{espressoPrompt.message.slice(0, at)}<strong>{espressoPrompt.button}</strong>{espressoPrompt.message.slice(at + espressoPrompt.button.length)}{:else}{espressoPrompt.message}{/if}
 		</span>
 		{#if espressoPrompt.reason}
 			<span class="crema-press-prompt-reason">{espressoPrompt.reason}</span>
