@@ -59,6 +59,19 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   blank. Quick add still makes the new bag the active one, now says so
   ("Added and made active", with Undo back to the bag you had), and no longer
   pins it to the favourites strip. Android and web.
+- **Visualizer "Auto-sync" is gone from the web** — the switch under
+  Settings › Visualizer › Sync turned nothing off: background pushes follow
+  each list's sync direction, as on Android. Set a direction to Pull or Off to
+  stop pushing. "Sync now" and Upload are unchanged. A backup or saved setting
+  that still carries it restores as before, the old value ignored.
+- **The profile library sorts and filters the same way on both apps** —
+  Profiles opens on Recent (the profile you loaded last first) on Android too,
+  with the same sort keys as the web (Recent, Name, Dose, Roast, Beverage,
+  Author) and the same chips: All / Pinned / Hidden, a roast, a beverage type
+  or a tag. Search looks at the name, notes, tags and author on both. Every
+  Brew profile picker lists the loaded profile, then pinned ones, then the
+  rest, so a pinned profile you haven't used lately is in the web's phone
+  dropdown again. Android and web.
 - **"Keep screen on" means the same on both shells** — Settings → Display's
   "Keep screen on during a shot" holds the display awake while a shot, steam,
   hot water or a flush runs. On Android it used to hold the screen the whole

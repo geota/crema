@@ -79,6 +79,48 @@
           }
         ]
       }
+    },
+    {
+      "name": "profile keys: Recent, newest first",
+      "input": {
+        "list": "profiles"
+      },
+      "expected": {
+        "defaultDescending": true,
+        "defaultKey": "recent",
+        "keys": [
+          {
+            "icon": "clock",
+            "key": "recent",
+            "label": "Recent"
+          },
+          {
+            "icon": "sort-ascending",
+            "key": "name",
+            "label": "Name"
+          },
+          {
+            "icon": "scales",
+            "key": "dose",
+            "label": "Dose"
+          },
+          {
+            "icon": "fire",
+            "key": "roast",
+            "label": "Roast"
+          },
+          {
+            "icon": "coffee",
+            "key": "beverage",
+            "label": "Beverage"
+          },
+          {
+            "icon": "pencil-simple",
+            "key": "author",
+            "label": "Author"
+          }
+        ]
+      }
     }
   ]
 }

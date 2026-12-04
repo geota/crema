@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import kotlinx.serialization.descriptors.elementNames
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
@@ -546,7 +547,9 @@ class RestoreMatrixTest(private val name: String) {
         val settingsLine = (c.backup["settings"] as? JsonObject)?.let { templates.getValue("settings")["common"]!!.jsonObject }
         if (plan.settings.common == PlanAction.Apply && settingsLine != null) {
             val now = json.encodeToJsonElement(coffee.crema.core.CommonSettings.serializer(), after.common)
-            val wrong = settingsLine.keys.filterNot { sameJson(settingsLine[it], now.jsonObject[it]) }
+            // A retired key the fixture still carries (`suppressDe1Sleep`, #614) is ignored.
+            val known = coffee.crema.core.CommonSettings.serializer().descriptor.elementNames.toSet()
+            val wrong = settingsLine.keys.filter { it in known }.filterNot { sameJson(settingsLine[it], now.jsonObject[it]) }
             assertTrue(wrong.isEmpty(), "$name: settings not applied: ${wrong.associateWith { settingsLine[it] to now.jsonObject[it] }}")
         } else {
             assertEquals(before.common, after.common, "$name: settings kept")

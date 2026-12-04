@@ -2231,16 +2231,6 @@ export interface CommonSettings {
 	 */
 	baristaName?: string;
 	/**
-	 * **Retired** — ignored by every shell. It drove the old "keep the DE1
-	 * awake while Crema is open" heartbeat, whose premise (a firmware
-	 * sleep timer taking over when the pokes stop) does not hold on a stock
-	 * DE1; presence is now poked on real activity only and the app owns
-	 * sleep ([`idle_sleep_min`](Self::idle_sleep_min)). Still written
-	 * (`true`) so a backup stays readable by older versions, which require
-	 * the field.
-	 */
-	suppressDe1Sleep: boolean;
-	/**
 	 * The idle-sleep timeout ("Sleep after"), minutes — one of
 	 * [`IDLE_SLEEP_CHOICES_MIN`](crate::idle_sleep::IDLE_SLEEP_CHOICES_MIN),
 	 * `0` = Never. `None` = never set: the shell migrates its old setting
@@ -4906,11 +4896,11 @@ export interface GrinderUuids {
  * activity log — those are per-device runtime state, kept shell-local and
  * never backed up.
  * 
- * Two distinct auto gates (the web shell has both; Android today only honours
- * `auto_upload`):
- * - `auto_upload` — auto-push a shot to Visualizer as it completes.
- * - `auto_sync` — fire background library (bean/roaster/shot) pushes on
- * mutation; manual "Sync now" always works regardless.
+ * One auto gate, `auto_upload`: auto-push a shot to Visualizer as it
+ * completes. Background library pushes follow the sync directions alone
+ * (#614: the old `autoSync` switch gated nothing and is gone; an older blob
+ * that carries it still parses, the key ignored). Manual "Sync now" and
+ * "Upload" always work.
  * 
  * `#[serde(default)]` on the whole struct (via [`Default`]) so a partial blob
  * deserialises to the canonical defaults rather than failing — a shell that
@@ -4919,16 +4909,10 @@ export interface GrinderUuids {
  */
 export interface VisualizerSyncPrefs {
 	/**
-	 * Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`;
-	 * Android's single auto gate). Default: true.
+	 * Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`,
+	 * Android's "Upload finished shots"). Default: true.
 	 */
 	autoUpload: boolean;
-	/**
-	 * Fire background bean/roaster/shot pushes on mutation (web sync-config
-	 * `autoSync`). Android doesn't background-sync the library yet, so it
-	 * carries the field but doesn't act on it. Default: true.
-	 */
-	autoSync: boolean;
 	/** Upload privacy: `"public" | "unlisted" | "private"`. Default: unlisted. */
 	privacy: string;
 	/** Include the profile block in uploads. Default: true. */
@@ -4957,8 +4941,7 @@ export interface GuardedVisualizerPrefs {
 	/**
 	 * The camelCase names of the fields the backup would widen
 	 * (`"privacy"`, `"includeNotes"`, `"autoUpload"`, `"includeProfile"`,
-	 * `"autoSync"`, `"shotsDirection"`, `"beansDirection"`,
-	 * `"roastersDirection"`). A shell either asks the user before applying
+	 * `"shotsDirection"`, `"beansDirection"`, `"roastersDirection"`). A shell either asks the user before applying
 	 * the incoming value or keeps the current one.
 	 */
 	held: string[];
@@ -5585,6 +5568,20 @@ export interface PhotoPlan {
 	remove: string[];
 }
 
+/** One row of a picker, as [`rank_for_picker`] reads it. */
+export interface PickerItem {
+	id: string;
+	pinned: boolean;
+}
+
+/** [`rank_for_picker`]'s input. */
+export interface PickerRankInput {
+	/** The rows, in the order each group keeps. */
+	items: PickerItem[];
+	/** The loaded one. */
+	activeId?: string;
+}
+
 /** Why a plan won't run, or what its report must say. */
 export enum PlanCode {
 	NotABackup = "notABackup",
@@ -5670,6 +5667,16 @@ export interface PreinfusionDial {
 	adjustable: boolean;
 }
 
+/** One filter chip. */
+export interface ProfileChip {
+	/** The status (`all` / `pinned` / `hidden`) or the facet id. */
+	id: string;
+	label: string;
+	/** What tapping it would show. */
+	count: number;
+	selected: boolean;
+}
+
 /**
  * The profile editor's ranges: applied when the user edits a field, never
  * to rewrite a stored or imported profile.
@@ -5708,6 +5715,59 @@ export interface ProfileFileError {
 	message: string;
 }
 
+/** The status axis. */
+export enum ProfileStatus {
+	All = "all",
+	Pinned = "pinned",
+	Hidden = "hidden",
+}
+
+/**
+ * A profile-library sort key. Ascending is "smallest first": least recently
+ * used, A to Z, lightest dose, lightest roast, beverage order, author A to Z.
+ */
+export enum ProfileSort {
+	/**
+	 * When the profile was last loaded. The default, descending: most
+	 * recent first.
+	 */
+	Recent = "recent",
+	Name = "name",
+	/** The dose target. */
+	Dose = "dose",
+	/** The roast it's tuned for, light to dark. */
+	Roast = "roast",
+	/** The beverage type, in [`BEVERAGE_ORDER`]. */
+	Beverage = "beverage",
+	Author = "author",
+}
+
+/**
+ * The library's selections. Every field is required, so a shell can't get a
+ * default it didn't choose.
+ */
+export interface ProfileLibraryQuery {
+	status: ProfileStatus;
+	/** `light` / `medium` / `dark`, `b:<beverage>`, `t:<tag>`, or `None`. */
+	facet?: string;
+	/** The search text; blank is no search. */
+	text: string;
+	sort: ProfileSort;
+	descending: boolean;
+	/** The loaded profile, pinned first when it passes the filter. */
+	activeId?: string;
+}
+
+/** The library as the shells draw it. */
+export interface ProfileLibraryView {
+	/** The profiles to show, in display order. */
+	ids: string[];
+	/** The status in effect (Hidden falls back to All once nothing is hidden). */
+	status: ProfileStatus;
+	statusChips: ProfileChip[];
+	facetChips: ProfileChip[];
+}
+
 /** [`profile_load_verdict`]'s input. `lock` is required. */
 export interface ProfileLoadInput {
 	/** What runs now, as [`brew_pick_lock`] reads it. */
@@ -5733,6 +5793,27 @@ export interface ProfileMetaPlan {
 	action: PlanAction;
 	pinned: string[];
 	hiddenBuiltins: string[];
+}
+
+/**
+ * What the library view reads of a profile. The shells map their own
+ * profile model to it.
+ */
+export interface ProfileRow {
+	id: string;
+	name: string;
+	notes?: string;
+	tags?: string[];
+	author?: string;
+	/** `light`, `medium` or `dark`, or `None` when not known. */
+	roast?: string;
+	/** The beverage type; `None` reads as `espresso`. */
+	beverageType?: string;
+	/** The dose target, grams; `0` when unset. */
+	doseG?: number;
+	/** When it was last loaded, Unix ms; `None` when never. */
+	lastUsedMs?: number;
+	pinned?: boolean;
 }
 
 /** The profile sync's state, as a shell sees it. */
@@ -7533,6 +7614,8 @@ export interface SortKeyList {
 export enum ListKind {
 	Beans = "beans",
 	Roasters = "roasters",
+	/** The profile library ([`crate::profile_view::profile_library_view`]). */
+	Profiles = "profiles",
 }
 
 /** [`list_sort_keys`]'s input. */

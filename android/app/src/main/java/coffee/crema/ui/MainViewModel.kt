@@ -416,7 +416,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     /** Visualizer's auto-upload toggle; turning it on offers the backlog once. */
-    fun setVisualizerAutoSync(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Visualizer, enabled)
+    fun setVisualizerAutoUpload(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Visualizer, enabled)
 
     /** Decent's auto-upload toggle; turning it on offers the backlog once. */
     fun setDecentAutoUpload(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Decent, enabled)
@@ -1719,7 +1719,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun setActiveProfile(id: String, onOutcome: (CommandOutcome) -> Unit) {
         // Picking a profile resolves "Can't start shot" (web `selectFavorite`).
         _ui.update { it.copy(shotStartError = null) }
-        machine.execute(MachineCommand.SetActiveProfile(id), onOutcome)
+        machine.execute(MachineCommand.SetActiveProfile(id)) { outcome ->
+            // Loaded: stamped for the library's Recent sort (#623), as web's setActive does.
+            if (outcome !is CommandOutcome.Refused) library.noteProfileUsed(id)
+            onOutcome(outcome)
+        }
     }
 
     /**

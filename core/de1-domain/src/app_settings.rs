@@ -177,14 +177,6 @@ pub struct CommonSettings {
     /// blank) = no default; `Option` so an older `prefs.json` / backup still
     /// decodes.
     pub barista_name: Option<String>,
-    /// **Retired** — ignored by every shell. It drove the old "keep the DE1
-    /// awake while Crema is open" heartbeat, whose premise (a firmware
-    /// sleep timer taking over when the pokes stop) does not hold on a stock
-    /// DE1; presence is now poked on real activity only and the app owns
-    /// sleep ([`idle_sleep_min`](Self::idle_sleep_min)). Still written
-    /// (`true`) so a backup stays readable by older versions, which require
-    /// the field.
-    pub suppress_de1_sleep: bool,
     /// The idle-sleep timeout ("Sleep after"), minutes — one of
     /// [`IDLE_SLEEP_CHOICES_MIN`](crate::idle_sleep::IDLE_SLEEP_CHOICES_MIN),
     /// `0` = Never. `None` = never set: the shell migrates its old setting
@@ -266,7 +258,6 @@ impl Default for CommonSettings {
             grind_auto_save: None,
             grinder_in_devices: None,
             barista_name: None,
-            suppress_de1_sleep: true,
             idle_sleep_min: None,
             qc_steam_time_s: 12.0,
             qc_steam_flow_ml_s: 1.2,
@@ -608,6 +599,20 @@ mod tests {
         assert_eq!(d.brew_cue_haptics, None);
         assert!(!d.brew_cue_sound_on());
         assert!(d.brew_cue_haptics_on());
+    }
+
+    #[test]
+    fn an_old_blob_with_suppress_de1_sleep_still_parses_and_the_key_is_ignored() {
+        // #614: the retired heartbeat flag is gone; a backup or prefs file
+        // from before still carries it.
+        let c: CommonSettings =
+            serde_json::from_str(r#"{"themeMode":"light","suppressDe1Sleep":false}"#).unwrap();
+        assert_eq!(c.theme_mode, "light");
+        assert!(
+            !serde_json::to_string(&c)
+                .unwrap()
+                .contains("suppressDe1Sleep")
+        );
     }
 
     #[test]

@@ -23,6 +23,8 @@ import {
 	bcArchiveImportJson,
 	bagPromptShowsJson,
 	blankBeanJson,
+	profileLibraryViewJson,
+	rankForPickerJson,
 	beanListViewJson,
 	dialInFromShotJson,
 	importedShotPlanJson,
@@ -53,7 +55,9 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	roaster_list_view: roasterListViewJson,
 	list_sort_keys: listSortKeysJson,
 	bag_prompt_shows: bagPromptShowsJson,
-	blank_bean: blankBeanJson
+	blank_bean: blankBeanJson,
+	profile_library_view: profileLibraryViewJson,
+	rank_for_picker: rankForPickerJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */
