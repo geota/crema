@@ -120,7 +120,13 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   is Cleaning, calibrat… is Calibrate, tea, filter, pour over or V60 is
   Pourover, anything else Espresso. A given type always wins, and profiles
   already in your library keep theirs. (#660)
-
+- **History search gives the same results before the index is ready** —
+  while the history index is still loading (or after it failed), searching
+  History now follows the same rules as once it's ready: at least 3
+  characters, accents and case ignored ("cafe" finds "Café"), each field on
+  its own, and a shot's tags (its own, or its bag's) included. Before, the
+  results changed when the index caught up, differently on each app. The
+  "Type at least 3 letters" hint shows either way. Android and web.
 - **"Delete on Visualizer too" follows your sync settings on Android** —
   deleting a shot offers to delete its Visualizer copy only when Shots sync
   pushes (Backup or Two-way) and uploads aren't held for an account change, as

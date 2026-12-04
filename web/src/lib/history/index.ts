@@ -63,7 +63,7 @@ export {
 export { exportStoredShotAsV2Json, extractCremaExtras } from './v2-export';
 
 export {
-	shotMatchesQuery,
+	historySearch,
 	coffeeKey,
 	shotCoffee,
 	recentNames,

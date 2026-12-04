@@ -60,7 +60,12 @@ class HistoryReferenceGoldenTest {
         val index = rows.withIndex().associate { it.value.id to it.index }
         val beans = json.decodeFromString(Live.serializer(), File(fixtures, "live.json").readText())
             .beans.associateBy { it.beanId }
-        val live: (String) -> Pair<String, String?>? = { id -> beans[id]?.let { it.name to it.roaster } }
+        val liveCoffee: (String) -> Pair<String, String?>? = { id -> beans[id]?.let { it.name to it.roaster } }
+        // The fixture's live library as the index takes it: the search reads it (#644).
+        val live = coffee.crema.core.HistoryLive(
+            beans = beans.values.map { coffee.crema.core.HistoryLiveBean(beanId = it.beanId, name = it.name, roaster = it.roaster, tags = it.tags) },
+            methods = emptyList(),
+        )
         val spec = json.decodeFromString(Queries.serializer(), File(fixtures, "queries.json").readText())
 
         val golden = LinkedHashMap<String, List<Int>>()
@@ -69,10 +74,11 @@ class HistoryReferenceGoldenTest {
                 rows, q.text, q.range, q.profile, q.sort.key, q.sort.dir == "desc", spec.now,
                 beanFilter = q.bean,
                 methodFilter = q.method,
-                coffeeOf = { shotCoffee(it, live)?.key },
+                coffeeOf = { shotCoffee(it, liveCoffee)?.key },
                 pinnedOnly = q.pinnedOnly,
                 tagsAll = q.tags,
                 liveTags = { id -> beans[id]?.tags },
+                live = live,
             )
             golden[q.name] = listed.map { index.getValue(it.id) }
         }
