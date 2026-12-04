@@ -103,7 +103,7 @@ describe('BeanDeleteSplit as a sheet', () => {
 
 	it('keeps the confirmation: Cancel deletes nothing, Delete deletes the bag', async () => {
 		const library = getBeanStore();
-		const { id } = library.quickAdd('Sheet test', 'Roaster', '2026-09-20');
+		const { id } = library.quickAdd('Sheet test', { roasterName: 'Roaster', roastedOn: '2026-09-20' }).bean;
 		host = mount(WithAppContext, {
 			target: document.body,
 			props: {

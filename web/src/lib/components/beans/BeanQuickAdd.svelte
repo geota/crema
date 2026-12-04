@@ -6,20 +6,23 @@
 	/**
 	 * `BeanQuickAdd` — the 10-second new-bag popover. Mounts as a modal
 	 * over the library; the user types Name + Roaster + Roasted-on +
-	 * Bag size, and on Save the store gets a `quickAdd(name, roaster,
-	 * roastedOn)` call. The new bean is also flipped to **active** so
-	 * the brew page picks it up immediately.
+	 * Bag size, and on Save the store's `quickAdd` saves it from the core's
+	 * blank bag (#621) and makes it **active**, so the brew page picks it up
+	 * at once; a toast says so, with Undo (back to the bag that was active).
+	 * It's not made a favourite.
 	 *
 	 * For everything else the design's full editor (`/beans/[id]/edit`)
 	 * is one click away via the `Open full editor` ghost button.
 	 */
 	import { tick } from 'svelte';
 	import {
+		blankBean,
 		getBeanStore,
 		daysOffRoast,
 		type Bean,
 		type Roaster
 	} from '#lib/bean/index.js';
+	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import QuickStepper from '#lib/components/brew/QuickStepper.svelte';
 	import RoasterAutocomplete from './RoasterAutocomplete.svelte';
 
@@ -41,8 +44,10 @@
 	let name = $state('');
 	let roasterName = $state('');
 	let resolvedRoaster = $state<Roaster | null>(null);
-	let roastedOn = $state<string>(new Date().toISOString().slice(0, 10));
-	let bagSize = $state<number>(250);
+	// The core's blank bag: 250 g, the roast date blank (#621).
+	const blank = blankBean();
+	let roastedOn = $state<string>(blank.roastedOn ?? '');
+	let bagSize = $state<number>(blank.bagSize);
 	let attempted = $state(false);
 	let nameInputEl = $state<HTMLInputElement | null>(null);
 
@@ -58,7 +63,7 @@
 
 	const BAG_PRESETS = [200, 250, 340, 454] as const;
 
-	async function attemptSave(activate: boolean): Promise<void> {
+	async function attemptSave(): Promise<void> {
 		attempted = true;
 		await tick();
 		if (isNameMissing) {
@@ -66,25 +71,16 @@
 			return;
 		}
 		if (isRoasterMissing) return;
-		// `quickAdd` resolves/creates the roaster, persists the bean,
-		// activates it. We then patch a few extra fields the design's
-		// quick-add captures that `quickAdd` doesn't take as args.
-		const created = library.quickAdd(name.trim(), roasterName.trim(), roastedOn);
-		library.updateBean(created.id, {
-			bagSize,
-			remaining: bagSize
+		const { bean, previousActiveId } = library.quickAdd(name.trim(), {
+			roasterName: roasterName.trim(),
+			roastedOn: roastedOn || null,
+			bagSize
 		});
-		// Optionally clear the active pointer if the user opted out of
-		// "make active". The default is to make active; the secondary
-		// ghost option doesn't activate.
-		if (!activate) {
-			// The active id is set on quickAdd — only flip it off when
-			// the user explicitly chose not to activate. (We don't expose
-			// that path in the v1 UI but the indirection is here for
-			// future polish.)
-			library.setActiveBean(null);
-		}
-		const persisted = library.getBean(created.id);
+		toast.action('Added and made active', 'Undo', () => {
+			// Only while it's still the active bag: a later pick stands.
+			if (library.activeBeanId === bean.id) library.setActiveBean(previousActiveId);
+		});
+		const persisted = library.getBean(bean.id);
 		if (persisted) onCreated?.(persisted);
 		onClose();
 	}
@@ -216,7 +212,7 @@
 		<button class="bn-btn bn-btn-ghost" onclick={gotoFullEditor}>
 			<ArrowSquareOutIcon aria-hidden="true" /> Open full editor
 		</button>
-		<button class="bn-btn bn-btn-primary" onclick={() => attemptSave(true)}>
+		<button class="bn-btn bn-btn-primary" onclick={() => attemptSave()}>
 			<CoffeeIcon aria-hidden="true" />
 			Save &amp; make active
 		</button>

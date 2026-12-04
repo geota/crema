@@ -12,19 +12,9 @@
 
 	const library = getBeanStore();
 
-	// One-shot draft. Re-mounted whenever the route is re-entered.
+	// One-shot draft, the core's blank bag (#621): 250 g, tracked, the roast
+	// date blank. Re-mounted whenever the route is re-entered.
 	const draft = blankBean();
-	// Seed remaining to bag size so the first Save lands a "full" bag.
-	if (draft.bagSize === 0) {
-		draft.bagSize = 250;
-		draft.remaining = 250;
-	}
-
-	// Seed roasted-on to today — the most common case is logging a bag
-	// the user picked up that day; they can backdate if needed.
-	if (!draft.roastedOn) {
-		draft.roastedOn = new Date().toISOString().slice(0, 10);
-	}
 
 	const tagSuggestions = (() => {
 		const set = new Set<string>();

@@ -992,6 +992,15 @@ data class BeanSyncScope (
 	val pushRoasters: Boolean
 )
 
+/// [`blank_bean`]'s input. Both fields are required.
+@Serializable
+data class BlankBeanInput (
+	/// The shell-minted id (`bean:<uuid>`).
+	val id: String,
+	/// Now, unix ms: `createdAt` and `updatedAt`.
+	val nowMs: Long
+)
+
 /// A stepper's range: `chips` lie inside `[min, max]`.
 @Serializable
 data class StepRange (

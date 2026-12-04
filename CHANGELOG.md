@@ -58,6 +58,12 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **New bags start the same way everywhere** — Beans › New, the web's Quick
+  add and Android's Add all start a bag at 250 g, tracked (so shots count it
+  down and an emptied bag asks to be archived), with the roast date left
+  blank. Quick add still makes the new bag the active one, now says so
+  ("Added and made active", with Undo back to the bag you had), and no longer
+  pins it to the favourites strip. Android and web.
 - **Machines that start only from the group head** — on a DE1 whose group
   head controller is required (it ignores app starts by design), Brew no
   longer offers Coffee, Steam, Water and Flush: it shows "Press **Espresso**
