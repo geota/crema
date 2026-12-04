@@ -48,6 +48,9 @@ zeroize = "1"
 # The SQLite history's pure half: the History search over rows in memory
 # (#644, `historySearchJson`), the shells' fallback while the index can't
 # answer. No store, no SQLite. Its reference rules stay behind `dev-oracle`.
+# It grows the production bundle by about 100 KB raw, 45 KB gzipped (measured
+# with #644): the search's fold tables (canonical decomposition and combining
+# marks, about 50 KB) and the row derivation and its JSON decoding.
 de1-history = { path = "../de1-history" }
 
 [features]
