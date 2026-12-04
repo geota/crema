@@ -68,6 +68,7 @@ import coffee.crema.ui.screens.filterRow
 import coffee.crema.ui.screens.cupWarmerTempValue
 import coffee.crema.ui.screens.flowMultiplierValue
 import coffee.crema.ui.components.FlowCalMachineRows
+import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.components.FlowCalProfileRows
 import coffee.crema.ui.screens.ghcStatus
 import coffee.crema.ui.screens.STOLEN_SERIAL_NOTICE
@@ -1187,6 +1188,7 @@ private fun CalibrationSection(
             scaleConnected = scaleConnected,
             gate = flowGate,
             onSwitch = vm.flowCal::setSwitch,
+            remoteNote = "Change on ${ui.remoteHubLabel()}",
         ) {
             CremaSettingsRow("Machine default", "The multiplier for profiles without their own value.", needsConnection = !connected, gate = flowGate) {
                 CremaStepper(value = flowDraft, unit = "×", step = 0.01, min = 0.35, max = flowMax, fmt = { fmt("%.2f", it) }, style = CremaStepperStyle.BareCompact, onChange = { flowDraft = it })

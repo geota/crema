@@ -208,11 +208,8 @@ internal class FlowCalController(
         for (p in after.profiles) {
             val raw = p.copy?.autoToast ?: continue
             val prev = before.profiles.firstOrNull { it.profileId == p.profileId }
-            if (prev != null && newestChange(prev) == newestChange(p)) continue
+            if (prev?.history?.lastOrNull() == p.history.lastOrNull()) continue
             offerUndo(text(raw), p.profileId)
         }
     }
 }
-
-/** A profile's newest flow-calibration change (its history, newest last). */
-private fun newestChange(p: FlowCalProfileView): coffee.crema.core.FlowCalHistoryEntry? = p.history.getOrNull(p.history.size - 1)

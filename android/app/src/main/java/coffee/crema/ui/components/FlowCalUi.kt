@@ -71,9 +71,17 @@ internal fun FlowCalMachineRows(
     scaleConnected: Boolean,
     gate: RowGate,
     onSwitch: (Boolean) -> Unit,
+    /** "Change on ‹hub›": a remote shows no values of its own. */
+    remoteNote: String,
     machineDefault: @Composable () -> Unit,
 ) {
     val view = flow.view
+    if (view?.machine == FlowCalMachine.Remote) {
+        // A remote's own state isn't the hub's: nothing to show until the hub
+        // sends its view.
+        CremaSettingsRow("Auto flow calibration", remoteNote, last = true, gate = gate) {}
+        return
+    }
     val ready = view?.machine == FlowCalMachine.Ready
     val sub = buildString {
         append(view?.copy?.machineLine ?: "")

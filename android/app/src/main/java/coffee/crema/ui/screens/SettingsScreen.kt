@@ -109,6 +109,7 @@ import coffee.crema.ui.components.CremaValueUnit
 import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.CremaSettingsRow
 import coffee.crema.ui.components.FlowCalMachineRows
+import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.components.FlowCalProfileRows
 import coffee.crema.ui.components.CremaSettingsSelect
 import coffee.crema.ui.components.CremaMonoReadout
@@ -1105,6 +1106,7 @@ fun SettingsScreen(
                                 scaleConnected = scaleConnected,
                                 gate = flowGate,
                                 onSwitch = vm.flowCal::setSwitch,
+                                remoteNote = "Change on ${ui.remoteHubLabel()}",
                             ) {
                                 CremaSettingsRow("Machine default", "The multiplier for profiles without their own value.", needsConnection = !connected, gate = flowGate) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

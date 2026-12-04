@@ -157,4 +157,31 @@ class FlowCalSheetTest {
         compose.onNodeWithText("Can't change during a shot.").assertExists()
         compose.onNodeWithText("Relearn").assertIsNotEnabled()
     }
+
+    @Test
+    fun aRemoteShowsNoValuesOfItsOwn() {
+        val view = FlowCalView(
+            machine = FlowCalMachine.Remote, remote = true, switchOn = true, managed = true, machineDefault = 1000u,
+            machineHistory = emptyList(), cap = 2000u, fixedMin = 500u, fixedMax = 2000u, defaultMin = 350u,
+            readBack = 1120u, inShot = false, activeProfileId = "a", profiles = emptyList(), copy = machineCopy(),
+        )
+        compose.setContent {
+            CremaTheme {
+                androidx.compose.foundation.layout.Column {
+                    FlowCalMachineRows(
+                        flow = FlowCalController.Ui(view = view),
+                        connected = true,
+                        scaleConnected = true,
+                        gate = RowGate.Open,
+                        onSwitch = {},
+                        remoteNote = "Change on Kitchen",
+                    ) { androidx.compose.material3.Text("machine default row") }
+                }
+            }
+        }
+        compose.onNodeWithText("Change on Kitchen").assertExists()
+        compose.onNodeWithText("machine default row").assertDoesNotExist()
+        compose.onNodeWithText("On the machine now").assertDoesNotExist()
+        compose.onNodeWithTag("flow-cal-switch").assertDoesNotExist()
+    }
 }
