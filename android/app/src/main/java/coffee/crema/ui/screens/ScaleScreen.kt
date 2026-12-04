@@ -24,6 +24,7 @@ import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.activeProfile
+import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.convertWeight
 import coffee.crema.ui.formatWeight
 import coffee.crema.ui.components.*
@@ -106,9 +107,10 @@ fun ScaleScreen(
         } else {
             null
         }
-    // Dose target = the active profile's dose (what you're weighing to), not a
-    // hardcoded 18 g — the dose helper now tracks the loaded recipe.
-    val target = (ui.activeProfile()?.dose ?: 18f).toDouble()
+    // Dose target = the next cup's dose as the core resolves it (#639, #662):
+    // this cup's, else the profile's, else Settings › Brew defaults — the same
+    // value Brew shows.
+    val target = ui.effectiveBrew().dose
 
     Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         CremaNavigationRail(

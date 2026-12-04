@@ -85,34 +85,62 @@ describe('brew overrides (AC-F6.5)', () => {
 	});
 });
 
-describe('the dial lives at app level (F7)', () => {
-	it('a dial mounted again starts from the app-level overrides for its profile', () => {
+describe('this cup lives in the core (F7, #662)', () => {
+	it('a dial mounted again shows the core\'s cup, and an edit goes to its setter', () => {
 		const active = new ReactiveBox(profileAt(92, 'A'));
-		// What the app holds for the active profile (CremaApp.brewOverridesFor).
-		const app = new ReactiveBox<{ profileId: string; qc: { brewTemp?: number } } | null>(null);
-		const overridesFor = (p: CremaProfile) =>
-			app.value?.profileId === p.id ? app.value.qc : {};
+		const idA = active.value.id;
+		// The core's cup for the active profile: what its setters write.
+		const cup = new ReactiveBox<{ profileId: string; brewTemp?: number }>({ profileId: idA });
+		const writes: Array<[string, number | null]> = [];
+		const resolvedSeed = (): BrewParamSeed => {
+			const below = seedOf(active.value);
+			const c = cup.value.profileId === active.value.id ? cup.value : { profileId: '' };
+			return { ...below, ...(c.brewTemp !== undefined ? { brewTemp: c.brewTemp } : {}) };
+		};
 		const mount = () =>
 			new BrewParamState(
-				() => seedOf(active.value),
+				resolvedSeed,
 				undefined,
 				undefined,
 				() => brewTempRange(active.value),
-				() => overridesFor(active.value)
+				undefined,
+				{
+					fromCup: (k) =>
+						k === 'brewTemp' &&
+						cup.value.profileId === active.value.id &&
+						cup.value.brewTemp !== undefined,
+					write: (k, v) => {
+						writes.push([k, v]);
+						if (k === 'brewTemp')
+							cup.value = { profileId: active.value.id, brewTemp: v ?? undefined };
+					},
+					reset: () => (cup.value = { profileId: active.value.id }),
+					below: () => seedOf(active.value),
+					changes: () =>
+						cup.value.profileId === active.value.id && cup.value.brewTemp !== undefined
+							? { brewTemp: cup.value.brewTemp }
+							: {}
+				}
 			);
 
-		// The dial moves; the dashboard reports it to the app.
+		// The dial moves: the edit goes to the core's cup setter.
 		const first = mount();
 		first.set('brewTemp', 94.5);
-		app.value = { profileId: active.value.id, qc: first.qcOverrides() };
+		expect(writes).toEqual([['brewTemp', 94.5]]);
 
 		// Leaving Brew drops the component; coming back mounts a new dial.
 		const again = mount();
 		expect(again.current.brewTemp).toBe(94.5);
 		expect(again.qcOverrides()).toEqual({ brewTemp: 94.5 });
 		expect(again.isOverridden('brewTemp')).toBe(true);
+		// ↺ clears it in the core.
+		again.resetKey('brewTemp');
+		expect(writes.at(-1)).toEqual(['brewTemp', null]);
+		flushSync();
+		expect(again.current.brewTemp).toBe(92);
 
-		// Another profile: the app's overrides are for the old one — none.
+		// Another profile: the core's cup was on the old one — none.
+		cup.value = { profileId: idA, brewTemp: 94.5 };
 		active.value = profileAt(90, 'B');
 		flushSync();
 		expect(again.current.brewTemp).toBe(90);

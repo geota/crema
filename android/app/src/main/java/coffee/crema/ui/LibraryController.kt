@@ -204,10 +204,15 @@ class LibraryController(
     /** Push the active profile on screen to the core again (its bytes changed
      *  in place without a load); the core's profile sync waits for Idle. */
     private val pushActiveProfile: () -> Unit,
-    /** The VM's resetBrewParams — relay-aware; clears the QC override. */
-    private val resetBrewParams: () -> Unit,
-    /** The VM's quickAdjustBrew: put a Quick-Controls override back (a Save's Undo). */
-    private val restoreBrewParams: (BrewParams) -> Unit = {},
+    /** A Save wrote this cup to the profile in [String] (its JSON): the core
+     *  ends the cup and takes that profile in one step (#662). */
+    private val cupSaved: (String?) -> Unit = {},
+    /** This cup as the core holds it now, after any queued cup change (the
+     *  device holding the machine; `null` on a remote): what Save writes. */
+    private val resolvedCupNow: () -> coffee.crema.core.ResolvedCup? = { null },
+    /** Restore what the last cup end cleared (a Save's Undo), with the
+     *  profile body it put back. */
+    private val undoCupEnd: (String?) -> Unit = {},
     /** The active profile was cleared (its profile deleted or hidden): persist
      *  the selection and push the stop targets and the desired profile, as a
      *  pick would. */
@@ -870,7 +875,12 @@ class LibraryController(
     /** [raw] with its top-level brew temp derived from its first step by the
      *  core, so the cards, the dial and the editor show the same number; a
      *  profile the core can't read is kept as it is. */
-    private fun derivedBrewTemp(raw: String): String = runCatching { withDerivedBrewTemp(raw) }.getOrDefault(raw)
+    /** [raw] with its brew temp derived from the first step, and a ratio
+     *  profile's grams kept equal to dose × ratio (#662): every save and load
+     *  goes through it, so a stored `yieldOut` never goes stale. */
+    private fun derivedBrewTemp(raw: String): String = runCatching {
+        coffee.crema.core.withRatioYieldJson(withDerivedBrewTemp(raw))
+    }.getOrDefault(raw)
 
     /**
      * The editor's segments after its Brew temp field moved to [target]: the
@@ -987,8 +997,6 @@ class LibraryController(
         val wrote: coffee.crema.core.QuickSaveUndo,
         /** The profile's body before the Save. */
         val previousJson: String,
-        /** The Quick-Controls override the Save folded into the profile. */
-        val previousBrew: BrewParams?,
     )
 
     private var quickSaveUndo: QuickSaveUndo? = null
@@ -1010,7 +1018,9 @@ class LibraryController(
     fun quickSave(copyName: String? = null, asNew: Boolean = false, now: Long = System.currentTimeMillis()): CommandOutcome {
         // The selections and dials on screen: on the hub (where a remote's Save
         // lands too, review F8) they are its own; a remote sends Save there.
-        val s = effectiveState()
+        // This cup as the core holds it now, so a Save right after a tap
+        // writes the tap (#751 review).
+        val s = effectiveState().let { st -> resolvedCupNow()?.let { st.copy(resolvedCup = it) } ?: st }
         val plan = s.quickSavePlan()
         if (!plan.enabled) return CommandOutcome.Refused("Nothing to save")
         val copying = plan.writesRecipe && (asNew || plan.profileWrite == coffee.crema.core.QuickSaveProfileWrite.Copy)
@@ -1025,7 +1035,8 @@ class LibraryController(
             // The dial baked in by the core exactly as a shot runs it: brew temp
             // shifts every segment, pre-infusion rescales the leading segments,
             // dose / yield replace (id / name / everything else preserved).
-            val effective = runCatching { effectiveCremaProfile(base, s.brewParams.overridesJson(json)) }.getOrElse {
+            val cup = json.encodeToString(coffee.crema.core.CupChanges.serializer(), s.cupChanges())
+            val effective = runCatching { effectiveCremaProfile(base, cup) }.getOrElse {
                 appendLog("Save profile failed: ${it.message}")
                 return CommandOutcome.Refused("Save failed")
             }
@@ -1052,21 +1063,29 @@ class LibraryController(
                 // profile (a shot, its start or a guided brew: §4, #611). The
                 // core's plan decides; held back, the message offers Load now.
                 val copyId = profileIdOf(written, json)
-                if (plan.activateCopy) copyId?.let { setActiveProfile(it) } else heldCopy = copyId
+                if (plan.activateCopy) {
+                    // The copy holds this cup's values: the core ends the cup
+                    // and takes the copy in one step, before the pick.
+                    cupSaved(written)
+                    copyId?.let { setActiveProfile(it) }
+                } else {
+                    heldCopy = copyId
+                }
                 parts += "Saved “$name”"
             } else {
                 customProfilesJson = customProfilesJson.map { if (profileIdOf(it, json) == id) written else it }
                 refreshProfiles()
                 persistCustomProfiles()
-                // The values live in the profile now.
-                resetBrewParams()
+                // The values live in the profile now: the core ends this cup and
+                // takes the profile as written in one step (no target moves).
+                cupSaved(written)
                 parts += "“${plan.profileName}” updated"
                 val wrote = coffee.crema.core.QuickSaveUndo(
                     profileId = id,
                     profileName = plan.profileName.orEmpty(),
                     writtenProfile = json.parseToJsonElement(written),
                 )
-                undo = QuickSaveUndo(++quickSaveSeq, wrote, base, s.brewParams)
+                undo = QuickSaveUndo(++quickSaveSeq, wrote, base)
             }
         }
         val grind = plan.grind
@@ -1164,8 +1183,9 @@ class LibraryController(
             customProfilesJson = customProfilesJson.map { if (profileIdOf(it, json) == profileId) u.previousJson else it }
             refreshProfiles()
             persistCustomProfiles()
-            val st = uiState()
-            if (st.activeProfileId == profileId && st.brewParams == null) u.previousBrew?.let(restoreBrewParams)
+            // This cup comes back unless a value moved since (the core closes
+            // its Undo window on any new change).
+            if (uiState().activeProfileId == profileId) undoCupEnd(u.previousJson)
         }
         // A bag that had no rows before the Save goes back to none, not []: the
         // core's restore carries it (`grindsWereNone`, #44), so no guard here.

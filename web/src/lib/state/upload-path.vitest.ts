@@ -22,7 +22,9 @@ type WriteFn = (
 interface Harness {
 	app: {
 		state: { current: { eventLog: readonly { message?: string; text?: string }[] | readonly string[] } };
-		setDesiredProfile(profile: unknown, qc?: object): Promise<unknown>;
+		setDesiredProfile(profile: unknown): Promise<unknown>;
+		setCupValue(field: string, value: number | null): Promise<void>;
+		refreshCup(): Promise<void>;
 	};
 	core: CremaCore;
 	onState(state: string): void;
@@ -88,7 +90,9 @@ async function harness(write: WriteFn): Promise<Harness> {
 	core.reset();
 	// The bridge outlives one test, and a reset keeps the desired profile
 	// (user intent): start each test with none.
-	await core.setDesiredProfile(null, {}, 0);
+	await core.setDesiredProfile(null, 0);
+	// A reset keeps this cup (#662): start each test with none.
+	await core.loadCupJson(null, 0);
 	const app = new CremaApp(core, null);
 	const internals = app as unknown as {
 		de1: { callbacks: { onState(s: string): void } };
@@ -125,7 +129,7 @@ async function connect(h: Harness): Promise<void> {
 /** Make a profile titled `title` the desired one: the core's sync uploads it,
  *  after its 0.5 s settle. */
 async function upload(h: Harness, title: string): Promise<void> {
-	await h.app.setDesiredProfile(twoStepProfile(title), {});
+	await h.app.setDesiredProfile(twoStepProfile(title));
 	await vi.advanceTimersByTimeAsync(500);
 }
 
@@ -426,15 +430,18 @@ describe('the shell uploads the effective profile (AC-F6.3)', () => {
 		await connect(h);
 		// Two 20 s steps at 92 °C; the first is the one pre-infusion segment.
 		const profile = twoStepProfile('Dialled') as import('#lib/profiles/index.js').CremaProfile;
-		const desired = (qc: object) =>
-			(h.app.setDesiredProfile(profile, qc) as Promise<{ desired?: string | null }>).then(
+		const desired = () =>
+			(h.app.setDesiredProfile(profile) as Promise<{ desired?: string | null }>).then(
 				(status) => status.desired ?? null
 			);
-		const bareFp = await desired({});
+		const bareFp = await desired();
 		await vi.advanceTimersByTimeAsync(510); // the core's settle, then the upload
 		const bare = frames.splice(0);
+		// This cup's changes (#662): one value at a time, in the core.
 		const qc = { brewTemp: 94, preinf: 12 };
-		const fp = await desired(qc);
+		await h.app.setCupValue('brewTemp', 94);
+		await h.app.setCupValue('preinf', 12);
+		const fp = await desired();
 		await vi.advanceTimersByTimeAsync(510);
 		const dialled = frames.splice(0);
 

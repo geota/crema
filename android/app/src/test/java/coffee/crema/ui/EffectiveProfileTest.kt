@@ -9,7 +9,6 @@ import coffee.crema.core.WriteTarget
 import coffee.crema.core.brewTempRange
 import coffee.crema.core.cremaProfileFromWire
 import coffee.crema.core.effectiveProfileFingerprint
-import coffee.crema.core.normalizeCupChanges
 import coffee.crema.core.preinfusionDial
 import coffee.crema.machine.MachineCommand
 import coffee.crema.machine.maxBrewTempC
@@ -91,27 +90,18 @@ class EffectiveProfileTest {
         assertNull(switched.brewParams)
     }
 
+    /** The dial's range and offset line. Clamping and dropping a value equal
+     *  to the profile's own are the core's cup rules now (#662,
+     *  `set_cup_from_dial`, its tests). */
     @Test
-    fun `f6_5 an override dialled back to the profile is cleared, and one out of bounds is refused`() {
+    fun `f6_5 the brew dial is the core's range around the profile's own temp`() {
         val dial = assertNotNull(brewDialOf(crema, json, ::brewTempRange, ::preinfusionDial))
         assertEquals(92.0, dial.anchor)
         assertEquals(20.0, dial.preinfS)
-        val atAnchor = BrewParams(18.0, 36.0, dial.anchor, null)
-        assertNull(normalizedBrewParams(atAnchor, crema, json, ::normalizeCupChanges, ::brewTempRange))
-        val atAnchorPreinf = BrewParams(18.0, 36.0, 92.0, 20.0)
-        assertNull(normalizedBrewParams(atAnchorPreinf, crema, json, ::normalizeCupChanges, ::brewTempRange))
         // Every step at 92 °C: the dial tops out at 100.
         assertEquals(100.0, dial.max)
-        // Beyond the core's bounds, or 0 (a model default): refused, no override.
-        assertNull(normalizedBrewParams(BrewParams(18.0, 36.0, 104.0, null), crema, json, ::normalizeCupChanges, ::brewTempRange))
-        assertNull(normalizedBrewParams(BrewParams(18.0, 36.0, 0.0, null), crema, json, ::normalizeCupChanges, ::brewTempRange))
-        val hot = normalizedBrewParams(BrewParams(18.0, 36.0, 100.0, null), crema, json, ::normalizeCupChanges, ::brewTempRange)
-        assertEquals(BrewParams(18.0, 36.0, 100.0, null), hot)
         assertEquals("+8.0 °C from profile", dial.offsetLabel(100.0))
         assertNull(dial.offsetLabel(92.0))
-        // A dose-only override keeps the brew temp on the anchor.
-        val dose = normalizedBrewParams(BrewParams(19.0, 36.0, 92.0, null), crema, json, ::normalizeCupChanges, ::brewTempRange)
-        assertEquals(BrewParams(19.0, 36.0, 92.0, null), dose)
     }
 
     @Test

@@ -323,6 +323,18 @@ impl Default for BrewDefaults {
     }
 }
 
+/// JSON facade for [`CremaProfile::with_ratio_yield`]: a profile JSON in, the
+/// same profile out with `yieldOut` kept equal to dose × ratio in ratio mode
+/// (unchanged in grams mode). Shells save every profile through it, so a
+/// ratio profile's stored grams never go stale (#662).
+///
+/// # Errors
+/// The JSON error string on malformed input.
+pub fn with_ratio_yield_json(profile_json: &str) -> Result<String, String> {
+    let p: CremaProfile = serde_json::from_str(profile_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&p.with_ratio_yield()).map_err(|e| e.to_string())
+}
+
 /// The out-of-box [`BrewDefaults`] as a camelCase JSON object
 /// (`doseG` / `ratio` / `brewTempC` / `preinfusionS`) — the seed values a
 /// shell's settings store starts from. Both shells read this instead of

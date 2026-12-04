@@ -469,6 +469,18 @@ pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::blank_bean_json(&input_json).map_err(CremaError::from)
 }
 
+/// A profile with `yieldOut` kept equal to dose × ratio in ratio mode (#662):
+/// every profile is saved through it, so a ratio profile's grams never go
+/// stale.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn with_ratio_yield_json(profile_json: String) -> Result<String, CremaError> {
+    de1_domain::with_ratio_yield_json(&profile_json).map_err(CremaError::from)
+}
+
 /// The next cup's shot values with their sources (#659, `resolve_cup`): a
 /// `CupInputs` JSON in, a `ResolvedCup` JSON out.
 ///
@@ -4709,6 +4721,23 @@ impl CremaBridge {
         self.emit(out)
     }
 
+    /// A paired remote's relayed all-fields dial (`AdjustBrew`, until #663):
+    /// set only the values that differ from the next cup as resolved here.
+    /// `dial_json` is a `CupChanges`, `defaults_json` a `BrewDefaults`.
+    /// Returns a `CoreOutput` JSON.
+    pub fn set_cup_from_dial(
+        &self,
+        dial_json: String,
+        defaults_json: String,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> String {
+        let out = self
+            .core()
+            .set_cup_from_dial_json(&dial_json, &defaults_json, now_ms, wall_ms);
+        self.emit(out)
+    }
+
     /// The dose scale weighed `g` grams for this cup (#664 calls it).
     /// Returns a `CoreOutput` JSON.
     /// `wall_ms` is the wall clock (Unix ms), persisted with the reading.
@@ -4753,6 +4782,19 @@ impl CremaBridge {
     /// until the cup ends).
     pub fn cup_json(&self) -> String {
         self.core().cup_json()
+    }
+
+    /// The next cup's values with their sources (#662), as a JSON
+    /// `ResolvedCup`, over the desired profile, this cup and the app
+    /// defaults in `defaults_json` (a `BrewDefaults`). What the shells show.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CremaError`] on malformed defaults.
+    pub fn resolved_cup_json(&self, defaults_json: String) -> Result<String, CremaError> {
+        self.core()
+            .resolved_cup_json(&defaults_json)
+            .map_err(CremaError::from)
     }
 
     /// Seed this cup from its persisted blob (`None` when nothing is
@@ -5685,15 +5727,13 @@ impl CremaBridge {
         self.core().builtin_profiles_json()
     }
 
-    /// Start an espresso shot with the library `CremaProfile` JSON and an
-    /// optional `CupChanges` JSON — the core runs the whole start (sync,
-    /// guard, pre-flush, Espresso). See
+    /// Start an espresso shot with the library `CremaProfile` JSON, run
+    /// with this cup's changes (the core's own cup, #662) — the core runs the
+    /// whole start (sync, guard, pre-flush, Espresso). See
     /// [`CremaCore::start_shot`](de1_app::CremaCore::start_shot). Returns a
     /// JSON `StartShotResult`.
-    pub fn start_shot(&self, profile_json: String, qc_json: Option<String>, now_ms: u64) -> String {
-        let mut result = self
-            .core()
-            .start_shot_json(&profile_json, qc_json.as_deref(), now_ms);
+    pub fn start_shot(&self, profile_json: String, now_ms: u64) -> String {
+        let mut result = self.core().start_shot_json(&profile_json, None, now_ms);
         if self.read_only.load(Ordering::Relaxed) {
             result.output.commands.clear();
         }
@@ -5734,25 +5774,28 @@ impl CremaBridge {
     }
 
     /// Tell the core which profile the DE1 should hold: the library
-    /// `CremaProfile` in `profile_json` (`null` = no active profile) with the
-    /// Quick Controls overrides in `qc_json` (`{dose, yield, brewTemp,
-    /// preinf}`; `null` = none). Call on every activation, edit, override
-    /// change and restore. The core's profile sync uploads it — the only way
+    /// `CremaProfile` in `profile_json` (`null` = no active profile), run with
+    /// this cup's changes. Call on every activation, edit and restore. The core's profile sync uploads it — the only way
     /// a profile reaches the DE1 (AC-F6.6) — on every connect, on a change,
     /// with retries, never while the machine is busy and never on a read-only
     /// mirror. See [`CremaCore::set_desired_profile`](de1_app::CremaCore::set_desired_profile).
     ///
     /// Returns a JSON `ProfileSyncOutput`: `output` (an upload this started,
     /// or one `DecodeError` on malformed JSON) and `status`.
+    ///
+    /// `mirror_qc_json` is only for a paired remote's read-only mirror: the
+    /// hub's cup changes it shows, until the relay carries the cup (#663).
+    /// The device holding the machine passes `None`: its own cup is the
+    /// core's (#662), set one value at a time with `set_cup_value`.
     pub fn set_desired_profile(
         &self,
         profile_json: Option<String>,
-        qc_json: Option<String>,
+        mirror_qc_json: Option<String>,
         now_ms: u64,
     ) -> String {
         let mut sync = self.core().set_desired_profile_json(
             profile_json.as_deref(),
-            qc_json.as_deref(),
+            mirror_qc_json.as_deref(),
             now_ms,
         );
         if self.read_only.load(Ordering::Relaxed) {
