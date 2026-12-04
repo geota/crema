@@ -281,11 +281,11 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
         WeightAuthority::Blind if ctx.scale_gone || disturbed => {
             Some(espresso_backstop_ml(intent.volume_limit, target))
         }
-        // A cup the app can't weigh, first seen mid-pour or never tared, with
-        // nothing else to end it.
-        WeightAuthority::Refused(Blocked::BeganUnseen | Blocked::ScaleNotTared)
-            if intent.volume_limit.is_none() && intent.max_time.is_none() =>
-        {
+        // A cup the app can't weigh, first seen mid-pour, never tared or on
+        // a scale too slow to stop on weight, with nothing else to end it.
+        WeightAuthority::Refused(
+            Blocked::BeganUnseen | Blocked::ScaleNotTared | Blocked::ScaleTooSlow,
+        ) if intent.volume_limit.is_none() && intent.max_time.is_none() => {
             Some(espresso_backstop_ml(None, target))
         }
         _ => None,
@@ -478,10 +478,11 @@ pub struct AutoStop {
 }
 
 /// A return restarts the weight leg's flow window only past this gap
-/// ([`AutoStop::on_return`]): the stale window.
+/// ([`AutoStop::on_return`]): the stale window. A scale slow enough to have
+/// gaps this long at its own pace has no weight authority
+/// ([`crate::scale_trust::SLOW_INTERVAL`]), so this is a gap for every scale
+/// that stops on weight.
 const RESTART_GAP_MIN: Duration = Duration::from_secs(1);
-/// ... and past this many of the scale's own median report intervals.
-const RESTART_GAP_INTERVALS: u32 = 3;
 /// How far a long gap's step may stray from the flow before it, grams,
 /// before the slope across it stops counting as flow.
 const RESTART_OFF_TREND_G: f32 = 3.0;
@@ -616,14 +617,12 @@ impl AutoStop {
     /// lied, re-zeroed or was disturbed meanwhile (#412):
     /// - a step the step band would call a disturbance between live
     ///   readings (`3 g + 12 g/s × dt`), which no pour makes at any pace;
-    /// - or, on a gap long for this scale (over 1 s and over 3 × its median
-    ///   report interval), a step more than 3 g off the flow before the gap:
-    ///   a scale that read 0 g while the cup filled comes back on a step
-    ///   the flow before it never predicted.
+    /// - or, on a gap over 1 s, a step more than 3 g off the flow before the
+    ///   gap: a scale that read 0 g while the cup filled comes back on a
+    ///   step the flow before it never predicted.
     ///
-    /// A scale that reports every second or slower has no long gaps at its
-    /// own pace, and an honest gap's step follows the flow before it, so
-    /// both keep their history and their lead.
+    /// An honest gap's step follows the flow before it, so it keeps its
+    /// history and its lead.
     pub fn on_return(&mut self, grams: f32, now: Duration) {
         let Some((at, before)) = self.flow.newest() else {
             return;
@@ -631,10 +630,7 @@ impl AutoStop {
         let gap = now.saturating_sub(at);
         let step = grams - before;
         let jump = step.abs() > DISTURB_STEP_G + DISTURB_RATE_G_S * gap.as_secs_f32();
-        let long = self
-            .flow
-            .median_interval()
-            .is_some_and(|interval| gap > RESTART_GAP_MIN.max(interval * RESTART_GAP_INTERVALS));
+        let long = gap > RESTART_GAP_MIN;
         let off_trend = (step - self.last_flow * gap.as_secs_f32()).abs() > RESTART_OFF_TREND_G;
         if jump || (long && off_trend) {
             self.flow.reset();

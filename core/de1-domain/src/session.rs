@@ -156,6 +156,10 @@ pub enum Blocked {
     /// Auto-tare is off and the scale read over 5 g when the session opened:
     /// whatever was on it can't be told from coffee.
     ScaleNotTared,
+    /// The scale reports slower than about 2 Hz
+    /// ([`SLOW_INTERVAL`](crate::scale_trust::SLOW_INTERVAL)): too slowly to
+    /// stop on weight (DECISIONS X13).
+    ScaleTooSlow,
 }
 
 impl Blocked {
@@ -171,6 +175,7 @@ impl Blocked {
             Blocked::ScaleRezeroed => "scale-rezeroed",
             Blocked::ScaleDisturbed => "scale-disturbed",
             Blocked::ScaleNotTared => "scale-not-tared",
+            Blocked::ScaleTooSlow => "scale-too-slow",
         }
     }
 
@@ -186,6 +191,7 @@ impl Blocked {
             Blocked::ScaleRezeroed => "Scale re-zeroed",
             Blocked::ScaleDisturbed => "Scale disturbed. Stop this shot by hand.",
             Blocked::ScaleNotTared => "Scale wasn't tared — weight stop off for this shot",
+            Blocked::ScaleTooSlow => "This scale reports too slowly for stop-on-weight",
         }
     }
 
@@ -201,7 +207,7 @@ impl Blocked {
     }
 
     /// Every reason, for the shells' tests.
-    pub const ALL: [Blocked; 8] = [
+    pub const ALL: [Blocked; 9] = [
         Blocked::NoScale,
         Blocked::ScaleSilent,
         Blocked::BeganUnseen,
@@ -210,6 +216,7 @@ impl Blocked {
         Blocked::ScaleRezeroed,
         Blocked::ScaleDisturbed,
         Blocked::ScaleNotTared,
+        Blocked::ScaleTooSlow,
     ];
 }
 

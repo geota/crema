@@ -1971,7 +1971,7 @@ impl CremaCore {
         self.session?;
         let dormant = self.scale_dormant();
         match self.scale.watch.link(self.clock, dormant) {
-            ScaleLink::Silent { .. } | ScaleLink::Stale { .. } => self
+            ScaleLink::Silent { .. } | ScaleLink::Stale { .. } | ScaleLink::TooSlow { .. } => self
                 .scale
                 .watch
                 .dead_at(dormant)
@@ -5169,8 +5169,9 @@ impl CremaCore {
             // weight leg's estimate starts again from this reading, or a
             // scale that read 0 meanwhile makes the drip lead stop the shot
             // early (#412). The core's own estimate carries on: it feeds the
-            // trust gate, which a restart on every reading of a slow scale
-            // would keep shut.
+            // trust gate, which a restart on every return of a scale flapping
+            // 1 s on and 1 s off would keep shut (a scale too slow to stop on
+            // weight never reaches the gate, DECISIONS X13).
             if let Some(flow_stop) = self.auto_stop.as_mut() {
                 flow_stop.stop.on_return(net_weight, now);
             }
@@ -5190,7 +5191,10 @@ impl CremaCore {
             WeightVerdict::Disturbed | WeightVerdict::Accept => {}
         }
         let estimate = self.flow.update(net_weight, now);
-        if verdict == WeightVerdict::Accept {
+        // A scale too slow to stop on weight never opens the gate (DECISIONS
+        // X13): its link refuses the weight leg, and no band stretched for
+        // its pace trusts the cup meanwhile.
+        if verdict == WeightVerdict::Accept && !self.scale.watch.too_slow() {
             self.update_trust(net_weight, estimate.flow, now);
         }
         // Cache the latest smoothed weight + flow so the DE1 telemetry
@@ -11812,33 +11816,33 @@ mod tests {
         );
     }
 
-    /// REVIEW-414 S2: a scale that reports every second, so each reading is a
-    /// return, at 6 g/s. A 6 g step is a pour's, so the weight leg keeps its
-    /// flow history, and the lead stops the pour on the 148 g reading rather
-    /// than the 154 g one after it.
+    /// DECISIONS X13: a scale that reports every second is too slow to stop
+    /// hot water by weight. Once its pace is known the machine holds the
+    /// user's 150 ml again (not the 250 ml backstop a weighing scale gets),
+    /// and no reading stops it by weight. It used to keep its lead through
+    /// bands stretched for it (REVIEW-414 S2).
     #[test]
-    fn hot_water_by_weight_keeps_its_lead_on_a_1_hz_scale() {
+    fn hot_water_by_weight_refuses_a_1_hz_scale() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
-        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         set_packet(&mut core, hotwater_settings(150.0));
-        let _ = core.on_notification(Source::De1State, &[6, 5], 0);
-        let mut stop = None;
-        for k in 0..10 {
-            let centigrams = 10_000 + k * 600;
+        for k in 0..6u64 {
+            core.on_notification(Source::ScaleWeight, &bookoo_packet(0), k * 1_000);
+        }
+        let target = core.hot_water_target().expect("a target");
+        assert_eq!(target.wire_volume_ml, 150.0, "the machine stops it");
+        assert_eq!(target.stop_weight_g, None);
+        let _ = core.on_notification(Source::De1State, &[6, 5], 6_000);
+        for k in 0..10u32 {
             let out = core.on_notification(
                 Source::ScaleWeight,
-                &bookoo_packet(centigrams),
-                2_000 + u64::from(k) * 1_000,
+                &bookoo_packet(10_000 + k * 600),
+                7_000 + u64::from(k) * 1_000,
             );
-            if out.events.contains(&Event::StopTriggered {
+            assert!(!out.events.contains(&Event::StopTriggered {
                 reason: StopReason::Weight,
-            }) {
-                stop = Some(centigrams);
-                break;
-            }
+            }));
         }
-        assert_eq!(stop, Some(14_800));
     }
 
     #[test]
