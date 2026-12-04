@@ -151,3 +151,26 @@ fn a_shot_started_without_a_dose_keeps_the_profiles_grams() {
     core.set_desired_profile(Some(&p), &dose(14.0), Duration::from_millis(300));
     assert_eq!(armed(&core), Some(36.0));
 }
+
+/// The early direction (#735 re-review): a ratio target locked at a 22 g dose
+/// keeps its 44 g when a lighter dose is typed mid-shot; 14 g at 1:2 would
+/// stop the shot at 28 g.
+#[test]
+fn a_lighter_dose_typed_mid_shot_never_lowers_the_stop() {
+    let mut core = with_scale();
+    let p = ratio_profile(18.0, 2.0);
+    core.set_desired_profile(Some(&p), &dose(22.0), Duration::ZERO);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 150);
+    core.on_notification(Source::De1ShotSample, &sample(20), 200);
+    assert_eq!(armed(&core), Some(44.0));
+    core.set_desired_profile(Some(&p), &dose(14.0), Duration::from_millis(300));
+    assert_eq!(armed(&core), Some(44.0), "never down to 14 g × 2 = 28 g");
+    core.set_desired_profile(
+        Some(&p),
+        &BrewOverrides::default(),
+        Duration::from_millis(400),
+    );
+    assert_eq!(armed(&core), Some(44.0), "nor back to the profile's 18 g");
+}

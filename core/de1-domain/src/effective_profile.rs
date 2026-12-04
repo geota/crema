@@ -328,11 +328,12 @@ pub fn normalize_brew_overrides(profile: &CremaProfile, qc: &BrewOverrides) -> B
         // yield follows the dose, so a fixed yield there is a change.
         .filter(|y| !(profile.yield_mode.is_grams() && same(*y, profile.yield_out)));
     // A ratio: finite and positive. Never with a yield: a JSON with both
-    // keeps the yield (the normalized one: a yield dropped as the profile's
-    // own leaves the ratio).
+    // keeps the yield (dual-scale.md), even one dropped as the profile's own
+    // (then the profile's grams apply). Only a yield that is no yield at all
+    // (negative, non-finite) leaves the ratio.
     let ratio = qc
         .ratio
-        .filter(|_| yield_g.is_none())
+        .filter(|_| qc.yield_g.filter(|y| y.is_finite() && *y >= 0.0).is_none())
         .filter(|r| r.is_finite() && *r > 0.0);
 
     // "The profile's own" for the dose and a ratio is judged in grams, to the
@@ -1274,9 +1275,11 @@ mod tests {
         );
     }
 
-    /// #735 review nit 2: a yield dropped as the profile's own leaves the ratio.
+    /// A yield equal to the profile's own beside a ratio still wins over the
+    /// ratio (a JSON with both keeps the yield): no override, so the profile's
+    /// grams apply.
     #[test]
-    fn a_ratio_beside_a_dropped_yield_is_kept() {
+    fn a_ratio_beside_a_yield_equal_to_the_profiles_is_dropped() {
         let g = blank_profile(&BrewDefaults::default());
         let qc = BrewOverrides {
             yield_g: Some(g.yield_out),
@@ -1284,7 +1287,49 @@ mod tests {
             ..BrewOverrides::default()
         };
         let n = normalize_brew_overrides(&g, &qc);
-        assert_eq!((n.yield_g, n.ratio), (None, Some(2.5)));
+        assert_eq!((n.yield_g, n.ratio), (None, None));
+        assert!(close(
+            effective_crema_profile(&g, &qc).yield_out,
+            g.yield_out
+        ));
+    }
+
+    /// #735 re-review: `{dose: 6.15, yield: 149.69, ratio: 1.3}` on a 149.7 g
+    /// grams profile stopped at 8 g (6.15 × 1.3) once the yield was dropped as
+    /// the profile's own; the yield keeps the ratio out.
+    #[test]
+    fn a_dropped_yield_never_lets_its_ratio_stop_the_shot_early() {
+        let mut g = blank_profile(&BrewDefaults::default());
+        g.yield_out = 149.7;
+        let qc = BrewOverrides {
+            dose: Some(6.15),
+            yield_g: Some(149.69),
+            ratio: Some(1.3),
+            ..BrewOverrides::default()
+        };
+        let n = normalize_brew_overrides(&g, &qc);
+        assert_eq!(n.ratio, None);
+        assert!(
+            close(effective_crema_profile(&g, &qc).yield_out, 149.7),
+            "not 8 g"
+        );
+    }
+
+    /// A yield that is no yield (negative) leaves the ratio: 18 g × 2.5.
+    #[test]
+    fn a_ratio_beside_a_negative_yield_is_kept() {
+        let g = blank_profile(&BrewDefaults::default());
+        let qc = BrewOverrides {
+            yield_g: Some(-1.0),
+            ratio: Some(2.5),
+            ..BrewOverrides::default()
+        };
+        assert_eq!(normalize_brew_overrides(&g, &qc).ratio, Some(2.5));
+        assert!(close(
+            effective_crema_profile(&g, &qc).yield_out,
+            g.dose * 2.5
+        ));
+        assert!(close(g.dose * 2.5, 45.0));
     }
 
     #[test]
