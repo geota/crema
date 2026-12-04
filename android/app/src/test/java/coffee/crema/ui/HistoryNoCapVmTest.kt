@@ -73,8 +73,7 @@ class HistoryNoCapVmTest {
     }
 
     @After fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         HistoryStore.faults.clear()
         HistoryStore.freeSpaceForTest = null
         SeriesFiles.beforeWrite = {}

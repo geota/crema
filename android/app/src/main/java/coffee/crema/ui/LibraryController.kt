@@ -122,6 +122,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import coffee.crema.history.deleting
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -241,10 +242,42 @@ class LibraryController(
     /** Shot-history persistence — a JSON file in filesDir. */
     private val historyStore = HistoryStore(app, json)
 
+    /**
+     * The deleted-shots ledger (#723): a deleted shot's import key, so a
+     * re-import of the same archive can't bring it back. A delete updates it
+     * at once, under [ledgerLock], before the row leaves the store: a shot is
+     * always live or on the ledger. A delete before the first load is held in
+     * [ledgerPending] and folded in when the load lands, so it can't be lost
+     * or saved over. Every save writes the ledger as it stands when the write
+     * runs (saveStore's order), so the last write is the newest.
+     */
+    private val deletedShotStore = coffee.crema.history.DeletedShotStore(app)
+    private val ledgerLock = Any()
+    @Volatile private var deletedShots: List<coffee.crema.core.DeletedShot> = emptyList()
+    /** Guarded by [ledgerLock]. */
+    private var ledgerLoaded = false
+    /** Deletes before the first load, guarded by [ledgerLock]. */
+    private val ledgerPending = mutableListOf<Pair<List<coffee.crema.core.DeletingShot>, Long>>()
+    private val deletedShotsLoaded = CompletableDeferred<Unit>()
+
     /** When a backup file was last saved and the reminder dismissed (#619). */
     private val backupStamps = BackupStamps(app)
 
     init {
+        scope.launch {
+            val stored = deletedShotStore.load()
+            val folded = synchronized(ledgerLock) {
+                var ledger = stored
+                for ((shots, at) in ledgerPending) ledger = coffee.crema.history.recordDeletedShots(ledger, shots, at)
+                val any = ledgerPending.isNotEmpty()
+                ledgerPending.clear()
+                deletedShots = ledger
+                ledgerLoaded = true
+                any
+            }
+            if (folded) saveDeletedShots()
+            deletedShotsLoaded.complete(Unit)
+        }
         scope.launch {
             val file = backupStamps.fileBackupAtMs
             val dismissed = backupStamps.reminderDismissedAtMs
@@ -2374,6 +2407,9 @@ class LibraryController(
 
     /** Remove a stored shot from the local history. Persisted. */
     fun deleteShot(id: String) {
+        // Its import key goes on the deleted-shots ledger first (#723), so a
+        // re-import of the same archive can't bring it back.
+        findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
         // Gone from every reader at once.
         historyStore.forget(listOf(id))
         // The one way a row leaves the store: named (#310 P3a). The legacy
@@ -2382,6 +2418,28 @@ class LibraryController(
             persistHistory()
             historyStore.delete(listOf(id))
         }
+    }
+
+    /**
+     * Add [shots] to the deleted-shots ledger (#723) now, before their rows
+     * go, then persist it. Before the first load they wait in [ledgerPending].
+     */
+    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>) {
+        val at = System.currentTimeMillis()
+        val loaded = synchronized(ledgerLock) {
+            if (ledgerLoaded) {
+                deletedShots = coffee.crema.history.recordDeletedShots(deletedShots, shots, at)
+            } else {
+                ledgerPending += shots to at
+            }
+            ledgerLoaded
+        }
+        if (loaded) scope.launch { saveDeletedShots() }
+    }
+
+    /** Write the ledger as it stands when the write runs. */
+    private suspend fun saveDeletedShots() {
+        deletedShotStore.save { deletedShots }
     }
 
     // ── Erase-all (the library/history/profile share of Settings ▸ Erase) ────
@@ -2420,6 +2478,11 @@ class LibraryController(
         customProfileStore.erase()
         pinnedProfileStore.erase()
         hiddenProfileStore.erase()
+        synchronized(ledgerLock) {
+            deletedShots = emptyList()
+            ledgerPending.clear()
+        }
+        deletedShotStore.erase()
         withContext(Dispatchers.IO) { profileUseStore.erase() }
         withContext(Dispatchers.IO) {
             BeanImageStore.deleteAll(app)
@@ -2577,6 +2640,8 @@ class LibraryController(
      */
     fun importBeanconquerorUri(uri: Uri) {
         scope.launch {
+            // The dedupe reads the deleted-shots ledger (#723).
+            deletedShotsLoaded.await()
             lastTooLarge = null
             var refused: String? = null
             val read = withContext(Dispatchers.IO) {
@@ -2610,7 +2675,12 @@ class LibraryController(
     }
 
     /** Every stored shot as the import's dedupe sees it. */
-    private fun shotKeys(): List<ShotKey> = allShots().map { ShotKey(it.completedAtMs, it.bean?.name) }
+    private fun shotKeys(): List<ShotKey> =
+        allShots().map { ShotKey(it.completedAtMs, it.bean?.name) } +
+            // And every deleted shot's (#723), so a re-import can't bring it
+            // back: the ledger's time is already down to the second, its name
+            // trimmed and lowercased, as the core's dedupe keys them.
+            deletedShots.map { ShotKey(it.completedAt, it.beanName) }
 
     /**
      * Land a read archive: the bags, roasters and grinders (merged again on the

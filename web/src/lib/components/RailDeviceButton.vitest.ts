@@ -9,6 +9,7 @@ import { NO_GRINDER, type ConnectedGrinderView } from '#lib/state/ui-state.svelt
 import type { CremaApp } from '#lib/state/index.js';
 import RailDeviceButton from './RailDeviceButton.svelte';
 import RailDevices from './RailDevices.svelte';
+import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
 import { railAction, railDotClass, railLabel, railStatus, type RailDevice } from './rail-status';
 
 describe('rail status policy', () => {
@@ -230,5 +231,19 @@ describe('RailDevices', () => {
 		expect(button.querySelector('.cside-status-dot')!.classList.contains('is-busy')).toBe(true);
 		button.click();
 		expect(app.retryReconnect).toHaveBeenCalledWith('grinder');
+	});
+
+	it('a scale-button press pulses the scale dot only (#672)', () => {
+		const feedback = getScaleButtonFeedback();
+		feedback.resetForTest();
+		const { target } = render();
+		const dot = (name: string) =>
+			target.querySelector(`[aria-label="Click to connect ${name}"] .cside-status-dot`)!;
+		expect(dot('scale').classList.contains('is-pulsing')).toBe(false);
+		feedback.pulse += 1;
+		flushSync();
+		expect(dot('scale').classList.contains('is-pulsing')).toBe(true);
+		expect(dot('DE1').classList.contains('is-pulsing')).toBe(false);
+		feedback.resetForTest();
 	});
 });

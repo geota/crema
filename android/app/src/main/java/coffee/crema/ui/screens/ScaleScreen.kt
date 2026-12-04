@@ -502,6 +502,11 @@ private fun ScaleSettingsPanel(
             } else {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     ScaleCapabilityRows(vm, ui, coreCaps)
+                    // What the scale's own buttons do (#672): only when they reach Crema.
+                    if (showScaleButtonsSection(coreCaps, ui.scaleModel)) {
+                        Eyebrow("Scale buttons", Modifier.padding(start = 20.dp, end = 20.dp, top = sp.s4))
+                        ScaleButtonsSection(vm, ui, phone = false)
+                    }
                 }
                 ScaleSettingsFooter(vm, coreCaps.can_beep, Modifier.padding(start = 20.dp, end = 20.dp, top = sp.s3))
             }

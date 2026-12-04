@@ -69,8 +69,7 @@ class EditorLeaveGuardTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private val roaster = newRoaster("Onyx", 0L).copy(id = "roaster:r", city = "Rogers", country = "US", website = "https://onyx.example")

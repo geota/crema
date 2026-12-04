@@ -36,7 +36,7 @@ class LoadVerdictVmTest {
 
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private val shotNote = "Finish the current shot first"
 

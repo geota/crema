@@ -20,8 +20,7 @@ class MergeKeepsSettingsTest {
     private val store = ViewModelStore()
 
     @After fun clear() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private val bundle = listOf(

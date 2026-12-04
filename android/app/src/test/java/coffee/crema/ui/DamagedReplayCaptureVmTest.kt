@@ -47,8 +47,7 @@ class DamagedReplayCaptureVmTest {
     @After fun tearDown() {
         readCaptureForTest = null
         renameCaptureForTest = null
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         SafeFile.resetForTest()
         Stores.resetForTest()
     }

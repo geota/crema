@@ -88,6 +88,7 @@ pub mod crema_profile;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
+pub mod deleted_shots;
 pub mod dial_in;
 pub mod duration;
 pub mod effective_profile;
@@ -125,6 +126,7 @@ pub mod pull_run;
 pub mod quick_save;
 pub mod replay;
 pub mod saw_learning;
+pub mod scale_buttons;
 pub mod scale_trust;
 pub mod screen_hold;
 pub mod session;
@@ -324,6 +326,10 @@ pub use decent_wire::{
     decent_shot_view_url, decent_upload_reply, decent_upload_reply_json, extract_decent_id,
     parse_decent_machines,
 };
+pub use deleted_shots::{
+    DELETED_SHOTS_CAP, DeletedShot, DeletingShot, RecordDeletedInput, record_deleted_shots,
+    record_deleted_shots_json,
+};
 pub use dial_in::{
     DialInContext, DialInPlan, DialInProfile, DialInShot, DialInTarget, dial_in_from_shot,
     dial_in_from_shot_json,
@@ -444,6 +450,11 @@ pub use quick_save::{
     quick_save_undo_json,
 };
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
+pub use scale_buttons::{
+    BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,
+    ButtonMapEntry, ResolvedAction, SAME_AS_ABOVE, ScaleRole, button_pill_ms,
+    default_button_action, resolve_button_action,
+};
 pub use screen_hold::{ScreenHoldInput, holds_screen, holds_screen_json};
 pub use session::SessionTimer;
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};

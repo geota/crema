@@ -28,8 +28,7 @@ class WeightUnitPushTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** The Decent Scale LCD-enable packet the core's connect handshake emits:

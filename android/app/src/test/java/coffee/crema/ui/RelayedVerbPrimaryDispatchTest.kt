@@ -130,8 +130,7 @@ class RelayedVerbPrimaryDispatchTest {
     @After
     fun tearDown() {
         scope.cancel()
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** Send [text] as the secondary and return the primary's one reply. */

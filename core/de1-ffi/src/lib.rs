@@ -1176,6 +1176,19 @@ pub fn rank_for_picker_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::rank_for_picker_json(&input_json).map_err(crema_err)
 }
 
+/// The deleted-shots ledger after a delete (#723): a `RecordDeletedInput` JSON
+/// (`ledger`, `deleted`, `nowMs`) in, the ledger JSON out, newest first and
+/// capped. Its entries pass to `imported_shot_plan_json` as `existing`, so a
+/// re-import can't bring a deleted shot back. See
+/// [`de1_domain::record_deleted_shots`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn record_deleted_shots_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::record_deleted_shots_json(&input_json).map_err(crema_err)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
 /// the grind, the next-shot overrides and the message. Never a global
@@ -1988,6 +2001,22 @@ pub fn search_roasters(roasters_json: String, query: String) -> Result<String, C
 #[uniffi::export]
 pub fn sub_state_error_message(name: String) -> Option<String> {
     de1_protocol::SubState::error_message_for_name(&name).map(str::to_owned)
+}
+
+/// How long a scale-button press's outcome pill shows, ms — longer with an
+/// action button (Set up, Wake). See [`de1_domain::button_pill_ms`].
+#[uniffi::export]
+#[must_use]
+pub fn scale_button_pill_ms(with_action: bool) -> u32 {
+    de1_domain::button_pill_ms(with_action)
+}
+
+/// The scale-button "During a recipe" choice that stores no manual entry
+/// ("Same as above"). See [`de1_domain::SAME_AS_ABOVE`].
+#[uniffi::export]
+#[must_use]
+pub fn scale_button_same_as_above() -> String {
+    de1_domain::SAME_AS_ABOVE.to_owned()
 }
 
 /// Whether an automatic sleep request (screensaver / sleep-on-quit) sent now
@@ -5344,6 +5373,17 @@ impl CremaBridge {
     pub fn set_start_settings(&self, pre_flush: bool, require_scale: bool, steam_purge: bool) {
         self.core()
             .set_start_settings(pre_flush, require_scale, steam_purge);
+    }
+
+    /// What the scale's own buttons do: a JSON array of `ButtonMapEntry`
+    /// (`CommonSettings.scaleButtons`). Call at startup, on every edit and
+    /// after a restore; kept across a reset. A malformed array is an error
+    /// and leaves the map as it was. See
+    /// [`CremaCore::set_scale_buttons`](de1_app::CremaCore::set_scale_buttons).
+    pub fn set_scale_buttons(&self, entries_json: String) -> Result<(), CremaError> {
+        self.core()
+            .set_scale_buttons_json(&entries_json)
+            .map_err(crema_err)
     }
 
     /// Tell the core which profile the DE1 should hold: the library

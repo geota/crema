@@ -285,6 +285,45 @@ pub struct ModeInfo {
     pub name: String,
 }
 
+/// One press of a button on the scale itself, decoded by
+/// [`Scale::parse_button`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ButtonPress {
+    /// Which button: `1` = circle / O, `2` = square / [] — the numbering
+    /// both the Skale II and the Decent Scale use. No other value is
+    /// returned: an unknown button is ignored at decode.
+    pub button: u8,
+    /// A long press. Only the Decent Scale reports one (its press code
+    /// `2`); see [`ButtonLayout::long_press`].
+    pub long: bool,
+}
+
+/// How a scale's own buttons are drawn: the Skale II's circle and square, or
+/// the Decent Scale's O and [].
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ButtonKind {
+    /// Skale II: button 1 is a circle, 2 a square.
+    CircleSquare,
+    /// Decent Scale: button 1 is an O, 2 a [].
+    OSquare,
+}
+
+/// The scale has buttons whose presses reach Crema (`scale-buttons.md`).
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ButtonLayout {
+    /// How to draw them.
+    pub kind: ButtonKind,
+    /// A long press is told apart from a short one. `false` until the press
+    /// code is verified on a real scale: the long-press rows stay hidden, and
+    /// a decoded long press acts as a short one, as de1app (which ignores the
+    /// press code) does.
+    pub long_press: bool,
+}
+
 /// What a connected scale can do, beyond reporting a bare weight.
 ///
 /// Crema is **capability-driven, never device-driven**: the app reads this
@@ -371,6 +410,13 @@ pub struct ScaleCapabilities {
     /// returning `Some`, with the cadence now living next to the bytes
     /// so the shell no longer carries a parallel constant.
     pub heartbeat_interval_ms: Option<u32>,
+    /// The scale's own buttons reach Crema, so a press can be mapped to an
+    /// action — `None` when they don't. The Skale II always has them; a
+    /// Decent Scale only once it has sent a `0xAA` button frame (an HDS clone
+    /// may never send one), so the shell re-reads the capabilities on
+    /// `ScaleButtonPressed`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub buttons: Option<ButtonLayout>,
 }
 
 /// A structured configuration update decoded from a scale's command
@@ -917,6 +963,7 @@ impl Scale {
                 can_set_unit_grams,
                 can_toggle_unit,
                 heartbeat_interval_ms,
+                buttons: None,
             },
             // Every other supported scale is weight-only for the
             // first-class flags above (flow / timer / volume / standby /
@@ -942,8 +989,27 @@ impl Scale {
                 can_set_unit_grams,
                 can_toggle_unit,
                 heartbeat_interval_ms,
+                buttons: self.button_layout(),
                 ..ScaleCapabilities::default()
             },
+        }
+    }
+
+    /// [`ScaleCapabilities::buttons`]: the Skale II always (decaid #715,
+    /// de1app `bluetooth.tcl:3226-3241`); a Decent Scale once a `0xAA` frame
+    /// has shown it sends presses. Long press stays off until verified on a
+    /// real scale (`scale-buttons.md`).
+    fn button_layout(&self) -> Option<ButtonLayout> {
+        match &self.inner {
+            Inner::Skale => Some(ButtonLayout {
+                kind: ButtonKind::CircleSquare,
+                long_press: false,
+            }),
+            Inner::Decent(state) if state.buttons_seen() => Some(ButtonLayout {
+                kind: ButtonKind::OSquare,
+                long_press: false,
+            }),
+            _ => None,
         }
     }
 
@@ -1141,17 +1207,48 @@ impl Scale {
         Some(writes)
     }
 
-    /// Decode an on-scale button press from the scale's button
-    /// characteristic ([`ScaleUuids::button_notify`]). Returns the button
-    /// byte, or `None` for scales without a button channel / empty frames.
-    /// Skale II: the first byte carries the button id (de1app
-    /// `bluetooth.tcl:2825-2828` scans and logs the same byte).
-    #[must_use]
-    pub fn parse_button(&self, data: &[u8]) -> Option<u8> {
-        match &self.inner {
-            Inner::Skale => data.first().copied(),
+    /// Decode a press of a button on the scale itself. `None` for a frame
+    /// that isn't a press, a press of an unknown button, a Decent frame whose
+    /// XOR fails, and every scale without buttons.
+    ///
+    /// - **Skale II**, on its button characteristic
+    ///   ([`ScaleUuids::button_notify`]): byte 0 is the button, `1` = circle,
+    ///   `2` = square (de1app `bluetooth.tcl:3226-3241` reads the same byte;
+    ///   Decenza `skalescale.cpp:143`; decaid #715). Never a long press.
+    /// - **Decent Scale**, on its weight characteristic: a `0xAA` frame — see
+    ///   [`DecentScale::parse_button`](decent_scale::DecentScale::parse_button).
+    ///   Call [`is_button_frame`](Self::is_button_frame) first: such a frame
+    ///   must never reach the weight parse.
+    pub fn parse_button(&mut self, data: &[u8]) -> Option<ButtonPress> {
+        match &mut self.inner {
+            Inner::Skale => data
+                .first()
+                .copied()
+                .filter(|button| matches!(button, 1 | 2))
+                .map(|button| ButtonPress {
+                    button,
+                    long: false,
+                }),
+            Inner::Decent(state) => state.parse_button(data),
             _ => None,
         }
+    }
+
+    /// Whether a press on the scale lights its LCD, which Crema then turns
+    /// off again while the DE1 sleeps: the Decent Scale (de1app
+    /// `bluetooth.tcl:3141-3142`, `after 1000 decentscale_disable_lcd 0`).
+    #[must_use]
+    pub fn redisables_lcd_after_press(&self) -> bool {
+        matches!(self.inner, Inner::Decent(_))
+    }
+
+    /// Whether a weight-characteristic notification is a button frame (the
+    /// Decent Scale's `0xAA`), which [`parse_button`](Self::parse_button)
+    /// takes and the weight parse never sees. `false` for every other scale,
+    /// whose presses (if any) arrive on their own characteristic.
+    #[must_use]
+    pub fn is_button_frame(&self, data: &[u8]) -> bool {
+        matches!(self.inner, Inner::Decent(_)) && decent_scale::is_button_frame(data)
     }
 
     /// The capability-driven sibling of [`parse_reading`](Self::parse_reading)
@@ -2922,5 +3019,149 @@ mod tests {
         assert!(!is_plausible_weight(f32::NAN));
         assert!(!is_plausible_weight(-10_000.1));
         assert!(is_plausible_weight(-10_000.0));
+    }
+}
+
+/// On-scale button decode (`scale-buttons.md`, #672).
+#[cfg(test)]
+mod button_tests {
+    use super::*;
+
+    fn press(button: u8, long: bool) -> Option<ButtonPress> {
+        Some(ButtonPress { button, long })
+    }
+
+    /// A Decent frame `03 AA <button> <press> …` with its XOR in the last
+    /// byte, in the 7- or 10-byte shape.
+    fn decent_frame(len: usize, button: u8, press_code: u8) -> Vec<u8> {
+        let mut frame = vec![0u8; len];
+        frame[0] = 0x03;
+        frame[1] = 0xAA;
+        frame[2] = button;
+        frame[3] = press_code;
+        frame[len - 1] = frame[..len - 1].iter().fold(0, |a, b| a ^ b);
+        frame
+    }
+
+    fn decent() -> Scale {
+        Scale::from_label("Decent Scale").unwrap()
+    }
+
+    #[test]
+    fn skale_button_decodes_circle_and_square() {
+        // de1app `bluetooth.tcl:3226-3241` / decaid #715: byte 0, 1 = circle,
+        // 2 = square; the Skale has no long press.
+        let mut skale = Scale::from_label("Skale II").unwrap();
+        assert_eq!(skale.parse_button(&[0x01]), press(1, false));
+        assert_eq!(skale.parse_button(&[0x02, 0x00]), press(2, false));
+        assert_eq!(skale.parse_button(&[]), None);
+        assert_eq!(
+            skale.capabilities().buttons,
+            Some(ButtonLayout {
+                kind: ButtonKind::CircleSquare,
+                long_press: false,
+            })
+        );
+    }
+
+    #[test]
+    fn decent_aa_frame_decodes_button_and_press() {
+        for len in [7, 10] {
+            let mut scale = decent();
+            assert_eq!(scale.capabilities().buttons, None, "len {len}");
+            assert_eq!(
+                scale.parse_button(&decent_frame(len, 1, 1)),
+                press(1, false)
+            );
+            assert_eq!(
+                scale.parse_button(&decent_frame(len, 2, 1)),
+                press(2, false)
+            );
+            assert_eq!(scale.parse_button(&decent_frame(len, 1, 2)), press(1, true));
+            assert_eq!(scale.parse_button(&decent_frame(len, 2, 2)), press(2, true));
+            // A seen 0xAA frame lights the buttons up; long press stays off.
+            assert_eq!(
+                scale.capabilities().buttons,
+                Some(ButtonLayout {
+                    kind: ButtonKind::OSquare,
+                    long_press: false,
+                }),
+                "len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn decent_aa_bad_xor_dropped() {
+        for len in [7, 10] {
+            let mut scale = decent();
+            let mut bad = decent_frame(len, 1, 1);
+            bad[len - 1] ^= 0xFF;
+            assert_eq!(scale.parse_button(&bad), None, "len {len}");
+            // A dropped frame doesn't prove the buttons.
+            assert_eq!(scale.capabilities().buttons, None, "len {len}");
+        }
+    }
+
+    #[test]
+    fn decent_v1_0_skips_the_seven_byte_xor_only() {
+        // The weight check's rule: v1.0/v1.1 firmware doesn't compute the
+        // 7-byte XOR, so it isn't checked; the v1.2 frame's always is.
+        let mut scale = decent();
+        scale.absorb_unmatched_frame(&[0x03, 0x0A, 0x01, 0x01, 0x50, 0xFE, 0x00]);
+        let mut seven = decent_frame(7, 2, 1);
+        seven[6] ^= 0xFF;
+        assert_eq!(scale.parse_button(&seven), press(2, false));
+        let mut ten = decent_frame(10, 2, 1);
+        ten[9] ^= 0xFF;
+        assert_eq!(scale.parse_button(&ten), None);
+    }
+
+    #[test]
+    fn unknown_button_ignored() {
+        let mut skale = Scale::from_label("Skale II").unwrap();
+        assert_eq!(skale.parse_button(&[0x03]), None);
+        assert_eq!(skale.parse_button(&[0x00]), None);
+        let mut scale = decent();
+        for button in [0, 3, 0xFF] {
+            assert_eq!(scale.parse_button(&decent_frame(7, button, 1)), None);
+            assert_eq!(scale.parse_button(&decent_frame(10, button, 1)), None);
+        }
+        // Scales without buttons decode nothing.
+        let mut bookoo = Scale::from_label("Bookoo").unwrap();
+        assert_eq!(bookoo.parse_button(&[0x01]), None);
+        assert_eq!(bookoo.capabilities().buttons, None);
+    }
+
+    #[test]
+    fn unknown_press_code_is_short() {
+        let mut scale = decent();
+        for code in [0, 3, 0x7F, 0xFF] {
+            assert_eq!(
+                scale.parse_button(&decent_frame(7, 1, code)),
+                press(1, false),
+                "code {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn aa_frame_never_parsed_as_weight() {
+        for len in [7, 10] {
+            // Bytes 2-3 would read as a 25.7 g weight.
+            let frame = decent_frame(len, 1, 1);
+            let mut scale = decent();
+            assert!(scale.is_button_frame(&frame));
+            assert_eq!(scale.parse_reading(&frame), None, "len {len}");
+            assert_eq!(decent_scale::parse_weight(&frame), None, "len {len}");
+        }
+        // A weight frame isn't a button frame, and other scales have none.
+        let weight = [0x03, 0xCE, 0x00, 0xC8, 0, 0, 0x05];
+        assert!(!decent().is_button_frame(&weight));
+        assert!(
+            !Scale::from_label("Skale II")
+                .unwrap()
+                .is_button_frame(&[0x03, 0xAA, 1, 1, 0, 0, 0])
+        );
     }
 }

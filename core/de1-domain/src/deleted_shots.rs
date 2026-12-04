@@ -1,0 +1,233 @@
+//! The deleted-shots ledger (#723): what keeps a deleted shot deleted when the
+//! same file is imported again.
+//!
+//! An archive import mints fresh shot ids, so [`crate::imported_shot_plan`]
+//! knows a shot by its dedupe key: its completion time to the second and its
+//! bag's name (trimmed, any case). A shot deleted here has no row left to
+//! match (web removes a shot that never reached Visualizer outright, and
+//! drops a tombstone once the remote delete lands; Android removes every
+//! deleted shot), so without a record of it a re-import brings it back.
+//!
+//! Each shell keeps the ledger on the device and adds an entry on every shot
+//! delete ([`record_deleted_shots`]). An import passes the ledger's entries
+//! with its live rows as `existing`: an entry has the shape of a shot key
+//! (`completedAt`, `beanName`), so it goes in as it is. Erase all data clears
+//! it. It is not in backups (a format change, left for later).
+//!
+//! - One entry per dedupe key: deleting the same shot again (a shot imported
+//!   twice and deleted twice) refreshes its time.
+//! - At most [`DELETED_SHOTS_CAP`] entries, the newest kept, so the ledger
+//!   can't grow without bound.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
+
+use crate::archive_plan::ShotKey;
+
+/// The most entries the ledger keeps; the oldest deletes go first.
+pub const DELETED_SHOTS_CAP: usize = 5000;
+
+/// One deleted shot, as the ledger keeps it. Its first two fields are a shot
+/// key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedShot {
+    /// When the shot completed, Unix ms, down to the whole second.
+    #[typeshare(serialized_as = "I64")]
+    pub completed_at: i64,
+    /// Its bag's name, trimmed and lowercased; empty for a shot with no bag.
+    pub bean_name: String,
+    /// When it was deleted, Unix ms.
+    #[typeshare(serialized_as = "I64")]
+    pub deleted_at: i64,
+}
+
+/// A shot being deleted, as the shell has it.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletingShot {
+    /// When it completed, Unix ms.
+    #[typeshare(serialized_as = "I64")]
+    pub completed_at: i64,
+    /// Its bag's name, as stored; `None` for a shot with no bag.
+    #[serde(default)]
+    pub bean_name: Option<String>,
+}
+
+/// [`record_deleted_shots`]' input. Every field is required.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordDeletedInput {
+    /// The ledger as it stands.
+    pub ledger: Vec<DeletedShot>,
+    /// The shots just deleted.
+    pub deleted: Vec<DeletingShot>,
+    /// Now, Unix ms: the entries' `deletedAt`.
+    #[typeshare(serialized_as = "I64")]
+    pub now_ms: i64,
+}
+
+fn key_of(completed_at: i64, bean_name: Option<&str>) -> (u64, String) {
+    ShotKey {
+        completed_at: u64::try_from(completed_at).unwrap_or(0),
+        bean_name: bean_name.map(str::to_owned),
+    }
+    .key()
+}
+
+/// The ledger with `deleted` added: see the module docs. Newest delete first.
+#[must_use]
+pub fn record_deleted_shots(input: &RecordDeletedInput) -> Vec<DeletedShot> {
+    let mut by_key: HashMap<(u64, String), DeletedShot> = HashMap::new();
+    let incoming = input.deleted.iter().map(|d| {
+        let key = key_of(d.completed_at, d.bean_name.as_deref());
+        let entry = DeletedShot {
+            completed_at: i64::try_from(key.0)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1000),
+            bean_name: key.1.clone(),
+            deleted_at: input.now_ms,
+        };
+        (key, entry)
+    });
+    let kept = input
+        .ledger
+        .iter()
+        .map(|e| (key_of(e.completed_at, Some(&e.bean_name)), e.clone()));
+    for (key, entry) in kept.chain(incoming) {
+        match by_key.get(&key) {
+            Some(held) if held.deleted_at >= entry.deleted_at => {}
+            _ => {
+                by_key.insert(key, entry);
+            }
+        }
+    }
+    let mut out: Vec<DeletedShot> = by_key.into_values().collect();
+    out.sort_by(|a, b| {
+        b.deleted_at
+            .cmp(&a.deleted_at)
+            .then_with(|| b.completed_at.cmp(&a.completed_at))
+            .then_with(|| a.bean_name.cmp(&b.bean_name))
+    });
+    out.truncate(DELETED_SHOTS_CAP);
+    out
+}
+
+/// [`record_deleted_shots`] over JSON: a [`RecordDeletedInput`] in, the ledger
+/// out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`, including one
+/// missing a field.
+pub fn record_deleted_shots_json(input_json: &str) -> Result<String, String> {
+    let input: RecordDeletedInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&record_deleted_shots(&input)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive_plan::{ImportedShotInput, imported_shot_plan};
+
+    fn deleting(completed_at: i64, bean: Option<&str>) -> DeletingShot {
+        DeletingShot {
+            completed_at,
+            bean_name: bean.map(str::to_owned),
+        }
+    }
+
+    fn record(
+        ledger: Vec<DeletedShot>,
+        deleted: Vec<DeletingShot>,
+        now_ms: i64,
+    ) -> Vec<DeletedShot> {
+        record_deleted_shots(&RecordDeletedInput {
+            ledger,
+            deleted,
+            now_ms,
+        })
+    }
+
+    #[test]
+    fn an_entry_is_the_import_key() {
+        let l = record(
+            Vec::new(),
+            vec![deleting(1_700_000_123_456, Some("  Kenya AA "))],
+            9,
+        );
+        assert_eq!(
+            l,
+            vec![DeletedShot {
+                completed_at: 1_700_000_123_000,
+                bean_name: "kenya aa".into(),
+                deleted_at: 9
+            }]
+        );
+        let none = record(Vec::new(), vec![deleting(5_000, None)], 9);
+        assert_eq!(none[0].bean_name, "");
+    }
+
+    #[test]
+    fn the_same_shot_deleted_again_is_one_entry_with_the_newer_time() {
+        let l = record(Vec::new(), vec![deleting(1_000_400, Some("Kenya"))], 1);
+        let l = record(l, vec![deleting(1_000_900, Some("kenya"))], 2);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].deleted_at, 2);
+    }
+
+    #[test]
+    fn the_cap_drops_the_oldest_deletes() {
+        let full: Vec<DeletedShot> = (0..DELETED_SHOTS_CAP as i64)
+            .map(|i| DeletedShot {
+                completed_at: i * 1000,
+                bean_name: String::new(),
+                deleted_at: i,
+            })
+            .collect();
+        let l = record(full, vec![deleting(99_999_000, Some("new"))], 1_000_000);
+        assert_eq!(l.len(), DELETED_SHOTS_CAP);
+        assert_eq!(l[0].bean_name, "new");
+        assert!(l.iter().all(|e| e.deleted_at != 0), "the oldest went");
+    }
+
+    #[test]
+    fn a_ledger_entry_keeps_a_reimported_shot_out() {
+        let l = record(
+            Vec::new(),
+            vec![deleting(1_700_000_123_456, Some("Kenya"))],
+            9,
+        );
+        let existing: Vec<ShotKey> =
+            serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        let plan = imported_shot_plan(&ImportedShotInput {
+            incoming: vec![
+                ShotKey {
+                    completed_at: 1_700_000_123_000,
+                    bean_name: Some("KENYA".into()),
+                },
+                ShotKey {
+                    completed_at: 1_700_000_200_000,
+                    bean_name: Some("Kenya".into()),
+                },
+            ],
+            existing,
+        });
+        assert_eq!(plan.keep, vec![1]);
+        assert_eq!(plan.duplicates, 1);
+    }
+
+    #[test]
+    fn the_input_is_checked() {
+        assert!(record_deleted_shots_json("{}").is_err());
+        assert!(record_deleted_shots_json(r#"{"ledger":[],"deleted":[]}"#).is_err());
+        assert_eq!(
+            record_deleted_shots_json(r#"{"ledger":[],"deleted":[],"nowMs":1}"#).unwrap(),
+            "[]"
+        );
+    }
+}

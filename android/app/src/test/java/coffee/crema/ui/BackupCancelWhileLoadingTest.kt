@@ -61,8 +61,7 @@ class BackupCancelWhileLoadingTest {
         HistoryStore.holdOpen = null
         seriesGate.complete(Unit)
         java.io.File(app.filesDir, "shots.json").delete()
-        stores.forEach { it.clear() }
-        VmHarness.idle()
+        stores.forEach { VmHarness.end(it) }
         SafeFile.resetForTest()
         Stores.resetForTest()
     }

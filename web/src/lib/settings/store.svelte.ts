@@ -38,6 +38,7 @@ import {
 import { onShotFinished, shotIsOpen } from '#lib/restore/tab-safety.js';
 import { readSyncConfig } from '#lib/visualizer/sync-config.js';
 import type {
+	ButtonMapEntry,
 	CommonSettings,
 	HotWaterDose,
 	HotWaterMode,
@@ -400,6 +401,20 @@ export interface Settings {
 	 * restores it on either shell.
 	 */
 	grinderInDevices: boolean;
+	/**
+	 * Devices → Scale → "Scale buttons" (`scale-buttons.md`, #672): what the
+	 * scale's own buttons do, per model. Empty = the defaults (circle / O =
+	 * Tare, square / [] = Nothing). Shared with Android
+	 * (`CommonSettings.scaleButtons`) and handed to the core, which
+	 * dispatches the presses.
+	 */
+	scaleButtons: ButtonMapEntry[];
+	/**
+	 * "Show what a press did": the pill a scale-button press drops from the
+	 * top. On by default (`CommonSettings.showButtonFeedback`, unset when
+	 * on). The activity log and the chart mark stay either way.
+	 */
+	showButtonFeedback: boolean;
 	/** Show a debug / event-log panel (BLE diagnostics). */
 	showDebugPanel: boolean;
 }
@@ -457,6 +472,8 @@ const COMMON_KEYS = [
 	'brewCueSound',
 	'grindAutoSave',
 	'grinderInDevices',
+	'scaleButtons',
+	'showButtonFeedback',
 	'brewCueHaptics',
 	'qcSteamTimeS',
 	'qcSteamFlowMlS',
@@ -577,6 +594,9 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		brewCueSound: s.brewCueSound ?? undefined,
 		grindAutoSave: s.grindAutoSave ?? undefined,
 		grinderInDevices: s.grinderInDevices ? true : undefined,
+		scaleButtons: Array.isArray(s.scaleButtons) ? s.scaleButtons : [],
+		// Unset when on, like a setting never chosen.
+		showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
 		brewCueHaptics: s.brewCueHaptics ?? undefined,
 		showDebugPanel: s.showDebugPanel,
 		defaultDoseG: s.defaultDoseG,
@@ -671,6 +691,8 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		brewCueSound: c.brewCueSound ?? null,
 		grindAutoSave: c.grindAutoSave ?? null,
 		grinderInDevices: c.grinderInDevices === true,
+		scaleButtons: c.scaleButtons ?? [],
+		showButtonFeedback: c.showButtonFeedback !== false,
 		brewCueHaptics: c.brewCueHaptics ?? null,
 		showDebugPanel: c.showDebugPanel,
 		defaultDoseG: c.defaultDoseG,

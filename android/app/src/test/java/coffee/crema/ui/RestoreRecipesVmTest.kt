@@ -28,7 +28,7 @@ import kotlin.test.assertEquals
 class RestoreRecipesVmTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     @OptIn(DelicateCoroutinesApi::class)
     @Test

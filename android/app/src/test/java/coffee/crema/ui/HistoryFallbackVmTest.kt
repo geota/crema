@@ -48,8 +48,7 @@ class HistoryFallbackVmTest {
 
     @After fun tearDown() {
         HistoryStore.freeSpaceForTest = null
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun vm(): MainViewModel = VmHarness.build(store).also { VmHarness.idle(); VmHarness.awaitStartupLoaded(it) }

@@ -46,6 +46,10 @@ data class LiveTelemetry(
      * the chart draws curves).
      */
     val shotTelemetry: List<TelemetrySample> = emptyList(),
+    /** Where a press of the scale's button stopped the running shot,
+     *  ms into it (the chart's mark, scale-buttons.md); null when none.
+     *  Cleared on `ShotStarted`. */
+    val buttonStopAtMs: Long? = null,
     /** Latest scale weight in grams, or null before the first reading. */
     val scaleWeightG: Float? = null,
     /**

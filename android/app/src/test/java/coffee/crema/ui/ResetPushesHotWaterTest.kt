@@ -29,8 +29,7 @@ class ResetPushesHotWaterTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** The machine's packet: water 90 °C / 200 ml / 45 s (see SteamHotWaterTargetsTest). */

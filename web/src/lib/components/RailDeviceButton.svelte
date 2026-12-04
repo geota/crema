@@ -27,6 +27,11 @@
 		linkState: BleConnectionState;
 		/** The connected device's advertised name, shown in the menu. */
 		deviceName?: string | null;
+		/**
+		 * Bumped to pulse the status dot once (a scale-button press,
+		 * `scale-buttons.md`); `0` = never pulsed.
+		 */
+		pulse?: number;
 		disabled?: boolean;
 		onConnect: () => void;
 		onRetry: () => void;
@@ -37,6 +42,7 @@
 		device,
 		linkState,
 		deviceName = null,
+		pulse = 0,
 		disabled = false,
 		onConnect,
 		onRetry,
@@ -133,8 +139,14 @@
 		aria-expanded={status === 'connected' ? open : undefined}
 		aria-controls={status === 'connected' && open ? menuId : undefined}
 	>
-		<span class="cside-status-dot" class:off={dot === 'off'} class:is-busy={dot === 'is-busy'}
-		></span>
+		{#key pulse}
+			<span
+				class={[
+					'cside-status-dot',
+					{ off: dot === 'off', 'is-busy': dot === 'is-busy', 'is-pulsing': pulse > 0 }
+				]}
+			></span>
+		{/key}
 		<span class="cside-status-label">{short}</span>
 		<span class="cside-status-cta">
 			<Icon cls={'ph ph-' + railCtaIcon(status)} aria-hidden="true" />
@@ -172,6 +184,29 @@
 	.cside-status-wrap {
 		position: relative;
 		width: 100%;
+	}
+	/* A scale-button press: the dot swells once and settles. */
+	.cside-status-dot.is-pulsing {
+		animation: cside-dot-pulse 700ms ease-out;
+	}
+	@keyframes cside-dot-pulse {
+		0% {
+			transform: scale(1);
+			box-shadow: 0 0 0 0 rgba(var(--success-rgb), 0.45);
+		}
+		35% {
+			transform: scale(1.75);
+			box-shadow: 0 0 0 5px rgba(var(--success-rgb), 0.25);
+		}
+		100% {
+			transform: scale(1);
+			box-shadow: 0 0 0 0 rgba(var(--success-rgb), 0);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.cside-status-dot.is-pulsing {
+			animation: none;
+		}
 	}
 	.cside-status[aria-disabled='true'] {
 		cursor: default;

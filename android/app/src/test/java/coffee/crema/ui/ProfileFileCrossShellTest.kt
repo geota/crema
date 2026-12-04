@@ -29,7 +29,7 @@ class ProfileFileCrossShellTest {
     private val store = ViewModelStore()
     private val fixtures = File("../../core/de1-domain/tests/fixtures")
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun fixture(name: String) = File(fixtures, name).readText()
 

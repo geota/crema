@@ -73,6 +73,9 @@ class GrinderBleManager(
     private val onMismatch: () -> Unit = {},
     /** Monotonic clock, the one the notifications are stamped with. */
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+    /** Where the manager's coroutines run. A test passes a test dispatcher, so
+     *  the reconnect backoff and the write timeout run on virtual time (#709). */
+    dispatcher: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.Default,
 ) {
     enum class State { IDLE, SCANNING, CONNECTING, DISCOVERING, SUBSCRIBING, READY, DISCONNECTED }
 
@@ -80,7 +83,7 @@ class GrinderBleManager(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private val scope = CoroutineScope(
-        SupervisorJob() +
+        SupervisorJob() + dispatcher +
             CoroutineExceptionHandler { _, e -> Log.e(TAG, "Uncaught in grinder BLE scope", e) },
     )
 

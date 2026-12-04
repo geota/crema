@@ -93,6 +93,7 @@ import coffee.crema.ui.convertWeight
 import coffee.crema.ui.formatTankLevel
 import coffee.crema.ui.formatRatio
 import coffee.crema.ui.stopIcon
+import coffee.crema.ui.stopText
 import coffee.crema.ui.formatTemp
 import coffee.crema.ui.formatTempCompact
 import coffee.crema.ui.formatVolume
@@ -481,6 +482,7 @@ fun BrewScreen(
                                     samples = live.shotTelemetry,
                                     enabledChannels = ui.chartChannels,
                                     modifier = m.padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                                    buttonStopAtMs = live.buttonStopAtMs,
                                 )
                             }
                         }
@@ -1995,7 +1997,7 @@ private fun LastShotCard(
                 // Icon only (user direction) — the SAME icon the condition
                 // wears on the stop-conditions rows; a dash when unclassified.
                 val si = stopIcon(stopReason)
-                LastShotStat("Stopped", if (si == null) "\u2014" else "", null, Modifier.weight(1f), icon = si)
+                LastShotStat("Stopped", stopText(stopReason), null, Modifier.weight(1f), icon = si)
             }
         }
     }

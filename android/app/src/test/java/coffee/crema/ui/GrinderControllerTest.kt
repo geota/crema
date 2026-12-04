@@ -9,7 +9,7 @@ import coffee.crema.core.Grinder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +30,8 @@ import kotlin.test.assertTrue
  * no log line carries the serial.
  */
 class GrinderControllerTest {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val dispatcher = StandardTestDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val ui = MutableStateFlow(MainUiState())
     private val live = MutableStateFlow(LiveTelemetry())
     private val log = CopyOnWriteArrayList<String>()
@@ -42,12 +43,27 @@ class GrinderControllerTest {
         scope.cancel()
     }
 
-    private fun until(what: String, timeoutMs: Long = 5_000, ok: () -> Boolean) {
-        val end = System.currentTimeMillis() + timeoutMs
+    /**
+     * Virtual time (#709): every coroutine here (the manager, the lane, the
+     * controller) runs on [dispatcher], and [until] and [pass] advance it, so
+     * the reconnect backoff and the write timeout run deterministically and a
+     * loaded machine can't time a wait out.
+     */
+    private fun until(what: String, timeoutMs: Long = 60_000, ok: () -> Boolean) {
+        val s = dispatcher.scheduler
+        val end = s.currentTime + timeoutMs
+        s.runCurrent()
         while (!ok()) {
-            check(System.currentTimeMillis() < end) { "timed out waiting for $what: ${ui.value.connectedGrinder}" }
-            Thread.sleep(10)
+            check(s.currentTime < end) { "timed out waiting for $what: ${ui.value.connectedGrinder}" }
+            s.advanceTimeBy(10)
+            s.runCurrent()
         }
+    }
+
+    /** Let [ms] of virtual time pass. */
+    private fun pass(ms: Long) {
+        dispatcher.scheduler.advanceTimeBy(ms)
+        dispatcher.scheduler.runCurrent()
     }
 
     private lateinit var bridge: CremaBridge
@@ -78,6 +94,7 @@ class GrinderControllerTest {
             writeScale = {},
             writeGrinder = { manager.writeCommand(it) },
             profileWriteFailed = { "{}" },
+            dispatcher = dispatcher,
         )
         manager = GrinderBleManager(
             transport = fake,
@@ -87,12 +104,13 @@ class GrinderControllerTest {
             onIdentified = { m, caps -> controller.onIdentified(m, caps) },
             onMismatch = { controller.onMismatch() },
             nowMs = { fake.clock.get() },
+            dispatcher = dispatcher,
         )
         controller = GrinderController(
             scope = scope,
             lane = lane,
             manager = manager,
-            bleScanner = BleScanner(fake) { log += it },
+            bleScanner = BleScanner(fake, { log += it }, dispatcher),
             transport = fake,
             uiState = { ui.value },
             updateUi = { t -> ui.update(t) },
@@ -123,7 +141,7 @@ class GrinderControllerTest {
         val (c, m) = controller(fake)
         // Nothing paired: launch connects nothing (connecting is the user's).
         c.hydrate()
-        Thread.sleep(200)
+        pass(200)
         assertEquals(0, fake.connects)
         assertEquals(GrinderBleManager.State.IDLE, m.state.value)
         // The grinder the user paired: launch connects it, no setting to turn on.
@@ -208,7 +226,7 @@ class GrinderControllerTest {
         ui.update { it.copy(proxyRole = "secondary", rememberedGrinderAddress = FakeGrinder.Handle.address, rememberedGrinderName = FakeGrinder.NAME) }
         c.hydrate()
         c.connect()
-        Thread.sleep(200)
+        pass(200)
         assertEquals(0, fake.connects)
     }
 
@@ -220,7 +238,7 @@ class GrinderControllerTest {
         c.hydrate()
         c.onFirmwareFlash(true)
         c.onFirmwareFlash(false)
-        Thread.sleep(300)
+        pass(300)
         assertEquals(0, fake.connects)
         assertEquals(0, fake.writes.size)
         assertEquals(GrinderBleManager.State.IDLE, m.state.value)
@@ -249,7 +267,7 @@ class GrinderControllerTest {
         fake.clock.addAndGet(6_000)
         lane.deliver(bridge.onTick(fake.clock.get().toULong()))
         for (n in 1..NO_DATA_GIVE_UP) {
-            until("handshake ${n + 1}", timeoutMs = 20_000) { fake.writes.size == 4 * (n + 1) }
+            until("handshake ${n + 1}") { fake.writes.size == 4 * (n + 1) }
             until("ready ${n + 1}") { m.state.value == GrinderBleManager.State.READY }
             fake.clock.addAndGet(6_000)
             lane.deliver(bridge.onTick(fake.clock.get().toULong()))
@@ -258,7 +276,7 @@ class GrinderControllerTest {
         until("stopped") { ui.value.connectedGrinder.status == GrinderLinkStatus.NO_DATA && m.isUserDisconnected }
         assertEquals(GrinderMessages.NO_DATA, ui.value.connectedGrinder.message)
         val writes = fake.writes.size
-        Thread.sleep(3_000)
+        pass(3_000)
         assertEquals(writes, fake.writes.size, "no more reconnects")
         // Reconnect starts over.
         c.reconnect()
@@ -318,7 +336,7 @@ class GrinderControllerTest {
             t += 200
             fake.send(FakeGrinder.period("IDLE", 3, gap = 490), seq = 3, atMs = t)
         }
-        Thread.sleep(200)
+        pass(200)
         assertEquals("480", ui.value.qcGrind)
         c.pauseFollowing(false)
         until("resumed") { ui.value.qcGrind == "490" }

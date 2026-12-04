@@ -26,8 +26,7 @@ class CustomProfileSaveOrderTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** The store's last saved number, by reflection. */

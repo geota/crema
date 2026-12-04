@@ -204,6 +204,15 @@ internal class MachineConfigController(
         pushStopTargets(state)
         configureIdleSleep(state.idleSleepMin)
         pushSchedule()
+        pushScaleButtons(state)
+    }
+
+    /** The scale-button map (`CommonSettings.scaleButtons`) to the core,
+     *  which dispatches presses from it; kept across a core reset. Runs
+     *  with [pushCoreInputs] and on every edit. */
+    fun pushScaleButtons(state: MainUiState) {
+        runCatching { bridge.setScaleButtons(scaleButtonsJson(state.scaleButtons)) }
+            .onFailure { appendLog("Set scale buttons failed: ${it.message}") }
     }
 
     // ── Quick-Controls steam / hot-water ──────────────────────────────────────

@@ -31,7 +31,7 @@ import kotlin.test.assertTrue
 class BrewModeVmTest {
     private var store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun vm(): MainViewModel {
         val vm = VmHarness.build(store)

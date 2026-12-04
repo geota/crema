@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
 class SaverQuietTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private var clock = 1_000uL
 

@@ -34,7 +34,7 @@ import type { ShotQualityInput, ShotQualityReport, SawModelLoad } from './crema-
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type { BrewOverrides, ProfileSyncOutput, ProfileSyncStatus, StartShotResult } from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
-import type { ShotCaptureContext, ShotSelections } from './crema-core';
+import type { ButtonMapEntry, ShotCaptureContext, ShotSelections } from './crema-core';
 import { guardStoppedBridge } from './stopped-guard';
 
 /** Parse a bridge `FlashStep` JSON; `status: null` reads as "no flash". */
@@ -363,6 +363,14 @@ export interface CremaCore {
 	 * or the group head, and the shot records that copy.
 	 */
 	setShotSelections(selections: ShotSelections): void;
+	/**
+	 * Replace the scale-button map (`CommonSettings.scaleButtons`,
+	 * `scale-buttons.md`): the core dispatches each press through it. Call
+	 * at startup, on every edit and after a backup restore; it survives a
+	 * core `reset`. Throws when the bridge can't parse the entries (the map
+	 * stays as it was).
+	 */
+	setScaleButtons(entries: readonly ButtonMapEntry[]): void;
 	/**
 	 * Register `listener` to run once when the bridge stops: a call panicked
 	 * after the bridge's last allowed reset (`MAX_PANIC_RECOVERIES` in
@@ -1221,6 +1229,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		setShotSelections(selections) {
 			bridge.set_shot_selections(JSON.stringify(selections));
+		},
+		setScaleButtons(entries) {
+			bridge.set_scale_buttons(JSON.stringify(entries));
 		},
 		panicRecoveries() {
 			return bridge.panic_recoveries();

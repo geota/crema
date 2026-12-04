@@ -123,6 +123,7 @@ describe('HistoryStore reload', () => {
 			profile: { title: 'Test Profile', steps: [] },
 			stopReason: { kind: 'weight' },
 			stopEstimated: true,
+			stopByScaleButton: true,
 			estimatedYield: 35.2,
 			flowMultiplier: 1.06,
 			metadata,

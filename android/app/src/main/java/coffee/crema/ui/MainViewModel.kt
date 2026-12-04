@@ -944,7 +944,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         recorder = bleRecorder,
         onCoreOutput = lane::deliver,
         onStatus = { line -> _ui.update { it.copy(status = line) } },
-        onScaleIdentified = { scaleController.refreshScaleCapabilities(it) },
+        onScaleIdentified = { name, label -> scaleController.refreshScaleCapabilities(name, label) },
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         faults = faults,
     )
@@ -963,6 +963,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refusesOwnEdit = { refusesOwnEdit(it) },
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
+        skipBrewStep = { guided.brewSessionSkip() },
+        markAppSleepRequest = { presence.markAppSleepRequest() },
+        broadcastEvent = { proxy.broadcastEvent(it) },
+        persistPrefs = { persistPrefs() },
     )
 
     /**
@@ -3352,6 +3356,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Devices → Grinder "Show in Devices and the rail" (off by default). */
     fun setGrinderInDevices(enabled: Boolean) = settings.setGrinderInDevices(enabled)
 
+    /**
+     * Devices → Scale → Scale buttons: what [button] (long press: [long]) of
+     * a [model] scale does in [context]; null removes the entry (the default,
+     * or "Same as above" for a recipe's override). Saved and pushed to the
+     * core.
+     */
+    fun setScaleButtonAction(
+        model: String,
+        button: Int,
+        long: Boolean,
+        context: coffee.crema.core.ButtonContext,
+        action: coffee.crema.core.ButtonAction?,
+    ) {
+        settings.setScaleButtonAction(model, button, long, context, action)
+        machineConfig.pushScaleButtons(_ui.value)
+    }
+
+    /** Scale buttons "Reset to defaults": every entry for [model] cleared. */
+    fun resetScaleButtons(model: String) {
+        settings.resetScaleButtons(model)
+        machineConfig.pushScaleButtons(_ui.value)
+    }
+
+    /** "Show what a press did": the scale-button pill on or off. */
+    fun setShowButtonFeedback(on: Boolean) = settings.setShowButtonFeedback(on)
+
+    /** The scale-button pill [seq] timed out or was dismissed. */
+    fun dismissScaleButtonPill(seq: Long) = scaleController.dismissScaleButtonPill(seq)
+
+    /** The pill's button: "Set up" opens Devices › Scale, "Wake" wakes the DE1. */
+    fun onScaleButtonPillAction(pill: ScaleButtonPill) {
+        dismissScaleButtonPill(pill.seq)
+        when (pill.action) {
+            ScaleButtonPillAction.SetUp -> {
+                openDevicesTab("scale")
+                _ui.update { it.copy(navRequest = "scale") }
+            }
+            ScaleButtonPillAction.Wake -> wake()
+            null -> Unit
+        }
+    }
+
+    /** The nav host went to [MainUiState.navRequest]. */
+    fun consumeNavRequest() = _ui.update { it.copy(navRequest = null) }
+
     /** Settings → Brew defaults: the dose / ratio / temp / pre-infusion a NEW
      *  profile seeds from ([startNewProfile] → brewDefaultsJson). Persisted. */
     fun setBrewDefaults(doseG: Float, ratio: Float, brewTempC: Float, preinfuseS: Float) =
@@ -3924,6 +3973,8 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     brewCueHaptics = brewCueHaptics,
     grindAutoSave = grindAutoSave,
     grinderInDevices = grinderInDevices,
+    scaleButtons = scaleButtons,
+    showButtonFeedback = showButtonFeedback,
     idleSleepMin = idleSleepMin,
     machineSchedule = machineSchedule,
     grinderModel = grinderModel,

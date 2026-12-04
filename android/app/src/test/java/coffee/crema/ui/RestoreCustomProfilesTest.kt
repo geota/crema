@@ -31,8 +31,7 @@ class RestoreCustomProfilesTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun build(): MainViewModel {

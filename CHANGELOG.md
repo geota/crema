@@ -89,6 +89,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A deleted shot stays deleted when you import the same file again** —
+  importing a Beanconqueror or Crema library export a second time no longer
+  brings back shots you deleted since. Each delete is remembered on this
+  device (its time and bag, the newest 5,000), and Erase all data forgets
+  them. Backups don't carry the list yet. Android and web.
 - **The empty-bag question waits out a run on the web** — when a shot empties
   a bag, "Archive this bag?" no longer vanishes if a shot starts from the
   machine's button while it's open: it waits while a shot, steam, hot water or

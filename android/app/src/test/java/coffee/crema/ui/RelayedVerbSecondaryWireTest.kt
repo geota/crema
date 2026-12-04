@@ -102,8 +102,7 @@ class RelayedVerbSecondaryWireTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         hubScope.cancel()
         endpoint.kill()
     }

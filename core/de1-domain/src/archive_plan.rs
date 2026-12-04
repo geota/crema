@@ -1198,7 +1198,7 @@ pub struct ShotKey {
 }
 
 impl ShotKey {
-    fn key(&self) -> (u64, String) {
+    pub(crate) fn key(&self) -> (u64, String) {
         (
             // Whole seconds: Beanconqueror keeps a brew's time in seconds, so
             // a shot exported there and imported back has lost its

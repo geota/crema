@@ -201,6 +201,18 @@ impl CremaCore {
         }
     }
 
+    /// A maintenance cycle is held, requested or running (not yet ended).
+    pub(crate) fn maintenance_in_progress(&self) -> bool {
+        self.maintenance.as_ref().is_some_and(|run| {
+            matches!(
+                run.phase,
+                MaintenancePhase::WaitingForPreheat
+                    | MaintenancePhase::Requested
+                    | MaintenancePhase::Running
+            )
+        })
+    }
+
     /// A new state request supersedes a maintenance request still held for
     /// preheat — otherwise it would fire later, unasked.
     pub(crate) fn supersede_held_maintenance(&mut self, out: &mut CoreOutput) {

@@ -35,8 +35,7 @@ class SaveFloorVmTest {
     }
 
     @After fun tearDown() {
-        stores.forEach { it.clear() }
-        VmHarness.idle()
+        stores.forEach { VmHarness.end(it) }
         SafeFile.resetForTest()
         SaveFloor.resetForTest()
     }

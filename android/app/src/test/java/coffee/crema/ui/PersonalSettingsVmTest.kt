@@ -27,7 +27,7 @@ class PersonalSettingsVmTest {
     private fun savedPrefs(f: File): String =
         (SafeFile.load(f, open = false) { it } as? SafeLoad.Loaded)?.value.orEmpty()
 
-    @After fun tearDown() { stores.forEach { it.clear() }; VmHarness.idle() }
+    @After fun tearDown() { stores.forEach { VmHarness.end(it) } }
 
     private fun build(): MainViewModel {
         val store = ViewModelStore().also { stores += it }

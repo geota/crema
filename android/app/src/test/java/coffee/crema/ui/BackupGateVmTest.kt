@@ -41,8 +41,7 @@ class BackupGateVmTest {
         library.setReadable(true)
         app.filesDir.listFiles { f -> ".corrupt-" in f.name }?.forEach { it.delete() }
         app.filesDir.listFiles { f -> f.name.startsWith("drive.json") }?.forEach { it.delete() }
-        stores.forEach { it.clear() }
-        VmHarness.idle()
+        stores.forEach { VmHarness.end(it) }
         SafeFile.resetForTest()
         Stores.resetForTest()
     }
