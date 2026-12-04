@@ -362,6 +362,35 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(ui.quickSaveUndo) {
                     quickSaveSlot.follow(ui.quickSaveUndo, onUndo = viewModel::undoQuickSave, onDrop = viewModel::consumeQuickSaveUndo)
                 }
+                // Flow calibration (#674): a change with Undo (Fixed, Relearn,
+                // an Auto change between shots).
+                val flowCalUi by viewModel.flowCal.ui.collectAsStateWithLifecycle()
+                LaunchedEffect(flowCalUi.undo) {
+                    val offer = flowCalUi.undo ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showUndoMessage(
+                            offer.message,
+                            onUndo = {
+                                viewModel.flowCal.consumeUndo(offer.seq)
+                                viewModel.flowCal.undo(offer.profileId)
+                            },
+                            onDrop = { viewModel.flowCal.consumeUndo(offer.seq) },
+                        )
+                    }
+                }
+                // The profile flow sheet and its confirms, opened from
+                // Settings, the Brew chip and shot detail.
+                coffee.crema.ui.components.FlowCalSheet(
+                    flowCalUi,
+                    nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "a profile" },
+                    remoteNote = "Change on ${ui.remoteHubLabel()}",
+                    controller = viewModel.flowCal,
+                )
+                coffee.crema.ui.components.FlowCalConfirmHost(
+                    flowCalUi,
+                    onConfirm = viewModel.flowCal::confirm,
+                    onDismiss = viewModel.flowCal::dismissConfirm,
+                )
                 // An Add grinder that found the model already yours offers a
                 // second one of it (#488 follow-up 18).
                 LaunchedEffect(ui.addAnotherOffer) {

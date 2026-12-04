@@ -194,6 +194,7 @@ fun BrewScreen(
     onConnect: (String) -> Unit,
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
     val active = ui.activeProfile()
@@ -321,6 +322,7 @@ fun BrewScreen(
                     // shot or a mode needs the column's height.
                     val status = if (running || mode != null) null else brewStatusOf(
                         ui.machineError, ui.shotStartError, ui.maintenanceReadout, ui.maintenanceDismissed,
+                        flowCalibration = coffee.crema.ui.components.flowCalStatusDetail(flowCalUi.view),
                     )
                     LiveReadouts(vm.live) { live ->
                         TimerCard(
@@ -429,9 +431,10 @@ fun BrewScreen(
                                 when (status) {
                                     is BrewStatus.StartBlocked -> vm.dismissShotStartError()
                                     is BrewStatus.MaintenanceDue -> vm.dismissMaintenance()
-                                    is BrewStatus.MachineError -> Unit
+                                    is BrewStatus.MachineError, is BrewStatus.FlowCalibration -> Unit
                                 }
                             },
+                            onOpenFlowCalibration = { flowCalUi.view?.activeProfileId?.let(vm.flowCal::open) },
                         )
                     } else if (!running && ui.lastShot != null) {
                         LastShotCard(
@@ -480,6 +483,7 @@ fun BrewScreen(
                             live = live,
                             active = active,
                             onTareScale = if (scaleConnected && !espressoActive) vm::tareScale else null,
+                            flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = false, onOpen = vm.flowCal::open) },
                         )
                     }
                     // The live chart fills the remainder. Hosted in a Surface
@@ -2127,6 +2131,8 @@ private fun ChannelsRow(
     active: CremaProfile?,
     /** Non-null makes the weight card tappable — tap = tare (issue #37). */
     onTareScale: (() -> Unit)? = null,
+    /** The flow calibration chip (#674), in the Flow card's label row. */
+    flowChip: @Composable () -> Unit = {},
 ) {
     val tel = CremaTheme.telemetry
     val resist = live.resistanceWeight ?: live.resistance
@@ -2164,6 +2170,7 @@ private fun ChannelsRow(
             primValue = fmt(live.flow), primUnit = "ml/s",
             secLabel = "Volume", secColor = tel.flow2,
             secValue = water.value, secUnit = water.unit,
+            primExtra = flowChip,
         )
     }
     // The temperature card follows the running mode (geota/crema#57). During a
@@ -2254,6 +2261,8 @@ private fun ChannelCard(
     target: String? = null,
     /** Non-null = the whole card is tappable (weight card → tare, issue #37). */
     onTap: (() -> Unit)? = null,
+    /** At the end of the primary label row (the flow calibration chip). */
+    primExtra: @Composable () -> Unit = {},
 ) {
     // Clip before clickable so the tap ripple honours the card's rounded shape.
     CremaCard(if (onTap != null) modifier.clip(MaterialTheme.shapes.medium).clickable(onClick = onTap) else modifier) {
@@ -2264,6 +2273,8 @@ private fun ChannelCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PhIcon(primIcon, sizeDp = 14, tint = primColor)
                     Eyebrow(primLabel, color = primColor)
+                    Spacer(Modifier.weight(1f))
+                    primExtra()
                 }
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(primValue, style = CremaTheme.readout.readoutSm.copy(fontSize = 24.sp, lineHeight = 26.sp), color = primColor, maxLines = 1, softWrap = false)

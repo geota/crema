@@ -176,9 +176,19 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     }
     // Flow-calibration write — web gates Apply/Reset behind typing "flow".
     state.pendingFlowMultiplier?.let { mult ->
+        // #674: a profile with its own value doesn't move with the default.
+        val flowCal by vm.flowCal.ui.collectAsStateWithLifecycle()
+        val ownValue = flowCal.view?.let { v ->
+            v.profiles.firstOrNull { it.profileId == v.activeProfileId }
+                ?.takeIf { v.managed && (it.mode == coffee.crema.core.FlowCalMode.Fixed || it.mode == coffee.crema.core.FlowCalMode.Auto) }
+        }
+        val ownNote = ownValue?.let { p ->
+            val name = vm.ui.value.profiles.firstOrNull { it.id == p.profileId }?.name ?: "The active profile"
+            " $name uses its own value (${coffee.crema.ui.FlowCalText.times(p.value)}). This applies to profiles without one."
+        } ?: ""
         CremaConfirmDialog(
-            title = "Apply flow calibration?",
-            body = "Every flow and volume estimate scales by this multiplier (×${fmt("%.2f",  mult)}). Calibrate only against a known reference. Type flow to confirm.",
+            title = "Set the machine default?",
+            body = "Profiles without their own value pour at this multiplier (×${fmt("%.2f",  mult)}).$ownNote Calibrate only against a known reference. Type flow to confirm.",
             confirmLabel = "Apply ×${fmt("%.2f",  mult)}",
             // A deliberate input, not a destructive one: no danger styling, any case (as web).
             requireTyped = ConfirmGates.FLOW_WORD,

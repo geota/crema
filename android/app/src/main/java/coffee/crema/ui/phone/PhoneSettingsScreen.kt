@@ -67,6 +67,9 @@ import coffee.crema.ui.screens.descaleRow
 import coffee.crema.ui.screens.filterRow
 import coffee.crema.ui.screens.cupWarmerTempValue
 import coffee.crema.ui.screens.flowMultiplierValue
+import coffee.crema.ui.components.FlowCalMachineRows
+import coffee.crema.ui.remoteHubLabel
+import coffee.crema.ui.components.FlowCalProfileRows
 import coffee.crema.ui.screens.ghcStatus
 import coffee.crema.ui.screens.STOLEN_SERIAL_NOTICE
 import coffee.crema.ui.screens.hasCupWarmerPlate
@@ -1166,21 +1169,46 @@ private fun CalibrationSection(
         CremaSettingsRow("Temperature", "Shift every temperature reading.", notImplemented = true) {
             CremaStepper(value = tempOffset, unit = "°C", step = 0.1, min = -5.0, max = 5.0, fmt = { fmt("%+.1f", it) }, style = CremaStepperStyle.BareCompact, onChange = onTempOffset)
         }
-        CremaSettingsRow("Pressure", "Re-zero the pressure sensor at idle.", notImplemented = true) { CremaMonoReadout("0.0 bar", strong = true) }
-        val mult = flowMultiplierValue(ui.de1MachineInfo) ?: 1.0
-        var flowDraft by remember(mult) { mutableStateOf(mult) }
-        val flowDirty = kotlin.math.abs(flowDraft - mult) > 0.0001
-        CremaSettingsRow("Flow", "Scale the flow-meter reading. Apply commits after a typed confirm.", needsConnection = !connected, gate = flowGate) {
-            CremaStepper(value = flowDraft, unit = "×", step = 0.01, min = 0.35, max = 2.0, fmt = { fmt("%.2f", it) }, style = CremaStepperStyle.BareCompact, onChange = { flowDraft = it })
-        }
-        CremaSettingsRow("", null, gate = flowGate.copy(note = null)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CremaButton(onClick = { onApplyFlow(flowDraft.toFloat()) }, variant = CremaButtonVariant.Filled, enabled = connected && flowDirty, label = "Apply")
-                CremaButton(onClick = { onApplyFlow(1.0f) }, variant = CremaButtonVariant.Outlined, enabled = connected && kotlin.math.abs(mult - 1.0) > 0.0001, label = "Reset")
+        CremaSettingsRow("Pressure", "Re-zero the pressure sensor at idle.", notImplemented = true, last = true) { CremaMonoReadout("0.0 bar", strong = true) }
+    }
+    // Flow calibration (#674, spec §9.4): the switch, the Machine default
+    // (staged draft + type-to-confirm), the machine's value, the profiles.
+    val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
+    val flowView = flowCalUi.view
+    val scaleConnected = ui.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
+    val mult = (if (flowView?.managed == true) flowView.machineDefault?.let { it.toInt() / 1000.0 } else null)
+        ?: flowMultiplierValue(ui.de1MachineInfo) ?: 1.0
+    var flowDraft by remember(mult) { mutableStateOf(mult) }
+    val flowDirty = kotlin.math.abs(flowDraft - mult) > 0.0001
+    val flowMax = (flowView?.cap?.toInt() ?: 2000) / 1000.0
+    SettingsGroup("Flow calibration") {
+        FlowCalMachineRows(
+            flow = flowCalUi,
+            connected = connected,
+            scaleConnected = scaleConnected,
+            gate = flowGate,
+            onSwitch = vm.flowCal::setSwitch,
+            remoteNote = "Change on ${ui.remoteHubLabel()}",
+        ) {
+            CremaSettingsRow("Machine default", "The multiplier for profiles without their own value.", needsConnection = !connected, gate = flowGate) {
+                CremaStepper(value = flowDraft, unit = "×", step = 0.01, min = 0.35, max = flowMax, fmt = { fmt("%.2f", it) }, style = CremaStepperStyle.BareCompact, onChange = { flowDraft = it })
+            }
+            CremaSettingsRow("", null, gate = flowGate.copy(note = null)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CremaButton(onClick = { onApplyFlow(flowDraft.toFloat()) }, variant = CremaButtonVariant.Filled, enabled = connected && flowDirty, label = "Apply")
+                    CremaButton(onClick = { onApplyFlow(1.0f) }, variant = CremaButtonVariant.Outlined, enabled = connected && kotlin.math.abs(mult - 1.0) > 0.0001, label = "Reset to ×1.00")
+                }
             }
         }
-        CremaSettingsRow("Last read", "Flow multiplier reported by the DE1.", last = true) {
-            CremaMonoReadout(flowMultiplierValue(ui.de1MachineInfo)?.let { fmt("×%.2f",  it) } ?: "—", strong = true)
+    }
+    if (flowView?.machine == coffee.crema.core.FlowCalMachine.Ready) {
+        SettingsGroup("Profiles") {
+            FlowCalProfileRows(
+                flow = flowCalUi,
+                library = ui.profiles.map { it.id to it.name },
+                nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "a profile" },
+                onOpen = vm.flowCal::open,
+            )
         }
     }
 }
