@@ -35,5 +35,5 @@ Run this yourself before asking for review. Each item comes from a must-fix that
 ## Process
 
 - Run tests in the foreground. Don't go idle waiting on a background job.
-- Add a changelog fragment, not an edit to `CHANGELOG.md`, once fragments land (#765).
+- Add a changelog fragment in `changelog.d/`, not an edit to `CHANGELOG.md` (#765; see `changelog.d/README.md`).
 - Rules live in the core, with a conformance vector. The shells stay thin.

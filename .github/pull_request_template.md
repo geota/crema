@@ -1,5 +1,9 @@
 ## What changed
 
+## Changelog
+
+- [ ] A fragment in `changelog.d/` ([how](../changelog.d/README.md)), or none because nothing user-facing changed
+
 ## Tests
 
 ## Pre-review checklist
