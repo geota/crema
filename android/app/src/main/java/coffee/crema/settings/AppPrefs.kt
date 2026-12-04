@@ -423,9 +423,6 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     defaultPreinfuseS = defaultPreinfuseS,
     grinderModel = grinderModel,
     baristaName = baristaName.trim().ifEmpty { null },
-    // Retired (presence follows activity; the app owns sleep) — still written
-    // because older versions require the field when reading a backup.
-    suppressDe1Sleep = true,
     idleSleepMin = idleSleepMin?.toUInt(),
     machineSchedule = machineSchedule,
     qcSteamTimeS = qcSteamTimeS,

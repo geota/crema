@@ -18,9 +18,19 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	autoBackupDueJson,
+	backupReminderDueJson,
+	archivePhotoBindsJson,
+	archiveReadPlanJson,
+	bcArchiveImportJson,
 	bagPromptShowsJson,
+	profileLibraryViewJson,
+	rankForPickerJson,
 	beanListViewJson,
 	dialInFromShotJson,
+	importedShotPlanJson,
+	libraryArchiveImportJson,
+	holdsScreenJson,
 	listSortKeysJson,
 	profileLoadVerdictJson,
 	quickSavePlanJson,
@@ -36,10 +46,20 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	profile_load_verdict: profileLoadVerdictJson,
 	quick_save_plan: quickSavePlanJson,
 	dial_in_from_shot: dialInFromShotJson,
+	archive_read_plan: archiveReadPlanJson,
+	library_archive_import: libraryArchiveImportJson,
+	bc_archive_import: bcArchiveImportJson,
+	imported_shot_plan: importedShotPlanJson,
+	archive_photo_binds: archivePhotoBindsJson,
+	holds_screen: holdsScreenJson,
 	bean_list_view: beanListViewJson,
 	roaster_list_view: roasterListViewJson,
 	list_sort_keys: listSortKeysJson,
-	bag_prompt_shows: bagPromptShowsJson
+	backup_reminder_due: backupReminderDueJson,
+	auto_backup_due: autoBackupDueJson,
+	bag_prompt_shows: bagPromptShowsJson,
+	profile_library_view: profileLibraryViewJson,
+	rank_for_picker: rankForPickerJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

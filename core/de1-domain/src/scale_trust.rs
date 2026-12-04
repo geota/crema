@@ -265,6 +265,19 @@ impl ScaleWatch {
         }
     }
 
+    /// When the link turns dead by silence, if nothing arrives first:
+    /// [`DEAD_AFTER`] past its last sign of life, or past the connect before
+    /// any. `None` with no scale, a dormant one, or a link already dead on
+    /// failed writes.
+    #[must_use]
+    pub fn dead_at(&self, dormant: bool) -> Option<Duration> {
+        let since = self.silent_since?;
+        if dormant || self.writes_dead {
+            return None;
+        }
+        Some(self.last_alive.unwrap_or(since) + DEAD_AFTER)
+    }
+
     /// Check for a new episode at `now`: stale once per episode, dead once
     /// until a reading arrives. A link dead on failed writes is reported by
     /// [`write_result`](Self::write_result), not here.
@@ -320,6 +333,28 @@ mod tests {
                 last_reading: Some(ms(1_000))
             }
         );
+    }
+
+    #[test]
+    fn the_link_turns_dead_six_seconds_past_its_last_sign_of_life() {
+        let mut watch = ScaleWatch::new();
+        assert_eq!(watch.dead_at(false), None, "no scale");
+        watch.connect(ms(1_000));
+        assert_eq!(watch.dead_at(false), Some(ms(7_000)), "from the connect");
+        assert_eq!(
+            watch.dead_at(true),
+            None,
+            "a dormant scale sleeps by design"
+        );
+        watch.reading(ms(2_000));
+        watch.alive(ms(3_000));
+        assert_eq!(watch.dead_at(false), Some(ms(9_000)));
+        for _ in 0..MAX_WRITE_FAILURES {
+            watch.write_result(false);
+        }
+        assert_eq!(watch.dead_at(false), None, "already dead on writes");
+        watch.disconnect();
+        assert_eq!(watch.dead_at(false), None);
     }
 
     #[test]

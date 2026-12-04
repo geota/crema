@@ -1,0 +1,203 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "photos": [
+          {
+            "beanId": "bean:b1",
+            "source": "photo_b1.jpg"
+          }
+        ],
+        "plan": {
+          "beans": [
+            {
+              "archivedAt": null,
+              "bagSize": 0.0,
+              "beanconquerorId": "b1",
+              "canonicalCoffeeBagId": null,
+              "canonicalRoasterId": null,
+              "cost": null,
+              "createdAt": 1700000000000,
+              "decaf": false,
+              "defrostedOn": null,
+              "deletedAt": null,
+              "favourite": false,
+              "frozenOn": null,
+              "grinder": "",
+              "grinderSetting": "",
+              "id": "bean:b1",
+              "imageRef": null,
+              "linkedProfileId": null,
+              "metadata": {
+                "beanconqueror": {
+                  "photo_filenames": [
+                    "photo_b1.jpg"
+                  ]
+                }
+              },
+              "mix": null,
+              "name": "First",
+              "notes": "",
+              "openedOn": null,
+              "origin": {
+                "country": null,
+                "elevation": null,
+                "farm": null,
+                "farmer": null,
+                "harvestTime": null,
+                "processing": null,
+                "region": null,
+                "variety": null
+              },
+              "placeOfPurchase": null,
+              "qualityScore": "",
+              "rating": 0,
+              "remaining": 0.0,
+              "roastLevel": null,
+              "roastType": null,
+              "roastedOn": null,
+              "roasterId": null,
+              "tags": [],
+              "tastingNotes": "",
+              "updatedAt": 1700000000000,
+              "url": null,
+              "visualizerId": null
+            }
+          ],
+          "diagnostics": {
+            "bagPhotoFilenames": [
+              "photo_b1.jpg"
+            ],
+            "bagPhotosReferenced": 1,
+            "beansImported": 1,
+            "brewsDanglingBean": 0,
+            "brewsDanglingPreparation": 0,
+            "brewsImportedNonEspresso": 0,
+            "droppedBeanCategories": [],
+            "nonEspressoBrewsSkipped": 0,
+            "roastersCreated": 0,
+            "shotsImported": 0,
+            "sourceAppVersion": null
+          },
+          "grinders": [],
+          "roasters": [],
+          "shots": []
+        },
+        "refusal": null,
+        "unboundPhotos": 1
+      },
+      "input": {
+        "nowMs": 1800000000000,
+        "photoFiles": [
+          "photo_b1.jpg",
+          "photo_stray.jpg"
+        ],
+        "texts": {
+          "Beanconqueror.json": "{\"BEANS\": [{\"config\": {\"uuid\": \"b1\", \"unix_timestamp\": 1700000000}, \"name\": \"First\", \"roaster\": \"\", \"attachments\": [\"photo_b1.jpg\"]}]}"
+        }
+      },
+      "name": "a bag with its photo, a stray photo"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "damaged",
+          "message": "Beanconqueror_Brews_1.json is damaged (EOF while parsing a value at line 1 column 11); nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "nowMs": 1800000000000,
+        "photoFiles": [],
+        "texts": {
+          "Beanconqueror.json": "{\"BEANS\": [{\"config\": {\"uuid\": \"b1\", \"unix_timestamp\": 1700000000}, \"name\": \"First\", \"roaster\": \"\", \"attachments\": [\"photo_b1.jpg\"]}]}",
+          "Beanconqueror_Brews_1.json": "[{\"config\":"
+        }
+      },
+      "name": "a chunk that isn't JSON"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "damaged",
+          "message": "Beanconqueror_Beans_1.json is damaged (not a JSON array); nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "nowMs": 1800000000000,
+        "photoFiles": [],
+        "texts": {
+          "Beanconqueror.json": "{\"BEANS\": [{\"config\": {\"uuid\": \"b1\", \"unix_timestamp\": 1700000000}, \"name\": \"First\", \"roaster\": \"\", \"attachments\": [\"photo_b1.jpg\"]}]}",
+          "Beanconqueror_Beans_1.json": "{}"
+        }
+      },
+      "name": "a chunk that isn't a list"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "missingChunk",
+          "message": "The archive is incomplete: Beanconqueror_Beans_1.json is missing; nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "nowMs": 1800000000000,
+        "photoFiles": [],
+        "texts": {
+          "Beanconqueror.json": "{\"BEANS\": [{\"config\": {\"uuid\": \"b1\", \"unix_timestamp\": 1700000000}, \"name\": \"First\", \"roaster\": \"\", \"attachments\": [\"photo_b1.jpg\"]}]}",
+          "Beanconqueror_Beans_2.json": "[]",
+          "Beanconqueror_Beans_4.json": "[]"
+        }
+      },
+      "name": "a chunk missing"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "damaged",
+          "message": "Beanconqueror.json is damaged (EOF while parsing a list at line 1 column 10); nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "nowMs": 1800000000000,
+        "photoFiles": [],
+        "texts": {
+          "Beanconqueror.json": "{\"BEANS\":["
+        }
+      },
+      "name": "a main file cut short"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
+          "code": "notAnArchive",
+          "message": "This isn't a Crema library or a Beanconqueror export: it has no crema.jsonl or Beanconqueror.json."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "nowMs": 1800000000000,
+        "photoFiles": [],
+        "texts": {
+          "notes.json": "{}",
+          "other.json": "{}"
+        }
+      },
+      "name": "no main file"
+    }
+  ],
+  "fn": "bc_archive_import"
+}

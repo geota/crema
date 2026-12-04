@@ -845,7 +845,7 @@ private fun DisplaySection(
             CremaStepper(value = screensaverAfterMin.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 120.0, fmt = { if (it <= 0.0) "Off" else fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { vm.setScreensaverAfterMin(it.toInt()) })
         }
         CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
-        CremaSettingsRow("Keep screen on", "Hold the display awake while Crema is open.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
+        CremaSettingsRow("Keep screen on during a shot", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
     }
     SettingsGroup("Guided brew cues") {
         val ui by vm.ui.collectAsStateWithLifecycle()
@@ -973,7 +973,7 @@ private fun SharingSection(
                 )
             }
             CremaSettingsRow("Upload finished shots", "Push each shot to Visualizer as it finishes (needs a pushing direction).") {
-                CremaSwitch(vz.autoSync, vm::setVisualizerAutoSync, enabled = vz.shotsDirection == "backup" || vz.shotsDirection == "two-way")
+                CremaSwitch(vz.autoUpload, vm::setVisualizerAutoUpload, enabled = vz.shotsDirection == "backup" || vz.shotsDirection == "two-way")
             }
             coffee.crema.ui.components.VisualizerAccountRows(vz, ui.sharing.visualizerUnsent, vm.visualizer::answerAccountChange)
             ui.sharing.catchUpOffer?.takeIf { it.destination == coffee.crema.ui.UploadTargetId.Visualizer }?.let { offer ->

@@ -1,6 +1,6 @@
 <script lang="ts" module>
 	import BooksIcon from 'phosphor-svelte/lib/BooksIcon';
-	import { pinActiveThenFavourite } from '#lib/library-order.js';
+	import { rankForPicker } from '#lib/profiles/library-view.js';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
@@ -143,9 +143,9 @@
 	function shown(list: PickerItem[], active: string | null, ranked: boolean): PickerItem[] {
 		const q = query.trim().toLowerCase();
 		if (q === '') {
-			// Active item first, then pinned/favourites — shared library ordering
-			// (same primitive as the beans/profiles pages).
-			return pinActiveThenFavourite(list, active, (it) => it.pinned ?? false);
+			// Active item first, then pinned/favourites: the core's picker
+			// ranking (#623), the one Android's pickers use.
+			return rankForPicker(list, active);
 		}
 		const scores = ranked ? (rank?.(query.trim()) ?? null) : null;
 		if (scores) {
@@ -159,7 +159,7 @@
 		const base = list.filter((it) =>
 			(it.search ?? `${it.primary} ${it.secondary ?? ''}`).toLowerCase().includes(q)
 		);
-		return pinActiveThenFavourite(base, active, (it) => it.pinned ?? false);
+		return rankForPicker(base, active);
 	}
 
 	/** A plain picker is one untitled section. */

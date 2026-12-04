@@ -137,7 +137,7 @@ import {
 	shotLinkDown,
 	shotStarted
 } from '#lib/restore/tab-safety.js';
-import { setFirmwareWakeLock } from '#lib/shell/wake-lock.js';
+import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	LaunchReconnect,
@@ -627,8 +627,9 @@ export class CremaApp {
 				shotLinkDown(de1State !== 'ready' && de1State !== 'subscribing');
 				if (de1State !== 'ready' && de1State !== 'subscribing') {
 					this.state.patch({ machineState: null, machineStateName: null, machineSubstate: null });
-					// Nothing the core waited for applies to a link that's gone.
-					this.wake.cancel();
+					// The wake stays armed: the core still waits on deadlines a
+					// drop doesn't end (a silent scale's dead timeout, #706), and
+					// a stray wake is one extra tick.
 					// A pending start ends in the core on the drop (Decenza
 					// cancels its deferred start on disconnect too).
 				}
@@ -790,7 +791,7 @@ export class CremaApp {
 			log: (line) => this.state.log(line),
 			keepAlive: {
 				set: (active) => {
-					setFirmwareWakeLock(active);
+					setFirmwareUnloadGuard(active);
 					// The scale manager's hold lifts first, so the reconnect can run.
 					if (!active) this.scale.heldForFirmwareFlash = false;
 					this.#scaleFlashPause.onFlashActive(active);
@@ -864,13 +865,6 @@ export class CremaApp {
 					.catch((e: unknown) => this.state.log(`Grinder: link update failed: ${describeError(e)}`));
 			});
 		});
-		// A hidden tab gets no wake-up tick (the regular tick covers the
-		// core's deadline when it is visible again).
-		if (typeof document !== 'undefined') {
-			document.addEventListener('visibilitychange', () => {
-				if (document.hidden) this.wake.cancel();
-			});
-		}
 	}
 
 	// ---- CoreOutput plumbing ----------------------------------------------
@@ -2865,8 +2859,9 @@ export class CremaApp {
 	}
 
 	/**
-	 * The core's wake hint (`WakeAt`): one one-shot tick, cancelled when the
-	 * link goes or the tab is hidden.
+	 * The core's wake hint (`WakeAt`): one one-shot tick, replaced by each
+	 * hint. Never cancelled on a link drop or a hidden tab: a deadline such as
+	 * a silent scale's dead timeout outlives both (#706).
 	 */
 	private readonly wake = new WakeTimer(
 		() => performance.now(),

@@ -11,8 +11,10 @@ use de1_protocol::MachineState;
 
 use crate::*;
 
+/// A Bookoo weight frame; a negative weight carries the `-` sign byte.
 pub(super) fn bookoo(g: f32) -> [u8; 20] {
-    let c = (g * 100.0).round() as u32;
+    let c = (g.abs() * 100.0).round() as u32;
+    let sign = if g < 0.0 { b'-' } else { b'+' };
     let mut p = [0u8; 20];
     p[..10].copy_from_slice(&[
         3,
@@ -21,7 +23,7 @@ pub(super) fn bookoo(g: f32) -> [u8; 20] {
         0,
         0,
         0,
-        b'+',
+        sign,
         (c >> 16) as u8,
         (c >> 8) as u8,
         c as u8,
@@ -363,4 +365,35 @@ fn a_sleeping_hds_in_a_flowing_shot_reaches_the_dead_timeout() {
     core.on_tick(7_000);
     assert!(core.scale_link().is_gone());
     assert_eq!(core.stop_targets_projection().1.volume, Some(114.0));
+}
+
+/// #706: a scale connected silent mid-flow, on a shot that had none, with no
+/// DE1 samples arriving (the link down). Until the link is dead the shot shows
+/// nothing, as a blip does, and only a tick judges it: the tick after the
+/// connect asks for one at the dead timeout, and that one refuses weight with
+/// a reason. On the regular 1 s tick alone it came up to a second late, past
+/// I4's 6.5 s.
+#[test]
+fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
+    let mut core = CremaCore::new();
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 200);
+    assert!(pour(&mut core, 300, 20_000, |_| None).is_empty());
+    assert_eq!(core.weight_stop_blocked_by(), Some("no-scale"));
+    core.on_tick(20_300);
+    core.connect_scale("BOOKOO_SC", &[]);
+    assert_eq!(core.weight_stop_blocked_by(), None, "a blip shows nothing");
+    let wake = core.on_tick(21_000).events.iter().find_map(|e| match e {
+        Event::WakeAt { at_ms } => Some(*at_ms),
+        _ => None,
+    });
+    assert_eq!(wake, Some(26_300.0), "the dead timeout from the connect");
+    core.on_tick(26_299);
+    assert_eq!(core.weight_stop_blocked_by(), None);
+    core.on_tick(26_300);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-silent"));
+    // Dead: nothing more to wait for.
+    let o = core.on_tick(27_000);
+    assert!(!o.events.iter().any(|e| matches!(e, Event::WakeAt { .. })));
 }

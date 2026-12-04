@@ -305,7 +305,6 @@ data class VisualizerState(
 /** The canonical default sync prefs — mirrors the core `VisualizerSyncPrefs::default`. */
 val DEFAULT_VISUALIZER_SYNC_PREFS: VisualizerSyncPrefs = VisualizerSyncPrefs(
     autoUpload = true,
-    autoSync = true,
     privacy = "unlisted",
     includeProfile = true,
     includeNotes = false,
@@ -398,7 +397,6 @@ class VisualizerStore(
         fun str(k: String, d: String) = (obj[k] as? JsonPrimitive)?.contentOrNull ?: d
         return VisualizerSyncPrefs(
             autoUpload = bool("autoSync", true),
-            autoSync = true,
             privacy = str("privacy", "unlisted"),
             includeProfile = bool("includeProfile", true),
             includeNotes = bool("includeNotes", false),

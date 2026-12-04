@@ -7,6 +7,120 @@ package coffee.crema.core
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 
+/// One bag's photo entry in an archive.
+@Serializable
+data class ArchiveEntry (
+	val beanId: String,
+	val entry: String
+)
+
+/// The two bean-library archive formats.
+@Serializable
+enum class ArchiveFormat(val string: String) {
+	/// `.crema.zip`: `crema.jsonl` + `images/<bean id>`.
+	@SerialName("cremaLibrary")
+	CremaLibrary("cremaLibrary"),
+	/// Beanconqueror's `.zip`: `Beanconqueror.json` + `photo_<uuid>.jpg`.
+	@SerialName("beanconqueror")
+	Beanconqueror("beanconqueror"),
+}
+
+/// An export format as the menus show it, and the file it writes:
+/// `<fileStem>-<stamp><fileExtension>`.
+@Serializable
+data class ArchiveFormatInfo (
+	val format: ArchiveFormat,
+	val label: String,
+	/// What is inside, for the menu's second line.
+	val detail: String,
+	val fileStem: String,
+	val fileExtension: String
+)
+
+/// A photo from the archive (an entry, or a dropped file's name) and the
+/// incoming bag it belongs to.
+@Serializable
+data class ArchivePhoto (
+	val beanId: String,
+	val source: String
+)
+
+/// Which photo lands on which bag.
+@Serializable
+data class ArchivePhotoBinds (
+	/// `beanId` is the bag the photo lands on.
+	val binds: List<ArchivePhoto>,
+	/// Photos left out: their bag keeps its own photo, or isn't here.
+	val skipped: UInt
+)
+
+/// The entries an import reads.
+@Serializable
+data class ArchiveReadPlan (
+	val format: ArchiveFormat,
+	/// `crema.jsonl` or `Beanconqueror.json` (or a lone `.json`).
+	val mainEntry: String,
+	/// Beanconqueror's `Beanconqueror_{Beans,Brews}_N.json`, in merge order.
+	val chunkEntries: List<String>,
+	/// The library's `images/<bean id>`, with the bag each names.
+	val imageEntries: List<ArchiveEntry>,
+	/// Beanconqueror photo files beside the main file, bound by name later.
+	val photoEntries: List<String>
+)
+
+/// Why an archive is refused. A refused archive applies nothing.
+@Serializable
+enum class ArchiveRefusalCode(val string: String) {
+	/// Neither a `crema.jsonl` nor a `Beanconqueror.json`.
+	@SerialName("notAnArchive")
+	NotAnArchive("notAnArchive"),
+	/// A full backup: it is restored from Settings.
+	@SerialName("fullBackup")
+	FullBackup("fullBackup"),
+	/// Two main files, or two chunks with one number.
+	@SerialName("duplicateEntry")
+	DuplicateEntry("duplicateEntry"),
+	/// A numbered Beanconqueror chunk is missing.
+	@SerialName("missingChunk")
+	MissingChunk("missingChunk"),
+	/// A line or a file isn't what it should be.
+	@SerialName("damaged")
+	Damaged("damaged"),
+	/// The header's counts say records are missing.
+	@SerialName("truncated")
+	Truncated("truncated"),
+	/// Written by a newer Crema.
+	@SerialName("newerFormat")
+	NewerFormat("newerFormat"),
+	/// No records at all.
+	@SerialName("empty")
+	Empty("empty"),
+}
+
+@Serializable
+data class ArchiveRefusal (
+	val code: ArchiveRefusalCode,
+	/// For the import dialog, as is.
+	val message: String
+)
+
+/// [`archive_read_plan`]'s answer: a plan, or a refusal.
+@Serializable
+data class ArchiveRead (
+	val plan: ArchiveReadPlan? = null,
+	val refusal: ArchiveRefusal? = null
+)
+
+/// [`auto_backup_due`]'s input. Every field but `lastAutoAtMs` is required.
+@Serializable
+data class AutoBackupDueInput (
+	val nowMs: Long,
+	/// The last automatic attempt, or `None` for never.
+	val lastAutoAtMs: Long? = null,
+	/// The weekly cadence rather than the daily one.
+	val weekly: Boolean
+)
+
 /// What dropped between a device's last two backups.
 @Serializable
 enum class BackupShrinkKind(val string: String) {
@@ -309,6 +423,26 @@ data class BackupFileInfo (
 	val counts: BackupCounts? = null
 )
 
+/// The newest and oldest live shots' times (unix ms).
+@Serializable
+data class ShotSpan (
+	val newestMs: Long,
+	val oldestMs: Long
+)
+
+/// [`backup_reminder_due`]'s input. `nowMs` is required; a missing time
+/// reads as "never" and missing `shots` as none.
+@Serializable
+data class BackupReminderInput (
+	val nowMs: Long,
+	/// The last backup this device made, of any kind.
+	val lastBackupAtMs: Long? = null,
+	/// When the reminder was last dismissed.
+	val dismissedAtMs: Long? = null,
+	/// The live shots' span, or `None` with no shots.
+	val shots: ShotSpan? = null
+)
+
 /// The rows a report counts: a [`StorePlan`] without tombstones, the
 /// backup's or this device's. Bags (#488 review S5) and roasters (SF1).
 @Serializable
@@ -561,6 +695,17 @@ data class BagWeight (
 	val remaining: Float,
 	/// The declared size, 0 for none (`Bean::bag_size`).
 	val bagSize: Float
+)
+
+/// The Beanconqueror archive: write `main_json` as `main_entry`, then each
+/// photo entry's bag photo.
+@Serializable
+data class BcArchivePlan (
+	val mainEntry: String,
+	val mainJson: String,
+	val photoEntries: List<ArchiveEntry>,
+	val bagCount: UInt,
+	val brewCount: UInt
 )
 
 /// The lifecycle subset a library list shows — the Status chip group.
@@ -1995,7 +2140,8 @@ data class CommonSettings (
 	/// `dispensedVolume`). Web maps its eight `show*` booleans to/from this list
 	/// (its `volume` ↔ `dispensedVolume`).
 	val chartChannels: List<String>,
-	/// Hold the screen awake while a shot pulls.
+	/// "Keep screen on": hold the screen awake while a shot, steam, hot water
+	/// or a flush runs ([`crate::screen_hold::holds_screen`], #615).
 	val keepScreenOnBrew: Boolean,
 	/// Guided-brew step cues as sound (issue #10). `None` = never set,
 	/// read as [`DEFAULT_BREW_CUE_SOUND`] (off: a kitchen-safe default; the
@@ -2038,14 +2184,6 @@ data class CommonSettings (
 	/// blank) = no default; `Option` so an older `prefs.json` / backup still
 	/// decodes.
 	val baristaName: String? = null,
-	/// **Retired** — ignored by every shell. It drove the old "keep the DE1
-	/// awake while Crema is open" heartbeat, whose premise (a firmware
-	/// sleep timer taking over when the pokes stop) does not hold on a stock
-	/// DE1; presence is now poked on real activity only and the app owns
-	/// sleep ([`idle_sleep_min`](Self::idle_sleep_min)). Still written
-	/// (`true`) so a backup stays readable by older versions, which require
-	/// the field.
-	val suppressDe1Sleep: Boolean,
 	/// The idle-sleep timeout ("Sleep after"), minutes — one of
 	/// [`IDLE_SLEEP_CHOICES_MIN`](crate::idle_sleep::IDLE_SLEEP_CHOICES_MIN),
 	/// `0` = Never. `None` = never set: the shell migrates its old setting
@@ -3396,8 +3534,9 @@ sealed class Event {
 	/// Tick the core (`on_tick`) at this time — the shell's clock, the one it
 	/// passes to `on_tick`, in ms. The earliest deadline the core is waiting
 	/// for changed; the shell keeps one one-shot timer, replaced by each
-	/// hint, cancelled on a reset, a disconnect or when the app is
-	/// backgrounded (its regular tick still covers the deadline).
+	/// hint. It isn't cancelled on a DE1 disconnect or in the background: a
+	/// deadline such as a silent scale's dead timeout outlives both (#706),
+	/// and a stray wake is one extra tick.
 	@Serializable
 	@SerialName("WakeAt")
 	data class WakeAt(val content: EventWakeAtInner): Event()
@@ -5054,11 +5193,11 @@ data class GrinderUuids (
 /// activity log — those are per-device runtime state, kept shell-local and
 /// never backed up.
 /// 
-/// Two distinct auto gates (the web shell has both; Android today only honours
-/// `auto_upload`):
-/// - `auto_upload` — auto-push a shot to Visualizer as it completes.
-/// - `auto_sync` — fire background library (bean/roaster/shot) pushes on
-/// mutation; manual "Sync now" always works regardless.
+/// One auto gate, `auto_upload`: auto-push a shot to Visualizer as it
+/// completes. Background library pushes follow the sync directions alone
+/// (#614: the old `autoSync` switch gated nothing and is gone; an older blob
+/// that carries it still parses, the key ignored). Manual "Sync now" and
+/// "Upload" always work.
 /// 
 /// `#[serde(default)]` on the whole struct (via [`Default`]) so a partial blob
 /// deserialises to the canonical defaults rather than failing — a shell that
@@ -5066,13 +5205,9 @@ data class GrinderUuids (
 /// untouched, and an older/partial line fills gaps from the defaults below.
 @Serializable
 data class VisualizerSyncPrefs (
-	/// Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`;
-	/// Android's single auto gate). Default: true.
+	/// Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`,
+	/// Android's "Upload finished shots"). Default: true.
 	val autoUpload: Boolean,
-	/// Fire background bean/roaster/shot pushes on mutation (web sync-config
-	/// `autoSync`). Android doesn't background-sync the library yet, so it
-	/// carries the field but doesn't act on it. Default: true.
-	val autoSync: Boolean,
 	/// Upload privacy: `"public" | "unlisted" | "private"`. Default: unlisted.
 	val privacy: String,
 	/// Include the profile block in uploads. Default: true.
@@ -5097,8 +5232,7 @@ data class GuardedVisualizerPrefs (
 	val apply: VisualizerSyncPrefs,
 	/// The camelCase names of the fields the backup would widen
 	/// (`"privacy"`, `"includeNotes"`, `"autoUpload"`, `"includeProfile"`,
-	/// `"autoSync"`, `"shotsDirection"`, `"beansDirection"`,
-	/// `"roastersDirection"`). A shell either asks the user before applying
+	/// `"shotsDirection"`, `"beansDirection"`, `"roastersDirection"`). A shell either asks the user before applying
 	/// the incoming value or keeps the current one.
 	val held: List<String>
 )
@@ -5223,6 +5357,15 @@ data class HubProfileInput (
 	val hubProfileId: String? = null
 )
 
+/// Which imported shots land.
+@Serializable
+data class ImportedShotPlan (
+	/// Indexes into `incoming`, in order.
+	val keep: List<UInt>,
+	/// Shots left out: already here, or twice in the file.
+	val duplicates: UInt
+)
+
 /// An unbound local row, or unbound tombstone, a remote row may be the upload of.
 @Serializable
 data class KeyCandidate (
@@ -5263,6 +5406,17 @@ data class LastGrindRow (
 	val grinderModel: String? = null,
 	/// The grind it recorded, as stored; a number reads as its text.
 	val grind: String? = null
+)
+
+/// The Crema library archive: write `jsonl` as `jsonl_entry`, then each
+/// image entry's bag photo, in this order.
+@Serializable
+data class LibraryArchivePlan (
+	val jsonlEntry: String,
+	val jsonl: String,
+	val imageEntries: List<ArchiveEntry>,
+	val bagCount: UInt,
+	val roasterCount: UInt
 )
 
 /// A `GET /shots` list row.
@@ -5680,6 +5834,22 @@ data class PhotoPlan (
 	val remove: List<String>
 )
 
+/// One row of a picker, as [`rank_for_picker`] reads it.
+@Serializable
+data class PickerItem (
+	val id: String,
+	val pinned: Boolean
+)
+
+/// [`rank_for_picker`]'s input.
+@Serializable
+data class PickerRankInput (
+	/// The rows, in the order each group keeps.
+	val items: List<PickerItem>,
+	/// The loaded one.
+	val activeId: String? = null
+)
+
 /// Why a plan won't run, or what its report must say.
 @Serializable
 enum class PlanCode(val string: String) {
@@ -5780,6 +5950,17 @@ data class PreinfusionDial (
 	val adjustable: Boolean
 )
 
+/// One filter chip.
+@Serializable
+data class ProfileChip (
+	/// The status (`all` / `pinned` / `hidden`) or the facet id.
+	val id: String,
+	val label: String,
+	/// What tapping it would show.
+	val count: UInt,
+	val selected: Boolean
+)
+
 /// The profile editor's ranges: applied when the user edits a field, never
 /// to rewrite a stored or imported profile.
 @Serializable
@@ -5816,6 +5997,66 @@ data class ProfileFileError (
 	val message: String
 )
 
+/// The status axis.
+@Serializable
+enum class ProfileStatus(val string: String) {
+	@SerialName("all")
+	All("all"),
+	@SerialName("pinned")
+	Pinned("pinned"),
+	@SerialName("hidden")
+	Hidden("hidden"),
+}
+
+/// A profile-library sort key. Ascending is "smallest first": least recently
+/// used, A to Z, lightest dose, lightest roast, beverage order, author A to Z.
+@Serializable
+enum class ProfileSort(val string: String) {
+	/// When the profile was last loaded. The default, descending: most
+	/// recent first.
+	@SerialName("recent")
+	Recent("recent"),
+	@SerialName("name")
+	Name("name"),
+	/// The dose target.
+	@SerialName("dose")
+	Dose("dose"),
+	/// The roast it's tuned for, light to dark.
+	@SerialName("roast")
+	Roast("roast"),
+	/// The beverage type, in [`BEVERAGE_ORDER`].
+	@SerialName("beverage")
+	Beverage("beverage"),
+	@SerialName("author")
+	Author("author"),
+}
+
+/// The library's selections. Every field is required, so a shell can't get a
+/// default it didn't choose.
+@Serializable
+data class ProfileLibraryQuery (
+	val status: ProfileStatus,
+	/// `light` / `medium` / `dark`, `b:<beverage>`, `t:<tag>`, or `None`.
+	val facet: String? = null,
+	/// The search text; blank is no search.
+	val text: String,
+	val sort: ProfileSort,
+	val descending: Boolean,
+	/// The loaded profile, pinned first when it passes the filter.
+	val activeId: String? = null
+)
+
+/// The library as the shells draw it.
+@Serializable
+data class ProfileLibraryView (
+	/// The profiles to show, in display order.
+	val ids: List<String>,
+	/// The status in effect (Hidden falls back to All once nothing is hidden).
+	val status: ProfileStatus,
+	val statusChips: List<ProfileChip>,
+	val facetChips: List<ProfileChip>
+)
+
 /// [`profile_load_verdict`]'s input. `lock` is required.
 @Serializable
 data class ProfileLoadInput (
@@ -5847,6 +6088,26 @@ data class ProfileMetaPlan (
 	val action: PlanAction,
 	val pinned: List<String>,
 	val hiddenBuiltins: List<String>
+)
+
+/// What the library view reads of a profile. The shells map their own
+/// profile model to it.
+@Serializable
+data class ProfileRow (
+	val id: String,
+	val name: String,
+	val notes: String? = null,
+	val tags: List<String>? = null,
+	val author: String? = null,
+	/// `light`, `medium` or `dark`, or `None` when not known.
+	val roast: String? = null,
+	/// The beverage type; `None` reads as `espresso`.
+	val beverageType: String? = null,
+	/// The dose target, grams; `0` when unset.
+	val doseG: Float? = null,
+	/// When it was last loaded, Unix ms; `None` when never.
+	val lastUsedMs: Long? = null,
+	val pinned: Boolean? = null
 )
 
 /// The profile sync's state, as a shell sees it.
@@ -6787,6 +7048,23 @@ data class ScaleUuids (
 	val command_write_no_response: Boolean
 )
 
+/// [`holds_screen`]'s input: what the shell sees now.
+@Serializable
+data class ScreenHoldInput (
+	/// The "Keep screen on" setting (`CommonSettings::keep_screen_on_brew`).
+	val settingOn: Boolean,
+	/// A shot is in progress (the snapshot's `shotInProgress`).
+	val shotRunning: Boolean,
+	/// The DE1's machine state, or `None` before the first report.
+	val machineState: MachineState? = null,
+	/// A live recipe run wants the screen (the guided brew's answer today).
+	val runHoldsScreen: Boolean,
+	/// A firmware flash is running.
+	val firmwareFlashing: Boolean,
+	/// The screensaver is showing.
+	val saverVisible: Boolean
+)
+
 /// One row that matched, with its relevance score and what it matched on.
 @Serializable
 data class SearchHit (
@@ -7472,6 +7750,9 @@ enum class ListKind(val string: String) {
 	Beans("beans"),
 	@SerialName("roasters")
 	Roasters("roasters"),
+	/// The profile library ([`crate::profile_view::profile_library_view`]).
+	@SerialName("profiles")
+	Profiles("profiles"),
 }
 
 /// [`list_sort_keys`]'s input.

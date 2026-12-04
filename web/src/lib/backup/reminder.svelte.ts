@@ -2,48 +2,40 @@
  * `#lib/backup/reminder.svelte.js` — a gentle nudge to back up (#487 part 2).
  * The web keeps its history only in this browser: clearing site data, or the
  * browser evicting it, loses every shot not in a backup. So once the last
- * backup (a download or a Drive copy) is {@link BACKUP_REMINDER_DAYS} days old
- * and there are shots newer than it, the storage strip asks for one.
+ * backup (a download or a Drive copy) is 14 days old and there are shots
+ * newer than it, the storage strip asks for one.
  *
+ * When it's due is the core's `backup_reminder_due` (#619), the rule
+ * Android's reminder reads too:
  * - **Never backed up**: the clock starts at the oldest shot, so a new user
  *   isn't asked on day one.
- * - **Dismissed**: it stays away for another {@link BACKUP_REMINDER_DAYS}
- *   days, and comes back only if there are shots newer than the dismissal.
+ * - **Dismissed**: it stays away for another 14 days, and comes back only if
+ *   there are shots newer than the dismissal.
  * - A backup made in any tab ends it at once.
  *
  * Nothing here backs anything up or deletes anything.
  */
+import { backupReminderDueJson } from '#lib/wasm/de1_wasm.js';
+import type { BackupReminderInput } from '#lib/core/crema-core.js';
 import { followOtherTabs, readJson, writeJson } from '#lib/utils/storage.js';
 import { LAST_BACKUP_KEY, lastBackupAt, onBackupMade, validBackupTime } from './last-backup';
 
-/** How old the last backup gets, with new shots since, before the reminder shows. */
-export const BACKUP_REMINDER_DAYS = 14;
 const DAY_MS = 24 * 60 * 60_000;
 /** localStorage key: when the reminder was last dismissed (unix ms). */
 export const BACKUP_REMINDER_DISMISSED_KEY = 'crema.backup.reminderDismissed.v1';
 /** How often "now" moves while the app stays open. */
 const TICK_MS = 60 * 60_000;
 
-export interface ReminderInput {
-	now: number;
-	/** The last backup this device made, or null for never. */
-	lastBackupAt: number | null;
-	/** When the reminder was last dismissed, or null. */
-	dismissedAt: number | null;
-	/** The newest and oldest live shots' times, or null with no shots. */
-	shots: { newest: number; oldest: number } | null;
-	days?: number;
-}
+/** The newest and oldest live shots' times, or null with no shots. */
+export type ShotTimes = { newest: number; oldest: number } | null;
 
-/** Whether the backup reminder is due. Pure. */
-export function backupReminderDue(i: ReminderInput): boolean {
-	if (!i.shots) return false;
-	const days = i.days ?? BACKUP_REMINDER_DAYS;
-	const covered = Math.max(i.lastBackupAt ?? -Infinity, i.dismissedAt ?? -Infinity);
-	// Nothing newer than the last backup, or than the dismissal.
-	if (!(i.shots.newest > covered)) return false;
-	const since = Math.max(i.lastBackupAt ?? i.shots.oldest, i.dismissedAt ?? -Infinity);
-	return i.now - since >= days * DAY_MS;
+/** Whether the backup reminder is due: the core's answer. A failed core call shows nothing. */
+export function backupReminderDue(input: BackupReminderInput): boolean {
+	try {
+		return JSON.parse(backupReminderDueJson(JSON.stringify(input))) === true;
+	} catch {
+		return false;
+	}
 }
 
 /** Whole days since `at`, for the reminder's line. */
@@ -71,8 +63,13 @@ export class BackupReminder {
 	}
 
 	/** Whether it shows for `shots`. */
-	dueFor(shots: { newest: number; oldest: number } | null): boolean {
-		return backupReminderDue({ now: this.now, lastBackupAt: this.last, dismissedAt: this.dismissedAt, shots });
+	dueFor(shots: ShotTimes): boolean {
+		return backupReminderDue({
+			nowMs: this.now,
+			lastBackupAtMs: this.last ?? undefined,
+			dismissedAtMs: this.dismissedAt ?? undefined,
+			shots: shots ? { newestMs: shots.newest, oldestMs: shots.oldest } : undefined
+		});
 	}
 
 	/** The line it shows now. */

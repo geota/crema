@@ -280,9 +280,10 @@ export interface Settings {
 	baristaName: string;
 
 	/**
-	 * Hold a Screen Wake Lock while a shot is pulling so the display can't
-	 * sleep mid-extraction. Consumed by the shell layout's effect via
-	 * `#lib/shell/wake-lock.js`; a no-op on browsers without the API.
+	 * "Keep screen on": hold a Screen Wake Lock while a shot, steam, hot
+	 * water or a flush runs (the core's `holds_screen`, #615). Consumed by
+	 * the shell layout's effect via `#lib/shell/wake-lock.js`; a no-op on
+	 * browsers without the API.
 	 */
 	keepScreenOnBrew: boolean;
 
@@ -604,9 +605,6 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		defaultPreinfuseS: s.defaultPreinfusionS,
 		grinderModel: s.grinderModel,
 		baristaName: (typeof s.baristaName === 'string' ? s.baristaName.trim() : '') || undefined,
-		// Retired (presence follows activity; the app owns sleep) — still
-		// written because older versions require the field in a backup.
-		suppressDe1Sleep: true,
 		idleSleepMin: s.idleSleepMin,
 		machineSchedule: s.machineSchedule ?? undefined,
 		qcSteamTimeS: s.qcSteamTimeS,

@@ -54,7 +54,9 @@
 //!   UniFFI bridges.
 
 pub mod app_settings;
+pub mod archive_plan;
 pub mod auto_tare;
+pub mod backup_due;
 pub mod backup_plan;
 pub mod backup_retention;
 pub mod bag_grind;
@@ -118,12 +120,14 @@ pub mod profile_file;
 pub mod profile_fingerprint;
 pub mod profile_import;
 pub mod profile_roast;
+pub mod profile_view;
 pub mod pull_run;
 pub mod quick_save;
 pub mod replay;
 pub mod saw_learning;
 pub mod scale_buttons;
 pub mod scale_trust;
+pub mod screen_hold;
 pub mod session;
 pub mod settings_import;
 pub mod settings_import_plan;
@@ -151,9 +155,23 @@ pub mod wake_schedule;
 pub mod water;
 pub mod weight_gate;
 
+pub use archive_plan::{
+    ARCHIVE_IMAGES_DIR, ArchiveEntry, ArchiveFormat, ArchiveFormatInfo, ArchiveImport,
+    ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
+    ArchiveRefusalCode, BC_MAIN_MEMBER, BcArchivePlan, ImportedShotPlan, LIBRARY_JSONL_MEMBER,
+    LibraryArchivePlan, archive_export_formats, archive_export_formats_json, archive_photo_binds,
+    archive_photo_binds_json, archive_read_plan, archive_read_plan_json, bc_archive_import,
+    bc_archive_import_json, bc_archive_plan, bc_archive_plan_json, imported_shot_plan,
+    imported_shot_plan_json, library_archive_import, library_archive_import_json,
+    library_archive_plan, library_archive_plan_json,
+};
 pub use auto_tare::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES, AUTO_TARE_THRESHOLD_G,
     MAX_PRE_SHOT_ZERO_OFFSET_G, TareSettleWindow, pre_shot_zero_offset,
+};
+pub use backup_due::{
+    AUTO_BACKUP_INTERVAL_MS, AutoBackupDueInput, BACKUP_REMINDER_DAYS, BackupReminderInput,
+    ShotSpan, auto_backup_due, auto_backup_due_json, backup_reminder_due, backup_reminder_due_json,
 };
 pub use backup_plan::{
     BackupImport, BackupLine, BackupManifest, BackupRecord, BackupScan, LineError, LocalState,
@@ -408,6 +426,11 @@ pub use profile_import::{
     export_v2_json, import_legacy_tcl, import_v2_json, import_v2_json_embedded,
 };
 pub use profile_roast::roast_from_profile;
+pub use profile_view::{
+    BEVERAGE_ORDER, PickerItem, PickerRankInput, ProfileChip, ProfileLibraryQuery,
+    ProfileLibraryView, ProfileRow, ProfileSort, ProfileStatus, profile_library_view,
+    profile_library_view_json, rank_for_picker, rank_for_picker_json,
+};
 pub use pull_run::{
     KeyCandidate, KnownRow, ListRow, ListStep, PaceBucket, PageInput, PagePlan, PoisonEntry,
     PullTally, RowAction, RowFailure, RowOutcome, RowPlan, RunEnd, SkipReason, after_list_page,
@@ -427,6 +450,7 @@ pub use scale_buttons::{
     ButtonMapEntry, ResolvedAction, SAME_AS_ABOVE, ScaleRole, button_pill_ms,
     default_button_action, resolve_button_action,
 };
+pub use screen_hold::{ScreenHoldInput, holds_screen, holds_screen_json};
 pub use session::SessionTimer;
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};
 pub use settings_import_plan::{

@@ -1241,3 +1241,86 @@ fn a_waiting_shot_start_tare_fires_when_the_samples_show_the_pour() {
     }
     assert_eq!(tared_at, Some(2_100), "on the second sample of the pour");
 }
+
+/// #705: a hand on the cup when the shot-start tare lands is zeroed in; it
+/// lifts in preheat, so the step detector moves the zero back by 6 g. Before
+/// the gate the scale disconnects and reconnects. The new link may read from
+/// another zero, here the empty cup's, and kept, the old virtual zero counted
+/// 6 g of nothing as coffee: the shot stopped 6 g early. Whichever zero the
+/// scale comes back on, weight is off for the session and the backstop ends
+/// the shot, late but never early.
+#[test]
+fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
+    // (what the reconnected scale reads over the true cup)
+    for zero in [0.0, -6.0] {
+        let (mut core, tares, zeroed) = preheat_then_flow(100, 4_000, |t| match t {
+            ..500 => 6.0,
+            500..1_500 => 0.0,
+            _ => -6.0,
+        });
+        assert_eq!(tares, vec![400], "the shot-start tare");
+        assert_eq!(zeroed, vec![-6.0], "the hand's lift moves the zero");
+        let mut pour = Pour::from(4_000, 30.0);
+        let early = run(&mut core, &mut pour, 6_000, |_, cup| Step {
+            sample: true,
+            reading: Some(cup - 6.0),
+        });
+        assert_eq!(early, None);
+        core.disconnect_scale();
+        core.connect_scale("BOOKOO_SC", &[]);
+        let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+            sample: true,
+            reading: Some(cup + zero),
+        });
+        let (reason, cup) = stop.expect("the backstop");
+        assert_eq!(reason, StopReason::Volume, "{zero}: a true {cup} g");
+        assert!(core.pour_ml() >= 114.0, "{zero}");
+        assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+    }
+}
+
+/// #705 after the gate (#715's review): the same zeroed-in hand, lifted in
+/// preheat, then a reconnect once the cup holds 10 g. The returning check's
+/// band widens with the gap, so it took the new link's first reading, 6 g
+/// heavy, and the weight stop fired 6 g early. Now the reconnect refuses
+/// weight, and the estimate finishes from `last` near target.
+#[test]
+fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
+    for zero in [0.0, -6.0] {
+        let (mut core, _, zeroed) = preheat_then_flow(100, 4_000, |t| match t {
+            ..500 => 6.0,
+            500..1_500 => 0.0,
+            _ => -6.0,
+        });
+        assert_eq!(zeroed, vec![-6.0], "the hand's lift moves the zero");
+        let mut pour = Pour::from(4_000, 30.0);
+        let early = run(&mut core, &mut pour, 20_000, |_, cup| Step {
+            sample: true,
+            reading: Some(cup - 6.0),
+        });
+        assert_eq!(early, None);
+        assert!(
+            matches!(core.session.map(|s| s.baseline), Some(Baseline::Trusted(_))),
+            "the gate has opened"
+        );
+        core.disconnect_scale();
+        let gap = run(&mut core, &mut pour, 21_500, |_, _| Step {
+            sample: true,
+            reading: None,
+        });
+        assert_eq!(gap, None);
+        core.connect_scale("BOOKOO_SC", &[]);
+        let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+            sample: true,
+            reading: Some(cup + zero),
+        });
+        assert_eq!(core.weight_stop_blocked_by(), Some("scale-rezeroed"));
+        let (reason, cup) = stop.expect("a stop");
+        assert_eq!(
+            reason,
+            StopReason::EstimatedWeight,
+            "{zero}: a true {cup} g"
+        );
+        assert!((33.0..39.0).contains(&cup), "{zero}: a true {cup} g");
+    }
+}

@@ -231,7 +231,8 @@ class VisualizerSync(
         val configured: Boolean = false,
         val signedIn: Boolean = false,
         val account: VisualizerAccount? = null,
-        val autoSync: Boolean = true,
+        /** Upload each finished shot (the persisted `autoUpload`). */
+        val autoUpload: Boolean = true,
         val privacy: String = "unlisted",
         val includeProfile: Boolean = true,
         val includeNotes: Boolean = false,
@@ -380,8 +381,7 @@ class VisualizerSync(
                 accountUnconfirmed = p.accountUnconfirmed,
                 accountChangeAsk = p.accountChangeAsk,
                 account = p.account,
-                // Android's single auto gate is the shot auto-upload (`autoUpload`).
-                autoSync = p.prefs.autoUpload,
+                autoUpload = p.prefs.autoUpload,
                 privacy = p.prefs.privacy,
                 includeProfile = p.prefs.includeProfile,
                 includeNotes = p.prefs.includeNotes,
@@ -679,7 +679,7 @@ class VisualizerSync(
 
     // ── Preferences ──────────────────────────────────────────────────────────
 
-    fun setAutoSync(enabled: Boolean) = scope.launch { setAutoUploadNow(enabled) }
+    fun setAutoUpload(enabled: Boolean) = scope.launch { setAutoUploadNow(enabled) }
     fun setShotsDirection(direction: String) = scope.launch { persist { it.copy(prefs = it.prefs.copy(shotsDirection = direction)) } }
 
     /**

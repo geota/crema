@@ -102,13 +102,14 @@
 			/>
 		{/snippet}
 	</StRow>
-	<!-- Screen Wake Lock while a shot pulls — the layout's effect consumes
-	     this (`#lib/shell/wake-lock.js`). Disabled with a note on browsers
-	     without the API (pre-16.4 Safari, insecure contexts). -->
+	<!-- "Keep screen on" (#615): the core's `holds_screen` reads it, the
+	     layout's effect holds the wake lock (`#lib/shell/wake-lock.js`). Same
+	     label as Android. Disabled with a note on browsers without the API
+	     (pre-16.4 Safari, insecure contexts). -->
 	<StRow
-		title="Keep screen on while brewing"
+		title="Keep screen on during a shot"
 		sub={wakeLockSupported
-			? 'Holds a screen wake lock while a shot is pulling so the display can\u2019t sleep mid-extraction.'
+			? 'Holds the display awake while a shot, steam, hot water or a flush runs.'
 			: 'Not supported by this browser \u2014 needs the Screen Wake Lock API.'}
 	>
 		{#snippet control()}
@@ -116,7 +117,7 @@
 				on={prefs.keepScreenOnBrew}
 				onChange={(v) => settings.set('keepScreenOnBrew', v)}
 				disabled={!wakeLockSupported}
-				label="Keep screen on while brewing"
+				label="Keep screen on during a shot"
 			/>
 		{/snippet}
 	</StRow>

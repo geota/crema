@@ -234,7 +234,15 @@ class LibraryController(
     /** Shot-history persistence — a JSON file in filesDir. */
     private val historyStore = HistoryStore(app, json)
 
+    /** When a backup file was last saved and the reminder dismissed (#619). */
+    private val backupStamps = BackupStamps(app)
+
     init {
+        scope.launch {
+            val file = backupStamps.fileBackupAtMs
+            val dismissed = backupStamps.reminderDismissedAtMs
+            updateUi { it.copy(fileBackupAtMs = file, backupReminderDismissedAtMs = dismissed) }
+        }
         // What the screens show of the whole history (#310 A3b): worked out off the
         // main thread whenever the store's rows change, the newest change winning.
         scope.launch {
@@ -250,6 +258,9 @@ class LibraryController(
 
     /** Pinned built-in ids (Favorites star) — a JSON file in filesDir. */
     private val pinnedProfileStore = PinnedProfileStore(app, json)
+
+    /** When each profile was last loaded on Brew (#623: the library's Recent sort). */
+    private val profileUseStore = coffee.crema.profiles.ProfileUseStore(app)
     private val hiddenProfileStore = HiddenProfileStore(app, json)
 
     // ── Raw profile caches ───────────────────────────────────────────────────
@@ -489,6 +500,13 @@ class LibraryController(
 
     /** The user dismissed the getting-full notice. */
     fun dismissStorageNotice() = updateUi { it.copy(storageNoticeDismissed = true) }
+
+    /** Not now: the backup reminder stays away for another 14 days, and until there are newer shots (#619). */
+    fun dismissBackupReminder() {
+        val at = System.currentTimeMillis()
+        backupStamps.noteDismissed(at)
+        updateUi { it.copy(backupReminderDismissedAtMs = at) }
+    }
 
     /**
      * Write the history's edits in the background. Every edit is in the
@@ -779,6 +797,17 @@ class LibraryController(
         pinnedProfileStore.openSaves()
         hiddenIds = hiddenProfileStore.load()
         hiddenProfileStore.openSaves()
+        val used = withContext(Dispatchers.IO) { profileUseStore.load() }
+        updateUi { it.copy(profileLastUsed = used) }
+    }
+
+    /** A profile was loaded on Brew: stamp it for the library's Recent sort (#623). */
+    fun noteProfileUsed(id: String) {
+        val at = System.currentTimeMillis()
+        scope.launch {
+            val used = withContext(Dispatchers.IO) { profileUseStore.stamp(id, at) }
+            updateUi { it.copy(profileLastUsed = used) }
+        }
     }
 
     /** Load the persisted custom profiles into the merged list at startup. */
@@ -2268,10 +2297,17 @@ class LibraryController(
                 file,
                 open = { mode -> app.contentResolver.openOutputStream(uri, mode) },
                 delete = { android.provider.DocumentsContract.deleteDocument(app.contentResolver, uri) },
-            )
+            ).also { saved -> if (saved) noteFileBackup() }
         } finally {
             releaseBackupFile(file)
         }
+    }
+
+    /** A backup file was saved: the reminder's clock starts again (#619). */
+    private fun noteFileBackup() {
+        val at = System.currentTimeMillis()
+        backupStamps.noteFileBackup(at)
+        updateUi { it.copy(fileBackupAtMs = at) }
     }
 
     /** Test seam: runs as a backup's walk starts, after its snapshot (REVIEW-440's probe holds it there). */
@@ -2323,7 +2359,7 @@ class LibraryController(
         historyStore.forget(historyRows().map { it.id })
         editRows(
             { it.copy(beans = it.beans.with(emptyList()), roasters = it.roasters.with(emptyList()), grinders = it.grinders.with(emptyList())) },
-            { it.copy(activeBeanId = null, activeProfileId = null, activeGrinderId = null, profileCleared = false) },
+            { it.copy(activeBeanId = null, activeProfileId = null, activeGrinderId = null, profileCleared = false, profileLastUsed = emptyMap()) },
         )
         // Back to a fresh install's selection.
         refreshProfiles(seedEmpty = true)
@@ -2341,6 +2377,7 @@ class LibraryController(
         customProfileStore.erase()
         pinnedProfileStore.erase()
         hiddenProfileStore.erase()
+        withContext(Dispatchers.IO) { profileUseStore.erase() }
         withContext(Dispatchers.IO) {
             BeanImageStore.deleteAll(app)
             coffee.crema.diag.ShotDiag.clear(app)

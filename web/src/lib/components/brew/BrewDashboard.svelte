@@ -181,7 +181,7 @@
 		type ModeState
 	} from '#lib/brew/phone-brew.js';
 	import { rankBeansForPicker as rankForPicker } from '#lib/bean/picker.js';
-	import { pinActiveThenFavourite } from '#lib/library-order.js';
+	import { rankForPicker as rankProfilesForPicker } from '#lib/profiles/library-view.js';
 	import PhoneBrewStrip, {
 		type StripBeanRow,
 		type StripProfileRow,
@@ -1707,17 +1707,21 @@
 		return [grindInfo.recorded !== null ? grindInfo.label : null, g?.name ?? null].filter(Boolean).join(' · ') || null;
 	});
 	/** The swap dropdown's rows: the loaded item leads, then favourites. */
-	/** Every profile as a dropdown row: the loaded one, then the most recently used. */
+	/**
+	 * Every profile as a dropdown row: the loaded one, then pinned, then the
+	 * rest, each group most recently used first (the core's picker ranking,
+	 * #623, as on Android and the wide picker).
+	 */
 	const allStripProfiles = $derived.by<StripProfileRow[]>(() => {
 		const recent = [...profileStore.all].sort((a, b) => (b.lastUsed ?? '').localeCompare(a.lastUsed ?? ''));
-		return pinActiveThenFavourite(recent, profileStore.activeId, () => false).map((pr) => ({
+		return rankProfilesForPicker(recent, profileStore.activeId).map((pr) => ({
 			id: pr.id,
 			name: pr.name,
 			meta: `${formatRatio(pr.dose, pr.yieldOut)} · ${formatWeight(pr.dose, prefs.weightUnit)} · ${formatTemp(pr.brewTemp, prefs.tempUnit)}`,
 			segments: pr.segments
 		}));
 	});
-	/** The dropdown's Espresso profiles: three recent (brew modes §2). */
+	/** The dropdown's Espresso profiles: the first three of that ranking (brew modes §2). */
 	const stripProfiles = $derived(allStripProfiles.slice(0, 3));
 	/** Every recipe as a dropdown row: the selected one, then the ones you have run, then favourites. */
 	const allStripRecipes = $derived.by<StripRecipeRow[]>(() => {

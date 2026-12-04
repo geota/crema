@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -411,21 +412,13 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                // "Keep screen on" (Settings → Display): hold FLAG_KEEP_SCREEN_ON
-                // the whole time Crema is in the foreground so the display never
-                // dims mid-use (the flag only applies while this window is visible).
-                // Also held while the SAVER is up: the wall-tablet clock must stay
-                // visible instead of Android blanking the screen underneath it.
-                // A live guided brew (issue #10) holds it too — a step timer
-                // behind a dark screen is a missed pour — except during a long
-                // steep (a cold brew's 12 h in the fridge), where holding the
-                // display on for hours would only drain the battery.
-                val guidedHolds = ui.guidedBrew.live &&
-                    coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(ui.guidedBrew.recipe, ui.guidedBrew.stepIndex)
-                // A running firmware flash (alpha) holds it too: the upload takes
-                // ~15–25 min and the user must see the power-cycle prompt.
-                val firmwareHolds = viewModel.firmware.ui.collectAsStateWithLifecycle().value.running
-                val keepOn = ui.keepScreenOnBrew || ui.saverVisible || guidedHolds || firmwareHolds
+                // "Keep screen on" (#615): the core's holds_screen decides from
+                // the setting, what the machine runs, the guided brew, a running
+                // firmware flash (the user must see the power-cycle prompt) and
+                // the saver (a wall-tablet clock must not go dark underneath).
+                val firmwareFlashing = viewModel.firmware.ui.collectAsStateWithLifecycle().value.running
+                val screenHold = ui.screenHoldInput(firmwareFlashing)
+                val keepOn = remember(screenHold) { holdsScreen(screenHold) }
                 LaunchedEffect(keepOn) {
                     if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -588,6 +581,18 @@ class MainActivity : ComponentActivity() {
                 // The storage notices (#310 P6a): under the history's own banner, never both at once.
                 val storageBanner = !historyBanner &&
                     coffee.crema.ui.components.storageBannerText(ui.storageLevel, ui.storageNoticeDismissed) != null
+                // The backup reminder (#619), under both: the core's backup_reminder_due,
+                // its clock moving hourly while Crema stays open.
+                var reminderNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        kotlinx.coroutines.delay(60 * 60 * 1000L)
+                        reminderNow = System.currentTimeMillis()
+                    }
+                }
+                val reminderInput = ui.backupReminderInput(reminderNow)
+                val reminderDue = remember(reminderInput) { backupReminderDue(reminderInput) }
+                val reminderBanner = !historyBanner && !storageBanner && reminderDue
                 var showFreeUp by remember { mutableStateOf(false) }
                 val storageConfirm = coffee.crema.ui.screens.rememberSettingsConfirmState(viewModel)
                 if (ui.refusedStores.isEmpty()) {
@@ -615,6 +620,15 @@ class MainActivity : ComponentActivity() {
                             onBackUp = backUp,
                             onFreeUp = { showFreeUp = true },
                             onDismiss = viewModel::dismissStorageNotice,
+                            backingUp = backingUp,
+                        )
+                    }
+                    if (reminderBanner) {
+                        val (backUp, backingUp) = coffee.crema.ui.components.rememberBackUpAction(viewModel, ui, storageConfirm.launchSaveFile)
+                        coffee.crema.ui.components.BackupReminderBanner(
+                            text = backupReminderText(reminderInput.lastBackupAtMs, reminderNow),
+                            onBackUp = backUp,
+                            onDismiss = viewModel::dismissBackupReminder,
                             backingUp = backingUp,
                         )
                     }
@@ -653,7 +667,7 @@ class MainActivity : ComponentActivity() {
                     Modifier
                         .weight(1f)
                         // The banner took the status-bar inset: don't pad under it twice.
-                        .then(if (ui.refusedStores.isEmpty() && !historyBanner && !storageBanner) Modifier else Modifier.consumeWindowInsets(WindowInsets.statusBars)),
+                        .then(if (ui.refusedStores.isEmpty() && !historyBanner && !storageBanner && !reminderBanner) Modifier else Modifier.consumeWindowInsets(WindowInsets.statusBars)),
                 ) {
                 CompositionLocalProvider(
                     LocalListMemory provides listMemory,

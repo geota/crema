@@ -180,6 +180,8 @@ pub struct RoasterListView {
 pub enum ListKind {
     Beans,
     Roasters,
+    /// The profile library ([`crate::profile_view::profile_library_view`]).
+    Profiles,
 }
 
 /// [`list_sort_keys`]'s input.
@@ -246,6 +248,18 @@ pub fn list_sort_keys(input: SortKeysInput) -> SortKeyList {
             default_key: "bagCount".to_owned(),
             default_descending: true,
         },
+        ListKind::Profiles => SortKeyList {
+            keys: vec![
+                option("recent", "Recent", "clock"),
+                option("name", "Name", "sort-ascending"),
+                option("dose", "Dose", "scales"),
+                option("roast", "Roast", "fire"),
+                option("beverage", "Beverage", "coffee"),
+                option("author", "Author", "pencil-simple"),
+            ],
+            default_key: "recent".to_owned(),
+            default_descending: true,
+        },
     }
 }
 
@@ -257,7 +271,7 @@ pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
 
 /// A sort value: totally ordered, `None` sinks.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
-enum Key<'a> {
+pub(crate) enum Key<'a> {
     Int(i64),
     Num(f64),
     Text(&'a str),
@@ -265,7 +279,7 @@ enum Key<'a> {
 
 /// Compare two optional keys: present ones in `descending` order, a missing
 /// one after every present one in both directions.
-fn cmp_keys(a: Option<&Key>, b: Option<&Key>, descending: bool) -> Ordering {
+pub(crate) fn cmp_keys(a: Option<&Key>, b: Option<&Key>, descending: bool) -> Ordering {
     match (a, b) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Greater,
@@ -278,7 +292,7 @@ fn cmp_keys(a: Option<&Key>, b: Option<&Key>, descending: bool) -> Ordering {
 }
 
 /// The name tiebreak: A to Z with case aside, then exact, then the id.
-fn cmp_names(a: (&str, &str), b: (&str, &str)) -> Ordering {
+pub(crate) fn cmp_names(a: (&str, &str), b: (&str, &str)) -> Ordering {
     a.0.to_lowercase()
         .cmp(&b.0.to_lowercase())
         .then_with(|| a.0.cmp(b.0))
@@ -778,6 +792,19 @@ mod tests {
         for k in &roasters.keys {
             let _: RoasterSort = serde_json::from_str(&format!("\"{}\"", k.key)).unwrap();
         }
-        assert!(list_sort_keys_json(r#"{"list":"profiles"}"#).is_err());
+        let profiles = list_sort_keys(SortKeysInput {
+            list: ListKind::Profiles,
+        });
+        assert_eq!(profiles.default_key, "recent");
+        assert!(profiles.default_descending);
+        for k in &profiles.keys {
+            let parsed: crate::profile_view::ProfileSort =
+                serde_json::from_str(&format!("\"{}\"", k.key)).unwrap();
+            assert_eq!(
+                serde_json::to_string(&parsed).unwrap(),
+                format!("\"{}\"", k.key)
+            );
+        }
+        assert!(list_sort_keys_json(r#"{"list":"grinders"}"#).is_err());
     }
 }

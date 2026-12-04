@@ -463,7 +463,12 @@ impl CremaCore {
             (a, b) => a.or(b),
         };
         // A settling or retrying desired profile uploads at its deadline.
-        match (guard, self.profile_sync.upload_deadline(self.clock)) {
+        let guard = match (guard, self.profile_sync.upload_deadline(self.clock)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // A session's silent scale link turns dead on time (#706).
+        match (guard, self.scale_dead_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }

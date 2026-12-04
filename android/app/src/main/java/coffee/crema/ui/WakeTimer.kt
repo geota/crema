@@ -11,9 +11,10 @@ import kotlin.coroutines.EmptyCoroutineContext
  * The core's wake hint (`Event.WakeAt`, F16): the core asks to be ticked at a
  * time it is waiting for (the end of the profile-download guard, …), between
  * [CoreTicker]'s once-a-second ticks. One one-shot timer: each hint replaces
- * the pending one, and it is cancelled when the DE1 link goes (the core
- * resets) or the app is backgrounded (the 1 s tick still covers the deadline
- * while it runs). Web twin: `lib/state/wake-timer.ts`.
+ * the pending one. The app doesn't cancel it when the DE1 link goes or the
+ * app is backgrounded: a deadline such as a silent scale's dead timeout
+ * outlives both, and a stray wake is one extra tick (#706). Web twin:
+ * `lib/state/wake-timer.ts`.
  */
 internal class WakeTimer(
     private val scope: CoroutineScope,

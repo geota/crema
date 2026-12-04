@@ -1106,6 +1106,36 @@ pub fn profile_load_verdict_json(input_json: String) -> Result<String, CremaErro
     de1_domain::profile_load_verdict_json(&input_json).map_err(crema_err)
 }
 
+/// Whether the backup reminder shows (#619): a `BackupReminderInput` JSON in,
+/// a JSON boolean out. See [`de1_domain::backup_reminder_due`].
+///
+/// # Errors
+/// On malformed input, or one without `nowMs`.
+#[uniffi::export]
+pub fn backup_reminder_due_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::backup_reminder_due_json(&input_json).map_err(crema_err)
+}
+
+/// Whether the automatic Drive copy is due (#619): an `AutoBackupDueInput`
+/// JSON in, a JSON boolean out. See [`de1_domain::auto_backup_due`].
+///
+/// # Errors
+/// On malformed input, or one without `nowMs` or `weekly`.
+#[uniffi::export]
+pub fn auto_backup_due_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::auto_backup_due_json(&input_json).map_err(crema_err)
+}
+
+/// Whether to hold the screen awake (#615): a `ScreenHoldInput` JSON in, a
+/// JSON boolean out. See [`de1_domain::holds_screen`].
+///
+/// # Errors
+/// On malformed input, or one missing a flag.
+#[uniffi::export]
+pub fn holds_screen_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::holds_screen_json(&input_json).map_err(crema_err)
+}
+
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
 /// JSON in, a JSON boolean out; it waits while a shot, steam, hot water or a
 /// flush runs. See [`de1_domain::bag_prompt_shows`].
@@ -1121,6 +1151,29 @@ pub fn bag_prompt_shows_json(input_json: String) -> Result<String, CremaError> {
 #[uniffi::export]
 pub fn bag_prompt_arm_ms() -> u32 {
     de1_domain::PROMPT_ARM_MS
+}
+
+/// The profile library as a view model (#623): `{ profiles: ProfileRow[],
+/// hiddenIds: string[], query: ProfileLibraryQuery }` JSON in, a
+/// `ProfileLibraryView` JSON (ids in display order, status and facet chips)
+/// out. See [`de1_domain::profile_library_view`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn profile_library_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::profile_library_view_json(&input_json).map_err(crema_err)
+}
+
+/// A Brew picker's order (#623): a `PickerRankInput` JSON in, the ids JSON
+/// out: the loaded row, then pinned, then the rest, each group in the order
+/// given. See [`de1_domain::rank_for_picker`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn rank_for_picker_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::rank_for_picker_json(&input_json).map_err(crema_err)
 }
 
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
@@ -3740,6 +3793,90 @@ pub fn signature_for_shot(
         profile_name.as_deref(),
         final_weight_g,
     )
+}
+
+// ── Bean-library archives (#612, #613) ─────────────────────────────────
+
+/// Which entries a bean-library import reads (#612, #613): `{ entries }` in, an
+/// `ArchiveRead` (a plan, or a refusal) out. See [`de1_domain::archive_read_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn archive_read_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::archive_read_plan_json(&input_json).map_err(crema_err)
+}
+
+/// The Crema library archive (`.crema.zip`) to write: the library, the bags
+/// whose photo bytes the shell holds, `nowMs` and `cremaVersion` in, a
+/// `LibraryArchivePlan` out. See [`de1_domain::library_archive_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn library_archive_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::library_archive_plan_json(&input_json).map_err(crema_err)
+}
+
+/// The Beanconqueror archive to write: the library, every shot, the bags whose
+/// photo bytes the shell holds and `nowMs` in, a `BcArchivePlan` out. See
+/// [`de1_domain::bc_archive_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn bc_archive_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::bc_archive_plan_json(&input_json).map_err(crema_err)
+}
+
+/// A Crema library's records, checked whole: `{ entry, jsonl, imageEntries }`
+/// in, an `ArchiveImport` (plan and photos, or a refusal) out. See
+/// [`de1_domain::library_archive_import`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn library_archive_import_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::library_archive_import_json(&input_json).map_err(crema_err)
+}
+
+/// A Beanconqueror archive's records: `{ texts, photoFiles, nowMs }` in, an
+/// `ArchiveImport` out. See [`de1_domain::bc_archive_import`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn bc_archive_import_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::bc_archive_import_json(&input_json).map_err(crema_err)
+}
+
+/// Which imported shots land: `{ incoming, existing }` in, an
+/// `ImportedShotPlan` out. See [`de1_domain::imported_shot_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn imported_shot_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::imported_shot_plan_json(&input_json).map_err(crema_err)
+}
+
+/// Which archive photo lands on which bag after the merge: an
+/// `ArchivePhotoBindInput` in, `ArchivePhotoBinds` out. See
+/// [`de1_domain::archive_photo_binds`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn archive_photo_binds_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::archive_photo_binds_json(&input_json).map_err(crema_err)
+}
+
+/// The two bean-library export formats, label, detail and file name, as an
+/// `ArchiveFormatInfo[]` JSON. See [`de1_domain::archive_export_formats`].
+#[uniffi::export]
+#[must_use]
+pub fn archive_export_formats_json() -> String {
+    de1_domain::archive_export_formats_json()
 }
 
 /// Import a Beanconqueror main export JSON. See

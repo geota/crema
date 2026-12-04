@@ -9,6 +9,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Backup reminder on Android** — once your last backup (a file or a Drive
+  copy) is two weeks old and there are newer shots, or you've never backed up
+  and your oldest shot is two weeks old, a notice asks for one, with Back up
+  and Dismiss (it stays away for another two weeks, and until there are newer
+  shots). The same rule as the web's reminder, now decided in one place.
 - **Scheduled wake and sleep** — Settings → Machine → Machine sleep gets a
   schedule: wake times on the days you pick, sleep times, and "Sleep after
   the last shot". On a classic DE1 every wake that woke the machine ends in
@@ -53,6 +58,25 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Visualizer "Auto-sync" is gone from the web** — the switch under
+  Settings › Visualizer › Sync turned nothing off: background pushes follow
+  each list's sync direction, as on Android. Set a direction to Pull or Off to
+  stop pushing. "Sync now" and Upload are unchanged. A backup or saved setting
+  that still carries it restores as before, the old value ignored.
+- **The profile library sorts and filters the same way on both apps** —
+  Profiles opens on Recent (the profile you loaded last first) on Android too,
+  with the same sort keys as the web (Recent, Name, Dose, Roast, Beverage,
+  Author) and the same chips: All / Pinned / Hidden, a roast, a beverage type
+  or a tag. Search looks at the name, notes, tags and author on both. Every
+  Brew profile picker lists the loaded profile, then pinned ones, then the
+  rest, so a pinned profile you haven't used lately is in the web's phone
+  dropdown again. Android and web.
+- **"Keep screen on" means the same on both shells** — Settings → Display's
+  "Keep screen on during a shot" holds the display awake while a shot, steam,
+  hot water or a flush runs. On Android it used to hold the screen the whole
+  time Crema was open; on the web it held it only during a shot. A live
+  guided brew, a firmware update and (on Android) the screensaver still hold
+  the screen whatever the setting. Android and web.
 - **A profile changes only when you load it, and never mid-shot** — while a
   shot or a guided brew runs, Profiles › Load on Brew and History › Load
   profile only say "Finish the current shot first" (or brew) and change
@@ -82,6 +106,19 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   message and leaves Settings alone, and a bag, grinder or profile that is gone
   is named. While a shot runs or starts, or a guided brew runs, it applies
   nothing and shows the lock's note, as Brew's picker does. Android and web.
+- **Bean library exports and imports (web)** — Beans › Export now says what
+  each file holds: "Crema library (.zip)" carries bags, roasters and photos
+  (the label used to promise shots and say photos stay behind), and
+  "Beanconqueror (.zip)" carries bags, roasters, every brew and the photos,
+  including those of bags added in Crema. Import refuses a damaged or
+  incomplete file whole (a cut-short library, a missing Beanconqueror chunk)
+  instead of importing part of it; reads the photos inside Crema's own
+  Beanconqueror zip; and importing the same Beanconqueror file again no longer
+  replaces bags you edited, brings back bags or shots you deleted, or doubles
+  shots that came back from Beanconqueror without their milliseconds. A bag
+  already in Crema no longer takes updates from a Beanconqueror file: its
+  record time there is when it was created. The rules are the core's, ready
+  for Android (#612, #613).
 - **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
   Crema sent "tare and start" after every tare, which in Auto starts the
   scale's extraction on an empty cup. Now a Mini in Auto gets a plain tare,

@@ -1,0 +1,266 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "plan": {
+          "chunkEntries": [],
+          "format": "cremaLibrary",
+          "imageEntries": [
+            {
+              "beanId": "bean:a",
+              "entry": "images/bean:a"
+            },
+            {
+              "beanId": "bean:b",
+              "entry": "images/bean:b"
+            }
+          ],
+          "mainEntry": "crema.jsonl",
+          "photoEntries": []
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "crema.jsonl",
+          "images/bean:a",
+          "images/bean:b"
+        ]
+      },
+      "name": "crema library with photos"
+    },
+    {
+      "expected": {
+        "plan": {
+          "chunkEntries": [],
+          "format": "cremaLibrary",
+          "imageEntries": [
+            {
+              "beanId": "bean:a",
+              "entry": "export/images/bean:a"
+            }
+          ],
+          "mainEntry": "export/crema.jsonl",
+          "photoEntries": []
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "export/",
+          "export/crema.jsonl",
+          "export/images/bean:a",
+          "__MACOSX/export/._crema.jsonl",
+          "images/bean:outside",
+          "export/images/nested/x"
+        ]
+      },
+      "name": "re-zipped folder, macOS metadata ignored"
+    },
+    {
+      "expected": {
+        "plan": {
+          "chunkEntries": [],
+          "format": "cremaLibrary",
+          "imageEntries": [],
+          "mainEntry": "crema.jsonl",
+          "photoEntries": []
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "crema.jsonl"
+        ]
+      },
+      "name": "crema.jsonl wins over a Beanconqueror file"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "duplicateEntry",
+          "message": "The archive holds 2 copies of crema.jsonl; nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "crema.jsonl",
+          "old/CREMA.jsonl"
+        ]
+      },
+      "name": "two crema.jsonl"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "fullBackup",
+          "message": "This is a full Crema backup, not a bean library. Restore it from Settings instead."
+        }
+      },
+      "input": {
+        "entries": [
+          "backup.jsonl",
+          "images/bean:a"
+        ]
+      },
+      "name": "a full backup"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "notAnArchive",
+          "message": "This isn't a Crema library or a Beanconqueror export: it has no crema.jsonl or Beanconqueror.json."
+        }
+      },
+      "input": {
+        "entries": [
+          "images/bean:a",
+          "notes.txt"
+        ]
+      },
+      "name": "nothing to read"
+    },
+    {
+      "expected": {
+        "plan": {
+          "chunkEntries": [
+            "Beanconqueror_Beans_1.json",
+            "Beanconqueror_Brews_1.json",
+            "Beanconqueror_Brews_2.json"
+          ],
+          "format": "beanconqueror",
+          "imageEntries": [],
+          "mainEntry": "Beanconqueror.json",
+          "photoEntries": [
+            "photo_x.jpg",
+            "PHOTO_Y.PNG"
+          ]
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror_Brews_2.json",
+          "Beanconqueror.json",
+          "Beanconqueror_Brews_1.json",
+          "Beanconqueror_Beans_1.json",
+          "photo_x.jpg",
+          "PHOTO_Y.PNG",
+          "notes.txt",
+          "sub/photo_z.jpg"
+        ]
+      },
+      "name": "beanconqueror with chunks and photos"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "missingChunk",
+          "message": "The archive is incomplete: Beanconqueror_Brews_2.json is missing; nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "Beanconqueror_Brews_1.json",
+          "Beanconqueror_Brews_3.json"
+        ]
+      },
+      "name": "beanconqueror chunk missing"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "duplicateEntry",
+          "message": "The archive holds two Beans chunks numbered 1 (beanconqueror_beans_01.json); nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "Beanconqueror_Beans_1.json",
+          "beanconqueror_beans_01.json"
+        ]
+      },
+      "name": "beanconqueror chunk number twice"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "missingChunk",
+          "message": "The archive is incomplete: Beanconqueror_Brews_1.json is missing; nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "Beanconqueror_Brews_2.json",
+          "Beanconqueror_Brews_3.json"
+        ]
+      },
+      "name": "beanconqueror first chunk missing"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "duplicateEntry",
+          "message": "Beanconqueror_Beans_0.json isn't a Beanconqueror chunk (they start at 1); nothing was imported."
+        }
+      },
+      "input": {
+        "entries": [
+          "Beanconqueror.json",
+          "Beanconqueror_Beans_0.json",
+          "Beanconqueror_Beans_1.json"
+        ]
+      },
+      "name": "beanconqueror chunk 0 is the main file's"
+    },
+    {
+      "expected": {
+        "plan": {
+          "chunkEntries": [],
+          "format": "beanconqueror",
+          "imageEntries": [],
+          "mainEntry": "my-export.json",
+          "photoEntries": [
+            "photo_a.jpg"
+          ]
+        },
+        "refusal": null
+      },
+      "input": {
+        "entries": [
+          "my-export.json",
+          "photo_a.jpg"
+        ]
+      },
+      "name": "a lone renamed json"
+    },
+    {
+      "expected": {
+        "plan": null,
+        "refusal": {
+          "code": "notAnArchive",
+          "message": "This isn't a Crema library or a Beanconqueror export: it has no crema.jsonl or Beanconqueror.json."
+        }
+      },
+      "input": {
+        "entries": [
+          "a.json",
+          "b.json"
+        ]
+      },
+      "name": "two loose json files"
+    }
+  ],
+  "fn": "archive_read_plan"
+}

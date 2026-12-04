@@ -86,8 +86,6 @@ class IdleSleepTest {
     fun theSettingTravelsInCommonSettingsAndAnOldBackupKeepsThisDevicesValue() {
         val c = AppPrefs(idleSleepMin = 15).toCommonSettings()
         assertEquals(15u, c.idleSleepMin)
-        // Retired, but still written for older readers of a backup.
-        assertTrue(c.suppressDe1Sleep)
         assertEquals(15, AppPrefs(idleSleepMin = 30).withCommonSettings(c).idleSleepMin)
         val old = c.copy(idleSleepMin = null)
         assertEquals(120, AppPrefs(idleSleepMin = 120).withCommonSettings(old).idleSleepMin)

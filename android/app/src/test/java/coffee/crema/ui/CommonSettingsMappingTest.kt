@@ -29,7 +29,7 @@ class CommonSettingsMappingTest {
         waterLevelUnit = "percent", waterWarnMl = 200f, waterRefillPointMm = 10f, usbChargingMode = "smart",
         chartChannels = listOf("flow", "resistance"), keepScreenOnBrew = true, brewCueSound = true, brewCueHaptics = false,
         showDebugPanel = true, defaultDoseG = 20f, defaultRatio = 2.5f, defaultBrewTempC = 94f, defaultPreinfuseS = 5f,
-        grinderModel = "Niche", baristaName = "Ana", suppressDe1Sleep = true, idleSleepMin = 60u,
+        grinderModel = "Niche", baristaName = "Ana", idleSleepMin = 60u,
         qcSteamTimeS = 30f, qcSteamFlowMlS = 1.6f, qcSteamTempC = 150f, qcHotWaterTempC = 85f, qcHotWaterVolumeMl = 200f,
         qcHotWaterMode = HotWaterMode.Time, qcHotWaterTimeS = 45f, qcHotWaterTimeNoLimit = true, qcHotWaterRatio = 2.5f,
         qcFlushTimeS = 6f, qcFlushTempC = 93f, grindAutoSave = true, grinderInDevices = true, flowEstimateStop = true,
@@ -56,7 +56,6 @@ class CommonSettingsMappingTest {
         val nd = json.encodeToJsonElement(CommonSettings.serializer(), nonDefault).jsonObject
         val d = json.encodeToJsonElement(CommonSettings.serializer(), CommonDefaults.common).jsonObject
         val same = CommonSettings.serializer().descriptor.elementNames
-            .filter { it != "suppressDe1Sleep" } // retired, always written true
             .filter { nd[it] == d[it] }
         assertEquals(emptyList(), same, "set these to a non-default value above")
     }
