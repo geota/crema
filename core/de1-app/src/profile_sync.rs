@@ -350,11 +350,16 @@ impl CremaCore {
         settle: bool,
     ) -> CoreOutput {
         self.clock = self.clock.max(now);
-        self.adopt_desired_profile(profile, qc);
+        let mut out = CoreOutput::default();
+        // This cup (#659): another profile ends it, a maintenance one sets it
+        // aside; its changes go over the shell's Quick Controls.
+        self.shell_qc = *qc;
+        self.cup_profile_picked(profile, &mut out);
+        let qc = self.cup_qc(profile);
+        self.adopt_desired_profile(profile, &qc);
         if !settle {
             self.profile_sync.settle_now();
         }
-        let mut out = CoreOutput::default();
         // A scale that computes the ratio itself takes the new dose at once.
         self.push_scale_dose(&mut out);
         // The packet's group target follows the profile (F5.3); it goes

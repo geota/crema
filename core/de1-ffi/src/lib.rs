@@ -476,6 +476,29 @@ pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
 /// # Errors
 ///
 /// Returns a [`CremaError`] on malformed input.
+/// The next cup's shot values with their sources (#659, `resolve_cup`): a
+/// `CupInputs` JSON in, a `ResolvedCup` JSON out.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn resolve_cup_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::resolve_cup_json(&input_json).map_err(CremaError::from)
+}
+
+/// This cup's state machine over a list of events (#659): a `CupEndInput`
+/// JSON in, a `CupEndOutput` JSON out. The shared conformance suite replays
+/// it; the core runs the same rule on its own events.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn cup_end_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::cup_end_json(&input_json).map_err(CremaError::from)
+}
+
 #[uniffi::export]
 pub fn import_beverage_type_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::import_beverage_type_json(&input_json).map_err(CremaError::from)
@@ -4665,6 +4688,68 @@ impl CremaBridge {
     /// nothing is stored); an unparsable blob loads empty.
     pub fn load_warmup_model_json(&self, json: Option<String>) {
         self.core().load_warmup_model_json(json.as_deref());
+    }
+
+    /// Set (`Some`) or clear (`None`, ↺) one of this cup's values (#659):
+    /// `field` is `"dose"`, `"yield"`, `"ratio"`, `"brewTemp"` or `"preinf"`.
+    /// One value at a time, normalised against the desired profile; the
+    /// desired profile and the stop targets follow. Returns a `CoreOutput`
+    /// JSON (`CupChanged`, `CupEnded` on ↺ of the last value, an upload).
+    pub fn set_cup_value(&self, field: String, value: Option<f32>, now_ms: u64) -> String {
+        let out = self.core().set_cup_value_json(&field, value, now_ms);
+        self.emit(out)
+    }
+
+    /// The dose scale weighed `g` grams for this cup (#664 calls it).
+    /// Returns a `CoreOutput` JSON.
+    pub fn set_cup_dose_reading(&self, g: f32, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .set_cup_dose_reading(g, std::time::Duration::from_millis(now_ms));
+        self.emit(out)
+    }
+
+    /// Reset all of this cup's changes (`CupEnded`, reason `reset`).
+    /// Returns a `CoreOutput` JSON.
+    pub fn reset_cup(&self, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .reset_cup(std::time::Duration::from_millis(now_ms));
+        self.emit(out)
+    }
+
+    /// Save wrote this cup's changes: end the cup (`CupEnded`, reason
+    /// `saved`). Call after the write. Returns a `CoreOutput` JSON.
+    pub fn cup_saved(&self, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .cup_saved(std::time::Duration::from_millis(now_ms));
+        self.emit(out)
+    }
+
+    /// Restore the set the last `CupEnded` cleared. Returns a `CoreOutput`
+    /// JSON.
+    pub fn undo_cup_end(&self, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .undo_cup_end(std::time::Duration::from_millis(now_ms));
+        self.emit(out)
+    }
+
+    /// This cup as a JSON `CupState`, saved on each `CupChanged` (persisted
+    /// until the cup ends).
+    pub fn cup_json(&self) -> String {
+        self.core().cup_json()
+    }
+
+    /// Seed this cup from its persisted blob (`None` when nothing is
+    /// stored); an unparsable blob starts an empty cup. Returns a
+    /// `CoreOutput` JSON (the desired profile follows).
+    pub fn load_cup_json(&self, json: Option<String>, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .load_cup_json(json.as_deref(), std::time::Duration::from_millis(now_ms));
+        self.emit(out)
     }
 
     /// The time to ready last emitted, as a JSON `TimeToReadyView`: what a

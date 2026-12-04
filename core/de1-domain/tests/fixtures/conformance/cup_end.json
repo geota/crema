@@ -1,0 +1,665 @@
+{
+  "fn": "cup_end",
+  "cases": [
+    {
+      "name": "switching profiles mid-dial-in: 40 g and 94 °C cleared, the weighed 18.6 g kept, Undo restores",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "weigh",
+            "g": 18.6,
+            "nowMs": 1
+          },
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "adaptive",
+            "nowMs": 2
+          },
+          {
+            "event": "setValue",
+            "field": "brewTemp",
+            "value": 94.0,
+            "profileId": "adaptive",
+            "nowMs": 3
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "blooming",
+            "maintenance": false
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "adaptive",
+            "maintenance": false
+          },
+          {
+            "event": "undo"
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "yield": 40.0,
+            "brewTemp": 94.0
+          },
+          "profileId": "adaptive",
+          "doseReading": {
+            "g": 18.6,
+            "atMs": 1,
+            "spent": false
+          },
+          "changedAtMs": 3
+        },
+        "ended": [
+          {
+            "reason": "profileChanged",
+            "ended": {
+              "yield": 40.0,
+              "brewTemp": 94.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "espresso to filter and back: the 1:2.2 never reaches the filter shot",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "ratio",
+            "value": 2.2,
+            "profileId": "adaptive",
+            "nowMs": 1
+          },
+          {
+            "event": "weigh",
+            "g": 18.4,
+            "nowMs": 2
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "filter",
+            "maintenance": false
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "shotCompleted",
+            "disposition": "Record",
+            "profileId": "filter",
+            "maintenance": false
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "adaptive",
+            "maintenance": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {},
+          "doseReading": {
+            "g": 18.4,
+            "atMs": 2,
+            "spent": true
+          }
+        },
+        "ended": [
+          {
+            "reason": "profileChanged",
+            "ended": {
+              "ratio": 2.2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a cleaning profile between cups sets the cup aside; back on the drink profile it is there",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "ratio",
+            "value": 2.3,
+            "profileId": "flat-white",
+            "nowMs": 1
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "clean",
+            "maintenance": true
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "shotCompleted",
+            "disposition": "SkipCleaning",
+            "profileId": "clean",
+            "maintenance": true
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "flat-white",
+            "maintenance": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "ratio": 2.3
+          },
+          "profileId": "flat-white",
+          "changedAtMs": 1
+        },
+        "ended": []
+      }
+    },
+    {
+      "name": "a calibrate run kept as a shot doesn't end the cup either",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "cal",
+            "maintenance": true
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "shotCompleted",
+            "disposition": "Record",
+            "profileId": "cal",
+            "maintenance": true
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "a",
+            "maintenance": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "yield": 40.0
+          },
+          "profileId": "a",
+          "changedAtMs": 1
+        },
+        "ended": []
+      }
+    },
+    {
+      "name": "another drink profile after cleaning ends the cup",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "clean",
+            "maintenance": true
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "b",
+            "maintenance": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {},
+          "lastEnded": {
+            "changes": {
+              "yield": 40.0
+            },
+            "profileId": "a",
+            "changedAtMs": 1
+          }
+        },
+        "ended": [
+          {
+            "reason": "profileChanged",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a kept shot ends the cup and spends the reading",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "weigh",
+            "g": 18.0,
+            "nowMs": 2
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "shotCompleted",
+            "disposition": "Record",
+            "profileId": "a",
+            "maintenance": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {},
+          "doseReading": {
+            "g": 18.0,
+            "atMs": 2,
+            "spent": true
+          },
+          "lastEnded": {
+            "changes": {
+              "yield": 40.0
+            },
+            "profileId": "a",
+            "changedAtMs": 1
+          }
+        },
+        "ended": [
+          {
+            "reason": "done",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an aborted shot keeps the cup and the reading",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "weigh",
+            "g": 18.0,
+            "nowMs": 2
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "shotCompleted",
+            "disposition": "DiscardAborted",
+            "profileId": "a",
+            "maintenance": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "yield": 40.0
+          },
+          "profileId": "a",
+          "doseReading": {
+            "g": 18.0,
+            "atMs": 2,
+            "spent": false
+          },
+          "changedAtMs": 1
+        },
+        "ended": []
+      }
+    },
+    {
+      "name": "Save ends the cup",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "saved"
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {},
+          "lastEnded": {
+            "changes": {
+              "yield": 40.0
+            },
+            "profileId": "a",
+            "changedAtMs": 1
+          }
+        },
+        "ended": [
+          {
+            "reason": "saved",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Reset ends the cup, and a shot start closes the Undo window",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "reset"
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "undo"
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {}
+        },
+        "ended": [
+          {
+            "reason": "reset",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "↺ on the last value is a Reset",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": null,
+            "profileId": "a",
+            "nowMs": 2
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {},
+          "lastEnded": {
+            "changes": {
+              "yield": 40.0
+            },
+            "profileId": "a",
+            "changedAtMs": 1
+          }
+        },
+        "ended": [
+          {
+            "reason": "reset",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "↺ on one of two values ends nothing",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "setValue",
+            "field": "brewTemp",
+            "value": 94.0,
+            "profileId": "a",
+            "nowMs": 2
+          },
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": null,
+            "profileId": "a",
+            "nowMs": 3
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "brewTemp": 94.0
+          },
+          "profileId": "a",
+          "changedAtMs": 3
+        },
+        "ended": []
+      }
+    },
+    {
+      "name": "a pick of the same profile (a bag pick that keeps it) keeps the cup",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "a",
+            "maintenance": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "yield": 40.0
+          },
+          "profileId": "a",
+          "changedAtMs": 1
+        },
+        "ended": []
+      }
+    },
+    {
+      "name": "no profile picked changes nothing",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "profilePicked",
+            "profileId": null,
+            "maintenance": false
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "yield": 40.0
+          },
+          "profileId": "a",
+          "changedAtMs": 1
+        },
+        "ended": []
+      }
+    },
+    {
+      "name": "a dial-in plan survives its own pick",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "profilePicked",
+            "profileId": "b",
+            "maintenance": false
+          },
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 33.0,
+            "profileId": "b",
+            "nowMs": 2
+          },
+          {
+            "event": "setValue",
+            "field": "dose",
+            "value": 17.0,
+            "profileId": "b",
+            "nowMs": 3
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "dose": 17.0,
+            "yield": 33.0
+          },
+          "profileId": "b",
+          "doseTypedAtMs": 3,
+          "changedAtMs": 3,
+          "lastEnded": {
+            "changes": {
+              "yield": 40.0
+            },
+            "profileId": "a",
+            "changedAtMs": 1
+          }
+        },
+        "ended": [
+          {
+            "reason": "profileChanged",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a ratio replaces a grams yield, one target at a time",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "setValue",
+            "field": "ratio",
+            "value": 2.5,
+            "profileId": "a",
+            "nowMs": 2
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "ratio": 2.5
+          },
+          "profileId": "a",
+          "changedAtMs": 2
+        },
+        "ended": []
+      }
+    }
+  ]
+}

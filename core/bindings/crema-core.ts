@@ -1062,6 +1062,22 @@ export interface BlankBeanInput {
 	nowMs: number;
 }
 
+/**
+ * The user's brew defaults, passed in from the shell's settings store so a
+ * fresh profile starts from the user's dialled-in numbers. The core has no
+ * settings store, so the shell supplies these to [`blank_profile`].
+ */
+export interface BrewDefaults {
+	/** Default dose, grams. */
+	doseG: number;
+	/** Default yield-to-dose ratio (the x in 1:x). */
+	ratio: number;
+	/** Default brew temperature, °C. */
+	brewTempC: number;
+	/** Default pre-infusion seconds (the first segment's `time`). */
+	preinfusionS: number;
+}
+
 /** A stepper's range: `chips` lie inside `[min, max]`. */
 export interface StepRange {
 	/** Lowest value. */
@@ -3503,6 +3519,25 @@ export type Event =
 	 */
 	| { type: "WarmupModelChanged", content?: undefined }
 	/**
+	 * This cup changed (#659): a value was set or cleared, a reading came,
+	 * the cup ended or an Undo restored it. The shell saves
+	 * [`CremaCore::cup_json`](crate::CremaCore::cup_json) (persisted until
+	 * the cup ends) and reads the next cup again.
+	 */
+	| { type: "CupChanged", content?: undefined }
+	/**
+	 * This cup's one-off changes ended (#659, settings-layering §2.4): a
+	 * kept shot, Save, Reset or a profile change. `ended` is what cleared,
+	 * for the reset line, Save and
+	 * [`CremaCore::undo_cup_end`](crate::CremaCore::undo_cup_end).
+	 */
+	| { type: "CupEnded", content: {
+	/** Why it ended. */
+	reason: CupEndReason;
+	/** The changes it cleared. */
+	ended: CupChanges;
+}}
+	/**
 	 * The resolved hot-water target changed (the dose, the target yield a
 	 * ratio applies to, or whether a scale is operational). The shells
 	 * render the hot-water readout, chips and mode card from it; its wire
@@ -3705,9 +3740,11 @@ export interface CoreOutput {
 }
 
 /**
- * The user's per-shot Quick Controls overrides — absolute values, each
- * optional (absent = the profile's own value). The JSON shape the shells
- * already pass to the fingerprint (`{dose, yield, brewTemp, preinf}`).
+ * This cup's one-off changes (settings-layering §2.3; `BrewOverrides` before
+ * #659): absolute values, each optional (absent = the level below's own
+ * value). They last until the cup ends (`de1-app`'s cup state) and never
+ * edit the saved profile. The JSON shape the shells already pass to the
+ * fingerprint (`{dose, yield, brewTemp, preinf, ratio}`).
  */
 export interface CupChanges {
 	/** Dose, grams. */
@@ -3731,6 +3768,90 @@ export interface CupChanges {
 	 * and a JSON with both keeps the yield ([`normalize_cup_changes`]).
 	 */
 	ratio?: number;
+}
+
+/** Why this cup's changes ended. */
+export enum CupEndReason {
+	/** A kept shot completed. */
+	Done = "done",
+	/** Save wrote them to their owner. */
+	Saved = "saved",
+	/** Reset, or ↺ on the last value. */
+	Reset = "reset",
+	/** The cup's profile changed. */
+	ProfileChanged = "profileChanged",
+}
+
+/** What an end cleared: the reset line names it, and Save and Undo use it. */
+export interface CupEnded {
+	/** Why the cup ended. */
+	reason: CupEndReason;
+	/** The changes it cleared. */
+	ended: CupChanges;
+}
+
+/** A dose scale's reading for this cup (#664 fills it). */
+export interface DoseReading {
+	/** The weighed dose, grams. */
+	g: number;
+	/** When it was weighed, Unix ms: the newer of it and a typed dose wins. */
+	atMs: number;
+	/** Spent by a finished cup: shown as "last weighed", no longer used. */
+	spent?: boolean;
+}
+
+/** What [`resolve_cup`] reads. */
+export interface CupInputs {
+	/**
+	 * This cup's one-off changes (applied only while the cup's profile is
+	 * the active one; the caller passes none when the cup is set aside).
+	 */
+	changes: CupChanges;
+	/**
+	 * When the cup's dose was typed, Unix ms; `None` = unknown, which any
+	 * reading beats.
+	 */
+	doseTypedAtMs?: number;
+	/** The active profile; `None` = no profile (the app defaults apply). */
+	profile: unknown;
+	/** The dose scale's reading, if any. */
+	doseReading?: DoseReading;
+	/** The app defaults (`CommonSettings.default_*`). */
+	defaults: BrewDefaults;
+}
+
+/** An ended set, kept for Undo. */
+export interface EndedCup {
+	/** The changes. */
+	changes: CupChanges;
+	/** The profile they were set on. */
+	profileId?: string;
+	/** When the dose was typed, Unix ms. */
+	doseTypedAtMs?: number;
+	/** When a value last changed, Unix ms. */
+	changedAtMs?: number;
+}
+
+/**
+ * This cup: its one-off changes, the profile they were set on, the dose
+ * reading, and the last ended set.
+ */
+export interface CupState {
+	/** The one-off changes. */
+	changes: CupChanges;
+	/** The profile they were set on; they apply only while it is active. */
+	profileId?: string;
+	/** When the dose was typed, Unix ms: the newer of it and a reading wins. */
+	doseTypedAtMs?: number;
+	/**
+	 * The dose scale's reading (#664). It survives every pick, and a kept
+	 * shot spends it.
+	 */
+	doseReading?: DoseReading;
+	/** When a value last changed, Unix ms (the "Set yesterday" chip, L4-2). */
+	changedAtMs?: number;
+	/** The last ended set, for Undo, until the next end or shot start. */
+	lastEnded?: EndedCup;
 }
 
 /**
@@ -6719,6 +6840,75 @@ export interface ReplayMeta {
 	grind?: string;
 }
 
+/**
+ * Where a resolved value came from (settings-layering §2.1). `Recipe`,
+ * `Bag` and `Machine` are named for the levels the later work adds;
+ * [`resolve_cup`] returns `Cup`, `Profile` or `Default` today.
+ */
+export enum Level {
+	/** This cup's one-off change or reading. */
+	Cup = "cup",
+	/** The armed recipe's step. */
+	Recipe = "recipe",
+	/** The bag (grind and grinder settings only). */
+	Bag = "bag",
+	/** The active profile. */
+	Profile = "profile",
+	/** The machine settings (steam, water, flush). */
+	Machine = "machine",
+	/** The app defaults (Settings › Brew defaults). */
+	Default = "default",
+}
+
+/** What a value's source line adds (settings-layering §4.1). */
+export enum SourceNote {
+	/** A scale reading ("weighed on Lunar"). */
+	Weighed = "weighed",
+	/** Computed from other values ("= 1:2 × 18.3"). */
+	Derived = "derived",
+	/**
+	 * A reading spent by a finished cup ("last weighed 18.2 g"): it no
+	 * longer wins.
+	 */
+	Used = "used",
+	/** A reading too old to use (the readings window, #664). */
+	Stale = "stale",
+}
+
+/** A resolved value with its level and note. */
+export interface Sourced<T> {
+	/** The value. */
+	value: T;
+	/** The level it came from. */
+	from: Level;
+	/** What its source line adds, if anything. */
+	note?: SourceNote;
+}
+
+/** The yield one level holds: grams, or a ratio (the `x` of 1:x). */
+export type YieldTarget = 
+	| { mode: "grams", value: number }
+	| { mode: "ratio", value: number };
+
+/** Every shot value of the next cup, each with its source. */
+export interface ResolvedCup {
+	/** Dose, grams. */
+	dose: Sourced<number>;
+	/** Yield target, grams: what the shot stops at. */
+	yieldG: Sourced<number>;
+	/**
+	 * The yield as the winning level stores it, grams or ratio (the
+	 * `g | 1:x` toggle's state).
+	 */
+	yieldTarget: YieldTarget;
+	/** Brew temperature, °C (the profile's anchor, or this cup's). */
+	brewTemp: Sourced<number>;
+	/** Pre-infusion, seconds. */
+	preinf: Sourced<number>;
+	/** A spent reading's grams, for "last weighed 18.2 g". */
+	lastWeighedG?: number;
+}
+
 /** What the user chose in the report. */
 export interface RestoreOpts {
 	/** Bring back shots deleted here that the backup has. */
@@ -8785,6 +8975,20 @@ export enum Compare {
 	Under = "under",
 }
 
+/** One value of this cup. */
+export enum CupField {
+	/** Dose, grams. */
+	Dose = "dose",
+	/** Yield, grams (clears a ratio). */
+	Yield = "yield",
+	/** Yield as a ratio (clears a grams yield). */
+	Ratio = "ratio",
+	/** Brew temperature, °C. */
+	BrewTemp = "brewTemp",
+	/** Pre-infusion, seconds. */
+	Preinf = "preinf",
+}
+
 /** The `applog_upload` reply, classified as the plugin does (`:291-307`). */
 export type DecentAppLogReply = 
 	/** 2xx: the server took it. */
@@ -10173,9 +10377,4 @@ export enum YieldMode {
 	/** Dose × ratio: it follows the dose. */
 	Ratio = "ratio",
 }
-
-/** The yield one level holds: grams, or a ratio (the `x` of 1:x). */
-export type YieldTarget = 
-	| { mode: "grams", value: number }
-	| { mode: "ratio", value: number };
 

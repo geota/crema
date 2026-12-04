@@ -3,8 +3,8 @@
 use de1_app::{Command, CoreOutput, CremaCore, Event, Source, WriteTarget};
 use de1_domain::session::ActiveMode;
 use de1_domain::{
-    BrewDefaults, CupChanges, ConnectSweepSettings, CremaProfile, FlowAlgorithm, FlowEstimator,
-    StopReason,
+    BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, CupField, CupInputs,
+    FlowAlgorithm, FlowEstimator, ShotDisposition, StopReason,
 };
 use de1_protocol::{MachineState, ShotSample, ShotSettings, SubState, requested_state};
 use std::time::Duration;
@@ -35,9 +35,6 @@ const WEIGHT_TOLERANCE_G: f32 = 6.0;
 /// dialled).
 const PROFILE_DOSE_G: f32 = 18.0;
 
-/// The top of the Quick Controls yield range a ratio target is held under,
-/// grams (30 g × 1:5; the clamp is an open owner question, #658).
-const RATIO_TOP_G: f32 = 150.0;
 /// The reply to the machine-model read, from the capture: a DE1 model 2.
 const MODEL_READ: [u8; 20] = [
     0x04, 0x80, 0x00, 0x0C, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -193,6 +190,9 @@ pub struct Coverage {
     pub ratio_weight_stops: u32,
     /// Doses typed while an espresso was open (#658: its stop stays).
     pub mid_shot_doses: u32,
+    /// Cups with dials ended by a kept shot (#659): the next shot's target
+    /// is the profile's own.
+    pub cups_ended: u32,
     /// Tares.
     pub tares: u32,
     /// `ScaleStale`.
@@ -298,6 +298,11 @@ pub struct World {
     profile_ratio: Option<f32>,
     /// A dialled dose.
     dose_g: Option<f32>,
+    /// Whether the profile has been made the desired one yet: the core's cup
+    /// set before it is on "no profile", and the first profile ends it.
+    profile_sent: bool,
+    /// Whether the oracle's cup was set on the profile (after it was sent).
+    cup_on_profile: bool,
     /// The dose the open espresso started with: the oracle's own copy of the
     /// core's lock. 0 for no usable dose.
     dose_lock: Option<f32>,
@@ -470,6 +475,8 @@ impl World {
             dial_ratio: None,
             profile_ratio: None,
             dose_g: None,
+            profile_sent: false,
+            cup_on_profile: false,
             dose_lock: None,
             volume_limit_ml: None,
             max_time_s: None,
@@ -544,10 +551,18 @@ impl World {
         // The yield, the dial and the volume limit are the desired profile's
         // (`DESIGN.md` §3.10), as a shell sets it on every change.
         let (profile, qc) = self.desired();
+        // A cup set before any profile was on none: the first profile is a
+        // profile change, which ends it (#659).
+        if !self.cup_on_profile {
+            self.set_oracle_cup(CupChanges::default());
+        }
+        self.profile_sent = true;
+        self.cup_on_profile = true;
         let out =
             self.core
                 .set_desired_profile(Some(&profile), &qc, Duration::from_millis(self.now));
         self.ingest(out, Who::User);
+        self.normalize_oracle_cup();
     }
 
     /// The profile on screen and its Quick Controls: one library profile,
@@ -567,13 +582,47 @@ impl World {
             max_total_volume_ml: self.volume_limit_ml.map_or(0, |ml| ml as u16),
             ..de1_domain::blank_profile(&BrewDefaults::default())
         };
-        let qc = CupChanges {
+        // The dials are this cup's (#659), in the core: the shell passes no
+        // Quick Controls of its own.
+        (profile, CupChanges::default())
+    }
+
+    /// The oracle's own copy of this cup: the dials.
+    fn oracle_cup(&self) -> CupChanges {
+        CupChanges {
             yield_g: self.dial_g,
             ratio: self.dial_ratio,
             dose: self.dose_g,
             ..CupChanges::default()
-        };
-        (profile, qc)
+        }
+    }
+
+    fn set_oracle_cup(&mut self, cup: CupChanges) {
+        self.dial_g = cup.yield_g;
+        self.dial_ratio = cup.ratio;
+        self.dose_g = cup.dose;
+    }
+
+    /// The oracle's cup normalised against the profile now, as the core keeps
+    /// its own (#659: a change equal to the profile's own is no change, and an
+    /// edit of the profile re-normalises it).
+    fn normalize_oracle_cup(&mut self) {
+        let cup = self.oracle_cup();
+        if !cup.is_empty() {
+            let (profile, _) = self.desired();
+            self.set_oracle_cup(de1_domain::normalize_cup_changes(&profile, &cup));
+        }
+    }
+
+    /// Set one of this cup's values in the core, as a shell's Quick Controls
+    /// do (#659).
+    fn set_cup(&mut self, field: CupField, value: Option<f32>) {
+        let out = self
+            .core
+            .set_cup_value(field, value, Duration::from_millis(self.now));
+        self.ingest(out, Who::User);
+        self.cup_on_profile = self.profile_sent;
+        self.normalize_oracle_cup();
     }
 
     /// The dose a shot starting now would take: the dial's when it is one (a
@@ -631,27 +680,27 @@ impl World {
         (self.samples_heard, self.weights_heard)
     }
 
-    /// The stop target in grams, worked out apart from the core: a dialled
-    /// yield; else a dialled ratio, else the profile's own (a ratio in ratio
-    /// mode, else its grams). A ratio is the dose × ratio, up to the 150 g top
-    /// of the Quick Controls range, at the dose the open espresso started with
-    /// (else the dose now); with no usable dose, the profile's grams (#658).
-    /// The comparison's 6 g tolerance covers the core's rounding.
+    /// The stop target in grams: the resolved cup's yield (#659,
+    /// `de1_domain::resolve_cup`) over the oracle's own copy of this cup and
+    /// profile, which it ends on a kept shot itself. A ratio resolves at the
+    /// dose the open espresso started with (else the dose now); with no
+    /// usable dose, the profile's grams (#658). 0 is no target. The
+    /// comparison's 6 g tolerance covers the scale's rounding.
     fn weight_target(&self) -> Option<f32> {
-        let ratio = match (self.dial_g, self.dial_ratio, self.profile_ratio) {
-            (Some(g), _, _) => return Some(g).filter(|g| *g > 0.0),
-            (None, Some(r), _) | (None, None, Some(r)) => r,
-            (None, None, None) => return self.profile_target_g.filter(|g| *g > 0.0),
-        };
         let dose = match self.open_mode {
             Some(ActiveMode::Espresso) => self.dose_lock.unwrap_or_else(|| self.dose_now()),
             _ => self.dose_now(),
         };
-        if dose > 0.0 && ratio > 0.0 {
-            Some((dose * ratio).min(RATIO_TOP_G))
-        } else {
-            self.profile_target_g.filter(|g| *g > 0.0)
-        }
+        let (profile, _) = self.desired();
+        let cup = de1_domain::resolve_cup(&CupInputs {
+            changes: CupChanges {
+                dose: Some(dose).filter(|d| *d > 0.0),
+                ..self.oracle_cup()
+            },
+            profile: Some(profile),
+            ..CupInputs::default()
+        });
+        Some(cup.yield_g.value).filter(|g| g.is_finite() && *g > 0.0)
     }
 
     /// Run one op.
@@ -686,21 +735,19 @@ impl World {
             }
             Op::Dial(g) => {
                 // A changed target ends the session's honesty (I22), as before.
-                self.honest &= g == self.dial_g && (g.is_none() || self.dial_ratio.is_none());
+                self.honest &= g == self.dial_g && self.dial_ratio.is_none();
+                // One yield target at a time (`set_yield_override`): setting
+                // or clearing the yield clears a ratio, as this cup's ↺ on
+                // the yield does (#659).
                 self.dial_g = g;
-                // One yield target at a time (`set_yield_override`).
-                if g.is_some() {
-                    self.dial_ratio = None;
-                }
-                self.apply_targets();
+                self.dial_ratio = None;
+                self.set_cup(CupField::Yield, g);
             }
             Op::DialRatio(r) => {
-                self.honest &= r == self.dial_ratio && (r.is_none() || self.dial_g.is_none());
+                self.honest &= r == self.dial_ratio && self.dial_g.is_none();
                 self.dial_ratio = r;
-                if r.is_some() {
-                    self.dial_g = None;
-                }
-                self.apply_targets();
+                self.dial_g = None;
+                self.set_cup(CupField::Ratio, r);
             }
             Op::SetProfileRatio(r) => {
                 self.honest &= r == self.profile_ratio;
@@ -715,7 +762,7 @@ impl World {
                 // its start, and so did the oracle), so the session stays
                 // honest: I22 and I13 both judge it against the locked target.
                 self.dose_g = g;
-                self.apply_targets();
+                self.set_cup(CupField::Dose, g);
             }
             Op::SetVolumeLimit(ml) => {
                 self.limit_free &= ml.is_none();
@@ -792,10 +839,17 @@ impl World {
             }
             Op::Attach => {
                 self.honest = false;
+                // This cup is persisted until it ends (#659): a shell seeds
+                // the new core with it, as after a reload.
+                let cup = self.core.cup_json();
                 self.core = CremaCore::new();
                 self.core_has_scale = false;
                 self.core.set_read_only(self.read_only);
                 self.core.set_start_settings(self.pre_flush, false, false);
+                let out = self
+                    .core
+                    .load_cup_json(Some(&cup), Duration::from_millis(self.now));
+                self.ingest(out, Who::User);
                 self.apply_targets();
                 self.reported = None;
                 self.heard = None;
@@ -1710,6 +1764,22 @@ impl World {
     fn watch_event(&mut self, event: &Event) {
         match event {
             Event::ShotStarted => self.coverage.shots += 1,
+            Event::ShotCompleted {
+                disposition: ShotDisposition::Record,
+                ..
+            } => {
+                // A kept shot ends this cup (#659): the next shot runs the
+                // profile's own targets. A completion flushed by a new
+                // espresso's start lands after the oracle opened it, so the
+                // new shot's dose is the one after the end, as the core's.
+                if !self.oracle_cup().is_empty() {
+                    self.coverage.cups_ended += 1;
+                }
+                self.set_oracle_cup(CupChanges::default());
+                if self.open_mode == Some(ActiveMode::Espresso) {
+                    self.dose_lock = Some(self.dose_now());
+                }
+            }
             Event::WaterSessionStarted { .. } => self.coverage.water += 1,
             Event::SteamSessionStarted => self.coverage.steam += 1,
             Event::WakeAt { at_ms } => {

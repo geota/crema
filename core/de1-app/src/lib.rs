@@ -16,6 +16,9 @@ mod auto_stop_tests;
 mod bookoo_tare_tests;
 pub mod calibration_guard;
 mod capture;
+mod cup;
+#[cfg(test)]
+mod cup_tests;
 mod cup_trust;
 pub mod de1_uuids;
 #[cfg(test)]
@@ -788,6 +791,15 @@ pub struct CremaCore {
     /// (persistent, like `saw_model`; survives [`reset`](Self::reset)). See
     /// [`warmup`].
     warmup: warmup::WarmupTracker,
+    /// This cup (#659): its one-off changes, their profile, the dose reading
+    /// and the last ended set. See [`cup`].
+    cup: de1_domain::CupState,
+    /// The Quick Controls the shell last passed with the desired profile;
+    /// this cup's changes go over them ([`CremaCore::cup_qc`]).
+    shell_qc: CupChanges,
+    /// The profile the running shot started on (its id, and whether it is a
+    /// maintenance one), for this cup's end at `ShotCompleted`.
+    shot_cup: Option<(Option<String>, bool)>,
     /// Latched when the untared-cup guard gives up on a virtual zero (see
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
@@ -1377,6 +1389,9 @@ impl CremaCore {
             saw_model: SawLearningModel::default(),
             flow_cal: flow_calibration::FlowCal::default(),
             warmup: warmup::WarmupTracker::default(),
+            cup: de1_domain::CupState::default(),
+            shell_qc: CupChanges::default(),
+            shot_cup: None,
             untared_cup_tripped: false,
             saw_zero_offset_g: 0.0,
             untared_settle: None,
@@ -6703,6 +6718,9 @@ impl CremaCore {
             .take()
             .map(|e| e.cup_g())
             .filter(|_| peak_weight.is_none() && final_weight.is_none() && !began_unseen);
+        // Classified here so both shells act on the same rule (previously
+        // each re-implemented the aborted thresholds + cleaning-profile lookup).
+        let disposition = shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type);
         out.events.push(Event::ShotCompleted {
             duration: duration_ms,
             sample_count,
@@ -6711,9 +6729,7 @@ impl CremaCore {
             peak_weight,
             final_weight,
             estimated_weight,
-            // Classified here so both shells act on the same rule (previously
-            // each re-implemented the aborted thresholds + cleaning-profile lookup).
-            disposition: shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type),
+            disposition,
             ended_without_triggering_stop,
         });
         // Flow calibration (#673): the multiplier the shot ran with, and its
@@ -6767,6 +6783,9 @@ impl CremaCore {
         // The shot is recorded, its disposition decided on its own beverage
         // type: what was set while it ran applies now.
         self.release_held_activation();
+        // This cup (#659): a kept shot on the cup's profile ends it, after
+        // its ShotCompleted, so the next shot runs the level below.
+        self.cup_shot_completed(disposition, now, out);
     }
 
     /// Lock a deferred completion once the post-stop drip has settled — the
@@ -6836,6 +6855,9 @@ impl CremaCore {
                     self.finalize_shot_completed(settle, now, out);
                 }
                 self.shot_started = Some(now);
+                // This cup (#659): the profile this shot runs decides whether
+                // its completion ends the cup; the Undo window closes.
+                self.cup_shot_started();
                 // This shot's dose (#658): a ratio yield's stop target follows
                 // it, and a dose change during the shot doesn't move it.
                 // No usable dose locks "none" (0): the ratio stops at the

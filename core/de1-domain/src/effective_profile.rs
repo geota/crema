@@ -52,9 +52,11 @@ pub const STEP_FLOOR_C: f32 = 1.0;
 /// ([`preinfusion_dial`]).
 pub const PREINFUSION_DIAL_MAX_S: f32 = 30.0;
 
-/// The user's per-shot Quick Controls overrides — absolute values, each
-/// optional (absent = the profile's own value). The JSON shape the shells
-/// already pass to the fingerprint (`{dose, yield, brewTemp, preinf}`).
+/// This cup's one-off changes (settings-layering §2.3; `BrewOverrides` before
+/// #659): absolute values, each optional (absent = the level below's own
+/// value). They last until the cup ends (`de1-app`'s cup state) and never
+/// edit the saved profile. The JSON shape the shells already pass to the
+/// fingerprint (`{dose, yield, brewTemp, preinf, ratio}`).
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]

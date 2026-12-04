@@ -380,7 +380,9 @@ impl CremaCore {
                 output: self.gate_read_only(out),
             };
         }
-        if self.stops_on_weight(profile, qc) && !self.scale_link().is_fresh() {
+        // This cup's changes go over the start's Quick Controls (#659).
+        let merged = self.cup_qc_over(Some(profile), qc);
+        if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
             out.events.push(Event::StartNotice {
                 notice: self.no_scale_check().into(),
             });

@@ -417,6 +417,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.started += c.started;
         total.ratio_weight_stops += c.ratio_weight_stops;
         total.mid_shot_doses += c.mid_shot_doses;
+        total.cups_ended += c.cups_ended;
     }
     println!("{total:#?}");
     for (name, count) in [
@@ -444,6 +445,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("started", total.started),
         ("ratio weight stops", total.ratio_weight_stops),
         ("mid-shot doses", total.mid_shot_doses),
+        ("cups ended by a kept shot", total.cups_ended),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
     }

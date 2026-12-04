@@ -75,6 +75,7 @@ pub mod brand;
 pub mod brew;
 pub mod brew_builtin;
 pub mod brew_custom;
+pub mod brew_layers;
 pub mod brew_selection;
 pub mod brew_session;
 pub mod builtin;
@@ -86,6 +87,7 @@ pub mod confirm;
 pub mod connect_sweep;
 pub mod crema_jsonl;
 pub mod crema_profile;
+pub mod cup_end;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
@@ -280,6 +282,10 @@ pub use brew_custom::{
     custom_method_preset, is_custom_method_id, resolve_brew_method_preset,
     validate_custom_method_label, validate_custom_method_label_json,
 };
+pub use brew_layers::{
+    CupInputs, DoseReading, Level, ResolvedCup, SourceNote, Sourced, cup_dose, resolve_cup,
+    resolve_cup_json,
+};
 pub use brew_selection::{
     BrewMode, BrewPickInput, BrewPickLock, BrewPickLockInput, BrewPickLockReason, BrewSelection,
     BrewSelectionInput, BrewSelectionKind, BrewSelectionView, HubProfileInput, LOCK_NOTE_BREW,
@@ -318,6 +324,10 @@ pub use crema_profile::{
     blank_profile, builtin_crema_profiles_json, crema_profile_from_wire_json,
     crema_profile_to_wire_json, default_brew_defaults_json, default_segments,
     default_segments_json, from_wire, to_wire,
+};
+pub use cup_end::{
+    CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField, CupState, EndedCup,
+    cup_end_json,
 };
 pub use decent_applog::{
     APPLOG_UPLOAD_PATH, DecentAppLogBody, DecentAppLogInput, DecentAppLogReply, decent_applog_body,

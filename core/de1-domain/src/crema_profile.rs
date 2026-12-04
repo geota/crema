@@ -295,7 +295,8 @@ where
 /// The user's brew defaults, passed in from the shell's settings store so a
 /// fresh profile starts from the user's dialled-in numbers. The core has no
 /// settings store, so the shell supplies these to [`blank_profile`].
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[typeshare::typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrewDefaults {
     /// Default dose, grams.

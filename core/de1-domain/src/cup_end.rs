@@ -1,0 +1,520 @@
+//! When this cup's one-off changes end (settings-layering §2.4, O3, #659):
+//! the pure state machine `de1-app`'s cup state runs, and the shared
+//! conformance suite replays ([`cup_end_json`]).
+//!
+//! A one-off is about this cup on this profile. The cup **ends** (its changes
+//! cleared, a [`CupEnded`] returned for the reset line, Save and Undo) on:
+//! - a kept shot: `ShotCompleted` with disposition `Record` ([`CupEndReason::Done`]),
+//!   which also spends the dose reading;
+//! - Save, after the write ([`CupEndReason::Saved`]);
+//! - Reset, or ↺ on the last value ([`CupEndReason::Reset`]);
+//! - a change of the cup's profile ([`CupEndReason::ProfileChanged`]).
+//!
+//! The cup **stays** on an aborted or skipped shot, a bag or grinder pick that
+//! keeps the profile (the shell sends no profile pick then), the DE1 going to
+//! sleep (O3: nothing here hears it), and a reload (the state is persisted).
+//! A **maintenance profile** (`Cleaning`, `Calibrate`) sets the cup aside: its
+//! run applies none of the changes and clears none, and they come back when
+//! the cup's profile returns. Another drink profile picked instead is a
+//! profile change.
+//!
+//! A dial-in plan is a profile pick followed by setting this cup from the
+//! shot, so the pick's end never clears the dial-in values.
+//!
+//! The last ended set is kept for [`CupEvent::Undo`] until the next end or the
+//! next shot start.
+
+use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
+
+use crate::brew_layers::DoseReading;
+use crate::effective_profile::{CupChanges, set_ratio_override, set_yield_override};
+use crate::shot::ShotDisposition;
+
+/// One value of this cup.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CupField {
+    /// Dose, grams.
+    Dose,
+    /// Yield, grams (clears a ratio).
+    Yield,
+    /// Yield as a ratio (clears a grams yield).
+    Ratio,
+    /// Brew temperature, °C.
+    BrewTemp,
+    /// Pre-infusion, seconds.
+    Preinf,
+}
+
+/// Why this cup's changes ended.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CupEndReason {
+    /// A kept shot completed.
+    Done,
+    /// Save wrote them to their owner.
+    Saved,
+    /// Reset, or ↺ on the last value.
+    Reset,
+    /// The cup's profile changed.
+    ProfileChanged,
+}
+
+/// What an end cleared: the reset line names it, and Save and Undo use it.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupEnded {
+    /// Why the cup ended.
+    pub reason: CupEndReason,
+    /// The changes it cleared.
+    pub ended: CupChanges,
+}
+
+/// An ended set, kept for Undo.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EndedCup {
+    /// The changes.
+    pub changes: CupChanges,
+    /// The profile they were set on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    /// When the dose was typed, Unix ms.
+    #[typeshare(serialized_as = "Option<U64>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dose_typed_at_ms: Option<u64>,
+    /// When a value last changed, Unix ms.
+    #[typeshare(serialized_as = "Option<U64>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_at_ms: Option<u64>,
+}
+
+/// This cup: its one-off changes, the profile they were set on, the dose
+/// reading, and the last ended set.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CupState {
+    /// The one-off changes.
+    pub changes: CupChanges,
+    /// The profile they were set on; they apply only while it is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    /// When the dose was typed, Unix ms: the newer of it and a reading wins.
+    #[typeshare(serialized_as = "Option<U64>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dose_typed_at_ms: Option<u64>,
+    /// The dose scale's reading (#664). It survives every pick, and a kept
+    /// shot spends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dose_reading: Option<DoseReading>,
+    /// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
+    #[typeshare(serialized_as = "Option<U64>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_at_ms: Option<u64>,
+    /// The last ended set, for Undo, until the next end or shot start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_ended: Option<EndedCup>,
+}
+
+/// What happens to this cup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "event",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CupEvent {
+    /// Set (`Some`) or clear (`None`, ↺) one value, on the profile now
+    /// active. Clearing the last value is a Reset.
+    SetValue {
+        /// The value.
+        field: CupField,
+        /// Its new value; `None` clears it.
+        value: Option<f32>,
+        /// The active profile's id.
+        profile_id: Option<String>,
+        /// Now, Unix ms.
+        now_ms: u64,
+    },
+    /// The dose scale weighed `g` grams.
+    Weigh {
+        /// The reading, grams.
+        g: f32,
+        /// Now, Unix ms.
+        now_ms: u64,
+    },
+    /// A profile was picked (a profile pick, a bag pick that loads its
+    /// linked profile, a dial-in plan's pick).
+    ProfilePicked {
+        /// Its id; `None` = no profile, which changes nothing.
+        profile_id: Option<String>,
+        /// A `Cleaning` or `Calibrate` profile: the cup is set aside.
+        maintenance: bool,
+    },
+    /// A shot started: the Undo window closes.
+    ShotStarted,
+    /// A shot completed.
+    ShotCompleted {
+        /// Its disposition: only `Record` is a kept shot.
+        disposition: ShotDisposition,
+        /// The profile it ran.
+        profile_id: Option<String>,
+        /// It ran a maintenance profile.
+        maintenance: bool,
+    },
+    /// Save wrote the changes to their owner.
+    Saved,
+    /// Reset all.
+    Reset,
+    /// Restore the last ended set.
+    Undo,
+}
+
+impl CupState {
+    /// Whether the changes apply on the profile `profile_id`: there are none,
+    /// or they were set on it.
+    #[must_use]
+    pub fn applies_to(&self, profile_id: Option<&str>) -> bool {
+        self.changes.is_empty() || self.profile_id.as_deref() == profile_id
+    }
+
+    /// End the cup for `reason`: keep the set for Undo and clear it. `None`
+    /// when there was nothing to end.
+    fn end(&mut self, reason: CupEndReason) -> Option<CupEnded> {
+        if self.changes.is_empty() {
+            return None;
+        }
+        let ended = self.changes;
+        self.last_ended = Some(EndedCup {
+            changes: ended,
+            profile_id: self.profile_id.take(),
+            dose_typed_at_ms: self.dose_typed_at_ms.take(),
+            changed_at_ms: self.changed_at_ms.take(),
+        });
+        self.changes = CupChanges::default();
+        Some(CupEnded { reason, ended })
+    }
+
+    /// Apply one event; the end it caused, if any.
+    pub fn apply(&mut self, event: &CupEvent) -> Option<CupEnded> {
+        match event {
+            CupEvent::SetValue {
+                field,
+                value,
+                profile_id,
+                now_ms,
+            } => self.set_value(*field, *value, profile_id.as_deref(), *now_ms),
+            CupEvent::Weigh { g, now_ms } => {
+                if g.is_finite() && *g > 0.0 {
+                    self.dose_reading = Some(DoseReading {
+                        g: *g,
+                        at_ms: *now_ms,
+                        spent: false,
+                    });
+                }
+                None
+            }
+            CupEvent::ProfilePicked {
+                profile_id: Some(id),
+                maintenance,
+            } => {
+                if self.applies_to(Some(id)) || *maintenance {
+                    // The same profile, or a maintenance run: set aside.
+                    None
+                } else {
+                    self.end(CupEndReason::ProfileChanged)
+                }
+            }
+            CupEvent::ProfilePicked {
+                profile_id: None, ..
+            } => None,
+            CupEvent::ShotStarted => {
+                self.last_ended = None;
+                None
+            }
+            CupEvent::ShotCompleted {
+                disposition,
+                profile_id,
+                maintenance,
+            } => {
+                if *disposition != ShotDisposition::Record
+                    || *maintenance
+                    || !self.applies_to(profile_id.as_deref())
+                {
+                    return None;
+                }
+                if let Some(reading) = &mut self.dose_reading {
+                    reading.spent = true;
+                }
+                self.end(CupEndReason::Done)
+            }
+            CupEvent::Saved => self.end(CupEndReason::Saved),
+            CupEvent::Reset => self.end(CupEndReason::Reset),
+            CupEvent::Undo => {
+                if let Some(e) = self.last_ended.take() {
+                    self.changes = e.changes;
+                    self.profile_id = e.profile_id;
+                    self.dose_typed_at_ms = e.dose_typed_at_ms;
+                    self.changed_at_ms = e.changed_at_ms;
+                }
+                None
+            }
+        }
+    }
+
+    fn set_value(
+        &mut self,
+        field: CupField,
+        value: Option<f32>,
+        profile_id: Option<&str>,
+        now_ms: u64,
+    ) -> Option<CupEnded> {
+        // Changes set aside on another profile end before this cup starts.
+        let mut ended = None;
+        if !self.applies_to(profile_id) {
+            ended = self.end(CupEndReason::ProfileChanged);
+        }
+        let value = value.filter(|v| v.is_finite());
+        let before = self.clone();
+        let c = self.changes;
+        self.changes = match field {
+            CupField::Dose => CupChanges { dose: value, ..c },
+            CupField::Yield => set_yield_override(&c, value),
+            CupField::Ratio => set_ratio_override(&c, value),
+            CupField::BrewTemp => CupChanges {
+                brew_temp: value,
+                ..c
+            },
+            CupField::Preinf => CupChanges { preinf: value, ..c },
+        };
+        if field == CupField::Dose {
+            self.dose_typed_at_ms = value.map(|_| now_ms);
+        }
+        if self.changes.is_empty() {
+            if value.is_none() && !before.changes.is_empty() {
+                // ↺ on the last value: a Reset of what was there.
+                *self = before;
+                return self.end(CupEndReason::Reset).or(ended);
+            }
+            self.profile_id = None;
+            self.dose_typed_at_ms = None;
+            self.changed_at_ms = None;
+        } else {
+            self.profile_id = profile_id.map(str::to_owned);
+            self.changed_at_ms = Some(now_ms);
+        }
+        ended
+    }
+}
+
+/// What [`cup_end_json`] reads: a cup and the events that happen to it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CupEndInput {
+    /// The cup before.
+    pub state: CupState,
+    /// The events, in order.
+    pub events: Vec<CupEvent>,
+}
+
+/// What [`cup_end_json`] returns: the cup after, and every end on the way.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupEndOutput {
+    /// The cup after.
+    pub state: CupState,
+    /// The ends, in order.
+    pub ended: Vec<CupEnded>,
+}
+
+/// JSON-bridged [`CupState::apply`] over a list of events: a
+/// [`CupEndInput`] JSON in, a [`CupEndOutput`] JSON out. The shared
+/// conformance suite replays it on every shell.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn cup_end_json(input_json: &str) -> Result<String, String> {
+    let input: CupEndInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let mut state = input.state;
+    let ended = input.events.iter().filter_map(|e| state.apply(e)).collect();
+    serde_json::to_string(&CupEndOutput { state, ended }).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(field: CupField, value: f32, profile: &str, now_ms: u64) -> CupEvent {
+        CupEvent::SetValue {
+            field,
+            value: Some(value),
+            profile_id: Some(profile.to_owned()),
+            now_ms,
+        }
+    }
+
+    fn pick(profile: &str, maintenance: bool) -> CupEvent {
+        CupEvent::ProfilePicked {
+            profile_id: Some(profile.to_owned()),
+            maintenance,
+        }
+    }
+
+    fn completed(disposition: ShotDisposition, profile: &str) -> CupEvent {
+        CupEvent::ShotCompleted {
+            disposition,
+            profile_id: Some(profile.to_owned()),
+            maintenance: false,
+        }
+    }
+
+    fn dialled() -> CupState {
+        let mut cup = CupState::default();
+        cup.apply(&set(CupField::Yield, 40.0, "a", 1));
+        cup.apply(&set(CupField::BrewTemp, 94.0, "a", 2));
+        cup
+    }
+
+    #[test]
+    fn a_kept_shot_ends_the_cup_and_spends_the_reading() {
+        let mut cup = dialled();
+        cup.apply(&CupEvent::Weigh { g: 18.6, now_ms: 3 });
+        let ended = cup.apply(&completed(ShotDisposition::Record, "a")).unwrap();
+        assert_eq!(ended.reason, CupEndReason::Done);
+        assert_eq!(ended.ended.yield_g, Some(40.0));
+        assert!(cup.changes.is_empty());
+        assert!(cup.dose_reading.unwrap().spent);
+    }
+
+    #[test]
+    fn an_aborted_or_skipped_shot_keeps_the_cup() {
+        for d in [
+            ShotDisposition::DiscardAborted,
+            ShotDisposition::SkipCleaning,
+        ] {
+            let mut cup = dialled();
+            cup.apply(&CupEvent::Weigh { g: 18.6, now_ms: 3 });
+            assert_eq!(cup.apply(&completed(d, "a")), None);
+            assert_eq!(cup.changes.yield_g, Some(40.0));
+            assert!(!cup.dose_reading.unwrap().spent);
+        }
+    }
+
+    #[test]
+    fn a_profile_change_ends_the_cup_and_undo_restores_it() {
+        let mut cup = dialled();
+        cup.apply(&CupEvent::Weigh { g: 18.6, now_ms: 3 });
+        let ended = cup.apply(&pick("b", false)).unwrap();
+        assert_eq!(ended.reason, CupEndReason::ProfileChanged);
+        assert!(cup.changes.is_empty());
+        // The weighed dose survives the pick.
+        assert_eq!(cup.dose_reading.unwrap().g, 18.6);
+        cup.apply(&pick("a", false));
+        cup.apply(&CupEvent::Undo);
+        assert_eq!(cup.changes.yield_g, Some(40.0));
+        assert_eq!(cup.profile_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_maintenance_profile_sets_the_cup_aside() {
+        let mut cup = dialled();
+        assert_eq!(cup.apply(&pick("clean", true)), None);
+        assert_eq!(
+            cup.apply(&CupEvent::ShotCompleted {
+                disposition: ShotDisposition::Record,
+                profile_id: Some("clean".to_owned()),
+                maintenance: true,
+            }),
+            None
+        );
+        assert_eq!(cup.apply(&pick("a", false)), None);
+        assert_eq!(cup.changes.yield_g, Some(40.0));
+    }
+
+    #[test]
+    fn another_drink_profile_after_maintenance_ends_the_cup() {
+        let mut cup = dialled();
+        cup.apply(&pick("clean", true));
+        let ended = cup.apply(&pick("b", false)).unwrap();
+        assert_eq!(ended.reason, CupEndReason::ProfileChanged);
+    }
+
+    #[test]
+    fn clearing_the_last_value_is_a_reset() {
+        let mut cup = CupState::default();
+        cup.apply(&set(CupField::Yield, 40.0, "a", 1));
+        let ended = cup
+            .apply(&CupEvent::SetValue {
+                field: CupField::Yield,
+                value: None,
+                profile_id: Some("a".to_owned()),
+                now_ms: 2,
+            })
+            .unwrap();
+        assert_eq!(ended.reason, CupEndReason::Reset);
+        assert_eq!(ended.ended.yield_g, Some(40.0));
+        cup.apply(&CupEvent::Undo);
+        assert_eq!(cup.changes.yield_g, Some(40.0));
+    }
+
+    #[test]
+    fn clearing_one_of_two_values_is_no_end() {
+        let mut cup = dialled();
+        let ended = cup.apply(&CupEvent::SetValue {
+            field: CupField::Yield,
+            value: None,
+            profile_id: Some("a".to_owned()),
+            now_ms: 3,
+        });
+        assert_eq!(ended, None);
+        assert_eq!(cup.changes.brew_temp, Some(94.0));
+    }
+
+    #[test]
+    fn a_dial_in_survives_its_own_pick() {
+        let mut cup = dialled();
+        let ended = cup.apply(&pick("b", false));
+        assert_eq!(ended.unwrap().reason, CupEndReason::ProfileChanged);
+        cup.apply(&set(CupField::Yield, 42.0, "b", 3));
+        assert_eq!(cup.changes.yield_g, Some(42.0));
+        assert_eq!(cup.profile_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn setting_a_value_on_another_profile_ends_the_set_aside_cup() {
+        let mut cup = dialled();
+        cup.apply(&pick("clean", true));
+        let ended = cup.apply(&set(CupField::Yield, 30.0, "clean", 3)).unwrap();
+        assert_eq!(ended.reason, CupEndReason::ProfileChanged);
+        assert_eq!(cup.changes.yield_g, Some(30.0));
+        assert_eq!(cup.changes.brew_temp, None);
+    }
+
+    #[test]
+    fn a_shot_start_closes_the_undo_window() {
+        let mut cup = dialled();
+        cup.apply(&CupEvent::Reset);
+        cup.apply(&CupEvent::ShotStarted);
+        cup.apply(&CupEvent::Undo);
+        assert!(cup.changes.is_empty());
+    }
+
+    #[test]
+    fn the_bridge_replays_events() {
+        let out = cup_end_json(
+            r#"{"events":[
+                {"event":"setValue","field":"yield","value":40,"profileId":"a","nowMs":1},
+                {"event":"saved"}]}"#,
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["ended"][0]["reason"], "saved");
+        assert!(cup_end_json("7").is_err());
+    }
+}
