@@ -1264,11 +1264,13 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13Late, "slow tare @ any", 0),
     known(Invariant::I13Late, "touch mid-pour @ any", 6),
     known(Invariant::I13Late, "touch through the tare @ any", 0),
-    // Not a row: a slow or lost tare, then a stall, then a load set down in
-    // it, inside the step band, is three faults, the §3.5 limit for a load
-    // inside the band and stress-only (X13; #780's review measured 303 such
-    // early stops that main reached the backstop on only by accident). #753
-    // step 2 makes a stall before the gate blind, so they end late then.
+    // Not a row: a slow, late or lost tare, landing from either side of 0,
+    // then a stall, then a load set down in it, inside the step band, is
+    // three faults, the §3.5 limit for a load inside the band and
+    // stress-only (X13; #780's review measured 303, and 288 more from below
+    // 0, such early stops that main reached the backstop on only by
+    // accident). #753 step 2 makes a stall before the gate blind, so they
+    // end late then.
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
     // doesn't take over (`model.proptest-regressions`).
