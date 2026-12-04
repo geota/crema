@@ -105,6 +105,11 @@ fn recorded_session_decodes_to_pinned_event_sequence() {
                 eprintln!("line {}: decode error: {message}", index + 1);
                 decode_errors += 1;
             }
+            // The time to ready (#671) is pinned by `warmup_replay.rs`; its
+            // views follow the estimate's maths, not the decode path.
+            if matches!(event, Event::TimeToReady { .. }) {
+                continue;
+            }
             events.push(event);
         }
     }
