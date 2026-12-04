@@ -1203,6 +1203,15 @@ const KNOWN_FAILURES: &[Known] = &[
     // shot or the next one, whose estimate then counts from the touched
     // shot's weight (#769; `model.proptest-regressions`). Excused only where
     // removing the link faults clears it: a touch alone must hold.
+    // Early, rarely: a slow tare, with the DE1's link down over the shot's
+    // start (on main too). Excused only where removing the link faults
+    // clears it.
+    Known {
+        invariant: Invariant::I13,
+        shape: "slow tare @ any",
+        cause: Cause::De1LinkFaults,
+        ceiling: 0,
+    },
     Known {
         invariant: Invariant::I13,
         shape: "touch mid-pour @ any",
@@ -1245,7 +1254,7 @@ const KNOWN_FAILURES: &[Known] = &[
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
     // volume backstop (#753).
-    known(Invariant::I13Late, "Bookoo tare episode @ any", 5),
+    known(Invariant::I13Late, "Bookoo tare episode @ any", 0),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
@@ -4601,5 +4610,44 @@ fn a_return_after_a_lost_tare_and_a_stall_is_no_landing() {
                 "{what}: {reason:?} at a true {cup} g"
             );
         }
+    }
+}
+
+/// #780: a Bookoo's tare episode (a 100 ms tare) swings under 0 before the
+/// zeros, so the wait gives up and weight is refused; the zeros that follow
+/// are the tare landing from below, and weight comes back for the truth
+/// after them.
+#[test]
+fn a_bookoo_tare_landing_from_below_brings_weight_back() {
+    for zero_ms in [0, 4_000, 8_000] {
+        let case = RealCase {
+            setup: Case {
+                tare_latency_ms: 100,
+                ..case_711(1_000, 0.0, None, None, vec![])
+            },
+            pace: ScalePace::default(),
+            jitter_seed: 1,
+            retention_g: 6.0,
+            dose_g: 18.0,
+            shots: vec![(
+                vec![],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::BookooTare {
+                        swing_ms: 3_000,
+                        zero_ms,
+                    }),
+                    during: vec![],
+                },
+            )],
+        };
+        let (world, _) = run_realistic(&case);
+        assert!(
+            world.violations.is_empty(),
+            "{zero_ms} ms: {:?}",
+            world.violations
+        );
+        let (reason, cup) = world.stops[0];
+        assert_eq!(reason, StopReason::Weight, "{zero_ms} ms: a true {cup} g");
     }
 }

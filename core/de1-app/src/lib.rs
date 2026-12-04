@@ -5404,8 +5404,9 @@ impl CremaCore {
     /// That's #756's limit for a load inside the bound (7 g at worst), and
     /// about 1 g at 5 Hz, 2 g at 2 Hz without a stall.
     ///
-    /// After the wait gave up (`late`), a landing is a fall too: below the
-    /// last reading by more than 0.3 g. The allowance grows with the water
+    /// After the wait gave up (`late`), a landing is a fall too: nearer 0
+    /// than the last reading by more than 0.3 g, from either side (a Bookoo
+    /// swinging under 0 lands from below). The allowance grows with the water
     /// across a stall, and a return carrying the old zero's offset could
     /// pass it with the pour on top, which only ever rises.
     fn shows_tare_landed(&mut self, weight_g: f32, late: bool) -> bool {
@@ -5413,7 +5414,7 @@ impl CremaCore {
         let since_ml = (dispensed - std::mem::replace(&mut self.tare_ref_ml, dispensed)).max(0.0);
         let before = self.tare_last_g.replace(weight_g);
         weight_g.abs() <= TARE_SETTLE_G + cup_trust::RETURN_POUR_FACTOR * since_ml
-            && (!late || before.is_some_and(|g| weight_g < g - TARE_SETTLE_G))
+            && (!late || before.is_some_and(|g| weight_g.abs() < g.abs() - TARE_SETTLE_G))
     }
 
     /// The shot-start tare was seen landing at `now`: start the post-tare
