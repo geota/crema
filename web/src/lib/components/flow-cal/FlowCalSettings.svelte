@@ -67,16 +67,18 @@
 			{#if view?.remote}<span>Change on the hub.</span>{/if}
 		{/snippet}
 	</StRow>
-	{@render machineDefault()}
-	<StRow
-		title="On the machine now"
+	{#if view?.machine !== FlowCalMachine.Remote}
+		{@render machineDefault()}
+		<StRow
+			title="On the machine now"
 		needsConnection={!connected}
 		sub="What the DE1 reports, for the active profile."
 	>
 		{#snippet control()}
 			<span class="fc-now" data-testid="flow-cal-now">{times(view?.readBack)}</span>
 		{/snippet}
-	</StRow>
+		</StRow>
+	{/if}
 </StGroup>
 
 {#if ready}

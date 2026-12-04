@@ -116,6 +116,9 @@ pub enum FlowCalMachine {
     Bengle,
     /// The ledger isn't loaded, or didn't parse: nothing is written.
     NoLedger,
+    /// A remote: its own core's state isn't the hub's, so the shells hide
+    /// flow calibration ("Change on ‹hub›") until the hub sends its view.
+    Remote,
 }
 
 /// A profile's row in Settings ▸ Calibration ▸ Flow calibration (§9.3).
@@ -448,6 +451,11 @@ impl CremaCore {
         let desired = self.flow_cal_desired_profile();
         if desired.as_ref().map(|d| &d.0) != self.flow_cal.active.as_ref().map(|a| &a.0) {
             self.flow_cal.active = desired;
+            // Another profile's write that didn't take no longer describes
+            // what Crema wants.
+            if self.flow_cal.not_applied.take().is_some() {
+                Self::flow_cal_changed(out);
+            }
             if let Some(serial) = self.flow_cal_serial() {
                 if let Some(active) = self.flow_cal.active.clone() {
                     self.flow_cal
@@ -495,6 +503,7 @@ impl CremaCore {
         }
         let Some(serial) = self.flow_cal_serial() else {
             self.flow_cal.want = false;
+            self.flow_cal.retrying = false;
             return;
         };
         if let Some(active) = self.flow_cal.active.clone() {
@@ -530,7 +539,16 @@ impl CremaCore {
                 Self::flow_cal_changed(out);
             }
             Err(hold) if hold.waits() => {}
-            Err(_) => self.flow_cal.want = false,
+            // Nothing to write after all (the DE1 holds it, hands-off, no
+            // value, a change waiting for the user): no retry is owed, and a
+            // write that didn't take is no longer what Crema wants.
+            Err(_) => {
+                self.flow_cal.want = false;
+                self.flow_cal.retrying = false;
+                if self.flow_cal.not_applied.take().is_some() {
+                    Self::flow_cal_changed(out);
+                }
+            }
         }
     }
 
@@ -551,6 +569,17 @@ impl CremaCore {
     /// comparison with the newest write.
     pub(crate) fn flow_cal_on_read(&mut self, raw: u32, out: &mut CoreOutput) {
         self.flow_cal.last_read = Some(raw);
+        // The DE1 reads something else now: the write that didn't take no
+        // longer describes it.
+        if self
+            .flow_cal
+            .not_applied
+            .as_ref()
+            .is_some_and(|n| n.reads != raw)
+        {
+            self.flow_cal.not_applied = None;
+            Self::flow_cal_changed(out);
+        }
         // The DE1 answers reads in order: this is the front write's
         // read-back when it holds that write's value. An older write's
         // read-back never confirms a newer one, even with the same value.
@@ -766,6 +795,9 @@ impl CremaCore {
     /// machine default once, and its next arming adopts again.
     fn flow_cal_after_action(&mut self, serial: u32, at_ms: u64, out: &mut CoreOutput) {
         Self::flow_cal_changed(out);
+        // The action changed what Crema wants: a write that didn't take
+        // describes the old wish.
+        self.flow_cal.not_applied = None;
         let build = self.flow_cal_build();
         let readback = self
             .flow_cal
@@ -1010,6 +1042,8 @@ impl CremaCore {
         let (fixed_min, fixed_max) = fixed_range_milli(build);
         let (default_min, _) = default_range_milli(build);
         let machine = match self.flow_cal_machine() {
+            // A remote's own state isn't the hub's: shells hide it.
+            _ if self.read_only => FlowCalMachine::Remote,
             Ok(_) if !self.flow_cal.ledger_ok => FlowCalMachine::NoLedger,
             Ok(_) => FlowCalMachine::Ready,
             Err(m) => m,
@@ -1067,7 +1101,11 @@ impl CremaCore {
             read_back: self.flow_cal.readback,
             applying,
             attention: control.attention.clone(),
-            not_applied: self.flow_cal.not_applied.clone(),
+            // Only the active profile's (or the machine default's).
+            not_applied: self.flow_cal.not_applied.clone().filter(|n| {
+                n.profile_id.is_none()
+                    || n.profile_id == self.flow_cal.active.as_ref().map(|a| a.0.clone())
+            }),
             shot_multiplier: in_shot.then_some(shot).flatten(),
             in_shot,
             active_profile_id: self.flow_cal.active.as_ref().map(|a| a.0.clone()),
@@ -1123,12 +1161,9 @@ impl CremaCore {
                 reads: a.reads,
                 expects: a.expects,
             }
-        } else if let Some(n) = self
-            .flow_cal
-            .not_applied
-            .as_ref()
-            .filter(|n| active && n.profile_id.as_deref().is_none_or(|id| id == profile.id))
-        {
+        } else if let Some(n) = self.flow_cal.not_applied.as_ref().filter(|n| {
+            active && control.managed() && n.profile_id.as_deref().is_none_or(|id| id == profile.id)
+        }) {
             FlowCalStatus::NotApplied {
                 wanted: n.wanted,
                 reads: n.reads,

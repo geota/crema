@@ -153,6 +153,15 @@ describe('FlowCalSheet', () => {
 		expect(tryAgain).toHaveBeenCalledOnce();
 	});
 
+	it("never shows another profile's write that didn't take", () => {
+		const el = render(
+			{ notApplied: { profileId: 'b', wanted: 1400, reads: 1000 } },
+			profile(),
+			{ notApplied: "Crema couldn't get ×1.40 onto the machine. It still reads ×1.00." }
+		);
+		expect(el.querySelector('[data-testid="flow-cal-not-applied"]')).toBeNull();
+	});
+
 	it("lists the core's history newest first, with Undo only on the newest", () => {
 		const el = render({}, profile({}, { history: ['Fixed ×1.50 → none', 'Fixed none → ×1.50'] }));
 		const items = [...el.querySelectorAll('.fc-history li')];

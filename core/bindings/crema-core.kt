@@ -5091,6 +5091,10 @@ enum class FlowCalMachine(val string: String) {
 	/// The ledger isn't loaded, or didn't parse: nothing is written.
 	@SerialName("noLedger")
 	NoLedger("noLedger"),
+	/// A remote: its own core's state isn't the hub's, so the shells hide
+	/// flow calibration ("Change on ‹hub›") until the hub sends its view.
+	@SerialName("remote")
+	Remote("remote"),
 }
 
 /// A write and its one retry both didn't land: the DE1 holds `reads`, not

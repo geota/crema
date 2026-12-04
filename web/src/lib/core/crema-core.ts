@@ -4878,6 +4878,11 @@ export enum FlowCalMachine {
 	Bengle = "bengle",
 	/** The ledger isn't loaded, or didn't parse: nothing is written. */
 	NoLedger = "noLedger",
+	/**
+	 * A remote: its own core's state isn't the hub's, so the shells hide
+	 * flow calibration ("Change on ‹hub›") until the hub sends its view.
+	 */
+	Remote = "remote",
 }
 
 /**
