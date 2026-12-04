@@ -3,7 +3,6 @@ import {
 	LAST_DEVICES_KEY,
 	LaunchReconnect,
 	forgetDevice,
-	markUserDisconnect,
 	readLastDevices,
 	rememberDevice,
 	type DeviceKind
@@ -56,18 +55,18 @@ describe('device memory', () => {
 		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
 		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
 		expect(JSON.parse(localStorage.getItem(LAST_DEVICES_KEY)!)).toEqual({
-			de1: { id: 'de1-id', name: 'DE1', auto: true },
-			scale: { id: 'sc-id', name: 'BOOKOO_SC', auto: true },
+			de1: { id: 'de1-id', name: 'DE1' },
+			scale: { id: 'sc-id', name: 'BOOKOO_SC' },
 			grinder: null
 		});
 	});
 
-	it('a deliberate disconnect keeps the identity but turns auto off; a connect turns it back on', () => {
-		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
-		markUserDisconnect('de1');
-		expect(readLastDevices().de1).toEqual({ id: 'de1-id', name: 'DE1', auto: false });
-		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
-		expect(readLastDevices().de1?.auto).toBe(true);
+	it('an entry saved before X11 with auto off still reads as remembered', () => {
+		localStorage.setItem(
+			LAST_DEVICES_KEY,
+			JSON.stringify({ de1: { id: 'de1-id', name: 'DE1', auto: false }, scale: null, grinder: null })
+		);
+		expect(readLastDevices().de1).toEqual({ id: 'de1-id', name: 'DE1' });
 	});
 
 	it('reads a malformed entry as nothing remembered', () => {
@@ -155,13 +154,15 @@ describe('LaunchReconnect', () => {
 		expect(r.connect).not.toHaveBeenCalled();
 	});
 
-	it('a deliberate disconnect is skipped next launch', async () => {
+	it('an old entry with auto off reconnects at launch (X11)', async () => {
 		const de1 = fakeDevice('de1-id', 'DE1');
-		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
-		markUserDisconnect('de1');
+		localStorage.setItem(
+			LAST_DEVICES_KEY,
+			JSON.stringify({ de1: { id: 'de1-id', name: 'DE1', auto: false }, scale: null, grinder: null })
+		);
 		const r = runner(new LaunchReconnect(), fakeBluetooth([de1]));
-		expect((await r.done).de1).toBe('not-remembered');
-		expect(r.connect).not.toHaveBeenCalled();
+		expect((await r.done).de1).toBe('connecting');
+		expect(r.connect).toHaveBeenCalledWith('de1', de1);
 	});
 
 	it('skips a device that is already connecting or connected', async () => {
@@ -207,29 +208,47 @@ describe('CremaApp wiring', () => {
 		const callbacks = (app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1
 			.callbacks;
 		callbacks.onState('ready');
-		expect(readLastDevices().de1).toEqual({ id: 'de1-id', name: 'DE1', auto: true });
-		// An unexpected drop leaves it eligible.
+		expect(readLastDevices().de1).toEqual({ id: 'de1-id', name: 'DE1' });
+		// An unexpected drop leaves it remembered.
 		callbacks.onState('reconnecting');
 		callbacks.onState('disconnected');
-		expect(readLastDevices().de1?.auto).toBe(true);
+		expect(readLastDevices().de1).toEqual({ id: 'de1-id', name: 'DE1' });
 		const de1 = fakeDevice('de1-id', 'DE1');
 		await app.reconnectLastOnLaunch(fakeBluetooth([de1]));
 		expect(spies.de1Known).toHaveBeenCalledWith(de1);
 	});
 
-	it('Disconnect marks the device so the next launch skips it', async () => {
+	it('after a Disconnect, nothing reconnects on its own this session (tab return, Bluetooth on)', async () => {
 		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
 		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
 		const { app, spies } = await makeApp();
 		await app.disconnectDe1();
 		await app.disconnectScale();
-		expect(readLastDevices().de1?.auto).toBe(false);
-		expect(readLastDevices().scale?.auto).toBe(false);
+		// Still remembered: Disconnect isn't Forget.
+		expect(readLastDevices().de1).toEqual({ id: 'de1-id', name: 'DE1' });
+		expect(readLastDevices().scale).toEqual({ id: 'sc-id', name: 'BOOKOO_SC' });
+		// The in-session kicks run the same pass: they leave both alone.
 		await app.reconnectLastOnLaunch(
 			fakeBluetooth([fakeDevice('de1-id', 'DE1'), fakeDevice('sc-id', 'BOOKOO_SC')])
 		);
 		expect(spies.de1Known).not.toHaveBeenCalled();
 		expect(spies.scaleKnown).not.toHaveBeenCalled();
+	});
+
+	it('Disconnect, then a relaunch: the remembered devices reconnect (X11)', async () => {
+		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const first = await makeApp();
+		await first.app.disconnectDe1();
+		await first.app.disconnectScale();
+		vi.restoreAllMocks();
+		// A new app: the next launch.
+		const { app, spies } = await makeApp();
+		const de1 = fakeDevice('de1-id', 'DE1');
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC');
+		await app.reconnectLastOnLaunch(fakeBluetooth([de1, scale]));
+		expect(spies.de1Known).toHaveBeenCalledWith(de1);
+		expect(spies.scaleKnown).toHaveBeenCalledWith(scale);
 	});
 
 	it('a user Connect during the wait cancels it', async () => {

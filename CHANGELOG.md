@@ -58,6 +58,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The web reconnects your machine at launch even after a Disconnect** — a
+  remembered DE1, scale or grinder now reconnects when Crema starts, as it
+  does on Android, even if you disconnected it last time. Disconnect still
+  holds for the rest of that session: nothing reconnects on its own until you
+  tap Connect. Forget is how to stop the next launch reconnecting.
 - **New bags start the same way everywhere** — Beans › New, the web's Quick
   add and Android's Add all start a bag at 250 g, tracked (so shots count it
   down and an emptied bag asks to be archived), with the roast date left
