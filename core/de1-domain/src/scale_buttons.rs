@@ -27,8 +27,9 @@ pub enum ScaleRole {
 }
 
 /// The actions a role's buttons may be set to (both shells' pickers read
-/// this). The dose scale isn't at the cup, so it is never offered Start /
-/// stop shot, Next step or the cup scale's shot timer (#664).
+/// this). The dose scale isn't at the cup, so it never gets the shot's start
+/// or stop (Start / stop shot, Stop running), Next step or the cup scale's
+/// shot timer (#664, `dual-scale.md`).
 #[must_use]
 pub fn button_actions_for(role: ScaleRole) -> Vec<ButtonAction> {
     BUTTON_ACTIONS
@@ -59,7 +60,10 @@ pub fn button_actions_for_json(input_json: &str) -> Result<String, String> {
 pub const fn offered_on_dose(action: ButtonAction) -> bool {
     !matches!(
         action,
-        ButtonAction::StartStopShot | ButtonAction::NextStep | ButtonAction::ScaleTimer
+        ButtonAction::StartStopShot
+            | ButtonAction::StopRunning
+            | ButtonAction::NextStep
+            | ButtonAction::ScaleTimer
     )
 }
 
@@ -302,6 +306,7 @@ mod tests {
         assert!(!dose.contains(&ButtonAction::StartStopShot));
         assert!(!dose.contains(&ButtonAction::NextStep));
         assert!(!dose.contains(&ButtonAction::ScaleTimer));
+        assert!(!dose.contains(&ButtonAction::StopRunning));
         assert!(dose.contains(&ButtonAction::Tare));
         assert!(dose.contains(&ButtonAction::Nothing));
         assert_eq!(button_actions_for(ScaleRole::Cup), BUTTON_ACTIONS.to_vec());

@@ -18,14 +18,13 @@
     {
       "expected": [
         "tare",
-        "stopRunning",
         "wakeSleep",
         "nothing"
       ],
       "input": {
         "role": "dose"
       },
-      "name": "the dose scale: never start / stop, next step or the shot timer"
+      "name": "the dose scale: never the shot start or stop, next step or the shot timer"
     }
   ],
   "fn": "button_actions_for"

@@ -106,7 +106,8 @@ pub struct DoseFollowView {
     #[serde(default)]
     pub scale_name: Option<String>,
     /// When the capture was made, Unix ms (the shell's wall clock, from
-    /// [`CremaCore::set_wall_clock`]; the core's clock before one is known).
+    /// [`CremaCore::set_wall_clock`]); `None` for a capture made before the
+    /// shell told the core its wall clock.
     #[serde(default)]
     #[typeshare(serialized_as = "Option<U64>")]
     pub captured_at_ms: Option<u64>,
@@ -209,7 +210,8 @@ pub(crate) struct DoseFollow {
     fill: bool,
     /// The last capture that became the cup's reading.
     capture: Option<Capture>,
-    /// A capture made during a shot, for the next one.
+    /// The core time of the weigh the cup holds for the next shot
+    /// ([`de1_domain::CupState::held_reading`], which is the truth).
     held: Option<Capture>,
     /// The cup reading the last shot start claimed.
     claimed_seq: Option<u64>,
@@ -361,7 +363,8 @@ impl CremaCore {
     /// the shell reconnects each device into its new slot, so a swap can't
     /// half-apply.
     pub fn swap_scale_roles(&mut self) -> bool {
-        if self.shot_running_for_dose() {
+        // A start on its way is a shot too: its cup scale is the one asked.
+        if self.shot_running_for_dose() || self.shot_starting() {
             return false;
         }
         self.disconnect_scale();
@@ -527,12 +530,9 @@ impl CremaCore {
     // ── Follow settings ─────────────────────────────────────────────────
 
     /// Pause (or resume) following for this session: paused, nothing is
-    /// captured and a held capture is dropped.
+    /// captured. A weigh already held for the next shot stays.
     pub fn set_dose_follow_paused(&mut self, paused: bool) -> CoreOutput {
         self.dose_follow.paused = paused;
-        if paused {
-            self.dose_follow.held = None;
-        }
         self.dose_follow.detector.clear();
         self.dose_follow.episode_captured = false;
         let mut out = CoreOutput::default();
@@ -544,10 +544,15 @@ impl CremaCore {
     /// weight: nothing is captured and [`Event::FollowDose`] never comes.
     pub fn set_dose_fill_enabled(&mut self, enabled: bool) -> CoreOutput {
         self.dose_follow.fill = enabled;
-        if !enabled {
-            self.dose_follow.held = None;
-        }
         let mut out = CoreOutput::default();
+        if !enabled {
+            // A held weigh would fill the dose when the shot ends: let it go.
+            self.dose_follow.held = None;
+            let now = self.clock;
+            let o = self.cup_drop_held(now);
+            out.events.extend(o.events);
+            out.commands.extend(o.commands);
+        }
         self.emit_dose_follow(&mut out);
         out
     }
@@ -564,11 +569,14 @@ impl CremaCore {
         self.wall_offset_ms = Some(i64::try_from(wall_ms).unwrap_or(i64::MAX) - now_ms);
     }
 
-    /// The wall clock at core time `now`, or the core's own ms before the
-    /// shell said.
+    /// The wall clock at core time `now`, or 0 ("unknown") before the shell
+    /// said: a capture's time then can't later be read as wall time.
     fn wall_ms_at(&self, now: Duration) -> u64 {
+        let Some(offset) = self.wall_offset_ms else {
+            return 0;
+        };
         let now_ms = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
-        u64::try_from(now_ms.saturating_add(self.wall_offset_ms.unwrap_or(0))).unwrap_or(0)
+        u64::try_from(now_ms.saturating_add(offset)).unwrap_or(0)
     }
 
     /// The dose follow as Brew shows it.
@@ -591,7 +599,7 @@ impl CremaCore {
             DoseFollowStatus::Paused
         } else if f.quiet {
             DoseFollowStatus::Stale
-        } else if f.held.is_some() {
+        } else if self.cup.held_reading.is_some() {
             DoseFollowStatus::Held
         } else if weighing && f.fill {
             DoseFollowStatus::Weighing
@@ -602,13 +610,20 @@ impl CremaCore {
                 None => DoseFollowStatus::Waiting,
             }
         };
-        let shown = f.held.or(f.capture);
+        let held = self.cup.held_reading;
+        let shown_at = held
+            .map(|h| {
+                f.held
+                    .filter(|c| c.seq == Some(h.seq))
+                    .map_or(h.at_ms, |c| c.wall_ms)
+            })
+            .or(f.capture.map(|c| c.wall_ms));
         DoseFollowView {
             status,
-            dose_g: shown.map(|c| c.g),
+            dose_g: held.map(|h| h.g).or(f.capture.map(|c| c.g)),
             live_g: live.map(|(g, _)| g),
             scale_name: self.dose_scale.codec.as_ref().map(|s| s.label().to_owned()),
-            captured_at_ms: shown.map(|c| c.wall_ms),
+            captured_at_ms: shown_at.filter(|ms| *ms > 0),
             above_range: live.is_some_and(|(g, _)| g > range.max),
         }
     }
@@ -726,8 +741,12 @@ impl CremaCore {
             return;
         }
         // Under a tenth from the last unused capture (or the held one): noise.
-        let last = f.held.or(f.capture.filter(|c| !self.capture_used(c)));
-        if last.is_some_and(|c| (c.g - g).abs() < DOSE_CHANGE_G) {
+        let last = self
+            .cup
+            .held_reading
+            .map(|h| h.g)
+            .or(f.capture.filter(|c| !self.capture_used(c)).map(|c| c.g));
+        if last.is_some_and(|l| (l - g).abs() < DOSE_CHANGE_G) {
             self.dose_follow.episode_captured = true;
             return;
         }
@@ -739,8 +758,16 @@ impl CremaCore {
             seq: None,
         };
         if self.shot_running_for_dose() {
-            // For the next shot: never this one's dose or target.
-            self.dose_follow.held = Some(capture);
+            // For the next shot: never this one's dose or target. The cup
+            // holds it, its place in the dose order taken now, so a dose
+            // typed after it still wins.
+            let o = self.set_cup_held_reading(g, now, capture.wall_ms);
+            out.events.extend(o.events);
+            out.commands.extend(o.commands);
+            self.dose_follow.held = Some(Capture {
+                seq: self.cup.held_reading.map(|h| h.seq),
+                ..capture
+            });
             return;
         }
         self.apply_dose_capture(capture, now, out);
@@ -794,27 +821,50 @@ impl CremaCore {
                 reason: ScaleLinkDeadReason::Silent,
             });
         }
-        self.expire_dose_capture(now, out);
         self.emit_dose_follow(out);
     }
 
     /// A capture no shot used within [`DOSE_WINDOW_MS`] stops counting as
     /// weighed: its value stays as a typed dose.
-    fn expire_dose_capture(&mut self, now: Duration, out: &mut CoreOutput) {
-        let Some(c) = self.dose_follow.capture else {
+    ///
+    /// Whether or not the dose scale is connected: after a drop, or a
+    /// relaunch (when the age comes from the reading's wall time). A dose
+    /// typed after the weigh already beats it, so then nothing is written:
+    /// the capture just stops counting as weighed.
+    pub(crate) fn expire_dose_capture(&mut self, now: Duration, out: &mut CoreOutput) {
+        let Some(r) = self.cup.dose_reading.filter(|r| !r.spent) else {
             return;
         };
+        let f = &self.dose_follow;
         if self.shot_running_for_dose()
-            || self.capture_used(&c)
-            || now.saturating_sub(c.at) < Duration::from_millis(DOSE_WINDOW_MS)
+            || f.claimed_seq == Some(r.seq)
+            || f.expired_seq == Some(r.seq)
         {
             return;
         }
-        self.dose_follow.expired_seq = c.seq;
+        let age_ms = match f.capture.filter(|c| c.seq == Some(r.seq)) {
+            Some(c) => u64::try_from(now.saturating_sub(c.at).as_millis()).unwrap_or(u64::MAX),
+            // No capture this run (a relaunch): by the wall clock, once known.
+            // A reading weighed before the wall clock was known has no age.
+            None if self.wall_offset_ms.is_some() && r.at_ms > 0 => {
+                self.wall_ms_at(now).saturating_sub(r.at_ms)
+            }
+            None => return,
+        };
+        if age_ms < DOSE_WINDOW_MS {
+            return;
+        }
+        self.dose_follow.expired_seq = Some(r.seq);
+        let typed_newer = self.cup.changes.dose.is_some()
+            && self.cup.dose_typed_seq.is_some_and(|seq| seq > r.seq);
+        if typed_newer {
+            return;
+        }
         let wall = self.wall_ms_at(now);
-        let o = self.set_cup_value(CupField::Dose, Some(c.g), now, wall);
+        let o = self.set_cup_value(CupField::Dose, Some(r.g), now, wall);
         out.events.extend(o.events);
         out.commands.extend(o.commands);
+        self.emit_dose_follow(out);
     }
 
     // ── The shot ────────────────────────────────────────────────────────
@@ -897,11 +947,35 @@ impl CremaCore {
         }
     }
 
+    /// Where the dose of the shot completed last came from, as its start
+    /// locked it, until [`take_stored_shot`](Self::take_stored_shot) takes
+    /// that shot (`None` before then, or for a shot the core never saw
+    /// start). A shot with no dose stamps none, but its lock is here.
+    #[must_use]
+    pub fn completed_dose_source(&self) -> Option<DoseSource> {
+        self.pending_shot.as_ref()?.dose.as_ref().map(|d| d.source)
+    }
+
     /// The shot completed: a capture held during it applies now, after the
     /// cup spent what the shot used.
     pub(crate) fn dose_shot_completed(&mut self, now: Duration, out: &mut CoreOutput) {
-        if let Some(held) = self.dose_follow.held.take() {
-            self.apply_dose_capture(held, now, out);
+        if let Some(h) = self.cup.held_reading {
+            let o = self.cup_release_held(now);
+            out.events.extend(o.events);
+            out.commands.extend(o.commands);
+            let capture = self
+                .dose_follow
+                .held
+                .take()
+                .filter(|c| c.seq == Some(h.seq))
+                .unwrap_or(Capture {
+                    g: h.g,
+                    at: now,
+                    wall_ms: h.at_ms,
+                    seq: Some(h.seq),
+                });
+            self.dose_follow.capture = Some(capture);
+            out.events.push(Event::FollowDose { dose_g: h.g });
         }
         self.emit_dose_follow(out);
     }
@@ -941,8 +1015,9 @@ impl CremaCore {
     // ── Buttons ─────────────────────────────────────────────────────────
 
     /// A press of a button on the dose scale: mapped with role `Dose`. Tare
-    /// tares the dose scale; Start / stop shot, Next step and the shot timer
-    /// are never the dose scale's.
+    /// tares the dose scale; the shot's start and stop (Start / stop shot,
+    /// Stop running), Next step and the shot timer are never the dose
+    /// scale's.
     pub(crate) fn on_dose_scale_button(
         &mut self,
         press: ButtonPress,
@@ -991,10 +1066,6 @@ impl CremaCore {
                 out.events.extend(tare.events);
                 out.commands.extend(tare.commands);
                 (ButtonOutcome::Done, Some("Tared".to_owned()))
-            }
-            ButtonAction::StopRunning => {
-                let done = self.button_stop_running(out);
-                Self::outcome(done)
             }
             _ => (ButtonOutcome::Unmapped, None),
         };

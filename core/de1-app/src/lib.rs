@@ -4045,8 +4045,10 @@ impl CremaCore {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         self.poll_scale_watch(now, &mut out);
-        // The dose scale's watch and its capture window (#664).
+        // The dose scale's watch, and its capture window, connected or not
+        // (#664).
         self.poll_dose_scale_watch(now, &mut out);
+        self.expire_dose_capture(now, &mut out);
         // The grinder's first-reading and silence deadlines, and follow mode
         // (Brew's selections may have changed since the last reading).
         self.tick_grinder(now_ms, &mut out);

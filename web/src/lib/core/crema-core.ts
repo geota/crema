@@ -3943,6 +3943,14 @@ export interface CupState {
 	 * shot spends it.
 	 */
 	doseReading?: DoseReading;
+	/**
+	 * A weigh made during a shot (#664), for the next one: its place in the
+	 * dose order is taken when it was weighed, so a dose typed after it
+	 * still wins, and it becomes [`dose_reading`](Self::dose_reading) when
+	 * that shot completes ([`CupEvent::ReleaseHeld`]). Persisted with the
+	 * cup, so a restart mid-shot keeps it.
+	 */
+	heldReading?: DoseReading;
 	/** When a value last changed, Unix ms (the "Set yesterday" chip, L4-2). */
 	changedAtMs?: number;
 	/** The last ended set, for Undo, until the next end or shot start. */
@@ -4361,7 +4369,8 @@ export interface DoseFollowView {
 	scaleName?: string;
 	/**
 	 * When the capture was made, Unix ms (the shell's wall clock, from
-	 * [`CremaCore::set_wall_clock`]; the core's clock before one is known).
+	 * [`CremaCore::set_wall_clock`]); `None` for a capture made before the
+	 * shell told the core its wall clock.
 	 */
 	capturedAtMs?: number;
 	/**

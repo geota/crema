@@ -1108,17 +1108,172 @@ fn dose_buttons_follow_the_map() {
             .any(|c| matches!(c, Command::WriteCharacteristic { .. })),
         "{out:?}"
     );
-    // Stop running: nothing pours, refused.
+    // Stop running is the shot's stop: never the dose scale's, even stored.
     let mut core = dose_button_core(vec![dose_entry(2, ButtonAction::StopRunning)]);
     core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 500);
     let out = core.on_notification(Source::DoseScaleWeight, &decent_button(2), 1_000);
-    assert!(matches!(
+    assert_eq!(
         dose_action(&out),
-        Some((ButtonAction::StopRunning, ButtonOutcome::Refused { .. }))
-    ));
+        Some((ButtonAction::StopRunning, ButtonOutcome::Unmapped))
+    );
+    assert!(out.commands.is_empty(), "the espresso runs on: {out:?}");
     // A mirror ignores presses.
     let mut core = dose_button_core(vec![]);
     core.set_read_only(true);
     let out = core.on_notification(Source::DoseScaleWeight, &decent_button(1), 1_000);
     assert!(out.events.is_empty());
+}
+
+// ---- #755 review round 1 -------------------------------------------------
+
+/// MF1: the window never overwrites a dose typed after the weigh.
+#[test]
+fn the_window_keeps_a_dose_typed_after_the_weigh() {
+    let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
+    weigh(&mut core, 18.0, 100);
+    core.set_cup_value(CupField::Dose, Some(20.0), ms(2_000), wall(2_000));
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    core.on_tick(1_000 + DOSE_WINDOW_MS + 1);
+    assert_eq!(core.cup().changes.dose, Some(20.0));
+    assert_eq!(
+        core.effective_target_weight(),
+        Some(40.0),
+        "the typed 20 g's 40 g"
+    );
+    // And the weigh no longer counts as weighed.
+    core.set_cup_value(
+        CupField::Dose,
+        None,
+        ms(1_000 + DOSE_WINDOW_MS + 2),
+        wall(5_000),
+    );
+    shot(
+        &mut core,
+        1_000 + DOSE_WINDOW_MS + 10,
+        1_000 + DOSE_WINDOW_MS + 12_010,
+    );
+    assert_eq!(provenance(&core).source, DoseSource::Typed);
+}
+
+/// MF2: a weigh held during a shot keeps its place in the dose order, so a
+/// dose typed after it (in the drip settle) still wins.
+#[test]
+fn a_dose_typed_after_a_held_weigh_wins() {
+    let run = |typed: Option<f32>| {
+        let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
+        core.connect_scale("BOOKOO_SC", &[]);
+        core.on_notification(Source::ScaleWeight, &bookoo(0.0), 50);
+        core.on_notification(Source::De1State, &[2, 0], 500);
+        core.on_notification(Source::De1State, &[4, 5], 1_000);
+        core.on_notification(Source::ScaleWeight, &bookoo(0.0), 1_100);
+        let mut g = 0.0;
+        let mut stop_at = None;
+        for t in (1_200..60_000u64).step_by(100) {
+            core.on_notification(Source::De1ShotSample, &sample((t / 8) as u16), t);
+            // The next dose, weighed mid-pour: 14 g.
+            if (3_000..4_400).contains(&t) {
+                core.on_notification(Source::DoseScaleWeight, &bookoo(14.0), t + 2);
+            }
+            g += 0.2;
+            let o = core.on_notification(Source::ScaleWeight, &bookoo(g), t + 1);
+            if !stop_reasons(&o).is_empty() {
+                stop_at = Some(t);
+                break;
+            }
+        }
+        let t = stop_at.expect("a weight stop");
+        assert_eq!(core.dose_follow().status, DoseFollowStatus::Held);
+        core.on_notification(Source::De1State, &[2, 0], t + 50);
+        // In the settle, before ShotCompleted: a typed dose.
+        if let Some(d) = typed {
+            core.set_cup_value(CupField::Dose, Some(d), ms(t + 100), wall(t + 100));
+        }
+        let mut done = false;
+        for i in 0..80 {
+            let at = t + 200 + i * 100;
+            let o = core.on_notification(Source::ScaleWeight, &bookoo(g), at);
+            let k = core.on_tick(at + 1);
+            done |= [o, k].iter().any(|o| {
+                o.events
+                    .iter()
+                    .any(|e| matches!(e, Event::ShotCompleted { .. }))
+            });
+        }
+        assert!(done, "the shot completed");
+        core.effective_target_weight()
+    };
+    assert_eq!(
+        run(Some(19.0)),
+        Some(38.0),
+        "the 19 g typed after the 14 g weigh"
+    );
+    assert_eq!(run(None), Some(28.0), "the held 14 g");
+}
+
+/// Item 3: no swap while a start is on its way.
+#[test]
+fn swap_refused_while_a_start_is_pending() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.hold_test_desired();
+    let p = grams("a", 36.0);
+    let _ = core.start_shot(&p, &CupChanges::default(), ms(100));
+    if core.shot_starting() {
+        assert!(!core.swap_scale_roles());
+        assert!(core.scale_uuids().is_some() && core.dose_scale_uuids().is_some());
+    }
+}
+
+/// Item 5: a weigh held when the app restarts mid-shot is persisted with the
+/// cup and is the next shot's, weighed.
+#[test]
+fn a_held_weigh_survives_a_restart_mid_shot() {
+    let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
+    weigh(&mut core, 18.0, 100);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    weigh(&mut core, 21.0, 3_000);
+    let saved = core.cup_json();
+    // A new core, the shell seeding it with the persisted cup.
+    let mut next = CremaCore::new_app_start(1);
+    next.set_desired_profile(
+        Some(&ratio("house", 18.0, 2.0)),
+        &CupChanges::default(),
+        ms(0),
+    );
+    next.load_cup_json(Some(&saved), ms(10));
+    assert_eq!(next.cup().dose_reading.map(|r| r.g), Some(21.0));
+    assert_eq!(next.cup().held_reading, None);
+    assert_eq!(next.effective_target_weight(), Some(42.0));
+    shot(&mut next, 1_000, 13_000);
+    assert_eq!(provenance(&next).source, DoseSource::Scale);
+}
+
+/// Nit: the window runs with the dose scale gone, and after a relaunch by
+/// the reading's wall time.
+#[test]
+fn the_window_runs_after_a_drop_and_a_relaunch() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    weigh(&mut core, 18.6, 100);
+    core.disconnect_dose_scale();
+    core.on_tick(1_000 + DOSE_WINDOW_MS + 1);
+    assert_eq!(
+        core.cup().changes.dose,
+        Some(18.6),
+        "dropped, still expired"
+    );
+    // A relaunch: a new core with the persisted cup, and the wall clock.
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    weigh(&mut core, 18.6, 100);
+    let saved = core.cup_json();
+    let mut next = CremaCore::new_app_start(1);
+    next.set_desired_profile(Some(&grams("a", 36.0)), &CupChanges::default(), ms(0));
+    next.load_cup_json(Some(&saved), ms(0));
+    next.set_wall_clock(10, wall(1_000) + DOSE_WINDOW_MS - 100);
+    next.on_tick(20);
+    assert_eq!(next.cup().changes.dose, None, "not yet");
+    next.set_wall_clock(30, wall(1_000) + DOSE_WINDOW_MS + 100);
+    next.on_tick(40);
+    assert_eq!(next.cup().changes.dose, Some(18.6));
 }

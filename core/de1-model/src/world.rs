@@ -218,6 +218,9 @@ struct OracleShot {
     blurred: bool,
     /// At its stop: when, and the oracle's cup.
     stop: Option<OracleStop>,
+    /// Where its dose comes from, by the oracle's own record at its open
+    /// (#664); `None` when the oracle can't tell.
+    dose_source: Option<de1_domain::DoseSource>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -517,8 +520,9 @@ pub struct World {
     dose_last: Option<(f32, u64)>,
     /// The oracle's dose reading.
     weighed: Option<OracleWeigh>,
-    /// A capture made while the core's shot was open: the next shot's.
-    weigh_held: Option<f32>,
+    /// A capture made while the shot was open (the oracle's own record):
+    /// the next shot's, its place in the dose order taken when weighed.
+    weigh_held: Option<(f32, u64)>,
     /// The typed dose's place in the cup's order.
     typed_seq: Option<u64>,
     /// The cup's dose order (#740): the newer of a typed dose and a reading
@@ -969,38 +973,67 @@ impl World {
             self.weighed
                 .is_some_and(|w| w.seq == *seq && !w.spent && !w.claimed)
         });
-        let last = self.weigh_held.or(unused.map(|(g, _)| g));
+        let last = self.weigh_held.map(|(g, _)| g).or(unused.map(|(g, _)| g));
         if last.is_some_and(|l| (l - g).abs() < 0.1) {
             return;
         }
-        if self.core_shot_open {
-            self.weigh_held = Some(g);
+        // Held while the shot is open by the oracle's own record (from its
+        // open to the completion); where the core's view of the shot differs
+        // at this moment, which dose a later shot takes can't be told.
+        let open = self.oracle_shot.is_some();
+        if open != self.core_shot_open {
+            self.dose_uncertain = true;
+        }
+        self.dose_seq += 1;
+        if open {
+            self.weigh_held = Some((g, self.dose_seq));
             self.coverage.held_weighs += 1;
             return;
         }
-        self.oracle_capture(g);
+        self.oracle_capture(g, self.dose_seq);
     }
 
-    /// A capture becomes this cup's dose reading, newest in its order.
-    fn oracle_capture(&mut self, g: f32) {
-        self.dose_seq += 1;
+    /// A capture becomes this cup's dose reading, at its place `seq` in the
+    /// dose order (taken when it was weighed).
+    fn oracle_capture(&mut self, g: f32, seq: u64) {
         self.weighed = Some(OracleWeigh {
             g,
-            seq: self.dose_seq,
+            seq,
             spent: false,
             claimed: false,
         });
-        self.dose_last = Some((g, self.dose_seq));
+        self.dose_last = Some((g, seq));
         self.dose_uncertain = false;
         self.coverage.dose_captures += 1;
+    }
+
+    /// I28: the completed shot's dose source is the oracle's, recorded at its
+    /// open, when the oracle can tell.
+    fn check_dose_source(&mut self) {
+        let Some(shot) = self.oracle_shot.as_ref() else {
+            return;
+        };
+        let (Some(expected), false) = (shot.dose_source, shot.blurred) else {
+            return;
+        };
+        if self.read_only || self.unseen || self.dose_uncertain || self.cup_uncertain {
+            return;
+        }
+        let got = self.core.completed_dose_source();
+        if got != Some(expected) {
+            self.violate(
+                Invariant::I28,
+                format!("dose source {got:?}, the oracle's {expected:?}"),
+            );
+        }
     }
 
     /// The core's shot completed (or a reset ended it): a weigh held during
     /// it applies now.
     fn release_held_weigh(&mut self) {
         self.core_shot_open = false;
-        if let Some(g) = self.weigh_held.take() {
-            self.oracle_capture(g);
+        if let Some((g, seq)) = self.weigh_held.take() {
+            self.oracle_capture(g, seq);
         }
     }
 
@@ -1160,6 +1193,7 @@ impl World {
             // name, so its duration is the core's own.
             blurred: self.beverage_unsure || self.de1.unknown_pour(),
             stop: None,
+            dose_source: None,
         });
     }
 
@@ -1342,7 +1376,6 @@ impl World {
                     self.dose_seq += 1;
                     self.dose_seq
                 });
-                self.dose_uncertain = false;
                 self.set_cup(CupField::Dose, g);
             }
             Op::SetVolumeLimit(ml) => {
@@ -1500,9 +1533,10 @@ impl World {
                 }
                 self.dose_window.clear();
                 self.dose_episode = false;
+                // The cup kept a held weigh, which the new core makes the
+                // reading at once: no shot of its own is open.
+                self.release_held_weigh();
                 self.dose_last = None;
-                self.weigh_held = None;
-                self.core_shot_open = false;
                 if let Some(w) = self.weighed.as_mut() {
                     w.claimed = false;
                 }
@@ -1813,12 +1847,28 @@ impl World {
         // (#664); the start claims the weigh, and a kept shot spends the
         // reading it started on.
         self.dose_lock = Some(self.dose_now());
-        if self.reading_wins()
-            && let Some(w) = self.weighed.as_mut()
-            && !w.claimed
-        {
-            w.claimed = true;
-            self.coverage.weighed_shots += 1;
+        let source = if self.reading_wins() {
+            match self.weighed.as_mut() {
+                Some(w) if !w.claimed => {
+                    w.claimed = true;
+                    self.coverage.weighed_shots += 1;
+                    de1_domain::DoseSource::Scale
+                }
+                // One weigh, one shot.
+                _ => de1_domain::DoseSource::Typed,
+            }
+        } else if self.dose_g.is_some_and(|g| g > 0.0) {
+            de1_domain::DoseSource::Typed
+        } else {
+            de1_domain::DoseSource::Profile
+        };
+        // A maintenance profile may be active: the core takes no cup dose
+        // there, so which shot claims the weigh can't be told.
+        if self.beverage_unsure {
+            self.dose_uncertain = true;
+        }
+        if let Some(shot) = self.oracle_shot.as_mut() {
+            shot.dose_source = Some(source);
         }
         self.weighed_at_open = self.weighed.filter(|w| !w.spent).map(|w| w.seq);
         self.unseen_load = false;
@@ -2010,11 +2060,21 @@ impl World {
         // The dose scale reports its pan, 10 Hz (#664): the core and the
         // oracle each judge it.
         if let Some(g) = self.dose_pan {
+            let before = self.core.cup().dose_reading;
             let out =
                 self.core
                     .on_notification(Source::DoseScaleWeight, &SimScale::frame(g), self.now);
             self.ingest(out, Who::Core);
             self.oracle_dose_reading(g);
+            // I27: by the oracle's record, a shot is open (and the core says
+            // so too): no weigh becomes this cup's dose until it completes.
+            let after = self.core.cup().dose_reading;
+            if after != before && self.oracle_shot.is_some() && self.core_shot_open {
+                self.violate(
+                    Invariant::I27,
+                    format!("a weigh during the shot became the dose: {before:?} -> {after:?}"),
+                );
+            }
         }
         // A re-zero mid-pour is a disturbance; between pours it's the zero.
         let pouring = self.open_mode == Some(ActiveMode::Espresso) && self.flowed;
@@ -2609,6 +2669,11 @@ impl World {
                 self.coverage.shots += 1;
                 // A weigh from here to the completion is the next shot's.
                 self.core_shot_open = true;
+                // A start the oracle has no open shot for claims a weigh the
+                // oracle didn't see claimed.
+                if self.oracle_shot.is_none() && self.open_mode != Some(ActiveMode::Espresso) {
+                    self.dose_uncertain = true;
+                }
             }
             // The core completed a shot: the moment this cup's end is
             // decided, on the oracle's own call of kept or not (#659).
@@ -2622,6 +2687,7 @@ impl World {
                     .is_some_and(|shot| shot.stop.is_some()) =>
             {
                 self.blur_pending = false;
+                self.check_dose_source();
                 self.decide_oracle_shot(true);
                 self.release_held_weigh();
             }

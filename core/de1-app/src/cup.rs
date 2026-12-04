@@ -187,6 +187,37 @@ impl CremaCore {
         out
     }
 
+    /// The dose scale weighed `g` grams during a shot (#664): held for the
+    /// next shot, its place in the dose order taken now.
+    pub(crate) fn set_cup_held_reading(
+        &mut self,
+        g: f32,
+        now: Duration,
+        wall_ms: u64,
+    ) -> CoreOutput {
+        self.note_wall_clock(now, wall_ms);
+        self.cup_event(&CupEvent::WeighHeld { g, now_ms: wall_ms }, now)
+    }
+
+    /// The shot a weigh was held for is over: the held weigh is this cup's
+    /// reading now, set at `now` (a kept shot after it spends it).
+    pub(crate) fn cup_release_held(&mut self, now: Duration) -> CoreOutput {
+        if self.cup.held_reading.is_none() {
+            return CoreOutput::default();
+        }
+        let out = self.cup_event(&CupEvent::ReleaseHeld, now);
+        self.cup_reading_at = Some(now);
+        out
+    }
+
+    /// Let a held weigh go ("Fill Brew's dose" off).
+    pub(crate) fn cup_drop_held(&mut self, now: Duration) -> CoreOutput {
+        if self.cup.held_reading.is_none() {
+            return CoreOutput::default();
+        }
+        self.cup_event(&CupEvent::DropHeld, now)
+    }
+
     /// Reset all of this cup's changes (reason `Reset`, with Undo).
     pub fn reset_cup(&mut self, now: Duration) -> CoreOutput {
         self.cup_event(&CupEvent::Reset, now)
@@ -292,6 +323,16 @@ impl CremaCore {
         self.cup_reading_at = None;
         self.cup_normalized_away = None;
         let mut out = CoreOutput::default();
+        // A weigh held for a shot this core never saw end (a restart
+        // mid-shot, #664): that shot is over for this core, so it is the
+        // reading now.
+        if self.shot_cup.is_none()
+            && let Some(held) = self.cup.held_reading.take()
+        {
+            self.cup.dose_reading = Some(held);
+            self.cup_reading_at = Some(now);
+            out.events.push(Event::CupChanged);
+        }
         self.refresh_cup_targets(now, &mut out);
         out
     }
