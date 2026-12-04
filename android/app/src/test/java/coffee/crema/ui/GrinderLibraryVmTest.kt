@@ -505,6 +505,28 @@ class GrinderLibraryVmTest {
         assertEquals("photo of bean:a", store.beanImageFile(app, "bean:a").readText(), "deleting bean_a leaves bean:a's photo")
     }
 
+    /** #722 review: old-named photos move to the new folder at launch, and an old backup restored afterwards lands there too. */
+    @Test
+    fun `old photo files move once, and a backup restored afterwards uses the new names`() {
+        val store = coffee.crema.beans.BeanImageStore
+        writeLibrary(BeanLibrary(listOf(bag("bean:android-1").copy(imageRef = "file:bean-image:bean:android-1"))))
+        File(app.filesDir, "bean-images").mkdirs()
+        File(app.filesDir, "bean-images/bean_android-1").writeText("the old photo")
+        val vm = vm()
+        VmHarness.idleUntil("the move") { store.exists(app, "bean:android-1") }
+        assertEquals("the old photo", store.beanImageFile(app, "bean:android-1").readText())
+        assertEquals("bean-images-v2", store.beanImageFile(app, "bean:android-1").parentFile!!.name)
+        assertFalse(File(app.filesDir, "bean-images").exists(), "moved once")
+        // An old backup (images/<raw id>) restored afterwards.
+        val backup = zipBackupBytes(
+            File("../../core/de1-domain/tests/fixtures/backup/android-backup.crema.jsonl").readText(),
+            sequenceOf("bean:android-1" to "the backup's photo".toByteArray()),
+        )
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        VmHarness.idleUntil("the restored photo") { store.beanImageFile(app, "bean:android-1").readText() == "the backup's photo" }
+        assertFalse(File(app.filesDir, "bean-images").exists(), "nothing written under the old names")
+    }
+
     /** #722 review: an import before the shot rows load waits for them, so no brew lands twice. */
     @Test
     fun `an import before the shot rows load adds no brew twice`() {

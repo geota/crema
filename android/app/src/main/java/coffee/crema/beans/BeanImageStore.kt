@@ -8,7 +8,7 @@ import java.io.File
  * Bean bag photos on disk — the Android side of the cross-shell `.crema.zip`
  * photo carriage (mirrors web `$lib/bean/image-storage`).
  *
- * One JPEG/PNG file per bean under `filesDir/bean-images/`, keyed BY BEAN ID. A
+ * One JPEG/PNG file per bean under `filesDir/bean-images-v2/`, keyed BY BEAN ID. A
  * bean record only carries a small `Bean.imageRef` marker ("this bag has a
  * photo"); the bytes live here. The actual file is always resolved by **bean
  * id**, never by parsing `imageRef` — so a backup stays cross-shell-clean:
@@ -24,7 +24,17 @@ import java.io.File
  * step 3 puts them here) and the zip backup (Phase D) byte-for-byte aligned.
  */
 object BeanImageStore {
-    private const val DIR = "bean-images"
+    /** The photos, by [sanitize]d bean id. A new folder (#722): every file in
+     *  it has the collision-free name, so nothing ever guesses a file's era. */
+    private const val DIR = "bean-images-v2"
+
+    /** Where photos were kept under the old, colliding names ([legacyName]),
+     *  until [migrateLegacyNames] moves them out. */
+    private const val LEGACY_DIR = "bean-images"
+
+    /** The old folder once migrated, with the files no bag claimed. Kept, not
+     *  deleted: a library that loaded short must not cost a photo. */
+    private const val MIGRATED_DIR = "bean-images-old"
 
     /** The Android-local `imageRef` marker for a bean that has a stored photo.
      *  Device-specific (web uses `idb:bean-image:`); never trusted across shells. */
@@ -51,28 +61,54 @@ object BeanImageStore {
     internal fun legacyName(beanId: String): String = beanId.replace(Regex("[^A-Za-z0-9._-]"), "_")
 
     /**
-     * Rename photos stored under the old rule ([legacyName]) to [sanitize]'s,
-     * once per launch, before any photo is read. [beanIds] are the library's
-     * bags, tombstones included, those with a photo first: when two ids shared
-     * one old file, the first keeps it (the other's photo was already lost to
-     * the collision). A file whose name is some bag's new name stays put.
+     * Move the photos kept under the old names into the new folder, once
+     * (#722 review). For each bag, its old-named file in `bean-images/` is
+     * renamed (atomically, one file at a time) to its new name in
+     * `bean-images-v2/`; then the old folder, with whatever no bag claimed,
+     * is renamed `bean-images-old/`: that is the mark that it's done. With no
+     * bags at all (a library that couldn't load) it waits for a launch that
+     * has them. A crash part-way leaves
+     * the old folder, still holding only old-named files, so the next launch
+     * finishes the rest; after that it finds no old folder and does nothing.
+     * Reading only the old folder by old name and writing only the new one by
+     * new name, it never mistakes one era's name for the other's.
+     *
+     * [beanIds] are the library's bags, tombstones included, those with a
+     * photo first: when two ids shared one old file (the collision this
+     * fixes), the first keeps it and [log] says so.
      */
-    fun migrateLegacyNames(context: Context, beanIds: List<String>) =
-        migrateLegacyNamesIn(File(context.filesDir, DIR), beanIds)
+    fun migrateLegacyNames(context: Context, beanIds: List<String>, log: (String) -> Unit = {}) =
+        migrateLegacyNamesIn(File(context.filesDir, LEGACY_DIR), File(context.filesDir, DIR), File(context.filesDir, MIGRATED_DIR), beanIds, log)
 
-    /** [migrateLegacyNames] in [dir] (pure file I/O, unit-tested). */
-    internal fun migrateLegacyNamesIn(dir: File, beanIds: List<String>) {
-        if (!dir.isDirectory) return
-        val newNames = beanIds.mapTo(HashSet()) { sanitize(it) }
-        val claimed = HashSet<String>()
+    /** [migrateLegacyNames] from [legacyDir] into [dir] (pure file I/O, unit-tested); [stopAfter] simulates a crash. */
+    internal fun migrateLegacyNamesIn(
+        legacyDir: File,
+        dir: File,
+        doneDir: File,
+        beanIds: List<String>,
+        log: (String) -> Unit = {},
+        stopAfter: Int? = null,
+    ) {
+        if (!legacyDir.exists() || beanIds.isEmpty()) return
+        dir.mkdirs()
+        val claimedBy = HashMap<String, String>()
+        var moved = 0
         for (id in beanIds) {
             val old = legacyName(id)
-            val new = sanitize(id)
-            if (old == new || old in newNames || !claimed.add(old)) continue
-            val from = File(dir, old)
-            val to = File(dir, new)
-            if (from.isFile && !to.exists()) from.renameTo(to)
+            val first = claimedBy.putIfAbsent(old, id)
+            if (first != null) {
+                log("Bag photos: $id and $first shared one photo file; $first keeps it")
+                continue
+            }
+            val from = File(legacyDir, old)
+            val to = File(dir, sanitize(id))
+            if (!from.isFile || to.exists()) continue
+            if (stopAfter != null && moved >= stopAfter) throw IllegalStateException("simulated crash after $moved photos")
+            if (from.renameTo(to)) moved++
         }
+        doneDir.deleteRecursively()
+        // A rename that fails leaves the old folder: the next launch tries again.
+        legacyDir.renameTo(doneDir)
     }
 
     /** The on-disk photo file for a bean (pure path — may not exist; does no I/O). */
@@ -92,6 +128,8 @@ object BeanImageStore {
     /** Delete every stored bag photo (Settings ▸ Erase all data). */
     fun deleteAll(context: Context) {
         deleteAllIn(File(context.filesDir, DIR))
+        deleteAllIn(File(context.filesDir, LEGACY_DIR))
+        deleteAllIn(File(context.filesDir, MIGRATED_DIR))
     }
 
     /** Delete the photo directory [dir] and everything in it (pure file I/O, unit-tested). */

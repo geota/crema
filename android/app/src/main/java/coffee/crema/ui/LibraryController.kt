@@ -530,7 +530,9 @@ class LibraryController(
         // Photos stored under the old, colliding file names move to the new
         // ones before anything reads them (#722 review); those with a photo first.
         withContext(Dispatchers.IO) {
-            runCatching { BeanImageStore.migrateLegacyNames(app, lib.beans.sortedByDescending { it.imageRef != null }.map { it.id }) }
+            runCatching {
+                BeanImageStore.migrateLegacyNames(app, lib.beans.sortedByDescending { it.imageRef != null }.map { it.id }) { appendLog(it) }
+            }
                 .onFailure { appendLog("Bag photos: couldn't move to the new file names: ${it.message}") }
         }
         editRows(
@@ -2651,6 +2653,9 @@ class LibraryController(
         val keys = shotKeys()
         editRows(
             { rows ->
+                // A retried edit starts clean: a failed retry must not leave the
+                // first attempt's plan to land shots and photos without its bags.
+                applied = null
                 val again = plan(rows.beans, rows.roasters, rows.grinders, keys) ?: return@editRows rows
                 applied = again
                 val merge = again.merge
