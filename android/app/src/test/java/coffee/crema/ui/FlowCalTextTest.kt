@@ -24,6 +24,15 @@ class FlowCalTextTest {
     }
 
     @Test
+    fun neverReadsAFilledInTitleAsAPlaceholderAndNeverThrows() {
+        val title = "Evil {date:abc} {name:x}"
+        assertEquals("Evil {date:abc} {name:x} fixed at \u00d72.00", FlowCalText.fill("{name:a} fixed at \u00d72.00") { title })
+        assertEquals("on {date:abc}", FlowCalText.fill("on {date:abc}") { it })
+        assertEquals("on {date:99999999999999999999999}", FlowCalText.fill("on {date:99999999999999999999999}") { it })
+        assertEquals("a profile", FlowCalText.fill("{name:}") { "a profile" })
+    }
+
+    @Test
     fun writesAMultiplierToTwoPlacesRoundedHalfUp() {
         assertEquals("\u00d71.12", FlowCalText.times(1120u))
         assertEquals("\u00d71.01", FlowCalText.times(1005u))

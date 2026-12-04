@@ -962,7 +962,7 @@ private fun PhoneShotDetail(
                     multiplier = shot.flowMultiplier,
                     flow = flowCalUi,
                     controller = vm.flowCal,
-                    nameOf = { id -> uiNow.profiles.firstOrNull { it.id == id }?.name ?: "this profile" },
+                    nameOf = { id -> uiNow.profiles.firstOrNull { it.id == id }?.name ?: "a profile" },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

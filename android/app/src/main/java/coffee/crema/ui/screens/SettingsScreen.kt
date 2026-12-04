@@ -1136,7 +1136,7 @@ fun SettingsScreen(
                                 FlowCalProfileRows(
                                     flow = flowCalUi,
                                     library = ui.profiles.map { it.id to it.name },
-                                    nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "Unknown profile" },
+                                    nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "a profile" },
                                     onOpen = vm.flowCal::open,
                                 )
                             }

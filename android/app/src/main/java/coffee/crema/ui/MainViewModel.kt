@@ -1020,7 +1020,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 bridge.flowCalShotLineJson(shotId, profileId)
         },
         deliver = { lane.deliver(it) },
-        nameOf = { id -> _ui.value.profiles.firstOrNull { it.id == id }?.name ?: "This profile" },
+        nameOf = { id -> _ui.value.profiles.firstOrNull { it.id == id }?.name ?: "a profile" },
         persist = {
             val blob = runCatching { bridge.flowCalibrationJson() }.getOrNull()
             if (blob != null) {

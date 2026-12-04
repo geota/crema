@@ -382,7 +382,7 @@ class MainActivity : ComponentActivity() {
                 // Settings, the Brew chip and shot detail.
                 coffee.crema.ui.components.FlowCalSheet(
                     flowCalUi,
-                    nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "This profile" },
+                    nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "a profile" },
                     remoteNote = "Change on ${ui.remoteHubLabel()}",
                     controller = viewModel.flowCal,
                 )

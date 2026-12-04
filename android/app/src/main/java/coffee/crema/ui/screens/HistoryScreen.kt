@@ -635,7 +635,7 @@ fun HistoryScreen(
                                     multiplier = selected.flowMultiplier,
                                     flow = flowCalUi,
                                     controller = vm.flowCal,
-                                    nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "this profile" },
+                                    nameOf = { id -> ui.profiles.firstOrNull { it.id == id }?.name ?: "a profile" },
                                     style = st,
                                     color = c,
                                 )
