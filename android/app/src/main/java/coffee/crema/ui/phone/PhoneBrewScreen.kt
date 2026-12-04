@@ -127,6 +127,7 @@ fun PhoneBrewScreen(
     onConnect: (String) -> Unit,
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
     val active = ui.activeProfile()
@@ -253,19 +254,24 @@ fun PhoneBrewScreen(
                 PhoneManualBody(vm, ui, manualRecipe, guidedNow, scaleConnected, onNav, Modifier.weight(1f))
             } else if (running) {
                 LiveReadouts(vm.live) { live ->
-                    RunningBody(ui = ui, live = live, active = active, modifier = Modifier.weight(1f))
+                    RunningBody(
+                        ui = ui, live = live, active = active, modifier = Modifier.weight(1f),
+                        flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
+                    )
                 }
             } else {
                 // The status card (machine error → can't start → maintenance
                 // due), under the tiles, at rest only: not while a mode runs.
                 val status = if (mode != null) null else brewStatusOf(
                     ui.machineError, ui.shotStartError, ui.maintenanceReadout, ui.maintenanceDismissed,
+                    flowCalibration = coffee.crema.ui.components.flowCalStatusDetail(flowCalUi.view),
                 )
                 RestingBody(
                     ui = ui,
                     live = vm.live,
                     status = status,
                     onOpenMaintenance = { onNav("settings") },
+                    onOpenFlowCalibration = { flowCalUi.view?.activeProfileId?.let(vm.flowCal::open) },
                     onRequestReady = vm::requestReadyNotification,
                     onDismissStatus = {
                         when (status) {
@@ -953,7 +959,14 @@ private fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: M
 /* ────────────────────────── RUNNING (BrewRefinedA2) ─────────────────────── */
 
 @Composable
-private fun RunningBody(ui: MainUiState, live: LiveTelemetry, active: CremaProfile?, modifier: Modifier = Modifier) {
+private fun RunningBody(
+    ui: MainUiState,
+    live: LiveTelemetry,
+    active: CremaProfile?,
+    modifier: Modifier = Modifier,
+    /** The flow calibration chip (#674), in the FLOW chip's label row. */
+    flowChip: @Composable () -> Unit = {},
+) {
     val tel = CremaTheme.telemetry
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
         // Compact timer + yield bar.
@@ -1061,6 +1074,7 @@ private fun RunningBody(ui: MainUiState, live: LiveTelemetry, active: CremaProfi
                 Modifier.weight(1f),
                 "FLOW", fmtF(live.flow), "ml/s", tel.flow,
                 "VOLUME", cVolume.value, cVolume.unit, tel.flow2,
+                labelExtra = flowChip,
             )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1111,6 +1125,7 @@ private fun DualChip(
     modifier: Modifier,
     label: String, value: String, unit: String, color: Color,
     sLabel: String, sValue: String, sUnit: String, sColor: Color,
+    labelExtra: @Composable () -> Unit = {},
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1125,6 +1140,8 @@ private fun DualChip(
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, letterSpacing = 0.7.sp, fontWeight = FontWeight.SemiBold),
                     color = color,
                 )
+                Spacer(Modifier.weight(1f))
+                labelExtra()
             }
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
@@ -1198,6 +1215,7 @@ private fun RestingBody(
     status: BrewStatus? = null,
     onOpenMaintenance: () -> Unit = {},
     onDismissStatus: () -> Unit = {},
+    onOpenFlowCalibration: () -> Unit = {},
     /** A remote's "Tell me when ready" (#671). */
     onRequestReady: () -> Unit = {},
 ) {
@@ -1484,7 +1502,7 @@ private fun RestingBody(
             }
         }
         status?.let {
-            BrewStatusCard(it, onOpenMaintenance = onOpenMaintenance, onDismiss = onDismissStatus)
+            BrewStatusCard(it, onOpenMaintenance = onOpenMaintenance, onDismiss = onDismissStatus, onOpenFlowCalibration = onOpenFlowCalibration)
         }
     }
 }

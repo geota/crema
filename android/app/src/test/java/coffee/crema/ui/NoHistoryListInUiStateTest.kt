@@ -32,6 +32,7 @@ class NoHistoryListInUiStateTest {
         val hits = MainSources.kotlinFiles().flatMap { (path, text) ->
             text.lineSequence().withIndex()
                 .filter { (_, line) -> !line.trimStart().startsWith("*") && !line.trimStart().startsWith("//") && walk.containsMatchIn(line) }
+                .filterNot { (_, line) -> (path to line.trim()) in NOT_SHOT_HISTORY }
                 .map { (i, line) -> "$path:${i + 1}: ${line.trim()}" }
                 .toList()
         }
@@ -45,5 +46,17 @@ class NoHistoryListInUiStateTest {
             text.lineSequence().withIndex().filter { (_, line) -> put.containsMatchIn(line) }.map { (i, line) -> "$path:${i + 1}: ${line.trim()}" }.toList()
         }
         assertTrue(hits.isEmpty(), "writes a row list into ui.history:\n${hits.joinToString("\n")}")
+    }
+
+    private companion object {
+        /**
+         * Lines that walk a `history` that isn't the UI state's shot history,
+         * exactly: flow calibration's per-profile change history (#674,
+         * `FlowCalProfileView.history`, at most 10 entries). Every other line
+         * stays caught.
+         */
+        val NOT_SHOT_HISTORY = setOf(
+            "coffee/crema/ui/FlowCalController.kt" to "if (prev?.history?.lastOrNull() == p.history.lastOrNull()) continue",
+        )
     }
 }

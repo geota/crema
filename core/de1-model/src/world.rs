@@ -158,6 +158,9 @@ pub enum Op {
     /// The user activates the other library profile (#674: a flow
     /// calibration write trigger; the two pour at different multipliers).
     SwitchProfile,
+    /// The user turns "Stop on estimated weight without a scale" on or off
+    /// (#588; with a learned retention, #675).
+    FlowEstimateStop(bool),
 }
 
 /// What a run reached, to prove the generator isn't vacuous.
@@ -461,6 +464,30 @@ impl World {
         pre_flush: bool,
         ghc_info: Option<u32>,
     ) -> Self {
+        Self::new_seeded(
+            params,
+            headspace_ml,
+            lane_timeout_ms,
+            read_only,
+            pre_flush,
+            ghc_info,
+            None,
+        )
+    }
+
+    /// [`new_with_ghc`](Self::new_with_ghc) on a core the shell seeded with
+    /// a persisted flow-calibration ledger (`None`: a first launch). #675:
+    /// the weight estimate's refit reads its weighed rows.
+    #[must_use]
+    pub fn new_seeded(
+        params: De1Params,
+        headspace_ml: f32,
+        lane_timeout_ms: u64,
+        read_only: bool,
+        pre_flush: bool,
+        ghc_info: Option<u32>,
+        ledger: Option<&str>,
+    ) -> Self {
         let mut world = Self {
             core: CremaCore::new(),
             ghc_info,
@@ -547,7 +574,7 @@ impl World {
             flow_estimate_stop: false,
         };
         world.core.set_start_settings(pre_flush, false, false);
-        world.core.load_flow_calibration_json(None);
+        world.core.load_flow_calibration_json(ledger);
         world.attach();
         // A managed machine (#674): Auto flow calibration on, and the other
         // profile at a Fixed ×1.40, so a switch writes the register.
@@ -899,6 +926,7 @@ impl World {
                     self.was_down = true;
                 }
             }
+            Op::FlowEstimateStop(on) => self.set_flow_estimate_stop(on),
             Op::SwitchProfile => {
                 if self.open_mode.is_some() && self.held_target.is_none() {
                     self.held_target = Some((self.weight_target(), self.profile_b));
@@ -1294,9 +1322,12 @@ impl World {
                     } else if before.is_some_and(|b| self.de1.frame < b) {
                         // A new shot, begun during the outage: it owes nothing.
                         // A mirror follows the hub, which saw it begin. The old
-                        // shot's frame memory ends with it.
+                        // shot's frame memory ends with it, and so does a target
+                        // it held from a profile switch: the new shot runs the
+                        // profile desired now (#743).
                         self.replacing = true;
                         self.last_sample_frame = None;
+                        self.held_target = None;
                         self.split_since_state = true;
                         self.unseen = !self.read_only;
                         self.owed_last = None;
@@ -1314,9 +1345,10 @@ impl World {
                     // over, its end and the next flow's start lost. A new
                     // session, Unseen; a stop owed carries over (§3.3), and
                     // with none, a leg may fire again. The old shot's frame
-                    // memory ends with it.
+                    // memory ends with it, and so does a held target (#743).
                     self.replacing = true;
                     self.last_sample_frame = None;
+                    self.held_target = None;
                     self.split_since_state = true;
                     self.unseen = !self.read_only;
                     if self.owed_last.is_none() {

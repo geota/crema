@@ -387,7 +387,11 @@ fun PhoneQuickSheet(
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
                         ChannelGroupRow("gauge", tel.pressure, "pressure" to "Pressure", "resistance" to "Resistance", tel.pressure2, ui, vm)
-                        ChannelGroupRow("drop", tel.flow, "flow" to "Flow", "dispensedVolume" to "Volume", tel.flow2, ui, vm)
+                        ChannelGroupRow("drop", tel.flow, "flow" to "Flow", "dispensedVolume" to "Volume", tel.flow2, ui, vm) {
+                            // Flow calibration's chip (#674): a tap opens the profile's sheet.
+                            val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
+                            coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open)
+                        }
                         ChannelGroupRow("thermometer", tel.temp, "headTemp" to "Coffee temp", "mixTemp" to "Water temp", tel.temp2, ui, vm)
                         ChannelGroupRow("scales", tel.weight, "weight" to "Weight", "weightFlow" to "Weight flow", tel.weight2, ui, vm)
                     }
@@ -591,6 +595,8 @@ private fun ChannelGroupRow(
     secondaryColor: Color,
     ui: MainUiState,
     vm: MainViewModel,
+    /** After the toggles (the flow calibration chip on the Flow row). */
+    trailing: @Composable () -> Unit = {},
 ) {
     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
@@ -605,6 +611,7 @@ private fun ChannelGroupRow(
             MiniToggle(secondary.second, secondary.first in ui.chartChannels, secondaryColor, Modifier.weight(1f)) {
                 vm.toggleChartChannel(secondary.first, it)
             }
+            trailing()
         }
     }
 }

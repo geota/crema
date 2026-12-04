@@ -404,15 +404,25 @@ fn a_missing_or_corrupt_ledger_or_a_remote_keeps_the_default() {
 }
 
 #[test]
-fn eight_shots_the_default_fits_better_say_so() {
+fn a_fit_not_adopted_says_why() {
+    // Shots that say about 6.1 g: the fit doesn't beat the default by 0.3 g.
     let blob = ledger_of(6.0, 8);
     let core = learned_shot(Some(&blob), false);
     let view = core.retention_view();
     assert_eq!(view.fit.shots, 8);
-    assert!(!view.fit.adopted);
+    assert!(!view.fit.adopted, "{view:?}");
+    assert!(view.fit.base_g > 6.0, "{view:?}");
     assert_eq!(
         view.row,
         "Standard values are still more accurate on your shots."
+    );
+    // Shots that say under 6 g: the fit sits on its floor.
+    let blob = ledger_of(2.0, 20);
+    let view = learned_shot(Some(&blob), false).retention_view();
+    assert!(!view.fit.adopted);
+    assert_eq!(
+        view.row,
+        "This machine keeps back less than the standard values. Crema keeps them, so shots never stop early."
     );
     let blob = ledger_of(6.0, 7);
     let view = learned_shot(Some(&blob), false).retention_view();

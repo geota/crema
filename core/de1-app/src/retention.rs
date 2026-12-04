@@ -17,7 +17,7 @@
 
 use de1_domain::flow_cal_control::{ActiveProfile, from_milli, write_raw};
 use de1_domain::flow_weight::{DECENZA_RETENTION, RetentionModel};
-use de1_domain::retention_fit::{RetentionFit, fit_retention, retention_samples};
+use de1_domain::retention_fit::{BASE_MIN_G, RetentionFit, fit_retention, retention_samples};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
@@ -129,6 +129,11 @@ impl CremaCore {
             )
         } else if (fit.shots as usize) < de1_domain::retention_fit::MIN_RETENTION_SHOTS {
             "Using standard values. Weigh 8 or more shots with a scale to learn this machine's."
+                .to_owned()
+        } else if fit.base_g <= BASE_MIN_G {
+            // The fit sits on its 6 g floor: the machine keeps back less than
+            // the standard values say, and Crema won't stop shots earlier.
+            "This machine keeps back less than the standard values. Crema keeps them, so shots never stop early."
                 .to_owned()
         } else {
             "Standard values are still more accurate on your shots.".to_owned()
