@@ -29,8 +29,7 @@ class HotWaterOfflineReadoutTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     @Test

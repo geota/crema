@@ -46,8 +46,7 @@ class PairingFlowTest {
         watchScope.cancel()
         hub?.close()
         rig?.stop()
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         hubScope.cancel()
     }
 

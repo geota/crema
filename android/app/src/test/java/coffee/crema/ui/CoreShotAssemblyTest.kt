@@ -43,8 +43,7 @@ class CoreShotAssemblyTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** The core's own test `ShotSample`; byte 17 is the frame number. */

@@ -32,8 +32,7 @@ class HubRestartReattachTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         endpoints.forEach { runCatching { it.kill() } }
     }
 

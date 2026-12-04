@@ -36,8 +36,7 @@ class SteamHotWaterTargetsTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** The machine's packet: a set flag bit, steam 160 °C / 30 s, water

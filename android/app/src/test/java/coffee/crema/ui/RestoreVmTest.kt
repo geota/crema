@@ -43,8 +43,7 @@ class RestoreVmTest {
 
     @After fun tearDown() {
         VmHarness.settleRestores(built)
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private val built = mutableListOf<MainViewModel>()

@@ -27,8 +27,7 @@ class WaterRulesTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** The core's own test `ShotSample` (positive group flow). */

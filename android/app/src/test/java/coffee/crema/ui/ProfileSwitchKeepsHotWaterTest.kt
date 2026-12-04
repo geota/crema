@@ -29,8 +29,7 @@ class ProfileSwitchKeepsHotWaterTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun AppPrefs.hotWater() = listOf(qcHotWaterMode, qcHotWaterTimeS, qcHotWaterTimeNoLimit, qcHotWaterVolumeMl, qcHotWaterRatio)

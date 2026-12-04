@@ -38,8 +38,7 @@ class HubKeyChangedTest {
     @After
     fun tearDown() {
         watchScope.cancel()
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         probe?.stop()
         rig?.stop()
     }

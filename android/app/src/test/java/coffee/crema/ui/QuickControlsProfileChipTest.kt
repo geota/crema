@@ -36,8 +36,7 @@ class QuickControlsProfileChipTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** The VM with profile A active and B pinned; the tablet Brew on screen. B's id. */
