@@ -51,6 +51,10 @@ node scripts/mirror-ratchet.mjs || fail "a rule copied between the shells — mo
 step "settings-write-guard"
 node scripts/settings-write-guard.mjs || fail "a global settings write outside Settings — use the next-shot overrides (or lower the list)"
 
+# Changelog fragments are well formed (#765; ci.yml web job).
+step "changelog-fragments"
+node scripts/changelog.mjs check || fail "a changelog.d/ fragment isn't <slug>.<type>.md with bullets only (see changelog.d/README.md)"
+
 # ─────────────────────────────────────────────────────────────────────
 # Rust gates (mirrors `rust (core)` job in ci.yml)
 # ─────────────────────────────────────────────────────────────────────
