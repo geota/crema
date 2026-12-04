@@ -266,6 +266,13 @@ export interface ShotMetadata {
 	 * `workflow.context.drinkerName` (Visualizer has no field). Editable.
 	 */
 	drinker?: string | null;
+	/**
+	 * How the yield target was held (#658): `'ratio'` for a ratio target;
+	 * absent for grams. The target itself is always grams (`yieldTarget`).
+	 */
+	yieldMode?: 'grams' | 'ratio' | null;
+	/** The ratio (1:x) the yield target came from, in ratio mode only. */
+	targetRatio?: number | null;
 }
 
 /**

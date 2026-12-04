@@ -511,6 +511,8 @@ fn tcl_metadata(settings: &TclDict) -> ShotMetadata {
     };
 
     ShotMetadata {
+        yield_mode: None,
+        target_ratio: None,
         dose,
         yield_out,
         beans,
@@ -535,6 +537,8 @@ fn tcl_profile(settings: &TclDict, metadata: &ShotMetadata) -> Option<Profile> {
         return None;
     }
     Some(Profile {
+        yield_mode: crate::yield_target::YieldMode::Grams,
+        target_ratio: 0.0,
         // A profile reconstructed from a legacy shot record carries no
         // stable ID (the legacy `.shot` format has no profile-id field);
         // the shell mints one if/when it persists the recovered profile.
@@ -781,6 +785,8 @@ fn v2_metadata(raw: &V2ShotJson) -> ShotMetadata {
         None => (None, None, None, None),
     };
     ShotMetadata {
+        yield_mode: None,
+        target_ratio: None,
         dose,
         yield_out,
         beans: bean_label,

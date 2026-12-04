@@ -30,6 +30,14 @@ const SAMPLE_MS: u64 = 200;
 const TICK_MS: u64 = 1_000;
 /// I13's tolerance to start with (`DESIGN.md` §7), and I22's.
 const WEIGHT_TOLERANCE_G: f32 = 6.0;
+
+/// The model profile's own dose, grams (#658: a ratio's dose when none is
+/// dialled).
+const PROFILE_DOSE_G: f32 = 18.0;
+
+/// The top of the Quick Controls yield range a ratio target is held under,
+/// grams (30 g × 1:5; the clamp is an open owner question, #658).
+const RATIO_TOP_G: f32 = 150.0;
 /// The reply to the machine-model read, from the capture: a DE1 model 2.
 const MODEL_READ: [u8; 20] = [
     0x04, 0x80, 0x00, 0x0C, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -65,8 +73,16 @@ pub enum Op {
     AppRequest(MachineState),
     /// The profile's yield changes.
     SetProfileTarget(Option<f32>),
-    /// The user dials a yield.
+    /// The user dials a yield, which clears a dialled ratio.
     Dial(Option<f32>),
+    /// The user dials a ratio (the `x` of 1:x, #658), which clears a dialled
+    /// yield: the yield is the dose × the ratio.
+    DialRatio(Option<f32>),
+    /// The profile's yield becomes a ratio (`Some`, ratio mode) or grams.
+    SetProfileRatio(Option<f32>),
+    /// The user types (or weighs) a dose, mid-shot too: a ratio target is
+    /// frozen at the dose the shot started with.
+    SetDose(Option<f32>),
     /// The volume limit changes.
     SetVolumeLimit(Option<f32>),
     /// The max shot time changes.
@@ -172,6 +188,11 @@ pub struct Coverage {
     pub unknown_flows: u32,
     /// New sessions in the same mode.
     pub replaced: u32,
+    /// Weight stops on a ratio target (#658), which I13 judges at the dose
+    /// locked at the shot's start.
+    pub ratio_weight_stops: u32,
+    /// Doses typed while an espresso was open (#658: its stop stays).
+    pub mid_shot_doses: u32,
     /// Tares.
     pub tares: u32,
     /// `ScaleStale`.
@@ -271,6 +292,15 @@ pub struct World {
     steam_target_c: f32,
     profile_target_g: Option<f32>,
     dial_g: Option<f32>,
+    /// A dialled ratio (#658).
+    dial_ratio: Option<f32>,
+    /// The profile's own ratio, in ratio mode.
+    profile_ratio: Option<f32>,
+    /// A dialled dose.
+    dose_g: Option<f32>,
+    /// The dose the open espresso started with: the oracle's own copy of the
+    /// core's lock. 0 for no usable dose.
+    dose_lock: Option<f32>,
     volume_limit_ml: Option<f32>,
     max_time_s: Option<f32>,
     step_weight_g: Option<f32>,
@@ -437,6 +467,10 @@ impl World {
             steam_target_c: 148.0,
             profile_target_g: Some(36.0),
             dial_g: None,
+            dial_ratio: None,
+            profile_ratio: None,
+            dose_g: None,
+            dose_lock: None,
             volume_limit_ml: None,
             max_time_s: None,
             step_weight_g: None,
@@ -522,15 +556,30 @@ impl World {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let profile = CremaProfile {
             id: "model-profile".to_owned(),
+            dose: PROFILE_DOSE_G,
             yield_out: self.profile_target_g.unwrap_or(0.0),
+            yield_mode: if self.profile_ratio.is_some() {
+                de1_domain::YieldMode::Ratio
+            } else {
+                de1_domain::YieldMode::Grams
+            },
+            target_ratio: self.profile_ratio.unwrap_or(0.0),
             max_total_volume_ml: self.volume_limit_ml.map_or(0, |ml| ml as u16),
             ..de1_domain::blank_profile(&BrewDefaults::default())
         };
         let qc = BrewOverrides {
             yield_g: self.dial_g,
+            ratio: self.dial_ratio,
+            dose: self.dose_g,
             ..BrewOverrides::default()
         };
         (profile, qc)
+    }
+
+    /// The dose a shot starting now would take: the dial's when it is one (a
+    /// dialled 0 is no dose, so the profile's stands), else the profile's.
+    fn dose_now(&self) -> f32 {
+        self.dose_g.filter(|g| *g > 0.0).unwrap_or(PROFILE_DOSE_G)
     }
 
     /// Set the hot-water dose the next [`Op::SetSteamTarget`] sends, ml.
@@ -582,8 +631,27 @@ impl World {
         (self.samples_heard, self.weights_heard)
     }
 
+    /// The stop target in grams, worked out apart from the core: a dialled
+    /// yield; else a dialled ratio, else the profile's own (a ratio in ratio
+    /// mode, else its grams). A ratio is the dose × ratio, up to the 150 g top
+    /// of the Quick Controls range, at the dose the open espresso started with
+    /// (else the dose now); with no usable dose, the profile's grams (#658).
+    /// The comparison's 6 g tolerance covers the core's rounding.
     fn weight_target(&self) -> Option<f32> {
-        self.dial_g.or(self.profile_target_g)
+        let ratio = match (self.dial_g, self.dial_ratio, self.profile_ratio) {
+            (Some(g), _, _) => return Some(g).filter(|g| *g > 0.0),
+            (None, Some(r), _) | (None, None, Some(r)) => r,
+            (None, None, None) => return self.profile_target_g.filter(|g| *g > 0.0),
+        };
+        let dose = match self.open_mode {
+            Some(ActiveMode::Espresso) => self.dose_lock.unwrap_or_else(|| self.dose_now()),
+            _ => self.dose_now(),
+        };
+        if dose > 0.0 && ratio > 0.0 {
+            Some((dose * ratio).min(RATIO_TOP_G))
+        } else {
+            self.profile_target_g.filter(|g| *g > 0.0)
+        }
     }
 
     /// Run one op.
@@ -617,8 +685,36 @@ impl World {
                 self.apply_targets();
             }
             Op::Dial(g) => {
-                self.honest &= g == self.dial_g;
+                // A changed target ends the session's honesty (I22), as before.
+                self.honest &= g == self.dial_g && (g.is_none() || self.dial_ratio.is_none());
                 self.dial_g = g;
+                // One yield target at a time (`set_yield_override`).
+                if g.is_some() {
+                    self.dial_ratio = None;
+                }
+                self.apply_targets();
+            }
+            Op::DialRatio(r) => {
+                self.honest &= r == self.dial_ratio && (r.is_none() || self.dial_g.is_none());
+                self.dial_ratio = r;
+                if r.is_some() {
+                    self.dial_g = None;
+                }
+                self.apply_targets();
+            }
+            Op::SetProfileRatio(r) => {
+                self.honest &= r == self.profile_ratio;
+                self.profile_ratio = r;
+                self.apply_targets();
+            }
+            Op::SetDose(g) => {
+                if self.open_mode == Some(ActiveMode::Espresso) && g != self.dose_g {
+                    self.coverage.mid_shot_doses += 1;
+                }
+                // Mid-shot the target stays (the core froze the shot's dose at
+                // its start, and so did the oracle), so the session stays
+                // honest: I22 and I13 both judge it against the locked target.
+                self.dose_g = g;
                 self.apply_targets();
             }
             Op::SetVolumeLimit(ml) => {
@@ -937,6 +1033,9 @@ impl World {
 
     /// I13's zero for a new espresso session: what the scale reads now.
     fn scale_zero_at_open(&mut self) {
+        // The dose this espresso started with: a ratio target's, for its whole
+        // pour (the core's `ShotEvent::Started` lock).
+        self.dose_lock = Some(self.dose_now());
         self.unseen_load = false;
         self.gate_since = None;
         self.gate_seen = false;
@@ -1684,6 +1783,11 @@ impl World {
                 match reason {
                     StopReason::Weight | StopReason::EstimatedWeight => {
                         self.coverage.weight_stops += 1;
+                        if self.dial_g.is_none()
+                            && (self.dial_ratio.is_some() || self.profile_ratio.is_some())
+                        {
+                            self.coverage.ratio_weight_stops += 1;
+                        }
                         if *reason == StopReason::EstimatedWeight {
                             self.coverage.estimated_stops += 1;
                         }

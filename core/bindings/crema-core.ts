@@ -1441,6 +1441,13 @@ export interface BrewOverrides {
 	 * segments ([`preinfusion_seconds`]).
 	 */
 	preinf?: number;
+	/**
+	 * Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
+	 * so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
+	 * one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
+	 * and a JSON with both keeps the yield ([`normalize_brew_overrides`]).
+	 */
+	ratio?: number;
 }
 
 /**
@@ -10155,4 +10162,20 @@ export enum WriteTarget {
 	 */
 	De1FwMapRequest = "De1FwMapRequest",
 }
+
+/** How a level holds its yield. */
+export enum YieldMode {
+	/**
+	 * A fixed weight: the dose moving leaves it. An unknown mode (a later
+	 * Crema's) reads as grams rather than failing the profile.
+	 */
+	Grams = "grams",
+	/** Dose × ratio: it follows the dose. */
+	Ratio = "ratio",
+}
+
+/** The yield one level holds: grams, or a ratio (the `x` of 1:x). */
+export type YieldTarget = 
+	| { mode: "grams", value: number }
+	| { mode: "ratio", value: number };
 

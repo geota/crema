@@ -154,6 +154,8 @@ pub fn needs_cold_workaround(
 #[must_use]
 pub fn cold_maintenance_profile() -> Profile {
     Profile {
+        yield_mode: crate::yield_target::YieldMode::Grams,
+        target_ratio: 0.0,
         id: String::new(),
         title: COLD_MAINTENANCE_PROFILE_TITLE.to_owned(),
         notes: "Loaded so old DE1 firmware accepts a cold Descale / Clean / AirPurge request."

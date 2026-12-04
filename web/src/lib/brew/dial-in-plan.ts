@@ -98,8 +98,8 @@ export interface DialInSteps {
 	settle(): Promise<void>;
 	/** Brew's grind, as text. */
 	setGrind(grind: string): void;
-	/** One next-shot override. */
-	setOverride(key: keyof BrewOverrides, value: number): void;
+	/** One next-shot override. (A ratio isn't one of Brew's own yet: #662.) */
+	setOverride(key: Exclude<keyof BrewOverrides, 'ratio'>, value: number): void;
 	/** The plan's message; `warn` when it carries a notice or was refused. */
 	notify(message: string, warn: boolean): void;
 }

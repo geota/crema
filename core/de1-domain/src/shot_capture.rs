@@ -199,6 +199,11 @@ pub fn assemble_stored_shot(shot: CompletedShot, ctx: ShotCaptureContext) -> Opt
             .or_else(|| selected_id_for(&sel, s.profile_name.as_deref()));
         s.metadata.dose = Some(effective.dose).filter(|d| *d > 0.0);
         s.yield_target = Some(effective.yield_out).filter(|y| *y > 0.0);
+        // A ratio target (#658) says so beside the grams it resolved to.
+        if effective.yield_mode == crate::yield_target::YieldMode::Ratio {
+            s.metadata.yield_mode = Some(effective.yield_mode);
+            s.metadata.target_ratio = Some(effective.target_ratio);
+        }
         s.brew_temp_target = Some(effective.brew_temp).filter(|t| t.is_finite());
         s.preinfuse_target = Some(preinfusion_seconds(&effective));
         s.profile = Some(to_wire(&effective));
@@ -349,6 +354,7 @@ mod tests {
     #[test]
     fn the_effective_values_come_from_the_profile_the_de1_held() {
         let qc = BrewOverrides {
+            ratio: None,
             dose: Some(20.0),
             yield_g: Some(40.0),
             brew_temp: None,
