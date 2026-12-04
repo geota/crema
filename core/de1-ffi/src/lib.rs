@@ -457,6 +457,18 @@ pub fn roaster_tombstone_json(
     de1_domain::roaster_tombstone_json(&roaster_json, now_unix_ms).map_err(CremaError::from)
 }
 
+/// The bag every new bag starts from (#621): a `BlankBeanInput` JSON (`id`,
+/// `nowMs`) in, a `Bean` JSON out; 250 g, tracked, no roast date, not a
+/// favourite. See [`de1_domain::blank_bean`].
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input, or one without `id` or `nowMs`.
+#[uniffi::export]
+pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::blank_bean_json(&input_json).map_err(CremaError::from)
+}
+
 /// A new bag copied from a bean (`Bean` JSON in and out): `new_id`,
 /// "<name> (copy)", `now_unix_ms` stamps, and no Visualizer id,
 /// Beanconqueror id, photo ref, tombstone, archive or pin. See

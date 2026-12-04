@@ -853,21 +853,30 @@ export class BeanLibraryStore {
 	}
 
 	/**
-	 * Quick-add: create + save + activate in one step. Used by the brew-page
-	 * inline "+ Add bean" affordance.
+	 * Quick add (#621): save a new bag from the core's blank bag with what the
+	 * popover took, and make it the active bag. Not a favourite. Returns the
+	 * bag and the bag that was active before, for the "Added and made active ·
+	 * Undo" toast ({@link setActiveBean} back to it).
 	 */
-	quickAdd(name: string, roasterName?: string, roastedOn?: string | null): Bean {
+	quickAdd(
+		name: string,
+		opts: { roasterName?: string; roastedOn?: string | null; bagSize?: number } = {}
+	): { bean: Bean; previousActiveId: string | null } {
 		const bean = blankBean();
 		bean.name = name.trim() || 'New bean';
-		if (roasterName) {
-			const roaster = this.ensureRoaster(roasterName);
+		if (opts.roasterName) {
+			const roaster = this.ensureRoaster(opts.roasterName);
 			bean.roasterId = roaster?.id ?? null;
 		}
-		if (roastedOn) bean.roastedOn = roastedOn;
-		bean.favourite = true; // a quick-add bean is implicitly pinned to the strip
+		if (opts.roastedOn) bean.roastedOn = opts.roastedOn;
+		if (opts.bagSize != null && opts.bagSize > 0) {
+			bean.bagSize = opts.bagSize;
+			bean.remaining = opts.bagSize;
+		}
+		const previousActiveId = this.activeId;
 		this.upsertBean(bean);
 		this.setActiveBean(bean.id);
-		return bean;
+		return { bean, previousActiveId };
 	}
 
 	// ── Grinders (#488) ──────────────────────────────────────────────

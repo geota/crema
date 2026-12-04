@@ -1572,6 +1572,16 @@ pub fn roaster_tombstone_json(roaster_json: &str, now_ms: f64) -> Result<String,
     de1_domain::roaster_tombstone_json(roaster_json, f64_to_ms(now_ms))
 }
 
+/// The bag every new bag starts from (#621): a `BlankBeanInput` JSON (`id`,
+/// `nowMs`) in, a `Bean` JSON out. See `de1_domain::blank_bean`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `id` or `nowMs`.
+#[wasm_bindgen(js_name = blankBeanJson)]
+pub fn blank_bean_json(input_json: &str) -> Result<String, String> {
+    de1_domain::blank_bean_json(input_json)
+}
+
 /// A new bag copied from a bean (`Bean` JSON in and out): `new_id`,
 /// "<name> (copy)", `now_ms` stamps, and no Visualizer id, Beanconqueror
 /// id, photo ref, tombstone, archive or pin. See
