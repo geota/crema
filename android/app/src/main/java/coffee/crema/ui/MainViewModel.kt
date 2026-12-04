@@ -195,6 +195,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pushStartSettings = { session.pushStartSettings() },
         configureIdleSleep = { presence.configureIdleSleep(it) },
         pushSchedule = { presence.pushSchedule() },
+        applyRelayedDial = { dial -> session.applyRelayedDial(dial) },
+        resetCup = { session.resetCup() },
     )
 
     /**
@@ -239,6 +241,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 runCatching { warmupModelStore.save(blob) }
                     .onFailure { appendLog("Warm-up model save failed: ${it.message}") }
+            }
+        },
+        persistCup = {
+            val blob = bridge.cupJson()
+            viewModelScope.launch {
+                runCatching { cupStore.save(blob) }
+                    .onFailure { appendLog("This cup's save failed: ${it.message}") }
             }
         },
         postReadyNotification = { ReadyNotifier.post(app) },
@@ -321,6 +330,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val flowCalibrationStore = FlowCalibrationStore(app)
     /** The learned warm-ups (#671): device-local, never in a backup. */
     private val warmupModelStore = coffee.crema.settings.WarmupModelStore(app)
+    /** This cup (#662), saved until it ends; device-local, never in a backup. */
+    private val cupStore = coffee.crema.settings.CupStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
     private val maintenance: MaintenanceController = MaintenanceController(
         lane = lane,
@@ -532,8 +543,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         },
         setActiveProfile = { setActiveProfile(it) },
         pushActiveProfile = { session.pushStopTargets(effectiveState()) },
-        resetBrewParams = { resetBrewParams() },
-        restoreBrewParams = { p -> quickAdjustBrew(p.dose, p.yieldOut, p.brewTemp, p.preinf) },
+        cupSaved = { saved -> session.cupSaved(saved) },
+        undoCupEnd = { restored -> if (_ui.value.mirror == null) session.undoCupEnd(restored) },
         onProfileCleared = {
             persistPrefs()
             session.pushStopTargets(effectiveState())
@@ -1715,6 +1726,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // The learned warm-ups (#671); an unparsable blob loads empty.
             runCatching { warmupModelStore.load().let { bridge.loadWarmupModelJson(it) } }
                 .onFailure { appendLog("Warm-up model seed failed: ${it.message}") }
+            // This cup (#662), persisted until it ends: seeded after the
+            // library so the desired profile follows it.
+            runCatching { cupStore.load() }
+                .onSuccess { session.loadCup(it) }
+                .onFailure { appendLog("This cup's seed failed: ${it.message}") }
             library.loadProfileMeta()
             library.loadCustomProfiles()
             // Seed the core's stop targets from the profile just restored.
@@ -2727,18 +2743,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (_ui.value.mirror == null) setGrindDial(grind) else machine.execute(MachineCommand.SetGrind(grind))
             }
             override fun adjustBrew(overrides: coffee.crema.core.CupChanges, profileId: String?) {
-                // AdjustBrew carries every dial: one the shot didn't record keeps
-                // the profile's own (the core drops it as no override).
-                val active = profileId?.let { p -> st.profiles.firstOrNull { it.id == p } } ?: effectiveState().activeProfile()
-                val dose = overrides.dose?.toDouble() ?: active?.dose?.toDouble() ?: 18.0
-                // The profile's own brew temperature as the core anchors it (its first step).
-                val anchor = brewDialOf(active?.id?.let { library.profileJson(it) }, json, ::brewTempRange, ::preinfusionDial)?.anchor
-                quickAdjustBrew(
-                    dose = dose,
-                    yieldOut = overrides.yield?.toDouble() ?: active?.yieldOut?.toDouble() ?: (dose * 2),
-                    brewTemp = overrides.brewTemp?.toDouble() ?: anchor ?: active?.brewTemp?.toDouble() ?: 93.0,
-                    preinf = overrides.preinf?.toDouble(),
-                )
+                // This cup from the shot, one value at a time (#662), after
+                // the plan's pick: a value the shot didn't record stays the
+                // profile's own.
+                overrides.dose?.let { setCupValue(coffee.crema.core.CupField.Dose, it.toDouble()) }
+                overrides.yield?.let { setCupValue(coffee.crema.core.CupField.Yield, it.toDouble()) }
+                overrides.ratio?.let { setCupValue(coffee.crema.core.CupField.Ratio, it.toDouble()) }
+                overrides.brewTemp?.let { setCupValue(coffee.crema.core.CupField.BrewTemp, it.toDouble()) }
+                overrides.preinf?.let { setCupValue(coffee.crema.core.CupField.Preinf, it.toDouble()) }
             }
             override fun notify(message: String) { notifyUser(message) }
         })
@@ -2746,11 +2758,56 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Apply a Quick-Controls brew override (dose/yield/brew-temp). Transient —
      *  not saved to the profile; baked into the next shot's upload by [startShot]. */
-    fun quickAdjustBrew(dose: Double, yieldOut: Double, brewTemp: Double, preinf: Double? = null) =
+    /**
+     * Set ([value]) or clear (null, ↺) one of this cup's values (#659, #662).
+     * On the device holding the machine it goes to the core's cup, one value
+     * at a time. A remote relays the hub's dial with just this value changed
+     * (`AdjustBrew`, until the relay carries the cup, #663); the hub's core
+     * sets only what moved, and a ↺ sends the profile's own, which it drops.
+     */
+    fun setCupValue(field: coffee.crema.core.CupField, value: Double?) {
+        if (_ui.value.mirror == null) {
+            session.setCupValue(field, value)
+            return
+        }
+        val s = effectiveState()
+        val now = s.effectiveBrew()
+        val below = session.belowCup()
+        val f = coffee.crema.core.CupField.Dose
+        fun pick(of: coffee.crema.core.CupField, cur: Double, own: Float?): Double =
+            if (of != field) cur else value ?: own?.toDouble() ?: cur
+        val dose = pick(f, now.dose, below?.dose?.value)
+        val yieldOut = when (field) {
+            coffee.crema.core.CupField.Ratio -> (value ?: 0.0).takeIf { it > 0 }?.let { it * dose }
+                ?: below?.yieldG?.value?.toDouble() ?: now.yieldOut
+            else -> pick(coffee.crema.core.CupField.Yield, now.yieldOut, below?.yieldG?.value)
+        }
+        relayBrewDial(
+            dose = dose,
+            yieldOut = yieldOut,
+            brewTemp = pick(coffee.crema.core.CupField.BrewTemp, now.brewTemp, below?.brewTemp?.value),
+            preinf = if (field == coffee.crema.core.CupField.Preinf) {
+                value ?: below?.preinf?.value?.toDouble()
+            } else {
+                s.brewParams?.preinf
+            },
+        )
+    }
+
+    /** A remote's whole brew dial, as the relay carries it until #663
+     *  (`AdjustBrew`): the hub's core sets only the values that moved. */
+    fun relayBrewDial(dose: Double, yieldOut: Double, brewTemp: Double, preinf: Double? = null) =
         machine.execute(MachineCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf))
 
-    /** Reset the Quick-Controls override back to the active profile's recipe. */
-    fun resetBrewParams() = machine.execute(MachineCommand.ResetBrew)
+    /** Reset all of this cup's changes (with Undo on the device holding the machine). */
+    fun resetCup() {
+        if (_ui.value.mirror == null) session.resetCup() else machine.execute(MachineCommand.ResetBrew)
+    }
+
+    /** Restore what the last cup end cleared (the device holding the machine). */
+    fun undoCupEnd() {
+        if (_ui.value.mirror == null) session.undoCupEnd()
+    }
 
     // ── Full-app backup & restore (crema-backup/v1) ──────────────────────────
     // One portable bundle: custom profiles + beans/roasters + shot history + the
@@ -3497,7 +3554,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Settings → Brew defaults: the dose / ratio / temp / pre-infusion a NEW
      *  profile seeds from ([startNewProfile] → brewDefaultsJson). Persisted. */
     fun setBrewDefaults(doseG: Float, ratio: Float, brewTempC: Float, preinfuseS: Float) =
-        settings.setBrewDefaults(doseG, ratio, brewTempC, preinfuseS)
+        settings.setBrewDefaults(doseG, ratio, brewTempC, preinfuseS).also { session.refreshCup() }
 
     // ── Bean library — see [LibraryController] ──────────────────────────────
 
@@ -3822,6 +3879,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             sawModelStore.erase()
             flowCalibrationStore.erase()
             warmupModelStore.erase()
+            cupStore.erase()
             // Sign-ins are personal data too (review 05 P2-1), and so are the
             // sync logs, settings and cursors (final review 04 P3-3).
             visualizer.eraseAll()

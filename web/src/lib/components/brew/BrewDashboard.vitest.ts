@@ -1,9 +1,8 @@
 /**
- * The Brew dashboard's wiring to the app-level dial (F7 validation P2): the
- * dial seeds from `app.brewOverridesFor(active)` when it mounts and reports
- * the active profile's overrides to `app.setBrewOverrides`, which makes them
- * the core's desired profile. A dashboard that seeds from nothing, or stops
- * reporting, fails here.
+ * The Brew dashboard's wiring to this cup (F7 validation P2, #662): the dial
+ * shows the core's resolved cup and sends each edit, one value at a time, to
+ * the core's cup setter. A dashboard that keeps its own dial, or sends all the
+ * values, fails here.
  */
 
 import '#lib/testing/dom-stubs.js';
@@ -21,6 +20,8 @@ import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js'
 import { getSettingsStore } from '#lib/settings/index.js';
 import type { AnyShot } from '#lib/history/index.js';
 import { requestDialIn } from './dial-in.svelte';
+import { fakeCupApp } from '#lib/testing/fake-cup.js';
+import { CupField } from '#lib/core/crema-core.js';
 
 describe('BrewDashboard and the app-level dial', () => {
 	let component: ReturnType<typeof mount> | null = null;
@@ -31,37 +32,32 @@ describe('BrewDashboard and the app-level dial', () => {
 		document.body.innerHTML = '';
 	});
 
-	it('seeds the dial from the app and reports the active profile with it', async () => {
+	it('shows the core\'s cup and sends one value per edit to its setter', async () => {
 		const profiles = getProfileStore();
 		await profiles.ensureLoaded();
-		const profile = profiles.all.find(
-			(p) => brewTempRange(p).max >= brewTempRange(p).anchor + 2
-		);
-		if (!profile) throw new Error('no suitable built-in profile');
+		const profile = profiles.all.find((p) => p.source === 'builtin' && p.dose !== 20)!;
 		profiles.setActive(profile.id);
-		// The dial was left at +2 °C on this profile (another screen, before
-		// this mount).
-		const dialled = { brewTemp: brewTempRange(profile).anchor + 2 };
-		const setBrewOverrides = vi.fn<(p: CremaProfile, qc: object) => void>();
-		const app = {
-			brewOverridesFor: (p: CremaProfile | null) => (p?.id === profile.id ? dialled : {}),
-			setBrewOverrides,
-			state: getCremaUiState()
-		} as unknown as CremaApp;
+		const app = fakeCupApp({ state: getCremaUiState() });
 
 		const target = document.createElement('div');
 		document.body.appendChild(target);
 		component = mount(WithAppContext, {
 			target,
-			props: { app, component: BrewDashboard, props: { ui: getCremaUiState().current } }
+			props: {
+				app: app as unknown as CremaApp,
+				component: BrewDashboard,
+				props: { ui: getCremaUiState().current }
+			}
 		});
 		flushSync();
 		await tick();
-
-		expect(setBrewOverrides, 'the dashboard reports the dial').toHaveBeenCalled();
-		const [reported, qc] = setBrewOverrides.mock.lastCall!;
-		expect(reported.id).toBe(profile.id);
-		expect(qc, 'with the overrides it seeded from the app').toEqual(dialled);
+		const sheet = target.querySelector<HTMLElement>('.qsheet')!;
+		sheet.querySelector<HTMLButtonElement>('.qchip[aria-label^="20"]')!.click();
+		flushSync();
+		await tick();
+		expect(app.setCupValue, 'one value: the dose').toHaveBeenCalledTimes(1);
+		expect(app.setCupValue).toHaveBeenCalledWith(CupField.Dose, 20);
+		expect(app.resolvedCup.dose.value).toBe(20);
 	});
 });
 
@@ -83,11 +79,7 @@ describe('Quick Controls Save on the dashboard', () => {
 	});
 
 	async function render(): Promise<HTMLElement> {
-		const app = {
-			brewOverridesFor: () => ({}),
-			setBrewOverrides: vi.fn(),
-			state: getCremaUiState()
-		} as unknown as CremaApp;
+		const app = fakeCupApp({ state: getCremaUiState() }) as unknown as CremaApp;
 		const target = document.body.appendChild(document.createElement('div'));
 		component = mount(WithAppContext, {
 			target,
@@ -210,7 +202,7 @@ describe('the Grinder block and the unsaved-grind marker', () => {
 	});
 
 	async function render(): Promise<HTMLElement> {
-		const app = { brewOverridesFor: () => ({}), setBrewOverrides: vi.fn(), state: getCremaUiState() } as unknown as CremaApp;
+		const app = fakeCupApp({ state: getCremaUiState() }) as unknown as CremaApp;
 		const target = document.body.appendChild(document.createElement('div'));
 		component = mount(WithAppContext, {
 			target,
@@ -379,11 +371,7 @@ describe('Quick Sheet profile chips under the pick lock', () => {
 		const [a, b] = profiles.all.filter((p) => p.source === 'builtin');
 		for (const p of [a, b]) if (!profiles.get(p.id)?.pinned) profiles.togglePin(p.id);
 		profiles.setActive(a.id);
-		const app = {
-			brewOverridesFor: () => ({}),
-			setBrewOverrides: vi.fn(),
-			state: getCremaUiState()
-		} as unknown as CremaApp;
+		const app = fakeCupApp({ state: getCremaUiState() }) as unknown as CremaApp;
 		const target = document.body.appendChild(document.createElement('div'));
 		component = mount(WithAppContext, {
 			target,
@@ -436,7 +424,7 @@ describe('Start from this shot', () => {
 		for (const t of getToasts()) dismissToast(t.id);
 	});
 
-	async function startFrom(): Promise<{ before: string; wanted: CremaProfile; setDesiredProfile: ReturnType<typeof vi.fn>; setBrewOverrides: ReturnType<typeof vi.fn> }> {
+	async function startFrom(): Promise<{ before: string; wanted: CremaProfile; setDesiredProfile: ReturnType<typeof vi.fn>; setCupValue: ReturnType<typeof vi.fn> }> {
 		const profiles = getProfileStore();
 		await profiles.ensureLoaded();
 		const [a, b] = profiles.all.filter((p) => p.source === 'builtin');
@@ -455,13 +443,9 @@ describe('Start from this shot', () => {
 			autoTare: false
 		} as unknown as AnyShot);
 		const setDesiredProfile = vi.fn(async () => {});
-		const setBrewOverrides = vi.fn();
-		const app = {
-			brewOverridesFor: () => ({}),
-			setBrewOverrides,
-			setDesiredProfile,
-			state: getCremaUiState()
-		} as unknown as CremaApp;
+		const fake = fakeCupApp({ setDesiredProfile, state: getCremaUiState() });
+		const setCupValue = fake.setCupValue;
+		const app = fake as unknown as CremaApp;
 		const target = document.body.appendChild(document.createElement('div'));
 		component = mount(WithAppContext, {
 			target,
@@ -471,15 +455,15 @@ describe('Start from this shot', () => {
 		await tick();
 		await tick();
 		flushSync();
-		return { before: a.id, wanted: b, setDesiredProfile, setBrewOverrides };
+		return { before: a.id, wanted: b, setDesiredProfile, setCupValue };
 	}
 
 	it('loads the profile, grind and dose, and leaves stop-on-weight and auto-tare in Settings', async () => {
-		const { wanted, setDesiredProfile, setBrewOverrides } = await startFrom();
+		const { wanted, setDesiredProfile, setCupValue } = await startFrom();
 		expect(getProfileStore().activeId).toBe(wanted.id);
 		expect(setDesiredProfile).toHaveBeenCalledWith(expect.objectContaining({ id: wanted.id }));
 		expect(getBrewGrind().value).toBe('14.5');
-		expect(setBrewOverrides.mock.lastCall?.[1]).toMatchObject({ dose: 18.5 });
+		expect(setCupValue).toHaveBeenCalledWith(CupField.Dose, 18.5);
 		const settings = getSettingsStore().current;
 		expect(settings.stopOnWeight, 'Settings › stop-on-weight unchanged').toBe(true);
 		expect(settings.autoTareOnShotStart, 'Settings › auto-tare unchanged').toBe(true);

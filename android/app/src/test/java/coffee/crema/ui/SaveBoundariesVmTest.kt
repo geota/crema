@@ -91,9 +91,9 @@ class SaveBoundariesVmTest {
     private fun dialDose(vm: MainViewModel): Double {
         val p = assertNotNull(vm.ui.value.activeProfile())
         val dose = p.dose + 1.0
-        vm.quickAdjustBrew(dose, p.yieldOut.toDouble(), vm.brewDial()?.anchor ?: p.brewTemp.toDouble(), null)
-        VmHarness.idle()
-        assertNotNull(vm.ui.value.brewParams, "the dial is an override")
+        vm.setCupValue(coffee.crema.core.CupField.Dose, dose)
+        VmHarness.settleCup(vm)
+        assertTrue(vm.ui.value.hasCupChanges(), "the dial is this cup's change")
         return dose
     }
 
@@ -160,18 +160,19 @@ class SaveBoundariesVmTest {
         assertFalse(plan.needsName)
         assertTrue(plan.offersSaveAsNew)
         vm.quickSave()
-        VmHarness.idle()
+        VmHarness.settleCup(vm)
         assertEquals(1, vm.customs().size, "no copy")
         assertEquals(dose.toFloat(), vm.customs().single().dose)
         assertEquals(custom.id, vm.ui.value.activeProfileId)
-        assertNull(vm.ui.value.brewParams, "the dial lives in the profile now")
+        assertFalse(vm.ui.value.hasCupChanges(), "the dial lives in the profile now")
         val undo = assertNotNull(vm.ui.value.quickSaveUndo, "the message offers Undo")
         assertEquals("“Mine” updated", undo.message)
 
         vm.undoQuickSave(undo.seq)
-        VmHarness.idle()
+        VmHarness.settleCup(vm)
         assertEquals(custom.dose, vm.customs().single().dose, "the previous body")
-        assertEquals(dose, vm.ui.value.brewParams?.dose, "and the dial as it was")
+        assertEquals(dose.toFloat(), vm.ui.value.resolvedCup?.dose?.value, "and the dial as it was")
+        assertTrue(vm.ui.value.hasCupChanges(), "this cup is back")
         assertNull(vm.ui.value.quickSaveUndo)
     }
 

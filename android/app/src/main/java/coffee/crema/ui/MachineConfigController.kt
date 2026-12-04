@@ -7,7 +7,6 @@ import coffee.crema.core.MmrReg
 import coffee.crema.core.SteamHotWaterTargets
 import coffee.crema.core.WeightUnit
 import coffee.crema.core.brewTempRange
-import coffee.crema.core.normalizeCupChanges
 import coffee.crema.core.preinfusionDial
 import coffee.crema.machine.MachineCommand
 import coffee.crema.machine.QcField
@@ -61,6 +60,11 @@ internal class MachineConfigController(
     private val configureIdleSleep: (Int) -> Unit,
     /** Hand the core the schedule ([PresenceController.pushSchedule]). */
     private val pushSchedule: () -> Unit = {},
+    /** A paired remote's all-fields dial onto this cup, in the core (#662):
+     *  only the values that moved ([MachineSessionController.applyRelayedDial]). */
+    private val applyRelayedDial: (coffee.crema.core.CupChanges) -> Unit = {},
+    /** Reset this cup in the core ([MachineSessionController.resetCup]). */
+    private val resetCup: () -> Unit = {},
 ) {
     /**
      * Run [edit], the body of a read-only machine or session setter (§7.3),
@@ -83,20 +87,19 @@ internal class MachineConfigController(
     fun showConfig(cmd: MachineCommand.Config) {
         // The bag selected before a pick, for its commit (re-picking it is a no-op, FINAL N7).
         if (cmd is MachineCommand.SetActiveBean) bagBefore = cmd to uiState().activeBeanId
-        updateUi { cmd.applyTo(it) }
-        // The brew override is stored normalized by the core (this device holds
-        // the machine: its own dial and a remote's relayed one alike) — brew
-        // temp clamped into the active profile's range, values back at the
-        // profile's own dropped, nothing left = no override (Decenza model).
-        if (cmd is MachineCommand.AdjustBrew) {
-            val activeJson = uiState().activeProfileId?.let { profileJson(it) }
-            updateUi {
-                it.copy(
-                    brewParams = normalizedBrewParams(
-                        it.brewParams, activeJson, json, ::normalizeCupChanges, ::brewTempRange,
-                    ),
-                )
-            }
+        when (cmd) {
+            // This cup is the core's (#662): a remote's relayed dial sets only
+            // the values that moved, one at a time, and Reset ends the cup.
+            is MachineCommand.AdjustBrew -> applyRelayedDial(
+                coffee.crema.core.CupChanges(
+                    dose = cmd.dose.toFloat(),
+                    yield = cmd.yieldOut.toFloat(),
+                    brewTemp = cmd.brewTemp.toFloat(),
+                    preinf = cmd.preinf?.toFloat(),
+                ),
+            )
+            MachineCommand.ResetBrew -> resetCup()
+            else -> updateUi { cmd.applyTo(it) }
         }
     }
 

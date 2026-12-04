@@ -32,7 +32,14 @@ import type {
 import type { CalTarget, MmrRegister } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
-import type { CupChanges, ProfileSyncOutput, ProfileSyncStatus, StartShotResult } from './crema-core';
+import type {
+	BrewDefaults,
+	CupField,
+	ProfileSyncOutput,
+	ProfileSyncStatus,
+	ResolvedCup,
+	StartShotResult
+} from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
 import type { ButtonMapEntry, ShotCaptureContext, ShotSelections } from './crema-core';
 import { guardStoppedBridge } from './stopped-guard';
@@ -566,8 +573,8 @@ export interface CremaCore {
 	claimShotGrind(shotId: string): void;
 	/**
 	 * Tell the core which profile the DE1 should hold: the library
-	 * `CremaProfile` (`null` = no active profile) with the Quick Controls
-	 * overrides. Call on every activation, edit, override change and restore.
+	 * `CremaProfile` (`null` = no active profile), run with this cup's changes
+	 * (the core's own cup, #662). Call on every activation, edit and restore.
 	 * The core's profile sync uploads it — the only way a profile reaches the
 	 * DE1 — after every connect, on a change, coalesced while an upload runs,
 	 * retried with backoff, never while the machine is busy and never on a
@@ -576,17 +583,46 @@ export interface CremaCore {
 	 */
 	setDesiredProfile(
 		profile: unknown,
-		qc: CupChanges,
 		nowMs: number
 	): Promise<{ output: CoreOutput; status: ProfileSyncStatus }>;
 	/**
-	 * Start an espresso shot with the library `CremaProfile` and the Quick
-	 * Controls overrides: the core runs the whole start (sync, guard,
-	 * pre-flush, Espresso) and reports it as `ShotStartProgress` /
-	 * `ShotStartEnded` events. Resolves to whether it was accepted (or why
-	 * not) and the first output.
+	 * Start an espresso shot with the library `CremaProfile`, run with this
+	 * cup's changes: the core runs the whole start (sync, guard, pre-flush,
+	 * Espresso) and reports it as `ShotStartProgress` / `ShotStartEnded`
+	 * events. Resolves to whether it was accepted (or why not) and the first
+	 * output.
 	 */
-	startShot(profile: unknown, qc: CupChanges, nowMs: number): Promise<StartShotResult>;
+	startShot(profile: unknown, nowMs: number): Promise<StartShotResult>;
+	/**
+	 * Set (`value`) or clear (`null`, ↺) one of this cup's values (#659,
+	 * #662): one value at a time, never all of them. `wallMs` is the wall
+	 * clock (`Date.now()`), kept with the cup for the "Set yesterday" chip.
+	 */
+	setCupValue(
+		field: CupField,
+		value: number | null,
+		nowMs: number,
+		wallMs: number
+	): Promise<CoreOutput>;
+	/** Reset all of this cup's changes (`CupEnded`, reason `reset`, with Undo). */
+	resetCup(nowMs: number): Promise<CoreOutput>;
+	/** Restore the set the last `CupEnded` cleared. */
+	undoCupEnd(nowMs: number): Promise<CoreOutput>;
+	/**
+	 * Save wrote this cup's changes: end the cup (`CupEnded`, reason `saved`)
+	 * and make `saved` (the profile as written; `null` = the desired one) the
+	 * desired profile, in one step. Call after the write.
+	 */
+	cupSaved(saved: unknown | null, nowMs: number): Promise<CoreOutput>;
+	/** This cup as a JSON `CupState`, saved on each `CupChanged`. */
+	cupJson(): Promise<string>;
+	/** Seed this cup from its saved blob (`null` = none); the desired profile follows. */
+	loadCupJson(json: string | null, nowMs: number): Promise<CoreOutput>;
+	/**
+	 * The next cup's values with their sources, over the desired profile,
+	 * this cup and the app `defaults` (Settings › Brew defaults).
+	 */
+	resolvedCup(defaults: BrewDefaults): Promise<ResolvedCup>;
 	/** Latch the start settings: pre-shot flush, require-scale, post-steam purge. */
 	setStartSettings(preFlush: boolean, requireScale: boolean, steamPurge: boolean): Promise<void>;
 	/** The profile sync's state: desired / last-pushed fingerprints, uploading, retrying. */
@@ -1413,20 +1449,42 @@ async function createCore(): Promise<CremaCore> {
 		claimShotGrind(shotId) {
 			bridge.claim_shot_grind(shotId);
 		},
-		async setDesiredProfile(profile, qc, nowMs) {
+		async setDesiredProfile(profile, nowMs) {
 			const sync = JSON.parse(
 				bridge.set_desired_profile(
 					profile == null ? undefined : JSON.stringify(profile),
-					JSON.stringify(qc),
 					nowMs
 				)
 			) as ProfileSyncOutput;
 			return { output: sync.output, status: sync.status };
 		},
-		async startShot(profile, qc, nowMs) {
+		async startShot(profile, nowMs) {
+			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs)) as StartShotResult;
+		},
+		async setCupValue(field, value, nowMs, wallMs) {
 			return JSON.parse(
-				bridge.start_shot(JSON.stringify(profile), JSON.stringify(qc), nowMs)
-			) as StartShotResult;
+				bridge.set_cup_value(field, value ?? undefined, nowMs, wallMs)
+			) as CoreOutput;
+		},
+		async resetCup(nowMs) {
+			return JSON.parse(bridge.reset_cup(nowMs)) as CoreOutput;
+		},
+		async undoCupEnd(nowMs) {
+			return JSON.parse(bridge.undo_cup_end(nowMs)) as CoreOutput;
+		},
+		async cupSaved(saved, nowMs) {
+			return JSON.parse(
+				bridge.cup_saved(saved == null ? undefined : JSON.stringify(saved), nowMs)
+			) as CoreOutput;
+		},
+		async cupJson() {
+			return bridge.cup_json();
+		},
+		async loadCupJson(json, nowMs) {
+			return JSON.parse(bridge.load_cup_json(json ?? undefined, nowMs)) as CoreOutput;
+		},
+		async resolvedCup(defaults) {
+			return JSON.parse(bridge.resolved_cup_json(JSON.stringify(defaults))) as ResolvedCup;
 		},
 		async setStartSettings(preFlush, requireScale, steamPurge) {
 			bridge.set_start_settings(preFlush, requireScale, steamPurge);

@@ -74,6 +74,8 @@ internal class RemoteConfigController(
         // Read and numbered in one step, on Main (§6.1): a remote drops a
         // snapshot at or below the last rev it applied.
         val ui = uiState()
+        // The next cup while this cup has changes of its own (#662).
+        val cupSnapshot = ui.resolvedCup?.takeIf { ui.hasCupChanges() }
         val rev = configRev++
         json.encodeToString(
             ConfigSnapshot.serializer(),
@@ -112,11 +114,13 @@ internal class RemoteConfigController(
                 qcFlushTimeS = ui.qcFlushTimeS,
                 qcFlushTempC = ui.qcFlushTempC,
                 qcGrind = ui.qcGrind,
-                // Live brew override so a mirror's targets track the dial (issue 06).
-                brewDoseG = ui.brewParams?.dose,
-                brewYieldG = ui.brewParams?.yieldOut,
-                brewTempC = ui.brewParams?.brewTemp,
-                brewPreinfuseS = ui.brewParams?.preinf,
+                // This cup, so a mirror's targets track it (issue 06): the next
+                // cup's values while it has changes, none without (#662; the
+                // relay carries the cup itself in #663).
+                brewDoseG = cupSnapshot?.dose?.value?.toDouble(),
+                brewYieldG = cupSnapshot?.yieldG?.value?.toDouble(),
+                brewTempC = cupSnapshot?.brewTemp?.value?.toDouble(),
+                brewPreinfuseS = cupSnapshot?.preinf?.value?.toDouble()?.takeIf { ui.fromCup(coffee.crema.core.CupField.Preinf) },
                 primaryName = deviceLabel(),
                 authority = "primary",
                 rev = rev,

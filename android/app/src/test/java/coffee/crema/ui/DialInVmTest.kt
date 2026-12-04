@@ -90,15 +90,17 @@ class DialInVmTest {
         VmHarness.idle()
 
         vm.startFromShot("shot-1")
-        VmHarness.idle()
+        VmHarness.settleCup(vm)
 
         val ui = vm.ui.value
         assertEquals(grinderB.id, ui.activeGrinderId, "the shot's grinder")
         assertEquals(target.id, ui.activeProfileId, "the shot's profile")
         assertEquals("14.5", ui.qcGrind, "the shot's grind")
-        val params = assertNotNull(ui.brewParams, "next-shot overrides")
-        assertEquals(18.5, params.dose, 0.01)
-        assertEquals(7.5, assertNotNull(params.preinf, "the shot's pre-infusion"), 0.01)
+        // This cup from the shot (#662), in the core.
+        val cup = assertNotNull(ui.resolvedCup, "the next cup")
+        assertEquals(18.5f, cup.dose.value, 0.01f)
+        assertEquals(7.5f, cup.preinf.value, 0.01f, "the shot's pre-infusion")
+        assertEquals(coffee.crema.core.Level.Cup, cup.dose.from)
         assertEquals(true, ui.stopOnWeight, "Settings › stop-on-weight unchanged")
         assertEquals(true, ui.autoTare, "Settings › auto-tare unchanged")
         val own = VmHarness.ownState(vm)

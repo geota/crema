@@ -136,7 +136,7 @@ enum class Setting(
     ),
     BREW_PARAMS(
         B, REL, SettingStore.MEMORY, null, SNAP, "brewDoseG", true,
-        listOf("$VM.quickAdjustBrew(Double, Double, Double, Double?)", "$VM.resetBrewParams()"),
+        listOf("$VM.setCupValue(CupField, Double?)", "$VM.relayBrewDial(Double, Double, Double, Double?)", "$VM.resetCup()"),
         uiField = "brewParams", snapshotExtras = listOf("brewYieldG", "brewTempC", "brewPreinfuseS"),
     ),
 

@@ -1613,6 +1613,17 @@ pub fn blank_bean_json(input_json: &str) -> Result<String, String> {
     de1_domain::blank_bean_json(input_json)
 }
 
+/// A profile with `yieldOut` kept equal to dose × ratio in ratio mode (#662):
+/// every profile is saved through it, so a ratio profile's grams never go
+/// stale.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = withRatioYieldJson)]
+pub fn with_ratio_yield_json(profile_json: &str) -> Result<String, String> {
+    de1_domain::with_ratio_yield_json(profile_json)
+}
+
 /// The next cup's shot values with their sources (#659, `resolve_cup`): a
 /// `CupInputs` JSON in, a `ResolvedCup` JSON out.
 ///
@@ -4522,6 +4533,16 @@ impl CremaBridge {
         self.state().core.cup_json()
     }
 
+    /// The next cup's values with their sources (#662), as a JSON
+    /// `ResolvedCup`, over the desired profile, this cup and the app
+    /// defaults in `defaults_json` (a `BrewDefaults`). What the shell shows.
+    ///
+    /// # Errors
+    /// Throws on malformed defaults.
+    pub fn resolved_cup_json(&self, defaults_json: &str) -> Result<String, String> {
+        self.state().core.resolved_cup_json(defaults_json)
+    }
+
     /// Seed this cup from its persisted blob (`undefined` when nothing is
     /// stored); an unparsable blob starts an empty cup. Returns a
     /// `CoreOutput` JSON string (the desired profile follows).
@@ -5533,15 +5554,15 @@ impl CremaBridge {
         self.state().core.builtin_profiles_json()
     }
 
-    /// Start an espresso shot with the library `CremaProfile` JSON and an
-    /// optional `CupChanges` JSON — the core runs the whole start (sync,
-    /// guard, pre-flush, Espresso). See `CremaCore::start_shot`. Returns a
-    /// JSON `StartShotResult`.
-    pub fn start_shot(&self, profile_json: &str, qc_json: Option<String>, now_ms: f64) -> String {
-        let result =
-            self.state()
-                .core
-                .start_shot_json(profile_json, qc_json.as_deref(), now_ms as u64);
+    /// Start an espresso shot with the library `CremaProfile` JSON, run
+    /// with this cup's changes (the core's own cup, #662) — the core runs the
+    /// whole start (sync, guard, pre-flush, Espresso). See
+    /// `CremaCore::start_shot`. Returns a JSON `StartShotResult`.
+    pub fn start_shot(&self, profile_json: &str, now_ms: f64) -> String {
+        let result = self
+            .state()
+            .core
+            .start_shot_json(profile_json, None, now_ms as u64);
         serde_json::to_string(&result).unwrap_or_else(|_| {
             r#"{"accepted":false,"refusal":null,"message":null,"output":{"events":[],"commands":[]}}"#.to_string()
         })
@@ -5589,15 +5610,10 @@ impl CremaBridge {
     ///
     /// Returns a JSON `ProfileSyncOutput`: `output` (an upload this started,
     /// or one `DecodeError` on malformed JSON) and `status`.
-    pub fn set_desired_profile(
-        &self,
-        profile_json: Option<String>,
-        qc_json: Option<String>,
-        now_ms: f64,
-    ) -> String {
+    pub fn set_desired_profile(&self, profile_json: Option<String>, now_ms: f64) -> String {
         let sync = self.state().core.set_desired_profile_json(
             profile_json.as_deref(),
-            qc_json.as_deref(),
+            None,
             now_ms as u64,
         );
         serde_json::to_string(&sync).unwrap_or_else(|_| {

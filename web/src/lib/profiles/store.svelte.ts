@@ -42,7 +42,7 @@ import {
 	toCoreProfile,
 	type CremaProfile
 } from './model';
-import { withDerivedBrewTemp } from './fingerprint';
+import { withDerivedBrewTemp, withRatioYield } from './fingerprint';
 
 /** localStorage key for the user's custom profiles (a `CremaProfile[]`). */
 const CUSTOM_KEY = 'crema.profiles.custom.v1';
@@ -482,8 +482,9 @@ export class ProfileStore {
 	 * before saving, so every saved profile is `source: 'custom'`.
 	 */
 	save(saved: CremaProfile): void {
-		// The top-level brew temp always shows the first step's temperature.
-		const profile = withDerivedBrewTemp(saved);
+		// The top-level brew temp always shows the first step's temperature,
+		// and a ratio profile's grams follow its dose (#662).
+		const profile = withRatioYield(withDerivedBrewTemp(saved));
 		const idx = this.custom.findIndex((p) => p.id === profile.id);
 		if (idx >= 0) {
 			this.custom = [

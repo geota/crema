@@ -5,6 +5,7 @@
  * events drive the start the way they do live; time is fake.
  */
 
+import { CupField } from '#lib/core/crema-core.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CremaCore } from '#lib/core/index.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
@@ -23,7 +24,8 @@ const POURING = 5;
 
 interface App {
 	state: { current: { shotStarting: boolean; eventLog: readonly unknown[] } };
-	startShot(qc?: { yield?: number }): Promise<void>;
+	startShot(): Promise<void>;
+	setCupValue(field: CupField, value: number | null): Promise<void>;
 	stopShot(): Promise<void>;
 	requestMachineState(state: MachineState): Promise<void>;
 }
@@ -67,7 +69,9 @@ async function harness(opts: {
 	const core = await loadCore();
 	core.reset();
 	// The bridge outlives one test; a reset keeps the desired profile.
-	await core.setDesiredProfile(null, {}, 0);
+	await core.setDesiredProfile(null, 0);
+	// A reset keeps this cup (#662): start each test with none.
+	await core.loadCupJson(null, 0);
 	const app = new CremaApp(core, null);
 	const internals = app as unknown as {
 		de1: { callbacks: { onState(s: string): void } };
@@ -107,7 +111,7 @@ async function harness(opts: {
 	internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 	h.onState('ready');
 	await h.report(IDLE);
-	internals.applyCoreOutput((await core.setDesiredProfile(profile, {}, performance.now())).output);
+	internals.applyCoreOutput((await core.setDesiredProfile(profile, performance.now())).output);
 	// The core lets a new desired profile rest 0.5 s before it uploads.
 	await vi.advanceTimersByTimeAsync(510);
 	if (!(await core.profileSyncStatus()).lastPushed) throw new Error('the profile did not land');
@@ -310,9 +314,10 @@ describe('the core runs the start (F16b, web)', () => {
 		const action = vi.spyOn(toast, 'action');
 		const h = await harness({ preFlush: false, stopOnWeight: true, requireScale: true });
 		const { ScaleRequiredError } = await import('#lib/state/app.svelte.js');
-		// A Quick Controls yield of 0 falls back to the profile's yield, as
-		// the stop-at-weight does: the check runs (it used to be skipped).
-		await expect(h.app.startShot({ yield: 0 })).rejects.toBeInstanceOf(ScaleRequiredError);
+		// This cup's yield of 0 falls back to the profile's yield, as the
+		// stop-at-weight does: the check runs (it used to be skipped).
+		await h.app.setCupValue(CupField.Yield, 0);
+		await expect(h.app.startShot()).rejects.toBeInstanceOf(ScaleRequiredError);
 		expect(h.requested).toEqual([]);
 		expect(action.mock.calls.some(([, label]) => label === 'Connect')).toBe(true);
 		expect(h.app.state.current.shotStarting).toBe(false);

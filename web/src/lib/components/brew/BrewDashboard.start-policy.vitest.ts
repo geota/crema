@@ -54,8 +54,8 @@ describe('Brew under the start policy (#653)', () => {
 		const startShot = vi.fn();
 		const stopShot = vi.fn();
 		const app = {
-			brewOverridesFor: () => ({}),
-			setBrewOverrides: vi.fn(),
+			setCupValue: vi.fn(async () => {}),
+		refreshCup: vi.fn(async () => {}),
 			state: getCremaUiState(),
 			requestMachineState,
 			setBrewParamsSnapshot: vi.fn(),
