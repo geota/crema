@@ -324,7 +324,7 @@ fn packet_waits_for_a_scale_reading() {
     let _ = core.on_tick(stale_ms);
     assert!(!core.scale_operational(), "stale");
     core.reset();
-    assert!(core.scale.is_some(), "reset keeps the scale");
+    assert!(core.scale.codec.is_some(), "reset keeps the scale");
     assert!(!core.scale_operational(), "after reset, no reading yet");
     let _ = weight(&mut core, 0, stale_ms + 100);
     assert!(core.scale_operational(), "a fresh reading");

@@ -192,7 +192,7 @@ impl CremaCore {
     /// flow, is checked the same way, or a load set down before it would read
     /// as coffee.
     pub(crate) fn take_users_zero(&mut self) {
-        let reading = self.scale.as_ref().map(|_| self.last_reading_g);
+        let reading = self.scale.codec.as_ref().map(|_| self.scale.last_reading_g);
         let Some(session) = self.session.as_mut() else {
             return;
         };
