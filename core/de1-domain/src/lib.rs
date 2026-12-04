@@ -89,6 +89,7 @@ pub mod crema_profile;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
+pub mod deleted_shots;
 pub mod dial_in;
 pub mod duration;
 pub mod effective_profile;
@@ -126,6 +127,7 @@ pub mod pull_run;
 pub mod quick_save;
 pub mod replay;
 pub mod saw_learning;
+pub mod scale_buttons;
 pub mod scale_trust;
 pub mod screen_hold;
 pub mod session;
@@ -138,6 +140,7 @@ pub mod shot_grinder;
 pub mod shot_merge;
 pub mod shot_quality;
 pub mod shot_summary;
+pub mod start_policy;
 pub mod steam;
 pub mod step_weight;
 pub mod stolen_serials;
@@ -148,6 +151,7 @@ pub mod tank;
 pub mod units;
 pub mod visualizer_catalogue;
 pub mod visualizer_error;
+pub mod visualizer_gate;
 pub mod visualizer_sync;
 pub mod visualizer_wire;
 pub mod volume;
@@ -158,12 +162,12 @@ pub mod weight_gate;
 pub use archive_plan::{
     ARCHIVE_IMAGES_DIR, ArchiveEntry, ArchiveFormat, ArchiveFormatInfo, ArchiveImport,
     ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
-    ArchiveRefusalCode, BC_MAIN_MEMBER, BcArchivePlan, ImportedShotPlan, LIBRARY_JSONL_MEMBER,
-    LibraryArchivePlan, archive_export_formats, archive_export_formats_json, archive_photo_binds,
-    archive_photo_binds_json, archive_read_plan, archive_read_plan_json, bc_archive_import,
-    bc_archive_import_json, bc_archive_plan, bc_archive_plan_json, imported_shot_plan,
-    imported_shot_plan_json, library_archive_import, library_archive_import_json,
-    library_archive_plan, library_archive_plan_json,
+    ArchiveRefusalCode, ArchiveZip, BC_MAIN_MEMBER, BcArchivePlan, ImportedShotPlan,
+    LIBRARY_JSONL_MEMBER, LibraryArchivePlan, archive_export_formats, archive_export_formats_json,
+    archive_photo_binds, archive_photo_binds_json, archive_read_plan, archive_read_plan_json,
+    archive_zip_read_plan, bc_archive_import, bc_archive_import_json, bc_archive_plan,
+    bc_archive_plan_json, imported_shot_plan, imported_shot_plan_json, library_archive_import,
+    library_archive_import_json, library_archive_plan, library_archive_plan_json,
 };
 pub use auto_tare::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES, AUTO_TARE_THRESHOLD_G,
@@ -326,6 +330,10 @@ pub use decent_wire::{
     decent_shot_view_url, decent_upload_reply, decent_upload_reply_json, extract_decent_id,
     parse_decent_machines,
 };
+pub use deleted_shots::{
+    DELETED_SHOTS_CAP, DeletedShot, DeletingShot, RecordDeletedInput, record_deleted_shots,
+    record_deleted_shots_json,
+};
 pub use dial_in::{
     DialInContext, DialInPlan, DialInProfile, DialInShot, DialInTarget, dial_in_from_shot,
     dial_in_from_shot_json,
@@ -446,6 +454,11 @@ pub use quick_save::{
     quick_save_undo_json,
 };
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
+pub use scale_buttons::{
+    BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,
+    ButtonMapEntry, ResolvedAction, SAME_AS_ABOVE, ScaleRole, button_pill_ms,
+    default_button_action, resolve_button_action,
+};
 pub use screen_hold::{ScreenHoldInput, holds_screen, holds_screen_json};
 pub use session::SessionTimer;
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};
@@ -472,6 +485,11 @@ pub use shot_merge::{
     settle_tag_push, settle_tag_push_json, tag_push_list, tag_push_list_json, tag_union,
 };
 pub use shot_summary::{ShotSummary, Spark, decode_spark, shot_summary, shot_summary_json};
+pub use start_policy::{
+    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, StartPolicy,
+    StartPolicyInput, ghc_byte, group_head_button, press_blocker, press_message, press_prompt,
+    press_prompt_json, start_policy, start_policy_json,
+};
 pub use steam::{
     MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,
     SteamMonitor, SteamRecord, SteamSample, steam_eco_delay_minutes, steam_is_flowing,
@@ -519,6 +537,10 @@ pub use visualizer_error::{
     VISUALIZER_DEFAULT_DAILY_LIMIT, VisualizerCallError, classify_token_refresh_failure,
     is_recoverable, retry_backoff_ms, upload_refused_no_samples, upload_refused_shot,
     visualizer_queue_decision, visualizer_queue_decision_json, visualizer_quota_limit,
+};
+pub use visualizer_gate::{
+    RemoteDeleteInput, ShotPushInput, UploadHold, can_delete_remote, can_delete_remote_json,
+    can_push_shots, can_push_shots_json, direction_pulls, direction_pushes, uploads_held,
 };
 pub use visualizer_sync::{
     BeanReconcileAction, GuardedVisualizerPrefs, LocalShotRef, PulledBag, ReconcileAction,

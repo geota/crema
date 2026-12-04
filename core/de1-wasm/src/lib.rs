@@ -408,6 +408,22 @@ pub fn group_at_temperature(substate: Option<String>) -> bool {
     de1_domain::group_at_temperature(substate.as_deref())
 }
 
+/// How long a scale-button press's outcome pill shows, ms — longer with an
+/// action button (Set up, Wake). See `de1_domain::button_pill_ms`.
+#[wasm_bindgen]
+#[must_use]
+pub fn scale_button_pill_ms(with_action: bool) -> u32 {
+    de1_domain::button_pill_ms(with_action)
+}
+
+/// The scale-button "During a recipe" choice that stores no manual entry
+/// ("Same as above"). See `de1_domain::SAME_AS_ABOVE`.
+#[wasm_bindgen]
+#[must_use]
+pub fn scale_button_same_as_above() -> String {
+    de1_domain::SAME_AS_ABOVE.to_owned()
+}
+
 /// The refill threshold (raw sensor mm) to write to the machine when the
 /// user hasn't dialled one — see `de1_domain::DEFAULT_REFILL_POINT_MM`.
 #[wasm_bindgen]
@@ -911,6 +927,52 @@ pub fn profile_load_verdict_json(input_json: &str) -> Result<String, String> {
     de1_domain::profile_load_verdict_json(input_json)
 }
 
+/// Whether shots may go up to Visualizer now (#628): a `ShotPushInput` JSON
+/// in, a JSON boolean out. See `de1_domain::can_push_shots`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = canPushShotsJson)]
+pub fn can_push_shots_json(input_json: &str) -> Result<String, String> {
+    de1_domain::can_push_shots_json(input_json)
+}
+
+/// Whether "Delete on Visualizer too" is offered for a shot (#628): a
+/// `RemoteDeleteInput` JSON in, a JSON boolean out. See
+/// `de1_domain::can_delete_remote`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = canDeleteRemoteJson)]
+pub fn can_delete_remote_json(input_json: &str) -> Result<String, String> {
+    de1_domain::can_delete_remote_json(input_json)
+}
+
+/// Whether a Visualizer sync direction pushes (`backup` / `two-way`, #628).
+#[wasm_bindgen(js_name = directionPushes)]
+#[must_use]
+pub fn direction_pushes(direction: &str) -> bool {
+    de1_domain::direction_pushes(direction)
+}
+
+/// Whether a Visualizer sync direction pulls (`pull` / `two-way`, #628).
+#[wasm_bindgen(js_name = directionPulls)]
+#[must_use]
+pub fn direction_pulls(direction: &str) -> bool {
+    de1_domain::direction_pulls(direction)
+}
+
+/// Whether Visualizer uploads wait for the account (#628): unconfirmed, or a
+/// change unanswered.
+#[wasm_bindgen(js_name = uploadsHeld)]
+#[must_use]
+pub fn uploads_held(account_unconfirmed: bool, account_change_ask: bool) -> bool {
+    de1_domain::uploads_held(de1_domain::UploadHold {
+        account_unconfirmed,
+        account_change_ask,
+    })
+}
+
 /// Whether the backup reminder shows (#619): a `BackupReminderInput` JSON in,
 /// a JSON boolean out. See `de1_domain::backup_reminder_due`.
 ///
@@ -939,6 +1001,31 @@ pub fn auto_backup_due_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = holdsScreenJson)]
 pub fn holds_screen_json(input_json: &str) -> Result<String, String> {
     de1_domain::holds_screen_json(input_json)
+}
+
+/// Whether the app may start a flow (#653): a `StartPolicyInput` JSON
+/// (`{"ghcInfo": n | null}`) in, a JSON `StartPolicy` out. See
+/// `de1_domain::start_policy`. The live policy is the core's
+/// (`startPolicy()`, `Event::StartPolicyChanged`).
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = startPolicyJson)]
+pub fn start_policy_json(input_json: &str) -> Result<String, String> {
+    de1_domain::start_policy_json(input_json)
+}
+
+/// What to show instead of Start on a group-head-only machine (#653): a
+/// `PressPromptInput` JSON (`{"state": "Steam", "machineState", "substate"}`)
+/// in, a JSON `PressPrompt`
+/// (or `null` for a state the app doesn't start) out. See
+/// `de1_domain::press_prompt`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = pressPromptJson)]
+pub fn press_prompt_json(input_json: &str) -> Result<String, String> {
+    de1_domain::press_prompt_json(input_json)
 }
 
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
@@ -976,6 +1063,16 @@ pub fn profile_library_view_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = rankForPickerJson)]
 pub fn rank_for_picker_json(input_json: &str) -> Result<String, String> {
     de1_domain::rank_for_picker_json(input_json)
+}
+
+/// The deleted-shots ledger after a delete (#723): a `RecordDeletedInput` JSON
+/// in, the ledger JSON out. See `de1_domain::record_deleted_shots`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = recordDeletedShotsJson)]
+pub fn record_deleted_shots_json(input_json: &str) -> Result<String, String> {
+    de1_domain::record_deleted_shots_json(input_json)
 }
 
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
@@ -5195,12 +5292,29 @@ impl CremaBridge {
         self.state().core.shot_starting()
     }
 
+    /// Whether the app may start a flow now, as a JSON `StartPolicy`
+    /// (`"AppStart"`, `"GroupHeadOnly"`, `"Unknown"`; #653). See
+    /// `CremaCore::start_policy`; `Event::StartPolicyChanged` reports changes.
+    #[must_use]
+    pub fn start_policy(&self) -> String {
+        serde_json::to_string(&self.state().core.start_policy())
+            .unwrap_or_else(|_| r#""Unknown""#.to_owned())
+    }
+
     /// Latch the start settings: the pre-shot flush, require-scale and the
     /// post-steam auto-purge. See `CremaCore::set_start_settings`.
     pub fn set_start_settings(&self, pre_flush: bool, require_scale: bool, steam_purge: bool) {
         self.state()
             .core
             .set_start_settings(pre_flush, require_scale, steam_purge);
+    }
+
+    /// What the scale's own buttons do: a JSON array of `ButtonMapEntry`
+    /// (`CommonSettings.scaleButtons`). Call at startup, on every edit and
+    /// after a restore; kept across a reset. A malformed array is an error
+    /// and leaves the map as it was. See `CremaCore::set_scale_buttons`.
+    pub fn set_scale_buttons(&self, entries_json: &str) -> Result<(), String> {
+        self.state().core.set_scale_buttons_json(entries_json)
     }
 
     /// Tell the core which profile the DE1 should hold: the library

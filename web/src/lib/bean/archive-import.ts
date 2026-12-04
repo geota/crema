@@ -25,7 +25,6 @@ import {
 } from '#lib/wasm/de1_wasm.js';
 import {
 	ArchiveFormat,
-	type ArchiveEntry,
 	type ArchivePhoto,
 	type ArchivePhotoBinds,
 	type ArchiveRead,
@@ -48,6 +47,7 @@ import { prepareImportedShot, type CoreImportedShot } from './imported-shot';
 import type { StoredShot } from '#lib/history/index.js';
 import { everyId, getHistoryReads, rowsNamed, type HistoryReads } from '#lib/history/reads.svelte.js';
 import { mergeBeanImport } from './import-merge';
+import { deletedShots } from '#lib/history/deleted-shots.js';
 
 /** An import refused whole: nothing of it is applied. */
 export class ArchiveRefused extends Error {
@@ -96,12 +96,6 @@ export interface ReadArchive {
 	readonly photoBytes: ReadonlyMap<string, Blob>;
 }
 
-const IMAGE_FILE = /\.(jpe?g|png|webp|heic|gif)$/i;
-
-function isImageFile(f: File): boolean {
-	return f.type.startsWith('image/') || IMAGE_FILE.test(f.name);
-}
-
 /** A fresh `ArrayBuffer` copy, for a strictly typed `BlobPart`. */
 function blobOf(bytes: Uint8Array): Blob {
 	const ab = new ArrayBuffer(bytes.byteLength);
@@ -109,11 +103,12 @@ function blobOf(bytes: Uint8Array): Blob {
 	return new Blob([ab]);
 }
 
-function readPlan(names: readonly string[]): ArchiveReadPlan {
-	const read = JSON.parse(archiveReadPlanJson(JSON.stringify({ entries: names }))) as ArchiveRead;
+/** The core's read plan over a pick's names, or over a zip's (with the files picked beside it). */
+function askPlan(entries: readonly string[], zip?: { siblings: string[] }): ArchiveRead {
+	const read = JSON.parse(archiveReadPlanJson(JSON.stringify(zip ? { entries, zip } : { entries }))) as ArchiveRead;
 	if (read.refusal) throw new ArchiveRefused(read.refusal.message);
-	if (!read.plan) throw new ArchiveRefused('Nothing to import in that file.');
-	return read.plan;
+	if (!read.plan && !read.openZip) throw new ArchiveRefused('Nothing to import in that file.');
+	return read;
 }
 
 function accepted(out: CoreArchiveImport): CorePlan {
@@ -122,16 +117,58 @@ function accepted(out: CoreArchiveImport): CorePlan {
 	return out.plan;
 }
 
-function libraryImport(entry: string, jsonl: string, imageEntries: ArchiveEntry[]): CoreArchiveImport {
-	return JSON.parse(libraryArchiveImportJson(JSON.stringify({ entry, jsonl, imageEntries }))) as CoreArchiveImport;
+/** Where a plan's entries are read from: a zip's members, or the picked files. */
+interface Source {
+	text(name: string): Promise<string>;
+	blob(name: string): Blob | undefined;
 }
 
-function bcImport(texts: Record<string, string>, photoFiles: string[], nowMs: number): CoreArchiveImport {
-	return JSON.parse(bcArchiveImportJson(JSON.stringify({ texts, photoFiles, nowMs }))) as CoreArchiveImport;
+/** The planned entries read through `source`, then the core's records and photos. */
+async function readPlanned(
+	plan: ArchiveReadPlan,
+	source: Source,
+	filename: string,
+	nowMs: number
+): Promise<ReadArchive> {
+	let out: CoreArchiveImport;
+	if (plan.format === ArchiveFormat.CremaLibrary) {
+		const jsonl = await source.text(plan.mainEntry);
+		out = JSON.parse(
+			libraryArchiveImportJson(JSON.stringify({ entry: plan.mainEntry, jsonl, imageEntries: plan.imageEntries }))
+		) as CoreArchiveImport;
+	} else {
+		const texts: Record<string, string> = {};
+		for (const name of [plan.mainEntry, ...plan.chunkEntries]) texts[name] = await source.text(name);
+		out = JSON.parse(
+			bcArchiveImportJson(JSON.stringify({ texts, photoFiles: plan.photoEntries, nowMs }))
+		) as CoreArchiveImport;
+	}
+	const core = accepted(out);
+	const photoBytes = new Map<string, Blob>();
+	for (const p of out.photos) {
+		const b = source.blob(p.source);
+		if (b) photoBytes.set(p.source, b);
+	}
+	return { format: plan.format, filename, plan: core, photos: out.photos, unboundPhotos: out.unboundPhotos, photoBytes };
 }
 
-/** A zip: its names to the read plan, then only the planned entries inflated. */
-async function readZip(zip: File, siblings: File[], nowMs: number): Promise<ReadArchive> {
+/** The picked files, by name: a size cap across the texts read. */
+function filesSource(byName: ReadonlyMap<string, File>): Source {
+	let total = 0;
+	return {
+		async text(name) {
+			const f = byName.get(name);
+			if (!f) throw new ArchiveRefused(`${name} can't be read; nothing was imported.`);
+			total += f.size;
+			assertImportSize(total, 'The selected files together');
+			return readImportText(f);
+		},
+		blob: (name) => byName.get(name)
+	};
+}
+
+/** A picked zip: its names to the core's plan, then only the planned entries inflated. */
+async function readZip(zip: File, siblings: string[], byName: ReadonlyMap<string, File>, nowMs: number): Promise<ReadArchive> {
 	const bytes = await readImportBytes(zip);
 	let names: string[];
 	try {
@@ -140,13 +177,15 @@ async function readZip(zip: File, siblings: File[], nowMs: number): Promise<Read
 		if (e instanceof ImportTooLargeError) throw e;
 		throw new ArchiveRefused(`"${zip.name}" isn't a readable zip archive; nothing was imported.`);
 	}
-	const plan = readPlan(names);
-	const wanted = new Set([
-		plan.mainEntry,
-		...plan.chunkEntries,
-		...plan.imageEntries.map((e) => e.entry),
-		...plan.photoEntries
-	]);
+	const plan = askPlan(names, { siblings }).plan;
+	if (!plan) throw new ArchiveRefused(`Nothing to import in "${zip.name}".`);
+	const inZip = new Set(names);
+	// The planned members; a photo the plan names that isn't one is a picked sibling.
+	const wanted = new Set(
+		[plan.mainEntry, ...plan.chunkEntries, ...plan.imageEntries.map((e) => e.entry), ...plan.photoEntries].filter((n) =>
+			inZip.has(n)
+		)
+	);
 	let entries: Record<string, Uint8Array>;
 	try {
 		entries = await unzipImport(bytes, (name) => wanted.has(name));
@@ -159,73 +198,28 @@ async function readZip(zip: File, siblings: File[], nowMs: number): Promise<Read
 			throw new ArchiveRefused(`"${zip.name}" is damaged: ${name} can't be read; nothing was imported.`);
 		}
 	}
-	const photoBytes = new Map<string, Blob>();
-	if (plan.format === ArchiveFormat.CremaLibrary) {
-		const out = libraryImport(plan.mainEntry, strFromU8(entries[plan.mainEntry]), plan.imageEntries);
-		const core = accepted(out);
-		for (const p of out.photos) photoBytes.set(p.source, blobOf(entries[p.source]));
-		return { format: plan.format, filename: zip.name, plan: core, photos: out.photos, unboundPhotos: out.unboundPhotos, photoBytes };
-	}
-	// Beanconqueror: the photos in the zip, then any dropped beside it (its
-	// own "with photos" export puts them next to the zip).
-	const texts: Record<string, string> = {};
-	for (const name of [plan.mainEntry, ...plan.chunkEntries]) texts[name] = strFromU8(entries[name]);
-	const files = new Map<string, Blob>();
-	for (const name of plan.photoEntries) files.set(name, blobOf(entries[name]));
-	for (const f of siblings) if (isImageFile(f) && !files.has(f.name)) files.set(f.name, f);
-	const out = bcImport(texts, [...files.keys()], nowMs);
-	const core = accepted(out);
-	for (const p of out.photos) {
-		const b = files.get(p.source);
-		if (b) photoBytes.set(p.source, b);
-	}
-	return { format: plan.format, filename: zip.name, plan: core, photos: out.photos, unboundPhotos: out.unboundPhotos, photoBytes };
-}
-
-/** Loose Beanconqueror JSON files (the extracted export) and their photos. */
-async function readLooseBc(jsons: File[], all: File[], nowMs: number): Promise<ReadArchive> {
-	const images = all.filter((f) => !jsons.includes(f) && isImageFile(f));
-	const plan = readPlan([...jsons, ...images].map((f) => f.name));
-	if (plan.format !== ArchiveFormat.Beanconqueror) throw new ArchiveRefused('Nothing to import in those files.');
-	const byName = new Map(all.map((f) => [f.name, f]));
-	const texts: Record<string, string> = {};
-	let total = 0;
-	for (const name of [plan.mainEntry, ...plan.chunkEntries]) {
-		const f = byName.get(name);
-		if (!f) continue;
-		total += f.size;
-		assertImportSize(total, 'The selected files together');
-		texts[name] = await readImportText(f);
-	}
-	const out = bcImport(texts, plan.photoEntries, nowMs);
-	const core = accepted(out);
-	const photoBytes = new Map<string, Blob>();
-	for (const p of out.photos) {
-		const f = byName.get(p.source);
-		if (f) photoBytes.set(p.source, f);
-	}
-	return { format: plan.format, filename: plan.mainEntry, plan: core, photos: out.photos, unboundPhotos: out.unboundPhotos, photoBytes };
+	const source: Source = {
+		text: async (name) => strFromU8(entries[name]),
+		blob: (name) => (entries[name] ? blobOf(entries[name]) : byName.get(name))
+	};
+	return readPlanned(plan, source, zip.name, nowMs);
 }
 
 /**
- * Read a pick or a drop. A bare Crema `.jsonl` (an older Android export) wins
- * over the rest, then a `.zip`, then loose Beanconqueror `.json` files.
+ * Read a pick or a drop. Which file wins (a Crema `.jsonl`, then a `.zip`,
+ * then loose Beanconqueror files) and which are photos is the core's
+ * (`archive_read_plan`, #704).
  */
 export async function readArchiveFiles(files: readonly File[], nowMs: number): Promise<ReadArchive> {
-	const all = [...files];
-	const jsonl = all.find((f) => f.name.toLowerCase().endsWith('.jsonl'));
-	if (jsonl) {
-		const core = accepted(libraryImport(jsonl.name, await readImportText(jsonl), []));
-		return { format: ArchiveFormat.CremaLibrary, filename: jsonl.name, plan: core, photos: [], unboundPhotos: 0, photoBytes: new Map() };
+	const byName = new Map(files.map((f) => [f.name, f]));
+	const read = askPlan([...byName.keys()]);
+	if (read.openZip) {
+		const zip = byName.get(read.openZip.entry);
+		if (!zip) throw new ArchiveRefused('Nothing to import in that file.');
+		return readZip(zip, read.openZip.siblings, byName, nowMs);
 	}
-	const zip = all.find((f) => f.name.toLowerCase().endsWith('.zip'));
-	if (zip) return readZip(zip, all.filter((f) => f !== zip), nowMs);
-	const jsons = all.filter((f) => f.name.toLowerCase().endsWith('.json'));
-	if (jsons.length > 0) return readLooseBc(jsons, all, nowMs);
-	throw new ArchiveRefused(
-		'Pick a Crema .crema.zip / .jsonl export or a Beanconqueror .zip / .json. ' +
-			'Drop the whole export folder for Beanconqueror with photos.'
-	);
+	const plan = read.plan as ArchiveReadPlan;
+	return readPlanned(plan, filesSource(byName), plan.mainEntry, nowMs);
 }
 
 /** The library as the merge reads it: every row, tombstones included. */
@@ -294,13 +288,17 @@ export function planArchiveApply(
 }
 
 /**
- * Every shot row's dedupe key, deleted ones too: deleting a shot keeps its
- * row as a tombstone, and a re-import must not bring it back. Every id (the
+ * Every shot row's dedupe key, tombstones included, and every deleted shot's
+ * (#723): a shot removed outright, or whose tombstone has gone, is on the
+ * deleted-shots ledger, and a re-import must not bring it back. Every id (the
  * sync projection, tombstones included), then those rows, from one state (W3).
  */
 export async function historyShotKeys(reads: Pick<HistoryReads, 'answer'> = getHistoryReads()): Promise<ShotKeyRow[]> {
 	const rows = await reads.answer(rowsNamed(await reads.answer(everyId())));
-	return rows.map((s) => ({ completedAt: s.completedAt, beanName: s.bean?.name ?? null }));
+	return [
+		...rows.map((s) => ({ completedAt: s.completedAt, beanName: s.bean?.name ?? null })),
+		...deletedShots().map((d) => ({ completedAt: d.completedAt, beanName: d.beanName }))
+	];
 }
 
 /** Where an import lands: the shell's stores, read and written at commit time. */

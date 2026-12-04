@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
 class ScaleSessionVmTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun build(): MainViewModel {
         val vm = VmHarness.build(store)

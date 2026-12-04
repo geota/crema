@@ -5,4 +5,6 @@
     <cache-path name="bean-capture" path="bean-capture/" />
     <!-- Copies of unreadable store files the user chose to share (MainViewModel.shareKeptAside). -->
     <cache-path name="kept-aside" path="kept-aside/" />
+    <!-- A shot or profile shared as a file, not intent text (ui/TextShare.kt shareFile). -->
+    <cache-path name="share" path="share/" />
 </paths>

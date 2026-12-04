@@ -49,7 +49,7 @@ fn byte(state: MachineState) -> u8 {
 
 /// A connected, idle, settled core with stop-on-weight off.
 fn connected() -> CremaCore {
-    let mut core = CremaCore::new_with_model(1);
+    let mut core = CremaCore::new_app_start(1);
     core.set_stop_on_weight(false);
     core.on_notification(Source::De1State, &IDLE, 1_000);
     core.connect_sweep(&ConnectSweepSettings::default(), 1_000);

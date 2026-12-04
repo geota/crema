@@ -44,17 +44,76 @@ internal object VmHarness {
     /** A new factory per call: `AndroidViewModelFactory.getInstance` caches the
      *  first test's Application, whose files dir a later test doesn't use. */
     fun build(store: ViewModelStore): MainViewModel {
-        recordOwner()
+        val owner = recordOwner()
         RelayKeyStore.backendForTests = keystore
         // One restore per process: a test's last one never outlives it.
         coffee.crema.restore.RestoreEngine.resetForTest()
         settleEnded()
         return ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app()))[MainViewModel::class.java]
-            .also { built += it }
+            .also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
     }
 
     /** The ViewModels built and not yet settled by [settleEnded]. */
     private val built = java.util.concurrent.CopyOnWriteArrayList<MainViewModel>()
+
+    /** The test that built each ViewModel, for the leak check's message. */
+    private val ownerOf = java.util.Collections.synchronizedMap(java.util.WeakHashMap<MainViewModel, String>())
+
+    /**
+     * A test's teardown (#709): clear [store] (its ViewModels' scopes are
+     * cancelled), then wait until every coroutine they ran has finished, so
+     * none outlives its test. A cancelled coroutine can still be running: the
+     * history store's writes take its lock as [kotlinx.coroutines.NonCancellable]
+     * work, and one that lands after the next test opened its stores is
+     * refused by the strict save floor, which throws into that test.
+     */
+    fun end(store: ViewModelStore) {
+        store.clear()
+        idle()
+        settleEnded()
+    }
+
+    private fun job(vm: MainViewModel) = vm.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!
+
+    /**
+     * [vm] keeps a coroutine parked forever on purpose (a test's simulated
+     * process kill, which no cancellation reaches): teardown doesn't wait for
+     * it. A parked coroutine never saves, so it can't leak into a later test.
+     */
+    fun abandon(vm: MainViewModel) {
+        built.remove(vm)
+    }
+
+    /**
+     * Wait for every coroutine of the [ended] ViewModels to finish (their
+     * queued Main work runs meanwhile, and the main looper's clock moves), up
+     * to [timeoutMs]. One that doesn't finish is parked where nothing will
+     * resume it (a simulated kill, a looper no test runs); it is reported on
+     * stderr with the test that built its ViewModel and left behind. A save
+     * one of them still made later would fail with its store's path, which
+     * names that test too ([coffee.crema.persist.SaveFloor.admit]).
+     */
+    private fun awaitEnded(ended: List<MainViewModel>, timeoutMs: Long = 10_000) {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000
+        while (true) {
+            // The main looper's clock moves too: a quit's bounded writes wait on
+            // it (NonCancellable, so the scope's cancel doesn't end them). The
+            // test is over; nothing reads that clock any more.
+            advance(50)
+            val running = ended.filter { !job(it).isCompleted }
+            if (running.isEmpty()) return
+            if (System.nanoTime() > deadline) {
+                for (vm in running) {
+                    System.err.println(
+                        "VmHarness: a ViewModel built by ${ownerOf[vm] ?: "an unnamed test"} still has " +
+                            "${job(vm).children.toList()} ${timeoutMs}ms after its test ended; left behind",
+                    )
+                }
+                return
+            }
+            Thread.sleep(5)
+        }
+    }
 
     /**
      * Before a new ViewModel starts its save session, finish what the ended
@@ -68,9 +127,11 @@ internal object VmHarness {
      * ViewModel still alive (a second one in the same test) is left alone.
      */
     fun settleEnded() {
-        val ended = built.filter { !it.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!.isActive }
+        val ended = built.filter { !job(it).isActive }
         if (ended.isEmpty()) return
         settleRestores(ended, timeoutMs = 5_000)
+        // Every coroutine they ran, NonCancellable writes included (#709).
+        awaitEnded(ended)
         for (vm in ended) {
             val settings = MainViewModel::class.java.declaredFields.single { it.type == SettingsController::class.java }
                 .apply { isAccessible = true }.get(vm)
@@ -83,17 +144,18 @@ internal object VmHarness {
 
     /** Name the test building this VM for [coffee.crema.persist.SaveFloor.owners]: the
      *  innermost `@Test` method on the stack. */
-    private fun recordOwner() {
+    private fun recordOwner(): String? {
         val test = Thread.currentThread().stackTrace.firstNotNullOfOrNull { f ->
             runCatching {
                 Class.forName(f.className).declaredMethods.firstOrNull { m ->
                     m.name == f.methodName && m.isAnnotationPresent(org.junit.Test::class.java)
                 }?.let { "${f.className.substringAfterLast('.')}.${f.methodName}" }
             }.getOrNull()
-        } ?: return
+        } ?: return null
         val owners = coffee.crema.persist.SaveFloor.owners
         owners.addLast(test)
         while (owners.size > 4) owners.pollFirst()
+        return test
     }
 
     /**
@@ -278,6 +340,17 @@ internal object VmHarness {
     /** Apply [raw] (a `CoreOutput`) on the calling thread, as a task already
      *  on the core lane would. */
     fun applyCoreOutput(vm: MainViewModel, raw: String) = coreLane(vm).applyJson(raw)
+
+    /** The VM's core reads `GhcInfo` 0 (no GHC): the machine takes app starts
+     *  (the start policy, #653), and the UI state says so. Without it the
+     *  policy is `Unknown`, which fails closed: Brew shows the press prompt
+     *  and the core refuses every start. */
+    fun appStart(vm: MainViewModel) {
+        val reply = ByteArray(20).also { it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x1C }
+        deliverCoreOutput(vm, bridge(vm).onNotification(coffee.crema.core.NotificationSource.DE1_MMR_READ, reply, 0uL))
+        drainCoreLane(vm)
+        idle()
+    }
 
     /** Wait for every task already queued on the VM's single-threaded core
      *  lane (it runs FIFO, so a no-op queued now runs after them). */

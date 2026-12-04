@@ -61,8 +61,7 @@ class RemoteBagGrindTest {
     @After
     fun tearDown() {
         scope.cancel()
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         fixture.kill()
     }
 

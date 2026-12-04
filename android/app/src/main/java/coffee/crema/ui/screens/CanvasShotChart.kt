@@ -103,6 +103,9 @@ fun CanvasShotChart(
     modifier: Modifier = Modifier,
     live: Boolean = true,
     scrub: ChartScrubState? = null,
+    /** Where a press of the scale's button stopped the shot, ms into it: a
+     *  small dashed mark there (scale-buttons.md). Null = none. */
+    buttonStopAtMs: Long? = null,
 ) {
     val tel = CremaTheme.telemetry
     val gridColor = MaterialTheme.colorScheme.outlineVariant
@@ -256,6 +259,21 @@ fun CanvasShotChart(
                     }
                 }
             }
+        }
+
+        // The scale button's stop: a dashed copper line and a small tag.
+        buttonStopAtMs?.let { at ->
+            val bx = xPx(at / 1000f).coerceIn(plotL, plotR)
+            drawLine(
+                nowColor,
+                Offset(bx, plotT),
+                Offset(bx, plotB),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
+            )
+            val tag = textMeasurer.measure("stop \u00b7 scale", labelStyle.copy(color = nowColor))
+            val tx = (bx - tag.size.width - 3.dp.toPx()).coerceAtLeast(plotL)
+            drawText(tag, topLeft = Offset(tx, plotT))
         }
 
         // The readout's marker (#298): read here, in the draw phase, so a drag

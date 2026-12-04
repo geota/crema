@@ -308,6 +308,12 @@ class ProxyController(
         lane = commandLane,
     )
 
+    /** The hub tells every remote [text] (a relay `event` frame, shown as a
+     *  note there): what a scale-button press did. No-op off the hub. */
+    fun broadcastEvent(text: String) {
+        relayHub?.broadcastEvent(text, exceptClientId = null)
+    }
+
     /** Where the VM's verbs send their commands: the relay while mirroring,
      *  else this device. Chosen with the transport on each mode switch. */
     val machine: MachineCommands get() = relayMachine ?: localMachine

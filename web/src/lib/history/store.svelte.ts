@@ -49,6 +49,7 @@
  */
 
 import { enqueueEntry, readQueue } from '#lib/services/queue-store.js';
+import { recordDeletedShots } from './deleted-shots';
 import {
 	keepRemoteOut,
 	keepRemoteOutMany,
@@ -3578,11 +3579,17 @@ export class HistoryStore {
 	 *
 	 * If the shot was never offered to Visualizer, the row is removed
 	 * outright — there is nothing to propagate to a remote.
+	 *
+	 * Either way its dedupe key goes on the deleted-shots ledger
+	 * (`#lib/history/deleted-shots`), so a re-import can't bring it back.
 	 */
 	delete(id: string, { deleteRemote = false }: { deleteRemote?: boolean } = {}): void {
 		const idx = this.shots.findIndex((s) => s.id === id);
 		if (idx < 0) return;
 		const target = this.shots[idx];
+		// Kept out of a re-import of the same archive, whatever happens to the
+		// row (#723): removed now, or a tombstone until its remote delete lands.
+		recordDeletedShots([{ completedAt: target.completedAt, beanName: target.bean?.name ?? undefined }]);
 		const keepsTombstone = Boolean(target.visualizerId) || uploadPending(id);
 		if (!keepsTombstone) {
 			// Never synced — hard delete is safe, by name.
@@ -4436,6 +4443,7 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 		profile: (obj.profile as unknown) ?? null,
 		stopReason: (obj.stopReason as unknown) ?? null,
 		...(obj.stopEstimated === true ? { stopEstimated: true } : {}),
+		...(obj.stopByScaleButton === true ? { stopByScaleButton: true } : {}),
 		...(typeof obj.estimatedYield === 'number' && Number.isFinite(obj.estimatedYield)
 			? { estimatedYield: obj.estimatedYield as number }
 			: {}),

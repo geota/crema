@@ -288,6 +288,21 @@ private fun ConnectedBody(
         }
     }
 
+    // What the scale's own buttons do (#672): the same rows as a list, each
+    // picker a bottom sheet. Only when the buttons reach Crema.
+    if (coffee.crema.ui.screens.showScaleButtonsSection(caps, ui.scaleModel)) {
+        Eyebrow("Scale buttons")
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            CompositionLocalProvider(LocalSettingsRowDense provides true) {
+                Column { coffee.crema.ui.screens.ScaleButtonsSection(vm, ui, phone = true) }
+            }
+        }
+    }
+
     // Recent activity — an honest empty state until a per-scale activity log
     // exists (tablet parity; no fabricated rows).
     Eyebrow("Recent activity")

@@ -115,11 +115,11 @@
 	import { getBeanStore, type Bean, type Roaster } from '#lib/bean/index.js';
 	import { moveShotBag } from '#lib/bean/move-shot-bag.js';
 	import { onMount, tick, untrack } from 'svelte';
-	import { appendSyncLog, directionPushes, readSyncConfig } from '#lib/visualizer/index.js';
+	import { appendSyncLog, readSyncConfig } from '#lib/visualizer/index.js';
 	import { uploadPending } from '#lib/history/store.svelte.js';
 	import { p3RowsOf } from '#lib/history/p3-rows.js';
 	import { getHistoryReads, liveRows } from '#lib/history/reads.svelte.js';
-	import { uploadsHeld } from '#lib/visualizer/sync-config.js';
+	import { canDeleteRemote, canPushShots as canPushShotsNow } from '#lib/visualizer/sync-config.js';
 	import { markShotEdit, type ShotEdit } from '#lib/visualizer/pending-edits.js';
 	import { readQueue } from '#lib/services/queue-store.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
@@ -414,7 +414,8 @@
 		return { pip: off.length === 0 ? 'uploaded' : 'partial', title: title || 'Local only' };
 	}
 	/** Are we connected + push-enabled? Gates the "Upload all" button. */
-	const canPushShots = $derived(connected && directionPushes(syncConfig.direction.shots) && !uploadsHeld(syncConfig));
+	// The core's `can_push_shots` (#628): signed in, the shots direction pushes, uploads not held.
+	const canPushShots = $derived(canPushShotsNow(connected, syncConfig));
 
 	/**
 	 * Best-effort: mirror a History-panel edit (rating / notes / privacy /
@@ -2045,7 +2046,7 @@
 						onGrindRpmChange={saveGrindRpm}
 						onBeanChange={saveBean}
 						onDelete={deleteById}
-						canDeleteRemote={canPushShots && (!!selected.visualizerId || uploadPending(selected.id))}
+						canDeleteRemote={canDeleteRemote(connected, { hasRemoteId: !!selected.visualizerId, uploadPending: uploadPending(selected.id) }, syncConfig)}
 						uploadTargets={uploadTargetsFor(selected)}
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}

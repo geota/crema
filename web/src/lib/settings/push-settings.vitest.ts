@@ -8,10 +8,19 @@
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { flushSync } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { getSettingsStore } from './index.js';
 import { restoreBackup } from '#lib/backup/index.js';
-import { HotWaterMode, type CommonSettings, type SteamHotWaterTargets } from '#lib/core/crema-core.js';
+import {
+	ButtonAction,
+	ButtonContext,
+	HotWaterMode,
+	ScaleRole,
+	type ButtonMapEntry,
+	type CommonSettings,
+	type SteamHotWaterTargets
+} from '#lib/core/crema-core.js';
 
 beforeAll(async () => {
 	await initTestWasm();
@@ -23,6 +32,7 @@ async function makeApp() {
 	const pushed: CommonSettings[] = [];
 	const lineHz: number[] = [];
 	const steamHotwater: SteamHotWaterTargets[] = [];
+	const scaleButtons: ButtonMapEntry[][] = [];
 	const core = new Proxy(
 		{},
 		{
@@ -36,6 +46,8 @@ async function makeApp() {
 						return { events: [], commands: [] };
 					};
 				if (key === 'hotWaterTarget') return async () => null;
+				if (key === 'setScaleButtons')
+					return (entries: readonly ButtonMapEntry[]) => void scaleButtons.push([...entries]);
 				if (key === 'setMachineSchedule') return async () => ({ events: [], commands: [] });
 				return async () => ({});
 			}
@@ -48,6 +60,8 @@ async function makeApp() {
 		last: () => pushed.at(-1)!,
 		lastHz: () => lineHz.at(-1),
 		lastDose: () => steamHotwater.at(-1)?.hotWater,
+		lastScaleButtons: () => scaleButtons.at(-1),
+		scaleButtons,
 		pushed
 	};
 }
@@ -104,6 +118,41 @@ describe('settings pushes (F15)', () => {
 		expect(h.last()).toMatchObject({ autoTare: true, maxShotDurationS: 0, weightUnit: 'oz' });
 		expect(h.last().waterWarnMl ?? null).toBeNull();
 		expect(h.lastHz()).toBe(60);
+	});
+
+	it('the scale-button map reaches the core: at startup, on an edit and after a restore (#672)', async () => {
+		const h = await makeApp();
+		h.app.pushSettings();
+		expect(h.lastScaleButtons()).toEqual([]);
+
+		const edit: ButtonMapEntry[] = [
+			{ model: 'Skale II', role: ScaleRole.Cup, button: 2, action: ButtonAction.StartStopShot }
+		];
+		getSettingsStore().set('scaleButtons', edit);
+		// The settings effect pushes the edit.
+		await Promise.resolve();
+		flushSync();
+		expect(h.lastScaleButtons()).toEqual(edit);
+
+		const restored = [
+			{ model: 'Decent Scale', role: 'cup', button: 1, long: false, context: 'manual', action: 'nextStep' }
+		];
+		const bundle = [
+			JSON.stringify({ kind: 'crema-backup/v1', createdAt: 1 }),
+			JSON.stringify({ kind: 'settings', _shell: 'web', common: { scaleButtons: restored } })
+		].join('\n');
+		await restoreBackup(bundle, 'wipe');
+		expect(h.lastScaleButtons()).toEqual([
+			{
+				model: 'Decent Scale',
+				role: ScaleRole.Cup,
+				button: 1,
+				long: false,
+				context: ButtonContext.Manual,
+				action: ButtonAction.NextStep
+			}
+		]);
+		expect(getSettingsStore().current.scaleButtons).toEqual(h.lastScaleButtons());
 	});
 
 	it('pushSettings hands over the current bundle', async () => {

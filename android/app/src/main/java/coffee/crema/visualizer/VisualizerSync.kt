@@ -1,6 +1,10 @@
 package coffee.crema.visualizer
 
 import coffee.crema.core.CallbackOutcome
+import kotlinx.serialization.builtins.serializer
+import coffee.crema.core.RemoteDeleteInput
+import coffee.crema.core.ShotPushInput
+import coffee.crema.core.UploadHold
 import coffee.crema.core.pullCoversAttempt
 import coffee.crema.core.accountChangeAction
 import coffee.crema.core.CataloguePage
@@ -296,14 +300,14 @@ class VisualizerSync(
     // ── UploadDestination ────────────────────────────────────────────────────
 
     override val id: UploadTargetId get() = UploadTargetId.Visualizer
-    override val enabled: Boolean get() = persisted.tokens != null && !uploadsHeld && directionPushes(persisted.prefs.shotsDirection)
+    override val enabled: Boolean get() = canPushShots(shotPushInput(persisted))
 
     /** `/me` still has to say whose this session is. */
     private val accountToAsk: Boolean
         get() = persisted.accountUnconfirmed || (persisted.syncAccountId == null && persisted.tokens != null)
 
-    /** Nothing goes up until the account is known and any change of it is answered. */
-    private val uploadsHeld: Boolean get() = persisted.accountUnconfirmed || persisted.accountChangeAsk
+    /** Nothing goes up until the account is known and any change of it is answered: the core's `uploads_held` (#628). */
+    private val uploadsHeld: Boolean get() = coffee.crema.core.uploadsHeld(persisted.accountUnconfirmed, persisted.accountChangeAsk)
     override val autoUpload: Boolean get() = persisted.prefs.autoUpload
     override fun isUploaded(shot: ShotRow): Boolean = shot.visualizerId != null
     override fun viewUrl(shot: ShotRow): String? = shot.visualizerId?.let { "https://visualizer.coffee/shots/$it" }
@@ -700,8 +704,9 @@ class VisualizerSync(
     fun setIncludeProfile(enabled: Boolean) = scope.launch { persist { it.copy(prefs = it.prefs.copy(includeProfile = enabled)) } }
     fun setIncludeNotes(enabled: Boolean) = scope.launch { persist { it.copy(prefs = it.prefs.copy(includeNotes = enabled)) } }
 
-    private fun directionPushes(d: String) = d == "backup" || d == "two-way"
-    private fun directionPulls(d: String) = d == "pull" || d == "two-way"
+    /** What a direction includes: the core's `direction_pushes` / `direction_pulls` (#628), the rule web reads too. */
+    private fun directionPushes(d: String) = coffee.crema.core.directionPushes(d)
+    private fun directionPulls(d: String) = coffee.crema.core.directionPulls(d)
 
     /** [d] with its push leg taken off. */
     private fun pullsOnly(d: String) = if (directionPulls(d)) "pull" else "off"
@@ -1203,6 +1208,19 @@ class VisualizerSync(
 
     /** Whether a delete of [shot] should offer Visualizer: an upload may land its copy. */
     fun uploadPending(shot: ShotRow): Boolean = uploadPending(persisted, shot.id)
+
+    /**
+     * Whether "Delete on Visualizer too" is offered for [shot] (#628): the
+     * core's `can_delete_remote`, the rule web reads too. Shots must be able to
+     * go up ([enabled]: signed in, the direction pushes, uploads not held) and
+     * the shot must have a Visualizer id or a pending upload.
+     */
+    fun canDeleteRemote(shot: ShotRow): Boolean {
+        val st = persisted
+        return canDeleteRemote(
+            RemoteDeleteInput(shotPushInput(st), hasRemoteId = shot.visualizerId != null, uploadPending = uploadPending(st, shot.id)),
+        )
+    }
 
     /**
      * Send a History edit to the shot's Visualizer copy (web
@@ -2494,3 +2512,27 @@ data class PulledParts(
 /** A shot's barista as the PATCH sends it: trimmed, "" when unset or cleared. */
 internal fun baristaOf(shot: ShotMeta): String = shot.barista?.trim().orEmpty()
 
+/** [canPushShots]' input from the persisted state. */
+private fun shotPushInput(st: VisualizerState) = ShotPushInput(
+    signedIn = st.tokens != null,
+    shotsDirection = st.prefs.shotsDirection,
+    hold = UploadHold(accountUnconfirmed = st.accountUnconfirmed, accountChangeAsk = st.accountChangeAsk),
+)
+
+private val gateJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/** The core's `can_push_shots` (#628); a failed core call pushes nothing. */
+private fun canPushShots(input: ShotPushInput): Boolean = runCatching {
+    gateJson.decodeFromString(
+        Boolean.serializer(),
+        coffee.crema.core.canPushShotsJson(gateJson.encodeToString(ShotPushInput.serializer(), input)),
+    )
+}.getOrDefault(false)
+
+/** The core's `can_delete_remote` (#628); a failed core call offers nothing. */
+private fun canDeleteRemote(input: RemoteDeleteInput): Boolean = runCatching {
+    gateJson.decodeFromString(
+        Boolean.serializer(),
+        coffee.crema.core.canDeleteRemoteJson(gateJson.encodeToString(RemoteDeleteInput.serializer(), input)),
+    )
+}.getOrDefault(false)

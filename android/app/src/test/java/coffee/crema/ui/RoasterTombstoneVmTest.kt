@@ -30,7 +30,7 @@ class RoasterTombstoneVmTest {
 
     private var store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private val app get() = VmHarness.app()
 

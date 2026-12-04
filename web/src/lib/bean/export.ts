@@ -33,7 +33,7 @@ import type { Grinder } from './grinder';
 import type { StoredShot } from '#lib/history/index.js';
 import { getBeanImageStore } from './image-storage';
 import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
-import { writeZip, type ZipEntries } from '#lib/utils/zip.js';
+import { addZipEntry, writeZip, type ZipEntries } from '#lib/utils/zip.js';
 
 /** The two export formats, label and file name, as the core names them. */
 export function archiveFormats(): ArchiveFormatInfo[] {
@@ -78,10 +78,12 @@ function entriesOf(
 	photos: readonly ArchiveEntry[],
 	bytes: Map<string, Uint8Array>
 ): ZipEntries {
-	const entries: ZipEntries = { [main[0]]: strToU8(main[1]) };
+	const entries: ZipEntries = {};
+	addZipEntry(entries, main[0], strToU8(main[1]));
 	for (const p of photos) {
 		const b = bytes.get(p.beanId);
-		if (b) entries[p.entry] = b;
+		// Never over the main document or another photo (#704).
+		if (b) addZipEntry(entries, p.entry, b);
 	}
 	return entries;
 }

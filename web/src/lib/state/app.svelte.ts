@@ -29,6 +29,7 @@ import {
 import { FollowStatus, MachineState, MmrRegister, WriteTarget } from '#lib/core/crema-core.js';
 import type {
 	BrewRecipe,
+	ButtonMapEntry,
 	GrindSession,
 	MachineSchedule,
 	MaintenanceFailure,
@@ -77,6 +78,7 @@ import {
 } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
+import { isAppStartedFlow } from './start-policy';
 import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
@@ -84,6 +86,9 @@ import { canReloadNow, reloadInputsOf } from '#lib/pwa/update-gate.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import { parseCaptureFile } from '#lib/replay/index.js';
 import { describeError } from '#lib/utils/error.js';
+import { goto } from '$app/navigation';
+import { devicesHref } from '#lib/components/grinders/devices-link.js';
+import { getScaleButtonFeedback, type ButtonActionEvent } from '#lib/scale/button-feedback.svelte.js';
 import { Effect, Fiber } from 'effect';
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import { runtimePromise } from '#lib/effect/bridge.js';
@@ -722,8 +727,8 @@ export class CremaApp {
 					});
 				}
 			},
-			onScaleIdentified: (advertisedName) => {
-				void this.refreshScaleCapabilities(advertisedName);
+			onScaleIdentified: (advertisedName, label) => {
+				void this.refreshScaleCapabilities(advertisedName, label);
 			},
 			onWriteFailed: () => {
 				// Re-query the scale's settings so the response stream
@@ -833,6 +838,10 @@ export class CremaApp {
 				const s = getSettingsStore().current;
 				void this.core.setStartSettings(s.groupFlushBeforeShot, s.requireScale, s.autoPurgeAfterSteam);
 			});
+			// The scale-button map, on every edit (`scale-buttons.md`).
+			$effect(() => {
+				this.pushScaleButtons(getSettingsStore().current.scaleButtons);
+			});
 			// What Brew has selected (REVIEW-CORE H3): the core freezes it at
 			// its own shot start, so a group-head start records it too. Not
 			// during a replay: its shadow core holds the capture's selections,
@@ -899,6 +908,15 @@ export class CremaApp {
 			}
 			if (event.type === 'MachineRequestRefused') {
 				toast.error(machineRequestRefusalText(event.content.state, event.content.reason));
+			}
+			if (event.type === 'FlowNotEntered') {
+				// #653: the app's steam / water / flush never began.
+				this.#offerFlowRetry(event.content.state, event.content.message);
+			}
+			if (event.type === 'MachineStateChanged' && isAppStartedFlow(event.content.state)) {
+				// #653: a flow began (a late entry, or one at the group head):
+				// a Try again now would bounce it through Idle — take it down.
+				this.#dropFlowRetry();
 			}
 			if (event.type === 'StopNotHonoured') {
 				// The machine ignores Crema's stop: the user must press it.
@@ -1038,6 +1056,19 @@ export class CremaApp {
 					`Stop-at-weight off for this shot — the scale wasn't tared (${Math.round(event.content.weight_g)} g on it)`
 				);
 			}
+			if (event.type === 'ScaleButtonPressed') {
+				getScaleButtonFeedback().pressed(event.content.button);
+				// A Decent Scale reports its buttons only after its first
+				// press: read the capabilities again until they say so.
+				if (this.state.current.scaleCapabilities?.buttons == null) void this.#reloadScaleCapabilities();
+			}
+			if (event.type === 'ScaleButtonAction') this.#onScaleButtonAction(event.content);
+			if (event.type === 'ScaleButtonNextStep') {
+				// Next step inside a guided brew: the session's own Skip.
+				void this.brewSessionSkip().catch((e: unknown) =>
+					this.state.log(`Scale button: Next step failed: ${describeError(e)}`)
+				);
+			}
 			if (event.type === 'TareRefusedMidShot') {
 				// The core dropped a tare that landed mid-pour rather than
 				// obeying it (geota/crema#50) — otherwise the Tare control just
@@ -1053,6 +1084,8 @@ export class CremaApp {
 			if (event.type === 'ShotStarted') {
 				// Until its completion is committed, a reload would lose it.
 				shotStarted();
+				// The last shot's scale-button stop mark goes with it.
+				getScaleButtonFeedback().shotStarted();
 				// A machine-button shot can start under the empty-bag prompt: it
 				// hides at once, still pending, and shows when the machine is free.
 				setBagPromptMachine(true, this.state.current.machineStateName);
@@ -1829,6 +1862,7 @@ export class CremaApp {
 			scaleActiveMode: null,
 			scaleBattery: null,
 			scaleName: null,
+			scaleModel: null,
 			scaleFirmware: null,
 			scaleSerial: null
 		});
@@ -1845,9 +1879,9 @@ export class CremaApp {
 	 * sends on the next DE1 Idle transition arms a heartbeat-required flag on
 	 * the scale; without periodic heartbeats the LCD goes back to sleep.
 	 */
-	private async refreshScaleCapabilities(advertisedName: string): Promise<void> {
+	private async refreshScaleCapabilities(advertisedName: string, label: string): Promise<void> {
 		const caps = await this.core.scaleCapabilities();
-		this.state.patch({ scaleCapabilities: caps ?? null, scaleName: advertisedName });
+		this.state.patch({ scaleCapabilities: caps ?? null, scaleName: advertisedName, scaleModel: label });
 		this.armScaleHeartbeat(caps?.heartbeat_interval_ms ?? null);
 	}
 
@@ -1999,6 +2033,39 @@ export class CremaApp {
 		void this.core.setLineFrequencyOverride(s.lineFrequencyHz === 50 || s.lineFrequencyHz === 60 ? s.lineFrequencyHz : 0);
 		this.idleSleep.configure(s.idleSleepMin);
 		void this.applyMachineSchedule(s.machineSchedule);
+		this.pushScaleButtons(s.scaleButtons);
+	}
+
+	/**
+	 * Hand the core the scale-button map (`scale-buttons.md`): at startup,
+	 * after a restore (both through {@link pushSettings}) and on every edit
+	 * (the settings effect). The core dispatches the presses through it.
+	 */
+	pushScaleButtons(entries: readonly ButtonMapEntry[]): void {
+		try {
+			this.core.setScaleButtons(entries);
+		} catch (e) {
+			this.state.log(`Scale buttons: the core refused the map: ${describeError(e)}`);
+		}
+	}
+
+	/**
+	 * A press of the scale's own button did something (`ScaleButtonAction`):
+	 * the pill, the rail pulse and, for a stop, the chart mark. The activity
+	 * log line is the `ui-state` fold's.
+	 */
+	#onScaleButtonAction(content: ButtonActionEvent): void {
+		const snap = this.state.current;
+		const last = snap.shotTelemetry.at(-1);
+		getScaleButtonFeedback().action(content, {
+			model: snap.scaleModel,
+			layout: snap.scaleCapabilities?.buttons,
+			showPill: getSettingsStore().current.showButtonFeedback !== false,
+			shotInProgress: snap.shotInProgress,
+			shotElapsedSec: last ? last.elapsed / 1000 : null,
+			onSetUp: () => void goto(`${devicesHref('scale')}#scale-buttons`),
+			onWake: () => void this.requestMachineState(MachineState.Idle).catch(() => undefined)
+		});
 	}
 
 	/**
@@ -2789,6 +2856,11 @@ export class CremaApp {
 				case 'ScaleRequired':
 					toast.action('Connect the scale to start the shot', 'Connect', () => void this.connectScale());
 					throw new ScaleRequiredError();
+				case 'PressOnGroupHead':
+					// #653: Brew draws the prompt instead of Start; a tap that
+					// raced the policy hears the same words.
+					toast.info(message);
+					return;
 				default:
 					throw new ProfileSyncFailedError(message);
 			}
@@ -2849,6 +2921,42 @@ export class CremaApp {
 				break;
 		}
 		waiter?.resolve();
+	}
+
+	/** The "Didn't start" toast's id while it shows (#653). */
+	#flowRetryToast: number | null = null;
+
+	/**
+	 * Offer Try again for a steam / hot water / flush that never began. The
+	 * retry goes out only from Idle or Sleep: over a running flow (a late
+	 * entry, a group-head shot) it would bounce that flow through Idle.
+	 */
+	#offerFlowRetry(state: MachineState, message: string): void {
+		this.#dropFlowRetry();
+		const id = toast.action(
+			message,
+			'Try again',
+			() => {
+				const now = this.state.current.machineStateName;
+				if (now !== MachineState.Idle && now !== MachineState.Sleep) return;
+				void this.requestMachineState(state);
+			},
+			8000,
+			'info',
+			{
+				onDismiss: () => {
+					if (this.#flowRetryToast === id) this.#flowRetryToast = null;
+				}
+			}
+		);
+		this.#flowRetryToast = id;
+	}
+
+	/** Take the Try again down, if it shows. */
+	#dropFlowRetry(): void {
+		if (this.#flowRetryToast === null) return;
+		dismissToast(this.#flowRetryToast);
+		this.#flowRetryToast = null;
 	}
 
 	/** The group-head banner's toast (pinned until the shot ends or a tap). */

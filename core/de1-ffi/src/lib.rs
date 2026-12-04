@@ -1118,6 +1118,50 @@ pub fn profile_load_verdict_json(input_json: String) -> Result<String, CremaErro
     de1_domain::profile_load_verdict_json(&input_json).map_err(crema_err)
 }
 
+/// Whether shots may go up to Visualizer now (#628): a `ShotPushInput` JSON
+/// in, a JSON boolean out (signed in, the shots direction pushes, uploads not
+/// held). See [`de1_domain::can_push_shots`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn can_push_shots_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::can_push_shots_json(&input_json).map_err(crema_err)
+}
+
+/// Whether "Delete on Visualizer too" is offered for a shot (#628): a
+/// `RemoteDeleteInput` JSON in, a JSON boolean out. See
+/// [`de1_domain::can_delete_remote`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn can_delete_remote_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::can_delete_remote_json(&input_json).map_err(crema_err)
+}
+
+/// Whether a Visualizer sync direction pushes (`backup` / `two-way`, #628).
+#[uniffi::export]
+pub fn direction_pushes(direction: String) -> bool {
+    de1_domain::direction_pushes(&direction)
+}
+
+/// Whether a Visualizer sync direction pulls (`pull` / `two-way`, #628).
+#[uniffi::export]
+pub fn direction_pulls(direction: String) -> bool {
+    de1_domain::direction_pulls(&direction)
+}
+
+/// Whether Visualizer uploads wait for the account (#628): unconfirmed, or a
+/// change unanswered.
+#[uniffi::export]
+pub fn uploads_held(account_unconfirmed: bool, account_change_ask: bool) -> bool {
+    de1_domain::uploads_held(de1_domain::UploadHold {
+        account_unconfirmed,
+        account_change_ask,
+    })
+}
+
 /// Whether the backup reminder shows (#619): a `BackupReminderInput` JSON in,
 /// a JSON boolean out. See [`de1_domain::backup_reminder_due`].
 ///
@@ -1146,6 +1190,31 @@ pub fn auto_backup_due_json(input_json: String) -> Result<String, CremaError> {
 #[uniffi::export]
 pub fn holds_screen_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::holds_screen_json(&input_json).map_err(crema_err)
+}
+
+/// Whether the app may start a flow (#653): a `StartPolicyInput` JSON
+/// (`{"ghcInfo": n | null}`) in, a JSON `StartPolicy` out. See
+/// [`de1_domain::start_policy`]. The live policy is the core's
+/// (`CremaBridge::start_policy`, `Event::StartPolicyChanged`).
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn start_policy_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::start_policy_json(&input_json).map_err(crema_err)
+}
+
+/// What to show instead of Start on a group-head-only machine (#653): a
+/// `PressPromptInput` JSON (`{"state": "Steam", "machineState", "substate"}`)
+/// in, a JSON `PressPrompt`
+/// (or `null` for a state the app doesn't start) out. See
+/// [`de1_domain::press_prompt`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn press_prompt_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::press_prompt_json(&input_json).map_err(crema_err)
 }
 
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
@@ -1186,6 +1255,19 @@ pub fn profile_library_view_json(input_json: String) -> Result<String, CremaErro
 #[uniffi::export]
 pub fn rank_for_picker_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::rank_for_picker_json(&input_json).map_err(crema_err)
+}
+
+/// The deleted-shots ledger after a delete (#723): a `RecordDeletedInput` JSON
+/// (`ledger`, `deleted`, `nowMs`) in, the ledger JSON out, newest first and
+/// capped. Its entries pass to `imported_shot_plan_json` as `existing`, so a
+/// re-import can't bring a deleted shot back. See
+/// [`de1_domain::record_deleted_shots`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn record_deleted_shots_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::record_deleted_shots_json(&input_json).map_err(crema_err)
 }
 
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
@@ -2000,6 +2082,22 @@ pub fn search_roasters(roasters_json: String, query: String) -> Result<String, C
 #[uniffi::export]
 pub fn sub_state_error_message(name: String) -> Option<String> {
     de1_protocol::SubState::error_message_for_name(&name).map(str::to_owned)
+}
+
+/// How long a scale-button press's outcome pill shows, ms — longer with an
+/// action button (Set up, Wake). See [`de1_domain::button_pill_ms`].
+#[uniffi::export]
+#[must_use]
+pub fn scale_button_pill_ms(with_action: bool) -> u32 {
+    de1_domain::button_pill_ms(with_action)
+}
+
+/// The scale-button "During a recipe" choice that stores no manual entry
+/// ("Same as above"). See [`de1_domain::SAME_AS_ABOVE`].
+#[uniffi::export]
+#[must_use]
+pub fn scale_button_same_as_above() -> String {
+    de1_domain::SAME_AS_ABOVE.to_owned()
 }
 
 /// Whether an automatic sleep request (screensaver / sleep-on-quit) sent now
@@ -5351,11 +5449,30 @@ impl CremaBridge {
         self.core().shot_starting()
     }
 
+    /// Whether the app may start a flow now, as a JSON `StartPolicy`
+    /// (`"AppStart"`, `"GroupHeadOnly"`, `"Unknown"`; #653). See
+    /// `CremaCore::start_policy`; `Event::StartPolicyChanged` reports changes.
+    pub fn start_policy(&self) -> String {
+        serde_json::to_string(&self.core().start_policy())
+            .unwrap_or_else(|_| r#""Unknown""#.to_owned())
+    }
+
     /// Latch the start settings: the pre-shot flush, require-scale and the
     /// post-steam auto-purge. See `CremaCore::set_start_settings`.
     pub fn set_start_settings(&self, pre_flush: bool, require_scale: bool, steam_purge: bool) {
         self.core()
             .set_start_settings(pre_flush, require_scale, steam_purge);
+    }
+
+    /// What the scale's own buttons do: a JSON array of `ButtonMapEntry`
+    /// (`CommonSettings.scaleButtons`). Call at startup, on every edit and
+    /// after a restore; kept across a reset. A malformed array is an error
+    /// and leaves the map as it was. See
+    /// [`CremaCore::set_scale_buttons`](de1_app::CremaCore::set_scale_buttons).
+    pub fn set_scale_buttons(&self, entries_json: String) -> Result<(), CremaError> {
+        self.core()
+            .set_scale_buttons_json(&entries_json)
+            .map_err(crema_err)
     }
 
     /// Tell the core which profile the DE1 should hold: the library

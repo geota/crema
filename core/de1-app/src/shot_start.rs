@@ -5,10 +5,12 @@
 //! [`maintenance_run`](crate::maintenance_run).
 //!
 //! **Start** ([`CremaCore::start_shot`]). Refused at once — nothing is
-//! written — when a start is pending, a shot is running, the profile has more
-//! steps than the DE1 holds, require-scale is on with no scale for a shot that
-//! stops on weight, a firmware flash holds the link, or no machine state is
-//! known. Otherwise it is accepted and runs:
+//! written — when a start is pending, a shot is running, the machine starts
+//! shots only from its group head or its `GhcInfo` hasn't been read
+//! ([`CremaCore::start_policy`], #653), the profile has more steps than the
+//! DE1 holds, require-scale is on with no scale for a shot that stops on
+//! weight, a firmware flash holds the link, or no machine state is known.
+//! Otherwise it is accepted and runs:
 //!
 //! 1. **Sync**: the profile with the Quick Controls overrides becomes the
 //!    desired profile (F7); the start waits for [`Event::ProfileSyncHolds`] of
@@ -40,7 +42,15 @@
 //! **Auto-purge** (the `steam_purge` setting): [`AUTO_PURGE_DELAY`] after a
 //! steam session ends, one `HotWaterRinse` — only from Idle, with no start
 //! pending and no request held, on the core that holds the DE1 (never a
-//! read-only mirror). A start or a user's request disarms it.
+//! read-only mirror), and only when the machine takes app starts (the start
+//! policy is `AppStart`; a group-head-only machine would ignore it). A start
+//! or a user's request disarms it.
+//!
+//! **Didn't start** (#653). An app steam, hot water or flush request that went
+//! out but that the machine didn't report within [`FLOW_ENTRY_TIMEOUT`] (the
+//! same as espresso's) ends in one [`Event::FlowNotEntered`]. Entering that
+//! flow, or any other new flow, settles it; so do the user's next request, a
+//! start, a link drop and a reset.
 //!
 //! **Group-head banner.** When a shot starts that this core did not start, the
 //! steps only an app start runs were skipped: [`Event::GroupHeadStartUnchecked`]
@@ -70,6 +80,12 @@ pub const PRESHOT_FLUSH_ENTRY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a start waits for the machine to report Espresso after the
 /// request.
 pub const ESPRESSO_ENTRY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an app steam, hot water or flush request waits for the machine to
+/// report it, from the write: the same as espresso's. The write's time is the
+/// core's clock (`request_machine_state` takes none): the last notification
+/// or tick, so at most one shell tick (1 s) before the tap. The watch can end
+/// up to that much early, never late; a real entry takes well under it.
+pub const FLOW_ENTRY_TIMEOUT: Duration = ESPRESSO_ENTRY_TIMEOUT;
 /// The wait before a post-steam auto-purge, so a shot started straight away
 /// wins the group.
 pub const AUTO_PURGE_DELAY: Duration = Duration::from_millis(1_500);
@@ -98,6 +114,12 @@ pub enum StartRefusal {
     FirmwareLocked,
     /// The machine has not reported its state (not connected yet).
     NotConnected,
+    /// The machine starts shots only from its group head, or its `GhcInfo`
+    /// hasn't been read yet (#653): the user presses Espresso there.
+    PressOnGroupHead {
+        /// The policy that refused it: never `AppStart`.
+        policy: de1_domain::StartPolicy,
+    },
 }
 
 impl StartRefusal {
@@ -125,6 +147,12 @@ impl StartRefusal {
             }
             Self::FirmwareLocked => "Shot not started — a firmware update is running".to_owned(),
             Self::NotConnected => "Shot not started — the machine isn’t connected".to_owned(),
+            Self::PressOnGroupHead {
+                policy: de1_domain::StartPolicy::Unknown,
+            } => de1_domain::CHECKING_MESSAGE.to_owned(),
+            Self::PressOnGroupHead { .. } => {
+                de1_domain::press_message(MachineState::Espresso).unwrap_or_default()
+            }
         }
     }
 }
@@ -316,11 +344,20 @@ enum Due {
     End(StartEnd),
 }
 
-/// The start, the purge and the settings.
+/// An app steam, hot water or flush request that went out, waiting for the
+/// machine to report it.
+#[derive(Debug, Clone, Copy)]
+struct FlowEntry {
+    state: MachineState,
+    until: Duration,
+}
+
+/// The start, the purge, the flow-entry watch and the settings.
 #[derive(Debug, Default)]
 pub(crate) struct ShotStarter {
     start: Option<Start>,
     purge_at: Option<Duration>,
+    flow_entry: Option<FlowEntry>,
     pub(crate) settings: StartSettings,
 }
 
@@ -349,6 +386,7 @@ impl CremaCore {
             });
         }
         self.starter.purge_at = None;
+        self.starter.flow_entry = None;
         // The newer intent wins: a request still waiting out the guard (Steam
         // tapped during an upload) would go out and then be stopped by the
         // shot's Espresso.
@@ -450,6 +488,10 @@ impl CremaCore {
             Some(StartRefusal::ShotRunning)
         } else if current.is_none() {
             Some(StartRefusal::NotConnected)
+        } else if !self.read_only && !self.start_policy().app_may_start() {
+            Some(StartRefusal::PressOnGroupHead {
+                policy: self.start_policy(),
+            })
         } else if profile.segments.len() > usize::from(MAX_PROFILE_STEPS) {
             Some(StartRefusal::TooManySteps {
                 name: profile.name.clone(),
@@ -525,11 +567,26 @@ impl CremaCore {
         }
     }
 
-    /// A user's request (or a link drop, a reset) cancels a pending start
-    /// and disarms the purge.
+    /// A user's request (or a link drop, a reset) cancels a pending start,
+    /// disarms the purge and settles the flow-entry watch.
     pub(crate) fn cancel_start(&mut self, out: &mut CoreOutput) {
         self.starter.purge_at = None;
+        self.starter.flow_entry = None;
         self.end_start(StartEnd::Cancelled, out);
+    }
+
+    /// The user's `state` request was written: watch for steam, hot water or
+    /// a flush to begin within [`FLOW_ENTRY_TIMEOUT`].
+    pub(crate) fn note_flow_requested(&mut self, state: MachineState) {
+        if matches!(
+            state,
+            MachineState::Steam | MachineState::HotWater | MachineState::HotWaterRinse
+        ) {
+            self.starter.flow_entry = Some(FlowEntry {
+                state,
+                until: self.clock + FLOW_ENTRY_TIMEOUT,
+            });
+        }
     }
 
     /// A start is past its sync stage: the profile sync must not upload.
@@ -634,6 +691,12 @@ impl CremaCore {
         {
             start.from = None;
         }
+        // The requested flow began, or another one did: nothing to report.
+        if self.starter.flow_entry.is_some_and(|entry| {
+            entry.state == state || (state.is_flow_state() && prev != Some(state))
+        }) {
+            self.starter.flow_entry = None;
+        }
         // The start's own flush ending somewhere else is the flush's end to
         // judge (`FlushLeftIdle`), not a new flow.
         let own_flush_ended = prev == Some(MachineState::HotWaterRinse)
@@ -699,6 +762,7 @@ impl CremaCore {
     pub(crate) fn arm_auto_purge(&mut self, out: &mut CoreOutput) {
         if self.starter.settings.steam_purge
             && !self.read_only
+            && self.start_policy().app_may_start()
             && self.starter.start.is_none()
             && self.starter.purge_at.is_none()
         {
@@ -736,8 +800,21 @@ impl CremaCore {
         if self.starter.purge_at.is_some_and(|at| now >= at) {
             self.starter.purge_at = None;
             let idle = self.last_state.map(|info| info.state) == Some(MachineState::Idle);
+            // A policy that changed since the arm is the request gate's.
             if idle && self.starter.start.is_none() && !self.request_held() {
                 self.issue_state_request(MachineState::HotWaterRinse, Initiator::Core, out);
+            }
+        }
+        if let Some(entry) = self.starter.flow_entry
+            && now >= entry.until
+        {
+            self.starter.flow_entry = None;
+            // Missed the entry report but there now: it started.
+            if self.last_state.map(|info| info.state) != Some(entry.state) {
+                out.events.push(Event::FlowNotEntered {
+                    state: entry.state,
+                    message: de1_domain::FLOW_NOT_ENTERED_MESSAGE.to_owned(),
+                });
             }
         }
     }
@@ -753,7 +830,8 @@ impl CremaCore {
         }
     }
 
-    /// The start's and the purge's next deadline, for the wake hint.
+    /// The start's, the purge's and the flow-entry watch's next deadline,
+    /// for the wake hint.
     pub(crate) fn shot_start_deadline(&self) -> Option<Duration> {
         let start = self.starter.start.as_ref().map(|s| match s.phase {
             Phase::Flushing {
@@ -765,10 +843,11 @@ impl CremaCore {
             | Phase::Flushing { until, .. }
             | Phase::Requested { until } => until,
         });
-        match (start, self.starter.purge_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let flow_entry = self.starter.flow_entry.map(|entry| entry.until);
+        [start, self.starter.purge_at, flow_entry]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// The link is gone or the core is resetting: the start is over, the purge
@@ -867,7 +946,7 @@ mod tests {
     /// A connected, idle, settled core (model known, the connect sweep run),
     /// with stop-on-weight off unless a test turns it on.
     fn connected(pre_flush: bool) -> CremaCore {
-        let mut core = CremaCore::new_with_model(1);
+        let mut core = CremaCore::new_app_start(1);
         core.set_stop_on_weight(false);
         core.set_start_settings(pre_flush, false, false);
         let _ = report(&mut core, IDLE, 1_000);
@@ -1131,7 +1210,7 @@ mod tests {
             start(&mut core, &profile(36.0), 3_100).refusal,
             Some(StartRefusal::ShotRunning)
         );
-        let mut fresh = CremaCore::new_with_model(1);
+        let mut fresh = CremaCore::new_app_start(1);
         assert_eq!(
             start(&mut fresh, &profile(36.0), 0).refusal,
             Some(StartRefusal::NotConnected)

@@ -40,7 +40,7 @@ class DialInVmTest {
 
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private val grinderA = Grinder(id = "grinder:a", name = "Grinder A", scale = DEFAULT_GRIND_SCALE, updatedAt = 1L)
     private val grinderB = Grinder(id = "grinder:b", name = "Grinder B", scale = DEFAULT_GRIND_SCALE, updatedAt = 1L)
@@ -62,6 +62,7 @@ class DialInVmTest {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.appStart(vm)
         return vm to target
     }
 

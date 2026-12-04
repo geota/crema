@@ -24,12 +24,13 @@ import kotlin.test.assertTrue
 class StartShotShellTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun build(): Pair<MainViewModel, CremaBridge> {
         val vm = VmHarness.build(store)
         VmHarness.idle()
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.appStart(vm)
         val bridge = MainViewModel::class.java.declaredFields
             .single { it.type == CremaBridge::class.java }
             .apply { isAccessible = true }.get(vm) as CremaBridge

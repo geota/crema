@@ -1,7 +1,6 @@
 package coffee.crema.ui.screens
 
 import android.content.ClipData
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -92,14 +91,7 @@ fun CrashRecoveryScreen(
                         modifier = Modifier.weight(1f),
                     ) { Text("Copy") }
                     OutlinedButton(
-                        onClick = {
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Crema crash report")
-                                putExtra(Intent.EXTRA_TEXT, report)
-                            }
-                            context.startActivity(Intent.createChooser(send, "Share crash report"))
-                        },
+                        onClick = { coffee.crema.ui.shareText(context, report, "Crema crash report", "Share crash report") },
                         modifier = Modifier.weight(1f),
                     ) { Text("Share…") }
                 }

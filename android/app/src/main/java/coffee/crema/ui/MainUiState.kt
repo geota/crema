@@ -128,6 +128,22 @@ data class MainUiState(
     val connectedGrinder: ConnectedGrinderUi = ConnectedGrinderUi(),
     /** "Show in Devices and the rail" (persisted, default off): see [showGrinderDevice]. */
     val grinderInDevices: Boolean = false,
+    /** What the scale's own buttons do (persisted, shared): see
+     *  [coffee.crema.settings.AppPrefs.scaleButtons]. Empty = the defaults. */
+    val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),
+    /** "Show what a press did" (persisted, shared); null = never set, read as on. */
+    val showButtonFeedback: Boolean? = null,
+    /** Scale models whose first unmapped press already offered "Set up"
+     *  (persisted, per device). */
+    val scaleButtonsNudged: List<String> = emptyList(),
+    /** The scale-button pill on screen (drops from the top), or null. */
+    val scaleButtonPill: ScaleButtonPill? = null,
+    /** The last scale-button press, for press-to-find and the rail dot's
+     *  pulse; null until one. */
+    val scaleButtonPress: ScaleButtonPress? = null,
+    /** A route the app asked the nav host to open (the pill's "Set up" →
+     *  `scale`); the host navigates and clears it. */
+    val navRequest: String? = null,
     /** Follow mode as the core reports it (`GrinderFollowChanged`): Brew's
      *  grind follows the connected grinder's collar (grinder-ble §5). */
     val grinderFollow: coffee.crema.core.GrinderFollowView = coffee.crema.core.GrinderFollowView(status = coffee.crema.core.FollowStatus.Off),
@@ -279,6 +295,17 @@ data class MainUiState(
      * Espresso. The Coffee button offers Stop meanwhile, which cancels it.
      */
     val shotStarting: Boolean = false,
+    /**
+     * Whether the app may start a flow on this DE1 (#653), as the core
+     * reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).
+     * Anything but `AppStart` — `Unknown` before the read included — draws
+     * "Press … on the group head" where Start was ([pressPromptFor]); the
+     * core refuses the start anyway. A remote keeps its buttons (its hub's
+     * core decides).
+     */
+    val startPolicy: coffee.crema.core.StartPolicy = coffee.crema.core.StartPolicy.Unknown,
+    /** A steam / hot water / flush that never began, offering Try again (#653). */
+    val flowRetryOffer: FlowRetryOffer? = null,
     /** Upload progress as `"received/total"` acks while uploading, or null. */
     val profileUploadProgress: String? = null,
     /**
@@ -698,6 +725,10 @@ data class MainUiState(
      * identity, not a configurable setting.
      */
     val scaleName: String? = null,
+    /** The connected scale's model as the core names it (`Scale::label()`,
+     *  "Skale II", "Decent Scale"): the scale-button map's key. Null when no
+     *  scale is connected. */
+    val scaleModel: String? = null,
     /**
      * The connected scale's firmware version, pre-formatted `"M.m.p"` (e.g.
      * `"1.4.1"`), or null until the scale's `03 0c` serial response arrives

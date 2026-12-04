@@ -40,7 +40,7 @@ class SaveBoundariesVmTest {
 
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun bag(id: String, grind: String? = "4", remaining: Float = 200f, linked: String? = null) =
         newBean(id, null, null, null, 0L).copy(
@@ -59,6 +59,7 @@ class SaveBoundariesVmTest {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.appStart(vm)
         return vm
     }
 

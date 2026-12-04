@@ -27,6 +27,8 @@ internal val kindTaggedCoreEnums: SerializersModule = SerializersModule {
     polymorphicDefaultDeserializer(StartRefusal::class) { KindTagged(StartRefusal.serializer()) }
     polymorphicDefaultDeserializer(StartEnd::class) { KindTagged(StartEnd.serializer()) }
     polymorphicDefaultDeserializer(MachineRequestDrop::class) { KindTagged(MachineRequestDrop.serializer()) }
+    polymorphicDefaultDeserializer(coffee.crema.core.ButtonOutcome::class) { KindTagged(coffee.crema.core.ButtonOutcome.serializer()) }
+    polymorphicDefaultDeserializer(coffee.crema.core.ButtonRefusal::class) { KindTagged(coffee.crema.core.ButtonRefusal.serializer()) }
 }
 
 /**

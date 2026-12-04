@@ -233,9 +233,51 @@ pub struct BcArchivePlan {
     pub brew_count: u32,
 }
 
-/// The photo name a bag's first stashed Beanconqueror photo name, when it is
-/// safe and free, else `photo_<uuid>.jpg`; `None` when neither is usable.
-fn bc_photo_name(bean: &Bean, used: &HashSet<String>) -> Option<String> {
+/// ASCII letters, digits, `.`, `_` and `-` only: a name that is one file on
+/// every file system (no case folding past ASCII, no Unicode normalization:
+/// `Ä.jpg` and `ä.jpg`, or the NFC and NFD forms of `á.jpg`, can be one file).
+fn plain_ascii_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The name a bag mints: `photo_<uuid>.jpg` when its id's part after `bean:`
+/// is a plain ASCII name, else `photo_bag<n>.jpg` ([index] is its place among
+/// the bags).
+fn minted_photo_name(bean: &Bean, index: usize) -> String {
+    let uuid = bean.id.strip_prefix("bean:").unwrap_or(&bean.id);
+    if plain_ascii_name(uuid) {
+        format!("photo_{uuid}.jpg")
+    } else {
+        format!("photo_bag{index}.jpg")
+    }
+}
+
+/// A bag's photo entry name: its first stashed Beanconqueror photo name when
+/// that is a free, plain ASCII image name, else its minted name
+/// ([minted_photo_name], with `-2`, `-3`, … when that is taken); `None` only
+/// when no name is free. A stashed name comes from an imported file, so it is
+/// never trusted to be a photo: one that names the main file, a chunk, or
+/// anything without an image extension would overwrite or shadow an entry
+/// Beanconqueror reads (#704). `used` holds the names taken so far, lower case
+/// (a case-insensitive file system unzips `A.jpg` and `a.jpg` onto one file),
+/// the main entry's included. `reserved` holds every photo bag's minted name,
+/// lower case, with its bag: a stash can't take another bag's minted name and
+/// leave that bag without a photo.
+fn bc_photo_name(
+    bean: &Bean,
+    index: usize,
+    used: &HashSet<String>,
+    reserved: &HashMap<String, String>,
+) -> Option<String> {
+    let free = |n: &str| {
+        let key = n.to_ascii_lowercase();
+        safe_entry_name(n)
+            && plain_ascii_name(n)
+            && !used.contains(&key)
+            && reserved.get(&key).is_none_or(|owner| *owner == bean.id)
+    };
     let stashed = bean
         .metadata
         .get("beanconqueror")
@@ -244,12 +286,22 @@ fn bc_photo_name(bean: &Bean, used: &HashSet<String>) -> Option<String> {
         .and_then(|names| names.first())
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|n| safe_entry_name(n) && !used.contains(*n))
+        .filter(|n| {
+            free(n)
+                && has_image_extension(n)
+                && !n.eq_ignore_ascii_case(BC_MAIN_MEMBER)
+                && chunk_of(n).is_none()
+        })
         .map(str::to_owned);
     stashed.or_else(|| {
-        let uuid = bean.id.strip_prefix("bean:").unwrap_or(&bean.id);
-        let minted = format!("photo_{uuid}.jpg");
-        (safe_entry_name(&minted) && !used.contains(&minted)).then_some(minted)
+        let minted = minted_photo_name(bean, index);
+        if free(&minted) {
+            return Some(minted);
+        }
+        let stem = minted.strip_suffix(".jpg").unwrap_or(&minted);
+        (2..1_000)
+            .map(|k| format!("{stem}-{k}.jpg"))
+            .find(|n| free(n))
     })
 }
 
@@ -296,18 +348,34 @@ fn set_bc_photo(bean: &mut Bean, name: Option<&str>) {
 /// When a shot isn't a `StoredShot`.
 pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> {
     let with_photo: HashSet<&str> = input.photo_bean_ids.iter().map(String::as_str).collect();
-    let mut used: HashSet<String> = HashSet::new();
+    // The main entry is taken first: no photo may overwrite it.
+    let mut used: HashSet<String> = HashSet::from([BC_MAIN_MEMBER.to_ascii_lowercase()]);
+    let live: Vec<&Bean> = input
+        .beans
+        .iter()
+        .filter(|b| b.deleted_at.is_none())
+        .collect();
+    // Every photo bag's minted name, reserved for it first (the first bag
+    // keeps a name two would mint; the second suffixes).
+    let mut reserved: HashMap<String, String> = HashMap::new();
+    for (i, bean) in live.iter().enumerate() {
+        if with_photo.contains(bean.id.as_str()) {
+            reserved
+                .entry(minted_photo_name(bean, i).to_ascii_lowercase())
+                .or_insert_with(|| bean.id.clone());
+        }
+    }
     let mut photo_entries = Vec::new();
     let mut beans = Vec::new();
-    for bean in input.beans.iter().filter(|b| b.deleted_at.is_none()) {
+    for (i, bean) in live.into_iter().enumerate() {
         let mut bean = bean.clone();
         let name = with_photo
             .contains(bean.id.as_str())
-            .then(|| bc_photo_name(&bean, &used))
+            .then(|| bc_photo_name(&bean, i, &used, &reserved))
             .flatten();
         set_bc_photo(&mut bean, name.as_deref());
         if let Some(name) = name {
-            used.insert(name.clone());
+            used.insert(name.to_ascii_lowercase());
             photo_entries.push(ArchiveEntry {
                 bean_id: bean.id.clone(),
                 entry: name,
@@ -403,12 +471,25 @@ pub struct ArchiveReadPlan {
     pub photo_entries: Vec<String>,
 }
 
-/// [`archive_read_plan`]'s answer: a plan, or a refusal.
+/// A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
+/// with them and `siblings`.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveZip {
+    pub entry: String,
+    /// The image files picked beside the zip (Beanconqueror's "with photos"
+    /// export puts them next to it).
+    pub siblings: Vec<String>,
+}
+
+/// [`archive_read_plan`]'s answer: a plan, a zip to open, or a refusal.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveRead {
     pub plan: Option<ArchiveReadPlan>,
+    pub open_zip: Option<ArchiveZip>,
     pub refusal: Option<ArchiveRefusal>,
 }
 
@@ -476,6 +557,7 @@ fn chunk_of(base: &str) -> Option<(ChunkKind, u32)> {
 fn refused(code: ArchiveRefusalCode, message: String) -> ArchiveRead {
     ArchiveRead {
         plan: None,
+        open_zip: None,
         refusal: Some(ArchiveRefusal::new(code, message)),
     }
 }
@@ -483,11 +565,90 @@ fn refused(code: ArchiveRefusalCode, message: String) -> ArchiveRead {
 fn read(plan: ArchiveReadPlan) -> ArchiveRead {
     ArchiveRead {
         plan: Some(plan),
+        open_zip: None,
         refusal: None,
     }
 }
 
-/// Which entries to read from an archive's (or a drop's) entry names.
+fn ends_with_ci(name: &str, ext: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(ext)
+}
+
+/// What to read from a pick or a drop (the files' names), #704: a Crema
+/// `.jsonl` wins (`crema.jsonl`, else a lone `.jsonl`, such as an older
+/// Android `.crema.jsonl`), then a `.zip` (open it, with the image files
+/// beside it), then loose Beanconqueror files ([`archive_zip_read_plan`]'s
+/// rules over the names). Two `.zip` files, or two `.jsonl` files none of
+/// which is `crema.jsonl`, are refused: pick one.
+#[must_use]
+pub fn archive_read_plan(picked: &[String]) -> ArchiveRead {
+    let names: Vec<&str> = picked
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !ignored(n))
+        .collect();
+    let jsonls: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| ends_with_ci(n, ".jsonl"))
+        .collect();
+    if !jsonls.is_empty() {
+        let named = |member: &str| {
+            jsonls
+                .iter()
+                .any(|n| split_name(n).1.eq_ignore_ascii_case(member))
+        };
+        if !named(LIBRARY_JSONL_MEMBER) && !named(BACKUP_JSONL_MEMBER) {
+            if jsonls.len() > 1 {
+                return refused(
+                    ArchiveRefusalCode::DuplicateEntry,
+                    format!(
+                        "Pick one .jsonl file, not {}; nothing was imported.",
+                        jsonls.len()
+                    ),
+                );
+            }
+            return read(ArchiveReadPlan {
+                format: ArchiveFormat::CremaLibrary,
+                main_entry: jsonls[0].to_owned(),
+                chunk_entries: Vec::new(),
+                image_entries: Vec::new(),
+                photo_entries: Vec::new(),
+            });
+        }
+        return entries_plan(&names, &[]);
+    }
+    let zips: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| ends_with_ci(n, ".zip"))
+        .collect();
+    match zips.as_slice() {
+        [] => entries_plan(&names, &[]),
+        [zip] => ArchiveRead {
+            plan: None,
+            open_zip: Some(ArchiveZip {
+                entry: (*zip).to_owned(),
+                siblings: names
+                    .iter()
+                    .filter(|n| has_image_extension(split_name(n).1))
+                    .map(|n| (*n).to_owned())
+                    .collect(),
+            }),
+            refusal: None,
+        },
+        _ => refused(
+            ArchiveRefusalCode::DuplicateEntry,
+            format!(
+                "Pick one archive, not {} .zip files; nothing was imported.",
+                zips.len()
+            ),
+        ),
+    }
+}
+
+/// Which entries to read from a zip's entry names, with the image files
+/// picked beside it (`siblings`, from [`ArchiveZip`]).
 ///
 /// - **Crema library:** one `crema.jsonl` (any folder, any case), and the
 ///   `images/<bean id>` beside it. Two `crema.jsonl` are refused.
@@ -496,16 +657,21 @@ fn read(plan: ArchiveReadPlan) -> ArchiveRead {
 /// - **Beanconqueror:** one `Beanconqueror.json` (or, with none, a lone
 ///   `.json`), its numbered chunks beside it (beans before brews, by number;
 ///   a gap or a repeated number is refused, as a chunk missing would drop
-///   rows), and the image files beside it.
+///   rows), and the image files beside it, then the siblings whose name
+///   none of those has.
 ///
 /// Folders, `__MACOSX/` and `._` files are ignored.
 #[must_use]
-pub fn archive_read_plan(entries: &[String]) -> ArchiveRead {
+pub fn archive_zip_read_plan(entries: &[String], siblings: &[String]) -> ArchiveRead {
     let names: Vec<&str> = entries
         .iter()
         .map(String::as_str)
         .filter(|n| !ignored(n))
         .collect();
+    entries_plan(&names, siblings)
+}
+
+fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
     let named = |member: &str| -> Vec<&str> {
         names
             .iter()
@@ -642,28 +808,58 @@ pub fn archive_read_plan(entries: &[String]) -> ArchiveRead {
         main_entry: main.to_owned(),
         chunk_entries: chunks.iter().map(|(_, _, n)| (*n).to_owned()).collect(),
         image_entries: Vec::new(),
-        photo_entries: beside
-            .iter()
-            .filter(|(_, base)| has_image_extension(base))
-            .map(|(n, _)| (*n).to_owned())
-            .collect(),
+        photo_entries: {
+            let mut photos: Vec<String> = beside
+                .iter()
+                .filter(|(_, base)| has_image_extension(base))
+                .map(|(n, _)| (*n).to_owned())
+                .collect();
+            let taken: HashSet<String> =
+                photos.iter().map(|n| split_name(n).1.to_owned()).collect();
+            photos.extend(
+                siblings
+                    .iter()
+                    .filter(|n| !ignored(n))
+                    .filter(|n| {
+                        has_image_extension(split_name(n).1) && !taken.contains(split_name(n).1)
+                    })
+                    .cloned(),
+            );
+            photos
+        },
     })
+}
+
+/// Inside a zip: the image files picked beside it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipContext {
+    siblings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveReadInput {
     entries: Vec<String>,
+    /// Present when `entries` are a zip's ([`archive_zip_read_plan`]);
+    /// absent for a pick or a drop ([`archive_read_plan`]).
+    #[serde(default)]
+    zip: Option<ZipContext>,
 }
 
-/// [`archive_read_plan`] over JSON: `{ entries: [name, …] }` in, an
-/// [`ArchiveRead`] out.
+/// [`archive_read_plan`] (`{ entries }`, the picked files' names) or
+/// [`archive_zip_read_plan`] (`{ entries, zip: { siblings } }`, a zip's entry
+/// names) over JSON; an [`ArchiveRead`] out.
 ///
 /// # Errors
 /// On malformed input.
 pub fn archive_read_plan_json(input_json: &str) -> Result<String, String> {
     let input: ArchiveReadInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-    serde_json::to_string(&archive_read_plan(&input.entries)).map_err(|e| e.to_string())
+    let out = match &input.zip {
+        Some(zip) => archive_zip_read_plan(&input.entries, &zip.siblings),
+        None => archive_read_plan(&input.entries),
+    };
+    serde_json::to_string(&out).map_err(|e| e.to_string())
 }
 
 // ── Import: the records ─────────────────────────────────────────────────
@@ -881,7 +1077,7 @@ fn bc_damaged(entry: &str, why: &str) -> ArchiveRefusal {
 fn merge_bc(input: &BcArchiveImportInput) -> Result<BcExport, ArchiveRefusal> {
     let mut names: Vec<String> = input.texts.keys().cloned().collect();
     names.sort();
-    let plan = match archive_read_plan(&names) {
+    let plan = match archive_zip_read_plan(&names, &[]) {
         ArchiveRead {
             plan: Some(plan), ..
         } if plan.format == ArchiveFormat::Beanconqueror => plan,
@@ -1002,7 +1198,7 @@ pub struct ShotKey {
 }
 
 impl ShotKey {
-    fn key(&self) -> (u64, String) {
+    pub(crate) fn key(&self) -> (u64, String) {
         (
             // Whole seconds: Beanconqueror keeps a brew's time in seconds, so
             // a shot exported there and imported back has lost its

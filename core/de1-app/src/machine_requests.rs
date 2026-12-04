@@ -35,6 +35,17 @@
 //! rule); any other request is refused with
 //! [`Event::MachineRequestRefused`] and nothing is written.
 //!
+//! **Start policy** (#653). A flow start (espresso, steam, hot water, flush)
+//! goes out only when [`CremaCore::start_policy`] is
+//! [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart): a machine
+//! that starts flows only from its group head ignores it, and an unread
+//! `GhcInfo` fails closed. The user's request is refused with
+//! [`MachineRequestRefusal::PressOnGroupHead`]; the request gate drops any
+//! other (the post-steam purge, a start's flush). Idle and Sleep are never
+//! gated. An app steam, hot water or flush that went out but that the machine
+//! didn't report within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT) ends
+//! in [`Event::FlowNotEntered`].
+//!
 //! **Request gate** (`.scratch/machine-control/DESIGN.md` §3.7). Every
 //! machine-state write, the user's and the core's, goes through
 //! [`CremaCore::request_state`], the only place one is built (bar the firmware
@@ -99,6 +110,14 @@ pub enum MachineRequestRefusal {
     },
     /// No machine state has been reported yet (fail closed).
     MachineStateUnknown,
+    /// A flow start (espresso, steam, hot water, flush) on a machine that
+    /// starts flows only from its group head, or whose `GhcInfo` hasn't been
+    /// read yet ([`de1_domain::start_policy`]). The user presses the group
+    /// head's button instead ([`de1_domain::press_prompt`]).
+    PressOnGroupHead {
+        /// The policy that refused it: never `AppStart`.
+        policy: de1_domain::StartPolicy,
+    },
 }
 
 /// The guard's bookkeeping.
@@ -261,6 +280,22 @@ impl CremaCore {
         self.emit_wake(out);
     }
 
+    /// The start policy's gate for the user's request: `Some` (the refusal)
+    /// when `state` is a flow start and the policy isn't `AppStart`. A
+    /// read-only mirror refuses nothing here (it sends nothing anyway).
+    pub(crate) fn refuse_by_start_policy(&self, state: MachineState) -> Option<CoreOutput> {
+        let policy = self.start_policy();
+        if self.read_only || !is_flow_state(state) || policy.app_may_start() {
+            return None;
+        }
+        let mut out = CoreOutput::default();
+        out.events.push(Event::MachineRequestRefused {
+            state,
+            reason: MachineRequestRefusal::PressOnGroupHead { policy },
+        });
+        Some(out)
+    }
+
     /// The Run-now gate: `Some` (the refusal) when `state` is a maintenance
     /// cycle and the machine is not in Idle or Sleep.
     pub(crate) fn refuse_run_now(&self, state: MachineState) -> Option<CoreOutput> {
@@ -356,6 +391,8 @@ impl CremaCore {
     /// sent.
     ///
     /// - A mirror sends nothing, whoever asked.
+    /// - A flow state only under [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart),
+    ///   whoever asked (#653).
     /// - Idle with a flow session open is [`Command::Stop`]; with none, a
     ///   plain write.
     /// - Sleep with a session open only from the user (the power button).
@@ -372,6 +409,14 @@ impl CremaCore {
         out: &mut CoreOutput,
     ) -> bool {
         if self.read_only {
+            return false;
+        }
+        // The app never sends a start the machine would ignore (#653); a
+        // start refused here is over.
+        if is_flow_state(state) && !self.start_policy().app_may_start() {
+            if initiator == Initiator::Start {
+                self.cancel_start(out);
+            }
             return false;
         }
         let current = self.last_state.map(|info| info.state);
@@ -409,6 +454,9 @@ impl CremaCore {
         self.note_state_written(state);
         if state == MachineState::HotWaterRinse {
             self.start_on_flush_written();
+        }
+        if initiator == Initiator::User {
+            self.note_flow_requested(state);
         }
         true
     }
@@ -454,6 +502,16 @@ impl CremaCore {
             (a, b) => a.or(b),
         };
         let guard = match (guard, self.stop_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // A scale button's pending LCD-off (`scale_buttons`).
+        let guard = match (guard, self.scale_buttons.deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // The start policy's GhcInfo re-read (`ghc_read`).
+        let guard = match (guard, self.ghc_read_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -532,7 +590,7 @@ mod tests {
     /// An idle, model-known core with a profile upload in flight (started at
     /// `at_ms`); returns the upload's writes.
     fn uploading(at_ms: u64) -> (CremaCore, CoreOutput) {
-        let mut core = CremaCore::new_with_model(1);
+        let mut core = CremaCore::new_app_start(1);
         let _ = core.on_notification(Source::De1State, &IDLE, at_ms);
         let profile = to_wire(&blank_profile(&BrewDefaults::default()));
         let upload = core
@@ -680,7 +738,7 @@ mod tests {
     /// refusal and nothing written.
     #[test]
     fn f16_4_maintenance_requests_need_idle_or_sleep() {
-        let mut core = CremaCore::new_with_model(1);
+        let mut core = CremaCore::new_app_start(1);
         for state in [
             MachineState::Descale,
             MachineState::Clean,
@@ -844,7 +902,7 @@ mod tests {
     #[test]
     fn releasing_a_flow_request_starts_no_upload_with_it() {
         use de1_domain::{BrewOverrides, ConnectSweepSettings};
-        let mut core = CremaCore::new_with_model(1);
+        let mut core = CremaCore::new_app_start(1);
         let _ = core.on_notification(Source::De1State, &IDLE, 1_000);
         let _ = core.connect_sweep(&ConnectSweepSettings::default(), 1_000);
         let p = blank_profile(&BrewDefaults::default());

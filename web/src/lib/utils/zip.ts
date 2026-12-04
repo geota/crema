@@ -18,3 +18,13 @@ export function writeZip(entries: ZipEntries): Promise<Uint8Array> {
 		zip(entries as Zippable, (err, data) => (err ? reject(err) : resolve(data)));
 	});
 }
+
+/**
+ * Add an entry, refusing one whose name the archive already holds (#704): a
+ * photo named after the main document, or another photo, would silently
+ * replace it.
+ */
+export function addZipEntry(entries: ZipEntries, name: string, bytes: Uint8Array): void {
+	if (Object.hasOwn(entries, name)) throw new Error(`The archive already holds ${name}; it can't be written twice.`);
+	entries[name] = bytes;
+}

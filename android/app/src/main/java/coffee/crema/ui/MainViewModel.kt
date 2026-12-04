@@ -944,7 +944,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         recorder = bleRecorder,
         onCoreOutput = lane::deliver,
         onStatus = { line -> _ui.update { it.copy(status = line) } },
-        onScaleIdentified = { scaleController.refreshScaleCapabilities(it) },
+        onScaleIdentified = { name, label -> scaleController.refreshScaleCapabilities(name, label) },
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         faults = faults,
     )
@@ -963,6 +963,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refusesOwnEdit = { refusesOwnEdit(it) },
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
+        skipBrewStep = { guided.brewSessionSkip() },
+        markAppSleepRequest = { presence.markAppSleepRequest() },
+        broadcastEvent = { proxy.broadcastEvent(it) },
+        persistPrefs = { persistPrefs() },
     )
 
     /**
@@ -1941,17 +1945,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Export a stored shot as JSON via the system share sheet. */
     fun exportShot(id: String) = library.exportShot(id)
 
-    /** Export the whole shot history as a JSON array — Settings → Sharing. */
-    fun exportAllShots() = library.exportAllShots()
+    /** The save picker's file name for the bean library in [format], or null when there's nothing to export. */
+    fun beansArchiveFileName(format: coffee.crema.core.ArchiveFormat): String? = library.beansArchiveFileName(format)
 
-    /** Export the bean library (beans + roasters) as JSON — Settings → Sharing. */
-    fun exportBeansLibrary() = library.exportBeansLibrary()
+    /** Write the bean library in [format] (the core's archive plan, #612, #613) to the picked [uri]. */
+    fun exportBeansArchive(uri: android.net.Uri, format: coffee.crema.core.ArchiveFormat) = library.exportBeansArchive(uri, format)
 
-    /** Bean library as Crema JSON (beans + roasters), or null when empty. */
-    fun beansLibraryJson(): String? = library.beansLibraryJson()
-
-    /** Library in Beanconqueror's format (via the core), or null when empty. */
-    fun beansBeanconquerorJson(): String? = library.beansBeanconquerorJson()
+    /** The bean library in [format] as zip bytes, or null after saying why. */
+    suspend fun beansArchiveBytes(format: coffee.crema.core.ArchiveFormat): ByteArray? = library.beansArchiveBytes(format)
 
     /** Shots as Crema JSON — all (ids null) or only the given ids — each read whole first (#310 P4a). */
     suspend fun shotsJson(ids: List<String>?): String? = library.shotsJson(ids)
@@ -2471,11 +2472,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** [beanId]'s newest machine shot (no brew method: issue #10), the dial-in card's; over every row, so keyed by `ui.history.version`. */
     fun lastMachineShotOf(beanId: String): ShotRow? = library.historyRows().firstOrNull { it.bean?.beanId == beanId && it.brewMethod == null }
 
-    /** Whether a shot's delete can also remove its Visualizer copy: it was uploaded,
-     *  or its upload is under way, and a session is open (shot deletes aren't
-     *  Premium-gated, unlike bags). */
-    fun canDeleteShotOnVisualizer(shot: ShotRow): Boolean =
-        (shot.visualizerId != null || visualizer.uploadPending(shot)) && _ui.value.visualizer.signedIn
+    /** Whether a shot's delete can also remove its Visualizer copy (#628): the
+     *  core's `can_delete_remote` — signed in, the shots direction pushes,
+     *  uploads not held, and it was uploaded or its upload is under way (shot
+     *  deletes aren't Premium-gated, unlike bags). */
+    fun canDeleteShotOnVisualizer(shot: ShotRow): Boolean = visualizer.canDeleteRemote(shot)
 
     /** Import a Beanconqueror export (JSON or chunked .zip) into the library. */
     fun importBeanconquerorUri(uri: Uri) = library.importBeanconquerorUri(uri)
@@ -2755,14 +2756,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (loadProfile(match.id)) notifyUser("Loaded \u201c${match.name}\u201d on Brew")
     }
 
-    /** Start steaming. */
-    fun steam() = machine.execute(MachineCommand.StartSteam)
+    /** Start steaming — unless the machine starts it only from its group
+     *  head (#653): Brew draws the press prompt instead, and nothing is sent. */
+    fun steam() {
+        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartSteam)
+    }
 
-    /** Start hot water. */
-    fun hotWater() = machine.execute(MachineCommand.StartHotWater)
+    /** Start hot water (not on a group-head-only machine, #653). */
+    fun hotWater() {
+        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartHotWater)
+    }
 
-    /** Start a group-head flush / rinse. */
-    fun flush() = machine.execute(MachineCommand.StartFlush)
+    /** Start a group-head flush / rinse (not on a group-head-only machine, #653). */
+    fun flush() {
+        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartFlush)
+    }
+
+    /** The "Try again" on a steam / hot water / flush that never began (#653):
+     *  ask for the same flow again, through the same gate. */
+    fun retryFlow(seq: Long) {
+        val offer = _ui.value.flowRetryOffer?.takeIf { it.seq == seq } ?: return
+        consumeFlowRetryOffer(seq)
+        // Never over a running flow: the request would bounce it through Idle
+        // (a late entry, a group-head shot). Only from Idle or Sleep.
+        val at = _ui.value.machineStateName
+        if (at != coffee.crema.core.MachineState.Idle && at != coffee.crema.core.MachineState.Sleep) return
+        when (offer.state) {
+            coffee.crema.core.MachineState.Steam -> steam()
+            coffee.crema.core.MachineState.HotWater -> hotWater()
+            coffee.crema.core.MachineState.HotWaterRinse -> flush()
+            else -> Unit
+        }
+    }
+
+    /** The flow-retry snackbar was dismissed or timed out. */
+    fun consumeFlowRetryOffer(seq: Long) = _ui.update {
+        if (it.flowRetryOffer?.seq == seq) it.copy(flowRetryOffer = null) else it
+    }
 
     /**
      * Start an espresso shot the gated way (web parity): upload the active
@@ -2780,6 +2810,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * pre-shot flush (no settings store on Android yet) — both are later refinements.
      */
     fun startShot() {
+        // #653: a group-head-only machine shows the press prompt; nothing is sent.
+        if (!_ui.value.appMayStart) return
         // A new attempt replaces the last refusal (it sets a fresh one if
         // it's refused too).
         _ui.update { it.copy(shotStartError = null) }
@@ -3355,6 +3387,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Devices → Grinder "Show in Devices and the rail" (off by default). */
     fun setGrinderInDevices(enabled: Boolean) = settings.setGrinderInDevices(enabled)
 
+    /**
+     * Devices → Scale → Scale buttons: what [button] (long press: [long]) of
+     * a [model] scale does in [context]; null removes the entry (the default,
+     * or "Same as above" for a recipe's override). Saved and pushed to the
+     * core.
+     */
+    fun setScaleButtonAction(
+        model: String,
+        button: Int,
+        long: Boolean,
+        context: coffee.crema.core.ButtonContext,
+        action: coffee.crema.core.ButtonAction?,
+    ) {
+        settings.setScaleButtonAction(model, button, long, context, action)
+        machineConfig.pushScaleButtons(_ui.value)
+    }
+
+    /** Scale buttons "Reset to defaults": every entry for [model] cleared. */
+    fun resetScaleButtons(model: String) {
+        settings.resetScaleButtons(model)
+        machineConfig.pushScaleButtons(_ui.value)
+    }
+
+    /** "Show what a press did": the scale-button pill on or off. */
+    fun setShowButtonFeedback(on: Boolean) = settings.setShowButtonFeedback(on)
+
+    /** The scale-button pill [seq] timed out or was dismissed. */
+    fun dismissScaleButtonPill(seq: Long) = scaleController.dismissScaleButtonPill(seq)
+
+    /** The pill's button: "Set up" opens Devices › Scale, "Wake" wakes the DE1. */
+    fun onScaleButtonPillAction(pill: ScaleButtonPill) {
+        dismissScaleButtonPill(pill.seq)
+        when (pill.action) {
+            ScaleButtonPillAction.SetUp -> {
+                openDevicesTab("scale")
+                _ui.update { it.copy(navRequest = "scale") }
+            }
+            ScaleButtonPillAction.Wake -> wake()
+            null -> Unit
+        }
+    }
+
+    /** The nav host went to [MainUiState.navRequest]. */
+    fun consumeNavRequest() = _ui.update { it.copy(navRequest = null) }
+
     /** Settings → Brew defaults: the dose / ratio / temp / pre-infusion a NEW
      *  profile seeds from ([startNewProfile] → brewDefaultsJson). Persisted. */
     fun setBrewDefaults(doseG: Float, ratio: Float, brewTempC: Float, preinfuseS: Float) =
@@ -3927,6 +4004,8 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     brewCueHaptics = brewCueHaptics,
     grindAutoSave = grindAutoSave,
     grinderInDevices = grinderInDevices,
+    scaleButtons = scaleButtons,
+    showButtonFeedback = showButtonFeedback,
     idleSleepMin = idleSleepMin,
     machineSchedule = machineSchedule,
     grinderModel = grinderModel,

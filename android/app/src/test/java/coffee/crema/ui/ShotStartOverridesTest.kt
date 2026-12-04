@@ -37,8 +37,7 @@ class ShotStartOverridesTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun build(): MainViewModel {
@@ -47,6 +46,7 @@ class ShotStartOverridesTest {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.appStart(vm)
         return vm
     }
 

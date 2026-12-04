@@ -14,6 +14,10 @@
 	} from '#lib/grinder/devices-entry.svelte.js';
 	import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 	import RailDeviceButton from './RailDeviceButton.svelte';
+	import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
+
+	/** Bumped on each scale-button press: the scale dot pulses. */
+	const scalePulse = $derived(getScaleButtonFeedback().pulse);
 
 	let { app }: { app: CremaApp | null } = $props();
 
@@ -55,6 +59,7 @@
 	device="scale"
 	linkState={ui?.scaleState ?? 'idle'}
 	deviceName={ui?.scaleName ?? null}
+	pulse={scalePulse}
 	disabled={!app}
 	onConnect={() => connect('scale')}
 	onRetry={() => app?.retryReconnect('scale')}

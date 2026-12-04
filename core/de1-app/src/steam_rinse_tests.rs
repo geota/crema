@@ -12,7 +12,7 @@ const STEAM_RINSE: [u8; 2] = [16, 0];
 
 /// An idle core with the post-steam purge on.
 fn idle_core() -> CremaCore {
-    let mut core = CremaCore::new_with_model(1);
+    let mut core = CremaCore::new_app_start(1);
     core.set_start_settings(false, false, true);
     let _ = core.on_notification(Source::De1State, &IDLE, 1_000);
     core

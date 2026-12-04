@@ -130,6 +130,34 @@
         ]
       },
       "name": "nothing here yet"
+    },
+    {
+      "name": "a deleted shot's ledger entry keeps it out (#723)",
+      "input": {
+        "incoming": [
+          {
+            "completedAt": 1700000123000,
+            "beanName": "Kenya"
+          },
+          {
+            "completedAt": 1700000200000,
+            "beanName": "Kenya"
+          }
+        ],
+        "existing": [
+          {
+            "completedAt": 1700000123000,
+            "beanName": "kenya",
+            "deletedAt": 1795000000000
+          }
+        ]
+      },
+      "expected": {
+        "keep": [
+          1
+        ],
+        "duplicates": 1
+      }
     }
   ],
   "fn": "imported_shot_plan"

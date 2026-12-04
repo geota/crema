@@ -17,6 +17,13 @@ const val MERGE_RULE =
 const val LIBRARY_IMPORT_RULE =
     "A bag you already have is replaced when the file's copy is newer. (Restoring a backup with Merge only adds.)"
 
-/** The Beans → Import dialog's body, before the file picker: what it reads, then [LIBRARY_IMPORT_RULE]. */
+/**
+ * The Beans → Import dialog's body, before the file picker: what it reads,
+ * that a Beanconqueror file only adds (#612: its bags carry their
+ * Beanconqueror record time, when they were created there), then
+ * [LIBRARY_IMPORT_RULE].
+ */
 const val BEANS_IMPORT_BODY =
-    "A Crema beans file (.crema.jsonl or .crema.zip) or a Beanconqueror export (.json or .zip). $LIBRARY_IMPORT_RULE"
+    "A Crema library (.crema.zip, or an older .crema.jsonl) or a Beanconqueror export (.zip or .json). " +
+        "A damaged or incomplete file is refused whole, and a Beanconqueror file only adds bags, brews and missing photos. " +
+        LIBRARY_IMPORT_RULE

@@ -64,6 +64,18 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   blank. Quick add still makes the new bag the active one, now says so
   ("Added and made active", with Undo back to the bag you had), and no longer
   pins it to the favourites strip. Android and web.
+- **Machines that start only from the group head** — on a DE1 whose group
+  head controller is required (it ignores app starts by design), Brew no
+  longer offers Coffee, Steam, Water and Flush: it shows "Press **Espresso**
+  on the group head" (and Steam, Water, Flush) where Start was, pulsing when a
+  press will work and saying why not while the machine heats or sleeps. Crema
+  sends no start there, a scale button doesn't either, and the post-steam
+  purge is skipped. Until the machine's group head setting is read on
+  connect, Brew says "Checking the machine…" and Crema asks again until it
+  knows. Stop always works, and shots started at
+  the group head are followed as before. An app steam, hot water or flush the
+  machine doesn't begin within 5 s now says "Didn't start · press it on the
+  machine", with Try again. Android and web.
 - **Visualizer "Auto-sync" is gone from the web** — the switch under
   Settings › Visualizer › Sync turned nothing off: background pushes follow
   each list's sync direction, as on Android. Set a direction to Pull or Off to
@@ -95,6 +107,16 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **"Delete on Visualizer too" follows your sync settings on Android** —
+  deleting a shot offers to delete its Visualizer copy only when Shots sync
+  pushes (Backup or Two-way) and uploads aren't held for an account change, as
+  on the web. With Shots set to Pull, or an account change unanswered, Crema no
+  longer deletes anything on the account. Both apps now read one rule.
+- **A deleted shot stays deleted when you import the same file again** —
+  importing a Beanconqueror or Crema library export a second time no longer
+  brings back shots you deleted since. Each delete is remembered on this
+  device (its time and bag, the newest 5,000), and Erase all data forgets
+  them. Backups don't carry the list yet. Android and web.
 - **The empty-bag question waits out a run on the web** — when a shot empties
   a bag, "Archive this bag?" no longer vanishes if a shot starts from the
   machine's button while it's open: it waits while a shot, steam, hot water or
@@ -125,6 +147,14 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   already in Crema no longer takes updates from a Beanconqueror file: its
   record time there is when it was created. The rules are the core's, ready
   for Android (#612, #613).
+- **Bean library exports and imports on Android** — Beans › Export writes the
+  same two files as web, from the same core plans: "Crema library (.zip)"
+  with bags, roasters and photos (it was a `.crema.jsonl` without photos), and
+  "Beanconqueror (.zip)" with bags, roasters, every brew and the photos (it
+  had no brews and no photos). Import reads web's `.crema.zip` with its
+  photos, refuses a damaged or incomplete file whole, and adds only what isn't
+  here yet, as on web. Sharing a shot or a profile now sends a file, not text
+  in the share intent, so a long shot no longer fails to share (#612, #613).
 - **A BOOKOO Mini in Auto no longer starts its own timer on every tare** —
   Crema sent "tare and start" after every tare, which in Auto starts the
   scale's extraction on an empty cup. Now a Mini in Auto gets a plain tare,

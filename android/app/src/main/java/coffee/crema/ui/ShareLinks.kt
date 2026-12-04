@@ -17,12 +17,7 @@ import androidx.core.net.toUri
  */
 fun shareUploadedLink(context: Context, target: UploadTarget) {
     val url = target.shareUrl ?: return
-    val send = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, url)
-        putExtra(Intent.EXTRA_SUBJECT, "Espresso shot on ${target.name}")
-    }
-    context.startActivity(Intent.createChooser(send, "Share ${target.name} link"))
+    shareText(context, url, "Espresso shot on ${target.name}", "Share ${target.name} link")
 }
 
 /** "View on X" — open the uploaded copy (or the account's history page) in the browser. */

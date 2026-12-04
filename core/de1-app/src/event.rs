@@ -85,7 +85,9 @@ pub enum Source {
     /// Skale II's `EF82` (`ScaleUuids::button_notify`). The shell subscribes
     /// when the core reports the characteristic and forwards presses here;
     /// the core decodes them via `Scale::parse_button` into
-    /// [`Event::ScaleButtonPressed`].
+    /// [`Event::ScaleButtonPressed`] and maps them to an action
+    /// ([`Event::ScaleButtonAction`]). A Decent Scale's presses arrive on
+    /// [`Source::ScaleWeight`] instead.
     ScaleButton,
     /// The connected grinder's notify characteristic
     /// (`de1_grinder::GrinderUuids::notify`; the Motto 80's TX).
@@ -661,6 +663,30 @@ pub enum Event {
         /// The raw button byte the scale reported.
         button: u8,
     },
+    /// What a press of the scale's own button did (`scale-buttons.md`): the
+    /// mapped action and its outcome, after the debounce. Never on a
+    /// read-only mirror; a hub relays `message` to its remotes as an `event`
+    /// frame for their pill.
+    ScaleButtonAction {
+        /// The pressed scale's role.
+        role: de1_domain::ScaleRole,
+        /// `1` = circle / O, `2` = square / [].
+        button: u8,
+        /// A long press (only when the scale's layout verifies them).
+        long: bool,
+        /// The action the map gave the press.
+        action: de1_domain::ButtonAction,
+        /// What happened.
+        outcome: crate::scale_buttons::ButtonOutcome,
+        /// The pill's sentence ("Tared", "The DE1 is asleep", "Square does
+        /// nothing yet"); `None` when the press shows nothing (a stored
+        /// Nothing).
+        message: Option<String>,
+    },
+    /// A scale-button press mapped to Next step, inside a guided brew: the
+    /// shell calls the session's skip (`brew_session_skip`), as its own Skip
+    /// does. Follows the `ScaleButtonAction` with outcome `Done`.
+    ScaleButtonNextStep,
     /// The connected scale reported its dynamic configuration on its command
     /// characteristic (the Bookoo's `ff12` channel).
     ///
@@ -758,6 +784,26 @@ pub enum Event {
         end: crate::StartEnd,
         /// The sentence to tell the user, when there is one.
         message: Option<String>,
+    },
+    /// The app's steam, hot water or flush request went out, and the machine
+    /// didn't report that flow within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT)
+    /// (it may only start flows from its group head, or the request was
+    /// lost). A shell shows `message` with a Try again. Espresso reports this
+    /// as [`StartEnd::NotEntered`](crate::StartEnd::NotEntered) instead.
+    FlowNotEntered {
+        /// The flow that was requested.
+        state: MachineState,
+        /// The sentence to show.
+        message: String,
+    },
+    /// Whether the app may start a flow changed: the DE1's `GhcInfo` read
+    /// landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
+    /// The shells draw the press prompt in place of Start unless it is
+    /// [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart). Never
+    /// emitted by a read-only mirror.
+    StartPolicyChanged {
+        /// The policy now.
+        policy: de1_domain::StartPolicy,
     },
     /// A non-blocking notice for an accepted start (no scale for a shot that
     /// stops on weight: the weight stop is off).

@@ -1,0 +1,96 @@
+{
+  "fn": "start_policy",
+  "cases": [
+    {
+      "name": "GhcInfo not read yet: fails closed",
+      "input": {
+        "ghcInfo": null
+      },
+      "expected": "Unknown"
+    },
+    {
+      "name": "GhcInfo 0: no GHC",
+      "input": {
+        "ghcInfo": 0
+      },
+      "expected": "AppStart"
+    },
+    {
+      "name": "GhcInfo 1",
+      "input": {
+        "ghcInfo": 1
+      },
+      "expected": "AppStart"
+    },
+    {
+      "name": "GhcInfo 2",
+      "input": {
+        "ghcInfo": 2
+      },
+      "expected": "AppStart"
+    },
+    {
+      "name": "GhcInfo 3: GHC required",
+      "input": {
+        "ghcInfo": 3
+      },
+      "expected": "GroupHeadOnly"
+    },
+    {
+      "name": "GhcInfo 4",
+      "input": {
+        "ghcInfo": 4
+      },
+      "expected": "AppStart"
+    },
+    {
+      "name": "GhcInfo 5",
+      "input": {
+        "ghcInfo": 5
+      },
+      "expected": "GroupHeadOnly"
+    },
+    {
+      "name": "GhcInfo 8",
+      "input": {
+        "ghcInfo": 8
+      },
+      "expected": "GroupHeadOnly"
+    },
+    {
+      "name": "GhcInfo 0xFFFFFFFF",
+      "input": {
+        "ghcInfo": 4294967295
+      },
+      "expected": "GroupHeadOnly"
+    },
+    {
+      "name": "GhcInfo 0x100: only the low byte counts",
+      "input": {
+        "ghcInfo": 256
+      },
+      "expected": "AppStart"
+    },
+    {
+      "name": "GhcInfo 0x01000000: only the low byte counts",
+      "input": {
+        "ghcInfo": 16777216
+      },
+      "expected": "AppStart"
+    },
+    {
+      "name": "GhcInfo 0x80000000: factory bit, low byte 0",
+      "input": {
+        "ghcInfo": 2147483648
+      },
+      "expected": "AppStart"
+    },
+    {
+      "name": "GhcInfo 0x103: low byte 3",
+      "input": {
+        "ghcInfo": 259
+      },
+      "expected": "GroupHeadOnly"
+    }
+  ]
+}

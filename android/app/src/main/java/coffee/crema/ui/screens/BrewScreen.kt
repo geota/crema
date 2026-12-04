@@ -1,5 +1,7 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.ui.appMayStart
+import coffee.crema.ui.startPrompts
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
@@ -93,6 +95,7 @@ import coffee.crema.ui.convertWeight
 import coffee.crema.ui.formatTankLevel
 import coffee.crema.ui.formatRatio
 import coffee.crema.ui.stopIcon
+import coffee.crema.ui.stopText
 import coffee.crema.ui.formatTemp
 import coffee.crema.ui.formatTempCompact
 import coffee.crema.ui.formatVolume
@@ -481,12 +484,15 @@ fun BrewScreen(
                                     samples = live.shotTelemetry,
                                     enabledChannels = ui.chartChannels,
                                     modifier = m.padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                                    buttonStopAtMs = live.buttonStopAtMs,
                                 )
                             }
                         }
                     }
                 }
             }
+            // #653: the group-head prompts, where the app may not start.
+            val prompts = remember(ui.appMayStart, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
             LiveReadouts(vm.live) { live ->
                 BrewFoot(
                     machineState = ui.machineState,
@@ -506,6 +512,7 @@ fun BrewScreen(
                     connected = connected,
                     scaleConnected = scaleConnected,
                     showStop = espressoActive || ui.shotStarting,
+                    prompts = prompts,
                     onPower = { if (ui.machineStateName == MachineState.Sleep) vm.wake() else vm.sleep() },
                     onSteam = { if (ui.machineStateName == MachineState.Steam) vm.stopShot() else vm.steam() },
                     onHotWater = { if (ui.machineStateName == MachineState.HotWater) vm.stopShot() else vm.hotWater() },
@@ -1995,7 +2002,7 @@ private fun LastShotCard(
                 // Icon only (user direction) — the SAME icon the condition
                 // wears on the stop-conditions rows; a dash when unclassified.
                 val si = stopIcon(stopReason)
-                LastShotStat("Stopped", if (si == null) "\u2014" else "", null, Modifier.weight(1f), icon = si)
+                LastShotStat("Stopped", stopText(stopReason), null, Modifier.weight(1f), icon = si)
             }
         }
     }
@@ -2232,6 +2239,8 @@ private fun BrewFoot(
     scaleConnected: Boolean,
     /** The Coffee button reads Stop: a shot runs or a start is pending. */
     showStop: Boolean,
+    /** #653: the group-head prompts drawn in place of the starts. */
+    prompts: coffee.crema.ui.StartPrompts,
     onPower: () -> Unit,
     onSteam: () -> Unit,
     onHotWater: () -> Unit,
@@ -2304,12 +2313,18 @@ private fun BrewFoot(
                 val steamHot = steamAtTemperature(steamTemp, targets.steamTempC)
                 val groupHot = groupAtTemperature(machineSubstate)
                 if (manualControls == null) {
-                    ModeChip("Steam", steamSub, "cloud", CremaTheme.telemetry.modeSteam, active = steaming, enabled = connected, atTemperature = steamHot, onTap = onSteam)
+                    ModeChip("Steam", steamSub, "cloud", CremaTheme.telemetry.modeSteam, active = steaming, enabled = connected, atTemperature = steamHot, prompt = prompts.steam, onTap = onSteam)
                 }
-                ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, onTap = onHotWater)
+                ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, prompt = prompts.water, onTap = onHotWater)
                 if (manualControls == null) {
-                    ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, onTap = onFlush)
-                    CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, onClick = onCoffee)
+                    ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, prompt = prompts.flush, onTap = onFlush)
+                    val espressoPrompt = prompts.espresso
+                    if (espressoPrompt != null && !showStop) {
+                        // #653: the prompt sits where Coffee was; it sends nothing.
+                        coffee.crema.ui.components.PressPromptPill(espressoPrompt, Modifier.height(56.dp))
+                    } else {
+                        CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, onClick = onCoffee)
+                    }
                 } else {
                     manualControls()
                 }
@@ -2417,23 +2432,36 @@ private fun ModeChip(
      *  pressable: the DE1 queues the request and heats. Two greys with
      *  opposite meanings would be worse than none. */
     atTemperature: Boolean,
+    /** #653: the group-head prompt, drawn instead of the start (a tap sends
+     *  nothing); null when the app may start this mode. A running mode still
+     *  cancels. */
+    prompt: coffee.crema.core.PressPrompt? = null,
     onTap: () -> Unit,
 ) {
     val border = if (active) modeColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val bg = modeColor.copy(alpha = if (active) 0.20f else 0.14f)
+    val shown = prompt?.takeIf { !active }
     Row(
         modifier = Modifier
             .height(56.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(1.5.dp, border, RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled, onClick = onTap)
+            .clickable(enabled = enabled && shown == null, onClick = onTap)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         PhIcon(icon, sizeDp = 19, tint = if (atTemperature) modeColor else MaterialTheme.colorScheme.onSurfaceVariant)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (shown != null) {
+            coffee.crema.ui.components.PressPromptContent(
+                shown,
+                MaterialTheme.typography.labelMedium,
+                MaterialTheme.colorScheme.onSurface,
+                Modifier.widthIn(max = 150.dp),
+                reasonStyle = CremaTheme.readout.readoutSm.copy(fontSize = 10.5f.sp, lineHeight = 12.sp),
+            )
+        } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             Text(sub, style = CremaTheme.readout.readoutSm.copy(fontSize = 10.5f.sp, lineHeight = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -17,7 +17,7 @@
  * four.
  */
 
-import { MmrRegister } from '#lib/core/crema-core.js';
+import { MmrRegister, type StartPolicy } from '#lib/core/crema-core.js';
 import {
 	getCremaUiState,
 	type CremaUiState,
@@ -124,19 +124,18 @@ export class MachineReadout {
 	 * matching de1app's `ghc_is_installed != 0` (`de1_comms.tcl:827`).
 	 */
 	get ghcPresent(): boolean {
-		return this.ghcInfo !== 0;
+		// Only the low byte counts, as de1app's Data0 and the core read it.
+		return (this.ghcInfo & 0xff) !== 0;
 	}
 
 	/**
-	 * True when the firmware enforces start-from-the-group-head and ignores
-	 * tablet/app-initiated starts (UL safety — the app cannot override it). Mirrors
-	 * de1app's `ghc_required` (`vars.tcl:3476`): any `GhcInfo` value NOT in
-	 * {0, 1, 2, 4}. When true, the UI must tell the user to tap the group head to
-	 * start rather than offer a Start button.
+	 * Whether the app may start a flow (#653) — the core's start policy
+	 * (`de1_domain::start_policy`, de1app's `ghc_required`), reported by
+	 * `StartPolicyChanged`. `GroupHeadOnly`: the firmware ignores app starts
+	 * (UL safety); `Unknown`: GhcInfo not read yet, which fails closed.
 	 */
-	get ghcRequired(): boolean {
-		const v = this.ghcInfo;
-		return v !== 0 && v !== 1 && v !== 2 && v !== 4;
+	get startPolicy(): StartPolicy {
+		return this.snapshot.startPolicy;
 	}
 
 	/**

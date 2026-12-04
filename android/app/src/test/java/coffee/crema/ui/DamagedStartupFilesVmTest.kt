@@ -71,8 +71,7 @@ class DamagedStartupFilesVmTest(private val file: String, private val damage: St
     }
 
     @After fun tearDown() {
-        stores.forEach { it.clear() }
-        VmHarness.idle()
+        stores.forEach { VmHarness.end(it) }
         Thread.setDefaultUncaughtExceptionHandler(previousHandler)
         Thread.currentThread().setUncaughtExceptionHandler(null)
         SafeFile.resetForTest()

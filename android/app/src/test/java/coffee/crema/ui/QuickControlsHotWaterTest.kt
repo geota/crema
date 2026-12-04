@@ -35,8 +35,7 @@ class QuickControlsHotWaterTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun dose(mode: HotWaterMode = HotWaterMode.Ratio, timeS: Float = 30f, volumeMl: Float = 150f, ratio: Float = 3f) =

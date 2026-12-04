@@ -9,9 +9,7 @@ import coffee.crema.core.mergeBeanImportJson
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 
 /*
  * The bean library's Crema file (`crema/v1` JSONL) and the import merge. The
@@ -44,14 +42,6 @@ fun beanLibraryJsonl(
         put("shots", JsonArray(emptyList()))
     }
     return export(envelope.toString(), nowMs, cremaVersion)
-}
-
-/** `true` when [text] is a Crema `crema/v1` JSONL export: its first record is the `crema/v1` header. */
-fun isCremaLibraryJsonl(text: String): Boolean {
-    val first = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return false
-    return runCatching {
-        (interchangeJson.parseToJsonElement(first).jsonObject["kind"] as? JsonPrimitive)?.content == "crema/v1"
-    }.getOrDefault(false)
 }
 
 /**

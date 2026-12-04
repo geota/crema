@@ -68,6 +68,16 @@ data class ArchiveReadPlan (
 	val photoEntries: List<String>
 )
 
+/// A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
+/// with them and `siblings`.
+@Serializable
+data class ArchiveZip (
+	val entry: String,
+	/// The image files picked beside the zip (Beanconqueror's "with photos"
+	/// export puts them next to it).
+	val siblings: List<String>
+)
+
 /// Why an archive is refused. A refused archive applies nothing.
 @Serializable
 enum class ArchiveRefusalCode(val string: String) {
@@ -104,10 +114,11 @@ data class ArchiveRefusal (
 	val message: String
 )
 
-/// [`archive_read_plan`]'s answer: a plan, or a refusal.
+/// [`archive_read_plan`]'s answer: a plan, a zip to open, or a refusal.
 @Serializable
 data class ArchiveRead (
 	val plan: ArchiveReadPlan? = null,
+	val openZip: ArchiveZip? = null,
 	val refusal: ArchiveRefusal? = null
 )
 
@@ -1636,6 +1647,97 @@ data class BurrWear (
 	val enabled: Boolean? = null
 )
 
+/// How a scale's own buttons are drawn: the Skale II's circle and square, or
+/// the Decent Scale's O and [].
+@Serializable
+enum class ButtonKind(val string: String) {
+	/// Skale II: button 1 is a circle, 2 a square.
+	@SerialName("CircleSquare")
+	CircleSquare("CircleSquare"),
+	/// Decent Scale: button 1 is an O, 2 a [].
+	@SerialName("OSquare")
+	OSquare("OSquare"),
+}
+
+/// The scale has buttons whose presses reach Crema (`scale-buttons.md`).
+@Serializable
+data class ButtonLayout (
+	/// How to draw them.
+	val kind: ButtonKind,
+	/// A long press is told apart from a short one. `false` until the press
+	/// code is verified on a real scale: the long-press rows stay hidden, and
+	/// a decoded long press acts as a short one, as de1app (which ignores the
+	/// press code) does.
+	val long_press: Boolean
+)
+
+/// Which scale a press came from. Only the cup scale until the dose slot
+/// (dual scale, #664) lands.
+@Serializable
+enum class ScaleRole(val string: String) {
+	/// The scale under the cup.
+	@SerialName("cup")
+	Cup("cup"),
+}
+
+/// When a map entry applies.
+@Serializable
+enum class ButtonContext(val string: String) {
+	/// Always, unless a [`Manual`](Self::Manual) entry overrides it.
+	@SerialName("any")
+	Any("any"),
+	/// While a guided brew session is running or paused ("During a recipe").
+	@SerialName("manual")
+	Manual("manual"),
+}
+
+/// What a press does, in the picker's order: the useful ones, then (after a
+/// divider) the scale timer, wake / sleep and nothing.
+@Serializable
+enum class ButtonAction(val string: String) {
+	/// Tare the scale. Refused mid-shot.
+	@SerialName("tare")
+	Tare("tare"),
+	/// From Idle, start the shot the Coffee button would; in Espresso (or
+	/// while a start is pending), stop it.
+	@SerialName("startStopShot")
+	StartStopShot("startStopShot"),
+	/// Stop espresso, steam, hot water, flush or a maintenance cycle. Never
+	/// starts anything.
+	@SerialName("stopRunning")
+	StopRunning("stopRunning"),
+	/// The guided brew's skip. Elsewhere it does nothing.
+	@SerialName("nextStep")
+	NextStep("nextStep"),
+	/// Start or stop the scale's own timer.
+	@SerialName("scaleTimer")
+	ScaleTimer("scaleTimer"),
+	/// Wake a sleeping DE1, or put an awake one to sleep (not mid-shot).
+	@SerialName("wakeSleep")
+	WakeSleep("wakeSleep"),
+	/// Nothing.
+	@SerialName("nothing")
+	Nothing("nothing"),
+}
+
+/// One stored mapping. Kept in [`crate::CommonSettings::scale_buttons`], so a
+/// backup carries it and it applies on either shell.
+@Serializable
+data class ButtonMapEntry (
+	/// The scale model, `Scale::label()`.
+	val model: String,
+	/// The scale's role.
+	val role: ScaleRole? = null,
+	/// `1` = circle / O, `2` = square / [].
+	val button: UByte,
+	/// A long press.
+	val long: Boolean? = null,
+	/// When it applies.
+	val context: ButtonContext? = null,
+	/// What it does.
+	val action: ButtonAction
+)
+
 /// A recorded BLE session file, as the Android shell lists it.
 @Serializable
 data class CaptureSession (
@@ -2135,7 +2237,19 @@ data class CommonSettings (
 	/// Quick-Controls group-flush duration, seconds.
 	val qcFlushTimeS: Float,
 	/// Quick-Controls group-flush temperature, °C.
-	val qcFlushTempC: Float
+	val qcFlushTempC: Float,
+	/// What the scale's own buttons do (`scale-buttons.md`): entries keyed
+	/// by model, role, button, long press and context. Empty = the defaults
+	/// (circle / O = Tare, square / [] = Nothing). Shared, so a backup
+	/// restores it on either shell. Always written (`[]` when empty): the
+	/// typeshare Kotlin field has no default, so a missing key fails the
+	/// Android decode. A blob from before the field parses through the
+	/// struct's `serde(default)`.
+	val scaleButtons: List<ButtonMapEntry>,
+	/// "Show what a press did": the pill a scale-button press drops from
+	/// the top. `None` = never set, read as on. The activity log and the
+	/// chart mark stay either way.
+	val showButtonFeedback: Boolean? = null
 )
 
 /// What the user set: the mode plus every mode's value, so switching modes
@@ -2722,6 +2836,25 @@ data class EventScaleButtonPressedInner (
 	val button: UByte
 )
 
+/// Generated type representing the anonymous struct variant `ScaleButtonAction` of the `Event` Rust enum
+@Serializable
+data class EventScaleButtonActionInner (
+	/// The pressed scale's role.
+	val role: ScaleRole,
+	/// `1` = circle / O, `2` = square / [].
+	val button: UByte,
+	/// A long press (only when the scale's layout verifies them).
+	val long: Boolean,
+	/// The action the map gave the press.
+	val action: ButtonAction,
+	/// What happened.
+	val outcome: ButtonOutcome,
+	/// The pill's sentence ("Tared", "The DE1 is asleep", "Square does
+	/// nothing yet"); `None` when the press shows nothing (a stored
+	/// Nothing).
+	val message: String? = null
+)
+
 /// Generated type representing the anonymous struct variant `ScaleConfig` of the `Event` Rust enum
 @Serializable
 data class EventScaleConfigInner (
@@ -2808,6 +2941,22 @@ data class EventShotStartEndedInner (
 	val end: StartEnd,
 	/// The sentence to tell the user, when there is one.
 	val message: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `FlowNotEntered` of the `Event` Rust enum
+@Serializable
+data class EventFlowNotEnteredInner (
+	/// The flow that was requested.
+	val state: MachineState,
+	/// The sentence to show.
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `StartPolicyChanged` of the `Event` Rust enum
+@Serializable
+data class EventStartPolicyChangedInner (
+	/// The policy now.
+	val policy: StartPolicy
 )
 
 /// Generated type representing the anonymous struct variant `StartNotice` of the `Event` Rust enum
@@ -3320,6 +3469,19 @@ sealed class Event {
 	@Serializable
 	@SerialName("ScaleButtonPressed")
 	data class ScaleButtonPressed(val content: EventScaleButtonPressedInner): Event()
+	/// What a press of the scale's own button did (`scale-buttons.md`): the
+	/// mapped action and its outcome, after the debounce. Never on a
+	/// read-only mirror; a hub relays `message` to its remotes as an `event`
+	/// frame for their pill.
+	@Serializable
+	@SerialName("ScaleButtonAction")
+	data class ScaleButtonAction(val content: EventScaleButtonActionInner): Event()
+	/// A scale-button press mapped to Next step, inside a guided brew: the
+	/// shell calls the session's skip (`brew_session_skip`), as its own Skip
+	/// does. Follows the `ScaleButtonAction` with outcome `Done`.
+	@Serializable
+	@SerialName("ScaleButtonNextStep")
+	object ScaleButtonNextStep: Event()
 	/// The connected scale reported its dynamic configuration on its command
 	/// characteristic (the Bookoo's `ff12` channel).
 	/// 
@@ -3372,6 +3534,22 @@ sealed class Event {
 	@Serializable
 	@SerialName("ShotStartEnded")
 	data class ShotStartEnded(val content: EventShotStartEndedInner): Event()
+	/// The app's steam, hot water or flush request went out, and the machine
+	/// didn't report that flow within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT)
+	/// (it may only start flows from its group head, or the request was
+	/// lost). A shell shows `message` with a Try again. Espresso reports this
+	/// as [`StartEnd::NotEntered`](crate::StartEnd::NotEntered) instead.
+	@Serializable
+	@SerialName("FlowNotEntered")
+	data class FlowNotEntered(val content: EventFlowNotEnteredInner): Event()
+	/// Whether the app may start a flow changed: the DE1's `GhcInfo` read
+	/// landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
+	/// The shells draw the press prompt in place of Start unless it is
+	/// [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart). Never
+	/// emitted by a read-only mirror.
+	@Serializable
+	@SerialName("StartPolicyChanged")
+	data class StartPolicyChanged(val content: EventStartPolicyChangedInner): Event()
 	/// A non-blocking notice for an accepted start (no scale for a shot that
 	/// stops on weight: the weight stop is off).
 	@Serializable
@@ -3746,6 +3924,27 @@ data class DecentMachine (
 	val serial: String,
 	/// Raw SKU text when the server sent one (`"DE1PRO"`, …), else `""`.
 	val sku: String
+)
+
+/// One deleted shot, as the ledger keeps it. Its first two fields are a shot
+/// key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+@Serializable
+data class DeletedShot (
+	/// When the shot completed, Unix ms, down to the whole second.
+	val completedAt: Long,
+	/// Its bag's name, trimmed and lowercased; empty for a shot with no bag.
+	val beanName: String,
+	/// When it was deleted, Unix ms.
+	val deletedAt: Long
+)
+
+/// A shot being deleted, as the shell has it.
+@Serializable
+data class DeletingShot (
+	/// When it completed, Unix ms.
+	val completedAt: Long,
+	/// Its bag's name, as stored; `None` for a shot with no bag.
+	val beanName: String? = null
 )
 
 /// Structured detector outputs — the typed values behind the prose lines,
@@ -5824,6 +6023,163 @@ data class PreinfusionDial (
 	val adjustable: Boolean
 )
 
+/// What the app shows instead of Start on a machine that starts `state` only
+/// from its group head: the button to press, the sentence, and whether a
+/// press would work now.
+@Serializable
+data class PressPrompt (
+	/// The group-head button's name, as printed on the machine: "Espresso",
+	/// "Steam", "Water" or "Flush". A shell may set it in bold.
+	val button: String,
+	/// The whole sentence: "Press Espresso on the group head".
+	val message: String,
+	/// A press would work now (the machine reports Idle and ready): the
+	/// prompt pulses. Otherwise it is static and shows [`Self::reason`].
+	val live: Boolean,
+	/// Why a press won't work yet ("Heating", "Asleep", …), when not `live`.
+	val reason: String? = null
+)
+
+/// Whether the app may start a flow (espresso, steam, hot water, flush).
+@Serializable
+enum class StartPolicy(val string: String) {
+	/// The app may start flows.
+	@SerialName("AppStart")
+	AppStart("AppStart"),
+	/// The machine starts flows only from its group head: the app shows the
+	/// press prompt and sends no start.
+	@SerialName("GroupHeadOnly")
+	GroupHeadOnly("GroupHeadOnly"),
+	/// `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`.
+	@SerialName("Unknown")
+	Unknown("Unknown"),
+}
+
+/// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
+/// `0..=20` are operational substates, `200..=217` are error codes.
+@Serializable
+enum class SubState(val string: String) {
+	@SerialName("Ready")
+	Ready("Ready"),
+	@SerialName("Heating")
+	Heating("Heating"),
+	@SerialName("FinalHeating")
+	FinalHeating("FinalHeating"),
+	@SerialName("Stabilising")
+	Stabilising("Stabilising"),
+	@SerialName("Preinfusion")
+	Preinfusion("Preinfusion"),
+	@SerialName("Pouring")
+	Pouring("Pouring"),
+	@SerialName("Ending")
+	Ending("Ending"),
+	@SerialName("Steaming")
+	Steaming("Steaming"),
+	@SerialName("DescaleInit")
+	DescaleInit("DescaleInit"),
+	@SerialName("DescaleFillGroup")
+	DescaleFillGroup("DescaleFillGroup"),
+	@SerialName("DescaleReturn")
+	DescaleReturn("DescaleReturn"),
+	@SerialName("DescaleGroup")
+	DescaleGroup("DescaleGroup"),
+	@SerialName("DescaleSteam")
+	DescaleSteam("DescaleSteam"),
+	@SerialName("CleanInit")
+	CleanInit("CleanInit"),
+	@SerialName("CleanFillGroup")
+	CleanFillGroup("CleanFillGroup"),
+	@SerialName("CleanSoak")
+	CleanSoak("CleanSoak"),
+	@SerialName("CleanGroup")
+	CleanGroup("CleanGroup"),
+	/// The refill kit gave up on a refill (de1app's "Have we given up on a
+	/// refill?"): the tank still needs water. Not the `Refill` machine
+	/// state, which shares the value `0x11`. Earlier builds called this
+	/// `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
+	@SerialName("RefillStopped")
+	RefillStopped("RefillStopped"),
+	@SerialName("PausedSteam")
+	PausedSteam("PausedSteam"),
+	@SerialName("UserNotPresent")
+	UserNotPresent("UserNotPresent"),
+	@SerialName("Puffing")
+	Puffing("Puffing"),
+	/// Died with a NaN.
+	@SerialName("ErrorNaN")
+	ErrorNaN("ErrorNaN"),
+	/// Died with an infinity.
+	@SerialName("ErrorInf")
+	ErrorInf("ErrorInf"),
+	/// Generic firmware error.
+	@SerialName("ErrorGeneric")
+	ErrorGeneric("ErrorGeneric"),
+	/// Accelerometer not responding or unlocked.
+	@SerialName("ErrorAcc")
+	ErrorAcc("ErrorAcc"),
+	/// Temperature sensor error.
+	@SerialName("ErrorTSensor")
+	ErrorTSensor("ErrorTSensor"),
+	/// Pressure sensor error.
+	@SerialName("ErrorPSensor")
+	ErrorPSensor("ErrorPSensor"),
+	/// Water-level sensor error.
+	@SerialName("ErrorWLevel")
+	ErrorWLevel("ErrorWLevel"),
+	/// DIP switches forced an error state.
+	@SerialName("ErrorDip")
+	ErrorDip("ErrorDip"),
+	/// An assertion failed.
+	@SerialName("ErrorAssertion")
+	ErrorAssertion("ErrorAssertion"),
+	/// An unsafe value was assigned.
+	@SerialName("ErrorUnsafe")
+	ErrorUnsafe("ErrorUnsafe"),
+	/// An invalid parameter was supplied.
+	@SerialName("ErrorInvalidParm")
+	ErrorInvalidParm("ErrorInvalidParm"),
+	/// External flash access error.
+	@SerialName("ErrorFlash")
+	ErrorFlash("ErrorFlash"),
+	/// Out of memory.
+	@SerialName("ErrorOom")
+	ErrorOom("ErrorOom"),
+	/// A realtime deadline was missed.
+	@SerialName("ErrorDeadline")
+	ErrorDeadline("ErrorDeadline"),
+	/// Current out of bounds (too high).
+	@SerialName("ErrorHiCurrent")
+	ErrorHiCurrent("ErrorHiCurrent"),
+	/// Not enough current.
+	@SerialName("ErrorLoCurrent")
+	ErrorLoCurrent("ErrorLoCurrent"),
+	/// Boot pressure test failed (no water?).
+	@SerialName("ErrorBootFill")
+	ErrorBootFill("ErrorBootFill"),
+	/// Front power switch is off.
+	@SerialName("ErrorNoAc")
+	ErrorNoAc("ErrorNoAc"),
+	/// A byte this build doesn't know, from [`StateInfo::parse`]. The
+	/// discriminant is outside the firmware's ranges and is never a decoded
+	/// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
+	/// sits below `200` so it never reads as an error.
+	@SerialName("Unknown")
+	Unknown("Unknown"),
+}
+
+/// [`press_prompt`]'s input.
+@Serializable
+data class PressPromptInput (
+	/// The flow the app would start.
+	val state: MachineState,
+	/// The start policy the shell shows (`StartPolicyChanged`).
+	val policy: StartPolicy,
+	/// The machine's state, `null` before it first reports.
+	val machineState: MachineState? = null,
+	/// The machine's substate, `null` before it first reports.
+	val substate: SubState? = null
+)
+
 /// One filter chip.
 @Serializable
 data class ProfileChip (
@@ -6386,6 +6742,17 @@ data class RecipeSummary (
 	val stepCount: UInt
 )
 
+/// [`record_deleted_shots`]' input. Every field is required.
+@Serializable
+data class RecordDeletedInput (
+	/// The ledger as it stands.
+	val ledger: List<DeletedShot>,
+	/// The shots just deleted.
+	val deleted: List<DeletingShot>,
+	/// Now, Unix ms: the entries' `deletedAt`.
+	val nowMs: Long
+)
+
 /// What [`edited_remaining`] reads: the bag editor's size and remaining.
 @Serializable
 data class RemainingEdit (
@@ -6397,6 +6764,37 @@ data class RemainingEdit (
 	val remaining: Float,
 	/// The user set Remaining in this editor: their value stands.
 	val remainingTouched: Boolean
+)
+
+/// The account's state, as far as uploads care. Both flags are required.
+@Serializable
+data class UploadHold (
+	/// `/me` hasn't said whose this session is yet.
+	val accountUnconfirmed: Boolean,
+	/// The signed-in account changed and the user hasn't answered.
+	val accountChangeAsk: Boolean
+)
+
+/// [`can_push_shots`]' input. Every field is required.
+@Serializable
+data class ShotPushInput (
+	/// Signed in to Visualizer (tokens held).
+	val signedIn: Boolean,
+	/// The shots sync direction.
+	val shotsDirection: String,
+	/// The account's state.
+	val hold: UploadHold
+)
+
+/// [`can_delete_remote`]'s input. Every field is required.
+@Serializable
+data class RemoteDeleteInput (
+	/// Whether shots may go up, as [`can_push_shots`] reads it.
+	val push: ShotPushInput,
+	/// The shot has a Visualizer id.
+	val hasRemoteId: Boolean,
+	/// The shot's upload is queued or in flight.
+	val uploadPending: Boolean
 )
 
 /// Bean snapshot at shot start; nested under [`ReplayMeta::bean`].
@@ -6860,7 +7258,13 @@ data class ScaleCapabilities (
 	/// scale that does not. Mirrors [`Scale::heartbeat_command`]
 	/// returning `Some`, with the cadence now living next to the bytes
 	/// so the shell no longer carries a parallel constant.
-	val heartbeat_interval_ms: UInt? = null
+	val heartbeat_interval_ms: UInt? = null,
+	/// The scale's own buttons reach Crema, so a press can be mapped to an
+	/// action — `None` when they don't. The Skale II always has them; a
+	/// Decent Scale only once it has sent a `0xAA` button frame (an HDS clone
+	/// may never send one), so the shell re-reads the capabilities on
+	/// `ScaleButtonPressed`.
+	val buttons: ButtonLayout? = null
 )
 
 /// The BLE UUIDs a scale's transport layer needs.
@@ -7702,6 +8106,13 @@ data class StartNoticeLine (
 	val message: String
 )
 
+/// [`start_policy`]'s input: the raw `GhcInfo` word, `null` before it is read.
+@Serializable
+data class StartPolicyInput (
+	/// The raw MMR `GhcInfo` word, or `None` before the read lands.
+	val ghcInfo: UInt? = null
+)
+
 /// Generated type representing the anonymous struct variant `TooManySteps` of the `StartRefusal` Rust enum
 @Serializable
 data class StartRefusalTooManyStepsInner (
@@ -7709,6 +8120,13 @@ data class StartRefusalTooManyStepsInner (
 	val name: String,
 	/// Its step count.
 	val count: UInt
+)
+
+/// Generated type representing the anonymous struct variant `PressOnGroupHead` of the `StartRefusal` Rust enum
+@Serializable
+data class StartRefusalPressOnGroupHeadInner (
+	/// The policy that refused it: never `AppStart`.
+	val policy: StartPolicy
 )
 
 /// Why [`CremaCore::start_shot`] refused a start.
@@ -7739,6 +8157,11 @@ sealed class StartRefusal {
 	@Serializable
 	@SerialName("NotConnected")
 	object NotConnected: StartRefusal()
+	/// The machine starts shots only from its group head, or its `GhcInfo`
+	/// hasn't been read yet (#653): the user presses Espresso there.
+	@Serializable
+	@SerialName("PressOnGroupHead")
+	data class PressOnGroupHead(val details: StartRefusalPressOnGroupHeadInner): StartRefusal()
 }
 
 /// What [`CremaCore::start_shot`] returns: whether the start was accepted, why
@@ -8153,6 +8576,115 @@ enum class BrewSessionPhase(val string: String) {
 	Paused("paused"),
 	@SerialName("done")
 	Done("done"),
+}
+
+/// Generated type representing the anonymous struct variant `Refused` of the `ButtonOutcome` Rust enum
+@Serializable
+data class ButtonOutcomeRefusedInner (
+	/// Why.
+	val reason: ButtonRefusal
+)
+
+/// What a press did.
+@Serializable
+sealed class ButtonOutcome {
+	/// The action ran.
+	@Serializable
+	@SerialName("Done")
+	object Done: ButtonOutcome()
+	/// The action was refused.
+	@Serializable
+	@SerialName("Refused")
+	data class Refused(val details: ButtonOutcomeRefusedInner): ButtonOutcome()
+	/// The press has no mapping and its default does nothing.
+	@Serializable
+	@SerialName("Unmapped")
+	object Unmapped: ButtonOutcome()
+}
+
+/// Generated type representing the anonymous struct variant `Start` of the `ButtonRefusal` Rust enum
+@Serializable
+data class ButtonRefusalStartInner (
+	/// Why.
+	val refusal: StartRefusal
+)
+
+/// Why a press did nothing.
+@Serializable
+sealed class ButtonRefusal {
+	/// The DE1 sleeps: only Wake / sleep acts.
+	@Serializable
+	@SerialName("Asleep")
+	object Asleep: ButtonRefusal()
+	/// The DE1 isn't connected (start, wake / sleep).
+	@Serializable
+	@SerialName("NotConnected")
+	object NotConnected: ButtonRefusal()
+	/// Tare while a shot pours (the app's `TareRefusedMidShot`).
+	@Serializable
+	@SerialName("MidShot")
+	object MidShot: ButtonRefusal()
+	/// Sleep while the DE1 pours or a start is pending.
+	@Serializable
+	@SerialName("Pouring")
+	object Pouring: ButtonRefusal()
+	/// Start: the machine isn't Idle.
+	@Serializable
+	@SerialName("NotIdle")
+	object NotIdle: ButtonRefusal()
+	/// Start: a profile upload is running.
+	@Serializable
+	@SerialName("UploadingProfile")
+	object UploadingProfile: ButtonRefusal()
+	/// A firmware update holds the link.
+	@Serializable
+	@SerialName("FirmwareUpdate")
+	object FirmwareUpdate: ButtonRefusal()
+	/// Start: a maintenance cycle is running.
+	@Serializable
+	@SerialName("Maintenance")
+	object Maintenance: ButtonRefusal()
+	/// Start: the app's start policy isn't `AppStart` — the machine starts
+	/// shots only from its group head controller, or its `GhcInfo` hasn't
+	/// been read yet (#653).
+	@Serializable
+	@SerialName("GhcRequired")
+	object GhcRequired: ButtonRefusal()
+	/// Start: no profile is selected.
+	@Serializable
+	@SerialName("NoProfile")
+	object NoProfile: ButtonRefusal()
+	/// Start: the start itself was refused, for the Coffee button's reason.
+	@Serializable
+	@SerialName("Start")
+	data class Start(val details: ButtonRefusalStartInner): ButtonRefusal()
+	/// Next step outside a guided brew.
+	@Serializable
+	@SerialName("NotInRecipe")
+	object NotInRecipe: ButtonRefusal()
+	/// Start while a guided brew is armed, running or paused: the app hides
+	/// its Coffee button there.
+	@Serializable
+	@SerialName("InRecipe")
+	object InRecipe: ButtonRefusal()
+	/// Tare while a guided brew runs or is paused: the app's own tare
+	/// refuses it there, since the brew's targets would shift.
+	@Serializable
+	@SerialName("TareInRecipe")
+	object TareInRecipe: ButtonRefusal()
+	/// Sleep during a maintenance cycle, or in Refill on firmware that would
+	/// latch the request and sleep after the refill.
+	@Serializable
+	@SerialName("Busy")
+	object Busy: ButtonRefusal()
+	/// Stop what's running with nothing running.
+	@Serializable
+	@SerialName("NothingRunning")
+	object NothingRunning: ButtonRefusal()
+	/// Scale timer on a scale without one.
+	@Serializable
+	@SerialName("NoTimer")
+	object NoTimer: ButtonRefusal()
 }
 
 /// What a calibration packet asks the DE1 to do.
@@ -8786,6 +9318,13 @@ data class MachineRequestRefusalMachineNotIdleInner (
 	val state: MachineState
 )
 
+/// Generated type representing the anonymous struct variant `PressOnGroupHead` of the `MachineRequestRefusal` Rust enum
+@Serializable
+data class MachineRequestRefusalPressOnGroupHeadInner (
+	/// The policy that refused it: never `AppStart`.
+	val policy: StartPolicy
+)
+
 /// Why a machine state request was refused before it reached the DE1.
 @Serializable
 sealed class MachineRequestRefusal {
@@ -8797,6 +9336,13 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("MachineStateUnknown")
 	object MachineStateUnknown: MachineRequestRefusal()
+	/// A flow start (espresso, steam, hot water, flush) on a machine that
+	/// starts flows only from its group head, or whose `GhcInfo` hasn't been
+	/// read yet ([`de1_domain::start_policy`]). The user presses the group
+	/// head's button instead ([`de1_domain::press_prompt`]).
+	@Serializable
+	@SerialName("PressOnGroupHead")
+	data class PressOnGroupHead(val details: MachineRequestRefusalPressOnGroupHeadInner): MachineRequestRefusal()
 }
 
 /// Generated type representing the anonymous struct variant `ShotRecorded` of the `MaintenanceAction` Rust enum
@@ -9864,118 +10410,13 @@ enum class StopReason(val string: String) {
 	/// with `stop_estimated`.
 	@SerialName("FlowEstimate")
 	FlowEstimate("FlowEstimate"),
-}
-
-/// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
-/// `0..=20` are operational substates, `200..=217` are error codes.
-@Serializable
-enum class SubState(val string: String) {
-	@SerialName("Ready")
-	Ready("Ready"),
-	@SerialName("Heating")
-	Heating("Heating"),
-	@SerialName("FinalHeating")
-	FinalHeating("FinalHeating"),
-	@SerialName("Stabilising")
-	Stabilising("Stabilising"),
-	@SerialName("Preinfusion")
-	Preinfusion("Preinfusion"),
-	@SerialName("Pouring")
-	Pouring("Pouring"),
-	@SerialName("Ending")
-	Ending("Ending"),
-	@SerialName("Steaming")
-	Steaming("Steaming"),
-	@SerialName("DescaleInit")
-	DescaleInit("DescaleInit"),
-	@SerialName("DescaleFillGroup")
-	DescaleFillGroup("DescaleFillGroup"),
-	@SerialName("DescaleReturn")
-	DescaleReturn("DescaleReturn"),
-	@SerialName("DescaleGroup")
-	DescaleGroup("DescaleGroup"),
-	@SerialName("DescaleSteam")
-	DescaleSteam("DescaleSteam"),
-	@SerialName("CleanInit")
-	CleanInit("CleanInit"),
-	@SerialName("CleanFillGroup")
-	CleanFillGroup("CleanFillGroup"),
-	@SerialName("CleanSoak")
-	CleanSoak("CleanSoak"),
-	@SerialName("CleanGroup")
-	CleanGroup("CleanGroup"),
-	/// The refill kit gave up on a refill (de1app's "Have we given up on a
-	/// refill?"): the tank still needs water. Not the `Refill` machine
-	/// state, which shares the value `0x11`. Earlier builds called this
-	/// `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
-	@SerialName("RefillStopped")
-	RefillStopped("RefillStopped"),
-	@SerialName("PausedSteam")
-	PausedSteam("PausedSteam"),
-	@SerialName("UserNotPresent")
-	UserNotPresent("UserNotPresent"),
-	@SerialName("Puffing")
-	Puffing("Puffing"),
-	/// Died with a NaN.
-	@SerialName("ErrorNaN")
-	ErrorNaN("ErrorNaN"),
-	/// Died with an infinity.
-	@SerialName("ErrorInf")
-	ErrorInf("ErrorInf"),
-	/// Generic firmware error.
-	@SerialName("ErrorGeneric")
-	ErrorGeneric("ErrorGeneric"),
-	/// Accelerometer not responding or unlocked.
-	@SerialName("ErrorAcc")
-	ErrorAcc("ErrorAcc"),
-	/// Temperature sensor error.
-	@SerialName("ErrorTSensor")
-	ErrorTSensor("ErrorTSensor"),
-	/// Pressure sensor error.
-	@SerialName("ErrorPSensor")
-	ErrorPSensor("ErrorPSensor"),
-	/// Water-level sensor error.
-	@SerialName("ErrorWLevel")
-	ErrorWLevel("ErrorWLevel"),
-	/// DIP switches forced an error state.
-	@SerialName("ErrorDip")
-	ErrorDip("ErrorDip"),
-	/// An assertion failed.
-	@SerialName("ErrorAssertion")
-	ErrorAssertion("ErrorAssertion"),
-	/// An unsafe value was assigned.
-	@SerialName("ErrorUnsafe")
-	ErrorUnsafe("ErrorUnsafe"),
-	/// An invalid parameter was supplied.
-	@SerialName("ErrorInvalidParm")
-	ErrorInvalidParm("ErrorInvalidParm"),
-	/// External flash access error.
-	@SerialName("ErrorFlash")
-	ErrorFlash("ErrorFlash"),
-	/// Out of memory.
-	@SerialName("ErrorOom")
-	ErrorOom("ErrorOom"),
-	/// A realtime deadline was missed.
-	@SerialName("ErrorDeadline")
-	ErrorDeadline("ErrorDeadline"),
-	/// Current out of bounds (too high).
-	@SerialName("ErrorHiCurrent")
-	ErrorHiCurrent("ErrorHiCurrent"),
-	/// Not enough current.
-	@SerialName("ErrorLoCurrent")
-	ErrorLoCurrent("ErrorLoCurrent"),
-	/// Boot pressure test failed (no water?).
-	@SerialName("ErrorBootFill")
-	ErrorBootFill("ErrorBootFill"),
-	/// Front power switch is off.
-	@SerialName("ErrorNoAc")
-	ErrorNoAc("ErrorNoAc"),
-	/// A byte this build doesn't know, from [`StateInfo::parse`]. The
-	/// discriminant is outside the firmware's ranges and is never a decoded
-	/// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
-	/// sits below `200` so it never reads as an error.
-	@SerialName("Unknown")
-	Unknown("Unknown"),
+	/// A press of a button on the scale, mapped to Start / stop shot or Stop
+	/// what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
+	/// so it never trains the drip model. A stored shot records it as a
+	/// manual stop (no `stop_reason`, which older builds parse) with
+	/// `stop_by_scale_button`; the shells show it on the live Last shot card.
+	@SerialName("ScaleButton")
+	ScaleButton("ScaleButton"),
 }
 
 /// Generated type representing the anonymous struct variant `RateLimited` of the `SyncFailure` Rust enum

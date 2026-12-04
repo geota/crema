@@ -40,8 +40,7 @@ class SeriesDeletesVmTest {
     private val rowsFile get() = File(app.filesDir, "shots.json")
 
     @After fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         seriesDir.deleteRecursively()
     }
 

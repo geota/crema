@@ -12,6 +12,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -28,7 +29,7 @@ class ProfileFileCrossShellTest {
     private val store = ViewModelStore()
     private val fixtures = File("../../core/de1-domain/tests/fixtures")
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun fixture(name: String) = File(fixtures, name).readText()
 
@@ -96,13 +97,19 @@ class ProfileFileCrossShellTest {
         assertTrue(all.all { it.startsWith("{\"title\":") })
     }
 
-    /** The text the share sheet was handed by the last share. */
-    private fun sharedText(): String {
+    /**
+     * The file the share sheet was handed by the last share: a content Uri to
+     * `cacheDir/share/<name>`, never intent text (#613).
+     */
+    private fun sharedFile(): String {
         val chooser = org.robolectric.Shadows.shadowOf(VmHarness.app()).nextStartedActivity
             ?: error("nothing was shared")
         @Suppress("DEPRECATION")
         val send = chooser.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)!!
-        return send.getStringExtra(android.content.Intent.EXTRA_TEXT)!!
+        assertNull(send.getStringExtra(android.content.Intent.EXTRA_TEXT), "no file content in the intent")
+        @Suppress("DEPRECATION")
+        val uri = send.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)!!
+        return java.io.File(java.io.File(VmHarness.app().cacheDir, "share"), uri.lastPathSegment!!).readText()
     }
 
     @Test
@@ -112,7 +119,7 @@ class ProfileFileCrossShellTest {
         val mine = customs(vm).single { it.name == "My 7g" }
         vm.exportProfile(mine.id)
         VmHarness.idle()
-        assertEquals(fixture("profiles/crema-profile.json"), sharedText())
+        assertEquals(fixture("profiles/crema-profile.json"), sharedFile())
     }
 
     @Test

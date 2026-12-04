@@ -46,8 +46,7 @@ class BrewManualScreenTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun vm(): MainViewModel {
@@ -55,7 +54,7 @@ class BrewManualScreenTest {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
-        VmHarness.idle()
+        VmHarness.appStart(vm)
         return vm
     }
 

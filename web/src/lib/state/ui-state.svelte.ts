@@ -35,7 +35,8 @@ import type {
 } from '#lib/core/crema-core.js';
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import type { GrinderProblem } from '#lib/ble/grinder.js';
-import { StopReason, SubState } from '#lib/core/crema-core.js';
+import { ButtonAction, StartPolicy, StopReason, SubState } from '#lib/core/crema-core.js';
+import { buttonActionLogLine } from '#lib/scale/button-actions.js';
 import { MaintenanceFailure, ScaleLinkDeadReason, ScaleTimerStage } from '#lib/core/crema-core.js';
 import type { De1State, De1Diagnostics } from '#lib/ble/de1.js';
 import { EMPTY_DE1_DIAGNOSTICS } from '#lib/ble/de1.js';
@@ -274,6 +275,11 @@ export interface UiSnapshot {
 	readonly scaleBattery: number | null;
 	/** The connected scale's BLE advertised name, or null. Read-only. */
 	readonly scaleName: string | null;
+	/**
+	 * The connected scale's model, the core's label ("Skale II", "Decent
+	 * Scale"), or null. The scale-button map's key.
+	 */
+	readonly scaleModel: string | null;
 	/** The connected scale's firmware version `"M.m.p"`, or null. Read-only. */
 	readonly scaleFirmware: string | null;
 	/** The connected scale's serial number, or null. Read-only. */
@@ -418,6 +424,14 @@ export interface UiSnapshot {
 	 * Set by `CremaApp.startShot`'s start sequence.
 	 */
 	readonly shotStarting: boolean;
+	/**
+	 * Whether the app may start a flow on this DE1 (#653), as the core
+	 * reports it (`StartPolicyChanged`, on each GhcInfo read and on a reset).
+	 * Anything but `AppStart` — `Unknown` before the read included — draws
+	 * "Press … on the group head" where Start was; the core refuses the start
+	 * anyway.
+	 */
+	readonly startPolicy: StartPolicy;
 
 	// ---- DE1 diagnostics — READ side of doc 11 (R1, R3, R5) --------------
 	//
@@ -726,6 +740,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	scaleStandby: DEFAULT_SCALE_STANDBY,
 	scaleBattery: null,
 	scaleName: null,
+	scaleModel: null,
 	scaleFirmware: null,
 	scaleSerial: null,
 	scaleFlowSmoothing: false,
@@ -751,6 +766,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	loadedProfileShape: null,
 	profileUploadProgress: null,
 	shotStarting: false,
+	startPolicy: StartPolicy.Unknown,
 	de1MachineInfo: {},
 	de1Calibration: EMPTY_DE1_CALIBRATION,
 	de1ShotSettings: null,
@@ -1340,8 +1356,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				)
 			};
 		case 'ScaleButtonPressed':
-			// Logged like de1app (bluetooth.tcl:2825-2828) — no hard-wired
-			// action yet; the event is the hook for a future mapping.
+			// Logged like de1app (bluetooth.tcl:2825-2828); what the press did
+			// follows as `ScaleButtonAction` (`scale-buttons.md`).
 			return {
 				...snapshot,
 				eventLog: appendLog(
@@ -1349,6 +1365,25 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 					`Scale button pressed: ${event.content.button}`
 				)
 			};
+		case 'ScaleButtonAction': {
+			// The mapped action and its outcome (#672): the pill and the
+			// chart mark are the app's (`#lib/scale/button-feedback`). A press
+			// that stopped the shot is its stop reason on the Last shot card,
+			// as a leg's `StopTriggered` is.
+			const c = event.content;
+			const stopped =
+				snapshot.shotInProgress &&
+				c.outcome.kind === 'Done' &&
+				(c.action === ButtonAction.StartStopShot || c.action === ButtonAction.StopRunning);
+			return {
+				...snapshot,
+				lastStopReason: stopped ? StopReason.ScaleButton : snapshot.lastStopReason,
+				eventLog: appendLog(snapshot.eventLog, buttonActionLogLine(event.content))
+			};
+		}
+		case 'ScaleButtonNextStep':
+			// The app calls the guided brew's skip; nothing to fold here.
+			return snapshot;
 		case 'ScaleConfig': {
 			const c = event.content;
 			// The Bookoo's `ff12` channel reports its dynamic config: a `03 0c`
@@ -1690,6 +1725,19 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'ShotStartProgress':
 		case 'ShotStartEnded':
 			return snapshot;
+		// #653: whether the app may start a flow — the Brew prompt reads it.
+		case 'StartPolicyChanged':
+			return { ...snapshot, startPolicy: event.content.policy };
+		// #653: the app's steam / water / flush never began — the app tells
+		// the user (with Try again); the log keeps it.
+		case 'FlowNotEntered':
+			return {
+				...snapshot,
+				eventLog: appendLog(
+					snapshot.eventLog,
+					`${event.content.state}: ${event.content.message}`
+				)
+			};
 		case 'StartNotice':
 			return {
 				...snapshot,

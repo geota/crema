@@ -46,8 +46,7 @@ class MainThreadWaitsTest {
     @After fun tearDown() {
         HistoryStore.holdOpen = null
         java.io.File(app.filesDir, "shots.json").delete()
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         SafeFile.resetForTest()
         Stores.resetForTest()
     }

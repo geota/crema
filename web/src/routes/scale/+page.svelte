@@ -58,6 +58,7 @@
 	import GrinderTab from '#lib/components/grinders/GrinderTab.svelte';
 	import { devicesHref, devicesTabOf, type DevicesTab } from '#lib/components/grinders/devices-link.js';
 	import { getBeanStore } from '#lib/bean/store.svelte.js';
+	import ScaleButtonsSection from '#lib/components/scale/ScaleButtonsSection.svelte';
 
 	const ctx = getCremaAppContext();
 	const profiles = getProfileStore();
@@ -111,6 +112,14 @@
 	const serial = $derived(snap?.scaleSerial ?? null);
 	/** What the connected scale can do — gates the config controls. */
 	const caps = $derived(snap?.scaleCapabilities ?? null);
+	/**
+	 * The scale's buttons reach Crema (`capabilities.buttons`, never the model
+	 * name): the "Scale buttons" section shows. A Decent Scale reports them
+	 * after its first press.
+	 */
+	const buttonLayout = $derived(connected ? (caps?.buttons ?? null) : null);
+	/** The connected scale's model, the button map's key. */
+	const scaleModel = $derived(snap?.scaleModel ?? null);
 	/** The shared event log — the recent-activity feed. */
 	const eventLog = $derived(snap?.eventLog ?? []);
 
@@ -835,6 +844,9 @@
 					{#if !hasScaleSettings}{@render settingsEmpty()}{/if}
 					{@render settingsRows()}
 				</div>
+				{#if buttonLayout && scaleModel}
+					<ScaleButtonsSection layout={buttonLayout} model={scaleModel} phone />
+				{/if}
 			{:else}
 				<div class="sc-pconnect">
 					<button type="button" class="sc-pcta" onclick={() => setPhoneDevicesOpen(true)}>
@@ -973,6 +985,11 @@
 
 	<!-- Dose helper -->
 	{@render doseHelper()}
+
+	<!-- The scale's own buttons (scale-buttons.md), when they reach Crema. -->
+	{#if buttonLayout && scaleModel}
+		<ScaleButtonsSection layout={buttonLayout} model={scaleModel} />
+	{/if}
 
 	<!-- Settings + Recent activity -->
 	<div class="sc-bottom">

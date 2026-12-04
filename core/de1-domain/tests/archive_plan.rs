@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 
 use de1_domain::archive_plan::{
     ArchiveEntry, ArchiveFormat, ArchiveImport, ArchivePhoto, ArchivePhotoBindInput,
-    ArchiveRefusalCode, BcArchiveImportInput, BcArchiveInput, ImportedShotInput,
+    ArchiveRefusalCode, ArchiveZip, BcArchiveImportInput, BcArchiveInput, ImportedShotInput,
     LibraryArchiveImportInput, LibraryArchiveInput, ShotKey, archive_photo_binds,
-    archive_read_plan, bc_archive_import_with, bc_archive_plan, imported_shot_plan,
-    library_archive_import, library_archive_plan,
+    archive_read_plan, archive_zip_read_plan, bc_archive_import_with, bc_archive_plan,
+    imported_shot_plan, library_archive_import, library_archive_plan,
 };
 use de1_domain::bean::{Bean, Roaster};
 use de1_domain::bean_import::merge_library_import;
@@ -696,9 +696,12 @@ fn a_damaged_beanconqueror_chunk_refuses_the_archive() {
 fn an_old_android_crema_jsonl_still_imports() {
     let text = fs::read_to_string(fixtures().join("beans/android-beans.crema.jsonl")).unwrap();
     let names = vec!["crema-beans.crema.jsonl".to_owned()];
-    // A bare file isn't an archive named crema.jsonl: the shell reads it as
-    // the library JSONL directly.
-    assert!(archive_read_plan(&names).plan.is_none());
+    // A lone picked .jsonl is the library's JSONL (#704).
+    let read = archive_read_plan(&names).plan.unwrap();
+    assert_eq!(
+        (read.format, read.main_entry.as_str()),
+        (ArchiveFormat::CremaLibrary, "crema-beans.crema.jsonl")
+    );
     let import = library_archive_import(&LibraryArchiveImportInput {
         entry: names[0].clone(),
         jsonl: text,
@@ -976,4 +979,183 @@ fn photos_follow_the_merge_and_never_replace_a_kept_bags_photo() {
         [("in:new", "p1"), ("lib:bare", "p2"), ("in:updated", "p6")]
     );
     assert_eq!(binds.skipped, 3);
+}
+
+// ── What a pick or a drop reads (#704) ──────────────────────────────────
+
+#[test]
+fn a_jsonl_wins_over_a_zip_which_wins_over_loose_json() {
+    let jsonl = archive_read_plan(&names_of(&[
+        "Beanconqueror.json",
+        "x.zip",
+        "beans.crema.jsonl",
+    ]));
+    assert_eq!(jsonl.plan.unwrap().main_entry, "beans.crema.jsonl");
+    let zip = archive_read_plan(&names_of(&[
+        "Beanconqueror.json",
+        "export.zip",
+        "photo_a.jpg",
+        "notes.txt",
+    ]));
+    assert!(zip.plan.is_none());
+    assert_eq!(
+        zip.open_zip,
+        Some(ArchiveZip {
+            entry: "export.zip".into(),
+            siblings: vec!["photo_a.jpg".into()]
+        })
+    );
+    let loose = archive_read_plan(&names_of(&["Beanconqueror.json", "photo_a.JPG"]))
+        .plan
+        .unwrap();
+    assert_eq!(
+        (loose.format, loose.photo_entries.len()),
+        (ArchiveFormat::Beanconqueror, 1)
+    );
+}
+
+#[test]
+fn two_zips_or_two_loose_jsonl_files_are_refused() {
+    assert_eq!(
+        read_code(&["a.zip", "b.ZIP"]),
+        ArchiveRefusalCode::DuplicateEntry
+    );
+    assert_eq!(
+        read_code(&["a.jsonl", "b.jsonl"]),
+        ArchiveRefusalCode::DuplicateEntry
+    );
+    // crema.jsonl among them is the library; backup.jsonl is a backup.
+    let read = archive_read_plan(&names_of(&["notes.jsonl", "crema.jsonl"]))
+        .plan
+        .unwrap();
+    assert_eq!(read.main_entry, "crema.jsonl");
+    assert_eq!(
+        read_code(&["backup.jsonl", "notes.jsonl"]),
+        ArchiveRefusalCode::FullBackup
+    );
+}
+
+#[test]
+fn inside_a_zip_photos_beside_it_join_the_zips_own() {
+    let read = archive_zip_read_plan(
+        &names_of(&["Beanconqueror.json", "photo_a.jpg", "inner.zip"]),
+        &names_of(&["photo_a.jpg", "photo_b.png", "notes.txt"]),
+    )
+    .plan
+    .unwrap();
+    // The zip's photo_a first; the picked photo_a is shadowed; inner.zip is not opened.
+    assert_eq!(names(&read.photo_entries), ["photo_a.jpg", "photo_b.png"]);
+    let library = archive_zip_read_plan(
+        &names_of(&["crema.jsonl", "images/bean:a"]),
+        &names_of(&["photo_x.jpg"]),
+    )
+    .plan
+    .unwrap();
+    assert!(
+        library.photo_entries.is_empty(),
+        "a library ignores picked photos"
+    );
+}
+
+// ── A stashed photo name is never trusted (#704, security) ──────────────
+
+#[test]
+fn a_stashed_name_that_isnt_a_free_photo_name_gets_a_minted_one() {
+    let mut input = bc_input();
+    let stash = |name: &str| json!({ "beanconqueror": { "photo_filenames": [name] } });
+    // From an imported file: the main file (any case), a chunk, a non-image.
+    input.beans[0].metadata = stash("Beanconqueror.json");
+    input.beans[1].metadata = stash("Beanconqueror_Brews_2.json");
+    input.beans[2].metadata = stash("notes.txt");
+    input.photo_bean_ids = vec!["bean:a".into(), "bean:b".into(), "bean:c".into()];
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(entries, ["photo_a.jpg", "photo_b.jpg", "photo_c.jpg"]);
+    // The main entry stays the only one of its name, and its attachments match.
+    assert_eq!(plan.main_entry, "Beanconqueror.json");
+    let main: Value = serde_json::from_str(&plan.main_json).unwrap();
+    assert_eq!(main["BEANS"][0]["attachments"], json!(["photo_a.jpg"]));
+    assert_eq!(main["BEANS"][1]["attachments"], json!(["photo_b.jpg"]));
+    assert_eq!(main["BEANS"][2]["attachments"], json!(["photo_c.jpg"]));
+
+    // The main file's name in another case would land on it on a
+    // case-insensitive file system.
+    input.beans[0].metadata = stash("BEANCONQUEROR.JSON");
+    input.beans[1].metadata = stash("Photo_A.JPG");
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(
+        entries,
+        ["photo_a.jpg", "photo_b.jpg", "photo_c.jpg"],
+        "Photo_A.JPG is photo_a.jpg on such a disk"
+    );
+}
+
+#[test]
+fn a_stash_never_takes_another_bags_minted_name() {
+    let mut input = bc_input();
+    // Bag a stashes the name bag b would mint; b has a photo and no stash.
+    input.beans[0].metadata = json!({ "beanconqueror": { "photo_filenames": ["photo_b.jpg"] } });
+    input.beans[1].metadata = json!({});
+    input.photo_bean_ids = vec!["bean:a".into(), "bean:b".into()];
+    let plan = bc_archive_plan(&input).unwrap();
+    let got: Vec<(&str, &str)> = plan
+        .photo_entries
+        .iter()
+        .map(|e| (e.bean_id.as_str(), e.entry.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [("bean:a", "photo_a.jpg"), ("bean:b", "photo_b.jpg")],
+        "both bags ship a photo"
+    );
+}
+
+#[test]
+fn a_stash_outside_plain_ascii_is_minted() {
+    let mut input = bc_input();
+    let stash = |name: &str| json!({ "beanconqueror": { "photo_filenames": [name] } });
+    // One file on a case-folding or normalizing file system, three names here.
+    input.beans[0].metadata = stash("Ä.jpg");
+    input.beans[1].metadata = stash("ä.jpg");
+    input.beans[2].metadata = stash("a\u{301}.jpg");
+    input.beans[2].image_ref = Some("img:c".into());
+    input.photo_bean_ids = vec!["bean:a".into(), "bean:b".into(), "bean:c".into()];
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(entries, ["photo_a.jpg", "photo_b.jpg", "photo_c.jpg"]);
+}
+
+#[test]
+fn two_bags_minting_one_name_get_two() {
+    let mut input = bc_input();
+    // `bean:x` and `x` both mint photo_x.jpg; a bag id outside plain ASCII mints by place.
+    input.beans[0].id = "bean:x".into();
+    input.beans[1].id = "x".into();
+    input.beans[2].id = "bean:ü".into();
+    input.beans[2].image_ref = Some("img:c".into());
+    for b in &mut input.beans {
+        b.metadata = json!({});
+    }
+    input.photo_bean_ids = vec!["bean:x".into(), "x".into(), "bean:ü".into()];
+    input.shots.clear();
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(entries, ["photo_x.jpg", "photo_x-2.jpg", "photo_bag2.jpg"]);
 }
