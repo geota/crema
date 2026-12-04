@@ -3635,6 +3635,13 @@ export type Event =
 	reason: ProfileUploadFailure;
 }}
 	/**
+	 * The flow-calibration state changed (#674): a write sent or confirmed,
+	 * a batch applied, a change found outside Crema, a user action. Persist
+	 * [`flow_calibration_json`](crate::CremaCore::flow_calibration_json)
+	 * and refresh [`flow_cal_view`](crate::CremaCore::flow_cal_view).
+	 */
+	| { type: "FlowCalibrationChanged", content?: undefined }
+	/**
 	 * A profile-sync upload landed: the DE1 now holds the effective profile
 	 * with this fingerprint (the shell's desired one, unless it changed
 	 * meanwhile — the newer one follows). A shot start waits for its own.
@@ -4589,6 +4596,211 @@ export interface FlashStep {
 	 * start of the attempt. The shells append them to their event log.
 	 */
 	log?: string[];
+}
+
+/** A register value changed outside Crema, waiting for the user (§5.3). */
+export interface FlowCalAttention {
+	/** The profile active when it was found. */
+	profileId?: string;
+	/** What the DE1 reads, thousandths. */
+	reads: number;
+	/** What Crema expected, thousandths. */
+	expects?: number;
+}
+
+/** Which value a history entry changed. */
+export enum FlowCalSlot {
+	/** The profile's Auto value. */
+	Auto = "auto",
+	/** The profile's Fixed value (`None` = Fixed off). */
+	Fixed = "fixed",
+	/** The machine default. */
+	Default = "default",
+}
+
+/** Why a value changed (§6). */
+export enum FlowCalSource {
+	/** A batch Auto learned. */
+	Auto = "auto",
+	/** The user set or cleared a Fixed value. */
+	Fixed = "fixed",
+	/** The user undid the change before. */
+	Undo = "undo",
+	/** The user asked a profile to relearn. */
+	Relearn = "relearn",
+	/** First arming took the register as the machine default. */
+	Adopted = "adopted",
+	/** The user kept a value changed outside Crema. */
+	Kept = "kept",
+	/** The user set the machine default. */
+	Default = "default",
+}
+
+/** One change to a value. */
+export interface FlowCalHistoryEntry {
+	/** When, unix ms, when the caller knew. */
+	atMs?: number;
+	/** The value it changed. */
+	slot: FlowCalSlot;
+	/** The value before, thousandths. */
+	old?: number;
+	/** The value after, thousandths. */
+	new?: number;
+	/** Why. */
+	source: FlowCalSource;
+	/** Shots behind it (a batch's), else 0. */
+	shots: number;
+}
+
+/** A profile's mode on a machine. */
+export enum FlowCalMode {
+	/** Learns its value (switch on, no Fixed value). */
+	Auto = "auto",
+	/** Its Fixed value. */
+	Fixed = "fixed",
+	/** The machine default (switch off, no Fixed value). */
+	Default = "default",
+	/** Never has a value (cleaning, calibration). */
+	Ineligible = "ineligible",
+}
+
+/** A profile's row in Settings ▸ Calibration ▸ Flow calibration (§9.3). */
+export type FlowCalStatus = 
+	/** "Machine default". */
+	| { type: "machineDefault", content?: undefined }
+	/** "Suggests ×1.12 (+12 %)". */
+	| { type: "suggests", content: {
+	/** The suggested value, thousandths. */
+	value: number;
+}}
+	/** "Learning · 3 of 5 shots". */
+	| { type: "learning", content: {
+	/** Qualifying shots in the batch so far. */
+	shots: number;
+}}
+	/** "Auto · settled". */
+	| { type: "settled", content?: undefined }
+	/** "Auto · ↑ 6 % on 21 Nov". */
+	| { type: "changed", content: {
+	/** The value before, thousandths. */
+	old?: number;
+	/** The value after, thousandths. */
+	new: number;
+	/** When, unix ms. */
+	at_ms?: number;
+}}
+	/** "Applies ×1.12 when the machine is idle". */
+	| { type: "applying", content: {
+	/** What the DE1 reads now, thousandths. */
+	from?: number;
+	/** What Crema writes, thousandths. */
+	to: number;
+}}
+	/** "Fixed". */
+	| { type: "fixed", content?: undefined }
+	/** "Can't learn yet · ‹reason›". */
+	| { type: "cantLearn", content: {
+	/** The most frequent reason. */
+	reason: FlowCalRejection;
+}}
+	/** "Paused · no scale". */
+	| { type: "pausedNoScale", content?: undefined }
+	/** "Measuring again · profile changed". */
+	| { type: "measuringAgain", content?: undefined }
+	/** "Check: changed outside Crema". */
+	| { type: "attention", content: {
+	/** What the DE1 reads, thousandths. */
+	reads: number;
+	/** What Crema expected, thousandths. */
+	expects?: number;
+}}
+	/** A cleaning or calibration profile: no value. */
+	| { type: "unavailable", content?: undefined };
+
+/** One profile in the flow-calibration view. */
+export interface FlowCalProfileView {
+	/** Its library id. */
+	profileId: string;
+	/** Its mode. */
+	mode: FlowCalMode;
+	/** The value it pours at, thousandths (before the cap). */
+	value?: number;
+	/** What Crema writes for it: `value`, capped. */
+	write?: number;
+	/** Its row. */
+	status: FlowCalStatus;
+	/** Qualifying shots in its batch so far. */
+	pendingShots: number;
+	/** A waiting batch's value (switch off, or not yet applied). */
+	suggestion?: number;
+	/** The shot whose detail shows its suggestion card. */
+	cardShotId?: string;
+	/** Its Fixed value, remembered while in Auto (the sheet pre-fills it). */
+	fixed?: number;
+	/** `value` is above 1.8: amber, "Unusually high, check your scale". */
+	unusuallyHigh: boolean;
+	/** `value` is above the firmware's cap: "Machine limit ×2.00". */
+	aboveCap: boolean;
+	/** Newest last, at most 10. */
+	history: FlowCalHistoryEntry[];
+}
+
+/** Why the machine can't be calibrated. */
+export enum FlowCalMachine {
+	/** It can be: see the rest of the view. */
+	Ready = "ready",
+	/** No DE1 identified yet on this link. */
+	NotConnected = "notConnected",
+	/**
+	 * The DE1 reports no serial: "Crema can't identify this machine, so it
+	 * won't calibrate it."
+	 */
+	NoSerial = "noSerial",
+	/** A Bengle: "Not available for this machine yet." */
+	Bengle = "bengle",
+	/** The ledger isn't loaded, or didn't parse: nothing is written. */
+	NoLedger = "noLedger",
+}
+
+/** What a shell shows for flow calibration on the connected DE1. */
+export interface FlowCalView {
+	/** Whether the machine can be calibrated. */
+	machine: FlowCalMachine;
+	/** A remote: everything visible, no control works ("Change on ‹hub›"). */
+	remote: boolean;
+	/** Auto flow calibration is on. */
+	switchOn: boolean;
+	/** Crema manages the register (switch on or a Fixed value). */
+	managed: boolean;
+	/** The machine default, thousandths. */
+	machineDefault?: number;
+	/** The machine default's history, newest last. */
+	machineHistory: FlowCalHistoryEntry[];
+	/** The firmware's cap, thousandths. */
+	cap: number;
+	/** The lowest Fixed value, thousandths. */
+	fixedMin: number;
+	/** The highest Fixed value on this firmware, thousandths. */
+	fixedMax: number;
+	/** The lowest machine default, thousandths. */
+	defaultMin: number;
+	/** The register as last confirmed on this link (`× —` when `None`). */
+	readBack?: number;
+	/** A write sent or waiting and not yet confirmed, thousandths. */
+	applying?: number;
+	/** A change made outside Crema, waiting for the user. */
+	attention?: FlowCalAttention;
+	/** The running shot's multiplier, when a shot runs and it is known. */
+	shotMultiplier?: number;
+	/**
+	 * A shot runs: the controls are read-only ("Can't change during a
+	 * shot").
+	 */
+	inShot: boolean;
+	/** The active profile. */
+	activeProfileId?: string;
+	/** Every profile Crema has seen on this machine, and the active one. */
+	profiles: FlowCalProfileView[];
 }
 
 /**
@@ -8965,6 +9177,39 @@ export type FlashBlocker =
 	| { type: "MaintenanceRunning", content?: undefined }
 	/** The tablet is on battery below 50 % and not charging. */
 	| { type: "LowPower", content?: undefined };
+
+/** Why a shot gives no `ideal`: one reason per row. */
+export enum FlowCalRejection {
+	/** No scale weighed the shot. */
+	NoScale = "noScale",
+	/** The scale was disturbed, re-zeroed or lost during the shot. */
+	ScaleDisturbed = "scaleDisturbed",
+	/** The scale went stale (stopped reporting) during the shot. */
+	ScaleStale = "scaleStale",
+	/**
+	 * The settled weight fell more than [`STREAM_FORCE_G`] under the weight
+	 * at the stop: the cup moved, or the stream pressed on the scale.
+	 */
+	CupMoved = "cupMoved",
+	/** No stretch of the pour met the steady-window rules. */
+	NoSteadyWindow = "noSteadyWindow",
+	/** A flow frame the window touches undershot its target. */
+	OffTarget = "offTarget",
+	/**
+	 * The window touches both flow and pressure frames (or a frame the
+	 * profile doesn't have).
+	 */
+	MixedFrames = "mixedFrames",
+	/** `ideal / C_shot` fell outside the guard. */
+	RatioOutsideGuard = "ratioOutsideGuard",
+	/** The multiplier the shot ran with isn't known. */
+	MultiplierUnknown = "multiplierUnknown",
+	/**
+	 * The core didn't see the whole shot as it ran: an estimated stop, an
+	 * unseen start, a mirror, a replay, or a profile it didn't hold.
+	 */
+	NotFullyRecorded = "notFullyRecorded",
+}
 
 /** How a shot's grind reads beside its observation. */
 export type GrindProvenance = 

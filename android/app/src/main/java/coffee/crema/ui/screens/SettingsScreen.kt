@@ -1092,7 +1092,7 @@ fun SettingsScreen(
                             CremaSettingsRow("Flow", "Scale the flow-meter reading. Apply commits after a typed confirm.", needsConnection = !connected, gate = ui.gate(Setting.FLOW_MULTIPLIER)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     CremaStepper(
-                                        value = flowDraft, unit = "×", step = 0.01, min = 0.13, max = 2.0,
+                                        value = flowDraft, unit = "×", step = 0.01, min = 0.35, max = 2.0,
                                         fmt = { fmt("%.2f", it) }, style = CremaStepperStyle.Bare,
                                         onChange = { flowDraft = it },
                                     )

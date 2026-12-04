@@ -3699,6 +3699,13 @@ sealed class Event {
 	@Serializable
 	@SerialName("ProfileUploadFailed")
 	data class ProfileUploadFailed(val content: EventProfileUploadFailedInner): Event()
+	/// The flow-calibration state changed (#674): a write sent or confirmed,
+	/// a batch applied, a change found outside Crema, a user action. Persist
+	/// [`flow_calibration_json`](crate::CremaCore::flow_calibration_json)
+	/// and refresh [`flow_cal_view`](crate::CremaCore::flow_cal_view).
+	@Serializable
+	@SerialName("FlowCalibrationChanged")
+	object FlowCalibrationChanged: Event()
 	/// A profile-sync upload landed: the DE1 now holds the effective profile
 	/// with this fingerprint (the shell's desired one, unless it changed
 	/// meanwhile — the newer one follows). A shot start waits for its own.
@@ -4714,6 +4721,284 @@ data class FlashStep (
 	/// Diagnostic lines from this step, each stamped `[+mm:ss]` from the
 	/// start of the attempt. The shells append them to their event log.
 	val log: List<String>? = null
+)
+
+/// A register value changed outside Crema, waiting for the user (§5.3).
+@Serializable
+data class FlowCalAttention (
+	/// The profile active when it was found.
+	val profileId: String? = null,
+	/// What the DE1 reads, thousandths.
+	val reads: UInt,
+	/// What Crema expected, thousandths.
+	val expects: UInt? = null
+)
+
+/// Which value a history entry changed.
+@Serializable
+enum class FlowCalSlot(val string: String) {
+	/// The profile's Auto value.
+	@SerialName("auto")
+	Auto("auto"),
+	/// The profile's Fixed value (`None` = Fixed off).
+	@SerialName("fixed")
+	Fixed("fixed"),
+	/// The machine default.
+	@SerialName("default")
+	Default("default"),
+}
+
+/// Why a value changed (§6).
+@Serializable
+enum class FlowCalSource(val string: String) {
+	/// A batch Auto learned.
+	@SerialName("auto")
+	Auto("auto"),
+	/// The user set or cleared a Fixed value.
+	@SerialName("fixed")
+	Fixed("fixed"),
+	/// The user undid the change before.
+	@SerialName("undo")
+	Undo("undo"),
+	/// The user asked a profile to relearn.
+	@SerialName("relearn")
+	Relearn("relearn"),
+	/// First arming took the register as the machine default.
+	@SerialName("adopted")
+	Adopted("adopted"),
+	/// The user kept a value changed outside Crema.
+	@SerialName("kept")
+	Kept("kept"),
+	/// The user set the machine default.
+	@SerialName("default")
+	Default("default"),
+}
+
+/// One change to a value.
+@Serializable
+data class FlowCalHistoryEntry (
+	/// When, unix ms, when the caller knew.
+	val atMs: Long? = null,
+	/// The value it changed.
+	val slot: FlowCalSlot,
+	/// The value before, thousandths.
+	val old: UInt? = null,
+	/// The value after, thousandths.
+	val new: UInt? = null,
+	/// Why.
+	val source: FlowCalSource,
+	/// Shots behind it (a batch's), else 0.
+	val shots: UInt
+)
+
+/// A profile's mode on a machine.
+@Serializable
+enum class FlowCalMode(val string: String) {
+	/// Learns its value (switch on, no Fixed value).
+	@SerialName("auto")
+	Auto("auto"),
+	/// Its Fixed value.
+	@SerialName("fixed")
+	Fixed("fixed"),
+	/// The machine default (switch off, no Fixed value).
+	@SerialName("default")
+	Default("default"),
+	/// Never has a value (cleaning, calibration).
+	@SerialName("ineligible")
+	Ineligible("ineligible"),
+}
+
+/// Generated type representing the anonymous struct variant `Suggests` of the `FlowCalStatus` Rust enum
+@Serializable
+data class FlowCalStatusSuggestsInner (
+	/// The suggested value, thousandths.
+	val value: UInt
+)
+
+/// Generated type representing the anonymous struct variant `Learning` of the `FlowCalStatus` Rust enum
+@Serializable
+data class FlowCalStatusLearningInner (
+	/// Qualifying shots in the batch so far.
+	val shots: UInt
+)
+
+/// Generated type representing the anonymous struct variant `Changed` of the `FlowCalStatus` Rust enum
+@Serializable
+data class FlowCalStatusChangedInner (
+	/// The value before, thousandths.
+	val old: UInt? = null,
+	/// The value after, thousandths.
+	val new: UInt,
+	/// When, unix ms.
+	val at_ms: Long? = null
+)
+
+/// Generated type representing the anonymous struct variant `Applying` of the `FlowCalStatus` Rust enum
+@Serializable
+data class FlowCalStatusApplyingInner (
+	/// What the DE1 reads now, thousandths.
+	val from: UInt? = null,
+	/// What Crema writes, thousandths.
+	val to: UInt
+)
+
+/// Generated type representing the anonymous struct variant `CantLearn` of the `FlowCalStatus` Rust enum
+@Serializable
+data class FlowCalStatusCantLearnInner (
+	/// The most frequent reason.
+	val reason: FlowCalRejection
+)
+
+/// Generated type representing the anonymous struct variant `Attention` of the `FlowCalStatus` Rust enum
+@Serializable
+data class FlowCalStatusAttentionInner (
+	/// What the DE1 reads, thousandths.
+	val reads: UInt,
+	/// What Crema expected, thousandths.
+	val expects: UInt? = null
+)
+
+/// A profile's row in Settings ▸ Calibration ▸ Flow calibration (§9.3).
+@Serializable
+sealed class FlowCalStatus {
+	/// "Machine default".
+	@Serializable
+	@SerialName("machineDefault")
+	object MachineDefault: FlowCalStatus()
+	/// "Suggests ×1.12 (+12 %)".
+	@Serializable
+	@SerialName("suggests")
+	data class Suggests(val content: FlowCalStatusSuggestsInner): FlowCalStatus()
+	/// "Learning · 3 of 5 shots".
+	@Serializable
+	@SerialName("learning")
+	data class Learning(val content: FlowCalStatusLearningInner): FlowCalStatus()
+	/// "Auto · settled".
+	@Serializable
+	@SerialName("settled")
+	object Settled: FlowCalStatus()
+	/// "Auto · ↑ 6 % on 21 Nov".
+	@Serializable
+	@SerialName("changed")
+	data class Changed(val content: FlowCalStatusChangedInner): FlowCalStatus()
+	/// "Applies ×1.12 when the machine is idle".
+	@Serializable
+	@SerialName("applying")
+	data class Applying(val content: FlowCalStatusApplyingInner): FlowCalStatus()
+	/// "Fixed".
+	@Serializable
+	@SerialName("fixed")
+	object Fixed: FlowCalStatus()
+	/// "Can't learn yet · ‹reason›".
+	@Serializable
+	@SerialName("cantLearn")
+	data class CantLearn(val content: FlowCalStatusCantLearnInner): FlowCalStatus()
+	/// "Paused · no scale".
+	@Serializable
+	@SerialName("pausedNoScale")
+	object PausedNoScale: FlowCalStatus()
+	/// "Measuring again · profile changed".
+	@Serializable
+	@SerialName("measuringAgain")
+	object MeasuringAgain: FlowCalStatus()
+	/// "Check: changed outside Crema".
+	@Serializable
+	@SerialName("attention")
+	data class Attention(val content: FlowCalStatusAttentionInner): FlowCalStatus()
+	/// A cleaning or calibration profile: no value.
+	@Serializable
+	@SerialName("unavailable")
+	object Unavailable: FlowCalStatus()
+}
+
+/// One profile in the flow-calibration view.
+@Serializable
+data class FlowCalProfileView (
+	/// Its library id.
+	val profileId: String,
+	/// Its mode.
+	val mode: FlowCalMode,
+	/// The value it pours at, thousandths (before the cap).
+	val value: UInt? = null,
+	/// What Crema writes for it: `value`, capped.
+	val write: UInt? = null,
+	/// Its row.
+	val status: FlowCalStatus,
+	/// Qualifying shots in its batch so far.
+	val pendingShots: UInt,
+	/// A waiting batch's value (switch off, or not yet applied).
+	val suggestion: UInt? = null,
+	/// The shot whose detail shows its suggestion card.
+	val cardShotId: String? = null,
+	/// Its Fixed value, remembered while in Auto (the sheet pre-fills it).
+	val fixed: UInt? = null,
+	/// `value` is above 1.8: amber, "Unusually high, check your scale".
+	val unusuallyHigh: Boolean,
+	/// `value` is above the firmware's cap: "Machine limit ×2.00".
+	val aboveCap: Boolean,
+	/// Newest last, at most 10.
+	val history: List<FlowCalHistoryEntry>
+)
+
+/// Why the machine can't be calibrated.
+@Serializable
+enum class FlowCalMachine(val string: String) {
+	/// It can be: see the rest of the view.
+	@SerialName("ready")
+	Ready("ready"),
+	/// No DE1 identified yet on this link.
+	@SerialName("notConnected")
+	NotConnected("notConnected"),
+	/// The DE1 reports no serial: "Crema can't identify this machine, so it
+	/// won't calibrate it."
+	@SerialName("noSerial")
+	NoSerial("noSerial"),
+	/// A Bengle: "Not available for this machine yet."
+	@SerialName("bengle")
+	Bengle("bengle"),
+	/// The ledger isn't loaded, or didn't parse: nothing is written.
+	@SerialName("noLedger")
+	NoLedger("noLedger"),
+}
+
+/// What a shell shows for flow calibration on the connected DE1.
+@Serializable
+data class FlowCalView (
+	/// Whether the machine can be calibrated.
+	val machine: FlowCalMachine,
+	/// A remote: everything visible, no control works ("Change on ‹hub›").
+	val remote: Boolean,
+	/// Auto flow calibration is on.
+	val switchOn: Boolean,
+	/// Crema manages the register (switch on or a Fixed value).
+	val managed: Boolean,
+	/// The machine default, thousandths.
+	val machineDefault: UInt? = null,
+	/// The machine default's history, newest last.
+	val machineHistory: List<FlowCalHistoryEntry>,
+	/// The firmware's cap, thousandths.
+	val cap: UInt,
+	/// The lowest Fixed value, thousandths.
+	val fixedMin: UInt,
+	/// The highest Fixed value on this firmware, thousandths.
+	val fixedMax: UInt,
+	/// The lowest machine default, thousandths.
+	val defaultMin: UInt,
+	/// The register as last confirmed on this link (`× —` when `None`).
+	val readBack: UInt? = null,
+	/// A write sent or waiting and not yet confirmed, thousandths.
+	val applying: UInt? = null,
+	/// A change made outside Crema, waiting for the user.
+	val attention: FlowCalAttention? = null,
+	/// The running shot's multiplier, when a shot runs and it is known.
+	val shotMultiplier: UInt? = null,
+	/// A shot runs: the controls are read-only ("Can't change during a
+	/// shot").
+	val inShot: Boolean,
+	/// The active profile.
+	val activeProfileId: String? = null,
+	/// Every profile Crema has seen on this machine, and the active one.
+	val profiles: List<FlowCalProfileView>
 )
 
 /// One profile frame's configured exit, used to infer
@@ -9201,6 +9486,44 @@ sealed class FlashBlocker {
 	@Serializable
 	@SerialName("LowPower")
 	object LowPower: FlashBlocker()
+}
+
+/// Why a shot gives no `ideal`: one reason per row.
+@Serializable
+enum class FlowCalRejection(val string: String) {
+	/// No scale weighed the shot.
+	@SerialName("noScale")
+	NoScale("noScale"),
+	/// The scale was disturbed, re-zeroed or lost during the shot.
+	@SerialName("scaleDisturbed")
+	ScaleDisturbed("scaleDisturbed"),
+	/// The scale went stale (stopped reporting) during the shot.
+	@SerialName("scaleStale")
+	ScaleStale("scaleStale"),
+	/// The settled weight fell more than [`STREAM_FORCE_G`] under the weight
+	/// at the stop: the cup moved, or the stream pressed on the scale.
+	@SerialName("cupMoved")
+	CupMoved("cupMoved"),
+	/// No stretch of the pour met the steady-window rules.
+	@SerialName("noSteadyWindow")
+	NoSteadyWindow("noSteadyWindow"),
+	/// A flow frame the window touches undershot its target.
+	@SerialName("offTarget")
+	OffTarget("offTarget"),
+	/// The window touches both flow and pressure frames (or a frame the
+	/// profile doesn't have).
+	@SerialName("mixedFrames")
+	MixedFrames("mixedFrames"),
+	/// `ideal / C_shot` fell outside the guard.
+	@SerialName("ratioOutsideGuard")
+	RatioOutsideGuard("ratioOutsideGuard"),
+	/// The multiplier the shot ran with isn't known.
+	@SerialName("multiplierUnknown")
+	MultiplierUnknown("multiplierUnknown"),
+	/// The core didn't see the whole shot as it ran: an estimated stop, an
+	/// unseen start, a mirror, a replay, or a profile it didn't hold.
+	@SerialName("notFullyRecorded")
+	NotFullyRecorded("notFullyRecorded"),
 }
 
 /// Generated type representing the anonymous struct variant `Edited` of the `GrindProvenance` Rust enum
