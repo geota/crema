@@ -90,7 +90,10 @@ pub fn resolve_yield_g(target: YieldTarget, dose_g: Option<f32>, fallback_g: f32
     match target {
         YieldTarget::Grams(g) => g,
         YieldTarget::Ratio(ratio) => match (usable(dose_g), usable(Some(ratio))) {
-            (Some(dose), Some(ratio)) => {
+            // A product that overflows (a corrupt 3e38 ratio) is no target:
+            // the profile's grams stand, so an `inf` never reaches a stored
+            // profile or shot (it serialises as null and breaks the parse).
+            (Some(dose), Some(ratio)) if (dose * ratio).is_finite() => {
                 let floor = crate::bounds::quick_control_bounds().override_yield_g.min;
                 ceil_tenth(dose * ratio).max(floor)
             }
@@ -247,6 +250,15 @@ mod tests {
                 "{ratio}"
             );
         }
+    }
+
+    #[test]
+    fn an_overflowing_ratio_product_takes_the_fallback() {
+        for ratio in [3e38_f32, f32::MAX] {
+            let got = resolve_yield_g(YieldTarget::Ratio(ratio), Some(18.0), 36.0);
+            assert_eq!(got, 36.0, "{ratio}");
+        }
+        assert!(resolve_yield_g(YieldTarget::Ratio(17.0), Some(15.0), 36.0).is_finite());
     }
 
     #[test]
