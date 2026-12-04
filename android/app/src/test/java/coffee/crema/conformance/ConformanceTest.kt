@@ -15,6 +15,8 @@ import coffee.crema.core.libraryArchiveImportJson
 import coffee.crema.core.profileLibraryViewJson
 import coffee.crema.core.rankForPickerJson
 import coffee.crema.core.holdsScreenJson
+import coffee.crema.core.pressPromptJson
+import coffee.crema.core.startPolicyJson
 import coffee.crema.core.quickSavePlanJson
 import coffee.crema.core.roasterListViewJson
 import coffee.crema.core.saveLoadPlanJson
@@ -61,6 +63,8 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "roaster_list_view" to ::roasterListViewJson,
     "list_sort_keys" to ::listSortKeysJson,
     "holds_screen" to ::holdsScreenJson,
+    "start_policy" to ::startPolicyJson,
+    "press_prompt" to ::pressPromptJson,
 )
 
 /**

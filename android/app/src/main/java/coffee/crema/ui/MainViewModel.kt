@@ -2759,14 +2759,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (loadProfile(match.id)) notifyUser("Loaded \u201c${match.name}\u201d on Brew")
     }
 
-    /** Start steaming. */
-    fun steam() = machine.execute(MachineCommand.StartSteam)
+    /** Start steaming — unless the machine starts it only from its group
+     *  head (#653): Brew draws the press prompt instead, and nothing is sent. */
+    fun steam() {
+        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartSteam)
+    }
 
-    /** Start hot water. */
-    fun hotWater() = machine.execute(MachineCommand.StartHotWater)
+    /** Start hot water (not on a group-head-only machine, #653). */
+    fun hotWater() {
+        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartHotWater)
+    }
 
-    /** Start a group-head flush / rinse. */
-    fun flush() = machine.execute(MachineCommand.StartFlush)
+    /** Start a group-head flush / rinse (not on a group-head-only machine, #653). */
+    fun flush() {
+        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartFlush)
+    }
+
+    /** The "Try again" on a steam / hot water / flush that never began (#653):
+     *  ask for the same flow again, through the same gate. */
+    fun retryFlow(seq: Long) {
+        val offer = _ui.value.flowRetryOffer?.takeIf { it.seq == seq } ?: return
+        consumeFlowRetryOffer(seq)
+        when (offer.state) {
+            coffee.crema.core.MachineState.Steam -> steam()
+            coffee.crema.core.MachineState.HotWater -> hotWater()
+            coffee.crema.core.MachineState.HotWaterRinse -> flush()
+            else -> Unit
+        }
+    }
+
+    /** The flow-retry snackbar was dismissed or timed out. */
+    fun consumeFlowRetryOffer(seq: Long) = _ui.update {
+        if (it.flowRetryOffer?.seq == seq) it.copy(flowRetryOffer = null) else it
+    }
 
     /**
      * Start an espresso shot the gated way (web parity): upload the active
@@ -2784,6 +2809,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * pre-shot flush (no settings store on Android yet) — both are later refinements.
      */
     fun startShot() {
+        // #653: a group-head-only machine shows the press prompt; nothing is sent.
+        if (!_ui.value.appMayStart) return
         // A new attempt replaces the last refusal (it sets a fresh one if
         // it's refused too).
         _ui.update { it.copy(shotStartError = null) }

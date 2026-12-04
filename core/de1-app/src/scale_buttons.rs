@@ -132,9 +132,9 @@ impl ButtonRefusal {
             Self::UploadingProfile => "Can’t start shot · Uploading profile…".to_owned(),
             Self::FirmwareUpdate => "Not during a firmware update".to_owned(),
             Self::Maintenance => "Can’t start shot · a cleaning cycle is running".to_owned(),
-            Self::GhcRequired => de1_domain::press_prompt(MachineState::Espresso)
-                .map(|p| p.message)
-                .unwrap_or_default(),
+            Self::GhcRequired => {
+                de1_domain::press_message(MachineState::Espresso).unwrap_or_default()
+            }
             Self::NoProfile => "Can’t start shot · no profile selected".to_owned(),
             Self::Start { refusal } => refusal.message(),
             Self::NotInRecipe => "Next step does nothing here".to_owned(),

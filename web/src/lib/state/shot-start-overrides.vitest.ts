@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Effect, Layer, ManagedRuntime } from 'effect';
 import type { CoreOutput } from '#lib/core/crema-core.js';
+import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 
 const IDLE = 2;
 
@@ -89,6 +90,7 @@ describe('the shot start uploads the dialled profile', () => {
 		getSettingsStore().set('stopOnWeight', false);
 		getSettingsStore().set('groupFlushBeforeShot', false);
 		internals.applyCoreOutput(await core.onNotification('De1MmrRead', modelReply(), performance.now()));
+		internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 		internals.de1.callbacks.onState('ready');
 		internals.applyCoreOutput(
 			await core.onNotification('De1State', new Uint8Array([IDLE, 0]), performance.now())
@@ -169,6 +171,7 @@ describe('the dial is part of the desired profile (F7, validation P2)', () => {
 		);
 		if (!profile) throw new Error('no suitable built-in profile');
 		internals.applyCoreOutput(await core.onNotification('De1MmrRead', modelReply(), performance.now()));
+		internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 		internals.de1.callbacks.onState('ready');
 		internals.applyCoreOutput(
 			await core.onNotification('De1State', new Uint8Array([IDLE, 0]), performance.now())

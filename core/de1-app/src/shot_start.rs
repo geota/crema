@@ -144,9 +144,9 @@ impl StartRefusal {
             }
             Self::FirmwareLocked => "Shot not started — a firmware update is running".to_owned(),
             Self::NotConnected => "Shot not started — the machine isn’t connected".to_owned(),
-            Self::PressOnGroupHead { .. } => de1_domain::press_prompt(MachineState::Espresso)
-                .map(|p| p.message)
-                .unwrap_or_default(),
+            Self::PressOnGroupHead { .. } => {
+                de1_domain::press_message(MachineState::Espresso).unwrap_or_default()
+            }
         }
     }
 }

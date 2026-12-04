@@ -550,6 +550,24 @@ internal class MachineSessionController(
             // machine's GHC — the distinction that hid geota/crema#56.
             if (event.content.phase == StartPhase.Requested) shotStartedByApp = true
         }
+        // #653: whether the app may start a flow (the Brew prompt reads it).
+        lane.on<Event.StartPolicyChanged> { event ->
+            updateUi { it.copy(startPolicy = event.content.policy) }
+            appendLog("Start policy: ${event.content.policy}")
+        }
+        // #653: the app's steam / water / flush never began — Try again.
+        lane.on<Event.FlowNotEntered> { event ->
+            appendLog("${event.content.state.string}: ${event.content.message}")
+            updateUi {
+                it.copy(
+                    flowRetryOffer = FlowRetryOffer(
+                        event.content.state,
+                        event.content.message,
+                        (it.flowRetryOffer?.seq ?: 0L) + 1,
+                    ),
+                )
+            }
+        }
         lane.on<Event.ShotStartEnded> { event ->
             updateUi { it.copy(shotStarting = false) }
             val end = event.content.end

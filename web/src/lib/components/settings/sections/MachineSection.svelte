@@ -41,7 +41,7 @@
 	import { getMachineReadout, type CremaApp, type UiSnapshot } from '#lib/state/index.js';
 	import { bleStateLabel, type De1State } from '#lib/ble/index.js';
 	import { hasRememberedDevice } from '#lib/ble/launch-reconnect.js';
-	import { MachineState, MmrRegister } from '#lib/core/crema-core.js';
+	import { MachineState, MmrRegister, StartPolicy } from '#lib/core/crema-core.js';
 	import { machineModelName, hasCupWarmer } from '#lib/wasm/de1_wasm.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { idleSleepChoices, idleSleepLabel } from '#lib/state/idle-sleep.js';
@@ -473,33 +473,36 @@
 	</StRow>
 	<!--
 		Group Head Controller (GHC) — READ-ONLY status. Whether a GHC gates
-		shot / steam / hot-water starts is decided by the machine's firmware and
-		reported via MMR `0x80381C` (GhcInfo); it is NOT app-writable. When a GHC
-		is "required" (de1app `ghc_required`, `vars.tcl:3476`: GhcInfo value not in
-		{0,1,2,4}) the firmware only starts from the group-head touch and ignores
-		tablet/app starts — a UL safety limit the app cannot override (verified
-		against de1app + reaprime; see register-audit AUDIT.md F2/F3). The old
-		write-toggle (MMR `0x803820`) was removed: that register is dead in de1app
-		and absent in reaprime, so writing it never changed the gate — the toggle
-		always snapped back.
+		shot / steam / hot-water / flush starts is decided by the machine's
+		firmware (MMR `0x80381C`, GhcInfo; NOT app-writable) and read by the
+		core's start policy (#653, de1app `ghc_required`): `GroupHeadOnly` means
+		the firmware only starts from the group-head buttons and ignores app
+		starts — a UL safety limit the app cannot override (register-audit
+		AUDIT.md F2/F3). `Unknown` is GhcInfo not read yet. The old write-toggle
+		(MMR `0x803820`) was removed: that register is dead in de1app and absent
+		in reaprime, so writing it never changed the gate.
 	-->
 	<StRow
 		title="Group head controller (GHC)"
 		needsConnection={!connected}
-		sub={!machine.ghcPresent
-			? 'No group head controller is fitted to this machine.'
-			: machine.ghcRequired
-				? "Shots must be started at the group head — Crema can't start them remotely (a UL safety limit, set by the firmware)."
-				: 'A group head controller is fitted. Crema can still start shots directly.'}
+		sub={machine.startPolicy === StartPolicy.Unknown
+			? 'Reading the group head controller… Crema starts nothing until it knows.'
+			: machine.startPolicy === StartPolicy.GroupHeadOnly
+				? "Shots, steam, water and flush start at the group head — Crema can't start them remotely (a UL safety limit, set by the firmware)."
+				: machine.ghcPresent
+					? 'A group head controller is fitted. Crema can still start shots directly.'
+					: 'No group head controller is fitted to this machine.'}
 	>
 		{#snippet control()}
 			<StStatusDot
-				ok={machine.ghcPresent}
-				label={machine.ghcPresent
-					? machine.ghcRequired
+				ok={machine.startPolicy !== StartPolicy.Unknown && machine.ghcPresent}
+				label={machine.startPolicy === StartPolicy.Unknown
+					? 'Not read'
+					: machine.startPolicy === StartPolicy.GroupHeadOnly
 						? 'Required'
-						: 'Installed'
-					: 'Not installed'}
+						: machine.ghcPresent
+							? 'Installed'
+							: 'Not installed'}
 			/>
 		{/snippet}
 	</StRow>

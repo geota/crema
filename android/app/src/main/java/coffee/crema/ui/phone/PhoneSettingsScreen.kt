@@ -67,8 +67,7 @@ import coffee.crema.ui.screens.descaleRow
 import coffee.crema.ui.screens.filterRow
 import coffee.crema.ui.screens.cupWarmerTempValue
 import coffee.crema.ui.screens.flowMultiplierValue
-import coffee.crema.ui.screens.ghcPresent
-import coffee.crema.ui.screens.ghcRequired
+import coffee.crema.ui.screens.ghcStatus
 import coffee.crema.ui.screens.STOLEN_SERIAL_NOTICE
 import coffee.crema.ui.screens.hasCupWarmerPlate
 import coffee.crema.ui.screens.firmwareLabel
@@ -404,12 +403,7 @@ private fun MachineSection(
             }
         }
         // GHC status is READ-ONLY (machine-owned GhcInfo 0x80381C; audit F2/F3).
-        val ghcInstalled = ghcPresent(ui.de1MachineInfo) == true
-        val ghcReq = ghcRequired(ui.de1MachineInfo) == true
-        val ghcLabel = if (!ghcInstalled) "Not installed" else if (ghcReq) "Required" else "Installed"
-        val ghcSub = if (!ghcInstalled) "No group head controller is fitted to this machine."
-            else if (ghcReq) "Shots must be started at the group head — Crema can't start them remotely (a UL safety limit, set by the firmware)."
-            else "A group head controller is fitted. Crema can still start shots directly."
+        val (ghcLabel, ghcSub) = ghcStatus(ui)
         CremaSettingsRow("Group Head Controller (GHC)", ghcSub, last = true, needsConnection = !connected) {
             CremaMonoReadout(ghcLabel, strong = true)
         }

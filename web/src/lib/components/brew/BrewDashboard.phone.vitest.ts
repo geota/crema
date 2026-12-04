@@ -6,7 +6,7 @@
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import { MachineState } from '#lib/core/crema-core.js';
+import { MachineState, StartPolicy } from '#lib/core/crema-core.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
 import type { CremaApp, UiSnapshot } from '#lib/state/index.js';
@@ -32,7 +32,7 @@ describe('BrewDashboard at phone width', () => {
 	});
 
 	async function render(patch: Partial<UiSnapshot> = {}, withApp = true) {
-		const ui = { ...getCremaUiState().current, ...patch } as UiSnapshot;
+		const ui = { ...getCremaUiState().current, startPolicy: StartPolicy.AppStart, ...patch } as UiSnapshot;
 		const requestMachineState = vi.fn();
 		const startShot = vi.fn();
 		const stopShot = vi.fn();

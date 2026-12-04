@@ -55,7 +55,7 @@ class BrewManualScreenTest {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
-        VmHarness.idle()
+        VmHarness.appStart(vm)
         return vm
     }
 

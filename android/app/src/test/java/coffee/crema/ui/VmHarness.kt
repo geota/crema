@@ -279,6 +279,17 @@ internal object VmHarness {
      *  on the core lane would. */
     fun applyCoreOutput(vm: MainViewModel, raw: String) = coreLane(vm).applyJson(raw)
 
+    /** The VM's core reads `GhcInfo` 0 (no GHC): the machine takes app starts
+     *  (the start policy, #653), and the UI state says so. Without it the
+     *  policy is `Unknown`, which fails closed: Brew shows the press prompt
+     *  and the core refuses every start. */
+    fun appStart(vm: MainViewModel) {
+        val reply = ByteArray(20).also { it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x1C }
+        deliverCoreOutput(vm, bridge(vm).onNotification(coffee.crema.core.NotificationSource.DE1_MMR_READ, reply, 0uL))
+        drainCoreLane(vm)
+        idle()
+    }
+
     /** Wait for every task already queued on the VM's single-threaded core
      *  lane (it runs FIFO, so a no-op queued now runs after them). */
     fun drainCoreLane(vm: MainViewModel) {

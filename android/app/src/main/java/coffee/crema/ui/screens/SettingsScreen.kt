@@ -297,12 +297,7 @@ fun SettingsScreen(
                             // (GhcInfo 0x80381C), not app-writable. The old write-toggle
                             // wrote the dead GhcMode 0x803820 and always snapped back
                             // (audit F2/F3, verified vs de1app + reaprime).
-                            val ghcInstalled = ghcPresent(ui.de1MachineInfo) == true
-                            val ghcReq = ghcRequired(ui.de1MachineInfo) == true
-                            val ghcLabel = if (!ghcInstalled) "Not installed" else if (ghcReq) "Required" else "Installed"
-                            val ghcSub = if (!ghcInstalled) "No group head controller is fitted to this machine."
-                                else if (ghcReq) "Shots must be started at the group head — Crema can't start them remotely (a UL safety limit, set by the firmware)."
-                                else "A group head controller is fitted. Crema can still start shots directly."
+                            val (ghcLabel, ghcSub) = ghcStatus(ui)
                             CremaSettingsRow("Group Head Controller (GHC)", ghcSub, last = true, needsConnection = !connected) {
                                 CremaMonoReadout(ghcLabel, color = MaterialTheme.colorScheme.onSurface)
                             }
@@ -2083,8 +2078,19 @@ internal fun flowMultiplierValue(info: Map<MmrRegister, UInt>): Double? =
 internal fun ghcPresent(info: Map<MmrRegister, UInt>): Boolean? =
     info[MmrRegister.GhcInfo]?.let { it.toInt() != 0 }
 
-/** Whether the firmware enforces start-from-the-group-head and ignores tablet/app
- *  starts (UL safety — the app cannot override it). Mirrors de1app `ghc_required`
- *  (vars.tcl:3476): any GhcInfo value NOT in {0,1,2,4}. Null when unread. */
-internal fun ghcRequired(info: Map<MmrRegister, UInt>): Boolean? =
-    info[MmrRegister.GhcInfo]?.let { v -> v.toInt().let { it != 0 && it != 1 && it != 2 && it != 4 } }
+/** The Settings GHC row's (label, sub-line): whether the app may start flows
+ *  is the core's start policy (#653, `MainUiState.startPolicy`); "fitted" is
+ *  [ghcPresent]. `GroupHeadOnly`: the firmware ignores app starts (UL safety —
+ *  the app cannot override it). `Unknown`: GhcInfo not read yet. */
+internal fun ghcStatus(ui: coffee.crema.ui.MainUiState): Pair<String, String> {
+    val installed = ghcPresent(ui.de1MachineInfo) == true
+    return when (ui.startPolicy) {
+        coffee.crema.core.StartPolicy.Unknown ->
+            "Not read" to "Reading the group head controller… Crema starts nothing until it knows."
+        coffee.crema.core.StartPolicy.GroupHeadOnly ->
+            "Required" to "Shots, steam, water and flush start at the group head — Crema can't start them remotely (a UL safety limit, set by the firmware)."
+        coffee.crema.core.StartPolicy.AppStart ->
+            if (installed) "Installed" to "A group head controller is fitted. Crema can still start shots directly."
+            else "Not installed" to "No group head controller is fitted to this machine."
+    }
+}

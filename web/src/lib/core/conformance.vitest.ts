@@ -32,10 +32,12 @@ import {
 	libraryArchiveImportJson,
 	holdsScreenJson,
 	listSortKeysJson,
+	pressPromptJson,
 	profileLoadVerdictJson,
 	quickSavePlanJson,
 	roasterListViewJson,
-	saveLoadPlanJson
+	saveLoadPlanJson,
+	startPolicyJson
 } from '#lib/wasm/de1_wasm.js';
 
 type Bridge = (inputJson: string) => string;
@@ -52,6 +54,8 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	imported_shot_plan: importedShotPlanJson,
 	archive_photo_binds: archivePhotoBindsJson,
 	holds_screen: holdsScreenJson,
+	start_policy: startPolicyJson,
+	press_prompt: pressPromptJson,
 	bean_list_view: beanListViewJson,
 	roaster_list_view: roasterListViewJson,
 	list_sort_keys: listSortKeysJson,

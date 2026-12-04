@@ -908,6 +908,11 @@ export class CremaApp {
 			if (event.type === 'MachineRequestRefused') {
 				toast.error(machineRequestRefusalText(event.content.state, event.content.reason));
 			}
+			if (event.type === 'FlowNotEntered') {
+				// #653: the app's steam / water / flush never began.
+				const state = event.content.state;
+				toast.action(event.content.message, 'Try again', () => void this.requestMachineState(state), 8000);
+			}
 			if (event.type === 'StopNotHonoured') {
 				// The machine ignores Crema's stop: the user must press it.
 				toast.error(event.content.message, 15_000);
@@ -2846,6 +2851,11 @@ export class CremaApp {
 				case 'ScaleRequired':
 					toast.action('Connect the scale to start the shot', 'Connect', () => void this.connectScale());
 					throw new ScaleRequiredError();
+				case 'PressOnGroupHead':
+					// #653: Brew draws the prompt instead of Start; a tap that
+					// raced the policy hears the same words.
+					toast.info(message);
+					return;
 				default:
 					throw new ProfileSyncFailedError(message);
 			}

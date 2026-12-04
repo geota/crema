@@ -970,7 +970,8 @@ pub fn start_policy_json(input_json: &str) -> Result<String, String> {
 }
 
 /// What to show instead of Start on a group-head-only machine (#653): a
-/// `PressPromptInput` JSON (`{"state": "Steam"}`) in, a JSON `PressPrompt`
+/// `PressPromptInput` JSON (`{"state": "Steam", "machineState", "substate"}`)
+/// in, a JSON `PressPrompt`
 /// (or `null` for a state the app doesn't start) out. See
 /// `de1_domain::press_prompt`.
 ///

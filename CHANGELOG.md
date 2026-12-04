@@ -58,6 +58,17 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Machines that start only from the group head** — on a DE1 whose group
+  head controller is required (it ignores app starts by design), Brew no
+  longer offers Coffee, Steam, Water and Flush: it shows "Press **Espresso**
+  on the group head" (and Steam, Water, Flush) where Start was, pulsing when a
+  press will work and saying why not while the machine heats or sleeps. Crema
+  sends no start there, a scale button doesn't either, and the post-steam
+  purge is skipped. Until the machine's group head setting is read on
+  connect, Brew shows the prompt too. Stop always works, and shots started at
+  the group head are followed as before. An app steam, hot water or flush the
+  machine doesn't begin within 5 s now says "Didn't start · press it on the
+  machine", with Try again. Android and web.
 - **Visualizer "Auto-sync" is gone from the web** — the switch under
   Settings › Visualizer › Sync turned nothing off: background pushes follow
   each list's sync direction, as on Android. Set a direction to Pull or Off to

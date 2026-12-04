@@ -479,7 +479,8 @@ pub use shot_merge::{
 pub use shot_summary::{ShotSummary, Spark, decode_spark, shot_summary, shot_summary_json};
 pub use start_policy::{
     FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, StartPolicy, StartPolicyInput,
-    group_head_button, press_prompt, press_prompt_json, start_policy, start_policy_json,
+    group_head_button, press_blocker, press_message, press_prompt, press_prompt_json, start_policy,
+    start_policy_json,
 };
 pub use steam::{
     MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,

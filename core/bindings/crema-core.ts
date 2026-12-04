@@ -5847,7 +5847,8 @@ export interface PreinfusionDial {
 
 /**
  * What the app shows instead of Start on a machine that starts `state` only
- * from its group head: the button to press, and the sentence.
+ * from its group head: the button to press, the sentence, and whether a
+ * press would work now.
  */
 export interface PressPrompt {
 	/**
@@ -5857,12 +5858,100 @@ export interface PressPrompt {
 	button: string;
 	/** The whole sentence: "Press Espresso on the group head". */
 	message: string;
+	/**
+	 * A press would work now (the machine reports Idle and ready): the
+	 * prompt pulses. Otherwise it is static and shows [`Self::reason`].
+	 */
+	live: boolean;
+	/** Why a press won't work yet ("Heating", "Asleep", …), when not `live`. */
+	reason?: string;
+}
+
+/**
+ * DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
+ * `0..=20` are operational substates, `200..=217` are error codes.
+ */
+export enum SubState {
+	Ready = "Ready",
+	Heating = "Heating",
+	FinalHeating = "FinalHeating",
+	Stabilising = "Stabilising",
+	Preinfusion = "Preinfusion",
+	Pouring = "Pouring",
+	Ending = "Ending",
+	Steaming = "Steaming",
+	DescaleInit = "DescaleInit",
+	DescaleFillGroup = "DescaleFillGroup",
+	DescaleReturn = "DescaleReturn",
+	DescaleGroup = "DescaleGroup",
+	DescaleSteam = "DescaleSteam",
+	CleanInit = "CleanInit",
+	CleanFillGroup = "CleanFillGroup",
+	CleanSoak = "CleanSoak",
+	CleanGroup = "CleanGroup",
+	/**
+	 * The refill kit gave up on a refill (de1app's "Have we given up on a
+	 * refill?"): the tank still needs water. Not the `Refill` machine
+	 * state, which shares the value `0x11`. Earlier builds called this
+	 * `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
+	 */
+	RefillStopped = "RefillStopped",
+	PausedSteam = "PausedSteam",
+	UserNotPresent = "UserNotPresent",
+	Puffing = "Puffing",
+	/** Died with a NaN. */
+	ErrorNaN = "ErrorNaN",
+	/** Died with an infinity. */
+	ErrorInf = "ErrorInf",
+	/** Generic firmware error. */
+	ErrorGeneric = "ErrorGeneric",
+	/** Accelerometer not responding or unlocked. */
+	ErrorAcc = "ErrorAcc",
+	/** Temperature sensor error. */
+	ErrorTSensor = "ErrorTSensor",
+	/** Pressure sensor error. */
+	ErrorPSensor = "ErrorPSensor",
+	/** Water-level sensor error. */
+	ErrorWLevel = "ErrorWLevel",
+	/** DIP switches forced an error state. */
+	ErrorDip = "ErrorDip",
+	/** An assertion failed. */
+	ErrorAssertion = "ErrorAssertion",
+	/** An unsafe value was assigned. */
+	ErrorUnsafe = "ErrorUnsafe",
+	/** An invalid parameter was supplied. */
+	ErrorInvalidParm = "ErrorInvalidParm",
+	/** External flash access error. */
+	ErrorFlash = "ErrorFlash",
+	/** Out of memory. */
+	ErrorOom = "ErrorOom",
+	/** A realtime deadline was missed. */
+	ErrorDeadline = "ErrorDeadline",
+	/** Current out of bounds (too high). */
+	ErrorHiCurrent = "ErrorHiCurrent",
+	/** Not enough current. */
+	ErrorLoCurrent = "ErrorLoCurrent",
+	/** Boot pressure test failed (no water?). */
+	ErrorBootFill = "ErrorBootFill",
+	/** Front power switch is off. */
+	ErrorNoAc = "ErrorNoAc",
+	/**
+	 * A byte this build doesn't know, from [`StateInfo::parse`]. The
+	 * discriminant is outside the firmware's ranges and is never a decoded
+	 * value: [`TryFrom`] still rejects unknown bytes for strict callers. It
+	 * sits below `200` so it never reads as an error.
+	 */
+	Unknown = "Unknown",
 }
 
 /** [`press_prompt`]'s input. */
 export interface PressPromptInput {
 	/** The flow the app would start. */
 	state: MachineState;
+	/** The machine's state, `null` before it first reports. */
+	machineState?: MachineState;
+	/** The machine's substate, `null` before it first reports. */
+	substate?: SubState;
 }
 
 /** One filter chip. */
@@ -9638,83 +9727,6 @@ export enum StopReason {
 	 * `stop_by_scale_button`; the shells show it on the live Last shot card.
 	 */
 	ScaleButton = "ScaleButton",
-}
-
-/**
- * DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
- * `0..=20` are operational substates, `200..=217` are error codes.
- */
-export enum SubState {
-	Ready = "Ready",
-	Heating = "Heating",
-	FinalHeating = "FinalHeating",
-	Stabilising = "Stabilising",
-	Preinfusion = "Preinfusion",
-	Pouring = "Pouring",
-	Ending = "Ending",
-	Steaming = "Steaming",
-	DescaleInit = "DescaleInit",
-	DescaleFillGroup = "DescaleFillGroup",
-	DescaleReturn = "DescaleReturn",
-	DescaleGroup = "DescaleGroup",
-	DescaleSteam = "DescaleSteam",
-	CleanInit = "CleanInit",
-	CleanFillGroup = "CleanFillGroup",
-	CleanSoak = "CleanSoak",
-	CleanGroup = "CleanGroup",
-	/**
-	 * The refill kit gave up on a refill (de1app's "Have we given up on a
-	 * refill?"): the tank still needs water. Not the `Refill` machine
-	 * state, which shares the value `0x11`. Earlier builds called this
-	 * `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
-	 */
-	RefillStopped = "RefillStopped",
-	PausedSteam = "PausedSteam",
-	UserNotPresent = "UserNotPresent",
-	Puffing = "Puffing",
-	/** Died with a NaN. */
-	ErrorNaN = "ErrorNaN",
-	/** Died with an infinity. */
-	ErrorInf = "ErrorInf",
-	/** Generic firmware error. */
-	ErrorGeneric = "ErrorGeneric",
-	/** Accelerometer not responding or unlocked. */
-	ErrorAcc = "ErrorAcc",
-	/** Temperature sensor error. */
-	ErrorTSensor = "ErrorTSensor",
-	/** Pressure sensor error. */
-	ErrorPSensor = "ErrorPSensor",
-	/** Water-level sensor error. */
-	ErrorWLevel = "ErrorWLevel",
-	/** DIP switches forced an error state. */
-	ErrorDip = "ErrorDip",
-	/** An assertion failed. */
-	ErrorAssertion = "ErrorAssertion",
-	/** An unsafe value was assigned. */
-	ErrorUnsafe = "ErrorUnsafe",
-	/** An invalid parameter was supplied. */
-	ErrorInvalidParm = "ErrorInvalidParm",
-	/** External flash access error. */
-	ErrorFlash = "ErrorFlash",
-	/** Out of memory. */
-	ErrorOom = "ErrorOom",
-	/** A realtime deadline was missed. */
-	ErrorDeadline = "ErrorDeadline",
-	/** Current out of bounds (too high). */
-	ErrorHiCurrent = "ErrorHiCurrent",
-	/** Not enough current. */
-	ErrorLoCurrent = "ErrorLoCurrent",
-	/** Boot pressure test failed (no water?). */
-	ErrorBootFill = "ErrorBootFill",
-	/** Front power switch is off. */
-	ErrorNoAc = "ErrorNoAc",
-	/**
-	 * A byte this build doesn't know, from [`StateInfo::parse`]. The
-	 * discriminant is outside the firmware's ranges and is never a decoded
-	 * value: [`TryFrom`] still rejects unknown bytes for strict callers. It
-	 * sits below `200` so it never reads as an error.
-	 */
-	Unknown = "Unknown",
 }
 
 /** What a failed cloud call means. */

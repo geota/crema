@@ -18,7 +18,7 @@
 //! gated: the app may always stop a flow. Maintenance cycles keep their own
 //! "GHC fitted" rule ([`crate::cold_maintenance`]).
 
-use de1_protocol::state::MachineState;
+use de1_protocol::state::{MachineState, SubState};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
@@ -76,7 +76,8 @@ pub fn start_policy_json(input_json: &str) -> Result<String, String> {
 }
 
 /// What the app shows instead of Start on a machine that starts `state` only
-/// from its group head: the button to press, and the sentence.
+/// from its group head: the button to press, the sentence, and whether a
+/// press would work now.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PressPrompt {
@@ -85,6 +86,11 @@ pub struct PressPrompt {
     pub button: String,
     /// The whole sentence: "Press Espresso on the group head".
     pub message: String,
+    /// A press would work now (the machine reports Idle and ready): the
+    /// prompt pulses. Otherwise it is static and shows [`Self::reason`].
+    pub live: bool,
+    /// Why a press won't work yet ("Heating", "Asleep", …), when not `live`.
+    pub reason: Option<String>,
 }
 
 /// The group-head button that starts `state`, or `None` for a state the app
@@ -100,13 +106,48 @@ pub const fn group_head_button(state: MachineState) -> Option<&'static str> {
     }
 }
 
-/// The press prompt for `state` — "Press Steam on the group head" — or `None`
-/// for a state that isn't an app-started flow.
+/// "Press Steam on the group head" for an app-started flow, else `None`.
 #[must_use]
-pub fn press_prompt(state: MachineState) -> Option<PressPrompt> {
-    group_head_button(state).map(|button| PressPrompt {
+pub fn press_message(state: MachineState) -> Option<String> {
+    group_head_button(state).map(|button| format!("Press {button} on the group head"))
+}
+
+/// Why a group-head press won't start a flow now, or `None` when it will:
+/// the machine must report Idle and ready.
+#[must_use]
+pub const fn press_blocker(
+    machine_state: Option<MachineState>,
+    substate: Option<SubState>,
+) -> Option<&'static str> {
+    match (machine_state, substate) {
+        (None, _) => Some("Not connected"),
+        (Some(MachineState::Idle), Some(SubState::Ready)) => None,
+        (
+            Some(MachineState::Idle),
+            Some(SubState::Heating | SubState::FinalHeating | SubState::Stabilising),
+        ) => Some("Heating"),
+        (Some(MachineState::Idle), _) => Some("Not ready"),
+        (Some(MachineState::Sleep | MachineState::GoingToSleep), _) => Some("Asleep"),
+        (Some(MachineState::Refill), _) => Some("Refilling"),
+        (Some(_), _) => Some("Busy"),
+    }
+}
+
+/// The press prompt for starting `state` with the machine as it reports now —
+/// or `None` for a state that isn't an app-started flow.
+#[must_use]
+pub fn press_prompt(
+    state: MachineState,
+    machine_state: Option<MachineState>,
+    substate: Option<SubState>,
+) -> Option<PressPrompt> {
+    let button = group_head_button(state)?;
+    let reason = press_blocker(machine_state, substate);
+    Some(PressPrompt {
         button: button.to_owned(),
         message: format!("Press {button} on the group head"),
+        live: reason.is_none(),
+        reason: reason.map(str::to_owned),
     })
 }
 
@@ -117,6 +158,10 @@ pub fn press_prompt(state: MachineState) -> Option<PressPrompt> {
 pub struct PressPromptInput {
     /// The flow the app would start.
     pub state: MachineState,
+    /// The machine's state, `null` before it first reports.
+    pub machine_state: Option<MachineState>,
+    /// The machine's substate, `null` before it first reports.
+    pub substate: Option<SubState>,
 }
 
 /// JSON-bridged [`press_prompt`]: a [`PressPromptInput`] JSON in, a JSON
@@ -126,7 +171,12 @@ pub struct PressPromptInput {
 /// The JSON parse error string on a malformed `input_json`.
 pub fn press_prompt_json(input_json: &str) -> Result<String, String> {
     let input: PressPromptInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-    serde_json::to_string(&press_prompt(input.state)).map_err(|e| e.to_string())
+    serde_json::to_string(&press_prompt(
+        input.state,
+        input.machine_state,
+        input.substate,
+    ))
+    .map_err(|e| e.to_string())
 }
 
 /// What a shell shows when the app asked for steam, hot water or a flush and
@@ -175,35 +225,26 @@ mod tests {
 
     #[test]
     fn press_prompts_name_the_group_head_button() {
-        let prompt = |s| press_prompt(s).map(|p| (p.button, p.message));
-        assert_eq!(
-            prompt(MachineState::Espresso),
-            Some((
-                "Espresso".to_owned(),
-                "Press Espresso on the group head".to_owned()
-            ))
-        );
-        assert_eq!(
-            prompt(MachineState::Steam),
-            Some((
-                "Steam".to_owned(),
-                "Press Steam on the group head".to_owned()
-            ))
-        );
-        assert_eq!(
-            prompt(MachineState::HotWater),
-            Some((
-                "Water".to_owned(),
-                "Press Water on the group head".to_owned()
-            ))
-        );
-        assert_eq!(
-            prompt(MachineState::HotWaterRinse),
-            Some((
-                "Flush".to_owned(),
-                "Press Flush on the group head".to_owned()
-            ))
-        );
+        let ready = |s| press_prompt(s, Some(MachineState::Idle), Some(SubState::Ready));
+        for (state, button) in [
+            (MachineState::Espresso, "Espresso"),
+            (MachineState::Steam, "Steam"),
+            (MachineState::HotWater, "Water"),
+            (MachineState::HotWaterRinse, "Flush"),
+        ] {
+            let message = format!("Press {button} on the group head");
+            assert_eq!(
+                ready(state),
+                Some(PressPrompt {
+                    button: button.to_owned(),
+                    message: message.clone(),
+                    live: true,
+                    reason: None,
+                }),
+                "{state:?}"
+            );
+            assert_eq!(press_message(state), Some(message));
+        }
         for s in [
             MachineState::Idle,
             MachineState::Sleep,
@@ -211,7 +252,36 @@ mod tests {
             MachineState::Clean,
             MachineState::SteamRinse,
         ] {
-            assert_eq!(press_prompt(s), None, "{s:?}");
+            assert_eq!(ready(s), None, "{s:?}");
+            assert_eq!(press_message(s), None, "{s:?}");
+        }
+    }
+
+    /// The prompt pulses only when a press will work: Idle and ready.
+    /// Otherwise it says why not.
+    #[test]
+    fn the_prompt_is_live_only_when_idle_and_ready() {
+        use MachineState as M;
+        use SubState as S;
+        let cases = [
+            (Some(M::Idle), Some(S::Ready), None),
+            (Some(M::Idle), Some(S::Heating), Some("Heating")),
+            (Some(M::Idle), Some(S::FinalHeating), Some("Heating")),
+            (Some(M::Idle), Some(S::Stabilising), Some("Heating")),
+            (Some(M::Idle), Some(S::RefillStopped), Some("Not ready")),
+            (Some(M::Idle), None, Some("Not ready")),
+            (Some(M::Sleep), Some(S::Ready), Some("Asleep")),
+            (Some(M::GoingToSleep), Some(S::Ready), Some("Asleep")),
+            (Some(M::Refill), Some(S::Ready), Some("Refilling")),
+            (Some(M::Steam), Some(S::Steaming), Some("Busy")),
+            (Some(M::Espresso), Some(S::Pouring), Some("Busy")),
+            (None, None, Some("Not connected")),
+        ];
+        for (machine, sub, reason) in cases {
+            let p = press_prompt(MachineState::Steam, machine, sub).unwrap();
+            assert_eq!(p.reason.as_deref(), reason, "{machine:?} {sub:?}");
+            assert_eq!(p.live, reason.is_none(), "{machine:?} {sub:?}");
+            assert_eq!(p.message, "Press Steam on the group head");
         }
     }
 
@@ -233,10 +303,14 @@ mod tests {
         assert!(start_policy_json(r#"{"ghc":0}"#).is_err());
         assert!(start_policy_json(r#"{"ghcInfo":-1}"#).is_err());
         assert_eq!(
-            press_prompt_json(r#"{"state":"HotWater"}"#).unwrap(),
-            r#"{"button":"Water","message":"Press Water on the group head"}"#
+            press_prompt_json(r#"{"state":"HotWater","machineState":"Idle","substate":"Ready"}"#)
+                .unwrap(),
+            r#"{"button":"Water","message":"Press Water on the group head","live":true,"reason":null}"#
         );
-        assert_eq!(press_prompt_json(r#"{"state":"Idle"}"#).unwrap(), "null");
+        assert_eq!(
+            press_prompt_json(r#"{"state":"Idle","machineState":null,"substate":null}"#).unwrap(),
+            "null"
+        );
         assert!(press_prompt_json("{}").is_err());
     }
 }

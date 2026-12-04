@@ -375,6 +375,19 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // A steam / hot water / flush the machine never began (#653):
+                // "Try again" asks for it again.
+                LaunchedEffect(ui.flowRetryOffer) {
+                    val offer = ui.flowRetryOffer ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showActionMessage(
+                            offer.message,
+                            "Try again",
+                            onAction = { viewModel.retryFlow(offer.seq) },
+                            onDrop = { viewModel.consumeFlowRetryOffer(offer.seq) },
+                        )
+                    }
+                }
                 // A saved profile that wasn't loaded (a library save, or one a
                 // shot held back; #646, #611): "Load now" asks the core's verdict.
                 LaunchedEffect(ui.loadNowOffer) {

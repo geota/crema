@@ -35,7 +35,7 @@ import type {
 } from '#lib/core/crema-core.js';
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import type { GrinderProblem } from '#lib/ble/grinder.js';
-import { ButtonAction, StopReason, SubState } from '#lib/core/crema-core.js';
+import { ButtonAction, StartPolicy, StopReason, SubState } from '#lib/core/crema-core.js';
 import { buttonActionLogLine } from '#lib/scale/button-actions.js';
 import { MaintenanceFailure, ScaleLinkDeadReason, ScaleTimerStage } from '#lib/core/crema-core.js';
 import type { De1State, De1Diagnostics } from '#lib/ble/de1.js';
@@ -424,6 +424,14 @@ export interface UiSnapshot {
 	 * Set by `CremaApp.startShot`'s start sequence.
 	 */
 	readonly shotStarting: boolean;
+	/**
+	 * Whether the app may start a flow on this DE1 (#653), as the core
+	 * reports it (`StartPolicyChanged`, on each GhcInfo read and on a reset).
+	 * Anything but `AppStart` — `Unknown` before the read included — draws
+	 * "Press … on the group head" where Start was; the core refuses the start
+	 * anyway.
+	 */
+	readonly startPolicy: StartPolicy;
 
 	// ---- DE1 diagnostics — READ side of doc 11 (R1, R3, R5) --------------
 	//
@@ -758,6 +766,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	loadedProfileShape: null,
 	profileUploadProgress: null,
 	shotStarting: false,
+	startPolicy: StartPolicy.Unknown,
 	de1MachineInfo: {},
 	de1Calibration: EMPTY_DE1_CALIBRATION,
 	de1ShotSettings: null,
@@ -1716,6 +1725,19 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'ShotStartProgress':
 		case 'ShotStartEnded':
 			return snapshot;
+		// #653: whether the app may start a flow — the Brew prompt reads it.
+		case 'StartPolicyChanged':
+			return { ...snapshot, startPolicy: event.content.policy };
+		// #653: the app's steam / water / flush never began — the app tells
+		// the user (with Try again); the log keeps it.
+		case 'FlowNotEntered':
+			return {
+				...snapshot,
+				eventLog: appendLog(
+					snapshot.eventLog,
+					`${event.content.state}: ${event.content.message}`
+				)
+			};
 		case 'StartNotice':
 			return {
 				...snapshot,

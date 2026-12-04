@@ -62,6 +62,7 @@ class DialInVmTest {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.appStart(vm)
         return vm to target
     }
 
