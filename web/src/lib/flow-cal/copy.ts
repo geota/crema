@@ -5,13 +5,22 @@
  * may hold `{name:ID}` and `{date:MS}`; {@link fill} puts those in.
  */
 
-/** Fill a core text's `{name:ID}` and `{date:MS}` placeholders. */
+/**
+ * Fill a core text's `{name:ID}` and `{date:MS}` placeholders in one pass, so
+ * a filled-in name (an imported profile's title) is never read as a
+ * placeholder again. A malformed date keeps its raw token; nothing throws.
+ */
 export function fill(text: string, nameOf: (id: string) => string): string {
-	return text
-		.replace(/\{name:([^}]*)\}/g, (_m, id: string) => nameOf(id))
-		.replace(/\{date:(\d+)\}/g, (_m, ms: string) =>
-			new Date(Number(ms)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-		);
+	return text.replace(/\{(name|date):([^}]*)\}/g, (token, kind: string, arg: string) => {
+		if (kind === 'name') return nameOf(arg);
+		if (!/^\d+$/.test(arg)) return token;
+		const ms = Number(arg);
+		if (!Number.isFinite(ms)) return token;
+		const day = new Date(ms);
+		return Number.isNaN(day.getTime())
+			? token
+			: day.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+	});
 }
 
 /** Thousandths as `×1.12` for a number the shell shows by itself (a value,

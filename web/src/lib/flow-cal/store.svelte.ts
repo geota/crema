@@ -100,7 +100,7 @@ export class FlowCalStore {
 	}
 
 	private name(profileId: string): string {
-		return this.host?.nameOf(profileId) ?? 'This profile';
+		return this.host?.nameOf(profileId) ?? 'a profile';
 	}
 
 	/** A core text with its names and dates filled in. */
