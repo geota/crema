@@ -88,6 +88,7 @@ pub mod crema_profile;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
+pub mod deleted_shots;
 pub mod dial_in;
 pub mod duration;
 pub mod effective_profile;
@@ -324,6 +325,10 @@ pub use decent_wire::{
     decent_login_token, decent_login_token_json, decent_machines, decent_machines_json,
     decent_shot_view_url, decent_upload_reply, decent_upload_reply_json, extract_decent_id,
     parse_decent_machines,
+};
+pub use deleted_shots::{
+    DELETED_SHOTS_CAP, DeletedShot, DeletingShot, RecordDeletedInput, record_deleted_shots,
+    record_deleted_shots_json,
 };
 pub use dial_in::{
     DialInContext, DialInPlan, DialInProfile, DialInShot, DialInTarget, dial_in_from_shot,

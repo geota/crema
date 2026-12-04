@@ -28,6 +28,7 @@ import {
 } from './archive-import';
 import type { HistoryReads, Query } from '#lib/history/reads.svelte.js';
 import type { P3Rows } from '#lib/history/p3-rows.js';
+import { DELETED_SHOTS_KEY, recordDeletedShots } from '#lib/history/deleted-shots.js';
 
 beforeAll(async () => {
 	await initTestWasm();
@@ -204,6 +205,20 @@ describe('what is already here', () => {
 		gone.deletedAt = 1_796_000_000_000; // deleting keeps the row as a tombstone
 		expect(await shell.import([zip])).toMatchObject({ shots: 0 });
 		expect(shell.history.filter((r) => r.deletedAt == null)).toHaveLength(1);
+	});
+
+	it('a shot removed outright stays deleted: the ledger keeps its key (#723)', async () => {
+		localStorage.removeItem(DELETED_SHOTS_KEY);
+		const shell = new Shell();
+		const zip = file(await bcZip(), 'crema-to-beanconqueror.zip');
+		await shell.import([zip]);
+		const gone = shell.history.shift()!; // never uploaded: no row is left
+		recordDeletedShots([{ completedAt: gone.completedAt, beanName: gone.bean?.name ?? undefined }]);
+		expect(await shell.import([zip])).toMatchObject({ shots: 0 });
+		expect(shell.history).toHaveLength(1);
+		// Without the ledger it would come back.
+		localStorage.removeItem(DELETED_SHOTS_KEY);
+		expect(await shell.import([zip])).toMatchObject({ shots: 1 });
 	});
 
 	it('a bag edited between the preview and the confirm keeps the edit', async () => {

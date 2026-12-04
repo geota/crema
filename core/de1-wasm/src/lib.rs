@@ -994,6 +994,16 @@ pub fn rank_for_picker_json(input_json: &str) -> Result<String, String> {
     de1_domain::rank_for_picker_json(input_json)
 }
 
+/// The deleted-shots ledger after a delete (#723): a `RecordDeletedInput` JSON
+/// in, the ledger JSON out. See `de1_domain::record_deleted_shots`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = recordDeletedShotsJson)]
+pub fn record_deleted_shots_json(input_json: &str) -> Result<String, String> {
+    de1_domain::record_deleted_shots_json(input_json)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
 ///
