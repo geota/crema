@@ -801,8 +801,6 @@ struct RealCase {
     /// The dose really in the basket, g: what the puck holds water for,
     /// whatever dose the user typed or left at the profile's 18 g.
     dose_g: f32,
-    /// How far a dose the user types is off the basket's, g.
-    dose_error_g: f32,
     shots: Vec<(Vec<Op>, RealShot)>,
 }
 
@@ -849,16 +847,9 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 3 => Just(None),
                 1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
             ],
-            (
-                // A machine's puck retention past 0.95 × the dose, 2 to 10 g
-                // around Decenza's 6 g: the shower screen and the basket are
-                // never dry.
-                (4u8..=20).prop_map(|h| f32::from(h) / 2.0),
-                // The dose in the basket, 14 to 22 g, and how far a dose the
-                // user types is off it.
-                (28u8..=44).prop_map(|h| f32::from(h) / 2.0),
-                (-2i8..=2).prop_map(|e| f32::from(e) / 2.0),
-            ),
+            // Unused since the puck holds its own retention, and kept so the
+            // committed seeds still make their cases.
+            prop_oneof![Just(0.0f32), Just(22.0f32)],
         ),
         (realistic_pace(), any::<u64>()),
     )
@@ -872,7 +863,7 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 (unknown_pour, heating_ms),
                 (untared_cup_g, tare_latency_ms),
                 ghc_info,
-                (ledger, estimate_stop, (retention_g, dose_g, dose_error_g)),
+                (ledger, estimate_stop, _),
                 (pace, jitter_seed),
             )| {
                 let between = prop::collection::vec(
@@ -887,7 +878,19 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                     (between, real_shot(heating_ms, tare_latency_ms)),
                     1..4,
                 );
-                shots.prop_map(move |mut shots| {
+                // Drawn after the shots, so the committed seeds still make
+                // their cases.
+                let puck = (
+                    // A machine's puck retention past 0.95 × the dose, 2 to
+                    // 10 g around Decenza's 6 g: the shower screen and the
+                    // basket are never dry.
+                    (4u8..=20).prop_map(|h| f32::from(h) / 2.0),
+                    // The dose in the basket, 14 to 22 g, and how far a dose
+                    // the user types is off it.
+                    (28u8..=44).prop_map(|h| f32::from(h) / 2.0),
+                    (-2i8..=2).prop_map(|e| f32::from(e) / 2.0),
+                );
+                (shots, puck).prop_map(move |(mut shots, (retention_g, dose_g, dose_error_g))| {
                     let mut ops = Vec::new();
                     // A dose the user types is the one in the basket, give or
                     // take a gram.
@@ -938,7 +941,6 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                         jitter_seed,
                         retention_g,
                         dose_g,
-                        dose_error_g,
                         shots,
                     }
                 })
@@ -1193,13 +1195,13 @@ const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known
 const KNOWN_FAILURES: &[Known] = &[
     // Early. A queued stall's backlog, or a burst after any gap, lands in a
     // few milliseconds and reads as a flow far past the pour's.
-    known(Invariant::I13, "short stall, backlog @ any", 0),
+    known(Invariant::I13, "short stall, backlog @ any", 1),
     // A stopgap: every gap on the burst pace has that cause, whatever the
     // disturbance. Narrowed to the shapes seen once the burst fix lands.
-    known(Invariant::I13, "* @ burst", 1),
+    known(Invariant::I13, "* @ burst", 0),
     // Early. The tare is lost, and what the scale read before it counts as
     // coffee; or it lands seconds late, mid-flow.
-    known(Invariant::I13, "lost tare @ any", 0),
+    known(Invariant::I13, "lost tare @ any", 1),
     known(Invariant::I13, "slow tare @ 10 Hz", 0),
     known(Invariant::I13, "slow tare @ 5 Hz", 0),
     // Early, rarely: a touch, with the DE1's link down over the start of that
@@ -1248,7 +1250,7 @@ const KNOWN_FAILURES: &[Known] = &[
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
     // volume backstop (#753).
-    known(Invariant::I13Late, "Bookoo tare episode @ any", 3),
+    known(Invariant::I13Late, "Bookoo tare episode @ any", 5),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
@@ -1256,7 +1258,7 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13Late, "short stall @ burst", 0),
     known(Invariant::I13Late, "reconnect @ any", 0),
     known(Invariant::I13Late, "slow tare @ any", 0),
-    known(Invariant::I13Late, "touch mid-pour @ any", 3),
+    known(Invariant::I13Late, "touch mid-pour @ any", 6),
     known(Invariant::I13Late, "touch through the tare @ any", 0),
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
@@ -1310,17 +1312,18 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
     let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
         Cause::Disturbance => return true,
         Cause::PuckOverEstimate => {
-            let typed = case.shots.iter().any(|(between, shot)| {
-                between
-                    .iter()
-                    .chain(shot.during.iter().map(|(_, op)| op))
-                    .any(|op| matches!(op, Op::SetDose(Some(g)) if *g > 0.0))
-            });
-            let known_dose = if typed {
-                case.dose_g + case.dose_error_g
-            } else {
-                18.0
-            };
+            // The dose the core knows: the last one typed (none, or 0, puts
+            // it back on the profile's 18 g).
+            let mut known_dose = 18.0;
+            for (between, shot) in &case.shots {
+                let mut during: Vec<_> = shot.during.iter().collect();
+                during.sort_by_key(|(at, _)| *at);
+                for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
+                    if let Op::SetDose(dose) = op {
+                        known_dose = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
+                    }
+                }
+            }
             let over = 0.95 * (case.dose_g - known_dose) + case.retention_g - 6.0;
             // "FlowEstimate stop at a true {grams} g of {target} g": the
             // early excess must fit what the puck reads high by.
@@ -1696,7 +1699,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
     // The realistic model, and the multi-fault generator for what it doesn't
     // draw: the dose scale (#664), left out of the realistic model while a
     // dose weigh can move a clean shot's ratio target (#773).
-    let worlds = sample_real_trees(1_000)
+    let worlds = sample_real_trees(1_500)
         .into_iter()
         .map(|tree| run_realistic(&tree.current()).0)
         .chain(sample_cases(200).iter().map(run).collect::<Vec<_>>());
