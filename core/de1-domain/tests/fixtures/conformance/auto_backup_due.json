@@ -1,0 +1,93 @@
+{
+  "fn": "auto_backup_due",
+  "cases": [
+    {
+      "name": "never: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": false
+      },
+      "expected": true
+    },
+    {
+      "name": "never, weekly: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": true
+      },
+      "expected": true
+    },
+    {
+      "name": "daily, 23:59:59.999 ago: not yet",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": false,
+        "lastAutoAtMs": 1794913600001
+      },
+      "expected": false
+    },
+    {
+      "name": "daily, 24 h ago: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": false,
+        "lastAutoAtMs": 1794913600000
+      },
+      "expected": true
+    },
+    {
+      "name": "daily, 25 h ago: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": false,
+        "lastAutoAtMs": 1794910000000
+      },
+      "expected": true
+    },
+    {
+      "name": "weekly, 6 days ago: not yet",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": true,
+        "lastAutoAtMs": 1794481600000
+      },
+      "expected": false
+    },
+    {
+      "name": "weekly, 7 days ago less 1 ms: not yet",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": true,
+        "lastAutoAtMs": 1794395200001
+      },
+      "expected": false
+    },
+    {
+      "name": "weekly, 7 days ago: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": true,
+        "lastAutoAtMs": 1794395200000
+      },
+      "expected": true
+    },
+    {
+      "name": "a clock behind the last attempt: not due",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": false,
+        "lastAutoAtMs": 1795086400000
+      },
+      "expected": false
+    },
+    {
+      "name": "just attempted: not due",
+      "input": {
+        "nowMs": 1795000000000,
+        "weekly": false,
+        "lastAutoAtMs": 1795000000000
+      },
+      "expected": false
+    }
+  ]
+}

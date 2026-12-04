@@ -1118,6 +1118,26 @@ pub fn profile_load_verdict_json(input_json: String) -> Result<String, CremaErro
     de1_domain::profile_load_verdict_json(&input_json).map_err(crema_err)
 }
 
+/// Whether the backup reminder shows (#619): a `BackupReminderInput` JSON in,
+/// a JSON boolean out. See [`de1_domain::backup_reminder_due`].
+///
+/// # Errors
+/// On malformed input, or one without `nowMs`.
+#[uniffi::export]
+pub fn backup_reminder_due_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::backup_reminder_due_json(&input_json).map_err(crema_err)
+}
+
+/// Whether the automatic Drive copy is due (#619): an `AutoBackupDueInput`
+/// JSON in, a JSON boolean out. See [`de1_domain::auto_backup_due`].
+///
+/// # Errors
+/// On malformed input, or one without `nowMs` or `weekly`.
+#[uniffi::export]
+pub fn auto_backup_due_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::auto_backup_due_json(&input_json).map_err(crema_err)
+}
+
 /// Whether to hold the screen awake (#615): a `ScreenHoldInput` JSON in, a
 /// JSON boolean out. See [`de1_domain::holds_screen`].
 ///

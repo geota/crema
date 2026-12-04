@@ -224,6 +224,10 @@ data class MainUiState(
     val storageLevel: coffee.crema.history.StorageLevel = coffee.crema.history.StorageLevel.OK,
     /** The getting-full notice was dismissed; it comes back only after the space recovers and runs low again. */
     val storageNoticeDismissed: Boolean = false,
+    /** When this device last saved a backup file (a Drive copy is [drive]'s), for the backup reminder (#619). */
+    val fileBackupAtMs: Long? = null,
+    /** When the backup reminder was last dismissed. */
+    val backupReminderDismissedAtMs: Long? = null,
     /**
      * Free up space's backup is built and waits for the user to pick where to
      * save it (#310 P6a, REVIEW-440 B1): the suggested file name. The save

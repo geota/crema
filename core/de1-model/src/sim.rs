@@ -501,6 +501,9 @@ pub struct SimScale {
     tare_landed: bool,
     /// Write-to-effect tare latency, ms.
     pub tare_latency_ms: u64,
+    /// A load on the cup besides the mode's, grams, until a time or for good:
+    /// a touch or a spoon that leaves the scale's pace as it is.
+    extra: Option<(f32, Option<u64>)>,
 }
 
 impl SimScale {
@@ -517,6 +520,7 @@ impl SimScale {
             tare_at: None,
             tare_landed: false,
             tare_latency_ms,
+            extra: None,
         }
     }
 
@@ -524,13 +528,14 @@ impl SimScale {
     /// or slow.
     #[must_use]
     pub fn honest(&self) -> bool {
-        matches!(
-            self.mode,
-            ScaleMode::Healthy
-                | ScaleMode::Flap { .. }
-                | ScaleMode::Sparse { .. }
-                | ScaleMode::Pulse { .. }
-        )
+        self.extra.is_none()
+            && matches!(
+                self.mode,
+                ScaleMode::Healthy
+                    | ScaleMode::Flap { .. }
+                    | ScaleMode::Sparse { .. }
+                    | ScaleMode::Pulse { .. }
+            )
     }
 
     /// Whether it has stopped sending: stalled or silent.
@@ -556,20 +561,42 @@ impl SimScale {
         self.tare_at = Some(now + self.tare_latency_ms);
     }
 
-    /// What's on the scale besides the cup at `now`, grams.
-    fn load(&mut self, now: u64) -> f32 {
-        match self.mode {
-            ScaleMode::Bump { grams, ms } => {
-                if now >= *self.bump_ends_at.get_or_insert(now + ms) {
-                    self.set_mode(ScaleMode::Healthy);
-                    0.0
-                } else {
-                    grams
-                }
-            }
-            ScaleMode::StepUp { grams } => grams,
+    /// A load of `grams` set on the cup until `until`, or for good, that
+    /// leaves the mode and its pace as they are. It replaces one already on.
+    pub fn add_load(&mut self, grams: f32, until: Option<u64>) {
+        self.extra = Some((grams, until));
+    }
+
+    /// The extra load at `now`, grams.
+    fn extra_at(&self, now: u64) -> f32 {
+        match self.extra {
+            Some((grams, until)) if until.is_none_or(|end| now < end) => grams,
             _ => 0.0,
         }
+    }
+
+    /// What's on the scale besides the cup at `now`, grams.
+    fn load(&mut self, now: u64) -> f32 {
+        if self
+            .extra
+            .is_some_and(|(_, until)| until.is_some_and(|end| now >= end))
+        {
+            self.extra = None;
+        }
+        let extra = self.extra_at(now);
+        extra
+            + match self.mode {
+                ScaleMode::Bump { grams, ms } => {
+                    if now >= *self.bump_ends_at.get_or_insert(now + ms) {
+                        self.set_mode(ScaleMode::Healthy);
+                        0.0
+                    } else {
+                        grams
+                    }
+                }
+                ScaleMode::StepUp { grams } => grams,
+                _ => 0.0,
+            }
     }
 
     /// The reading at `now`, if it sends one.
@@ -645,11 +672,14 @@ impl SimScale {
     /// the bump's clock.
     #[must_use]
     pub fn load_now(&self, now: u64) -> f32 {
-        match self.mode {
-            ScaleMode::Bump { grams, .. } if self.bump_ends_at.is_none_or(|end| now < end) => grams,
-            ScaleMode::StepUp { grams } => grams,
-            _ => 0.0,
-        }
+        self.extra_at(now)
+            + match self.mode {
+                ScaleMode::Bump { grams, .. } if self.bump_ends_at.is_none_or(|end| now < end) => {
+                    grams
+                }
+                ScaleMode::StepUp { grams } => grams,
+                _ => 0.0,
+            }
     }
 
     /// A session opened at `now`: what the scale reads then, load included, is

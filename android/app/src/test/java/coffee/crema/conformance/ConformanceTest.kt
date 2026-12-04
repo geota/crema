@@ -3,6 +3,8 @@ package coffee.crema.conformance
 import coffee.crema.core.beanListViewJson
 import coffee.crema.core.listSortKeysJson
 import coffee.crema.core.profileLoadVerdictJson
+import coffee.crema.core.autoBackupDueJson
+import coffee.crema.core.backupReminderDueJson
 import coffee.crema.core.bagPromptShowsJson
 import coffee.crema.core.blankBeanJson
 import coffee.crema.core.dialInFromShotJson
@@ -45,6 +47,9 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "quick_save_plan" to ::quickSavePlanJson,
     "dial_in_from_shot" to ::dialInFromShotJson,
     "blank_bean" to ::blankBeanJson,
+    "dial_in_from_shot" to ::dialInFromShotJson,
+    "backup_reminder_due" to ::backupReminderDueJson,
+    "auto_backup_due" to ::autoBackupDueJson,
     "dial_in_from_shot" to ::dialInFromShotJson,
     "profile_library_view" to ::profileLibraryViewJson,
     "rank_for_picker" to ::rankForPickerJson,

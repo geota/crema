@@ -111,6 +111,16 @@ data class ArchiveRead (
 	val refusal: ArchiveRefusal? = null
 )
 
+/// [`auto_backup_due`]'s input. Every field but `lastAutoAtMs` is required.
+@Serializable
+data class AutoBackupDueInput (
+	val nowMs: Long,
+	/// The last automatic attempt, or `None` for never.
+	val lastAutoAtMs: Long? = null,
+	/// The weekly cadence rather than the daily one.
+	val weekly: Boolean
+)
+
 /// What dropped between a device's last two backups.
 @Serializable
 enum class BackupShrinkKind(val string: String) {
@@ -411,6 +421,26 @@ data class BackupFileInfo (
 	/// Made by the daily backup, not by hand.
 	val automatic: Boolean,
 	val counts: BackupCounts? = null
+)
+
+/// The newest and oldest live shots' times (unix ms).
+@Serializable
+data class ShotSpan (
+	val newestMs: Long,
+	val oldestMs: Long
+)
+
+/// [`backup_reminder_due`]'s input. `nowMs` is required; a missing time
+/// reads as "never" and missing `shots` as none.
+@Serializable
+data class BackupReminderInput (
+	val nowMs: Long,
+	/// The last backup this device made, of any kind.
+	val lastBackupAtMs: Long? = null,
+	/// When the reminder was last dismissed.
+	val dismissedAtMs: Long? = null,
+	/// The live shots' span, or `None` with no shots.
+	val shots: ShotSpan? = null
 )
 
 /// The rows a report counts: a [`StorePlan`] without tombstones, the

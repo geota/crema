@@ -85,6 +85,35 @@ fun StorageBanner(
     }
 }
 
+/**
+ * The backup reminder (#619): [text] from [coffee.crema.ui.backupReminderText],
+ * shown while the core's `backup_reminder_due` says so, with Back up and
+ * Dismiss (it stays away for another 14 days, and until there are newer shots).
+ */
+@Composable
+fun BackupReminderBanner(
+    text: String,
+    onBackUp: () -> Unit,
+    onDismiss: () -> Unit,
+    backingUp: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Text(text, style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.height(2.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onBackUp, enabled = !backingUp) { Text(if (backingUp) "Backing up…" else "Back up") }
+                TextButton(onClick = onDismiss) { Text("Dismiss") }
+            }
+        }
+    }
+}
+
 /** How far back Free up space reaches: shots dated before this many months ago. */
 internal val FREE_UP_CHOICES = listOf(6 to "6 months", 12 to "1 year", 24 to "2 years", 36 to "3 years", 60 to "5 years")
 

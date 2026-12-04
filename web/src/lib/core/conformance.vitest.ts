@@ -18,6 +18,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	autoBackupDueJson,
+	backupReminderDueJson,
 	archivePhotoBindsJson,
 	archiveReadPlanJson,
 	bcArchiveImportJson,
@@ -54,6 +56,8 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	bean_list_view: beanListViewJson,
 	roaster_list_view: roasterListViewJson,
 	list_sort_keys: listSortKeysJson,
+	backup_reminder_due: backupReminderDueJson,
+	auto_backup_due: autoBackupDueJson,
 	bag_prompt_shows: bagPromptShowsJson,
 	blank_bean: blankBeanJson,
 	profile_library_view: profileLibraryViewJson,
