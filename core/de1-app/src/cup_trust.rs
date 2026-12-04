@@ -75,6 +75,19 @@ impl CremaCore {
         }
     }
 
+    /// Whether a return in a flowing session that the returning check can't
+    /// judge, with no `last`, could still be coffee (#711). It's a load only
+    /// when neither of two bounds lets it through: the step band across the
+    /// gap (no pour makes a step over `3 g + 12 g/s × gap` at any pace, which
+    /// the caller has checked) and what the water poured since the zero can
+    /// put in the cup, `1.5 × dispensed + 5 g`. Either alone can be fooled:
+    /// the pour by samples missing in the gap, the step by a scale that read
+    /// low before it (#412). All the water dispensed counts, preinfusion's
+    /// included: it reaches the cup as the pour's does.
+    pub(crate) fn cup_could_hold(&self, net_g: f32) -> bool {
+        net_g <= RETURN_POUR_FACTOR * self.volume_integrator.dispensed_ml() + RETURN_ABOVE_G
+    }
+
     /// The gate and `last`, on a reading the spike gate passed (`DESIGN.md`
     /// §3.4).
     ///
@@ -183,8 +196,12 @@ impl CremaCore {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        self.users_zero_pending = reading == Some(None);
-        if self.users_zero_pending {
+        // No reading yet, from this scale or from one that connects after the
+        // open: the first is checked the same way (#711). With no scale at
+        // all the zero stands until then, so a scale lost before the open is
+        // `Blind` and gets the backstop.
+        self.users_zero_pending = reading.flatten().is_none();
+        if reading == Some(None) {
             return;
         }
         if reading.flatten().is_some_and(|g| g > UNTARED_AT_OPEN_G) {

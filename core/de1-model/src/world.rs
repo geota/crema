@@ -77,6 +77,16 @@ pub enum Op {
         /// The true cup, grams.
         grams: f32,
     },
+    /// A load set on the cup for `ms`, or for good, that leaves the scale's
+    /// mode and pace as they are: a touch or a spoon on a slow scale. A
+    /// `Bump` or `StepUp` turns a slow scale healthy, so the model couldn't
+    /// see a load on one that stays slow (#721's review).
+    Load {
+        /// The load, grams.
+        grams: f32,
+        /// How long it stays, ms; `None` for good.
+        ms: Option<u64>,
+    },
     /// The scale goes away.
     ScaleDisconnect,
     /// A scale connects.
@@ -586,6 +596,13 @@ impl World {
             Op::SetStepWeight(g) => self.set_step_weight(g),
             Op::Scale(mode) => self.set_scale_mode(mode),
             Op::StallAt { grams } => self.stall_at_g = Some(grams),
+            Op::Load { grams, ms } => {
+                self.honest = false;
+                let now = self.now;
+                if let Some(scale) = &mut self.scale {
+                    scale.add_load(grams, ms.map(|ms| now + ms));
+                }
+            }
             Op::ScaleDisconnect => {
                 self.honest = false;
                 self.scale = None;
