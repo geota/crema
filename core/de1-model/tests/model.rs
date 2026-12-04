@@ -220,8 +220,83 @@ struct Case {
     /// The machine's `GhcInfo` word, `None` for a read that never lands
     /// (#653: the start policy).
     ghc_info: Option<u32>,
+    /// The weighed rows the shell seeds the ledger with (#675): honest ones
+    /// and adversarial ones (outliers, stalls, odd multipliers and doses).
+    ledger: Vec<LedgerSpec>,
     ops: Vec<Op>,
 }
+
+/// One weighed ledger row: profile B or not, `C_shot`, the water that
+/// reached the puck, the settled weight and the dose.
+#[derive(Debug, Clone, Copy)]
+struct LedgerSpec {
+    profile_b: bool,
+    c_shot: f32,
+    v_ml: f32,
+    settled_g: f32,
+    dose_g: f32,
+}
+
+fn ledger_spec() -> impl Strategy<Value = LedgerSpec> {
+    let honest =
+        (any::<bool>(), 30.0f32..45.0, 0.0f32..20.0).prop_map(|(profile_b, settled_g, base)| {
+            LedgerSpec {
+                profile_b,
+                c_shot: if profile_b { 1.4 } else { 1.0 },
+                v_ml: settled_g + 0.95 * 18.0 + base,
+                settled_g,
+                dose_g: 18.0,
+            }
+        });
+    let adversarial = (
+        any::<bool>(),
+        prop_oneof![Just(0.5f32), Just(1.0), Just(1.4), Just(2.0), Just(0.0)],
+        0.0f32..150.0,
+        prop_oneof![0.0f32..150.0, Just(0.2f32), Just(300.0f32)],
+        prop_oneof![Just(18.0f32), 0.0f32..30.0],
+    )
+        .prop_map(|(profile_b, c_shot, v_ml, settled_g, dose_g)| LedgerSpec {
+            profile_b,
+            c_shot,
+            v_ml,
+            settled_g,
+            dose_g,
+        });
+    // A scale that read high (a saucer, a hand): rows that say the group
+    // keeps less than the default, or nothing, the direction that would
+    // stop a shot early if the refit followed it.
+    let reads_high =
+        (any::<bool>(), 30.0f32..45.0, -30.0f32..6.0).prop_map(|(profile_b, settled_g, base)| {
+            LedgerSpec {
+                profile_b,
+                c_shot: if profile_b { 1.4 } else { 1.0 },
+                v_ml: settled_g + 0.95 * 18.0 + base,
+                settled_g,
+                dose_g: 18.0,
+            }
+        });
+    prop_oneof![1 => honest, 1 => adversarial, 1 => reads_high]
+}
+
+/// `rows` as a persisted ledger for the sim machine.
+fn ledger_json(rows: &[LedgerSpec]) -> String {
+    let mut ledger = de1_domain::flow_calibration::FlowCalibrationState::default();
+    for (i, r) in rows.iter().enumerate() {
+        let mut row = weighed_row(i, r.v_ml, r.settled_g);
+        row.c_shot = Some(r.c_shot);
+        row.dose_g = Some(r.dose_g);
+        if r.profile_b {
+            row.profile_id = Some("model-profile-b".into());
+        }
+        ledger.append(SIM_SERIAL, row);
+    }
+    ledger.to_json()
+}
+
+/// The highest headspace the flow-estimate stop runs on in generated cases:
+/// above Decenza's 0.95 × 18 + 6 g, its default estimate itself reads high
+/// (a known limit of the default, not the refit's), so I13 would fault it.
+const ESTIMATE_HEADSPACE_MAX_ML: f32 = 23.0;
 
 fn case() -> impl Strategy<Value = Case> {
     (
@@ -255,6 +330,18 @@ fn case() -> impl Strategy<Value = Case> {
         // that takes app starts, so the starts stay exercised; the rest
         // starts only from its group head, or never answers the read.
         ghc_info(),
+        // Drawn last as well (#675): a seeded ledger, and the flow-estimate
+        // stop turned on at a point in the ops, mostly with the scale gone.
+        (
+            prop_oneof![1 => Just(vec![]), 2 => prop::collection::vec(ledger_spec(), 1..30)],
+            prop_oneof![
+                2 => Just(None),
+                1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
+            ],
+            // The retention of a machine with no scale: none, or 22 g, where
+            // a refit that went under the default would stop shots early.
+            prop_oneof![Just(0.0f32), Just(22.0f32)],
+        ),
     )
         .prop_map(
             |(
@@ -269,12 +356,30 @@ fn case() -> impl Strategy<Value = Case> {
                 (untared_cup_g, tare_latency_ms),
                 loads,
                 ghc_info,
+                (ledger, estimate_stop, estimate_headspace_ml),
             )| {
                 let mut ops = without_slow_scale_disturbances(pace.is_some(), ops);
                 for (at, load) in loads {
                     let at = at.index(ops.len() + 1);
                     ops.insert(at, load);
                 }
+                // The flow-estimate stop on: with the scale kept, at the
+                // drawn retention when the default reads honest there; with
+                // the scale gone from the start (and never back), at none or
+                // 22 g, just under the default's 23.1 g.
+                let headspace_ml = match estimate_stop {
+                    Some((_, false)) => {
+                        ops.retain(|op| *op != Op::ScaleConnect);
+                        ops.splice(0..0, [Op::FlowEstimateStop(true), Op::ScaleDisconnect]);
+                        estimate_headspace_ml
+                    }
+                    Some((at, true)) if headspace_ml <= ESTIMATE_HEADSPACE_MAX_ML => {
+                        let at = at.index(ops.len() + 1);
+                        ops.insert(at, Op::FlowEstimateStop(true));
+                        headspace_ml
+                    }
+                    _ => headspace_ml,
+                };
                 Case {
                     params: De1Params {
                         unknown_pour,
@@ -289,6 +394,7 @@ fn case() -> impl Strategy<Value = Case> {
                     untared_cup_g,
                     tare_latency_ms,
                     ghc_info,
+                    ledger,
                     ops,
                 }
             },
@@ -337,13 +443,15 @@ fn without_slow_scale_disturbances(paced: bool, ops: Vec<Op>) -> Vec<Op> {
 }
 
 fn run(case: &Case) -> World {
-    let mut world = World::new_with_ghc(
+    let ledger = (!case.ledger.is_empty()).then(|| ledger_json(&case.ledger));
+    let mut world = World::new_seeded(
         case.params,
         case.headspace_ml,
         case.lane_timeout_ms,
         case.read_only,
         case.pre_flush,
         case.ghc_info,
+        ledger.as_deref(),
     );
     world.set_tare_latency(case.tare_latency_ms);
     if let Some(grams) = case.untared_cup_g {
@@ -422,6 +530,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.flow_writes_in_shot += c.flow_writes_in_shot;
         total.ratio_weight_stops += c.ratio_weight_stops;
         total.mid_shot_doses += c.mid_shot_doses;
+        total.flow_estimate_stops += c.flow_estimate_stops;
         total.cups_ended += c.cups_ended;
     }
     println!("{total:#?}");
@@ -451,6 +560,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("flow writes", total.flow_writes),
         ("ratio weight stops", total.ratio_weight_stops),
         ("mid-shot doses", total.mid_shot_doses),
+        ("flow-estimate stops", total.flow_estimate_stops),
         ("cups ended by a kept shot", total.cups_ended),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
@@ -1463,6 +1573,7 @@ fn committed_cases_the_pace_moved() {
         untared_cup_g: None,
         tare_latency_ms: 200,
         ghc_info: Some(0),
+        ledger: Vec::new(),
         ops: Vec::new(),
     };
     let cases = [
@@ -1803,6 +1914,7 @@ fn a_stop_retried_after_a_split_is_not_one_while_winding_down() {
         untared_cup_g: None,
         tare_latency_ms: 200,
         ghc_info: Some(0),
+        ledger: Vec::new(),
         ops: vec![
             Op::GroupHead(MachineState::Espresso),
             Op::LoseWrites(5),
@@ -1992,6 +2104,7 @@ fn a_bump_as_a_slow_scale_turns_healthy_is_the_known_limit() {
         untared_cup_g: None,
         tare_latency_ms: 200,
         ghc_info: Some(0),
+        ledger: Vec::new(),
         ops: [
             Op::UserStop,
             Op::Advance { ms: 100 },
@@ -2107,6 +2220,7 @@ fn a_bump_on_the_return_bands_edge_is_the_unseen_load_limit() {
             untared_cup_g: None,
             tare_latency_ms: 200,
             ghc_info: Some(0),
+            ledger: Vec::new(),
             ops: vec![
                 Op::UserStop,
                 Op::Advance { ms: 100 },
@@ -2169,6 +2283,7 @@ fn a_load_in_a_stall_across_an_auto_tare_off_open_is_judged() {
         untared_cup_g: None,
         tare_latency_ms: 200,
         ghc_info: Some(0),
+        ledger: Vec::new(),
         ops: vec![
             Op::Advance { ms: 100 },
             Op::Advance { ms: 100 },
@@ -2264,6 +2379,7 @@ fn a_light_load_on_the_empty_cup_moves_the_zero() {
             untared_cup_g: None,
             tare_latency_ms: 200,
             ghc_info: Some(0),
+            ledger: Vec::new(),
             ops,
         };
         let world = run(&case);
@@ -2308,6 +2424,7 @@ fn case_711(
         untared_cup_g,
         tare_latency_ms: 200,
         ghc_info: Some(0),
+        ledger: Vec::new(),
         ops,
     }
 }
@@ -2490,6 +2607,7 @@ fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
             untared_cup_g: None,
             tare_latency_ms: 200,
             ghc_info: Some(0),
+            ledger: Vec::new(),
             ops: vec![
                 Op::ScaleDisconnect,
                 Op::GroupHead(MachineState::Espresso),
@@ -2538,6 +2656,7 @@ fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
             untared_cup_g: None,
             tare_latency_ms: 200,
             ghc_info: Some(0),
+            ledger: Vec::new(),
             ops: vec![
                 Op::GroupHead(MachineState::Espresso),
                 Op::Scale(ScaleMode::Bump {
@@ -2606,6 +2725,7 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
             untared_cup_g: None,
             tare_latency_ms: 200,
             ghc_info: Some(0),
+            ledger: Vec::new(),
             ops,
         };
         let world = run(&case);
@@ -2768,6 +2888,149 @@ fn an_aborted_shot_keeps_the_cup_for_the_kept_shot_after_it() {
     world.apply(&Op::Advance { ms: 90_000 });
     assert!(world.coverage.weight_stops >= 1, "{:?}", world.coverage);
     assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+// ---- #675: the weight estimate's learned retention -------------------------
+
+/// The sim machine's serial (`World::reconnect_identity`).
+const SIM_SERIAL: u32 = 1790;
+
+/// A weighed 18 g shot in the ledger: `v_ml` reached the puck, the scale
+/// settled at `settled_g`.
+fn weighed_row(i: usize, v_ml: f32, settled_g: f32) -> de1_domain::flow_calibration::LedgerRow {
+    use de1_domain::flow_calibration::{LedgerRow, RULE_VERSION, RowOutcome};
+    LedgerRow {
+        shot_id: format!("bad-{i}"),
+        seq: 0,
+        profile_id: Some("model-profile".into()),
+        profile_fingerprint: Some("fp".into()),
+        beverage_type: de1_domain::BeverageType::Espresso,
+        fw_build: Some(1352),
+        scale_model: Some("Bookoo".into()),
+        c_shot: Some(1.0),
+        rule_version: RULE_VERSION,
+        outcome: RowOutcome::Ideal(1.0),
+        window: None,
+        v_cup_ml: v_ml,
+        settled_g: Some(settled_g),
+        dose_g: Some(18.0),
+        scale_trusted_whole_shot: true,
+    }
+}
+
+/// A no-scale shot on a machine whose puck and group keep 22 g (Decenza's
+/// default says 23.1 g at 18 g: its estimate is honest to a gram), stopping
+/// on the estimate, after the ledger gets `rows`. Returns the world after.
+fn no_scale_shot_after(rows: &[de1_domain::flow_calibration::LedgerRow]) -> World {
+    no_scale_shot_keeping(22.0, rows)
+}
+
+/// [`no_scale_shot_after`] on a machine whose puck and group keep
+/// `headspace_ml`.
+fn no_scale_shot_keeping(
+    headspace_ml: f32,
+    rows: &[de1_domain::flow_calibration::LedgerRow],
+) -> World {
+    let mut world = World::new(De1Params::default(), headspace_ml, 5_000, false, false);
+    let (mut ledger, _) =
+        de1_domain::flow_calibration::FlowCalibrationState::load_json(Some(&world.ledger_json()));
+    for row in rows {
+        ledger.append(SIM_SERIAL, row.clone());
+    }
+    world.load_ledger(&ledger.to_json());
+    world.apply(&Op::Advance { ms: 2_000 });
+    world.apply(&Op::ScaleDisconnect);
+    world.set_flow_estimate_stop(true);
+    world.apply(&Op::Advance { ms: 1_000 });
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 90_000 });
+    world
+}
+
+/// The true cup at the shot's flow-estimate stop.
+fn estimate_stop_g(world: &World) -> f32 {
+    assert_eq!(world.coverage.flow_estimate_stops, 1, "{:?}", world.stops);
+    world
+        .stops
+        .iter()
+        .find(|(r, _)| *r == StopReason::FlowEstimate)
+        .map(|(_, g)| *g)
+        .expect("a flow-estimate stop")
+}
+
+/// #675: the refit fed bad weighings never stops a no-scale shot earlier
+/// than Decenza's default would. I13 judges the stop on the sim's true cup,
+/// not on the estimate or its refit.
+#[test]
+fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
+    let default = no_scale_shot_after(&[]);
+    let default_g = estimate_stop_g(&default);
+    assert!(default.violations.is_empty(), "{:?}", default.violations);
+    assert!(
+        (34.0..42.0).contains(&default_g),
+        "the default stops near 36 g: {default_g}"
+    );
+    // Outliers: a scale that read the cup and its saucer, settling far above
+    // what poured (each says the group keeps under nothing), and a few
+    // stalled scales that settled at a few grams.
+    let mut outliers: Vec<_> = (0..17).map(|i| weighed_row(i, 50.0, 60.0)).collect();
+    outliers.extend((17..20).map(|i| weighed_row(i, 60.0, 4.0)));
+    // A scale that stalled on every shot: each settled at 10 g, so the fit
+    // reads a group that keeps a lot.
+    let stalls: Vec<_> = (0..20).map(|i| weighed_row(i, 60.0, 10.0)).collect();
+    // One wild row amid honest ones (the machine keeps its 22 g).
+    let mut one_wild: Vec<_> = (0..19)
+        .map(|i| {
+            let settled = 36.0 + (i % 3) as f32;
+            weighed_row(i, settled + 22.0, settled)
+        })
+        .collect();
+    one_wild.push(weighed_row(19, 40.0, 300.0));
+    for (name, rows) in [
+        ("outliers", outliers),
+        ("stalls", stalls),
+        ("one wild", one_wild),
+    ] {
+        let world = no_scale_shot_after(&rows);
+        let grams = estimate_stop_g(&world);
+        assert!(
+            world.violations.is_empty(),
+            "{name}: {:?}",
+            world.violations
+        );
+        assert!(
+            grams >= default_g - 0.5,
+            "{name}: stopped at a true {grams} g, the default at {default_g} g ({:?})",
+            world.retention_view()
+        );
+        let view = world.retention_view();
+        assert!(view.base_in_use_g >= 6.0, "{name}: {view:?}");
+    }
+}
+
+/// #675: honest weighings of a machine that keeps more than Decenza's
+/// default (28 g at 18 g: a 10.9 g base) teach the refit, and the stop moves
+/// later, to the sim's true target.
+#[test]
+fn an_honest_refit_moves_the_stop_to_the_true_cup() {
+    let honest: Vec<_> = (0..20)
+        .map(|i| {
+            let settled = 36.0 + (i % 3) as f32;
+            weighed_row(i, settled + 28.0, settled)
+        })
+        .collect();
+    let default = no_scale_shot_keeping(28.0, &[]);
+    let learned = no_scale_shot_keeping(28.0, &honest);
+    let (default_g, learned_g) = (estimate_stop_g(&default), estimate_stop_g(&learned));
+    let view = learned.retention_view();
+    assert!(view.fit.adopted, "{view:?}");
+    assert!((view.base_in_use_g - 10.9).abs() < 0.3, "{view:?}");
+    assert!(
+        learned_g > default_g + 3.0,
+        "learned {learned_g} g, default {default_g} g"
+    );
+    assert!((34.0..38.0).contains(&learned_g), "learned {learned_g} g");
+    assert!(learned.violations.is_empty(), "{:?}", learned.violations);
 }
 
 /// #743: a profile switch mid-shot holds that shot's target; when the shot

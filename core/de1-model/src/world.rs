@@ -156,6 +156,9 @@ pub enum Op {
     /// The user activates the other library profile (#674: a flow
     /// calibration write trigger; the two pour at different multipliers).
     SwitchProfile,
+    /// The user turns "Stop on estimated weight without a scale" on or off
+    /// (#588; with a learned retention, #675).
+    FlowEstimateStop(bool),
     /// The DE1 link drops and the shell resets the core (Android's
     /// `bridge.reset()` on every DE1 disconnect), then reconnects: the core
     /// keeps its device links and this cup (#659).
@@ -218,6 +221,8 @@ pub struct Coverage {
     pub weight_stops: u32,
     /// `StopTriggered` on the estimate.
     pub estimated_stops: u32,
+    /// `StopTriggered` on the no-scale flow estimate (#588, #675).
+    pub flow_estimate_stops: u32,
     /// Espresso sessions with a load that changed while no readings arrived,
     /// which I13 skips (§3.5's known limit).
     pub unseen_loads: u32,
@@ -469,6 +474,9 @@ pub struct World {
     /// §3.10). With it, whether the session's profile is the other one; back
     /// on that profile, the targets follow it again.
     held_target: Option<(Option<f32>, bool)>,
+    /// "Stop on estimated weight without a scale" (#588), kept across an
+    /// attach as the shell's setting is.
+    flow_estimate_stop: bool,
     /// The espresso this cup's end follows (#659).
     oracle_shot: Option<OracleShot>,
     /// A kept-or-not the oracle couldn't call left two possible cups: I13,
@@ -524,6 +532,30 @@ impl World {
         read_only: bool,
         pre_flush: bool,
         ghc_info: Option<u32>,
+    ) -> Self {
+        Self::new_seeded(
+            params,
+            headspace_ml,
+            lane_timeout_ms,
+            read_only,
+            pre_flush,
+            ghc_info,
+            None,
+        )
+    }
+
+    /// [`new_with_ghc`](Self::new_with_ghc) on a core the shell seeded with
+    /// a persisted flow-calibration ledger (`None`: a first launch). #675:
+    /// the weight estimate's refit reads its weighed rows.
+    #[must_use]
+    pub fn new_seeded(
+        params: De1Params,
+        headspace_ml: f32,
+        lane_timeout_ms: u64,
+        read_only: bool,
+        pre_flush: bool,
+        ghc_info: Option<u32>,
+        ledger: Option<&str>,
     ) -> Self {
         let mut world = Self {
             core: CremaCore::new(),
@@ -610,6 +642,7 @@ impl World {
             profile_b: false,
             flow_request_at: None,
             held_target: None,
+            flow_estimate_stop: false,
             oracle_shot: None,
             cup_uncertain: false,
             beverage_unsure: false,
@@ -618,7 +651,7 @@ impl World {
             blur_pending: false,
         };
         world.core.set_start_settings(pre_flush, false, false);
-        world.core.load_flow_calibration_json(None);
+        world.core.load_flow_calibration_json(ledger);
         world.attach();
         // A managed machine (#674): Auto flow calibration on, and the other
         // profile at a Fixed ×1.40, so a switch writes the register.
@@ -814,6 +847,30 @@ impl World {
         if let Some(scale) = self.scale.as_mut() {
             scale.tare_latency_ms = ms;
         }
+    }
+
+    /// Turn "Stop on estimated weight without a scale" on or off (#588).
+    pub fn set_flow_estimate_stop(&mut self, on: bool) {
+        self.flow_estimate_stop = on;
+        self.core.set_flow_estimate_stop(on);
+    }
+
+    /// Seed the core with a persisted flow-calibration ledger, as a shell
+    /// does at launch (#675: the weight estimate's refit reads it).
+    pub fn load_ledger(&mut self, json: &str) {
+        self.core.load_flow_calibration_json(Some(json));
+    }
+
+    /// The core's ledger as the shell would persist it.
+    #[must_use]
+    pub fn ledger_json(&self) -> String {
+        self.core.flow_calibration_json()
+    }
+
+    /// The core's weight-estimate model row (#675), for tests.
+    #[must_use]
+    pub fn retention_view(&self) -> de1_app::RetentionView {
+        self.core.retention_view()
     }
 
     /// The core's flow-calibration view, for tests.
@@ -1164,6 +1221,7 @@ impl World {
                     self.was_down = true;
                 }
             }
+            Op::FlowEstimateStop(on) => self.set_flow_estimate_stop(on),
             Op::SwitchProfile => {
                 if self.open_mode.is_some() && self.held_target.is_none() {
                     self.held_target = Some((self.weight_target(), self.profile_b));
@@ -1203,6 +1261,7 @@ impl World {
                 self.core_has_scale = false;
                 self.core.set_read_only(self.read_only);
                 self.core.set_start_settings(self.pre_flush, false, false);
+                self.core.set_flow_estimate_stop(self.flow_estimate_stop);
                 let out = self
                     .core
                     .load_cup_json(Some(&cup), Duration::from_millis(self.now));
@@ -2415,6 +2474,21 @@ impl World {
                                 format!(
                                     "{reason:?} stop at a true {grams} g of {target} g, honest scale{lost}"
                                 ),
+                            );
+                        }
+                    }
+                    // The no-scale estimate (#588), learned retention
+                    // included (#675): judged on the sim's true cup, never on
+                    // what the estimate or its refit believed.
+                    StopReason::FlowEstimate => {
+                        self.coverage.flow_estimate_stops += 1;
+                        if judged
+                            && let Some(target) = self.weight_target()
+                            && grams < target - WEIGHT_TOLERANCE_G
+                        {
+                            self.violate(
+                                Invariant::I13,
+                                format!("FlowEstimate stop at a true {grams} g of {target} g"),
                             );
                         }
                     }

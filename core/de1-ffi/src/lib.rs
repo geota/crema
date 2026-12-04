@@ -4854,6 +4854,24 @@ impl CremaBridge {
         self.emit(self.core().flow_cal_try_again())
     }
 
+    /// The "Weight estimate model" row of the connected DE1, as a JSON
+    /// `RetentionView` (#675). Refresh it on each `FlowCalibrationChanged`.
+    pub fn retention_view_json(&self) -> String {
+        self.core().retention_view_json()
+    }
+
+    /// "Use defaults" on the weight estimate's learned retention (#675).
+    /// Returns a JSON-encoded [`CoreOutput`].
+    pub fn retention_use_defaults(&self) -> String {
+        self.emit(self.core().retention_use_defaults())
+    }
+
+    /// "Learn again", and Undo of "Use defaults" (#675). Returns a
+    /// JSON-encoded [`CoreOutput`].
+    pub fn retention_learn_again(&self) -> String {
+        self.emit(self.core().retention_learn_again())
+    }
+
     /// Hide a profile's suggestion card ("Not now"). Returns a JSON-encoded
     /// [`CoreOutput`]. See `CremaCore::flow_cal_dismiss_suggestion`.
     pub fn flow_cal_dismiss_suggestion(&self, profile_id: String) -> String {

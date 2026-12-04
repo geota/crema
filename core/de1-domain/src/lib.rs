@@ -129,6 +129,7 @@ pub mod profile_view;
 pub mod pull_run;
 pub mod quick_save;
 pub mod replay;
+pub mod retention_fit;
 pub mod saw_learning;
 pub mod scale_buttons;
 pub mod scale_trust;

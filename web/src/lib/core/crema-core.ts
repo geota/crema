@@ -7421,6 +7421,47 @@ export interface RestorePlan {
 	clearActiveGrinder: boolean;
 }
 
+/** What the fit found for one machine. */
+export interface RetentionFit {
+	/**
+	 * The fitted `base_g`, grams, 6 to 15 (the default's 6 g with too few
+	 * shots).
+	 */
+	baseG: number;
+	/** Qualifying shots the fit took (at most [`RETENTION_SHOTS`]). */
+	shots: number;
+	/** The fit's prequential mean absolute error, grams. */
+	maeFit?: number;
+	/** The default's, over the same shots. */
+	maeDefault?: number;
+	/**
+	 * The fit predicts better than the default by [`GATE_G`]: the estimate
+	 * uses it.
+	 */
+	adopted: boolean;
+}
+
+/** The "Weight estimate model" row (#675). */
+export interface RetentionView {
+	/** Whether the machine can learn (as flow calibration's). */
+	machine: FlowCalMachine;
+	/** "Use defaults" is set. */
+	useDefaults: boolean;
+	/** The fit on this machine's weighed shots (the default's with none). */
+	fit: RetentionFit;
+	/** The `base_g` the estimate uses now, grams. */
+	baseInUseG: number;
+	/** The row's text. */
+	row: string;
+	/** The row's button: "Use defaults", or "Learn again" after it. */
+	button: string;
+	/**
+	 * The button works here (not on a remote, a machine Crema doesn't
+	 * identify, or with no ledger).
+	 */
+	buttonEnabled: boolean;
+}
+
 /**
  * What deleting a roaster does (web `RoasterDeleteSplit` + the store's
  * `deleteRoaster` / `deleteRoasterAndBeans`). A **detach** keeps the linked

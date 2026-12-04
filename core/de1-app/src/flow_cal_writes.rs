@@ -292,7 +292,7 @@ impl CremaCore {
     /// The machine Crema may change flow-calibration state for: as
     /// [`flow_cal_machine`](Self::flow_cal_machine), on the hub, with the
     /// ledger loaded.
-    fn flow_cal_serial(&self) -> Option<u32> {
+    pub(crate) fn flow_cal_serial(&self) -> Option<u32> {
         if self.read_only || !self.flow_cal.ledger_ok {
             return None;
         }
@@ -837,7 +837,7 @@ impl CremaCore {
     }
 
     /// The beverage type Crema knows for `profile_id` on machine `serial`.
-    fn flow_cal_beverage(&self, serial: u32, profile_id: &str) -> Option<BeverageType> {
+    pub(crate) fn flow_cal_beverage(&self, serial: u32, profile_id: &str) -> Option<BeverageType> {
         if let Some((id, beverage)) = &self.flow_cal.active
             && id == profile_id
         {

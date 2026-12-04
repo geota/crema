@@ -371,3 +371,49 @@ fn recorded_session_flow_calibration_report() {
          (no scale), ledger rows 0 (no serial)"
     );
 }
+
+/// The weight estimate's refit (#675) over the recorded session: the report
+/// the issue asks for. The capture had no scale and read no serial, so no
+/// shot qualifies (none in the repo's shot fixtures does either: no scale
+/// weight with a dose and the flow behind it). The default stays, and the
+/// stop error is the default's. The learned model's stop error is measured
+/// in the de1-model cases instead (`an_honest_refit_moves_the_stop_to_the_true_cup`,
+/// `a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early`).
+#[test]
+fn recorded_session_retention_report() {
+    use de1_domain::flow_weight::DECENZA_RETENTION;
+    use de1_domain::retention_fit::{fit_retention, retention_samples};
+
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/session-20260517-122732-shot-pull.jsonl");
+    let reader = BufReader::new(File::open(&fixture).expect("the fixture"));
+    let mut core = CremaCore::new();
+    core.load_flow_calibration_json(None);
+    for line in reader.lines() {
+        let line = line.expect("a line");
+        if line.trim().is_empty() {
+            continue;
+        }
+        let entry: CaptureLine = serde_json::from_str(&line).expect("a capture line");
+        if entry.dir != "in" {
+            continue;
+        }
+        let source = source_from_name(&entry.src).expect("a known source");
+        core.on_notification(source, &decode_hex(&entry.hex).expect("hex"), entry.t);
+    }
+    assert_eq!(
+        core.flow_calibration_json(),
+        r#"{"machines":{}}"#,
+        "no rows"
+    );
+    let fit = fit_retention(&retention_samples(&[], |_| None));
+    assert_eq!(fit.shots, 0);
+    assert!(!fit.adopted);
+    assert_eq!(fit.model(), DECENZA_RETENTION);
+    let view = core.retention_view();
+    assert!((view.base_in_use_g - DECENZA_RETENTION.base_g).abs() < 1e-6);
+    eprintln!(
+        "retention report: 0 qualifying shots (no scale, no serial); prequential MAE \
+         n/a; default kept (0.95 × dose + 6 g); stop error unchanged"
+    );
+}
