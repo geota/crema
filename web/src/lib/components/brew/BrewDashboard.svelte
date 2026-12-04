@@ -2008,11 +2008,11 @@
 			};
 		}
 		const fc = flowCal.view;
-		if (fc && (fc.attention || fc.notApplied) && fc.activeProfileId) {
+		if (fc?.copy?.statusCard && fc.activeProfileId) {
 			const id = fc.activeProfileId;
 			return {
 				title: 'Flow calibration',
-				text: fc.notApplied ? "The value didn't take" : 'Changed outside Crema',
+				text: fc.copy.statusCard,
 				variant: 'warning',
 				action: { label: 'Review', onClick: () => flowCal.open(id) }
 			};

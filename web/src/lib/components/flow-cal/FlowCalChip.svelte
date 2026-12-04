@@ -5,14 +5,14 @@
 	 * default". A tap at rest opens the profile's sheet; during a shot it
 	 * shows the shot's multiplier and does nothing.
 	 */
-	import { chip } from '#lib/flow-cal/copy.js';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 
 	let { compact = false }: { compact?: boolean } = $props();
 
 	const flowCal = getFlowCalStore();
-	const label = $derived(chip(flowCal.view));
-	const inert = $derived(flowCal.view?.inShot ?? true);
+	/** The core's chip for the active profile, or none (hidden). */
+	const label = $derived(flowCal.view?.copy?.chip ?? null);
+	const inert = $derived(!(label?.tappable ?? false));
 
 	function open(e: MouseEvent): void {
 		e.stopPropagation();
@@ -27,7 +27,7 @@
 		class="fc-chip"
 		class:fc-chip-amber={label.amber}
 		disabled={inert}
-		aria-label={label.label}
+		aria-label={label.description}
 		data-testid="flow-cal-chip"
 		onclick={open}>{compact ? label.compact : label.full}</button
 	>

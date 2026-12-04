@@ -10,25 +10,16 @@
 	import { FlowCalMachine } from '#lib/core/crema-core.js';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import { getProfileStore } from '#lib/profiles/index.js';
-	import {
-		flagLine,
-		machineLine,
-		statusLine,
-		suggestionsLine,
-		suggestsLine,
-		times
-	} from '#lib/flow-cal/copy.js';
+	import { times } from '#lib/flow-cal/copy.js';
 	import StGroup from '../settings/StGroup.svelte';
 	import StRow from '../settings/StRow.svelte';
 	import StToggle from '../settings/StToggle.svelte';
 
 	let {
 		connected,
-		scaleConnected,
 		machineDefault
 	}: {
 		connected: boolean;
-		scaleConnected: boolean;
 		/** The Machine default row (it keeps its type-to-confirm). */
 		machineDefault: Snippet;
 	} = $props();
@@ -59,7 +50,7 @@
 	<StRow
 		title="Auto flow calibration"
 		needsConnection={!connected}
-		sub={view ? machineLine(view, scaleConnected) : undefined}
+		sub={view?.copy?.machineLine}
 	>
 		{#snippet control()}
 			<StToggle
@@ -70,8 +61,8 @@
 			/>
 		{/snippet}
 		{#snippet hint()}
-			{#if view && suggestionsLine(view)}
-				<span data-testid="flow-cal-suggestions">{suggestionsLine(view)}</span>
+			{#if view?.copy?.suggestionsLine}
+				<span data-testid="flow-cal-suggestions">{view.copy.suggestionsLine}</span>
 			{/if}
 			{#if view?.remote}<span>Change on the hub.</span>{/if}
 		{/snippet}
@@ -94,7 +85,7 @@
 			<p class="fc-empty">Profiles appear here once you've pulled a shot with them.</p>
 		{/if}
 		{#each rows as p (p.profileId)}
-			{@const status = statusLine(p.status)}
+			{@const c = p.copy}
 			<button
 				type="button"
 				class="fc-row"
@@ -102,15 +93,11 @@
 				data-testid="flow-cal-row"
 			>
 				<span class="fc-name">{nameOf(p.profileId)}</span>
-				<span class="fc-state fc-tone-{status.tone}">
-					<span aria-hidden="true"
-						>{status.tone === 'amber' ? '▲' : status.tone === 'plain' ? '○' : '●'}</span
-					>
-					{p.status.type === 'suggests' && p.suggestion != null
-						? suggestsLine(p.suggestion, p.value)
-						: status.text}
-					{#if flagLine(p, view?.cap ?? 2000)}
-						<span class="fc-flag">· {flagLine(p, view?.cap ?? 2000)}</span>
+				<span class="fc-state fc-tone-{c?.tone}">
+					<span aria-hidden="true">{c?.dot}</span>
+					{c ? flowCal.text(c.row) : ''}
+					{#if c?.flag}
+						<span class="fc-flag">· {c.flag}</span>
 					{/if}
 				</span>
 				<span class="fc-val" class:fc-flag={p.unusuallyHigh}>{times(p.value)} ›</span>

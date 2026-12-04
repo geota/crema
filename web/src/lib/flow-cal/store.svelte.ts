@@ -9,19 +9,11 @@
  * profile lives here too, so the Brew chip, Settings and shot detail open the
  * one sheet.
  */
-import type { CoreOutput, Event, FlowCalView, ShotNote } from '#lib/core/crema-core.js';
-import { FlowCalMode, FlowCalSource } from '#lib/core/crema-core.js';
+import type { CoreOutput, Event, FlowCalProfileView, FlowCalView } from '#lib/core/crema-core.js';
 import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { saveFlowCalibration, type FlowCalibrationCore } from '#lib/state/flow-calibration-store.js';
-import {
-	BUSY_NOTE,
-	autoToast,
-	fixedToast,
-	relearnToast,
-	switchOffToast,
-	times
-} from './copy';
+import { fill } from './copy';
 
 /** The core calls this store makes. */
 export interface FlowCalCore extends FlowCalibrationCore {
@@ -34,7 +26,7 @@ export interface FlowCalCore extends FlowCalibrationCore {
 	flowCalResolveAttention(keep: boolean, nowMs: number): Promise<CoreOutput>;
 	flowCalDismissSuggestion(profileId: string): Promise<CoreOutput>;
 	flowCalTryAgain(): Promise<CoreOutput>;
-	flowCalShotNote(shotId: string): Promise<ShotNote | null>;
+	flowCalShotLine(shotId: string, profileId: string | null): Promise<string>;
 }
 
 /** What the store needs from the app. */
@@ -111,6 +103,15 @@ export class FlowCalStore {
 		return this.host?.nameOf(profileId) ?? 'This profile';
 	}
 
+	/** A core text with its names and dates filled in. */
+	text(raw: string): string {
+		return fill(raw, (id) => this.name(id));
+	}
+
+	private profile(profileId: string): FlowCalProfileView | undefined {
+		return this.view?.profiles.find((p) => p.profileId === profileId);
+	}
+
 	/** Run an action's output, then read the view again. */
 	private async run(action: (core: FlowCalCore) => Promise<CoreOutput>): Promise<boolean> {
 		const host = this.host;
@@ -124,9 +125,10 @@ export class FlowCalStore {
 		return true;
 	}
 
-	/** " Undo will apply when the machine is idle." while a write waits. */
+	/** The core's busy note while a write waits for an idle machine. */
 	private busySuffix(): string {
-		return this.view?.applying != null ? ` ${BUSY_NOTE}` : '';
+		const note = this.view?.copy?.busyNote;
+		return this.view?.applying != null && note ? ` ${note}` : '';
 	}
 
 	/** Undo the newest change of `profileId` (`null`: the machine default). */
@@ -139,22 +141,9 @@ export class FlowCalStore {
 		const view = this.view;
 		if (!view) return;
 		if (on) {
-			const ready = view.profiles
-				.filter((p) => p.suggestion != null && p.mode === FlowCalMode.Default)
-				.map((p) => `${this.name(p.profileId)}  ${times(p.value)} → ${times(p.suggestion)}`);
-			const lines = [
-				"Crema will adjust the DE1's flow multiplier between shots, separately for each profile, from what your scale measures. It never changes during a shot. Profiles with a fixed value keep it."
-			];
-			if (ready.length > 0) {
-				lines.push(`Ready now (from shots you've already pulled):\n${ready.join('\n')}`);
-			}
-			if (!this.host?.scaleConnected()) {
-				lines.push("You'll need a Bluetooth scale connected for Crema to learn.");
-			}
-			lines.push('You can undo each change, or turn it off.');
 			const ok = await confirmDialog({
 				title: 'Turn on auto flow calibration?',
-				message: lines.join('\n\n'),
+				message: this.text(view.copy?.turnOnBody ?? ''),
 				confirmLabel: 'Turn on'
 			});
 			if (!ok) return;
@@ -162,7 +151,8 @@ export class FlowCalStore {
 			return;
 		}
 		if (await this.run((core) => core.flowCalSetSwitch(false, Date.now()))) {
-			toast.info(switchOffToast(this.view ?? view));
+			const toastText = (this.view ?? view).copy?.switchOffToast;
+			if (toastText) toast.info(toastText);
 		}
 	}
 
@@ -170,12 +160,9 @@ export class FlowCalStore {
 	async setFixed(profileId: string, multiplier: number | null): Promise<void> {
 		const ok = await this.run((core) => core.flowCalSetFixed(profileId, multiplier, Date.now()));
 		if (!ok || multiplier == null) return;
-		const p = this.view?.profiles.find((x) => x.profileId === profileId);
-		toast.action(
-			fixedToast(this.name(profileId), p?.fixed ?? Math.round(multiplier * 1000)) + this.busySuffix(),
-			'Undo',
-			() => void this.undo(profileId)
-		);
+		const raw = this.profile(profileId)?.copy?.fixedToast;
+		if (!raw) return;
+		toast.action(this.text(raw) + this.busySuffix(), 'Undo', () => void this.undo(profileId));
 	}
 
 	/** Set the machine default (the caller ran its type-to-confirm). */
@@ -185,21 +172,18 @@ export class FlowCalStore {
 
 	/** Relearn `profileId` (after the §9.6.5 confirm). */
 	async relearn(profileId: string): Promise<void> {
-		const p = this.view?.profiles.find((x) => x.profileId === profileId);
-		const name = this.name(profileId);
+		const copy = this.profile(profileId)?.copy;
 		const ok = await confirmDialog({
-			title: `Relearn ${name}?`,
-			message: `Its learned ${times(p?.value)} is set aside and it starts again from ${times(this.view?.machineDefault)}. You can undo this.`,
+			title: this.text(copy?.relearnTitle ?? 'Relearn?'),
+			message: this.text(copy?.relearnBody ?? ''),
 			confirmLabel: 'Relearn'
 		});
 		if (!ok) return;
 		if (await this.run((core) => core.flowCalRelearn(profileId, Date.now()))) {
-			const now = this.view?.profiles.find((x) => x.profileId === profileId);
-			toast.action(
-				relearnToast(name, now?.value) + this.busySuffix(),
-				'Undo',
-				() => void this.undo(profileId)
-			);
+			const raw = this.profile(profileId)?.copy?.relearnToast;
+			if (raw) {
+				toast.action(this.text(raw) + this.busySuffix(), 'Undo', () => void this.undo(profileId));
+			}
 		}
 	}
 
@@ -213,12 +197,12 @@ export class FlowCalStore {
 		await this.run((core) => core.flowCalDismissSuggestion(profileId));
 	}
 
-	/** What the ledger says about a stored shot (read-only). */
-	async shotNote(shotId: string): Promise<ShotNote | null> {
+	/** What the shot line adds for a stored shot (read-only), names filled. */
+	async shotLine(shotId: string, profileId: string | null): Promise<string> {
 		try {
-			return (await this.host?.core.flowCalShotNote(shotId)) ?? null;
+			return this.text((await this.host?.core.flowCalShotLine(shotId, profileId)) ?? '');
 		} catch {
-			return null;
+			return '';
 		}
 	}
 
@@ -229,21 +213,16 @@ export class FlowCalStore {
 
 	/**
 	 * §9.6.3: a toast with Undo for each Auto change since the last view (a
-	 * batch the core applied between shots).
+	 * batch the core applied between shots); the core writes its text.
 	 */
 	private announceAutoChanges(before: FlowCalView | null, after: FlowCalView | null): void {
 		if (!before || !after) return;
 		for (const p of after.profiles) {
-			const last = p.history.at(-1);
-			if (!last || last.source !== FlowCalSource.Auto || last.new == null) continue;
+			const raw = p.copy?.autoToast;
+			if (!raw) continue;
 			const prev = before.profiles.find((x) => x.profileId === p.profileId);
-			if (prev && sameEntry(prev.history.at(-1), last)) continue;
-			toast.action(
-				autoToast(this.name(p.profileId), last.old, last.new),
-				'Undo',
-				() => void this.undo(p.profileId),
-				12_000
-			);
+			if (prev && sameEntry(prev.history.at(-1), p.history.at(-1))) continue;
+			toast.action(this.text(raw), 'Undo', () => void this.undo(p.profileId), 12_000);
 		}
 	}
 }

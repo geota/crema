@@ -536,7 +536,7 @@
 	</StRow>
 </StGroup>
 
-<FlowCalSettings {connected} scaleConnected={snapshot.scaleState === 'ready'}>
+<FlowCalSettings {connected}>
 	{#snippet machineDefault()}
 	<StRow
 		title="Machine default"

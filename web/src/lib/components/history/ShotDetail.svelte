@@ -108,8 +108,7 @@
 	import { loadProfile } from '#lib/brew/load-verdict.js';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import { FlowCalMachine } from '#lib/core/crema-core.js';
-	import { percent, shotLineSuffix, times } from '#lib/flow-cal/copy.js';
-	import type { ShotNote } from '#lib/core/crema-core.js';
+
 
 	let {
 		shot: shotProp,
@@ -503,30 +502,26 @@
 	const flowProfileId = $derived(
 		flowCal.view?.machine === FlowCalMachine.Ready ? (full?.profileId ?? null) : null
 	);
-	/** The ledger's note on this shot (§9.6.6), read once per shot. */
-	let flowNote = $state<ShotNote | null>(null);
+	/** What flow calibration made of this shot (§9.6.6), read once per shot. */
+	let flowSuffix = $state('');
 	$effect(() => {
 		const id = full?.id;
+		const profileId = full?.profileId ?? null;
+		void flowCal.view;
 		let live = true;
-		flowNote = null;
-		if (id) void flowCal.shotNote(id).then((n) => live && (flowNote = n));
+		flowSuffix = '';
+		if (id) void flowCal.shotLine(id, profileId).then((s) => live && (flowSuffix = s));
 		return () => {
 			live = false;
 		};
 	});
 	/** The flow line with what calibration made of the shot. */
-	const flowLineFull = $derived.by(() => {
-		if (!flowLine) return null;
-		const id = flowProfileId;
-		const p = id ? flowCal.view?.profiles.find((x) => x.profileId === id) : undefined;
-		const name = id ? (getProfileStore().get(id)?.name ?? 'this profile') : '';
-		return flowLine + shotLineSuffix(flowNote, p?.mode ?? null, name);
-	});
+	const flowLineFull = $derived(flowLine ? flowLine + flowSuffix : null);
 	/** The suggestion card this shot carries (§9.6.6), if any. */
 	const flowCard = $derived.by(() => {
 		const id = full?.id;
 		const p = id ? flowCal.view?.profiles.find((x) => x.cardShotId === id) : undefined;
-		return p && p.suggestion != null && p.value != null ? p : null;
+		return p?.copy?.suggestionCard ? p : null;
 	});
 	const pourAverageLine = $derived.by(() => {
 		if (!full) return null;
@@ -1026,11 +1021,7 @@
 	{#if flowCard}
 		{@const card = flowCard}
 		<div class="fc-suggest" data-testid="flow-cal-suggestion">
-			<p>
-				Your scale measured {percent(card.value ?? 1000, card.suggestion ?? 1000).replace(/^[+−]/, '')}
-				{(card.suggestion ?? 0) >= (card.value ?? 0) ? 'more' : 'less'} water than the machine reported (5 shots).
-				Suggested {times(card.suggestion)}.
-			</p>
+			<p>{card.copy?.suggestionCard}</p>
 			<div class="fc-suggest-actions">
 				<button type="button" class="st-btn st-btn-secondary" disabled={flowCal.view?.remote} onclick={() => flowCal.setSwitch(true)}
 					>Turn on auto calibration</button

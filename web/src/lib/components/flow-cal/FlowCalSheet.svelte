@@ -10,23 +10,10 @@
 	 * for the machine to be idle. Read-only during a shot, and on a remote.
 	 */
 	import { untrack } from 'svelte';
-	import { FlowCalMode, FlowCalRejection } from '#lib/core/crema-core.js';
+	import { FlowCalMode, FlowCalTone } from '#lib/core/crema-core.js';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import { getProfileStore } from '#lib/profiles/index.js';
-	import {
-		FOOTNOTE,
-		IN_SHOT_NOTE,
-		attentionText,
-		flagLine,
-		historyLine,
-		keepLabel,
-		leftChoice,
-		notAppliedText,
-		rejectionCopy,
-		statusLine,
-		suggestsLine,
-		times
-	} from '#lib/flow-cal/copy.js';
+	import { times } from '#lib/flow-cal/copy.js';
 
 	const flowCal = getFlowCalStore();
 	const profiles = getProfileStore();
@@ -37,7 +24,10 @@
 	const name = $derived(id ? (profiles.get(id)?.name ?? 'This profile') : '');
 	const active = $derived(id != null && view?.activeProfileId === id);
 	const locked = $derived(view == null || view.inShot || view.remote);
-	const status = $derived(profile ? statusLine(profile.status) : null);
+	/** The core's words for this profile and the machine, names filled. */
+	const copy = $derived(profile?.copy ?? null);
+	const machineCopy = $derived(view?.copy ?? null);
+	const t = (raw: string | null | undefined): string => (raw ? flowCal.text(raw) : '');
 	const big = $derived(active ? times(view?.readBack) : times(profile?.value));
 
 	/** The value the Fixed editor starts from: the remembered Fixed value,
@@ -92,18 +82,8 @@
 		if (id != null && e.key === 'Escape') close();
 	}
 
-	/** History, newest first; only the newest has Undo. */
-	const history = $derived([...(profile?.history ?? [])].reverse());
-
-	function cantLearnHelp(reason: FlowCalRejection): string {
-		if (reason === FlowCalRejection.NoSteadyWindow) {
-			return 'This profile changes too often to measure. Set a fixed value if you know the right one.';
-		}
-		const lead = `The last 5 shots couldn't be measured: ${rejectionCopy(reason).toLowerCase()}.`;
-		return reason === FlowCalRejection.OffTarget
-			? `${lead} This is common on profiles that limit pressure. Set a fixed value if you know the right one.`
-			: `${lead} Set a fixed value if you know the right one.`;
-	}
+	/** History, newest first (the core's order); only the newest has Undo. */
+	const history = $derived(copy?.history ?? []);
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -126,26 +106,22 @@
 				<button type="button" class="fc-close" aria-label="Close" onclick={close}>×</button>
 			</div>
 
-			<div class="fc-value" class:fc-amber={status?.tone === 'amber' || profile?.unusuallyHigh}>
+			<div class="fc-value" class:fc-amber={copy?.tone === FlowCalTone.Amber || profile?.unusuallyHigh}>
 				{big}
 			</div>
-			{#if status}
-				<div class="fc-status fc-tone-{status.tone}" data-testid="flow-cal-sheet-status">
-					<span class="fc-dot" aria-hidden="true"
-						>{status.tone === 'amber' ? '▲' : status.tone === 'plain' ? '○' : '●'}</span
-					>
-					{profile?.status.type === 'suggests' && profile.suggestion != null
-						? suggestsLine(profile.suggestion, profile.value)
-						: status.text}
+			{#if copy}
+				<div class="fc-status fc-tone-{copy.tone}" data-testid="flow-cal-sheet-status">
+					<span class="fc-dot" aria-hidden="true">{copy.dot}</span>
+					{t(copy.row)}
 				</div>
-			{/if}
-			{#if profile && flagLine(profile, view.cap)}
-				<div class="fc-flag">{flagLine(profile, view.cap)}</div>
+				{#if copy.flag}
+					<div class="fc-flag">{copy.flag}</div>
+				{/if}
 			{/if}
 
 			{#if locked}
 				<p class="fc-note" data-testid="flow-cal-locked">
-					{view.remote ? 'Change on the hub.' : IN_SHOT_NOTE}
+					{view.remote ? 'Change on the hub.' : machineCopy?.inShotNote}
 				</p>
 			{/if}
 
@@ -157,7 +133,7 @@
 						aria-checked={!showFixedEditor}
 						class:fc-on={!showFixedEditor}
 						disabled={locked}
-						onclick={chooseLeft}>{leftChoice(view)}</button
+						onclick={chooseLeft}>{machineCopy?.leftChoice}</button
 					>
 					<button
 						type="button"
@@ -197,7 +173,7 @@
 			{#if view.notApplied && active}
 				<div class="fc-card fc-card-amber" role="alert" data-testid="flow-cal-not-applied">
 					<strong>The value didn't take</strong>
-					<p>{notAppliedText(view.notApplied.wanted, view.notApplied.reads)}</p>
+					<p>{t(machineCopy?.notApplied)}</p>
 					<button
 						type="button"
 						class="st-btn st-btn-secondary"
@@ -208,18 +184,15 @@
 			{:else if view.attention && (view.attention.profileId === id || (active && view.attention.profileId == null))}
 				<div class="fc-card fc-card-amber" role="alert" data-testid="flow-cal-attention">
 					<strong>▲ The machine's value changed outside Crema</strong>
-					<p>
-						{attentionText(name, view.attention.reads, view.attention.expects)} Another app, a firmware
-						update or a failed write can do this. Crema changes nothing on this machine until you choose.
-					</p>
+					<p>{t(machineCopy?.attention)}</p>
 					<div class="fc-actions">
-						{#if view.attention.expects != null}
+						{#if machineCopy?.attentionUse}
 							<button
 								type="button"
 								class="st-btn st-btn-secondary"
 								disabled={locked}
 								onclick={() => flowCal.resolveAttention(false)}
-								>Use {times(view.attention.expects)}</button
+								>{machineCopy.attentionUse}</button
 							>
 						{/if}
 						<button
@@ -227,26 +200,12 @@
 							class="st-btn st-btn-secondary"
 							disabled={locked}
 							onclick={() => flowCal.resolveAttention(true)}
-							>{keepLabel(view.attention.reads, profile?.mode ?? null)}</button
+							>{machineCopy?.attentionKeep}</button
 						>
 					</div>
 				</div>
-			{:else if profile?.status.type === 'learning'}
-				<div class="fc-block-text">
-					{profile.status.content.shots} of 5 shots measured. After 5 shots Crema sets this profile's own
-					value.
-				</div>
-			{:else if profile?.status.type === 'cantLearn'}
-				<div class="fc-block-text">{cantLearnHelp(profile.status.content.reason)}</div>
-			{:else if profile?.status.type === 'pausedNoScale'}
-				<div class="fc-block-text">Paused: no scale connected. Learned value stays in use.</div>
-			{:else if profile?.status.type === 'measuringAgain'}
-				<div class="fc-block-text">Measuring again: the profile's steps changed. The value stays in use.</div>
-			{:else if profile?.mode === FlowCalMode.Default && !view.switchOn}
-				<div class="fc-block-text">
-					Turn on Auto flow calibration in Settings to learn this profile's value from your scale, or set a
-					fixed value.
-				</div>
+			{:else if copy?.stateBlock}
+				<div class="fc-block-text">{copy.stateBlock}</div>
 			{/if}
 
 			<div class="t-eyebrow">History</div>
@@ -256,7 +215,7 @@
 				<ul class="fc-history">
 					{#each history as entry, i (i)}
 						<li>
-							<span>{historyLine(entry)}</span>
+							<span>{t(entry)}</span>
 							{#if i === 0}
 								<button
 									type="button"
@@ -279,17 +238,17 @@
 						onclick={() => id && flowCal.relearn(id)}>Relearn</button
 					>
 				{/if}
-				{#if !isFixed && profile?.fixed != null}
+				{#if copy?.useFixed && profile?.fixed != null}
 					<button
 						type="button"
 						class="st-btn st-btn-secondary"
 						disabled={locked}
 						onclick={() => id && profile?.fixed != null && flowCal.setFixed(id, profile.fixed / 1000)}
-						>Use fixed {times(profile.fixed)}</button
+						>{copy.useFixed}</button
 					>
 				{/if}
 			</div>
-			<p class="fc-foot">{FOOTNOTE}</p>
+			<p class="fc-foot">{machineCopy?.footnote}</p>
 		</div>
 	</div>
 {/if}
