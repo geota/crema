@@ -369,12 +369,30 @@ impl CremaCore {
         now: Duration,
         settle: bool,
     ) -> CoreOutput {
+        self.set_desired_profile_as(profile, qc, now, settle, true)
+    }
+
+    /// [`set_desired_profile_settling`](Self::set_desired_profile_settling);
+    /// `pick`: the shell picked (or re-sent) `profile`, which may end this
+    /// cup. The cup's own refresh re-adopts the desired profile without
+    /// `pick`, so a cup an Undo restored on another profile isn't ended by
+    /// the profile still desired (#740).
+    pub(crate) fn set_desired_profile_as(
+        &mut self,
+        profile: Option<&CremaProfile>,
+        qc: &CupChanges,
+        now: Duration,
+        settle: bool,
+        pick: bool,
+    ) -> CoreOutput {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         // This cup (#659): another profile ends it, a maintenance one sets it
         // aside; its changes go over the shell's Quick Controls.
         self.shell_qc = *qc;
-        self.cup_profile_picked(profile, &mut out);
+        if pick {
+            self.cup_profile_picked(profile, &mut out);
+        }
         let qc = self.cup_qc(profile);
         self.adopt_desired_profile(profile, &qc);
         if !settle {

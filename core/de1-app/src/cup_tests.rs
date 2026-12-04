@@ -516,3 +516,39 @@ fn a_set_with_no_profile_desired_ends_the_old_cup_and_keeps_the_value() {
     assert_eq!(ended(&out).map(|e| e.0), Some(CupEndReason::ProfileChanged));
     assert_eq!(core.cup().changes.dose, Some(17.0));
 }
+
+/// An Undo of a profile change, before or after the shell picks the old
+/// profile back: either order gets the cup back, never an early stop.
+#[test]
+fn undo_of_a_profile_change_works_before_or_after_the_re_pick() {
+    for undo_first in [true, false] {
+        let mut core = dialled();
+        pick(&mut core, &grams("b", 30.0), 10);
+        assert!(core.cup().changes.is_empty());
+        if undo_first {
+            core.undo_cup_end(ms(11));
+            // Restored, set aside while "b" is still desired.
+            assert_eq!(core.cup().changes.yield_g, Some(40.0));
+            assert_eq!(core.effective_target_weight(), Some(30.0));
+            pick(&mut core, &grams("a", 36.0), 12);
+        } else {
+            pick(&mut core, &grams("a", 36.0), 11);
+            core.undo_cup_end(ms(12));
+        }
+        assert_eq!(
+            core.cup().changes.yield_g,
+            Some(40.0),
+            "undo first {undo_first}"
+        );
+        assert_eq!(
+            core.cup().profile_id.as_deref(),
+            Some("a"),
+            "undo first {undo_first}"
+        );
+        assert_eq!(
+            core.effective_target_weight(),
+            Some(40.0),
+            "undo first {undo_first}"
+        );
+    }
+}

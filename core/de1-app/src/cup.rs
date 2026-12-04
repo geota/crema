@@ -245,7 +245,9 @@ impl CremaCore {
 
     /// Restore the set the last end cleared (kept until the next change, end
     /// or shot start). After a profile change, the shell picks the old
-    /// profile back as well; the order doesn't matter.
+    /// profile back as well, before or after this: the restored cup waits,
+    /// set aside, while another profile is desired, and applies once its own
+    /// is picked again.
     pub fn undo_cup_end(&mut self, now: Duration) -> CoreOutput {
         self.cup_event(&CupEvent::Undo, now)
     }
@@ -306,7 +308,7 @@ impl CremaCore {
             return;
         };
         let shell = self.shell_qc;
-        let o = self.set_desired_profile_settling(Some(&profile), &shell, now, true);
+        let o = self.set_desired_profile_as(Some(&profile), &shell, now, true, false);
         out.events.extend(o.events);
         out.commands.extend(o.commands);
     }

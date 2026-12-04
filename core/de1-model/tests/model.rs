@@ -2746,3 +2746,26 @@ fn a_profile_switch_mid_flow_or_offline_waits_for_a_quiet_link() {
     assert_eq!(world.flow_cal_view().read_back, Some(1400));
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
+
+/// #659 / #740: an aborted shot keeps this cup, and the next, kept shot runs
+/// it. Pinned so the PR gate (256 cases) catches a core that ends the cup on
+/// any `ShotCompleted`, not only a kept one: that core stops the second shot
+/// at the profile's 36 g instead of the dialled 60 g (I13). The aborted shot
+/// runs with no scale, so the oracle knows it was aborted (the core weighed
+/// nothing) without calling its weight.
+#[test]
+fn an_aborted_shot_keeps_the_cup_for_the_kept_shot_after_it() {
+    let mut world = plain_world();
+    world.apply(&Op::ScaleDisconnect);
+    world.apply(&Op::Dial(Some(60.0)));
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 3_000 });
+    world.apply(&Op::UserStop);
+    world.apply(&Op::Advance { ms: 5_000 });
+    world.apply(&Op::ScaleConnect);
+    world.apply(&Op::Advance { ms: 2_000 });
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 90_000 });
+    assert!(world.coverage.weight_stops >= 1, "{:?}", world.coverage);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
