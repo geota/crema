@@ -708,6 +708,20 @@ data class BagWeight (
 	val bagSize: Float
 )
 
+/// The value a batch suggests from its `median`, the multiplier `c` its rows
+/// ran with, and whether it is the profile's first update.
+@Serializable
+data class BatchUpdate (
+	/// The batch's median ideal.
+	val median: Float,
+	/// The multiplier its rows ran with.
+	val c: Float,
+	/// The post-EMA, clamped value.
+	val value: Float,
+	/// Whether `value` is more than 3 % away from `c`.
+	val change: Boolean
+)
+
 /// The Beanconqueror archive: write `main_json` as `main_entry`, then each
 /// photo entry's bag photo.
 @Serializable
@@ -8063,6 +8077,57 @@ data class ShotMergeInput (
 	val isBrew: Boolean? = null
 )
 
+/// Why a shot gives no `ideal`: one reason per row.
+@Serializable
+enum class FlowCalRejection(val string: String) {
+	/// No scale weighed the shot.
+	@SerialName("noScale")
+	NoScale("noScale"),
+	/// The scale was disturbed, re-zeroed or lost during the shot.
+	@SerialName("scaleDisturbed")
+	ScaleDisturbed("scaleDisturbed"),
+	/// The scale went stale (stopped reporting) during the shot.
+	@SerialName("scaleStale")
+	ScaleStale("scaleStale"),
+	/// The settled weight fell more than [`STREAM_FORCE_G`] under the weight
+	/// at the stop: the cup moved, or the stream pressed on the scale.
+	@SerialName("cupMoved")
+	CupMoved("cupMoved"),
+	/// No stretch of the pour met the steady-window rules.
+	@SerialName("noSteadyWindow")
+	NoSteadyWindow("noSteadyWindow"),
+	/// A flow frame the window touches undershot its target.
+	@SerialName("offTarget")
+	OffTarget("offTarget"),
+	/// The window touches both flow and pressure frames (or a frame the
+	/// profile doesn't have).
+	@SerialName("mixedFrames")
+	MixedFrames("mixedFrames"),
+	/// `ideal / C_shot` fell outside the guard.
+	@SerialName("ratioOutsideGuard")
+	RatioOutsideGuard("ratioOutsideGuard"),
+	/// The multiplier the shot ran with isn't known.
+	@SerialName("multiplierUnknown")
+	MultiplierUnknown("multiplierUnknown"),
+	/// The core didn't see the whole shot as it ran: an estimated stop, an
+	/// unseen start, a mirror, a replay, or a profile it didn't hold.
+	@SerialName("notFullyRecorded")
+	NotFullyRecorded("notFullyRecorded"),
+}
+
+/// What the ledger says about one shot (§9.6.6).
+@Serializable
+data class ShotNote (
+	/// It counted toward its profile's calibration.
+	val counted: Boolean,
+	/// Why not, when it didn't.
+	val reason: FlowCalRejection? = null,
+	/// Its place in its batch, 1 to [`BATCH_SIZE`], when it counted.
+	val position: UInt? = null,
+	/// The check it completed, when it was the profile's last one.
+	val check: BatchUpdate? = null
+)
+
 /// What a pull may change on a row, and nothing else: a merge can't touch a
 /// rating, notes, a bean or a bag debit, because there is no field for them.
 @Serializable
@@ -9514,44 +9579,6 @@ sealed class FlashBlocker {
 	@Serializable
 	@SerialName("LowPower")
 	object LowPower: FlashBlocker()
-}
-
-/// Why a shot gives no `ideal`: one reason per row.
-@Serializable
-enum class FlowCalRejection(val string: String) {
-	/// No scale weighed the shot.
-	@SerialName("noScale")
-	NoScale("noScale"),
-	/// The scale was disturbed, re-zeroed or lost during the shot.
-	@SerialName("scaleDisturbed")
-	ScaleDisturbed("scaleDisturbed"),
-	/// The scale went stale (stopped reporting) during the shot.
-	@SerialName("scaleStale")
-	ScaleStale("scaleStale"),
-	/// The settled weight fell more than [`STREAM_FORCE_G`] under the weight
-	/// at the stop: the cup moved, or the stream pressed on the scale.
-	@SerialName("cupMoved")
-	CupMoved("cupMoved"),
-	/// No stretch of the pour met the steady-window rules.
-	@SerialName("noSteadyWindow")
-	NoSteadyWindow("noSteadyWindow"),
-	/// A flow frame the window touches undershot its target.
-	@SerialName("offTarget")
-	OffTarget("offTarget"),
-	/// The window touches both flow and pressure frames (or a frame the
-	/// profile doesn't have).
-	@SerialName("mixedFrames")
-	MixedFrames("mixedFrames"),
-	/// `ideal / C_shot` fell outside the guard.
-	@SerialName("ratioOutsideGuard")
-	RatioOutsideGuard("ratioOutsideGuard"),
-	/// The multiplier the shot ran with isn't known.
-	@SerialName("multiplierUnknown")
-	MultiplierUnknown("multiplierUnknown"),
-	/// The core didn't see the whole shot as it ran: an estimated stop, an
-	/// unseen start, a mirror, a replay, or a profile it didn't hold.
-	@SerialName("notFullyRecorded")
-	NotFullyRecorded("notFullyRecorded"),
 }
 
 /// Generated type representing the anonymous struct variant `Edited` of the `GrindProvenance` Rust enum

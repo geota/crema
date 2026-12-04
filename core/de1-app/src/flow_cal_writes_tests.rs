@@ -1360,3 +1360,28 @@ fn try_again_goes_through_the_same_gate() {
     assert!(control(&core).attention.is_some());
     assert!(writes(&core.flow_cal_try_again()).is_empty());
 }
+
+#[test]
+fn the_shot_note_is_read_only_and_works_with_no_machine() {
+    let mut core = auto_hub(1352, 1000);
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    let blob = core.flow_calibration_json();
+    let note = core.flow_cal_shot_note("s2").expect("a note");
+    assert_eq!((note.counted, note.position), (true, Some(3)));
+    assert_eq!(core.flow_calibration_json(), blob, "nothing changed");
+    let fresh = {
+        let mut c = CremaCore::new();
+        c.load_flow_calibration_json(Some(&blob));
+        c
+    };
+    assert_eq!(
+        fresh.flow_cal_shot_note("s4").and_then(|n| n.position),
+        Some(5)
+    );
+    assert_eq!(fresh.flow_cal_shot_note_json("nope"), "null");
+    assert!(
+        fresh
+            .flow_cal_shot_note_json("s0")
+            .contains("\"position\":1")
+    );
+}
