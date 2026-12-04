@@ -29,6 +29,10 @@ uuid = { version = "1", features = ["v7"] }
 # image must match the manifest digest byte-for-byte before it is flashed.
 sha2 = "0.11"
 
+[build-dependencies]
+# build.rs reads each conformance vector's `fn` to generate the test dispatch.
+serde_json.workspace = true
+
 [[bin]]
 # One-shot tool: fills `profiles/builtin.json` with stable UUID v7 IDs
 # the first time it runs, and is a no-op (idempotent) on every
