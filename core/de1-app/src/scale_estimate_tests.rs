@@ -1324,3 +1324,152 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
         assert!((33.0..39.0).contains(&cup), "{zero}: a true {cup} g");
     }
 }
+
+/// #711 (c): before the gate, a scale back from a 1.5 s gap with 40 g on a
+/// cup that holds 7 g of the 7.5 ml poured. No pour makes that step, nor puts
+/// that much in the cup: a disturbance, so `Blind`, and the backstop ends the
+/// shot. With headspace, the same 40 g fits what the pour could have put in
+/// the cup, and reads as coffee: §3.5's known limit.
+#[test]
+fn a_return_no_pour_could_make_leaves_the_shot_blind() {
+    let mut core = espresso(36.0);
+    let mut pour = Pour::from(100, 0.0);
+    let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
+        sample: true,
+        reading: match t {
+            ..1_500 => Some(cup),
+            1_500..3_000 => None,
+            _ => Some(cup + 40.0),
+        },
+    });
+    let (reason, cup) = stop.expect("the backstop");
+    assert_eq!(reason, StopReason::Volume, "a true {cup} g");
+    assert!(core.pour_ml() >= 114.0);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+}
+
+/// #711 (b): auto-tare off and no scale when the shot opens. The scale that
+/// connects in preheat reads 8 g: whatever is on it can't be told from
+/// coffee, so the weight stop is off for the shot, as at an open.
+#[test]
+fn a_scale_connected_after_an_auto_tare_off_open_is_checked() {
+    let mut core = CremaCore::new();
+    core.set_auto_tare(false);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 100);
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.on_notification(Source::ScaleWeight, &bookoo(8.0), 300);
+    assert_eq!(
+        core.session.map(|s| s.baseline),
+        Some(Baseline::Refused {
+            why: Blocked::ScaleNotTared,
+            last: None
+        })
+    );
+    // One that reads 0 takes the user's zero.
+    let mut core = CremaCore::new();
+    core.set_auto_tare(false);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 100);
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 300);
+    assert_eq!(core.session.map(|s| s.baseline), Some(Baseline::Tared));
+}
+
+/// #711 (e): a scale connected before the shot but silent through its start,
+/// so the shot-start tare never reaches it. Its first reading comes 3.5 s into
+/// the flow, past the untared guard's 3 s window, with 31 g on the cup: over
+/// the target, so the guard judges it as for a scale arriving mid-shot. It
+/// never settles on a filling cup, and the weight stop is off for the shot.
+#[test]
+fn a_scales_first_reading_mid_shot_meets_the_untared_guard() {
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 200);
+    let mut pour = Pour::from(200, 0.0);
+    let stop = run(&mut core, &mut pour, 30_000, |t, cup| Step {
+        sample: true,
+        reading: (t >= 3_700).then_some(cup + 31.0),
+    });
+    assert!(
+        !matches!(
+            stop,
+            Some((StopReason::Weight | StopReason::EstimatedWeight, _))
+        ),
+        "{stop:?}"
+    );
+    assert_eq!(core.weight_stop_blocked_by(), Some("untared-cup"));
+}
+
+/// An espresso with a 36 g target, auto-tare off, entering `substate` at
+/// 100 ms (#721's review harness). Then 100 ms steps up to 120 s: a sample
+/// each, the true cup being the water dispensed past `headspace` ml, and the
+/// scale's reading from `read(t, cup)`; preinfusion turns to pouring at
+/// `pour_at`. Returns the first stop and the true cup then.
+fn slow_shot(
+    target: f32,
+    substate: u8,
+    pour_at: u64,
+    headspace: f32,
+    mut read: impl FnMut(u64, f32) -> Option<f32>,
+) -> (CremaCore, Option<(StopReason, f32)>) {
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_auto_tare(false);
+    core.set_test_profile_yield(Some(target));
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 50);
+    core.on_notification(Source::De1State, &[4, substate], 100);
+    let mut t = 100;
+    while t < 120_000 {
+        t += 100;
+        if t == pour_at {
+            core.on_notification(Source::De1State, &[4, 5], t);
+        }
+        let mut reasons = vec![];
+        let o = core.on_notification(Source::De1ShotSample, &sample((t / 8) as u16), t);
+        reasons.extend(stop_reasons(&o));
+        let cup = (core.volume_integrator.dispensed_ml() - headspace).max(0.0);
+        if let Some(g) = read(t, cup) {
+            let o = core.on_notification(Source::ScaleWeight, &bookoo(g), t + 1);
+            reasons.extend(stop_reasons(&o));
+        }
+        let o = core.on_tick(t + 2);
+        reasons.extend(stop_reasons(&o));
+        if let Some(reason) = reasons.first() {
+            return (core, Some((*reason, cup)));
+        }
+    }
+    (core, None)
+}
+
+/// #721's review: #412's scale that reads 0 g while the cup fills, then a
+/// 1.6 s gap and the truth, with the gap just after preinfusion. What the cup
+/// could hold counts the preinfusion's water too, so the return is adopted
+/// and the shot stops by weight, not on the backstop at 170 g of 60.
+#[test]
+fn a_return_after_preinfusion_counts_its_water() {
+    for (pour_at, gap_at_g) in [(8_000, 20.0), (12_000, 30.0)] {
+        let mut gap = 0..0;
+        let (_, stop) = slow_shot(60.0, 4, pour_at, 0.0, |t, cup| {
+            if gap.is_empty() && cup >= gap_at_g {
+                gap = t..t + 1_600;
+            }
+            if gap.contains(&t) {
+                None
+            } else if gap.is_empty() {
+                Some(0.0)
+            } else {
+                Some(cup)
+            }
+        });
+        let (reason, cup) = stop.expect("a stop");
+        assert_eq!(reason, StopReason::Weight, "{pour_at}: a true {cup} g");
+        assert!((57.0..63.0).contains(&cup), "{pour_at}: a true {cup} g");
+    }
+}

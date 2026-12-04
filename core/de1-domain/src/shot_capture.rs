@@ -213,9 +213,14 @@ pub fn assemble_stored_shot(shot: CompletedShot, ctx: ShotCaptureContext) -> Opt
         shot.stop_reason,
         Some(StopReason::EstimatedWeight | StopReason::FlowEstimate)
     );
-    s.stop_reason = shot.stop_reason.map(|reason| match reason {
-        StopReason::EstimatedWeight | StopReason::FlowEstimate => StopReason::Weight,
-        other => other,
+    // A scale-button stop is stored as the manual stop it is (no
+    // `stop_reason`, which older builds parse), flagged
+    // `stop_by_scale_button`.
+    s.stop_by_scale_button = shot.stop_reason == Some(StopReason::ScaleButton);
+    s.stop_reason = shot.stop_reason.and_then(|reason| match reason {
+        StopReason::EstimatedWeight | StopReason::FlowEstimate => Some(StopReason::Weight),
+        StopReason::ScaleButton => None,
+        other => Some(other),
     });
     s.stop_on_weight = Some(shot.stop_on_weight);
     s.auto_tare = Some(shot.auto_tare);

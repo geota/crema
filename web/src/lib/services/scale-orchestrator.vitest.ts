@@ -59,7 +59,7 @@ function mkDeps(device: De1Transport, core = mkCore()) {
 		advertisedName: 'BOOKOO_SC',
 		onStatus: vi.fn<(line: string) => void>(),
 		onCoreOutput: vi.fn<(o: CoreOutput) => void>(),
-		onScaleIdentified: vi.fn<(name: string) => void>(),
+		onScaleIdentified: vi.fn<(name: string, label: string) => void>(),
 		onUuidsResolved: vi.fn<(u: ScaleUuids) => void>()
 	} satisfies ScaleConnectDeps;
 }
@@ -86,7 +86,7 @@ describe('scaleConnectProgram — happy path', () => {
 			'wn',
 			'cw'
 		]);
-		expect(deps.onScaleIdentified).toHaveBeenCalledWith('BOOKOO_SC');
+		expect(deps.onScaleIdentified).toHaveBeenCalledWith('BOOKOO_SC', 'Bookoo Themis');
 		expect(deps.core.queryScaleSettings).toHaveBeenCalledOnce();
 		expect(deps.onCoreOutput).toHaveBeenCalledOnce();
 	});
@@ -176,7 +176,7 @@ describe('scaleConnectProgram — failure attribution', () => {
 		expect(deps.onStatus).toHaveBeenCalledWith(
 			'Scale command notifications unavailable — battery level not shown'
 		);
-		expect(deps.onScaleIdentified).toHaveBeenCalledWith('BOOKOO_SC');
+		expect(deps.onScaleIdentified).toHaveBeenCalledWith('BOOKOO_SC', 'Bookoo Themis');
 	});
 
 	it('fails "weight subscription" when the weight subscribe rejects', async () => {

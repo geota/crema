@@ -94,6 +94,10 @@ fun PhoneNavHost(
     methodEditContent: @Composable (onBack: () -> Unit) -> Unit = {},
     /** The open method dialog's session token (null = none) — the route follows it. */
     methodEditSession: Long? = null,
+    /** A route the app asks for (the scale-button pill's "Set up"); opened
+     *  once, then [onNavRequestHandled]. */
+    navRequest: String? = null,
+    onNavRequestHandled: () -> Unit = {},
 ) {
     val nav = rememberNavController()
     val tabRoutes = setOf("brew", "scale", "profiles", "beans", "history", "settings")
@@ -175,6 +179,9 @@ fun PhoneNavHost(
                     composable("debug") { debugContent() }
                 }
                 SyncNavRoute(nav, initialRoute, NavRestore.PHONE_ROUTES, onNav, onRouteChange, routeOwners)
+                LaunchedEffect(navRequest) {
+                    navRequest?.let { onNav(it); onNavRequestHandled() }
+                }
                 // The brewing-method dialog opens from inside other pushed
                 // routes (the log form, the recipe editor) and from tabs; it
                 // follows the VM-held draft — pushed once per open session.

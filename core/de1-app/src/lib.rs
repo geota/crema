@@ -45,6 +45,7 @@ mod packet_sync_tests;
 mod profile_sync;
 #[cfg(test)]
 mod request_gate_tests;
+mod scale_buttons;
 #[cfg(test)]
 mod scale_dose_tests;
 #[cfg(test)]
@@ -87,6 +88,7 @@ pub use machine_requests::{
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
+pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
     StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal, StartShotResult,
 };
@@ -847,6 +849,8 @@ pub struct CremaCore {
     /// The app's shot start, the post-steam purge and their settings — see
     /// [`shot_start`].
     starter: shot_start::ShotStarter,
+    /// The scale-button map, debounce and pending LCD-off (#672).
+    scale_buttons: scale_buttons::ScaleButtons,
     /// The number the next started upload gets (its
     /// [`Event::ProfileUploadStarted`] `upload_id`). Kept across
     /// [`reset`](Self::reset), so a shell's late report about an upload from
@@ -1334,6 +1338,7 @@ impl CremaCore {
             profile_sync: profile_sync::ProfileSync::default(),
             request_guard: machine_requests::RequestGuard::default(),
             starter: shot_start::ShotStarter::default(),
+            scale_buttons: scale_buttons::ScaleButtons::default(),
             next_upload_id: 1,
             parked_upload: None,
             pending_cup_warmer_c: None,
@@ -1486,6 +1491,7 @@ impl CremaCore {
         discovered_services: &[String],
     ) -> Option<String> {
         self.scale = Scale::identify(advertised_name, discovered_services);
+        self.scale_buttons.scale_changed();
         // A tare's watch and the timer check were for the last link.
         self.tare_watch = None;
         self.timer_check = None;
@@ -1545,6 +1551,7 @@ impl CremaCore {
     /// AND4 — and benefits every shell.)
     pub fn disconnect_scale(&mut self) {
         self.scale = None;
+        self.scale_buttons.scale_changed();
         self.last_reading_g = None;
         self.tare_watch = None;
         self.timer_check = None;
@@ -3741,8 +3748,8 @@ impl CremaCore {
             Source::De1FrameAck => self.handle_profile_frame_ack(data, now, &mut out),
             Source::De1HeaderAck => self.handle_profile_header_ack(data, now),
             Source::ScaleButton => {
-                if let Some(button) = self.scale.as_ref().and_then(|s| s.parse_button(data)) {
-                    out.events.push(Event::ScaleButtonPressed { button });
+                if let Some(press) = self.scale.as_mut().and_then(|s| s.parse_button(data)) {
+                    self.on_scale_button(press, now, &mut out);
                 }
             }
             Source::GrinderNotify => self.handle_grinder_notify(data, now_ms, &mut out),
@@ -3882,6 +3889,8 @@ impl CremaCore {
         self.drive_held_request(&mut out);
         // The shot start's deadlines and the post-steam purge.
         self.drive_shot_start(now, &mut out);
+        // A scale button's pending LCD-off.
+        self.drive_scale_buttons(now, &mut out);
         self.rearm_wake(&mut out);
         // Backstop for the post-stop drip settle (#64): guarantees a deferred
         // completion finalizes on the [`POST_SHOT_SETTLE_MAX`] deadline even if
@@ -4028,6 +4037,9 @@ impl CremaCore {
         // A pending shot start is over; its settings are user config.
         self.abandon_shot_start(&mut out);
         let start_settings = self.starter.settings;
+        // The scale-button map is the user's; the rest is the scale link's,
+        // which outlives a DE1 reset like the codec below.
+        let scale_buttons = std::mem::take(&mut self.scale_buttons);
         // The profile sync keeps the desired profile (user intent) and starts a
         // new connection generation; it is never persisted, so a restart
         // starts empty and the next connect uploads.
@@ -4141,6 +4153,7 @@ impl CremaCore {
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.starter.settings = start_settings;
+        self.scale_buttons = scale_buttons;
         self.idle_sleep = idle_sleep;
         self.schedule = schedule;
         self.schedule_runner = schedule_runner;
@@ -4638,6 +4651,14 @@ impl CremaCore {
         let Some(scale) = &mut self.scale else {
             return;
         };
+        // A Decent Scale's button frame shares this characteristic; it never
+        // reaches the weight parse (`scale_buttons`).
+        if scale.is_button_frame(data) {
+            if let Some(press) = scale.parse_button(data) {
+                self.on_scale_button(press, now, out);
+            }
+            return;
+        }
         // Capability-driven auto-recovery from the weight-notification
         // path. The scale itself decides whether `data` reveals a
         // non-grams mode and which wire bytes nudge it back — see
@@ -4709,7 +4730,24 @@ impl CremaCore {
         // The first reading after a gap is checked against the cup's last
         // trusted weight before anything else reads it (§3.5): the first one
         // the spike gate passes, so a corrupt frame can't stand in for it.
-        self.scale_returning |= !self.scale_watch.link(now, self.scale_dormant()).is_fresh();
+        let link = self.scale_watch.link(now, self.scale_dormant());
+        self.scale_returning |= !link.is_fresh();
+        // A scale's first reading since it connected, in a shot with no
+        // `last`, is sanity-checked as one arriving mid-shot is (review #29):
+        // connected before the shot but silent through it, the shot-start
+        // tare never reached it, and a wait that timed out with no readings
+        // says nothing about its zero (#711 (e): a 31 g load read as coffee
+        // once the flow's 3 s window had closed).
+        let first_since_connect = matches!(
+            link,
+            ScaleLink::Silent { .. } | ScaleLink::Dead { last_reading: None }
+        );
+        if first_since_connect
+            && self.shot_started.is_some()
+            && self.session.and_then(|s| s.baseline.last()).is_none()
+        {
+            self.untared_window_reopened = true;
+        }
         // A fresh reading re-arms the lost-scale watchdog.
         self.scale_watch.reading(now);
         // A manual tare's landing, and the shot's scale-timer check (#654).
@@ -4871,14 +4909,29 @@ impl CremaCore {
         // (#389): nothing pours yet, so the band is 3 g at any gap, and a
         // returning reading is judged too.
         let from_net = self.weight_gate.last_accepted();
-        let rate_g_s = if self.weighing_mode().is_some() {
-            (!self.scale_returning).then_some(de1_domain::weight_gate::DISTURB_RATE_G_S)
+        // A return the returning check can't judge, with no `last`, gets the
+        // step band across the gap instead (#711).
+        let weighing = self.weighing_mode().is_some();
+        let unchecked_return = weighing
+            && self.scale_returning
+            && !self
+                .session
+                .is_some_and(|s| matches!(s.baseline, Baseline::Trusted(_)));
+        let rate_g_s = if weighing {
+            (!self.scale_returning || unchecked_return)
+                .then_some(de1_domain::weight_gate::DISTURB_RATE_G_S)
         } else {
             self.watching_preheat().then_some(0.0)
         };
-        let verdict =
+        let mut verdict =
             self.weight_gate
                 .check_at_rate(net_weight, now, self.shot_started.is_some(), rate_g_s);
+        if verdict == WeightVerdict::Disturbed
+            && unchecked_return
+            && self.cup_could_hold(net_weight)
+        {
+            verdict = WeightVerdict::Accept;
+        }
         if verdict == WeightVerdict::Reject {
             return;
         }
@@ -10540,6 +10593,9 @@ mod tests {
     fn a_profile_target_weight_triggers_saw_and_a_stop_command() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        // Reporting before the shot, as a live scale does: a first reading
+        // mid-shot is the untared guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         // Default settings (auto_tare=true, stop_on_weight=true) — push only
         // the profile recipe target.
         core.set_test_profile_yield(Some(30.0));
@@ -10652,6 +10708,9 @@ mod tests {
     fn ended_without_triggering_stop_is_false_when_the_app_stopped_the_shot() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        // Reporting before the shot, as a live scale does: a first reading
+        // mid-shot is the untared guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
@@ -10704,6 +10763,9 @@ mod tests {
     fn an_unhonoured_stop_is_recommanded_until_the_shot_ends() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        // Reporting before the shot, as a live scale does: a first reading
+        // mid-shot is the untared guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
@@ -11005,6 +11067,9 @@ mod tests {
     fn a_heavy_reading_after_the_window_does_not_trip_the_guard() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        // Reporting before the shot, as a live scale does: a first reading
+        // mid-shot is the untared guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
@@ -11232,6 +11297,9 @@ mod tests {
         core.reset();
         assert!(core.scale_capabilities().is_some());
         core.set_test_profile_yield(Some(30.0));
+        // Reporting before the shot: a first reading mid-shot is the untared
+        // guard's (#711).
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);

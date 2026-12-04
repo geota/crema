@@ -82,6 +82,32 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun `the scale-button map and its pill switch ride the shared settings both ways`() {
+        val entry = coffee.crema.core.ButtonMapEntry(
+            model = "Decent Scale", role = coffee.crema.core.ScaleRole.Cup, button = 2u.toUByte(), long = false,
+            context = coffee.crema.core.ButtonContext.Manual, action = coffee.crema.core.ButtonAction.NextStep,
+        )
+        val prefs = AppPrefs(scaleButtons = listOf(entry), showButtonFeedback = false, scaleButtonsNudged = listOf("Skale II"))
+        val common = prefs.toCommonSettings()
+        assertEquals(listOf(entry), common.scaleButtons)
+        assertEquals(false, common.showButtonFeedback)
+        // Through a backup's settings line, onto a device with none.
+        val bundle = listOf(
+            line("crema-backup/v1"),
+            line("settings", buildJsonObject {
+                put("common", json.encodeToJsonElement(coffee.crema.core.CommonSettings.serializer(), common))
+                put("_shell", "web")
+            }),
+        ).joinToString("\n")
+        val restored = AppPrefs().withCommonSettings(parseBackupBytes(bundle.toByteArray(), json, 0L).common!!)
+        assertEquals(listOf(entry), restored.scaleButtons)
+        assertEquals(false, restored.showButtonFeedback)
+        assertEquals(emptyList(), restored.scaleButtonsNudged, "the nudge is this device's, never backed up")
+        // A backup from before the map restores the defaults.
+        assertEquals(emptyList(), AppPrefs(scaleButtons = listOf(entry)).withCommonSettings(AppPrefs().toCommonSettings()).scaleButtons)
+    }
+
+    @Test
     fun `skips a malformed JSONL line without dropping the rest`() {
         val bundle = listOf(
             line("crema-backup/v1"),

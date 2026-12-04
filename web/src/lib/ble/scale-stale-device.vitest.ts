@@ -96,7 +96,7 @@ describe('ScaleManager stale handshake', () => {
 		await expect(stale.core.queryScaleSettings()).rejects.toThrow();
 		expect(t.core.connectScale).not.toHaveBeenCalled();
 		stale.onStatus('Core recognised scale: Bookoo');
-		stale.onScaleIdentified('BOOKOO_SC');
+		stale.onScaleIdentified('BOOKOO_SC', 'Bookoo');
 		scale.cbs.reconnected?.();
 		t.finishes[0](Exit.void);
 		await pending;

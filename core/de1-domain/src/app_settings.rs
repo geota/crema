@@ -215,6 +215,19 @@ pub struct CommonSettings {
     pub qc_flush_time_s: f32,
     /// Quick-Controls group-flush temperature, °C.
     pub qc_flush_temp_c: f32,
+    /// What the scale's own buttons do (`scale-buttons.md`): entries keyed
+    /// by model, role, button, long press and context. Empty = the defaults
+    /// (circle / O = Tare, square / [] = Nothing). Shared, so a backup
+    /// restores it on either shell. Always written (`[]` when empty): the
+    /// typeshare Kotlin field has no default, so a missing key fails the
+    /// Android decode. A blob from before the field parses through the
+    /// struct's `serde(default)`.
+    pub scale_buttons: Vec<crate::scale_buttons::ButtonMapEntry>,
+    /// "Show what a press did": the pill a scale-button press drops from
+    /// the top. `None` = never set, read as on. The activity log and the
+    /// chart mark stay either way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_button_feedback: Option<bool>,
 }
 
 impl Default for CommonSettings {
@@ -270,6 +283,8 @@ impl Default for CommonSettings {
             qc_hot_water_ratio: None,
             qc_flush_time_s: 4.0,
             qc_flush_temp_c: 95.0,
+            scale_buttons: Vec::new(),
+            show_button_feedback: None,
         }
     }
 }
@@ -290,6 +305,11 @@ impl CommonSettings {
     /// [`DEFAULT_BREW_CUE_SOUND`].
     pub fn brew_cue_sound_on(&self) -> bool {
         self.brew_cue_sound.unwrap_or(DEFAULT_BREW_CUE_SOUND)
+    }
+
+    /// Effective "Show what a press did": the explicit choice, else on.
+    pub fn show_button_feedback_on(&self) -> bool {
+        self.show_button_feedback.unwrap_or(true)
     }
 
     /// Effective guided-brew cue haptics: the explicit choice, else
@@ -590,6 +610,31 @@ pub fn reset_settings_json(current_json: &str, line_frequency_hz: f32) -> String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scale_buttons_is_always_written_and_optional_to_read() {
+        // A blob from before the field parses with an empty map.
+        let mut old = serde_json::to_value(CommonSettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("scaleButtons");
+        let parsed: CommonSettings = serde_json::from_value(old).unwrap();
+        assert!(parsed.scale_buttons.is_empty());
+        // A new one always carries the key, `[]` when empty.
+        let json = serde_json::to_value(CommonSettings::default()).unwrap();
+        assert_eq!(json.get("scaleButtons"), Some(&serde_json::json!([])));
+        // And a mapping round-trips.
+        let mut with = CommonSettings::default();
+        with.scale_buttons.push(crate::ButtonMapEntry {
+            model: "Skale II".to_owned(),
+            role: crate::ScaleRole::Cup,
+            button: 2,
+            long: false,
+            context: crate::ButtonContext::Any,
+            action: crate::ButtonAction::StartStopShot,
+        });
+        let back: CommonSettings =
+            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.scale_buttons, with.scale_buttons);
+    }
+
     use super::*;
 
     #[test]

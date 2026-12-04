@@ -1627,6 +1627,97 @@ data class BurrWear (
 	val enabled: Boolean? = null
 )
 
+/// How a scale's own buttons are drawn: the Skale II's circle and square, or
+/// the Decent Scale's O and [].
+@Serializable
+enum class ButtonKind(val string: String) {
+	/// Skale II: button 1 is a circle, 2 a square.
+	@SerialName("CircleSquare")
+	CircleSquare("CircleSquare"),
+	/// Decent Scale: button 1 is an O, 2 a [].
+	@SerialName("OSquare")
+	OSquare("OSquare"),
+}
+
+/// The scale has buttons whose presses reach Crema (`scale-buttons.md`).
+@Serializable
+data class ButtonLayout (
+	/// How to draw them.
+	val kind: ButtonKind,
+	/// A long press is told apart from a short one. `false` until the press
+	/// code is verified on a real scale: the long-press rows stay hidden, and
+	/// a decoded long press acts as a short one, as de1app (which ignores the
+	/// press code) does.
+	val long_press: Boolean
+)
+
+/// Which scale a press came from. Only the cup scale until the dose slot
+/// (dual scale, #664) lands.
+@Serializable
+enum class ScaleRole(val string: String) {
+	/// The scale under the cup.
+	@SerialName("cup")
+	Cup("cup"),
+}
+
+/// When a map entry applies.
+@Serializable
+enum class ButtonContext(val string: String) {
+	/// Always, unless a [`Manual`](Self::Manual) entry overrides it.
+	@SerialName("any")
+	Any("any"),
+	/// While a guided brew session is running or paused ("During a recipe").
+	@SerialName("manual")
+	Manual("manual"),
+}
+
+/// What a press does, in the picker's order: the useful ones, then (after a
+/// divider) the scale timer, wake / sleep and nothing.
+@Serializable
+enum class ButtonAction(val string: String) {
+	/// Tare the scale. Refused mid-shot.
+	@SerialName("tare")
+	Tare("tare"),
+	/// From Idle, start the shot the Coffee button would; in Espresso (or
+	/// while a start is pending), stop it.
+	@SerialName("startStopShot")
+	StartStopShot("startStopShot"),
+	/// Stop espresso, steam, hot water, flush or a maintenance cycle. Never
+	/// starts anything.
+	@SerialName("stopRunning")
+	StopRunning("stopRunning"),
+	/// The guided brew's skip. Elsewhere it does nothing.
+	@SerialName("nextStep")
+	NextStep("nextStep"),
+	/// Start or stop the scale's own timer.
+	@SerialName("scaleTimer")
+	ScaleTimer("scaleTimer"),
+	/// Wake a sleeping DE1, or put an awake one to sleep (not mid-shot).
+	@SerialName("wakeSleep")
+	WakeSleep("wakeSleep"),
+	/// Nothing.
+	@SerialName("nothing")
+	Nothing("nothing"),
+}
+
+/// One stored mapping. Kept in [`crate::CommonSettings::scale_buttons`], so a
+/// backup carries it and it applies on either shell.
+@Serializable
+data class ButtonMapEntry (
+	/// The scale model, `Scale::label()`.
+	val model: String,
+	/// The scale's role.
+	val role: ScaleRole? = null,
+	/// `1` = circle / O, `2` = square / [].
+	val button: UByte,
+	/// A long press.
+	val long: Boolean? = null,
+	/// When it applies.
+	val context: ButtonContext? = null,
+	/// What it does.
+	val action: ButtonAction
+)
+
 /// A recorded BLE session file, as the Android shell lists it.
 @Serializable
 data class CaptureSession (
@@ -2126,7 +2217,19 @@ data class CommonSettings (
 	/// Quick-Controls group-flush duration, seconds.
 	val qcFlushTimeS: Float,
 	/// Quick-Controls group-flush temperature, °C.
-	val qcFlushTempC: Float
+	val qcFlushTempC: Float,
+	/// What the scale's own buttons do (`scale-buttons.md`): entries keyed
+	/// by model, role, button, long press and context. Empty = the defaults
+	/// (circle / O = Tare, square / [] = Nothing). Shared, so a backup
+	/// restores it on either shell. Always written (`[]` when empty): the
+	/// typeshare Kotlin field has no default, so a missing key fails the
+	/// Android decode. A blob from before the field parses through the
+	/// struct's `serde(default)`.
+	val scaleButtons: List<ButtonMapEntry>,
+	/// "Show what a press did": the pill a scale-button press drops from
+	/// the top. `None` = never set, read as on. The activity log and the
+	/// chart mark stay either way.
+	val showButtonFeedback: Boolean? = null
 )
 
 /// What the user set: the mode plus every mode's value, so switching modes
@@ -2711,6 +2814,25 @@ data class EventScaleTimerUnresponsiveInner (
 data class EventScaleButtonPressedInner (
 	/// The raw button byte the scale reported.
 	val button: UByte
+)
+
+/// Generated type representing the anonymous struct variant `ScaleButtonAction` of the `Event` Rust enum
+@Serializable
+data class EventScaleButtonActionInner (
+	/// The pressed scale's role.
+	val role: ScaleRole,
+	/// `1` = circle / O, `2` = square / [].
+	val button: UByte,
+	/// A long press (only when the scale's layout verifies them).
+	val long: Boolean,
+	/// The action the map gave the press.
+	val action: ButtonAction,
+	/// What happened.
+	val outcome: ButtonOutcome,
+	/// The pill's sentence ("Tared", "The DE1 is asleep", "Square does
+	/// nothing yet"); `None` when the press shows nothing (a stored
+	/// Nothing).
+	val message: String? = null
 )
 
 /// Generated type representing the anonymous struct variant `ScaleConfig` of the `Event` Rust enum
@@ -3311,6 +3433,19 @@ sealed class Event {
 	@Serializable
 	@SerialName("ScaleButtonPressed")
 	data class ScaleButtonPressed(val content: EventScaleButtonPressedInner): Event()
+	/// What a press of the scale's own button did (`scale-buttons.md`): the
+	/// mapped action and its outcome, after the debounce. Never on a
+	/// read-only mirror; a hub relays `message` to its remotes as an `event`
+	/// frame for their pill.
+	@Serializable
+	@SerialName("ScaleButtonAction")
+	data class ScaleButtonAction(val content: EventScaleButtonActionInner): Event()
+	/// A scale-button press mapped to Next step, inside a guided brew: the
+	/// shell calls the session's skip (`brew_session_skip`), as its own Skip
+	/// does. Follows the `ScaleButtonAction` with outcome `Done`.
+	@Serializable
+	@SerialName("ScaleButtonNextStep")
+	object ScaleButtonNextStep: Event()
 	/// The connected scale reported its dynamic configuration on its command
 	/// characteristic (the Bookoo's `ff12` channel).
 	/// 
@@ -6882,7 +7017,13 @@ data class ScaleCapabilities (
 	/// scale that does not. Mirrors [`Scale::heartbeat_command`]
 	/// returning `Some`, with the cadence now living next to the bytes
 	/// so the shell no longer carries a parallel constant.
-	val heartbeat_interval_ms: UInt? = null
+	val heartbeat_interval_ms: UInt? = null,
+	/// The scale's own buttons reach Crema, so a press can be mapped to an
+	/// action — `None` when they don't. The Skale II always has them; a
+	/// Decent Scale only once it has sent a `0xAA` button frame (an HDS clone
+	/// may never send one), so the shell re-reads the capabilities on
+	/// `ScaleButtonPressed`.
+	val buttons: ButtonLayout? = null
 )
 
 /// The BLE UUIDs a scale's transport layer needs.
@@ -8175,6 +8316,113 @@ enum class BrewSessionPhase(val string: String) {
 	Paused("paused"),
 	@SerialName("done")
 	Done("done"),
+}
+
+/// Generated type representing the anonymous struct variant `Refused` of the `ButtonOutcome` Rust enum
+@Serializable
+data class ButtonOutcomeRefusedInner (
+	/// Why.
+	val reason: ButtonRefusal
+)
+
+/// What a press did.
+@Serializable
+sealed class ButtonOutcome {
+	/// The action ran.
+	@Serializable
+	@SerialName("Done")
+	object Done: ButtonOutcome()
+	/// The action was refused.
+	@Serializable
+	@SerialName("Refused")
+	data class Refused(val details: ButtonOutcomeRefusedInner): ButtonOutcome()
+	/// The press has no mapping and its default does nothing.
+	@Serializable
+	@SerialName("Unmapped")
+	object Unmapped: ButtonOutcome()
+}
+
+/// Generated type representing the anonymous struct variant `Start` of the `ButtonRefusal` Rust enum
+@Serializable
+data class ButtonRefusalStartInner (
+	/// Why.
+	val refusal: StartRefusal
+)
+
+/// Why a press did nothing.
+@Serializable
+sealed class ButtonRefusal {
+	/// The DE1 sleeps: only Wake / sleep acts.
+	@Serializable
+	@SerialName("Asleep")
+	object Asleep: ButtonRefusal()
+	/// The DE1 isn't connected (start, wake / sleep).
+	@Serializable
+	@SerialName("NotConnected")
+	object NotConnected: ButtonRefusal()
+	/// Tare while a shot pours (the app's `TareRefusedMidShot`).
+	@Serializable
+	@SerialName("MidShot")
+	object MidShot: ButtonRefusal()
+	/// Sleep while the DE1 pours or a start is pending.
+	@Serializable
+	@SerialName("Pouring")
+	object Pouring: ButtonRefusal()
+	/// Start: the machine isn't Idle.
+	@Serializable
+	@SerialName("NotIdle")
+	object NotIdle: ButtonRefusal()
+	/// Start: a profile upload is running.
+	@Serializable
+	@SerialName("UploadingProfile")
+	object UploadingProfile: ButtonRefusal()
+	/// A firmware update holds the link.
+	@Serializable
+	@SerialName("FirmwareUpdate")
+	object FirmwareUpdate: ButtonRefusal()
+	/// Start: a maintenance cycle is running.
+	@Serializable
+	@SerialName("Maintenance")
+	object Maintenance: ButtonRefusal()
+	/// Start: the machine only starts shots from its group head controller.
+	@Serializable
+	@SerialName("GhcRequired")
+	object GhcRequired: ButtonRefusal()
+	/// Start: no profile is selected.
+	@Serializable
+	@SerialName("NoProfile")
+	object NoProfile: ButtonRefusal()
+	/// Start: the start itself was refused, for the Coffee button's reason.
+	@Serializable
+	@SerialName("Start")
+	data class Start(val details: ButtonRefusalStartInner): ButtonRefusal()
+	/// Next step outside a guided brew.
+	@Serializable
+	@SerialName("NotInRecipe")
+	object NotInRecipe: ButtonRefusal()
+	/// Start while a guided brew is armed, running or paused: the app hides
+	/// its Coffee button there.
+	@Serializable
+	@SerialName("InRecipe")
+	object InRecipe: ButtonRefusal()
+	/// Tare while a guided brew runs or is paused: the app's own tare
+	/// refuses it there, since the brew's targets would shift.
+	@Serializable
+	@SerialName("TareInRecipe")
+	object TareInRecipe: ButtonRefusal()
+	/// Sleep during a maintenance cycle, or in Refill on firmware that would
+	/// latch the request and sleep after the refill.
+	@Serializable
+	@SerialName("Busy")
+	object Busy: ButtonRefusal()
+	/// Stop what's running with nothing running.
+	@Serializable
+	@SerialName("NothingRunning")
+	object NothingRunning: ButtonRefusal()
+	/// Scale timer on a scale without one.
+	@Serializable
+	@SerialName("NoTimer")
+	object NoTimer: ButtonRefusal()
 }
 
 /// What a calibration packet asks the DE1 to do.
@@ -9886,6 +10134,13 @@ enum class StopReason(val string: String) {
 	/// with `stop_estimated`.
 	@SerialName("FlowEstimate")
 	FlowEstimate("FlowEstimate"),
+	/// A press of a button on the scale, mapped to Start / stop shot or Stop
+	/// what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
+	/// so it never trains the drip model. A stored shot records it as a
+	/// manual stop (no `stop_reason`, which older builds parse) with
+	/// `stop_by_scale_button`; the shells show it on the live Last shot card.
+	@SerialName("ScaleButton")
+	ScaleButton("ScaleButton"),
 }
 
 /// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
