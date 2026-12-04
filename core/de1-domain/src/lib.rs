@@ -160,6 +160,7 @@ pub mod wake_schedule;
 pub mod warmup;
 pub mod water;
 pub mod weight_gate;
+pub mod yield_target;
 
 pub use archive_plan::{
     ARCHIVE_IMAGES_DIR, ArchiveEntry, ArchiveFormat, ArchiveFormatInfo, ArchiveImport,
@@ -346,7 +347,8 @@ pub use effective_profile::{
     effective_crema_profile_json, effective_profile_fingerprint,
     effective_profile_fingerprint_json, normalize_brew_overrides, normalize_brew_overrides_json,
     parse_brew_overrides, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
-    preinfusion_seconds_json, with_derived_brew_temp, with_derived_brew_temp_json,
+    preinfusion_seconds_json, resolved_yield_g, set_ratio_override, set_yield_override,
+    with_derived_brew_temp, with_derived_brew_temp_json,
 };
 pub use error::{DomainError, ImportError};
 pub use firmware_builds::{
@@ -434,7 +436,8 @@ pub use profile_file::{
 };
 pub use profile_fingerprint::profile_fingerprint;
 pub use profile_import::{
-    export_v2_json, import_legacy_tcl, import_v2_json, import_v2_json_embedded,
+    ImportBeverageTypeInput, export_v2_json, import_beverage_type_json, import_legacy_tcl,
+    import_v2_json, import_v2_json_embedded,
 };
 pub use profile_roast::roast_from_profile;
 pub use profile_view::{
@@ -567,3 +570,7 @@ pub use warmup::{
 };
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
+pub use yield_target::{
+    FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,
+    switch_yield_mode,
+};

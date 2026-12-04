@@ -1,0 +1,12 @@
+{
+  "fn": "resolve_yield_g",
+  "cases": [
+    { "name": "grams stays when the dose moves", "input": { "target": { "mode": "grams", "value": 36.0 }, "doseG": 22.0, "fallbackG": 40.0 }, "expected": { "yieldG": 36.0 } },
+    { "name": "ratio 18.0 g at 1:2", "input": { "target": { "mode": "ratio", "value": 2.0 }, "doseG": 18.0, "fallbackG": 40.0 }, "expected": { "yieldG": 36.0 } },
+    { "name": "ratio 18.6 g at 1:2", "input": { "target": { "mode": "ratio", "value": 2.0 }, "doseG": 18.6, "fallbackG": 40.0 }, "expected": { "yieldG": 37.2 } },
+    { "name": "ratio rounds up to the tenth, never down", "input": { "target": { "mode": "ratio", "value": 2.0 }, "doseG": 18.32, "fallbackG": 40.0 }, "expected": { "yieldG": 36.7 } },
+    { "name": "dose 0: the profile's grams", "input": { "target": { "mode": "ratio", "value": 2.0 }, "doseG": 0.0, "fallbackG": 42.0 }, "expected": { "yieldG": 42.0 } },
+    { "name": "no dose: the profile's grams", "input": { "target": { "mode": "ratio", "value": 2.0 }, "fallbackG": 42.0 }, "expected": { "yieldG": 42.0 } },
+    { "name": "over the clamp: the Quick Controls top (open question)", "input": { "target": { "mode": "ratio", "value": 17.0 }, "doseG": 15.0, "fallbackG": 36.0 }, "expected": { "yieldG": 150.0 } }
+  ]
+}

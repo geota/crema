@@ -98,33 +98,19 @@ enum Expect {
     Changed(&'static str),
 }
 
-const ACCENTS: &str = "change_search_ignores_accents_and_case";
-const SHORT: &str = "change_searches_under_three_characters_filter_nothing";
-const TAGS: &str = "change_search_reaches_effective_tags_on_both_shells";
-const SPAN: &str = "change_search_never_spans_two_fields";
 const BEAN_SORT: &str = "change_bean_sort_is_the_folded_label_the_row_shows";
 
-/// The web queries whose rule changed.
+/// The web queries whose rule changed. The searches aren't among them: both
+/// shells' in-memory search is the core's (#644), so its answers are exact.
 const WEB_CHANGED: &[(&str, &str)] = &[
     ("sort-bean-desc", BEAN_SORT),
     ("sort-bean-asc", BEAN_SORT),
     ("combo-pinned-bean-asc", BEAN_SORT),
-    ("text-cafe-plain", ACCENTS),
-    ("text-zoe-plain", ACCENTS),
-    ("text-two-chars", SHORT),
 ];
 
-/// The Android queries whose rule changed.
-const ANDROID_CHANGED: &[(&str, &str)] = &[
-    ("text-cafe-plain", ACCENTS),
-    ("text-zoe-plain", ACCENTS),
-    ("text-two-chars", SHORT),
-    ("text-sour", TAGS),
-    ("text-cafe-accented", TAGS),
-    ("text-dial", TAGS),
-    ("text-bag-tag-floral", TAGS),
-    ("text-legacy-label", SPAN),
-];
+/// The Android queries whose rule changed: none, since its in-memory search is
+/// the core's (#644).
+const ANDROID_CHANGED: &[(&str, &str)] = &[];
 
 fn expect_web(name: &str) -> Expect {
     match WEB_CHANGED.iter().find(|(n, _)| *n == name) {

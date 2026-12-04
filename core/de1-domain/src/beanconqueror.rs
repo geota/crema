@@ -1412,6 +1412,8 @@ where
             None
         };
         let meta = ShotMetadata {
+            yield_mode: None,
+            target_ratio: None,
             dose: (dose > 0.0).then_some(dose),
             yield_out,
             beans: beans_label,

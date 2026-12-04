@@ -63,7 +63,8 @@ it('a star tap, a note and a pin through the store move only their own version',
 				sortDir: 'desc'
 			}),
 			tagsOf: (s) => s.tags ?? [],
-			liveCoffee: () => null
+			liveCoffee: () => null,
+			live: () => ({ beans: [], methods: [] })
 		});
 	});
 	flushSync();

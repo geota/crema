@@ -469,6 +469,18 @@ pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::blank_bean_json(&input_json).map_err(CremaError::from)
 }
 
+/// The drink type an imported JSON profile gets (#660): `{ beverageType,
+/// title }` in, the type's wire spelling out. The shared conformance suite
+/// replays it; the import itself applies the same rule in the core.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn import_beverage_type_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::import_beverage_type_json(&input_json).map_err(CremaError::from)
+}
+
 /// A new bag copied from a bean (`Bean` JSON in and out): `new_id`,
 /// "<name> (copy)", `now_unix_ms` stamps, and no Visualizer id,
 /// Beanconqueror id, photo ref, tombstone, archive or pin. See
@@ -1095,6 +1107,18 @@ pub fn new_bag_grind_row_json(input_json: String) -> Result<String, CremaError> 
     de1_domain::new_bag_grind_row_json(&input_json).map_err(crema_err)
 }
 
+/// The yield target in grams (#658): `{ target: { mode, value }, doseG?,
+/// fallbackG }` in, `{ yieldG }` out. A ratio is dose × ratio, rounded up to
+/// the tenth and held in the Quick Controls yield range; no usable dose gives
+/// the fallback. See [`de1_domain::resolve_yield_g`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn resolve_yield_g_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::resolve_yield_g_json(&input_json).map_err(crema_err)
+}
+
 /// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
 /// (`origin`, `lock`, both required) in, a `SaveLoadPlan` JSON (`load`,
 /// `offerLoadNow`, `note`) out. See [`de1_domain::save_load_plan`].
@@ -1278,6 +1302,18 @@ pub fn rank_for_picker_json(input_json: String) -> Result<String, CremaError> {
 #[uniffi::export]
 pub fn record_deleted_shots_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::record_deleted_shots_json(&input_json).map_err(crema_err)
+}
+
+/// The History search over rows in memory (#644): `{ rows, text, live }` JSON
+/// in (the rows in `row_json` shape, the live libraries as the index takes
+/// them), `{ searched, ids }` JSON out. The fallback while the index can't
+/// answer, by the index's rule. See [`de1_history::history_search`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn history_search_json(input_json: String) -> Result<String, CremaError> {
+    de1_history::history_search_json(&input_json).map_err(crema_err)
 }
 
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`

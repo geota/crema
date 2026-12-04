@@ -1321,7 +1321,12 @@ data class BrewOverrides (
 	val brewTemp: Float? = null,
 	/// Total pre-infusion time, seconds, across the leading pre-infusion
 	/// segments ([`preinfusion_seconds`]).
-	val preinf: Float? = null
+	val preinf: Float? = null,
+	/// Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
+	/// so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
+	/// one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
+	/// and a JSON with both keeps the yield ([`normalize_brew_overrides`]).
+	val ratio: Float? = null
 )
 
 /// What a shell stores for the selection: the profile key it has today and
@@ -11147,5 +11152,28 @@ enum class WriteTarget(val string: String) {
 	/// emitted in a [`CoreOutput`].
 	@SerialName("De1FwMapRequest")
 	De1FwMapRequest("De1FwMapRequest"),
+}
+
+/// How a level holds its yield.
+@Serializable
+enum class YieldMode(val string: String) {
+	/// A fixed weight: the dose moving leaves it. An unknown mode (a later
+	/// Crema's) reads as grams rather than failing the profile.
+	@SerialName("grams")
+	Grams("grams"),
+	/// Dose × ratio: it follows the dose.
+	@SerialName("ratio")
+	Ratio("ratio"),
+}
+
+/// The yield one level holds: grams, or a ratio (the `x` of 1:x).
+@Serializable
+sealed class YieldTarget {
+	@Serializable
+	@SerialName("grams")
+	data class Grams(val value: Float): YieldTarget()
+	@Serializable
+	@SerialName("ratio")
+	data class Ratio(val value: Float): YieldTarget()
 }
 

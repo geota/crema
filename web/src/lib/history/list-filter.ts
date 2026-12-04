@@ -5,15 +5,18 @@
  */
 
 import { methodOf, type AnyShot } from './model';
-import { COFFEE_FILTER_PREFIX, shotMatchesQuery } from './search';
+import { COFFEE_FILTER_PREFIX } from './search';
 
 export type SortField = 'completedAt' | 'rating' | 'profileName' | 'beanName';
 export type SortDir = 'asc' | 'desc';
 
 /** The filters, as the predicate reads them. */
 export interface ListFilters {
-	/** Trimmed and lower-cased; empty for none. */
-	readonly query: string;
+	/**
+	 * The rows the search matches (the core's `history_search`, #644), or
+	 * `null` for no search (blank, or under 3 characters).
+	 */
+	readonly textMatches: ReadonlySet<string> | null;
 	/** Rows before this time are out; `null` for no date range. */
 	readonly cutoff: number | null;
 	/** `all` or a profile name. */
@@ -59,8 +62,7 @@ export function shotPasses(s: AnyShot, f: ListFilters, lookups: FilterLookups): 
 			if (!shotTags.includes(t)) return false;
 		}
 	}
-	if (f.query === '') return true;
-	return shotMatchesQuery(s, f.query) || lookups.tagsOf(s).some((t) => t.toLowerCase().includes(f.query));
+	return f.textMatches === null || f.textMatches.has(s.id);
 }
 
 /**

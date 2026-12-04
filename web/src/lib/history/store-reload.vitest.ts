@@ -97,7 +97,9 @@ describe('HistoryStore reload', () => {
 			extractionYield: 20.1,
 			waterG: 250,
 			barista: 'Sam',
-			drinker: 'Alex'
+			drinker: 'Alex',
+			yieldMode: 'ratio',
+			targetRatio: 2
 		};
 		const bean: Required<ShotBean> = {
 			beanId: 'bean:1',

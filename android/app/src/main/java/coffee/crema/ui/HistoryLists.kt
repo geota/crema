@@ -79,6 +79,10 @@ fun rememberHistoryList(vm: MainViewModel, ui: MainUiState, filters: HistoryFilt
     val settled = rememberSettledFilters(filters)
     val liveCoffee = remember(ui.beans, ui.roasters) { liveCoffeeLookup(ui.beans, ui.roasters) }
     val liveTags = remember(ui.beans) { liveTagLookup(ui.beans) }
+    // The live libraries as the index takes them: the in-memory search reads them too (#644).
+    val live = remember(ui.beans, ui.roasters, ui.customMethods) {
+        coffee.crema.history.historyLiveOf(ui.beans, ui.roasters, ui.customMethods)
+    }
     val r = reads
     if (r != null) {
         val parent = rememberCoroutineScope()
@@ -110,13 +114,14 @@ fun rememberHistoryList(vm: MainViewModel, ui: MainUiState, filters: HistoryFilt
         // The index failed mid-read (closed for an erase, say): the in-memory rows, below.
     }
     // The store's rows, while the index can't answer (#310 A3b), re-read when they change.
-    val rows = rememberFilteredShots(ui.history.version, settled.search, settled, liveCoffee, liveTags) { q ->
+    val rows = rememberFilteredShots(ui.history.version, settled.search, settled, liveCoffee, liveTags, live) { q ->
         filterAndSortShots(
             vm.historyRows(), q, settled.range, settled.profile, settled.sort, settled.sortDesc, settled.nowMs, settled.bean, settled.method,
             coffeeOf = { shotCoffee(it, liveCoffee)?.key },
             pinnedOnly = settled.pinnedOnly,
             tagsAll = listOfNotNull(settled.tag),
             liveTags = liveTags,
+            live = live,
         )
     }
     val list = remember(rows) { MemoryShotList(rows) }

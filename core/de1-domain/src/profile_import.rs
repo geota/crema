@@ -121,11 +121,11 @@ struct V2Profile {
     /// Profile author — free-text metadata.
     #[serde(default)]
     author: String,
-    /// Beverage type — falls back to `Espresso` on unknown / missing
-    /// values (matches reaprime's lenient handling — this field is
-    /// metadata, not execution).
-    #[serde(default, deserialize_with = "deserialize_beverage_type_lenient")]
-    beverage_type: BeverageType,
+    /// Beverage type as written, `None` when the key is missing or `null`.
+    /// [`BeverageType::of_import`] reads it with the title: the shared alias
+    /// map when given, title keywords when not (#660).
+    #[serde(default)]
+    beverage_type: Option<String>,
     /// Target tank temperature, °C.
     #[serde(default)]
     tank_temperature: Scalar,
@@ -167,30 +167,31 @@ where
     })
 }
 
-/// Deserialize a `BeverageType` leniently — accept the canonical
-/// lowercase spellings, the JSON `null`, and any other string by
-/// falling back to `Espresso`. Matches reaprime's
-/// `_parseBeverageType` (`profile.dart:116-123`): the field is
-/// metadata so strictness would reject otherwise-valid profiles for
-/// no execution-time benefit.
-fn deserialize_beverage_type_lenient<'de, D>(deserializer: D) -> Result<BeverageType, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::Deserialize as _;
-    let raw = Option::<String>::deserialize(deserializer)?;
-    let Some(s) = raw else {
-        return Ok(BeverageType::Espresso);
-    };
-    Ok(match s.trim().to_ascii_lowercase().as_str() {
-        "calibrate" => BeverageType::Calibrate,
-        "cleaning" => BeverageType::Cleaning,
-        "manual" => BeverageType::Manual,
-        "pourover" => BeverageType::Pourover,
-        // "espresso", "" and any unknown value fall back to Espresso —
-        // metadata-grade lenient handling per reaprime's behaviour.
-        _ => BeverageType::Espresso,
-    })
+/// The drink type an imported JSON profile gets (settings-layering §2.10):
+/// what [`import_v2_json`] applies to its `beverage_type` and title.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportBeverageTypeInput {
+    /// The profile's `beverage_type` as written; `null` or absent when the
+    /// file gives none.
+    #[serde(default)]
+    pub beverage_type: Option<String>,
+    /// The profile's title.
+    #[serde(default)]
+    pub title: String,
+}
+
+/// JSON-bridged [`BeverageType::of_import`]: an [`ImportBeverageTypeInput`]
+/// JSON in, the type's wire spelling (`"pourover"`) out. The shared
+/// conformance suite replays it on every shell.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn import_beverage_type_json(input_json: &str) -> Result<String, String> {
+    let input: ImportBeverageTypeInput =
+        serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let kind = BeverageType::of_import(input.beverage_type.as_deref(), &input.title);
+    serde_json::to_string(&kind).map_err(|e| e.to_string())
 }
 
 /// Import a legacy **v2 JSON** profile into a Crema [`Profile`].
@@ -228,6 +229,7 @@ fn import_v2_json_capped(json: &str, max_steps: usize) -> Result<Profile, Import
         .iter()
         .map(v2_step_to_profile_step)
         .collect::<Result<Vec<_>, _>>()?;
+    let beverage_type = BeverageType::of_import(raw.beverage_type.as_deref(), &raw.title);
 
     finish_profile(
         max_steps,
@@ -239,7 +241,7 @@ fn import_v2_json_capped(json: &str, max_steps: usize) -> Result<Profile, Import
         raw.target_volume.as_f32(),
         raw.grinder_dose_weight.as_f32(),
         raw.author,
-        raw.beverage_type,
+        beverage_type,
         raw.tank_temperature.as_f32(),
         raw.version,
     )
@@ -513,20 +515,6 @@ fn step_to_v2(step: &ProfileStep) -> V2StepOut {
 // Legacy Tcl-dict import
 // ---------------------------------------------------------------------------
 
-/// Map de1app's `beverage_type` to [`BeverageType`], the way reaprime's
-/// `TclProfileParser._beverageTypeAliases` does (reaprime 44a1e72b):
-/// `cleaning` and `descale` are Cleaning, `calibrate` is Calibrate, `manual`
-/// is Manual, and `pourover`, `filter`, `tea` and `tea_portafilter` are
-/// Pourover. Empty or unknown values stay Espresso — lenient, where reaprime
-/// rejects them, matching [`BeverageType::from_str_lenient`].
-fn legacy_beverage_type(raw: &str) -> BeverageType {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "cleaning" | "descale" => BeverageType::Cleaning,
-        "pourover" | "filter" | "tea" | "tea_portafilter" => BeverageType::Pourover,
-        other => BeverageType::from_str_lenient(other),
-    }
-}
-
 /// Import a legacy **Tcl-dict** profile (a `*.tcl` profile file) into a Crema
 /// [`Profile`].
 ///
@@ -591,10 +579,12 @@ pub fn import_legacy_tcl(tcl: &str) -> Result<Profile, ImportError> {
     // own files, a `beverage_type` (70 of its 86 profiles, including the
     // three `Cleaning/…` ones) — read it rather than assume Espresso, or a
     // built-in forward flush is recorded as a shot (cohort review
-    // 2026-10-25, report 08 M1). `tank_temperature` is absent in TCL
-    // profiles; default to 0. Version is always the string "2".
+    // 2026-10-25, report 08 M1), through the alias map JSON shares (#660).
+    // A `.tcl` with no type stays Espresso: no title inference here.
+    // `tank_temperature` is absent in TCL profiles; default to 0. Version is
+    // always the string "2".
     let author = dict.get("author").unwrap_or("").to_string();
-    let beverage_type = legacy_beverage_type(dict.get("beverage_type").unwrap_or(""));
+    let beverage_type = BeverageType::from_alias(dict.get("beverage_type").unwrap_or(""));
     let tank_temperature = dict.get_f32("tank_temperature").unwrap_or(0.0);
 
     let (target_weight, target_volume) = stop_targets(&dict, advanced);
@@ -1108,6 +1098,8 @@ fn finish_profile(
     let dose = dose.max(0.0);
 
     Ok(Profile {
+        yield_mode: crate::yield_target::YieldMode::Grams,
+        target_ratio: 0.0,
         // Imported profiles carry no ID — the v2 community contract has no
         // `id` field. The shell mints a fresh ID via the wasm/UniFFI
         // `new_profile_id` bridge before persisting an imported profile.
@@ -1481,7 +1473,7 @@ mod tests {
     /// Report 08 M1: de1app's `beverage_type` maps the way reaprime does;
     /// empty and unknown values stay Espresso.
     #[test]
-    fn legacy_beverage_type_follows_de1app() {
+    fn alias_map_follows_de1app() {
         use crate::profile::BeverageType as B;
         for (raw, want) in [
             ("cleaning", B::Cleaning),
@@ -1497,7 +1489,7 @@ mod tests {
             ("", B::Espresso),
             ("kombucha", B::Espresso),
         ] {
-            assert_eq!(legacy_beverage_type(raw), want, "{raw:?}");
+            assert_eq!(BeverageType::from_alias(raw), want, "{raw:?}");
         }
     }
 
@@ -1802,6 +1794,8 @@ mod tests {
         // import → export → import.
         let notes_with_newlines = "First line.\nSecond line.\n\nBlank between.\n";
         let original = Profile {
+            yield_mode: crate::yield_target::YieldMode::Grams,
+            target_ratio: 0.0,
             id: String::new(),
             title: "Newline test".into(),
             notes: notes_with_newlines.into(),
@@ -1841,6 +1835,8 @@ mod tests {
         // tank_temperature, version) must reach the JSON; absence on the
         // wire would break community-app interop.
         let original = Profile {
+            yield_mode: crate::yield_target::YieldMode::Grams,
+            target_ratio: 0.0,
             id: String::new(),
             title: "v2 fields".into(),
             notes: "".into(),
@@ -1909,6 +1905,173 @@ mod tests {
         }"#;
         let p = import_v2_json(json).unwrap();
         assert_eq!(p.beverage_type, BeverageType::Espresso);
+    }
+
+    // -- drink type: one alias map, title keywords (#660) -----------------
+
+    /// A one-step v2 JSON titled `title`, with `beverage_type` as the raw
+    /// JSON value given (`None` leaves the key out).
+    fn typed_json(beverage_type: Option<&str>, title: &str) -> String {
+        let kind = beverage_type.map_or(String::new(), |v| format!(r#""beverage_type": {v},"#));
+        format!(
+            r#"{{ "title": {}, {kind} "steps": [{{"name":"a","temperature":92,
+               "sensor":"coffee","pump":"pressure","transition":"fast",
+               "pressure":9,"seconds":10}}] }}"#,
+            serde_json::to_string(title).unwrap()
+        )
+    }
+
+    fn json_type(beverage_type: Option<&str>, title: &str) -> BeverageType {
+        import_v2_json(&typed_json(beverage_type, title))
+            .unwrap()
+            .beverage_type
+    }
+
+    /// A one-step `.tcl` with `beverage_type` set to `raw`.
+    fn tcl_type(raw: &str) -> BeverageType {
+        let tcl = format!(
+            "advanced_shot {{{{name a temperature 92.0 sensor coffee pump pressure \
+             transition fast pressure 9.0 flow 0 seconds 10.0 volume 0 exit_if 0}}}}\n\
+             beverage_type {{{raw}}}\nprofile_title Plain\nsettings_profile_type settings_2c\n"
+        );
+        import_legacy_tcl(&tcl).unwrap().beverage_type
+    }
+
+    #[test]
+    fn json_import_maps_filter_and_tea_to_pourover() {
+        for raw in ["filter", "tea", "tea_portafilter", " Tea "] {
+            let given = serde_json::to_string(raw).unwrap();
+            assert_eq!(
+                json_type(Some(&given), "Plain"),
+                BeverageType::Pourover,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_import_maps_descale_to_cleaning() {
+        assert_eq!(
+            json_type(Some(r#""descale""#), "Plain"),
+            BeverageType::Cleaning
+        );
+    }
+
+    #[test]
+    fn json_without_type_infers_cleaning_from_title() {
+        for title in [
+            "Forward flush",
+            "Descale",
+            "Cleaning: backflush",
+            "Tea cleaning",
+        ] {
+            assert_eq!(json_type(None, title), BeverageType::Cleaning, "{title}");
+        }
+    }
+
+    #[test]
+    fn json_without_type_infers_calibrate_from_title() {
+        for title in ["Flow calibration", "Calibrate pressure"] {
+            assert_eq!(json_type(None, title), BeverageType::Calibrate, "{title}");
+        }
+    }
+
+    #[test]
+    fn json_without_type_infers_pourover_from_title() {
+        for title in [
+            "V60 tea",
+            "Pour over 1:16",
+            "Pourover",
+            "Pour-over",
+            "Filter 3",
+        ] {
+            assert_eq!(json_type(None, title), BeverageType::Pourover, "{title}");
+        }
+    }
+
+    #[test]
+    fn json_title_inference_matches_whole_words() {
+        for title in [
+            "Steam ready",
+            "Instead",
+            "Team blend",
+            "Filtered",
+            "Overpour",
+            "Default",
+        ] {
+            assert_eq!(json_type(None, title), BeverageType::Espresso, "{title}");
+        }
+    }
+
+    #[test]
+    fn json_given_type_beats_title() {
+        assert_eq!(
+            json_type(Some(r#""espresso""#), "Filter"),
+            BeverageType::Espresso
+        );
+        assert_eq!(
+            json_type(Some(r#""manual""#), "Descale"),
+            BeverageType::Manual
+        );
+        // An unknown, non-empty type is still a given type.
+        assert_eq!(
+            json_type(Some(r#""rocket_fuel""#), "Tea"),
+            BeverageType::Espresso
+        );
+    }
+
+    #[test]
+    fn json_blank_type_infers_from_title() {
+        for given in [r#""""#, r#""   ""#, "null"] {
+            assert_eq!(
+                json_type(Some(given), "Tea"),
+                BeverageType::Pourover,
+                "{given}"
+            );
+        }
+        assert_eq!(json_type(None, "Tea"), BeverageType::Pourover);
+    }
+
+    #[test]
+    fn tcl_without_type_stays_espresso_whatever_the_title() {
+        let tcl = "advanced_shot {{name a temperature 92.0 sensor coffee pump pressure \
+                   transition fast pressure 9.0 flow 0 seconds 10.0 volume 0 exit_if 0}}\n\
+                   profile_title {Forward flush}\nsettings_profile_type settings_2c\n";
+        assert_eq!(
+            import_legacy_tcl(tcl).unwrap().beverage_type,
+            BeverageType::Espresso
+        );
+    }
+
+    #[test]
+    fn tcl_and_json_agree_on_every_alias() {
+        use crate::profile::BeverageType as B;
+        for (raw, want) in [
+            ("cleaning", B::Cleaning),
+            ("descale", B::Cleaning),
+            ("calibrate", B::Calibrate),
+            ("manual", B::Manual),
+            ("pourover", B::Pourover),
+            ("filter", B::Pourover),
+            ("tea", B::Pourover),
+            ("tea_portafilter", B::Pourover),
+            ("espresso", B::Espresso),
+            ("Descale", B::Cleaning),
+            ("kombucha", B::Espresso),
+        ] {
+            let given = serde_json::to_string(raw).unwrap();
+            assert_eq!(tcl_type(raw), want, "tcl {raw}");
+            assert_eq!(json_type(Some(&given), "Plain"), want, "json {raw}");
+        }
+    }
+
+    #[test]
+    fn the_bridge_reads_camel_case_and_writes_the_wire_spelling() {
+        let out = import_beverage_type_json(r#"{"beverageType":null,"title":"V60"}"#).unwrap();
+        assert_eq!(out, r#""pourover""#);
+        let out = import_beverage_type_json(r#"{"title":"Plain"}"#).unwrap();
+        assert_eq!(out, r#""espresso""#);
+        assert!(import_beverage_type_json("7").is_err());
     }
 
     #[test]

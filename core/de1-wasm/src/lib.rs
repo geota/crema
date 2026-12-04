@@ -905,6 +905,16 @@ pub fn new_bag_grind_row_json(input_json: &str) -> Result<String, String> {
     de1_domain::new_bag_grind_row_json(input_json)
 }
 
+/// The yield target in grams (#658): `{ target: { mode, value }, doseG?,
+/// fallbackG }` in, `{ yieldG }` out. See `de1_domain::resolve_yield_g`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = resolveYieldGJson)]
+pub fn resolve_yield_g_json(input_json: &str) -> Result<String, String> {
+    de1_domain::resolve_yield_g_json(input_json)
+}
+
 /// Whether a save loads what it saved (#646, #611): a `SaveLoadInput` JSON
 /// (`origin`, `lock`, both required) in, a `SaveLoadPlan` JSON out. See
 /// `de1_domain::save_load_plan`.
@@ -1083,6 +1093,17 @@ pub fn rank_for_picker_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = recordDeletedShotsJson)]
 pub fn record_deleted_shots_json(input_json: &str) -> Result<String, String> {
     de1_domain::record_deleted_shots_json(input_json)
+}
+
+/// The History search over rows in memory (#644): `{ rows, text, live }` JSON
+/// in, `{ searched, ids }` JSON out. The fallback while the index can't
+/// answer, by the index's rule. See `de1_history::history_search`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = historySearchJson)]
+pub fn history_search_json(input_json: &str) -> Result<String, String> {
+    de1_history::history_search_json(input_json)
 }
 
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
@@ -1590,6 +1611,17 @@ pub fn roaster_tombstone_json(roaster_json: &str, now_ms: f64) -> Result<String,
 #[wasm_bindgen(js_name = blankBeanJson)]
 pub fn blank_bean_json(input_json: &str) -> Result<String, String> {
     de1_domain::blank_bean_json(input_json)
+}
+
+/// The drink type an imported JSON profile gets (#660): `{ beverageType,
+/// title }` in, the type's wire spelling out. The shared conformance suite
+/// replays it; the import itself applies the same rule in the core.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = importBeverageTypeJson)]
+pub fn import_beverage_type_json(input_json: &str) -> Result<String, String> {
+    de1_domain::import_beverage_type_json(input_json)
 }
 
 /// A new bag copied from a bean (`Bean` JSON in and out): `new_id`,
