@@ -469,6 +469,18 @@ pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::blank_bean_json(&input_json).map_err(CremaError::from)
 }
 
+/// The drink type an imported JSON profile gets (#660): `{ beverageType,
+/// title }` in, the type's wire spelling out. The shared conformance suite
+/// replays it; the import itself applies the same rule in the core.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn import_beverage_type_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::import_beverage_type_json(&input_json).map_err(CremaError::from)
+}
+
 /// A new bag copied from a bean (`Bean` JSON in and out): `new_id`,
 /// "<name> (copy)", `now_unix_ms` stamps, and no Visualizer id,
 /// Beanconqueror id, photo ref, tombstone, archive or pin. See

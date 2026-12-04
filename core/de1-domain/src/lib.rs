@@ -433,7 +433,8 @@ pub use profile_file::{
 };
 pub use profile_fingerprint::profile_fingerprint;
 pub use profile_import::{
-    export_v2_json, import_legacy_tcl, import_v2_json, import_v2_json_embedded,
+    ImportBeverageTypeInput, export_v2_json, import_beverage_type_json, import_legacy_tcl,
+    import_v2_json, import_v2_json_embedded,
 };
 pub use profile_roast::roast_from_profile;
 pub use profile_view::{

@@ -121,6 +121,79 @@ impl BeverageType {
             _ => Self::Espresso,
         }
     }
+
+    /// The one drink-type alias map for every imported profile, `.tcl` and
+    /// JSON alike (settings-layering §2.10, #660), the way reaprime's
+    /// `TclProfileParser._beverageTypeAliases` reads de1app's spellings:
+    /// `cleaning` and `descale` are Cleaning, `calibrate` is Calibrate,
+    /// `manual` is Manual, and `pourover`, `filter`, `tea` and
+    /// `tea_portafilter` are Pourover. Trimmed and case-insensitive. Anything
+    /// else, `espresso` and empty included, is Espresso: the field is
+    /// metadata, so an unknown value is not an error.
+    #[must_use]
+    pub fn from_alias(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cleaning" | "descale" => Self::Cleaning,
+            "calibrate" => Self::Calibrate,
+            "manual" => Self::Manual,
+            "pourover" | "filter" | "tea" | "tea_portafilter" => Self::Pourover,
+            _ => Self::Espresso,
+        }
+    }
+
+    /// The drink type a profile's title suggests, for an imported JSON
+    /// profile that gives none (settings-layering §2.10, Decenza's import
+    /// inference without its shape rule). Case-insensitive, checked in this
+    /// order, so "Tea cleaning" is Cleaning:
+    ///
+    /// 1. a word starting `clean`, `flush` or `descal` (cleaning, flushing,
+    ///    descaling) is Cleaning;
+    /// 2. a word starting `calibrat` is Calibrate;
+    /// 3. the word `tea`, `filter`, `pourover` or `v60`, or `pour over` or
+    ///    `pour-over`, is Pourover;
+    /// 4. anything else is Espresso.
+    ///
+    /// Words are runs of letters and digits, so "Steam" and "Instead" are not
+    /// `tea`.
+    #[must_use]
+    pub fn from_title(title: &str) -> Self {
+        let lower = title.to_lowercase();
+        let words: Vec<&str> = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let starts = |stems: &[&str]| {
+            words
+                .iter()
+                .any(|w| stems.iter().any(|stem| w.starts_with(stem)))
+        };
+        if starts(&["clean", "flush", "descal"]) {
+            return Self::Cleaning;
+        }
+        if starts(&["calibrat"]) {
+            return Self::Calibrate;
+        }
+        let pourover_word = words
+            .iter()
+            .any(|w| matches!(*w, "tea" | "filter" | "pourover" | "v60"));
+        let pour_over = words.windows(2).any(|pair| pair == ["pour", "over"]);
+        if pourover_word || pour_over {
+            return Self::Pourover;
+        }
+        Self::Espresso
+    }
+
+    /// The drink type of an imported JSON profile: its `beverage_type`
+    /// through [`from_alias`](Self::from_alias) when it gives one, else
+    /// inferred [`from_title`](Self::from_title). A missing, `null` or blank
+    /// type counts as none. A given type always wins over the title.
+    #[must_use]
+    pub fn of_import(beverage_type: Option<&str>, title: &str) -> Self {
+        match beverage_type.map(str::trim) {
+            Some(given) if !given.is_empty() => Self::from_alias(given),
+            _ => Self::from_title(title),
+        }
+    }
 }
 
 /// The metric an exit condition watches. Lowercase wire spelling

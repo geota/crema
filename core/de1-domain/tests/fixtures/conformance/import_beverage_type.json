@@ -1,0 +1,212 @@
+{
+  "fn": "import_beverage_type",
+  "cases": [
+    {
+      "name": "alias cleaning is cleaning",
+      "input": {
+        "beverageType": "cleaning",
+        "title": "Plain"
+      },
+      "expected": "cleaning"
+    },
+    {
+      "name": "alias descale is cleaning",
+      "input": {
+        "beverageType": "descale",
+        "title": "Plain"
+      },
+      "expected": "cleaning"
+    },
+    {
+      "name": "alias calibrate is calibrate",
+      "input": {
+        "beverageType": "calibrate",
+        "title": "Plain"
+      },
+      "expected": "calibrate"
+    },
+    {
+      "name": "alias manual is manual",
+      "input": {
+        "beverageType": "manual",
+        "title": "Plain"
+      },
+      "expected": "manual"
+    },
+    {
+      "name": "alias pourover is pourover",
+      "input": {
+        "beverageType": "pourover",
+        "title": "Plain"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "alias filter is pourover",
+      "input": {
+        "beverageType": "filter",
+        "title": "Plain"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "alias tea is pourover",
+      "input": {
+        "beverageType": "tea",
+        "title": "Plain"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "alias tea_portafilter is pourover",
+      "input": {
+        "beverageType": "tea_portafilter",
+        "title": "Plain"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "alias espresso is espresso",
+      "input": {
+        "beverageType": "espresso",
+        "title": "Plain"
+      },
+      "expected": "espresso"
+    },
+    {
+      "name": "an alias is trimmed and case-insensitive",
+      "input": {
+        "beverageType": "  Tea_Portafilter ",
+        "title": "Plain"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "an unknown, non-empty type is espresso",
+      "input": {
+        "beverageType": "rocket_fuel",
+        "title": "Plain"
+      },
+      "expected": "espresso"
+    },
+    {
+      "name": "a given type beats the title",
+      "input": {
+        "beverageType": "espresso",
+        "title": "Filter"
+      },
+      "expected": "espresso"
+    },
+    {
+      "name": "a given unknown type beats the title too",
+      "input": {
+        "beverageType": "rocket_fuel",
+        "title": "Descale"
+      },
+      "expected": "espresso"
+    },
+    {
+      "name": "a missing type infers from the title",
+      "input": {
+        "title": "Forward flush"
+      },
+      "expected": "cleaning"
+    },
+    {
+      "name": "a null type infers from the title",
+      "input": {
+        "beverageType": null,
+        "title": "Descale"
+      },
+      "expected": "cleaning"
+    },
+    {
+      "name": "an empty type infers from the title",
+      "input": {
+        "beverageType": "",
+        "title": "V60 tea"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "a blank type infers from the title",
+      "input": {
+        "beverageType": "   ",
+        "title": "Pour over 1:16"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "a word starting calibrat is calibrate",
+      "input": {
+        "beverageType": null,
+        "title": "Flow calibration"
+      },
+      "expected": "calibrate"
+    },
+    {
+      "name": "cleaning words come first",
+      "input": {
+        "beverageType": null,
+        "title": "Tea cleaning"
+      },
+      "expected": "cleaning"
+    },
+    {
+      "name": "pour-over with a hyphen is pourover",
+      "input": {
+        "beverageType": null,
+        "title": "Pour-over light"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "pourover as one word is pourover",
+      "input": {
+        "beverageType": null,
+        "title": "Pourover 1:15"
+      },
+      "expected": "pourover"
+    },
+    {
+      "name": "steam is not tea",
+      "input": {
+        "beverageType": null,
+        "title": "Steam ready"
+      },
+      "expected": "espresso"
+    },
+    {
+      "name": "instead is not tea",
+      "input": {
+        "beverageType": null,
+        "title": "Instead"
+      },
+      "expected": "espresso"
+    },
+    {
+      "name": "filtered is not filter",
+      "input": {
+        "beverageType": null,
+        "title": "Filtered water blend"
+      },
+      "expected": "espresso"
+    },
+    {
+      "name": "no keyword is espresso",
+      "input": {
+        "beverageType": null,
+        "title": "Blooming espresso"
+      },
+      "expected": "espresso"
+    },
+    {
+      "name": "no type and no title is espresso",
+      "input": {
+        "beverageType": null,
+        "title": ""
+      },
+      "expected": "espresso"
+    }
+  ]
+}
