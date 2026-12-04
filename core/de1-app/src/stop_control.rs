@@ -144,6 +144,7 @@ impl CremaCore {
         };
         let lag = self
             .scale
+            .codec
             .as_ref()
             .map_or(DEFAULT_SCALE_LAG, Scale::sensor_lag);
         let (targets, estimate, flow_weight) = self.leg_targets(legs);
@@ -219,10 +220,11 @@ impl CremaCore {
             return;
         }
         let profile = self.last_active_profile_title.as_deref().unwrap_or("");
-        let scale_label = self.scale.as_ref().map_or("", |s| s.label());
+        let scale_label = self.scale.codec.as_ref().map_or("", |s| s.label());
         let snapshot = self.saw_model.snapshot(profile, scale_label);
         let lag = self
             .scale
+            .codec
             .as_ref()
             .map_or(DEFAULT_SCALE_LAG, Scale::sensor_lag)
             .as_secs_f64();
