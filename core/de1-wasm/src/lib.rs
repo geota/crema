@@ -4459,6 +4459,87 @@ impl CremaBridge {
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
 
+    /// The flow-calibration view of the connected DE1, as a JSON
+    /// `FlowCalView` (#674). Always the live core's.
+    pub fn flow_cal_view_json(&self) -> String {
+        self.state().live_core().flow_cal_view_json()
+    }
+
+    /// Turn Auto flow calibration on or off (`now_ms`: unix ms). Returns a
+    /// JSON-encoded [`CoreOutput`]. See `CremaCore::flow_cal_set_switch`.
+    pub fn flow_cal_set_switch(&self, on: bool, now_ms: f64) -> String {
+        json(
+            self.state()
+                .live_core()
+                .flow_cal_set_switch(on, now_ms as u64),
+        )
+    }
+
+    /// Set a profile's Fixed multiplier, or turn it off (`undefined`).
+    /// Returns a JSON-encoded [`CoreOutput`].
+    pub fn flow_cal_set_fixed(
+        &self,
+        profile_id: String,
+        multiplier: Option<f32>,
+        now_ms: f64,
+    ) -> String {
+        json(
+            self.state()
+                .live_core()
+                .flow_cal_set_fixed(&profile_id, multiplier, now_ms as u64),
+        )
+    }
+
+    /// Set the machine default multiplier. Returns a JSON-encoded
+    /// [`CoreOutput`].
+    pub fn flow_cal_set_machine_default(&self, multiplier: f32, now_ms: f64) -> String {
+        json(
+            self.state()
+                .live_core()
+                .flow_cal_set_machine_default(multiplier, now_ms as u64),
+        )
+    }
+
+    /// Relearn a profile's Auto value. Returns a JSON-encoded
+    /// [`CoreOutput`].
+    pub fn flow_cal_relearn(&self, profile_id: String, now_ms: f64) -> String {
+        json(
+            self.state()
+                .live_core()
+                .flow_cal_relearn(&profile_id, now_ms as u64),
+        )
+    }
+
+    /// Undo a profile's newest change (`undefined`: the machine default's).
+    /// Returns a JSON-encoded [`CoreOutput`].
+    pub fn flow_cal_undo(&self, profile_id: Option<String>, now_ms: f64) -> String {
+        json(
+            self.state()
+                .live_core()
+                .flow_cal_undo(profile_id.as_deref(), now_ms as u64),
+        )
+    }
+
+    /// Keep the DE1's changed value (`keep`) or put Crema's back. Returns a
+    /// JSON-encoded [`CoreOutput`].
+    pub fn flow_cal_resolve_attention(&self, keep: bool, now_ms: f64) -> String {
+        json(
+            self.state()
+                .live_core()
+                .flow_cal_resolve_attention(keep, now_ms as u64),
+        )
+    }
+
+    /// Hide a profile's suggestion card ("Not now"). Returns a JSON-encoded
+    /// [`CoreOutput`].
+    pub fn flow_cal_dismiss_suggestion(&self, profile_id: String) -> String {
+        json(
+            self.state()
+                .live_core()
+                .flow_cal_dismiss_suggestion(&profile_id),
+        )
+    }
+
     /// Run the pure shot-quality analysis (Decenza port — see
     /// `de1_domain::shot_quality`) over a stored shot's series. Takes a
     /// JSON `ShotQualityInput`, returns a JSON `ShotQualityReport`.

@@ -66,6 +66,12 @@ pub enum Invariant {
     /// a machine that starts flows only from its group head, or whose
     /// `GhcInfo` was never read, gets none (#653).
     I23,
+    /// No flow-multiplier (`0x80383C`) write unless the link is up, its
+    /// state has been heard, that state is Idle or Sleep, and no flow (or
+    /// maintenance) request the core wrote is still unanswered (#674).
+    I24,
+    /// A shot that a flow-multiplier write lands in has no `C_shot` (#674).
+    I25,
 }
 
 /// Whether a test failure on this invariant means a regression.
@@ -80,7 +86,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -97,6 +103,8 @@ impl Invariant {
         Self::I21,
         Self::I22,
         Self::I23,
+        Self::I24,
+        Self::I25,
     ];
 
     /// Where this invariant stands. I8, I12, I14 to I16, I18 and I19 need
@@ -119,7 +127,9 @@ impl Invariant {
             | Self::I20
             | Self::I21
             | Self::I22
-            | Self::I23 => Status::Enforced,
+            | Self::I23
+            | Self::I24
+            | Self::I25 => Status::Enforced,
         }
     }
 }

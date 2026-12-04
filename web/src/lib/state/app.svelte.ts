@@ -2817,10 +2817,12 @@ export class CremaApp {
 
 	/**
 	 * Write the DE1's flow-calibration multiplier (MMR `0x80383C`). The core
-	 * clamps to `0.13..=2.0` and encodes `int(1000 × multiplier)` LE on the
-	 * wire. Re-reads the register after the write so `de1MachineInfo` (and
-	 * the Calibration screen's Current label) reflect the firmware's
-	 * accepted value.
+	 * clamps to 0.35 up to the firmware's cap (2.0 below build 1337 or
+	 * unknown, 3.0 from it), sends `int(1000 × multiplier)` rounded to the
+	 * nearest thousandth as one LE word once the machine is Idle or Sleep,
+	 * and reads it back (#674). Re-reads the register after the write so
+	 * `de1MachineInfo` (and the Calibration screen's Current label) reflect
+	 * the firmware's accepted value.
 	 */
 	async setCalibrationFlowMultiplier(multiplier: number): Promise<void> {
 		this.applyCoreOutput(await this.core.setCalibrationFlowMultiplier(multiplier));

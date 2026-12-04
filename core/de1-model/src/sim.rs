@@ -729,7 +729,7 @@ impl SimLink {
 }
 
 /// One write queued in a shell's lane.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Write {
     /// Goes to the requested-state characteristic: the first byte.
     pub requested: Option<u8>,
@@ -739,6 +739,9 @@ pub struct Write {
     pub profile: Option<(bool, Vec<u8>)>,
     /// A `Command::Stop`: the urgent lane, at most one outstanding.
     pub stop: bool,
+    /// The flow multiplier register (`0x80383C`): `Some(Some(raw))` writes
+    /// it, `Some(None)` reads it (#674).
+    pub flow_mult: Option<Option<u32>>,
 }
 
 /// A shell's GATT lane: one write at a time. A stop goes to the front of the
@@ -1137,6 +1140,7 @@ mod tests {
             settings: None,
             profile: None,
             stop: false,
+            flow_mult: None,
         }
     }
 
