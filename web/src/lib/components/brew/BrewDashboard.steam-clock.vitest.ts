@@ -54,8 +54,8 @@ describe('the Brew steam clock', () => {
 	async function render(machineStateName: MachineState): Promise<HTMLElement> {
 		const ui = { ...getCremaUiState().current, de1State: 'ready', machineStateName } as UiSnapshot;
 		const app = {
-			brewOverridesFor: () => ({}),
-			setBrewOverrides: vi.fn(),
+			setCupValue: vi.fn(async () => {}),
+		refreshCup: vi.fn(async () => {}),
 			setBrewParamsSnapshot: vi.fn(),
 			state: getCremaUiState(),
 			steamSteamingElapsedMs: (nowMs: number) => core.steamSteamingElapsedMs(nowMs)

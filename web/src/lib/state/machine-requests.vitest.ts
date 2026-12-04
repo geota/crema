@@ -52,7 +52,9 @@ async function setup() {
 	);
 	const core = await loadCore();
 	core.reset();
-	await core.setDesiredProfile(null, {}, 0);
+	await core.setDesiredProfile(null, 0);
+	// A reset keeps this cup (#662): start each test with none.
+	await core.loadCupJson(null, 0);
 	const app = new CremaApp(core, null);
 	const internals = app as unknown as {
 		de1: { callbacks: { onState(s: string): void } };

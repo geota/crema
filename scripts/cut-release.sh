@@ -31,7 +31,8 @@
 #   - a "## [X.Y.Z] — <date>" section in CHANGELOG.md: directly under
 #     "## [Unreleased]" when that section exists (its entries become this
 #     version's detail, below the note, and Unreleased is left empty), else
-#     above the most recent version. release.yml's awk extractor reads this
+#     above the most recent version. The changelog.d/ fragments are folded
+#     into Unreleased first, and deleted (scripts/changelog.mjs, #765). release.yml's awk extractor reads this
 #     section verbatim as the GitHub Release body.
 #
 # Both steps push with SKIP_CI_CHECKS=1: step 1 only touches release-notes
@@ -159,6 +160,9 @@ git worktree add --quiet --no-track -b "$BRANCH" "$WORKTREE" origin/main
 cd "$WORKTREE"
 
 printf '%s\n' "$NOTE" > "$WHATSNEW"
+# The PRs' changelog fragments go into Unreleased, which becomes this
+# version's detail below (#765).
+node scripts/changelog.mjs assemble
 mkdir -p "$(dirname "$CHANGELOG_ENTRY")"
 printf '%s\n' "$NOTE" > "$CHANGELOG_ENTRY"
 
@@ -197,7 +201,7 @@ with open(path, "w") as f:
     f.write(text)
 PYEOF
 
-git add "$WHATSNEW" "$CHANGELOG_ENTRY" CHANGELOG.md
+git add "$WHATSNEW" "$CHANGELOG_ENTRY" CHANGELOG.md changelog.d
 git commit --quiet -m "docs(release): v${VERSION}"
 SKIP_CI_CHECKS=1 git push --quiet origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
 

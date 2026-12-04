@@ -354,6 +354,16 @@ internal object VmHarness {
 
     /** Wait for every task already queued on the VM's single-threaded core
      *  lane (it runs FIFO, so a no-op queued now runs after them). */
+    /** Let a cup call settle (#662): it runs on the core lane, then posts the
+     *  next cup to the UI state. */
+    fun settleCup(vm: MainViewModel) {
+        idle()
+        drainCoreLane(vm)
+        idle()
+        drainCoreLane(vm)
+        idle()
+    }
+
     fun drainCoreLane(vm: MainViewModel) {
         val lane = coreLane(vm).dispatcher
         repeat(3) { kotlinx.coroutines.runBlocking(lane) {} }

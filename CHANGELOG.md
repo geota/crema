@@ -58,6 +58,16 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Changes on Brew now last for one cup; Save keeps them.** A dose, yield,
+  temperature or pre-infusion change applies to the next cup and is kept
+  through a reload or the machine sleeping, until a shot finishes, you
+  pick another profile, or you Reset. Every number on Brew and the Scale screen's dose target are the
+  same value, worked out in one place. With no profile, Brew starts from
+  Settings › Brew defaults. On Android a change now sends only the value you
+  changed, so a dose change on a ratio profile (1:2 at 18 g → 20 g) stops at
+  40 g instead of the old 36 g, and a temperature change no longer turns
+  the yield into fixed grams. Saving a ratio profile keeps its stored grams
+  current.
 - **The web reconnects your machine at launch even after a Disconnect** — a
   remembered DE1, scale or grinder now reconnects when Crema starts, as it
   does on Android, even if you disconnected it last time. Disconnect still

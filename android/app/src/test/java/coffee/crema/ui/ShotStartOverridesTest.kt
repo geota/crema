@@ -78,15 +78,17 @@ class ShotStartOverridesTest {
         val vm = build()
         val dial = pickProfile(vm)
         val active = assertNotNull(vm.ui.value.activeProfile())
-        vm.quickAdjustBrew(active.dose.toDouble(), active.yieldOut.toDouble(), dial.anchor + 2, null)
+        vm.setCupValue(coffee.crema.core.CupField.BrewTemp, dial.anchor + 2)
         VmHarness.idle()
-        assertEquals(dial.anchor + 2, vm.ui.value.brewParams?.brewTemp)
+        drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals((dial.anchor + 2).toFloat(), vm.ui.value.resolvedCup?.brewTemp?.value)
         val bridge = bridgeOf(vm)
         // An idle machine: the core refuses a start with no machine state.
         bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
         vm.startShot()
         val profileJson = builtinJson(active.id)
-        val dialled = effectiveProfileFingerprint(profileJson, vm.ui.value.brewParams.overridesJson(json))
+        val dialled = effectiveProfileFingerprint(profileJson, "{\"brewTemp\":${dial.anchor + 2}}")
         val bare = effectiveProfileFingerprint(profileJson, null)
         assertNotEquals(bare, dialled)
         // Once the start's core-lane task ran, its profile — override
@@ -115,10 +117,10 @@ class ShotStartOverridesTest {
         val profileJson = builtinJson(active.id)
         fun desired() = json.decodeFromString(ProfileSyncStatus.serializer(), bridge.profileSyncStatus()).desired
         assertEquals(effectiveProfileFingerprint(profileJson, null), desired(), "the bare profile at first")
-        vm.quickAdjustBrew(active.dose.toDouble(), active.yieldOut.toDouble(), dial.anchor + 2, null)
+        vm.setCupValue(coffee.crema.core.CupField.BrewTemp, dial.anchor + 2)
         VmHarness.idle()
         drainCoreLane(vm)
-        val dialled = effectiveProfileFingerprint(profileJson, vm.ui.value.brewParams.overridesJson(json))
+        val dialled = effectiveProfileFingerprint(profileJson, "{\"brewTemp\":${dial.anchor + 2}}")
         assertEquals(dialled, desired(), "the dialled profile, with no shell wait")
     }
 
@@ -181,12 +183,13 @@ class ShotStartOverridesTest {
         val vm = build()
         val dial = pickProfile(vm)
         val active = assertNotNull(vm.ui.value.activeProfile())
-        vm.quickAdjustBrew(active.dose.toDouble(), active.yieldOut.toDouble(), dial.anchor + 2, null)
+        vm.setCupValue(coffee.crema.core.CupField.BrewTemp, dial.anchor + 2)
         VmHarness.idle()
-        assertNotNull(vm.ui.value.brewParams)
+        drainCoreLane(vm)
+        VmHarness.idle()
+        assertTrue(vm.ui.value.hasCupChanges())
         vm.archiveBuiltinProfile(active.id)
         VmHarness.idle()
         assertNull(vm.ui.value.activeProfileId, "no profile is active (review 2026-11-21 F5)")
-        assertNull(vm.ui.value.brewParams, "the override goes with it")
     }
 }

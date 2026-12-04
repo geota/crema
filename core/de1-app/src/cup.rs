@@ -33,8 +33,8 @@
 use std::time::Duration;
 
 use de1_domain::{
-    BeverageType, CremaProfile, CupChanges, CupEvent, CupField, CupState, EndedCup,
-    ShotDisposition, cup_dose, normalize_cup_changes,
+    BeverageType, BrewDefaults, CremaProfile, CupChanges, CupEvent, CupField, CupInputs, CupState,
+    EndedCup, ResolvedCup, ShotDisposition, cup_dose, normalize_cup_changes, resolve_cup,
 };
 
 use crate::{CoreOutput, CremaCore, Event};
@@ -123,6 +123,7 @@ impl CremaCore {
             return CoreOutput::default();
         }
         let profile_id = desired.map(|p| p.id.clone());
+        self.note_wall_clock(now, wall_ms);
         self.cup_event(
             &CupEvent::SetValue {
                 field,
@@ -133,6 +134,64 @@ impl CremaCore {
             },
             now,
         )
+    }
+
+    /// A relayed all-fields dial (a paired remote's `AdjustBrew`, until the
+    /// relay carries one value at a time, #663): set only the values that
+    /// differ from the next cup as resolved here, by at least half a stepper
+    /// step, so a value the remote didn't touch is never pinned (a grams
+    /// yield on a ratio profile, #735). `None` fields are left alone.
+    pub fn set_cup_from_dial(
+        &mut self,
+        dial: &CupChanges,
+        defaults: &BrewDefaults,
+        now: Duration,
+        wall_ms: u64,
+    ) -> CoreOutput {
+        let now_cup = self.resolved_cup(defaults);
+        let moved = |v: Option<f32>, at: f32| v.filter(|v| v.is_finite() && (v - at).abs() >= 0.05);
+        let mut out = CoreOutput::default();
+        for (field, value) in [
+            (CupField::Dose, moved(dial.dose, now_cup.dose.value)),
+            (CupField::Yield, moved(dial.yield_g, now_cup.yield_g.value)),
+            (
+                CupField::BrewTemp,
+                moved(dial.brew_temp, now_cup.brew_temp.value),
+            ),
+            (CupField::Preinf, moved(dial.preinf, now_cup.preinf.value)),
+        ] {
+            if let Some(v) = value {
+                let o = self.set_cup_value(field, Some(v), now, wall_ms);
+                out.events.extend(o.events);
+                out.commands.extend(o.commands);
+            }
+        }
+        out
+    }
+
+    /// The JSON face of [`set_cup_from_dial`](Self::set_cup_from_dial): a
+    /// `CupChanges` dial and a `BrewDefaults`, as JSON.
+    pub fn set_cup_from_dial_json(
+        &mut self,
+        dial_json: &str,
+        defaults_json: &str,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> CoreOutput {
+        let parsed = serde_json::from_str::<CupChanges>(dial_json).and_then(|dial| {
+            serde_json::from_str::<BrewDefaults>(defaults_json).map(|d| (dial, d))
+        });
+        match parsed {
+            Ok((dial, defaults)) => {
+                self.set_cup_from_dial(&dial, &defaults, crate::ms_to_duration(now_ms), wall_ms)
+            }
+            Err(e) => CoreOutput {
+                events: vec![Event::DecodeError {
+                    message: format!("relayed dial JSON parse failed: {e}"),
+                }],
+                commands: Vec::new(),
+            },
+        }
     }
 
     /// The JSON face of [`set_cup_value`](Self::set_cup_value) the bridges
@@ -161,12 +220,64 @@ impl CremaCore {
     /// wall-clock `wall_ms`. The newer of it and a typed dose wins; a kept
     /// shot that started after it spends it.
     pub fn set_cup_dose_reading(&mut self, g: f32, now: Duration, wall_ms: u64) -> CoreOutput {
+        self.note_wall_clock(now, wall_ms);
         let seq = self.cup.seq;
         let out = self.cup_event(&CupEvent::Weigh { g, now_ms: wall_ms }, now);
         if self.cup.dose_reading.is_some_and(|r| r.seq > seq) {
             self.cup_reading_at = Some(now);
         }
         out
+    }
+
+    /// A discarded shot gives back the dose reading `seq` it spent (#664):
+    /// unspent again, it is this cup's dose for the next shot. A no-op for
+    /// any other reading.
+    pub(crate) fn cup_unspend_reading(&mut self, seq: u64, now: Duration) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        if let Some(reading) = &mut self.cup.dose_reading
+            && reading.seq == seq
+            && reading.spent
+        {
+            reading.spent = false;
+            out.events.push(Event::CupChanged);
+            self.refresh_cup_targets(now, &mut out);
+        }
+        out
+    }
+
+    /// The dose scale weighed `g` grams during a shot (#664): held for the
+    /// next shot, its place in the dose order taken now.
+    pub(crate) fn set_cup_held_reading(
+        &mut self,
+        g: f32,
+        now: Duration,
+        wall_ms: u64,
+    ) -> CoreOutput {
+        self.note_wall_clock(now, wall_ms);
+        self.cup_event(&CupEvent::WeighHeld { g, now_ms: wall_ms }, now)
+    }
+
+    /// The shot a weigh was held for is over: the held weigh is this cup's
+    /// reading now, set at `now` (a kept shot after it spends it).
+    pub(crate) fn cup_release_held(&mut self, now: Duration) -> CoreOutput {
+        let Some(held) = self.cup.held_reading else {
+            return CoreOutput::default();
+        };
+        let out = self.cup_event(&CupEvent::ReleaseHeld, now);
+        // Only when the held weigh became the reading (a newer one keeps its
+        // own time).
+        if self.cup.dose_reading.is_some_and(|r| r.seq == held.seq) {
+            self.cup_reading_at = Some(now);
+        }
+        out
+    }
+
+    /// Let a held weigh go ("Fill Brew's dose" off).
+    pub(crate) fn cup_drop_held(&mut self, now: Duration) -> CoreOutput {
+        if self.cup.held_reading.is_none() {
+            return CoreOutput::default();
+        }
+        self.cup_event(&CupEvent::DropHeld, now)
     }
 
     /// Reset all of this cup's changes (reason `Reset`, with Undo).
@@ -187,7 +298,20 @@ impl CremaCore {
         let before = persisted(&self.cup);
         // What a re-send of the saved profile normalised away was saved too.
         let away = self.cup_normalized_away.take();
-        let ended = self.cup.apply(&CupEvent::Saved);
+        // Only a cup that applies to the saved or the desired profile was
+        // saved: one set aside (a maintenance profile is desired, or its own
+        // profile isn't) stays (#662).
+        let desired = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
+        let applies = |p: Option<&CremaProfile>| {
+            p.is_some_and(|p| !is_maintenance(p) && self.cup.applies_to(Some(p.id.as_str())))
+        };
+        let saves = applies(saved) || applies(desired.as_ref());
+        let away = away.filter(|_| saves);
+        let ended = if saves {
+            self.cup.apply(&CupEvent::Saved)
+        } else {
+            None
+        };
         let report = match (ended, away) {
             (Some(e), None) => Some((e.ended, self.cup.last_ended.clone())),
             (Some(e), Some(away)) => {
@@ -263,6 +387,40 @@ impl CremaCore {
         &self.cup
     }
 
+    /// The next cup's values with their sources (#662): `resolve_cup` over
+    /// the desired profile, this cup's changes (none while it is set aside on
+    /// another or a maintenance profile), its dose reading, and the app
+    /// `defaults` the shell keeps (Settings › Brew defaults). What both
+    /// shells show; they compute no fallback of their own.
+    pub fn resolved_cup(&self, defaults: &BrewDefaults) -> ResolvedCup {
+        let profile = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
+        let maintenance = profile.as_ref().is_some_and(is_maintenance);
+        let applies = !maintenance && self.cup.applies_to(profile.as_ref().map(|p| p.id.as_str()));
+        let changes = if applies {
+            self.cup.changes
+        } else {
+            CupChanges::default()
+        };
+        resolve_cup(&CupInputs {
+            changes,
+            dose_typed_seq: self.cup.dose_typed_seq.filter(|_| changes.dose.is_some()),
+            profile,
+            dose_reading: self.cup.dose_reading.filter(|_| !maintenance),
+            defaults: *defaults,
+        })
+    }
+
+    /// The JSON face of [`resolved_cup`](Self::resolved_cup): a `BrewDefaults`
+    /// JSON in, a `ResolvedCup` JSON out.
+    ///
+    /// # Errors
+    /// The JSON parse error string on malformed defaults.
+    pub fn resolved_cup_json(&self, defaults_json: &str) -> Result<String, String> {
+        let defaults: BrewDefaults =
+            serde_json::from_str(defaults_json).map_err(|e| e.to_string())?;
+        serde_json::to_string(&self.resolved_cup(&defaults)).map_err(|e| e.to_string())
+    }
+
     /// Seed this cup from its persisted blob (`None` = nothing stored). An
     /// unparsable blob starts an empty cup: the changes are one-offs, so
     /// losing them loses no stored data. The desired profile follows.
@@ -274,6 +432,9 @@ impl CremaCore {
         self.cup_reading_at = None;
         self.cup_normalized_away = None;
         let mut out = CoreOutput::default();
+        // A weigh held for a shot (#664) stays held: the machine may still be
+        // pouring that shot. It applies at the next completion, or when the
+        // core first sees the machine out of Espresso with no shot.
         self.refresh_cup_targets(now, &mut out);
         out
     }

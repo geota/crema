@@ -252,6 +252,25 @@ impl LedgerSpec {
     }
 }
 
+/// A dose-scale op (#664): a weigh in, under or over the dose range, a lift
+/// (0 g), a drop or a reconnect.
+fn dose_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        5 => prop_oneof![
+            Just(0.0f32),
+            Just(10.0f32),
+            Just(14.0f32),
+            Just(18.0f32),
+            Just(22.0f32),
+            Just(26.0f32),
+            Just(40.0f32),
+        ]
+        .prop_map(|grams| Op::DoseWeigh { grams }),
+        1 => Just(Op::DoseScaleDrop),
+        1 => Just(Op::DoseScaleConnect),
+    ]
+}
+
 fn ledger_spec() -> impl Strategy<Value = LedgerSpec> {
     // A weighed shot on this machine: the cup, plus the headspace the sim
     // keeps out of it, with up to ±1.5 ml of meter and scale noise.
@@ -403,6 +422,12 @@ fn case() -> impl Strategy<Value = Case> {
             // The retention of a machine with no scale: none, or 22 g, where
             // a refit that went under the default would stop shots early.
             prop_oneof![Just(0.0f32), Just(22.0f32)],
+            // Drawn last too (#664): a dose scale weighing, re-weighing (mid-
+            // shot too) and dropping, at points in the ops.
+            prop_oneof![
+                2 => Just(vec![]),
+                1 => prop::collection::vec((any::<prop::sample::Index>(), dose_op()), 1..8),
+            ],
         ),
     )
         .prop_map(
@@ -418,7 +443,7 @@ fn case() -> impl Strategy<Value = Case> {
                 (untared_cup_g, tare_latency_ms),
                 loads,
                 ghc_info,
-                (ledger, estimate_stop, estimate_headspace_ml),
+                (ledger, estimate_stop, estimate_headspace_ml, dose_ops),
             )| {
                 let mut ops = without_slow_scale_disturbances(pace.is_some(), ops);
                 for (at, load) in loads {
@@ -429,6 +454,18 @@ fn case() -> impl Strategy<Value = Case> {
                 // drawn retention when the default reads honest there; with
                 // the scale gone from the start (and never back), at none or
                 // 22 g, just under the default's 23.1 g.
+                // Not with the no-scale estimate cases: the sim's puck keeps a
+                // fixed 22 g whatever the dose, where the estimate's retention
+                // follows the dose (0.95 × dose + 6 g), so a weighed 10 g dose
+                // would read 6.5 g high there for the sim's sake, not the core's.
+                let no_scale_estimate = matches!(estimate_stop, Some((_, false)));
+                if !dose_ops.is_empty() && !no_scale_estimate {
+                    for (at, op) in dose_ops {
+                        let at = at.index(ops.len() + 1);
+                        ops.insert(at, op);
+                    }
+                    ops.insert(0, Op::DoseScaleConnect);
+                }
                 let headspace_ml = match estimate_stop {
                     Some((_, false)) => {
                         ops.retain(|op| *op != Op::ScaleConnect);
@@ -546,7 +583,14 @@ fn run(case: &Case) -> World {
 enum Disturbance {
     /// The scale goes quiet for 0.3 to 1.5 s, then resumes: with the backlog
     /// it weighed meanwhile in a burst, or with nothing.
-    ShortStall { at_ms: u64, ms: u64, backlog: bool },
+    ShortStall {
+        at_ms: u64,
+        ms: u64,
+        /// With the backlog: the share of it that arrives, percent, and the
+        /// spacing of its readings, ms (Decenza's field log shows partial
+        /// catch-up).
+        backlog: Option<(u8, u64)>,
+    },
     /// Quiet for 1.5 to 6 s, then resumes with nothing from the gap.
     LongStall { at_ms: u64, ms: u64 },
     /// Lost for good once the true cup reaches `grams`.
@@ -581,9 +625,23 @@ enum Disturbance {
 
 impl Disturbance {
     /// The shape's name, for the report and the known-failure list.
+    /// [`Self::kind`] on a scale at `pace`: a load left on inside the pace's
+    /// step band (3 g + 12 g/s × the time between readings, and 0.5 g for
+    /// jitter) is §3.5's limit, which reads it as coffee (#770).
+    fn kind_at(&self, pace: ScalePace) -> &'static str {
+        #[allow(clippy::cast_precision_loss)]
+        let band_g = 3.0 + 12.0 * pace.every_ms as f32 / 1000.0 + 0.5;
+        match self {
+            Self::LoadLeftOn { grams, .. } if *grams <= band_g => "load left on (in-band)",
+            _ => self.kind(),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
-            Self::ShortStall { backlog: true, .. } => "short stall, backlog",
+            Self::ShortStall {
+                backlog: Some(_), ..
+            } => "short stall, backlog",
             Self::ShortStall { .. } => "short stall",
             Self::LongStall { .. } => "long stall",
             Self::StallForGood { .. } => "stall for good",
@@ -609,11 +667,12 @@ impl Disturbance {
         let mut after = Vec::new();
         match *self {
             Self::ShortStall { at_ms, ms, backlog } => {
-                let stall = if backlog {
-                    ScaleMode::StallQueued
-                } else {
-                    ScaleMode::Stall
-                };
+                let stall = backlog.map_or(ScaleMode::Stall, |(keep_pct, spacing_ms)| {
+                    ScaleMode::StallQueued {
+                        keep_pct,
+                        spacing_ms,
+                    }
+                });
                 during.push((at_ms, Op::Scale(stall)));
                 during.push((at_ms + ms, Op::Scale(ScaleMode::Healthy)));
             }
@@ -645,8 +704,11 @@ impl Disturbance {
             Self::Garbage { at_ms, grams } => {
                 during.push((at_ms, Op::Scale(ScaleMode::Garbage { grams })));
             }
+            // The link drops while it reboots, and it comes back zeroed.
             Self::PowerCycle { at_ms, ms } => {
-                during.push((at_ms, Op::Scale(ScaleMode::GapRezero { ms })));
+                during.push((at_ms, Op::ScaleLinkDown));
+                during.push((at_ms + ms, Op::ScaleLinkUp));
+                during.push((at_ms + ms, Op::Scale(ScaleMode::Rezero)));
             }
             Self::SilentAtConnect { until_ms } => {
                 before.extend([
@@ -683,7 +745,14 @@ fn disturbance(heating_ms: u64, tare_latency_ms: u64) -> impl Strategy<Value = D
     let flow = flow_from_ms(heating_ms);
     let pour = move || (0u64..=350).prop_map(move |t| flow + t * 100);
     prop_oneof![
-        25 => (pour(), 3u64..=15, any::<bool>())
+        25 => (
+            pour(),
+            3u64..=15,
+            prop_oneof![
+                Just(None),
+                ((3u8..=10).prop_map(|p| p * 10), 1u64..=20).prop_map(Some),
+            ],
+        )
             .prop_map(|(at_ms, t, backlog)| Disturbance::ShortStall { at_ms, ms: t * 100, backlog }),
         8 => (pour(), 15u64..=60).prop_map(|(at_ms, t)| Disturbance::LongStall { at_ms, ms: t * 100 }),
         4 => (3u8..=45).prop_map(|g| Disturbance::StallForGood { grams: f32::from(g) }),
@@ -788,6 +857,12 @@ struct RealCase {
     setup: Case,
     pace: ScalePace,
     jitter_seed: u64,
+    /// The machine's puck retention beyond 0.95 × the dose, g: the puck
+    /// holds that much of each espresso's water (Decenza's model).
+    retention_g: f32,
+    /// The dose really in the basket, g: what the puck holds water for,
+    /// whatever dose the user typed or left at the profile's 18 g.
+    dose_g: f32,
     shots: Vec<(Vec<Op>, RealShot)>,
 }
 
@@ -806,6 +881,8 @@ fn real_shot(heating_ms: u64, tare_latency_ms: u64) -> impl Strategy<Value = Rea
         .prop_map(|(start, disturbance, during)| RealShot { start, disturbance, during })
 }
 
+/// No dose scale while #773 is open: a dose weigh can move a clean shot's
+/// ratio target ([`realistic_case_with_dose`]).
 fn realistic_case() -> impl Strategy<Value = RealCase> {
     (
         params(),
@@ -832,6 +909,8 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 3 => Just(None),
                 1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
             ],
+            // Unused since the puck holds its own retention, and kept so the
+            // committed seeds still make their cases.
             prop_oneof![Just(0.0f32), Just(22.0f32)],
         ),
         (realistic_pace(), any::<u64>()),
@@ -846,7 +925,7 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 (unknown_pour, heating_ms),
                 (untared_cup_g, tare_latency_ms),
                 ghc_info,
-                (ledger, estimate_stop, estimate_headspace_ml),
+                (ledger, estimate_stop, _),
                 (pace, jitter_seed),
             )| {
                 let between = prop::collection::vec(
@@ -861,14 +940,40 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                     (between, real_shot(heating_ms, tare_latency_ms)),
                     1..4,
                 );
-                shots.prop_map(move |shots| {
+                // Drawn after the shots, so the committed seeds still make
+                // their cases.
+                let puck = (
+                    // A machine's puck retention past 0.95 × the dose, 2 to
+                    // 10 g around Decenza's 6 g: the shower screen and the
+                    // basket are never dry.
+                    (4u8..=20).prop_map(|h| f32::from(h) / 2.0),
+                    // The dose in the basket, 14 to 22 g, and how far a dose
+                    // the user types is off it.
+                    (28u8..=44).prop_map(|h| f32::from(h) / 2.0),
+                    (-2i8..=2).prop_map(|e| f32::from(e) / 2.0),
+                );
+                (shots, puck).prop_map(move |(mut shots, (retention_g, dose_g, dose_error_g))| {
                     let mut ops = Vec::new();
+                    // A dose the user types is the one in the basket, give or
+                    // take a gram.
+                    let typed = move |op: &mut Op| {
+                        if let Op::SetDose(Some(g)) = op
+                            && *g > 0.0
+                        {
+                            *g = dose_g + dose_error_g;
+                        }
+                    };
+                    for (between, shot) in &mut shots {
+                        between.iter_mut().for_each(typed);
+                        shot.during.iter_mut().for_each(|(_, op)| typed(op));
+                    }
                     // The flow-estimate stop (#588, #675): on with the scale
-                    // gone for the whole case, or turned on at a point.
+                    // gone for the whole case, and no headspace past the
+                    // puck's, or turned on at a point.
                     let headspace_ml = match estimate_stop {
                         Some((_, false)) => {
                             ops.extend([Op::FlowEstimateStop(true), Op::ScaleDisconnect]);
-                            estimate_headspace_ml
+                            0.0
                         }
                         Some((_, true)) if headspace_ml <= ESTIMATE_HEADSPACE_MAX_ML => {
                             ops.push(Op::FlowEstimateStop(true));
@@ -896,6 +1001,8 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                         },
                         pace,
                         jitter_seed,
+                        retention_g,
+                        dose_g,
                         shots,
                     }
                 })
@@ -976,7 +1083,12 @@ fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     } else {
         &setup.ledger
     };
-    let ledger = (!rows.is_empty()).then(|| ledger_json(rows, setup.headspace_ml));
+    // A weighed espresso on this machine kept its puck's water out of the
+    // cup, or the headspace where that held more ([`World::set_puck_retention`]).
+    let kept_ml = setup
+        .headspace_ml
+        .max(0.95 * case.dose_g + case.retention_g);
+    let ledger = (!rows.is_empty()).then(|| ledger_json(rows, kept_ml));
     let mut world = World::new_seeded(
         setup.params,
         setup.headspace_ml,
@@ -989,6 +1101,11 @@ fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     world.set_strict();
     world.set_tare_latency(setup.tare_latency_ms);
     world.set_scale_pace(case.pace, case.jitter_seed);
+    world.set_puck_retention(
+        case.retention_g,
+        case.dose_g,
+        case.jitter_seed.rotate_left(17),
+    );
     if let Some(grams) = setup.untared_cup_g {
         world.set_untared_cup(grams);
     }
@@ -1012,12 +1129,22 @@ fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     (world, windows)
 }
 
+/// An enforced violation of a realistic run, and what's to blame for it.
+struct Blame {
+    violation: de1_model::Violation,
+    /// `"kind @ pace"`, or `"clean @ pace"`.
+    shape: String,
+    /// The shot whose disturbance is to blame and the shot it broke, which
+    /// differ for an effect that carried over; `None` for a clean shot.
+    shots: Option<(usize, usize)>,
+}
+
 /// Each enforced violation of a realistic run with the shape to blame: the
 /// disturbance whose removal clears it from its shot. Its own shot's first;
 /// then an earlier shot's, latest first, whose effect carried over (the shape
 /// then reads "kind, a shot before"). If none clears it, a clean shot's, so a
 /// failure no disturbance causes is never excused by the known list.
-fn blamed(case: &RealCase) -> Vec<(de1_model::Violation, String)> {
+fn blamed(case: &RealCase) -> Vec<Blame> {
     let (world, windows) = run_realistic(case);
     // Per (window, shot whose disturbance is removed): the window's
     // invariants still broken.
@@ -1029,7 +1156,11 @@ fn blamed(case: &RealCase) -> Vec<(de1_model::Violation, String)> {
         .iter()
         .filter(|v| v.invariant.status() == Status::Enforced)
         .map(|v| {
-            let clean = (v.clone(), format!("clean @ {pace}"));
+            let clean = Blame {
+                violation: v.clone(),
+                shape: format!("clean @ {pace}"),
+                shots: None,
+            };
             let Some(k) = windows
                 .iter()
                 .position(|w| (w.from_ms..w.to_ms).contains(&v.at_ms))
@@ -1054,11 +1185,15 @@ fn blamed(case: &RealCase) -> Vec<(de1_model::Violation, String)> {
                 });
                 if !rest.contains(&v.invariant) {
                     let kind = if j == k {
-                        d.kind().to_string()
+                        d.kind_at(case.pace).to_string()
                     } else {
-                        format!("{}, a shot before", d.kind())
+                        format!("{}, a shot before", d.kind_at(case.pace))
                     };
-                    return (v.clone(), format!("{kind} @ {pace}"));
+                    return Blame {
+                        violation: v.clone(),
+                        shape: format!("{kind} @ {pace}"),
+                        shots: Some((j, k)),
+                    };
                 }
             }
             // Two disturbances that each break it: with all of them up to
@@ -1081,75 +1216,265 @@ fn blamed(case: &RealCase) -> Vec<(de1_model::Violation, String)> {
             if rest.contains(&v.invariant) {
                 return clean;
             }
-            let kind = match case.shots[k].1.disturbance {
-                Some(d) => d.kind().to_string(),
+            let (j, kind) = match case.shots[k].1.disturbance {
+                Some(d) => (k, d.kind_at(case.pace).to_string()),
                 None => (0..k)
                     .rev()
-                    .find_map(|j| case.shots[j].1.disturbance)
-                    .map_or_else(String::new, |d| format!("{}, a shot before", d.kind())),
+                    .find_map(|j| case.shots[j].1.disturbance.map(|d| (j, d)))
+                    .map_or((k, String::new()), |(j, d)| {
+                        (j, format!("{}, a shot before", d.kind_at(case.pace)))
+                    }),
             };
-            (v.clone(), format!("{kind} @ {pace}"))
+            Blame {
+                violation: v.clone(),
+                shape: format!("{kind} @ {pace}"),
+                shots: Some((j, k)),
+            }
         })
         .collect()
 }
 
-/// Single-fault shapes main fails today, by invariant: `"kind @ pace"`,
-/// where the pace may be `any`, and the kind `*` for any disturbance (never
-/// a clean shot). These are the realistic model's known failures until the
-/// stop logic's simplification (DECISIONS X13, step 2) fixes them; the
-/// enforced property excuses exactly these, and only where the shot's
-/// disturbance causes the failure ([`blamed`]). `report_realistic_failures`
-/// counts each, and `REAL_SHRINK=1` shrinks an example of each.
-const KNOWN_FAILURES: &[(Invariant, &str)] = &[
+/// Single-fault shapes main fails today, by invariant: the realistic
+/// model's known failures until the stop logic's simplification (DECISIONS
+/// X13, step 2) fixes them, one issue each. The enforced property excuses a
+/// violation only on its listed shape and only where the shot's disturbance
+/// causes it ([`blamed`]); `report_realistic_failures` counts each, and
+/// `REAL_SHRINK=1` shrinks an example of each. `known_failures_stay_under_
+/// their_ceilings` holds each entry's count on the committed sample to its
+/// recorded ceiling, so a listed shape that gets worse fails too.
+///
+/// Realistic seeds in `model.proptest-regressions` replay only while
+/// [`realistic_case`] draws the same cases: a change to the generator turns
+/// them into other cases.
+struct Known {
+    invariant: Invariant,
+    /// `"kind @ pace"`: the pace may be `any`, and the kind `*` for any
+    /// disturbance. A clean shot only with a [`Cause`] other than the
+    /// disturbance.
+    shape: &'static str,
+    /// What must cause it for the entry to excuse it.
+    cause: Cause,
+    /// The most cases breaking it on the committed sample
+    /// (`known_failures_stay_under_their_ceilings`).
+    ceiling: u32,
+}
+
+/// What a known failure must be caused by, checked by removing it and
+/// running again: without it, the violation must be gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// The shot's scale disturbance ([`blamed`] already checks this).
+    Disturbance,
+    /// The disturbance together with the DE1 link faults of its shot, or of
+    /// the shots up to the one it broke: without the link faults, it holds.
+    De1LinkFaults,
+    /// Lost state reports anywhere before it (#769): without them, it holds.
+    LostStates,
+    /// A no-scale flow-estimate stop on a machine whose puck holds more than
+    /// the estimate takes it to (0.95 × the dose it knows, typed or the
+    /// profile's 18 g, + 6 g): the estimate reads high by the difference.
+    /// With the puck at what the estimate takes it to, it holds, and the
+    /// stop was no earlier than that difference explains.
+    PuckOverEstimate,
+}
+
+const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known {
+    Known {
+        invariant,
+        shape,
+        cause: Cause::Disturbance,
+        ceiling,
+    }
+}
+
+const KNOWN_FAILURES: &[Known] = &[
     // Early. A queued stall's backlog, or a burst after any gap, lands in a
     // few milliseconds and reads as a flow far past the pour's.
-    (Invariant::I13, "short stall, backlog @ any"),
-    (Invariant::I13, "* @ burst"),
+    known(Invariant::I13, "short stall, backlog @ any", 1),
+    // A stopgap: every gap on the burst pace has that cause, whatever the
+    // disturbance. Narrowed to the shapes seen once the burst fix lands.
+    known(Invariant::I13, "* @ burst", 0),
     // Early. The tare is lost, and what the scale read before it counts as
     // coffee; or it lands seconds late, mid-flow.
-    (Invariant::I13, "lost tare @ any"),
-    (Invariant::I13, "slow tare @ any"),
-    // Early, rarely: a touch, and the DE1's link down over the start of
-    // that shot or the next one, whose estimate then counts from the touched
-    // shot's weight (`model.proptest-regressions`).
-    (Invariant::I13, "touch mid-pour @ any"),
-    (Invariant::I13, "touch mid-pour, a shot before @ any"),
+    known(Invariant::I13, "lost tare @ any", 1),
+    known(Invariant::I13, "slow tare @ 10 Hz", 0),
+    known(Invariant::I13, "slow tare @ 5 Hz", 0),
+    // Early, rarely: a touch, with the DE1's link down over the start of that
+    // shot or the next one, whose estimate then counts from the touched
+    // shot's weight (#769; `model.proptest-regressions`). Excused only where
+    // removing the link faults clears it: a touch alone must hold.
+    Known {
+        invariant: Invariant::I13,
+        shape: "touch mid-pour @ any",
+        cause: Cause::De1LinkFaults,
+        ceiling: 0,
+    },
+    Known {
+        invariant: Invariant::I13,
+        shape: "touch mid-pour, a shot before @ any",
+        cause: Cause::De1LinkFaults,
+        ceiling: 0,
+    },
+    // Early, on a clean shot: lost state reports during an earlier espresso
+    // with an app Steam request leave state the next espresso's flow estimate
+    // counts from (#769; `model.proptest-regressions`, seed a36f1fb6).
+    Known {
+        invariant: Invariant::I13,
+        shape: "clean @ any",
+        cause: Cause::LostStates,
+        ceiling: 0,
+    },
+    // Early: §3.5's limit, a load under 10 g set down on a 2 Hz scale is
+    // inside its step band (3 g + 12 g/s × 0.5 s) and reads as coffee (#770,
+    // closed as a documented limit). Too rare at the catalog's rates to show
+    // in the committed sample; a grid of live loads and touches before and
+    // after the gate (8,184 shapes) found 258 early stops, nearly all 6 to
+    // 9 g at 2 Hz.
+    known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
+    known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
+    // Early, with no scale: the flow estimate on a machine whose puck holds
+    // more than the estimate takes it to, a base over its 6 g floor (2 to
+    // 10 g in the realistic model) or a dose over the one it knows, reads
+    // high by the difference (folded into #753's one late-only bound). The
+    // ledger draws (#753 step 1) moved the committed sample's cases: 4 of
+    // them here, though over 5,000 cases clean early stops fell from 29 to 8.
+    Known {
+        invariant: Invariant::I13,
+        shape: "clean @ any",
+        cause: Cause::PuckOverEstimate,
+        ceiling: 4,
+    },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
     // volume backstop (#753).
-    (Invariant::I13Late, "Bookoo tare episode @ any"),
-    (Invariant::I13Late, "garbage packet @ any"),
-    (Invariant::I13Late, "late cup @ any"),
-    (Invariant::I13Late, "reconnect @ any"),
-    (Invariant::I13Late, "slow tare @ any"),
-    (Invariant::I13Late, "touch mid-pour @ any"),
-    (Invariant::I13Late, "touch through the tare @ any"),
+    known(Invariant::I13Late, "Bookoo tare episode @ any", 5),
+    known(Invariant::I13Late, "garbage packet @ any", 0),
+    known(Invariant::I13Late, "late cup @ any", 0),
+    known(Invariant::I13Late, "long stall @ burst", 0),
+    // The burst-gap defect again, run late (#781 fixes the burst).
+    known(Invariant::I13Late, "short stall @ burst", 0),
+    known(Invariant::I13Late, "reconnect @ any", 0),
+    known(Invariant::I13Late, "slow tare @ any", 0),
+    known(Invariant::I13Late, "touch mid-pour @ any", 6),
+    known(Invariant::I13Late, "touch through the tare @ any", 0),
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
     // doesn't take over (`model.proptest-regressions`).
-    (Invariant::I22, "slow tare @ any"),
-    (Invariant::I22, "stall for good @ any"),
+    known(Invariant::I22, "slow tare @ any", 0),
+    known(Invariant::I22, "stall for good @ 2 Hz", 0),
 ];
 
-/// Whether a violation of `invariant` on a shot of `shape` is a listed known
-/// failure.
-fn known_failure(invariant: Invariant, shape: &str) -> bool {
-    let Some((kind, pace)) = shape.split_once(" @ ") else {
-        return false;
+/// The listed entry that excuses `blame`, if one does.
+fn known_failure(blame: &Blame, case: &RealCase) -> Option<&'static Known> {
+    let (kind, pace) = blame.shape.split_once(" @ ")?;
+    KNOWN_FAILURES.iter().find(|entry| {
+        let (k, p) = entry.shape.split_once(" @ ").expect("kind @ pace");
+        let shape = if kind == "clean" {
+            // A clean shot is excused only for a cause other than a
+            // disturbance.
+            k == "clean" && entry.cause != Cause::Disturbance
+        } else {
+            k == "*" || k == kind
+        };
+        entry.invariant == blame.violation.invariant
+            && shape
+            && (p == "any" || p == pace)
+            && caused_by(entry.cause, blame, case)
+    })
+}
+
+/// Whether `cause` causes `blame`: with it removed from the case, the same
+/// invariant isn't broken within 5 s of it.
+fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
+    let link_fault = |op: &Op| {
+        matches!(
+            op,
+            Op::LinkDown { .. }
+                | Op::LoseStates(_)
+                | Op::MuteSamples { .. }
+                | Op::De1Reset
+                | Op::Attach
+        )
     };
-    kind != "clean"
-        && KNOWN_FAILURES.iter().any(|&(i, entry)| {
-            let (k, p) = entry.split_once(" @ ").expect("kind @ pace");
-            i == invariant && (k == "*" || k == kind) && (p == "any" || p == pace)
-        })
+    let lost_states = |op: &Op| matches!(op, Op::LoseStates(_));
+    let mut quiet = case.clone();
+    let at = blame.violation.at_ms;
+    let cleared = |quiet: &RealCase| {
+        !run_realistic(quiet)
+            .0
+            .violations
+            .iter()
+            .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
+    };
+    let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
+        Cause::Disturbance => return true,
+        Cause::PuckOverEstimate => {
+            // The dose the core knows: the last one typed (none, or 0, puts
+            // it back on the profile's 18 g).
+            let mut known_dose = 18.0;
+            for (between, shot) in &case.shots {
+                let mut during: Vec<_> = shot.during.iter().collect();
+                during.sort_by_key(|(at, _)| *at);
+                for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
+                    if let Op::SetDose(dose) = op {
+                        known_dose = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
+                    }
+                }
+            }
+            let over = 0.95 * (case.dose_g - known_dose) + case.retention_g - 6.0;
+            // "FlowEstimate stop at a true {grams} g of {target} g": the
+            // early excess must fit what the puck reads high by.
+            let fits = blame
+                .violation
+                .detail
+                .strip_prefix("FlowEstimate stop at a true ")
+                .and_then(|rest| rest.split_once(" g of "))
+                .and_then(|(grams, target)| {
+                    let grams: f32 = grams.parse().ok()?;
+                    let target: f32 = target.strip_suffix(" g")?.parse().ok()?;
+                    Some(target - 6.0 - grams <= over + 0.5)
+                })
+                .unwrap_or(false);
+            if !fits || over <= 0.0 {
+                return false;
+            }
+            quiet.dose_g = known_dose;
+            quiet.retention_g = 6.0;
+            return cleared(&quiet);
+        }
+        Cause::De1LinkFaults => {
+            let Some((j, k)) = blame.shots else {
+                return false;
+            };
+            (j, k, link_fault)
+        }
+        Cause::LostStates => (0, case.shots.len() - 1, lost_states),
+    };
+    let mut removed = false;
+    for (between, shot) in &mut quiet.shots[from..=to] {
+        let before = between.len() + shot.during.len();
+        between.retain(|op| !remove(op));
+        shot.during.retain(|(_, op)| !remove(op));
+        removed |= between.len() + shot.during.len() < before;
+    }
+    removed && cleared(&quiet)
 }
 
 /// The enforced violations of a realistic run that aren't listed as known.
+/// I28 (#664's dose source) has a counterexample on main with no scale
+/// disturbance in it, a typed dose and a profile switch during a shot
+/// (#774): left out where a shot has a profile switch during it, until it's
+/// fixed.
 fn unlisted(case: &RealCase) -> Vec<String> {
+    let switch_mid_shot = case
+        .shots
+        .iter()
+        .any(|(_, shot)| shot.during.iter().any(|(_, op)| *op == Op::SwitchProfile));
     blamed(case)
         .into_iter()
-        .filter(|(v, shape)| !known_failure(v.invariant, shape))
-        .map(|(v, shape)| format!("{v} [{shape}]"))
+        .filter(|blame| !(switch_mid_shot && blame.violation.invariant == Invariant::I28))
+        .filter(|blame| known_failure(blame, case).is_none())
+        .map(|blame| format!("{} [{}]", blame.violation, blame.shape))
         .collect()
 }
 
@@ -1162,7 +1487,65 @@ proptest! {
         let broken = unlisted(&case);
         prop_assert!(broken.is_empty(), "{broken:#?}");
     }
+
+    /// The multi-fault generator, enforced for what doesn't weigh: the
+    /// session, stop and write invariants hold however many faults stack.
+    /// I13, I13-late and I22 are the realistic model's, and the stress
+    /// report counts them here. I28 has a counterexample on main with a
+    /// typed dose and a profile switch (#774), so it is left out where the
+    /// ops switch profiles, until fixed.
+    #[test]
+    fn multi_fault_cases_keep_the_non_weight_invariants(case in case()) {
+        let world = run(&case);
+        let switches = case.ops.contains(&Op::SwitchProfile);
+        let broken: Vec<String> = world
+            .violations
+            .iter()
+            .filter(|v| v.invariant.status() == Status::Enforced)
+            .filter(|v| !WEIGHT_INVARIANTS.contains(&v.invariant))
+            .filter(|v| !(switches && v.invariant == Invariant::I28))
+            .map(ToString::to_string)
+            .collect();
+        prop_assert!(broken.is_empty(), "{broken:#?}");
+    }
 }
+
+/// What the multi-fault property leaves to the realistic model and the
+/// stress report.
+const WEIGHT_INVARIANTS: [Invariant; 3] = [Invariant::I13, Invariant::I13Late, Invariant::I22];
+
+/// The cases each known failure breaks on the committed sample, which its
+/// ceiling bounds: a listed shape may get better, never worse.
+#[test]
+fn known_failures_stay_under_their_ceilings() {
+    let mut counts = vec![0u32; KNOWN_FAILURES.len()];
+    for tree in sample_real_trees(CEILING_CASES) {
+        let case = tree.current();
+        let mut seen = std::collections::HashSet::new();
+        for blame in blamed(&case) {
+            if let Some(entry) = known_failure(&blame, &case) {
+                let i = KNOWN_FAILURES
+                    .iter()
+                    .position(|k| std::ptr::eq(k, entry))
+                    .expect("an entry");
+                if seen.insert(i) {
+                    counts[i] += 1;
+                }
+            }
+        }
+    }
+    let over: Vec<String> = KNOWN_FAILURES
+        .iter()
+        .zip(&counts)
+        .filter(|(k, n)| **n > k.ceiling)
+        .map(|(k, n)| format!("{:?} {}: {n} > {}", k.invariant, k.shape, k.ceiling))
+        .collect();
+    println!("{counts:?}");
+    assert!(over.is_empty(), "{over:#?}");
+}
+
+/// The committed sample [`known_failures_stay_under_their_ceilings`] counts.
+const CEILING_CASES: u32 = 500;
 
 /// `count` realistic cases' value trees from a fixed seed, to run and shrink.
 fn sample_real_trees(count: u32) -> Vec<<BoxedStrategy<RealCase> as Strategy>::Tree> {
@@ -1183,7 +1566,7 @@ fn sample_real_trees(count: u32) -> Vec<<BoxedStrategy<RealCase> as Strategy>::T
 fn fails_as(case: &RealCase, invariant: Invariant, shape: &str) -> bool {
     blamed(case)
         .iter()
-        .any(|(v, s)| v.invariant == invariant && s == shape)
+        .any(|b| b.violation.invariant == invariant && b.shape == shape)
 }
 
 /// The simplest case the tree shrinks to that still breaks `invariant` on a
@@ -1231,13 +1614,18 @@ fn report_realistic_failures() {
         for (_, shot) in &case.shots {
             let shape = format!(
                 "{} @ {}",
-                shot.disturbance.map_or("clean", |d| d.kind()),
+                shot.disturbance.map_or("clean", |d| d.kind_at(case.pace)),
                 pace_name(case.pace)
             );
             *shots.entry(shape).or_default() += 1;
         }
         let mut seen = HashSet::new();
-        for (v, shape) in blamed(&case) {
+        for Blame {
+            violation: v,
+            shape,
+            ..
+        } in blamed(&case)
+        {
             if !seen.insert((v.invariant, shape.clone())) {
                 continue;
             }
@@ -1278,8 +1666,8 @@ fn report_realistic_failures() {
             let case = shrink_to(tree, inv, shape);
             let v = blamed(&case)
                 .into_iter()
-                .find(|(v, s)| v.invariant == inv && s == shape)
-                .map(|(v, _)| v.to_string())
+                .find(|b| b.violation.invariant == inv && b.shape == *shape)
+                .map(|b| b.violation.to_string())
                 .unwrap_or_default();
             println!("    e.g. {v}\n    {}", brief(&case));
         }
@@ -1288,8 +1676,11 @@ fn report_realistic_failures() {
 
 /// Where blind espresso shots stop (#753): every judged blind volume stop's
 /// pour into the cup less its target, as median, 95th percentile and
-/// buckets, over `REAL_CASES` cases (5,000 if unset). `REAL_LEDGER=machine`
-/// gives every case a qualifying ledger. Run with `--ignored --nocapture`.
+/// buckets, over `REAL_CASES` cases (5,000 if unset), apart for pours the
+/// core heard whole and the rest (a DE1 reset or outage mid-pour, or a shot
+/// that began unseen, where it counts from a full puck and lands late by
+/// what the puck holds). `REAL_LEDGER=machine` gives every case a qualifying
+/// ledger. Run with `--ignored --nocapture`.
 #[test]
 #[ignore = "a report, not a gate"]
 fn report_blind_stops() {
@@ -1297,35 +1688,43 @@ fn report_blind_stops() {
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(5_000);
-    let mut over: Vec<f32> = Vec::new();
+    let (mut whole, mut part): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
     for tree in sample_real_trees(count) {
         let (world, _) = run_realistic(&tree.current());
-        over.extend(world.blind_overs);
+        for (over, heard_whole) in world.blind_overs {
+            if heard_whole { &mut whole } else { &mut part }.push(over);
+        }
     }
-    over.sort_by(f32::total_cmp);
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
-    let q = |p: f32| {
-        over.get(((over.len().max(1) - 1) as f32 * p).round() as usize)
-            .copied()
-            .unwrap_or(f32::NAN)
-    };
-    let bucket = |lo: f32, hi: f32| over.iter().filter(|g| **g >= lo && **g < hi).count();
-    println!(
-        "{count} cases, {} blind volume stops: grams over target median {:.1}, p95 {:.1}; \
-         under -6: {}, -6..6: {}, 6..12: {}, 12..30: {}, 30..: {}",
-        over.len(),
-        q(0.5),
-        q(0.95),
-        bucket(f32::NEG_INFINITY, -6.0),
-        bucket(-6.0, 6.0),
-        bucket(6.0, 12.0),
-        bucket(12.0, 30.0),
-        bucket(30.0, f32::INFINITY),
-    );
+    println!("{count} cases");
+    for (what, mut over) in [
+        ("whole pour heard", whole),
+        ("part of the pour heard", part),
+    ] {
+        over.sort_by(f32::total_cmp);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let q = |p: f32| {
+            over.get(((over.len().max(1) - 1) as f32 * p).round() as usize)
+                .copied()
+                .unwrap_or(f32::NAN)
+        };
+        let bucket = |lo: f32, hi: f32| over.iter().filter(|g| **g >= lo && **g < hi).count();
+        println!(
+            "{what}: {} blind volume stops, grams over target median {:.1}, p95 {:.1}; \
+             under -6: {}, -6..6: {}, 6..12: {}, 12..30: {}, 30..: {}",
+            over.len(),
+            q(0.5),
+            q(0.95),
+            bucket(f32::NEG_INFINITY, -6.0),
+            bucket(-6.0, 6.0),
+            bucket(6.0, 12.0),
+            bucket(12.0, 30.0),
+            bucket(30.0, f32::INFINITY),
+        );
+    }
 }
 
 /// A realistic case in a line: what a reader needs to replay it by hand.
@@ -1350,10 +1749,11 @@ fn brief(case: &RealCase) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     format!(
-        "{} (jitter {} ms), preheat {} ms, headspace {} ml, tare {} ms, untared cup {:?}, \
+        "{} (jitter {} ms), retention {} g, preheat {} ms, headspace {} ml, tare {} ms, untared cup {:?}, \
          ledger rows {}, setup {:?}; {shots}",
         pace_name(case.pace),
         case.pace.jitter_ms,
+        case.retention_g,
         setup.params.heating_ms,
         setup.headspace_ml,
         setup.tare_latency_ms,
@@ -1446,10 +1846,15 @@ fn sample_cases(count: u32) -> Vec<Case> {
 #[test]
 fn the_generator_reaches_what_the_invariants_watch() {
     let mut total = de1_model::Coverage::default();
-    // 1,000 cases: the ledger draws (#753) moved the fixed seed's cases, and
-    // at 600 the rarest event (a step-weight skip) came up 4 times.
-    for tree in sample_real_trees(1_000) {
-        let c = run_realistic(&tree.current()).0.coverage;
+    // The realistic model, and the multi-fault generator for what it doesn't
+    // draw: the dose scale (#664), left out of the realistic model while a
+    // dose weigh can move a clean shot's ratio target (#773).
+    let worlds = sample_real_trees(1_500)
+        .into_iter()
+        .map(|tree| run_realistic(&tree.current()).0)
+        .chain(sample_cases(200).iter().map(run).collect::<Vec<_>>());
+    for world in worlds {
+        let c = world.coverage;
         total.shots += c.shots;
         total.water += c.water;
         total.steam += c.steam;
@@ -1478,6 +1883,13 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.ratio_weight_stops += c.ratio_weight_stops;
         total.mid_shot_doses += c.mid_shot_doses;
         total.flow_estimate_stops += c.flow_estimate_stops;
+        total.dose_captures += c.dose_captures;
+        total.held_weighs += c.held_weighs;
+        total.weighed_shots += c.weighed_shots;
+        total.late_judged += c.late_judged;
+        total.bookoo_episodes += c.bookoo_episodes;
+        total.garbage_readings += c.garbage_readings;
+        total.lost_tares += c.lost_tares;
         total.cups_ended += c.cups_ended;
     }
     println!("{total:#?}");
@@ -1508,6 +1920,13 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("ratio weight stops", total.ratio_weight_stops),
         ("mid-shot doses", total.mid_shot_doses),
         ("flow-estimate stops", total.flow_estimate_stops),
+        ("dose captures", total.dose_captures),
+        ("held weighs", total.held_weighs),
+        ("weighed shots", total.weighed_shots),
+        ("shots I13-late judges", total.late_judged),
+        ("Bookoo episodes", total.bookoo_episodes),
+        ("garbage readings", total.garbage_readings),
+        ("lost tares", total.lost_tares),
         ("cups ended by a kept shot", total.cups_ended),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
@@ -4030,6 +4449,50 @@ fn a_held_target_ends_with_the_shot_a_drop_split() {
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
+/// #664: a dose scale weighs 14 g for a 1:2 shot (28 g), the next dose is
+/// weighed at 22 g mid-shot and the dose scale drops before the shot ends.
+/// The shot stops at its own locked dose's target; the held weigh is the next
+/// shot's (44 g). I13 judges both on the sim's true cup.
+#[test]
+fn a_mid_shot_weigh_is_the_next_shots_and_a_drop_changes_nothing() {
+    let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+    for op in [
+        // The profile's own 1:2 (a dialled ratio would end with the cup).
+        Op::SetProfileRatio(Some(2.0)),
+        Op::DoseScaleConnect,
+        Op::DoseWeigh { grams: 14.0 },
+        Op::Advance { ms: 1_500 },
+        Op::DoseWeigh { grams: 0.0 },
+        Op::Advance { ms: 1_500 },
+        Op::GroupHead(MachineState::Espresso),
+        Op::Advance { ms: 8_000 },
+        Op::DoseWeigh { grams: 22.0 },
+        Op::Advance { ms: 1_500 },
+        Op::DoseScaleDrop,
+        Op::Advance { ms: 60_000 },
+    ] {
+        world.apply(&op);
+    }
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let first = world.stops.first().copied().expect("a weight stop");
+    assert_eq!(first.0, StopReason::Weight);
+    assert!(
+        (26.0..30.0).contains(&first.1),
+        "the 14 g dose's 28 g: {first:?}"
+    );
+    assert_eq!(world.coverage.held_weighs, 1);
+    // The next shot runs on the held 22 g: 44 g.
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 90_000 });
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let second = world.stops.last().copied().expect("a second stop");
+    assert!(
+        (42.0..46.0).contains(&second.1),
+        "the held 22 g's 44 g: {second:?}"
+    );
+    assert_eq!(world.coverage.weighed_shots, 2);
+}
+
 /// #748, from the slow-scale audit (on main too). The scale reads 0 g while
 /// the cup fills, stalls 1.3 s, just past de1app's 1 s and the core's stale
 /// window, and comes back with a 7 g touch on the cup for 1.5 s. On main:
@@ -4149,4 +4612,75 @@ fn a_load_set_down_while_a_flapping_scale_tares_is_never_coffee() {
         "{:?}",
         world.stops
     );
+}
+
+/// The realistic model with #664's dose scale: weighs, drops and reconnects
+/// set into the ops between shots. Not drawn by the property while #773 is
+/// open; `dose_weighs_keep_a_clean_shots_target_773` replays it.
+fn realistic_case_with_dose() -> impl Strategy<Value = RealCase> {
+    (
+        realistic_case(),
+        prop::collection::vec(
+            (
+                any::<prop::sample::Index>(),
+                any::<prop::sample::Index>(),
+                dose_op(),
+            ),
+            1..8,
+        ),
+    )
+        .prop_map(|(mut case, doses)| {
+            if case.setup.ops.contains(&Op::ScaleDisconnect) {
+                return case;
+            }
+            case.setup.ops.insert(0, Op::DoseScaleConnect);
+            for (shot, at, op) in doses {
+                let n = case.shots.len();
+                let between = &mut case.shots[shot.index(n)].0;
+                let at = at.index(between.len() + 1);
+                between.insert(at, op);
+            }
+            case
+        })
+}
+
+/// #773: a dose-scale weigh, drop and re-weigh lowers a ratio target on a
+/// shot with no scale disturbance, which then stops early (a Weight stop at
+/// a true 26 g of 33) or late. The dose variant of the realistic model finds
+/// it in a few thousand cases; fails until #773 is fixed.
+#[test]
+#[ignore = "#773: fails until fixed"]
+fn dose_weighs_keep_a_clean_shots_target_773() {
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[11; 32]);
+    let mut runner = TestRunner::new_with_rng(Config::default(), rng);
+    let strategy = realistic_case_with_dose();
+    let broken: Vec<String> = (0..20_000)
+        .map(|_| strategy.new_tree(&mut runner).expect("a case").current())
+        .flat_map(|case| blamed(&case))
+        .filter(|b| {
+            b.shape.starts_with("clean")
+                && matches!(b.violation.invariant, Invariant::I13 | Invariant::I13Late)
+        })
+        .map(|b| b.violation.to_string())
+        .take(3)
+        .collect();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+/// #774: a typed dose and a profile switch during a shot record the shot's
+/// dose source as typed where the oracle has the profile's (I28), with no
+/// scale disturbance. Fails until #774 is fixed.
+#[test]
+#[ignore = "#774: fails until fixed"]
+fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
+    let broken: Vec<String> = sample_real_trees(20_000)
+        .into_iter()
+        .map(|tree| run_realistic(&tree.current()).0)
+        .chain(sample_cases(5_000).iter().map(run).collect::<Vec<_>>())
+        .flat_map(|world| world.violations)
+        .filter(|v| v.invariant == Invariant::I28)
+        .map(|v| v.to_string())
+        .take(3)
+        .collect();
+    assert!(broken.is_empty(), "{broken:#?}");
 }

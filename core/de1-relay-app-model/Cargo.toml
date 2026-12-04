@@ -15,6 +15,7 @@ rust-version = "1.95"
 license = "GPL-3.0-or-later"
 
 [dev-dependencies]
+de1-domain = { path = "../de1-domain" }
 de1-relay-app = { path = "../de1-relay-app" }
 proptest = "1"
 

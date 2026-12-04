@@ -552,3 +552,82 @@ fn undo_of_a_profile_change_works_before_or_after_the_re_pick() {
         );
     }
 }
+
+/// #662: the next cup as the shells show it, from the core.
+#[test]
+fn the_resolved_cup_follows_the_cup_and_the_defaults() {
+    let mut core = CremaCore::new_app_start(1);
+    let defaults = BrewDefaults::default();
+    // No profile: the app defaults.
+    let cup = core.resolved_cup(&defaults);
+    assert_eq!(cup.dose.value, 18.0);
+    assert_eq!(cup.yield_g.value, 36.0);
+    pick(&mut core, &ratio("house", 18.0, 2.0), 0);
+    core.set_cup_value(CupField::Dose, Some(20.0), ms(1), wall(1));
+    let cup = core.resolved_cup(&defaults);
+    assert_eq!(cup.dose.value, 20.0);
+    assert_eq!(cup.dose.from, de1_domain::Level::Cup);
+    assert_eq!(cup.yield_g.value, 40.0);
+    // Set aside on a cleaning profile: none of the cup's.
+    pick(&mut core, &cleaning(), 2);
+    assert_eq!(
+        core.resolved_cup(&defaults).dose.from,
+        de1_domain::Level::Profile
+    );
+}
+
+/// #662 / #735 blocker 1: a remote's all-fields dial sets only what moved.
+/// On a 1:2 profile at 18 g, a dose of 20 stops at 40, not 36; a
+/// temperature-only edit doesn't pin the yield.
+#[test]
+fn a_relayed_all_fields_dial_sets_only_what_moved() {
+    let defaults = BrewDefaults::default();
+    let mut core = CremaCore::new_app_start(1);
+    let p = ratio("house", 18.0, 2.0);
+    pick(&mut core, &p, 0);
+    let anchor = de1_domain::brew_temp_anchor(&p);
+    let preinf = de1_domain::preinfusion_seconds(&p);
+    let dial = |dose: f32, yield_g: f32, temp: f32| CupChanges {
+        dose: Some(dose),
+        yield_g: Some(yield_g),
+        brew_temp: Some(temp),
+        preinf: Some(preinf),
+        ratio: None,
+    };
+    core.set_cup_from_dial(&dial(20.0, 36.0, anchor), &defaults, ms(1), wall(1));
+    assert_eq!(core.cup().changes.yield_g, None, "the yield wasn't touched");
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    // A temperature-only edit: the yield stays the ratio's.
+    let mut core = CremaCore::new_app_start(1);
+    pick(&mut core, &p, 0);
+    core.set_cup_from_dial(&dial(18.0, 36.0, anchor + 1.0), &defaults, ms(1), wall(1));
+    assert_eq!(core.cup().changes.yield_g, None);
+    assert_eq!(core.cup().changes.brew_temp, Some(anchor + 1.0));
+    core.set_cup_value(CupField::Dose, Some(20.0), ms(2), wall(2));
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+}
+
+/// #751 review: a Save ends only a cup that applies to the saved or the
+/// desired profile. A grind-only Save on Cleaning keeps the drink cup set
+/// aside; a Save with no profile ends nothing.
+#[test]
+fn a_save_ends_only_a_cup_that_applies() {
+    let mut core = dialled();
+    pick(&mut core, &cleaning(), 10);
+    let out = core.cup_saved(None, ms(20));
+    assert_eq!(ended(&out), None, "the drink cup stays set aside");
+    assert_eq!(core.cup().changes.yield_g, Some(40.0));
+    let out = core.cup_saved(Some(&cleaning()), ms(21));
+    assert_eq!(ended(&out), None);
+    pick(&mut core, &grams("a", 36.0), 30);
+    assert_eq!(core.effective_target_weight(), Some(40.0));
+    // Saved to its own profile, it ends.
+    let out = core.cup_saved(Some(&grams("a", 40.0)), ms(40));
+    assert_eq!(ended(&out).map(|(r, _)| r), Some(CupEndReason::Saved));
+
+    let mut none = CremaCore::new_app_start(1);
+    none.set_cup_value(CupField::Dose, Some(20.0), ms(1), wall(1));
+    let out = none.cup_saved(None, ms(2));
+    assert_eq!(ended(&out), None, "no profile: nothing was saved");
+    assert_eq!(none.cup().changes.dose, Some(20.0));
+}

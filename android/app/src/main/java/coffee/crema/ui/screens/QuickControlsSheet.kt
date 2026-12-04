@@ -62,8 +62,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.core.Bean
 import coffee.crema.profiles.CremaProfile
-import coffee.crema.ui.BrewParams
-import coffee.crema.ui.effectiveBrew
 import androidx.compose.ui.draw.alpha
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.QuickSaveNameDialog
@@ -94,7 +92,8 @@ import coffee.crema.ui.components.SplitOption
  *    water temp|volume, Flush time|temp). A 5-chip quick-select row sits under each.
  *  • Full-width toggle buttons (shot behaviour) + the chart-channel toggles.
  *
- * dose / yield / brew-temp are a TRANSIENT override (BrewParams via onAdjustBrew);
+ * dose / yield / brew-temp / pre-infuse are this cup's values (#662): shown
+ * from the core's resolved cup, each edit sent alone through onSetCup;
  * grind / pre-infuse / steam / water / flush are local (Android has no per-mode
  * param store yet — the chips/steppers drive the next shot's fixed params).
  */
@@ -104,7 +103,10 @@ private val niceFmt: (Double) -> String = { v -> if (v == kotlin.math.floor(v)) 
 @Composable
 fun QuickControlsSheet(
     active: CremaProfile?,
-    brewParams: BrewParams?,
+    /** The next cup as the core resolves it (#662); null until the first read. */
+    cup: coffee.crema.core.ResolvedCup?,
+    /** Whether a value is this cup's own change (italics, ↺, Reset). */
+    fromCup: (coffee.crema.core.CupField) -> Boolean,
     pinnedProfiles: List<CremaProfile>,
     favBeans: List<Bean>,
     activeProfileId: String?,
@@ -135,8 +137,10 @@ fun QuickControlsSheet(
     /** The pick lock's note while a shot or guided brew holds the profile
      *  (#650): the profile chips are off. Null = they pick. */
     profileLock: String?,
-    onAdjustBrew: (dose: Double, yieldOut: Double, brewTemp: Double, preinf: Double?) -> Unit,
-    onResetBrew: () -> Unit,
+    /** Set (a value) or clear (null, ↺) one of this cup's values. */
+    onSetCup: (coffee.crema.core.CupField, Double?) -> Unit,
+    /** Reset all of this cup's changes. */
+    onResetCup: () -> Unit,
     /** What Quick Controls' Save would write ([quickSavePlan]). */
     quickSave: QuickSavePlan = NO_QUICK_SAVE,
     /** Run the Save: a copy's name (null: none needed), and "Save as new…". */
@@ -171,16 +175,14 @@ fun QuickControlsSheet(
      *  profile's own brew temp, its pre-infusion seconds); null = none. */
     brewDial: BrewDial? = null,
 ) {
-    // Effective brew values: the transient override if set, else the active
-    // profile (its brew temp as the core anchors it).
-    val (dose, yieldOut, profileBrewTemp) = effectiveBrew(brewParams, active)
-    val brewTemp = brewParams?.brewTemp ?: brewDial?.anchor ?: profileBrewTemp
-    // Pre-infusion is the total of the profile's leading pre-infusion segments
-    // (the core's seed); a transient override rescales them (issue 15).
-    val preinf = brewParams?.preinf ?: brewDial?.preinfS ?: (active?.preinfuseSeconds?.toDouble() ?: 8.0)
-    // The current pre-infuse override state (null = not overridden) — preserved
-    // when other brew steppers fire so a dose tweak doesn't drop a preinf override.
-    val preinfOverride = brewParams?.preinf
+    // The next cup as the core resolves it (#662): this cup's changes over the
+    // profile's own (its brew temp as the core anchors it), or Settings ›
+    // Brew defaults with none. No fallback of the sheet's own.
+    val dose = cup?.dose?.value?.toDouble() ?: active?.dose?.toDouble() ?: 0.0
+    val yieldOut = cup?.yieldG?.value?.toDouble() ?: active?.yieldOut?.toDouble() ?: 0.0
+    val brewTemp = cup?.brewTemp?.value?.toDouble() ?: brewDial?.anchor ?: active?.brewTemp?.toDouble() ?: 0.0
+    val preinf = cup?.preinf?.value?.toDouble() ?: brewDial?.preinfS ?: (active?.preinfuseSeconds?.toDouble() ?: 0.0)
+    val hasCupChanges = coffee.crema.core.CupField.entries.any(fromCup)
     // Grind: Brew's grind (issue 15), blank when not set (#488 round 2).
     val grind = grindView.dial ?: grindView.startFromBlank
     val grindScale = grindView.scale
@@ -257,7 +259,7 @@ fun QuickControlsSheet(
                     }
                     // Always visible like the web QuickSheet; enabled only once a
                     // tweak exists so it never reads as a dead control.
-                    CremaButton(onClick = onResetBrew, variant = CremaButtonVariant.Text, icon = "arrow-counter-clockwise", label = "Reset", enabled = brewParams != null && brewGate.editable)
+                    CremaButton(onClick = onResetCup, variant = CremaButtonVariant.Text, icon = "arrow-counter-clockwise", label = "Reset", enabled = hasCupChanges && brewGate.editable)
                     CremaIconButton(icon = "x", onClick = onDismiss)
                 }
             }
@@ -322,7 +324,7 @@ fun QuickControlsSheet(
                         blank = if (doseGrindMode == DoseGrindMode.Grind) grindView.stepperBlank() else null,
                         parse = if (doseGrindMode == DoseGrindMode.Grind) ({ t: String -> coffee.crema.beans.grindNumber(t) }) else null,
                         fullKeyboard = doseGrindMode == DoseGrindMode.Grind && coffee.crema.beans.grindFullKeyboard(grindScale),
-                        onChange = { if (doseGrindMode == DoseGrindMode.Dose) onAdjustBrew(it, yieldOut, brewTemp, preinfOverride) else onGrind(it) },
+                        onChange = { if (doseGrindMode == DoseGrindMode.Dose) onSetCup(coffee.crema.core.CupField.Dose, it) else onGrind(it) },
                         onText = if (doseGrindMode == DoseGrindMode.Grind) onGrindText else null,
                         style = CremaStepperStyle.Boxed,
                         gate = doseGrindGate,
@@ -347,7 +349,7 @@ fun QuickControlsSheet(
                         fmt = niceFmt,
                         chips = listOf(28.0, 32.0, 36.0, 40.0, 45.0),
                         enabled = stopOnWeight,
-                        onChange = { onAdjustBrew(dose, it, brewTemp, preinfOverride) },
+                        onChange = { onSetCup(coffee.crema.core.CupField.Yield, it) },
                         style = CremaStepperStyle.Boxed,
                         gate = brewGate,
                         header = {
@@ -380,7 +382,7 @@ fun QuickControlsSheet(
                             fmt = niceFmt,
                             enabled = !preinfOff,
                             chips = if (brewMode == BrewMode.Temp) listOf(88.0, 91.0, 93.0, 95.0, 97.0).filter { it in tempMin..tempMax } else listOf(0.0, 4.0, 8.0, 12.0, 16.0).filter { it <= preinfMax },
-                            onChange = { if (brewMode == BrewMode.Temp) onAdjustBrew(dose, yieldOut, it, preinfOverride) else onAdjustBrew(dose, yieldOut, brewTemp, it) },
+                            onChange = { if (brewMode == BrewMode.Temp) onSetCup(coffee.crema.core.CupField.BrewTemp, it) else onSetCup(coffee.crema.core.CupField.Preinf, it) },
                             style = CremaStepperStyle.Boxed,
                             gate = brewGate,
                             header = {
@@ -388,10 +390,10 @@ fun QuickControlsSheet(
                             },
                         )
                         if (preinfOff) PreinfusionNotAdjustableNote()
-                        val offset = if (brewMode == BrewMode.Temp && brewParams != null) brewDial?.offsetLabel(brewTemp) else null
+                        val offset = if (brewMode == BrewMode.Temp && fromCup(coffee.crema.core.CupField.BrewTemp)) brewDial?.offsetLabel(brewTemp) else null
                         if (offset != null && brewDial != null) {
                             BrewTempOffsetRow(offset, enabled = brewGate.editable) {
-                                onAdjustBrew(dose, yieldOut, brewDial.anchor, preinfOverride)
+                                onSetCup(coffee.crema.core.CupField.BrewTemp, null)
                             }
                         }
                     }

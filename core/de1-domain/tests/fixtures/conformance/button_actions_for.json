@@ -1,0 +1,31 @@
+{
+  "cases": [
+    {
+      "expected": [
+        "tare",
+        "startStopShot",
+        "stopRunning",
+        "nextStep",
+        "scaleTimer",
+        "wakeSleep",
+        "nothing"
+      ],
+      "input": {
+        "role": "cup"
+      },
+      "name": "the cup scale: every action"
+    },
+    {
+      "expected": [
+        "tare",
+        "wakeSleep",
+        "nothing"
+      ],
+      "input": {
+        "role": "dose"
+      },
+      "name": "the dose scale: never the shot start or stop, next step or the shot timer"
+    }
+  ],
+  "fn": "button_actions_for"
+}

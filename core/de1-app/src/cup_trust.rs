@@ -13,7 +13,7 @@ use de1_domain::session::{
     LastTrusted, UNTARED_AT_OPEN_G,
 };
 
-use crate::{CremaCore, UntaredSettle};
+use crate::{CremaCore, SettleEntry, UntaredSettle};
 
 /// `last` pairs a reading only with a sample under this old, or a fresh
 /// weight would pair with a stale volume that jumps when samples return.
@@ -170,14 +170,11 @@ impl CremaCore {
                 let Some(from) = from_net else {
                     return false;
                 };
-                self.untared_settle = Some(UntaredSettle {
-                    started: now,
-                    band_started: now,
-                    band_min: raw_g,
-                    band_max: raw_g,
-                    band_count: 1,
-                    disturbed_from: Some(from),
-                });
+                self.untared_settle = Some(UntaredSettle::start(
+                    SettleEntry::Disturbance { from },
+                    raw_g,
+                    now,
+                ));
                 true
             }
             Baseline::Tared => {
