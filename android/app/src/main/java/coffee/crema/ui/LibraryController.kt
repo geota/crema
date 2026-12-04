@@ -240,7 +240,15 @@ class LibraryController(
     /** Shot-history persistence — a JSON file in filesDir. */
     private val historyStore = HistoryStore(app, json)
 
+    /** When a backup file was last saved and the reminder dismissed (#619). */
+    private val backupStamps = BackupStamps(app)
+
     init {
+        scope.launch {
+            val file = backupStamps.fileBackupAtMs
+            val dismissed = backupStamps.reminderDismissedAtMs
+            updateUi { it.copy(fileBackupAtMs = file, backupReminderDismissedAtMs = dismissed) }
+        }
         // What the screens show of the whole history (#310 A3b): worked out off the
         // main thread whenever the store's rows change, the newest change winning.
         scope.launch {
@@ -498,6 +506,13 @@ class LibraryController(
 
     /** The user dismissed the getting-full notice. */
     fun dismissStorageNotice() = updateUi { it.copy(storageNoticeDismissed = true) }
+
+    /** Not now: the backup reminder stays away for another 14 days, and until there are newer shots (#619). */
+    fun dismissBackupReminder() {
+        val at = System.currentTimeMillis()
+        backupStamps.noteDismissed(at)
+        updateUi { it.copy(backupReminderDismissedAtMs = at) }
+    }
 
     /**
      * Write the history's edits in the background. Every edit is in the
@@ -2327,10 +2342,17 @@ class LibraryController(
                 file,
                 open = { mode -> app.contentResolver.openOutputStream(uri, mode) },
                 delete = { android.provider.DocumentsContract.deleteDocument(app.contentResolver, uri) },
-            )
+            ).also { saved -> if (saved) noteFileBackup() }
         } finally {
             releaseBackupFile(file)
         }
+    }
+
+    /** A backup file was saved: the reminder's clock starts again (#619). */
+    private fun noteFileBackup() {
+        val at = System.currentTimeMillis()
+        backupStamps.noteFileBackup(at)
+        updateUi { it.copy(fileBackupAtMs = at) }
     }
 
     /** Test seam: runs as a backup's walk starts, after its snapshot (REVIEW-440's probe holds it there). */

@@ -9,6 +9,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Backup reminder on Android** — once your last backup (a file or a Drive
+  copy) is two weeks old and there are newer shots, or you've never backed up
+  and your oldest shot is two weeks old, a notice asks for one, with Back up
+  and Dismiss (it stays away for another two weeks, and until there are newer
+  shots). The same rule as the web's reminder, now decided in one place.
 - **Scheduled wake and sleep** — Settings → Machine → Machine sleep gets a
   schedule: wake times on the days you pick, sleep times, and "Sleep after
   the last shot". On a classic DE1 every wake that woke the machine ends in
@@ -53,6 +58,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Visualizer "Auto-sync" is gone from the web** — the switch under
+  Settings › Visualizer › Sync turned nothing off: background pushes follow
+  each list's sync direction, as on Android. Set a direction to Pull or Off to
+  stop pushing. "Sync now" and Upload are unchanged. A backup or saved setting
+  that still carries it restores as before, the old value ignored.
 - **The profile library sorts and filters the same way on both apps** —
   Profiles opens on Recent (the profile you loaded last first) on Android too,
   with the same sort keys as the web (Recent, Name, Dose, Roast, Beverage,

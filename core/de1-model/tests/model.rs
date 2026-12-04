@@ -136,6 +136,19 @@ fn user_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// A load on the cup that leaves the scale's pace as it is: a touch lifted
+/// after a while, or one left on.
+fn load_op() -> impl Strategy<Value = Op> {
+    (
+        1u8..20,
+        prop_oneof![3 => (3u64..30).prop_map(|t| Some(t * 100)), 1 => Just(None)],
+    )
+        .prop_map(|(g, ms)| Op::Load {
+            grams: f32::from(g),
+            ms,
+        })
+}
+
 /// What the scale and the link do.
 fn fault_op() -> impl Strategy<Value = Op> {
     prop_oneof![
@@ -202,6 +215,12 @@ fn case() -> impl Strategy<Value = Case> {
             ],
             prop_oneof![3 => Just(200u64), 1 => (1u64..=10).prop_map(|t| t * 100)],
         ),
+        // Drawn last too: loads that leave a slow scale slow, at points in
+        // the ops (#721's review).
+        prop_oneof![
+            4 => Just(vec![]),
+            1 => prop::collection::vec((any::<prop::sample::Index>(), load_op()), 1..3),
+        ],
     )
         .prop_map(
             |(
@@ -214,8 +233,13 @@ fn case() -> impl Strategy<Value = Case> {
                 (unknown_pour, heating_ms),
                 pace,
                 (untared_cup_g, tare_latency_ms),
+                loads,
             )| {
-                let ops = without_slow_scale_disturbances(pace.is_some(), ops);
+                let mut ops = without_slow_scale_disturbances(pace.is_some(), ops);
+                for (at, load) in loads {
+                    let at = at.index(ops.len() + 1);
+                    ops.insert(at, load);
+                }
                 Case {
                     params: De1Params {
                         unknown_pour,
@@ -2193,6 +2217,173 @@ fn a_light_load_on_the_empty_cup_moves_the_zero() {
                 "{rezero:?}: stopped at a true {grams} g"
             );
         }
+    }
+}
+
+/// A case for #711's regressions: no preinfusion, no ending, 200 ms tares.
+fn case_711(
+    heating_ms: u64,
+    headspace_ml: f32,
+    pace: Option<Pace>,
+    untared_cup_g: Option<f32>,
+    ops: Vec<Op>,
+) -> Case {
+    Case {
+        params: De1Params {
+            preinfusion: false,
+            ending: Ending::None,
+            idle_ignored: 0,
+            two_tap_steam: false,
+            unknown_pour: false,
+            heating_ms,
+        },
+        headspace_ml,
+        lane_timeout_ms: 5_000,
+        read_only: false,
+        pre_flush: false,
+        pace,
+        untared_cup_g,
+        tare_latency_ms: 200,
+        ops,
+    }
+}
+
+/// #711 (b), from the model (seed `cc 4d1c11e4…`; on main too). Auto-tare
+/// off, and the core attaches while the espresso heats: the session opens
+/// before the scale connects, and with no scale the user's zero stood. The
+/// scale's first reading was an 8 g bump, which was never checked against
+/// that zero; the step detector then took the bump's lift and a 6 g load set
+/// down for coffee, and the weight stop fired at a true 27.0 g of 36. A scale
+/// that connects after the open now has its first reading checked as at the
+/// open: over 5 g, weight is off for the session, and the backstop ends it.
+#[test]
+fn a_scale_connected_after_an_auto_tare_off_open_is_checked() {
+    let world = run(&case_711(
+        1_000,
+        50.0,
+        None,
+        None,
+        vec![
+            Op::SetAutoTare(false),
+            Op::GroupHead(MachineState::Espresso),
+            Op::Attach,
+            Op::Scale(ScaleMode::Bump {
+                grams: 8.0,
+                ms: 1_800,
+            }),
+            Op::Advance { ms: 2_400 },
+            Op::Scale(ScaleMode::StepUp { grams: 6.0 }),
+            Op::Advance { ms: 100 },
+        ],
+    ));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let (reason, grams) = world.stops[0];
+    assert_eq!(reason, StopReason::Volume, "a true {grams} g");
+}
+
+/// #711 (c), from the model (seed `cc 5672a23f…`; on main too, shrunk by
+/// hand). DE1 samples stop for 8.6 s from 3 s into the pour, so the gate can't
+/// pair a `last` and the session stays `Tared`. The scale stalls at a true
+/// 14 g and comes back 1.3 s later with 87 g on the cup, which read as coffee:
+/// the weight stop fired at a true 15.8 g of 36. A return the returning check
+/// can't judge now gets the step band across the gap, and one past both it
+/// and what the poured water can put in the cup is a disturbance: `Blind`,
+/// and the backstop ends the shot.
+#[test]
+fn a_return_no_pour_could_make_is_a_disturbance_before_the_gate() {
+    let world = run(&case_711(
+        1_000,
+        0.0,
+        None,
+        None,
+        vec![
+            Op::GroupHead(MachineState::Espresso),
+            Op::Advance { ms: 3_000 },
+            Op::MuteSamples { ms: 8_600 },
+            Op::Advance { ms: 5_000 },
+            Op::Scale(ScaleMode::Stall),
+            Op::Advance { ms: 1_300 },
+            Op::Scale(ScaleMode::StepUp { grams: 87.0 }),
+            Op::Advance { ms: 100 },
+        ],
+    ));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let (reason, grams) = world.stops[0];
+    assert_eq!(reason, StopReason::Volume, "a true {grams} g");
+}
+
+/// #711 (d), from the model (seed `cc c8793f63…`; on main too, shrunk by
+/// hand). A pulsing scale reads 0 g while the cup fills, so the session stays
+/// `Tared`, then comes back with 165 g on the cup. The spike gate let the
+/// plateau through on its third reading, unjudged, and the weight stop fired
+/// at a true 23.4 g of 36. Now the plateau is a step past the band and past
+/// what the pour can put in the cup: `Blind`, and the backstop.
+#[test]
+fn a_plateau_after_a_scale_that_read_zero_is_a_disturbance() {
+    let pace = Pace {
+        mode: ScaleMode::Pulse {
+            on_ms: 900,
+            off_ms: 1_100,
+        },
+        stall_at_g: Some(14.0),
+    };
+    let world = run(&case_711(
+        6_000,
+        50.0,
+        Some(pace),
+        Some(30.0),
+        vec![
+            Op::GroupHead(MachineState::Espresso),
+            Op::AppStart { yield_g: 36.0 },
+            Op::Scale(ScaleMode::TransientZero),
+            Op::Advance { ms: 42_900 },
+            Op::Scale(ScaleMode::Healthy),
+            Op::Scale(ScaleMode::StepUp { grams: 165.0 }),
+        ],
+    ));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    let (reason, grams) = world.stops[0];
+    assert_eq!(reason, StopReason::Volume, "a true {grams} g");
+}
+
+/// #711 (e), from #715's review (seed `cc f1ddce4b…`; on main too). A scale
+/// connects and stalls before the shot, so the shot-start tare never reaches
+/// it, and its wait times out with no readings. The scale's first reading
+/// comes 3.5 s into the flow with 31 g on the cup, just after the untared
+/// guard's 3 s window closed, and read as coffee: a weight stop at a true
+/// 9.6 g of 36. A scale's first reading since it connected now meets the
+/// guard as one arriving mid-shot does, so a reading over the target settles
+/// or turns the weight stop off. The same with the link dead by then.
+#[test]
+fn a_scales_first_reading_mid_shot_meets_the_untared_guard() {
+    for silent_ms in [4_400, 8_400] {
+        let world = run(&case_711(
+            1_000,
+            0.0,
+            None,
+            None,
+            vec![
+                Op::ScaleDisconnect,
+                Op::ScaleConnect,
+                Op::Scale(ScaleMode::Stall),
+                Op::GroupHead(MachineState::Espresso),
+                Op::Advance { ms: silent_ms },
+                Op::Scale(ScaleMode::StepUp { grams: 31.0 }),
+                Op::Advance { ms: 100 },
+            ],
+        ));
+        assert!(
+            world.violations.is_empty(),
+            "{silent_ms} ms: {:?}",
+            world.violations
+        );
+        assert!(
+            world.stops.iter().all(|&(reason, grams)| {
+                !matches!(reason, StopReason::Weight | StopReason::EstimatedWeight) || grams >= 33.0
+            }),
+            "{silent_ms} ms: {:?}",
+            world.stops
+        );
     }
 }
 

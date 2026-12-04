@@ -1,5 +1,6 @@
 package coffee.crema.drive
 
+import coffee.crema.core.AutoBackupDueInput
 import coffee.crema.core.AutoBackupRetention
 import coffee.crema.core.BackupCounts
 import coffee.crema.core.BackupFile
@@ -12,6 +13,7 @@ import coffee.crema.core.RunOutcomeCompleteInner
 import coffee.crema.core.RunOutcomeFailedInner
 import coffee.crema.core.SyncFailure
 import coffee.crema.core.SyncFailureRejectedInner
+import coffee.crema.core.autoBackupDueJson
 import coffee.crema.core.autoBackupFileName
 import coffee.crema.core.autoBackupRetention
 import coffee.crema.core.newestAutoBackup
@@ -32,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.util.UUID
@@ -51,9 +54,6 @@ import java.util.UUID
  * same `.crema.zip` (backup.jsonl + bean photos) the local SAF backup writes, so a
  * Drive backup is interchangeable with a file one.
  */
-/** Minimum gap between two daily auto-backup attempts (issue #36). */
-private const val AUTO_BACKUP_INTERVAL_MS = 24L * 60 * 60 * 1000
-
 /** Automatic copies kept per device for a new install, until a Settings choice exists. */
 private const val AUTO_BACKUP_KEEP = 3
 
@@ -101,6 +101,18 @@ internal fun autoBackupKeepFor(stored: Int?, backedUpBefore: Boolean): Int =
 
 /** The copies-to-keep choices Settings offers (#311). */
 val DRIVE_COPIES_CHOICES = listOf(1, 3, 5, 10)
+
+/**
+ * Whether the automatic copy is due (#36, #619): the core's `auto_backup_due`,
+ * the rule web reads too: the last attempt a day old (a week, [weekly]), or
+ * none. A failed core call (never expected) makes no copy.
+ */
+internal fun autoBackupDue(json: Json, nowMs: Long, lastAutoAtMs: Long?, weekly: Boolean): Boolean = runCatching {
+    json.decodeFromString(
+        Boolean.serializer(),
+        autoBackupDueJson(json.encodeToString(AutoBackupDueInput.serializer(), AutoBackupDueInput(nowMs, lastAutoAtMs, weekly))),
+    )
+}.getOrDefault(false)
 
 /** A new install's tag: short, as it's in every file name. */
 internal fun newAutoBackupTag(): String = UUID.randomUUID().toString().take(6)
@@ -753,8 +765,7 @@ class DriveSync(
             if (!ownState.await()) return@launch
             if (persisted.tokens == null) return@launch
             val last = persisted.lastAutoBackupAtMs
-            val interval = if (weekly) 7 * AUTO_BACKUP_INTERVAL_MS else AUTO_BACKUP_INTERVAL_MS
-            if (last != null && now() - last < interval) return@launch
+            if (!autoBackupDue(json, now(), last, weekly)) return@launch
             // Not stamped: the next launch checks again (#311).
             if (wifiOnly && !unmetered()) {
                 log("Automatic Drive backup waits for Wi-Fi")

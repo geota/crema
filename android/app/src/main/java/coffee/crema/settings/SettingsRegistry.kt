@@ -211,13 +211,11 @@ enum class Setting(
     VISUALIZER_AUTO_UPLOAD(
         C, LOC, SettingStore.VISUALIZER, "autoUpload", NONE, null, false,
         listOf(
-            "$VM.setVisualizerAutoSync(Boolean)", "VisualizerSync.setAutoSync(Boolean)", "VisualizerSync.setAutoUploadNow(Boolean)",
+            "$VM.setVisualizerAutoUpload(Boolean)", "VisualizerSync.setAutoUpload(Boolean)", "VisualizerSync.setAutoUploadNow(Boolean)",
             "SharingController.setAutoUpload(UploadTargetId, Boolean)",
         ),
         uiField = "visualizer",
     ),
-    /** Persisted; Android doesn't act on it yet, and nothing sets it. */
-    VISUALIZER_AUTO_SYNC(C, LOC, SettingStore.VISUALIZER, "autoSync", NONE, null, false, emptyList(), uiField = "visualizer"),
     VISUALIZER_PRIVACY(C, LOC, SettingStore.VISUALIZER, "privacy", NONE, null, false, listOf("VisualizerSync.setPrivacy(String)"), uiField = "visualizer"),
     VISUALIZER_INCLUDE_PROFILE(C, LOC, SettingStore.VISUALIZER, "includeProfile", NONE, null, false, listOf("VisualizerSync.setIncludeProfile(Boolean)"), uiField = "visualizer"),
     VISUALIZER_INCLUDE_NOTES(C, LOC, SettingStore.VISUALIZER, "includeNotes", NONE, null, false, listOf("VisualizerSync.setIncludeNotes(Boolean)"), uiField = "visualizer"),

@@ -200,10 +200,10 @@ describe('the "Sleep after" setting', () => {
 		expect(idleSleepLabel(90)).toBe('90 min');
 	});
 
-	it('travels in CommonSettings; the retired keep-awake flag is still written for older readers', () => {
+	it('travels in CommonSettings; the retired keep-awake flag is no longer written (#614)', () => {
 		const c = settingsToCommon({ ...DEFAULT_SETTINGS, idleSleepMin: 15 });
 		expect(c.idleSleepMin).toBe(15);
-		expect(c.suppressDe1Sleep).toBe(true);
+		expect('suppressDe1Sleep' in c).toBe(false);
 		expect(applyCommonToSettings(c, DEFAULT_SETTINGS).idleSleepMin).toBe(15);
 	});
 
@@ -214,7 +214,7 @@ describe('the "Sleep after" setting', () => {
 		expect(restored.idleSleepMin).toBe(120);
 		// …and the retired flag in it is ignored, whatever it says.
 		const legacy = applyCommonToSettings(
-			{ ...old, suppressDe1Sleep: false },
+			{ ...old, suppressDe1Sleep: false } as typeof old,
 			{ ...DEFAULT_SETTINGS, idleSleepMin: 30 }
 		);
 		expect(legacy.idleSleepMin).toBe(30);

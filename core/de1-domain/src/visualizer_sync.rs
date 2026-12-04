@@ -48,11 +48,11 @@ use typeshare::typeshare;
 /// activity log — those are per-device runtime state, kept shell-local and
 /// never backed up.
 ///
-/// Two distinct auto gates (the web shell has both; Android today only honours
-/// `auto_upload`):
-///  - `auto_upload` — auto-push a shot to Visualizer as it completes.
-///  - `auto_sync` — fire background library (bean/roaster/shot) pushes on
-///    mutation; manual "Sync now" always works regardless.
+/// One auto gate, `auto_upload`: auto-push a shot to Visualizer as it
+/// completes. Background library pushes follow the sync directions alone
+/// (#614: the old `autoSync` switch gated nothing and is gone; an older blob
+/// that carries it still parses, the key ignored). Manual "Sync now" and
+/// "Upload" always work.
 ///
 /// `#[serde(default)]` on the whole struct (via [`Default`]) so a partial blob
 /// deserialises to the canonical defaults rather than failing — a shell that
@@ -62,13 +62,9 @@ use typeshare::typeshare;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VisualizerSyncPrefs {
-    /// Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`;
-    /// Android's single auto gate). Default: true.
+    /// Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`,
+    /// Android's "Upload finished shots"). Default: true.
     pub auto_upload: bool,
-    /// Fire background bean/roaster/shot pushes on mutation (web sync-config
-    /// `autoSync`). Android doesn't background-sync the library yet, so it
-    /// carries the field but doesn't act on it. Default: true.
-    pub auto_sync: bool,
     /// Upload privacy: `"public" | "unlisted" | "private"`. Default: unlisted.
     pub privacy: String,
     /// Include the profile block in uploads. Default: true.
@@ -87,7 +83,6 @@ impl Default for VisualizerSyncPrefs {
     fn default() -> Self {
         Self {
             auto_upload: true,
-            auto_sync: true,
             privacy: "unlisted".to_owned(),
             include_profile: true,
             include_notes: false,
@@ -110,8 +105,7 @@ pub struct GuardedVisualizerPrefs {
     pub apply: VisualizerSyncPrefs,
     /// The camelCase names of the fields the backup would widen
     /// (`"privacy"`, `"includeNotes"`, `"autoUpload"`, `"includeProfile"`,
-    /// `"autoSync"`, `"shotsDirection"`, `"beansDirection"`,
-    /// `"roastersDirection"`). A shell either asks the user before applying
+    /// `"shotsDirection"`, `"beansDirection"`, `"roastersDirection"`). A shell either asks the user before applying
     /// the incoming value or keeps the current one.
     pub held: Vec<String>,
 }
@@ -131,7 +125,7 @@ fn privacy_rank(privacy: &str) -> u8 {
 /// else) over `current` without silently sharing more. Held back (current
 /// value kept in `apply`, name listed in `held`):
 ///  - a more public `privacy`;
-///  - `includeNotes`, `includeProfile`, `autoUpload` or `autoSync` turning on;
+///  - `includeNotes`, `includeProfile` or `autoUpload` turning on;
 ///  - a shots, beans or roasters direction that starts pushing (`off` or
 ///    `pull` becoming `backup` or `two-way`) — the shot auto-upload gate is
 ///    `pushes(shotsDirection) && autoUpload`, so a direction change alone can
@@ -160,10 +154,6 @@ pub fn guard_restored_visualizer_prefs(
     if incoming.include_profile && !current.include_profile {
         apply.include_profile = false;
         held.push("includeProfile".to_owned());
-    }
-    if incoming.auto_sync && !current.auto_sync {
-        apply.auto_sync = false;
-        held.push("autoSync".to_owned());
     }
     let directions = [
         (
@@ -1084,20 +1074,38 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn restore_holds_include_profile_and_auto_sync_turning_on() {
+    fn restore_holds_include_profile_turning_on() {
         let current = VisualizerSyncPrefs {
             include_profile: false,
-            auto_sync: false,
             ..VisualizerSyncPrefs::default()
         };
         let g = guard_restored_visualizer_prefs(&current, &VisualizerSyncPrefs::default());
-        assert_eq!(g.held, vec!["includeProfile", "autoSync"]);
+        assert_eq!(g.held, vec!["includeProfile"]);
         assert!(!g.apply.include_profile);
-        assert!(!g.apply.auto_sync);
-        // Turning them off applies.
+        // Turning it off applies.
         let off = guard_restored_visualizer_prefs(&VisualizerSyncPrefs::default(), &current);
         assert!(off.held.is_empty());
         assert_eq!(off.apply, current);
+    }
+
+    #[test]
+    fn an_old_blob_with_auto_sync_still_parses_and_the_key_is_ignored() {
+        // #614: `autoSync` gated nothing and is gone; a backup or prefs file
+        // from before still carries it.
+        let old: VisualizerSyncPrefs = serde_json::from_str(
+            r#"{"autoUpload":false,"autoSync":false,"privacy":"private","shotsDirection":"pull"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            old,
+            VisualizerSyncPrefs {
+                auto_upload: false,
+                privacy: "private".to_owned(),
+                shots_direction: "pull".to_owned(),
+                ..VisualizerSyncPrefs::default()
+            }
+        );
+        assert!(!serde_json::to_string(&old).unwrap().contains("autoSync"));
     }
 
     #[test]

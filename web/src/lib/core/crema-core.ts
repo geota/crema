@@ -105,6 +105,15 @@ export interface ArchiveRead {
 	refusal?: ArchiveRefusal;
 }
 
+/** [`auto_backup_due`]'s input. Every field but `lastAutoAtMs` is required. */
+export interface AutoBackupDueInput {
+	nowMs: number;
+	/** The last automatic attempt, or `None` for never. */
+	lastAutoAtMs?: number;
+	/** The weekly cadence rather than the daily one. */
+	weekly: boolean;
+}
+
 /** What dropped between a device's last two backups. */
 export enum BackupShrinkKind {
 	Shots = "shots",
@@ -452,6 +461,26 @@ export interface BackupFileInfo {
 	/** Made by the daily backup, not by hand. */
 	automatic: boolean;
 	counts?: BackupCounts;
+}
+
+/** The newest and oldest live shots' times (unix ms). */
+export interface ShotSpan {
+	newestMs: number;
+	oldestMs: number;
+}
+
+/**
+ * [`backup_reminder_due`]'s input. `nowMs` is required; a missing time
+ * reads as "never" and missing `shots` as none.
+ */
+export interface BackupReminderInput {
+	nowMs: number;
+	/** The last backup this device made, of any kind. */
+	lastBackupAtMs?: number;
+	/** When the reminder was last dismissed. */
+	dismissedAtMs?: number;
+	/** The live shots' span, or `None` with no shots. */
+	shots?: ShotSpan;
 }
 
 /**
@@ -2236,16 +2265,6 @@ export interface CommonSettings {
 	 * decodes.
 	 */
 	baristaName?: string;
-	/**
-	 * **Retired** — ignored by every shell. It drove the old "keep the DE1
-	 * awake while Crema is open" heartbeat, whose premise (a firmware
-	 * sleep timer taking over when the pokes stop) does not hold on a stock
-	 * DE1; presence is now poked on real activity only and the app owns
-	 * sleep ([`idle_sleep_min`](Self::idle_sleep_min)). Still written
-	 * (`true`) so a backup stays readable by older versions, which require
-	 * the field.
-	 */
-	suppressDe1Sleep: boolean;
 	/**
 	 * The idle-sleep timeout ("Sleep after"), minutes — one of
 	 * [`IDLE_SLEEP_CHOICES_MIN`](crate::idle_sleep::IDLE_SLEEP_CHOICES_MIN),
@@ -4912,11 +4931,11 @@ export interface GrinderUuids {
  * activity log — those are per-device runtime state, kept shell-local and
  * never backed up.
  * 
- * Two distinct auto gates (the web shell has both; Android today only honours
- * `auto_upload`):
- * - `auto_upload` — auto-push a shot to Visualizer as it completes.
- * - `auto_sync` — fire background library (bean/roaster/shot) pushes on
- * mutation; manual "Sync now" always works regardless.
+ * One auto gate, `auto_upload`: auto-push a shot to Visualizer as it
+ * completes. Background library pushes follow the sync directions alone
+ * (#614: the old `autoSync` switch gated nothing and is gone; an older blob
+ * that carries it still parses, the key ignored). Manual "Sync now" and
+ * "Upload" always work.
  * 
  * `#[serde(default)]` on the whole struct (via [`Default`]) so a partial blob
  * deserialises to the canonical defaults rather than failing — a shell that
@@ -4925,16 +4944,10 @@ export interface GrinderUuids {
  */
 export interface VisualizerSyncPrefs {
 	/**
-	 * Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`;
-	 * Android's single auto gate). Default: true.
+	 * Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`,
+	 * Android's "Upload finished shots"). Default: true.
 	 */
 	autoUpload: boolean;
-	/**
-	 * Fire background bean/roaster/shot pushes on mutation (web sync-config
-	 * `autoSync`). Android doesn't background-sync the library yet, so it
-	 * carries the field but doesn't act on it. Default: true.
-	 */
-	autoSync: boolean;
 	/** Upload privacy: `"public" | "unlisted" | "private"`. Default: unlisted. */
 	privacy: string;
 	/** Include the profile block in uploads. Default: true. */
@@ -4963,8 +4976,7 @@ export interface GuardedVisualizerPrefs {
 	/**
 	 * The camelCase names of the fields the backup would widen
 	 * (`"privacy"`, `"includeNotes"`, `"autoUpload"`, `"includeProfile"`,
-	 * `"autoSync"`, `"shotsDirection"`, `"beansDirection"`,
-	 * `"roastersDirection"`). A shell either asks the user before applying
+	 * `"shotsDirection"`, `"beansDirection"`, `"roastersDirection"`). A shell either asks the user before applying
 	 * the incoming value or keeps the current one.
 	 */
 	held: string[];
