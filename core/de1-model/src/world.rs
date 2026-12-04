@@ -417,7 +417,8 @@ pub struct World {
     trust_flow: FlowEstimator,
     trust_since: Option<u64>,
     trusted: bool,
-    /// The true cup at the last reading, grams.
+    /// The cup at the last reading, grams: what is physically in it, which a
+    /// tare doesn't move.
     last_cup_g: f32,
     /// This espresso opened from a zeroed cup: a tare, or `|net| ≤ 2 g`.
     /// Auto-tare off on a loaded scale has no weight-stop guarantee (§3.5).
@@ -1508,7 +1509,10 @@ impl World {
         let load = self.scale.as_ref().map_or(0.0, |s| s.load_now(self.now));
         let load_step = load - std::mem::replace(&mut self.last_load, load);
         let cup = self.true_cup_g();
-        let gain = cup - std::mem::replace(&mut self.last_cup_g, cup);
+        // The cup's physical gain, as the scale's reading moves: a tare
+        // landing inside a gap re-references the true cup, and a step taken
+        // from that would hold the whole untared cup (#756's review).
+        let gain = self.cup.grams - std::mem::replace(&mut self.last_cup_g, self.cup.grams);
         // Before flow the step detector judges every reading, the first after
         // a gap included (#389), so preheat only moves the comparison on.
         let pouring = self.open_mode == Some(ActiveMode::Espresso) && self.flowed;
@@ -1579,7 +1583,7 @@ impl World {
         self.gate_since = None;
         self.gate_seen = false;
         self.restart_trust();
-        self.last_cup_g = self.true_cup_g();
+        self.last_cup_g = self.cup.grams;
         self.last_load = self.scale.as_ref().map_or(0.0, |s| s.load_now(self.now));
         let (now, cup) = (self.now, self.cup.grams);
         let reads = self

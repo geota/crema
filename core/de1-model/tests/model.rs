@@ -3229,3 +3229,43 @@ fn a_load_set_down_while_the_scale_stalls_through_the_tare_is_never_coffee() {
         }
     }
 }
+
+/// #756's review. With an untared cup on the scale, the shot-start tare lands
+/// while the scale is stalled, and the scale comes back with a 7 or 12 g load.
+/// That load is inside the pour bound, the known limit #752 leaves, so it
+/// reads as coffee. The oracle measured the return's step from the true cup,
+/// which the tare re-referenced inside the gap, so the step held the whole
+/// untared cup. The known limit then failed I13 with an untared cup and was
+/// exempt without one. The step is now the cup's physical gain, which is what
+/// moves the scale's reading.
+#[test]
+fn a_tare_landing_in_a_stall_doesnt_move_the_returns_step() {
+    for headspace in [0.0, 50.0] {
+        for untared in [None, Some(150.0), Some(300.0)] {
+            for stall in [1_500, 4_400] {
+                for grams in [7.0, 12.0] {
+                    let world = run(&case_711(
+                        1_000,
+                        headspace,
+                        None,
+                        untared,
+                        vec![
+                            Op::Advance { ms: 100 },
+                            Op::GroupHead(MachineState::Espresso),
+                            Op::Advance { ms: 300 },
+                            Op::Scale(ScaleMode::Stall),
+                            Op::Advance { ms: stall },
+                            Op::Scale(ScaleMode::StepUp { grams }),
+                            Op::Advance { ms: 100 },
+                        ],
+                    ));
+                    assert!(
+                        world.violations.is_empty(),
+                        "{headspace} ml, {untared:?}, {stall} ms, {grams} g: {:?}",
+                        world.violations
+                    );
+                }
+            }
+        }
+    }
+}
