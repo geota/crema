@@ -16,6 +16,7 @@ import { flushSync } from 'svelte';
 import { HistoryListModel, type ListInputs } from './list-model.svelte';
 import type { SortField } from './list-filter';
 import type { ShotRow } from './model';
+import type { Live } from '#lib/history-db/protocol.js';
 import { rangeCutoff } from './range';
 
 const FIXTURES = resolve(process.cwd(), '../core/de1-history/tests/fixtures');
@@ -87,7 +88,9 @@ function listed(q: FixtureQuery, sortField: SortField): number[] {
 			liveCoffee: (beanId) => {
 				const b = beans.get(beanId);
 				return b ? { name: b.name, roaster: b.roaster } : null;
-			}
+			},
+			// The fixture's live library, as the index takes it (#644: the search reads it).
+			live: () => ({ beans: live.beans, methods: [] }) as unknown as Live
 		});
 	});
 	flushSync();

@@ -1075,6 +1075,17 @@ pub fn record_deleted_shots_json(input_json: &str) -> Result<String, String> {
     de1_domain::record_deleted_shots_json(input_json)
 }
 
+/// The History search over rows in memory (#644): `{ rows, text, live }` JSON
+/// in, `{ searched, ids }` JSON out. The fallback while the index can't
+/// answer, by the index's rule. See `de1_history::history_search`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = historySearchJson)]
+pub fn history_search_json(input_json: &str) -> Result<String, String> {
+    de1_history::history_search_json(input_json)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out. See `de1_domain::dial_in_from_shot`.
 ///

@@ -1270,6 +1270,18 @@ pub fn record_deleted_shots_json(input_json: String) -> Result<String, CremaErro
     de1_domain::record_deleted_shots_json(&input_json).map_err(crema_err)
 }
 
+/// The History search over rows in memory (#644): `{ rows, text, live }` JSON
+/// in (the rows in `row_json` shape, the live libraries as the index takes
+/// them), `{ searched, ids }` JSON out. The fallback while the index can't
+/// answer, by the index's rule. See [`de1_history::history_search`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn history_search_json(input_json: String) -> Result<String, CremaError> {
+    de1_history::history_search_json(&input_json).map_err(crema_err)
+}
+
 /// "Start from this shot" (#610): `{ shot: DialInShot, live: DialInContext }`
 /// JSON in, a `DialInPlan` JSON out: the bag, grinder and profile to pick,
 /// the grind, the next-shot overrides and the message. Never a global

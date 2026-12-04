@@ -47,6 +47,11 @@ fun <T : ShotMeta> filterAndSortShots(
     tagsAll: List<String> = emptyList(),
     /** A live bag's tags, by bag id; none by default. */
     liveTags: (beanId: String) -> List<String>? = { null },
+    /**
+     * The live libraries as the index takes them ([historyLiveOf]): the
+     * search reads the bags' tags and the custom methods' labels. None by default.
+     */
+    live: coffee.crema.core.HistoryLive = coffee.crema.core.HistoryLive(beans = emptyList(), methods = emptyList()),
 ): List<T> {
     val dayMs = 24L * 60L * 60L * 1000L
     val startOfDay = Calendar.getInstance().apply {
@@ -54,8 +59,10 @@ fun <T : ShotMeta> filterAndSortShots(
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
         set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
     }.timeInMillis
+    // The index's search rule, over these rows (#644): the same answer once it catches up.
+    val searched = historySearch(history, query, live)
     val filtered = history.filter { s ->
-        val matchesSearch = shotMatchesQuery(s, query)
+        val matchesSearch = searched == null || s.id in searched
         val matchesRange = when (range) {
             "today" -> s.completedAtMs >= startOfDay
             "7d" -> s.completedAtMs >= now - 7L * dayMs
@@ -108,28 +115,72 @@ fun minuteBucket(nowMs: Long): Long = nowMs - Math.floorMod(nowMs, 60_000L)
  *  waits this long always moves on. */
 fun msToNextMinute(nowMs: Long): Long = 60_000L - Math.floorMod(nowMs, 60_000L)
 
-/**
- * True when the shot's text fields contain [query] (case-insensitive): profile,
- * brew method, recipe, notes, next-time plan, the bean snapshot's roaster /
- * name / grinder, the shot's own grinder model, barista and drinker. A blank
- * query matches everything. Mirrors the web `shotMatchesQuery`.
- */
-fun shotMatchesQuery(s: ShotMeta, query: String): Boolean {
-    val q = query.trim()
-    if (q.isEmpty()) return true
-    return listOf(
-        s.profileName,
-        coffee.crema.brew.methodLabel(s.methodOf),
-        s.recipeName,
-        s.notes,
-        s.nextPlan,
-        s.beanLabel,
-        s.bean?.grinder,
-        s.grinderModel,
-        s.barista,
-        s.drinker,
-    ).any { it?.contains(q, ignoreCase = true) == true }
+private val searchJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/** What the core's search reads of [s], in Android's `row_json` keys. */
+private fun searchRow(s: ShotMeta): kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.buildJsonObject {
+    fun str(key: String, v: String?) { if (v != null) put(key, kotlinx.serialization.json.JsonPrimitive(v)) }
+    str("id", s.id)
+    put("completedAtMs", kotlinx.serialization.json.JsonPrimitive(s.completedAtMs))
+    str("profileName", s.profileName)
+    str("brewMethod", s.brewMethod)
+    str("brewMethodLabel", s.brewMethodLabel)
+    str("recipeName", s.recipeName)
+    str("notes", s.notes)
+    str("nextPlan", s.nextPlan)
+    str("barista", s.barista)
+    str("drinker", s.drinker)
+    str("grinderModel", s.grinderModel)
+    put("tags", kotlinx.serialization.json.JsonArray(s.tags.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+    s.bean?.let { b ->
+        // Its own builder's put: the outer `str` writes the row, not the bag.
+        put("bean", kotlinx.serialization.json.buildJsonObject {
+            for ((k, v) in listOf("beanId" to b.beanId, "name" to b.name, "roasterName" to b.roasterName, "grinder" to b.grinder)) {
+                if (v != null) put(k, kotlinx.serialization.json.JsonPrimitive(v))
+            }
+        })
+    }
 }
+
+/** [live] (a UniFFI record) as the core's `Live` JSON. */
+private fun liveJson(live: coffee.crema.core.HistoryLive): kotlinx.serialization.json.JsonObject =
+    kotlinx.serialization.json.buildJsonObject {
+        put("beans", kotlinx.serialization.json.JsonArray(live.beans.map { b ->
+            kotlinx.serialization.json.buildJsonObject {
+                put("beanId", kotlinx.serialization.json.JsonPrimitive(b.beanId))
+                put("name", kotlinx.serialization.json.JsonPrimitive(b.name))
+                b.roaster?.let { put("roaster", kotlinx.serialization.json.JsonPrimitive(it)) }
+                put("tags", kotlinx.serialization.json.JsonArray(b.tags.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+            }
+        }))
+        put("methods", kotlinx.serialization.json.JsonArray(live.methods.map { m ->
+            kotlinx.serialization.json.buildJsonObject {
+                put("method", kotlinx.serialization.json.JsonPrimitive(m.method))
+                put("label", kotlinx.serialization.json.JsonPrimitive(m.label))
+            }
+        }))
+    }
+
+/**
+ * The ids of [rows] the typed [text] matches, by the index's rule (the core's
+ * `history_search`, #644): folded (case and accents), none under 3
+ * characters, one field at a time (profile, method, recipe, notes, next-time
+ * plan, the bag's name, roaster and grinder, the grinder model, barista,
+ * drinker), the row's live custom-method label, and its effective tags (its
+ * own, else its live bag's). Null is no search: every row is in. A failed core
+ * call is no search too, so a search can't hide a shot by failing.
+ */
+fun historySearch(rows: List<ShotMeta>, text: String, live: coffee.crema.core.HistoryLive): Set<String>? = runCatching {
+    if (text.isBlank()) return@runCatching null
+    val input = kotlinx.serialization.json.buildJsonObject {
+        put("rows", kotlinx.serialization.json.JsonArray(rows.map(::searchRow)))
+        put("text", kotlinx.serialization.json.JsonPrimitive(text))
+        put("live", liveJson(live))
+    }
+    val out = searchJson.parseToJsonElement(coffee.crema.core.historySearchJson(input.toString())).let { it as kotlinx.serialization.json.JsonObject }
+    val searched = (out["searched"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+    if (!searched) null else (out["ids"] as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content }.toSet()
+}.getOrNull()
 
 /** Prefix that marks a bean-filter value as a coffee key, not a bag id. */
 const val COFFEE_FILTER_PREFIX = "coffee:"

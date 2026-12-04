@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use crate::derive::{Derived, LiveRows, derive_live, derive_value, row_id, stat_input};
 use crate::query::{BeanScope, Dir, HistoryQuery, Live, SortKey};
+use crate::search::row_matches;
 
 /// One row as the reference reads it: its id, its derived columns, and the
 /// stat input `brew_history_stats` takes today.
@@ -156,23 +157,6 @@ fn has_effective_tag(d: &Derived, tag: &str, live: &LiveRows) -> bool {
     })
 }
 
-/// Whether the folded `needle` is in one of the row's fields: its search
-/// text, its live custom-method label, or, with no tags of its own, one of its
-/// live bag's tags.
-fn matches_text(d: &Derived, needle: &str, live: &LiveRows) -> bool {
-    d.search_text.contains(needle)
-        || live
-            .methods
-            .iter()
-            .any(|m| m.method == d.method && m.label_folded.contains(needle))
-        || (!d.has_tags
-            && d.bean_id.as_deref().is_some_and(|id| {
-                live.bean_tags
-                    .iter()
-                    .any(|bt| bt.bean_id == id && bt.tag_folded.contains(needle))
-            }))
-}
-
 /// Whether row `r` is in `q`'s list.
 fn passes(r: &RefRow, q: &HistoryQuery, live: &LiveRows) -> bool {
     let d = &r.derived;
@@ -207,7 +191,7 @@ fn passes(r: &RefRow, q: &HistoryQuery, live: &LiveRows) -> bool {
     }
     match q.needle() {
         None => true,
-        Some(needle) => matches_text(d, &needle, live),
+        Some(needle) => row_matches(d, &needle, live),
     }
 }
 

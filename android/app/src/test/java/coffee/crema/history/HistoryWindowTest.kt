@@ -216,7 +216,7 @@ class HistoryWindowTest {
 
     @Serializable private data class Live(val beans: List<LiveBean>)
 
-    @Test fun `the index lists every golden query as Android's golden does, but where SPEC 5 and 6 changed the rule`() = runBlocking<Unit> {
+    @Test fun `the index lists every golden query as Android's golden does, the searches included (#644)`() = runBlocking<Unit> {
         val fixtures = File("../../core/de1-history/tests/fixtures")
         val json = Json { ignoreUnknownKeys = true }
         val shots = File(fixtures, "rows.android.jsonl").readLines().filter { it.isNotBlank() }.map { json.decodeFromString(StoredShot.serializer(), it) }
@@ -225,12 +225,10 @@ class HistoryWindowTest {
         val golden = json.decodeFromString(MapSerializer(String.serializer(), ListSerializer(Int.serializer())), File(fixtures, "golden.android.json").readText())
         val spec = json.decodeFromString(Queries.serializer(), File(fixtures, "queries.json").readText())
         val (_, reads) = indexed(shots, live)
-        // As `core/de1-history/tests/shells.rs` lists them: accents, short searches, tags in search, one field at a time.
-        val changed = setOf("text-cafe-plain", "text-zoe-plain", "text-two-chars", "text-sour", "text-cafe-accented", "text-dial", "text-bag-tag-floral", "text-legacy-label")
+        // The in-memory search follows the index's rule now (#644), so no query is set aside.
         var compared = 0
         for (q in spec.queries) {
             val want = golden[q.name]?.map { shots[it].id } ?: continue
-            if (q.name in changed) continue
             val f = filters(q.text, q.range, q.profile, q.bean, q.method, q.tags.singleOrNull(), q.pinnedOnly, q.sort.key, q.sort.dir == "desc", spec.now)
             if (q.tags.size > 1) continue // one tag at a time on the screens; the core's AND is covered there
             assertEquals(want, window(reads, f).ids(), q.name)
