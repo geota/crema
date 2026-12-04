@@ -85,6 +85,13 @@ pub enum Invariant {
     /// locked dose rounded up and held under 150 g, else the profile's
     /// grams) equals `resolve_cup`'s yield over the same cup (#659).
     I26,
+    /// A dose-scale weigh made while a shot runs never becomes this cup's
+    /// dose before that shot completes (#664): it is held for the next.
+    I27,
+    /// A completed shot's dose source is the one its start locked, by the
+    /// oracle's own record: `scale` only for a weigh no earlier shot started
+    /// on, else `typed` or `profile` (#664).
+    I28,
 }
 
 /// Whether a test failure on this invariant means a regression.
@@ -99,7 +106,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -120,6 +127,8 @@ impl Invariant {
         Self::I24,
         Self::I25,
         Self::I26,
+        Self::I27,
+        Self::I28,
     ];
 
     /// Where this invariant stands. I8, I12, I14 to I16, I18 and I19 need
@@ -146,7 +155,9 @@ impl Invariant {
             | Self::I23
             | Self::I24
             | Self::I25
-            | Self::I26 => Status::Enforced,
+            | Self::I26
+            | Self::I27
+            | Self::I28 => Status::Enforced,
         }
     }
 }

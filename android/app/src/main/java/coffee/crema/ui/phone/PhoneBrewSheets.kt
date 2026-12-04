@@ -32,6 +32,9 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.ui.DoseGrindMode
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.hasCupChanges
+import coffee.crema.ui.fromCup
+import coffee.crema.ui.effectivePreinf
 import coffee.crema.ui.GrinderDot
 import coffee.crema.ui.GrinderLinkAction
 import coffee.crema.ui.LiveTelemetry
@@ -69,10 +72,10 @@ import coffee.crema.ui.theme.JetBrainsMono
  * The Brew screen's two bottom sheets (proto QuickSheet + DevicesSheet),
  * phone-tabbed re-flows of the tablet QuickControlsSheet with the SAME
  * ViewModel seams:
- *  • dose / yield / brew-temp → the transient BrewParams override
- *    (vm.quickAdjustBrew); Reset clears it; Save preset persists a profile.
- *  • pre-inf → the same BrewParams override (the core rescales the leading
- *    pre-infusion segments); flush time → local stepper state.
+ *  • dose / yield / brew-temp / pre-inf → this cup's values (#662): shown from
+ *    the core's resolved cup, each edit sent alone (vm.setCupValue); Reset
+ *    ends the cup (vm.resetCup); Save writes it to the profile. Flush time →
+ *    local stepper state.
  *  • grind / steam / water → the VM's persisted QC state.
  *  • Chart tab → vm.toggleChartChannel; Shot tab → the five behaviour setters.
  */
@@ -90,9 +93,7 @@ fun PhoneQuickSheet(
     // with the absolute temperature), the profile's own brew temp, and its
     // pre-infusion seconds (the total of its leading pre-infusion segments).
     val brewDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }
-    val brewTemp = ui.brewParams?.brewTemp ?: brewDial?.anchor ?: profileBrewTemp
-    // The live pre-infusion override, kept when another brew stepper fires.
-    val preinfOverride = ui.brewParams?.preinf
+    val brewTemp = ui.resolvedCup?.brewTemp?.value?.toDouble() ?: brewDial?.anchor ?: profileBrewTemp
 
     var tab by remember { mutableStateOf("dial") }
     // Split-stepper modes + local (no-VM-seam) values — tablet QC parity.
@@ -108,7 +109,7 @@ fun PhoneQuickSheet(
     val unsaved = grindView.marker
     var yieldRatioMode by remember { mutableStateOf(YieldRatioMode.Yield) }
     var piFlushMode by remember { mutableStateOf(PiFlushMode.Preinf) }
-    val preinf = preinfOverride ?: brewDial?.preinfS ?: 8.0
+    val preinf = ui.effectivePreinf()
     val preinfMax = brewDial?.preinfMax ?: QcBounds.PREINF_MAX_S
     // A profile with no pre-infusion step has nothing to adjust.
     val preinfOff = piFlushMode == PiFlushMode.Preinf && brewDial?.preinfAdjustable == false
@@ -223,7 +224,7 @@ fun PhoneQuickSheet(
                                 parse = if (doseGrindMode == DoseGrindMode.Grind) ({ t: String -> coffee.crema.beans.grindNumber(t) }) else null,
                                 fullKeyboard = doseGrindMode == DoseGrindMode.Grind && coffee.crema.beans.grindFullKeyboard(grindScale),
                                 fmt = if (doseGrindMode == DoseGrindMode.Dose) ({ fmt("%.1f", it) }) else ({ v -> coffee.crema.beans.grindText(v, grindScale) }),
-                                onChange = { if (doseGrindMode == DoseGrindMode.Dose) vm.quickAdjustBrew(it, yieldOut, brewTemp, preinfOverride) else vm.setQcGrind(it.toFloat()) },
+                                onChange = { if (doseGrindMode == DoseGrindMode.Dose) vm.setCupValue(coffee.crema.core.CupField.Dose, it) else vm.setQcGrind(it.toFloat()) },
                                 // A typed text grind is Brew's grind as typed (#28).
                                 onText = if (doseGrindMode == DoseGrindMode.Grind) vm::setQcGrindText else null,
                                 gate = if (doseGrindMode == DoseGrindMode.Dose) brewGate else ui.gate(Setting.QC_GRIND),
@@ -246,8 +247,10 @@ fun PhoneQuickSheet(
                                 presets = if (yieldRatioMode == YieldRatioMode.Yield) listOf(32.0, 36.0, 40.0, 45.0) else listOf(1.5, 2.0, 2.5, 3.0),
                                 fmt = { if (yieldRatioMode == YieldRatioMode.Yield) fmt("%.1f", it) else fmt("1:%.1f", it) },
                                 onChange = {
-                                    if (yieldRatioMode == YieldRatioMode.Yield) vm.quickAdjustBrew(dose, it, brewTemp, preinfOverride)
-                                    else vm.quickAdjustBrew(dose, dose * it, brewTemp, preinfOverride)
+                                    // A ratio is set as its grams until this cup keeps
+                                    // a ratio of its own (the g | 1:x toggle).
+                                    if (yieldRatioMode == YieldRatioMode.Yield) vm.setCupValue(coffee.crema.core.CupField.Yield, it)
+                                    else vm.setCupValue(coffee.crema.core.CupField.Yield, dose * it)
                                 },
                                 gate = brewGate,
                             )
@@ -262,13 +265,13 @@ fun PhoneQuickSheet(
                                 presets = listOf(90.0, 93.0, 95.0, 97.0)
                                     .filter { it in (brewDial?.min ?: QcBounds.BREW_TEMP_MIN_C)..(brewDial?.max ?: QcBounds.BREW_TEMP_MAX_C) },
                                 fmt = { fmt("%.1f", it) },
-                                onChange = { vm.quickAdjustBrew(dose, yieldOut, it, preinfOverride) },
+                                onChange = { vm.setCupValue(coffee.crema.core.CupField.BrewTemp, it) },
                                 gate = brewGate,
                                 footer = {
-                                    val offset = if (ui.brewParams != null) brewDial?.offsetLabel(brewTemp) else null
+                                    val offset = if (ui.fromCup(coffee.crema.core.CupField.BrewTemp)) brewDial?.offsetLabel(brewTemp) else null
                                     if (offset != null && brewDial != null) {
                                         BrewTempOffsetRow(offset, enabled = brewGate.editable) {
-                                            vm.quickAdjustBrew(dose, yieldOut, brewDial.anchor, preinfOverride)
+                                            vm.setCupValue(coffee.crema.core.CupField.BrewTemp, null)
                                         }
                                     }
                                 },
@@ -290,7 +293,7 @@ fun PhoneQuickSheet(
                                 presets = if (piFlushMode == PiFlushMode.Preinf) listOf(0.0, 4.0, 8.0, 12.0).filter { it <= preinfMax } else listOf(2.0, 4.0, 6.0, 8.0),
                                 fmt = { fmt("%.0f", it) },
                                 onChange = {
-                                    if (piFlushMode == PiFlushMode.Preinf) vm.quickAdjustBrew(dose, yieldOut, brewTemp, it) else flushTime = it
+                                    if (piFlushMode == PiFlushMode.Preinf) vm.setCupValue(coffee.crema.core.CupField.Preinf, it) else flushTime = it
                                 },
                                 enabled = !preinfOff,
                                 footer = { if (preinfOff) PreinfusionNotAdjustableNote() },
@@ -422,10 +425,10 @@ fun PhoneQuickSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CremaButton(
-                    onClick = vm::resetBrewParams,
+                    onClick = vm::resetCup,
                     variant = CremaButtonVariant.Tonal,
                     icon = "arrow-counter-clockwise",
-                    enabled = ui.brewParams != null && brewGate.editable,
+                    enabled = ui.hasCupChanges() && brewGate.editable,
                     label = "Reset",
                 )
                 Spacer(Modifier.weight(1f))

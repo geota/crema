@@ -38,8 +38,8 @@ describe('BrewDashboard at phone width', () => {
 		const stopShot = vi.fn();
 		const app = withApp
 			? ({
-					brewOverridesFor: () => ({}),
-					setBrewOverrides: vi.fn(),
+					setCupValue: vi.fn(async () => {}),
+		refreshCup: vi.fn(async () => {}),
 					state: getCremaUiState(),
 					requestMachineState,
 					setBrewParamsSnapshot: vi.fn(),

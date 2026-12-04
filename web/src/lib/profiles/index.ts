@@ -54,6 +54,7 @@ export {
 	preinfusionSeconds,
 	preinfusionDial,
 	withDerivedBrewTemp,
+	withRatioYield,
 	type ProfileFingerprintOverrides,
 	type BrewTempRange,
 	type PreinfusionDial

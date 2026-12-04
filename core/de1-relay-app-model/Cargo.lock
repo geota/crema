@@ -165,6 +165,7 @@ dependencies = [
 name = "de1-relay-app-model"
 version = "0.0.0"
 dependencies = [
+ "de1-domain",
  "de1-relay-app",
  "proptest",
 ]

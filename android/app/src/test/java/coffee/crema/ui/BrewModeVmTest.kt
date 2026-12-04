@@ -230,8 +230,8 @@ class BrewModeVmTest {
     @Test
     fun `a relayed Quick Save copy during the hub's guided brew saves without activating`() {
         val (vm, recipe, profile) = armedInManual()
-        vm.quickAdjustBrew(19.5, 41.0, 91.0)
-        VmHarness.idle()
+        vm.setCupValue(coffee.crema.core.CupField.Dose, 19.5)
+        VmHarness.settleCup(vm)
         val outcome = runBlocking { VmHarness.proxyController(vm).handleRelayedControl("quickSave", "copy:Probe copy", "remote-1", "Phone") }
         VmHarness.idle()
         assertTrue(outcome !is CommandOutcome.Refused, "$outcome")

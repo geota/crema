@@ -64,11 +64,15 @@ internal fun MainUiState.quickSaveInput(): QuickSaveInput {
                 kind = if (it.source == "custom") QuickSaveProfileKind.Custom else QuickSaveProfileKind.Builtin,
             )
         },
-        // The override is stored normalized: a dial back at the profile's own
-        // value is dropped, and nothing left is no override.
-        recipeOverrides = brewParams?.let {
-            CupChanges(dose = it.dose.toFloat(), yield = it.yieldOut.toFloat(), brewTemp = it.brewTemp.toFloat(), preinf = it.preinf?.toFloat())
-        } ?: CupChanges(),
+        // This cup's changes, as the core keeps them (#662); a remote shows the
+        // hub's from its snapshot (the hub saves).
+        recipeOverrides = if (mirror == null) {
+            cupChanges()
+        } else {
+            brewParams?.let {
+                CupChanges(dose = it.dose?.toFloat(), yield = it.yieldOut?.toFloat(), brewTemp = it.brewTemp?.toFloat(), preinf = it.preinf?.toFloat())
+            } ?: CupChanges()
+        },
         // Whether a copy may be made active (#611): the core decides.
         lock = brewPickLockInput(),
     )

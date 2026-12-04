@@ -277,6 +277,41 @@ describe('Quick Controls Save', () => {
 		expect(r.message).toBe('Saved “My blooming” · grind 13 saved to Guji');
 	});
 
+	// #751 review: the core hears of a Save only for what saved this cup.
+	it('which Saves the core is told of: in place, and a copy before it is picked', () => {
+		bag('12');
+		beans.setActiveBean('bean:a');
+		const told: string[] = [];
+		const watching: QuickSaveDeps = {
+			...deps,
+			beforeActivate: (copy) => told.push(`${copy.name} while active ${profiles.activeId}`)
+		};
+		// A built-in's copy, made active: told first, while the built-in is still active.
+		profiles.setActive(builtin.id);
+		const copied = dialled(builtin, 12, builtin.dose + 1);
+		const r1 = runQuickSave(copied.plan, watching, { ...copied.opts, copyName: 'Told' })!;
+		expect(told).toEqual([`Told while active ${builtin.id}`]);
+		expect(r1.savedInPlace).toBeNull();
+		// Held back by a shot: not told.
+		profiles.setActive(builtin.id);
+		const held = dialled(builtin, 12, builtin.dose + 1, SHOT);
+		const r2 = runQuickSave(held.plan, watching, { ...held.opts, copyName: 'Held' })!;
+		expect(told).toHaveLength(1);
+		expect(r2.savedInPlace).toBeNull();
+		// In place: the profile as written.
+		const mine = custom();
+		profiles.setActive(mine.id);
+		const inPlace = dialled(mine, 12, mine.dose + 1);
+		const r3 = runQuickSave(inPlace.plan, watching, inPlace.opts)!;
+		expect(r3.savedInPlace?.id).toBe(mine.id);
+		expect(r3.savedInPlace?.dose).toBe(mine.dose + 1);
+		// The grind alone: not told.
+		const grind = dialled(mine, 14);
+		const r4 = runQuickSave(grind.plan, watching, grind.opts)!;
+		expect(r4.savedInPlace).toBeNull();
+		expect(told).toHaveLength(1);
+	});
+
 	// #611: a copy made while a shot or a guided brew holds the pick is saved,
 	// not made active, and the message offers "Load now" for it.
 	it('a built-in copy during a shot is saved but not made active, with Load now', () => {

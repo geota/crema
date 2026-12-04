@@ -113,7 +113,7 @@ class MachineConfigControllerTest {
 
     @Test
     fun `resetting the brew override drops the debounce`() {
-        controller.commitConfig(MachineCommand.ResetBrew)
+        controller.commitConfig(MachineCommand.ResetBrew())
         assertEquals(listOf("pushStopTargets", "pushConfig"), calls)
     }
 

@@ -28,7 +28,7 @@ const SCALES: [&str; 19] = [
     "Pyxis",
 ];
 
-const SOURCES: [Source; 13] = [
+const SOURCES: [Source; 16] = [
     Source::De1State,
     Source::De1ShotSample,
     Source::ScaleWeight,
@@ -42,6 +42,9 @@ const SOURCES: [Source; 13] = [
     Source::De1FrameAck,
     Source::De1HeaderAck,
     Source::ScaleButton,
+    Source::DoseScaleWeight,
+    Source::DoseScaleCommand,
+    Source::DoseScaleButton,
 ];
 
 /// xorshift64: enough to walk the input space, and it needs no dependency.
@@ -94,6 +97,8 @@ fn no_notification_panics_the_core() {
         for _ in 0..ROUNDS {
             let mut core = CremaCore::new();
             let _ = core.connect_scale(name, &[]);
+            // The same codec as the dose scale (#664).
+            let _ = core.connect_dose_scale(name, &[]);
             let profile = de1_domain::CremaProfile {
                 yield_out: 36.0,
                 ..de1_domain::blank_profile(&de1_domain::BrewDefaults::default())

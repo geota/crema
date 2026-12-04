@@ -81,6 +81,44 @@ pub struct ShotMetadata {
     /// The ratio (1:x) the yield target came from, in ratio mode only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_ratio: Option<f32>,
+    /// Where [`dose`](Self::dose) came from (#664): the dose scale, typed,
+    /// or the profile. An edit in shot detail makes it `typed`. Omitted when
+    /// absent (older shots, imports, a shot with no dose).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dose_source: Option<DoseSource>,
+    /// The dose scale's capture this shot locked at its start (#664), kept
+    /// through a later edit ("18.4 g · typed (weighed 18.1 g)"). Omitted
+    /// when the shot used no capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dose_weighed: Option<DoseWeighed>,
+}
+
+/// Where a shot's dose came from (#664, `dual-scale.md`).
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DoseSource {
+    /// A dose-scale capture made after the previous shot started.
+    Scale,
+    /// Typed (this cup's dose, or a shot-detail edit).
+    Typed,
+    /// The profile's dose (or the app defaults' with no profile).
+    Profile,
+}
+
+/// The dose-scale capture a shot locked at its start (#664).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoseWeighed {
+    /// The steady weight, grams.
+    pub grams: f32,
+    /// When it was captured, Unix ms.
+    #[typeshare(serialized_as = "U64")]
+    pub at_ms: u64,
+    /// The dose scale's model ("Lunar"), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<String>,
 }
 
 impl ShotMetadata {
@@ -831,6 +869,8 @@ mod tests {
             .with_metadata(ShotMetadata {
                 yield_mode: None,
                 target_ratio: None,
+                dose_source: None,
+                dose_weighed: None,
                 dose: Some(18.0),
                 yield_out: Some(40.5),
                 beans: Some("washed Ethiopia".to_owned()),
