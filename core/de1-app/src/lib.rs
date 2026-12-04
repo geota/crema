@@ -56,6 +56,7 @@ mod scale_dose_tests;
 mod scale_estimate_tests;
 #[cfg(test)]
 mod scale_robustness_tests;
+mod scale_slot;
 #[cfg(test)]
 mod scale_trust_tests;
 mod schedule;
@@ -118,7 +119,7 @@ use de1_domain::flow_weight::{
 };
 use de1_domain::saw_learning::{SawLearningModel, SawModelLoad};
 use de1_domain::scale_trust::{
-    ScaleLink, ScaleWatch, WeightAuthority, prospective_authority, weight_authority,
+    ScaleLink, WeightAuthority, prospective_authority, weight_authority,
 };
 use de1_domain::session::SessionChange;
 use de1_domain::session::{
@@ -647,8 +648,10 @@ pub struct CremaCore {
     /// The pour the volume limit counts from, ml — see
     /// [`StopIntent::limit_from_ml`].
     limit_from_ml: f32,
-    /// The connected scale's codec, once identified.
-    scale: Option<Scale>,
+    /// The cup scale's link: its codec, watch, HDS negotiation, Decent tare
+    /// counter, config latch, last reading and recovery throttle (#657). A
+    /// device link, so it outlives a DE1 [`reset`](Self::reset).
+    scale: scale_slot::ScaleSlot,
     /// The connected grinder: its driver, grind detection and recent grinds.
     /// A device link like the scale's, kept across a DE1 reset.
     grinder: grinder::GrinderSlot,
@@ -814,9 +817,6 @@ pub struct CremaCore {
     /// A reading arrived after a gap, and the spike gate hasn't passed one
     /// since: the next it passes goes to the returning check.
     scale_returning: bool,
-    /// The scale's latest raw reading, grams, for the auto-tare-off check
-    /// when a session opens.
-    last_reading_g: Option<f32>,
     /// Auto-tare is off and the session opened with the scale connected but
     /// no reading heard yet: its first reading is the user's zero, and the
     /// check runs on that (see `take_users_zero`).
@@ -831,16 +831,6 @@ pub struct CremaCore {
     /// implausibly heavy → the settle machine decides (virtual-zero or
     /// suppress); plausible → arm normally.
     untared_window_reopened: bool,
-    /// Last unit-recovery nudge write, for [`UNIT_RECOVERY_THROTTLE`].
-    last_unit_recovery_write: Option<Duration>,
-    /// The Decent Scale's next tare counter, carried across scale
-    /// reconnects (the [`Scale`] is rebuilt on every connect) and seeded at
-    /// 253 like de1app's app-lifetime counter — scales appendix F-14.
-    decent_tare_counter: u8,
-    /// The scale link's facts: when it connected, its last reading and its
-    /// failed writes ([`ScaleWatch`]). A scale-device link, so it outlives a
-    /// DE1 [`reset`](Self::reset).
-    scale_watch: ScaleWatch,
     /// The most recent smoothed scale weight (g) and mass-flow rate (g/s)
     /// from the [`FlowEstimator`]. Both `None` until a scale has reported
     /// at least once. Fed by [`handle_scale_weight`](Self::handle_scale_weight);
@@ -853,13 +843,6 @@ pub struct CremaCore {
     /// returns an `Estimate` *as a sample is fed* — we need the last
     /// returned value for the cross-event lookup.
     last_scale_estimate: Option<Estimate>,
-    /// Whether the one-shot connect-time scale-config queries (`0x0a` serial /
-    /// `0x0f` settings) have already been issued for the connected scale.
-    /// There is no scale-connected notification, so the queries are emitted on
-    /// the first weight notification from a capability-bearing scale; this
-    /// flag keeps that a single emission. Cleared by [`reset`](Self::reset)
-    /// and by [`connect_scale`](Self::connect_scale).
-    scale_config_queried: bool,
     /// In-flight profile-upload state. `Some` from
     /// [`upload_profile`](Self::upload_profile) until the tail is acked,
     /// the upload is cancelled, or a failure event is emitted. See
@@ -1120,10 +1103,6 @@ pub struct CremaCore {
     /// asserted, °C — re-written after a cold-maintenance cycle, whose 1 °C
     /// profile zeroed it.
     tank_temp_threshold_c: Option<u8>,
-    /// Half Decent Scale SoftSleep negotiation for a connected Decent Scale
-    /// (decaid `46e8c224`) — `None` for every other scale. A *device* link
-    /// like [`scale`](Self::scale), so it survives a DE1 [`reset`](Self::reset).
-    hds: Option<HdsNegotiation>,
     /// The USB smart-charging mode the last connect sweep asserted.
     usb_charging: de1_domain::UsbChargingMode,
     /// The held "discharging" latch for the smart-charging band (Decenza
@@ -1350,7 +1329,7 @@ impl CremaCore {
             sample_flow_run: None,
             flow_began_on_unknown: false,
             limit_from_ml: 0.0,
-            scale: None,
+            scale: scale_slot::ScaleSlot::default(),
             grinder: grinder::GrinderSlot::default(),
             flow: FlowEstimator::new(FlowAlgorithm::default()),
             weight_gate: WeightSpikeGate::new(),
@@ -1387,15 +1366,10 @@ impl CremaCore {
             gate_since: None,
             last_sample_at: None,
             scale_returning: false,
-            last_reading_g: None,
             users_zero_pending: false,
             stop_retried_this_shot: false,
             untared_window_reopened: false,
-            last_unit_recovery_write: None,
-            decent_tare_counter: 253,
-            scale_watch: ScaleWatch::new(),
             last_scale_estimate: None,
-            scale_config_queried: false,
             profile_upload: None,
             last_active_profile_title: None,
             profile_sync: profile_sync::ProfileSync::default(),
@@ -1452,7 +1426,6 @@ impl CremaCore {
             maintenance: None,
             descale: de1_domain::DescaleTracker::default(),
             tank_temp_threshold_c: None,
-            hds: None,
             usb_charging: de1_domain::UsbChargingMode::AlwaysOn,
             usb_discharging: false,
             de1_machine_model: None,
@@ -1555,30 +1528,13 @@ impl CremaCore {
         advertised_name: &str,
         discovered_services: &[String],
     ) -> Option<String> {
-        self.scale = Scale::identify(advertised_name, discovered_services);
+        self.scale
+            .connect(advertised_name, discovered_services, self.clock);
         self.scale_buttons.scale_changed();
         // A tare's watch and the timer check were for the last link.
         self.tare_watch = None;
         self.timer_check = None;
         self.last_device_timer_ms = None;
-        if let Some(scale) = &mut self.scale {
-            scale.seed_decent_tare_counter(self.decent_tare_counter);
-        }
-        self.hds = self
-            .scale
-            .as_ref()
-            .filter(|scale| scale.label() == "Decent Scale")
-            .map(|_| HdsNegotiation::new());
-        // A newly connected scale has not yet been asked for its serial /
-        // settings; re-arm the one-shot connect-time queries.
-        self.scale_config_queried = false;
-        // The dead timeout starts at connect, so a scale that never reports
-        // is caught too (#316).
-        if self.scale.is_some() {
-            self.scale_watch.connect(self.clock);
-        } else {
-            self.scale_watch.disconnect();
-        }
         // A scale arriving MID-SHOT was never tared for this shot — reopen
         // the untared-cup window so its first reading is sanity-checked
         // before the re-armed weight leg can fire (review #29). One returning
@@ -1586,7 +1542,7 @@ impl CremaCore {
         // unless a software zero is in force: the new link may read from
         // another zero, which the returning check's band can let through
         // (#705), so the first reading decides that too.
-        if self.scale.is_some()
+        if self.scale.codec.is_some()
             && self.shot_started.is_some()
             && (self.session.and_then(|s| s.baseline.last()).is_none()
                 || self.saw_zero_offset_g != 0.0)
@@ -1597,7 +1553,10 @@ impl CremaCore {
         // AutoStop (issue #15 — the arm-once guard otherwise baked
         // `weight: None` in for the whole shot).
         self.refresh_auto_stop_targets();
-        self.scale.as_ref().map(|scale| scale.label().to_owned())
+        self.scale
+            .codec
+            .as_ref()
+            .map(|scale| scale.label().to_owned())
     }
 
     /// Disconnect the scale: drop the identified codec and reset every
@@ -1615,17 +1574,13 @@ impl CremaCore {
     /// [`reset`](Self::reset); this is the narrower scale-only equivalent —
     /// AND4 — and benefits every shell.)
     pub fn disconnect_scale(&mut self) {
-        self.scale = None;
+        self.scale.disconnect();
         self.scale_buttons.scale_changed();
-        self.last_reading_g = None;
         self.tare_watch = None;
         self.timer_check = None;
         self.last_device_timer_ms = None;
-        self.hds = None;
         self.flow = FlowEstimator::new(FlowAlgorithm::default());
-        self.scale_watch.disconnect();
         self.last_scale_estimate = None;
-        self.scale_config_queried = false;
         // The shot's yield survives a scale drop until `ShotCompleted` (#320):
         // while a session is open or a drip settle is pending, the readings
         // so far are the shot's, and the settle finalizes on its deadline.
@@ -1664,7 +1619,7 @@ impl CremaCore {
     /// is capability-driven, never device-driven, so the shell never branches
     /// on the concrete scale model.
     pub fn scale_capabilities(&self) -> Option<ScaleCapabilities> {
-        self.scale.as_ref().map(Scale::capabilities)
+        self.scale.codec.as_ref().map(Scale::capabilities)
     }
 
     /// The connected scale's BLE service and characteristic UUIDs — see
@@ -1673,7 +1628,7 @@ impl CremaCore {
     /// The web shell reads this to know which Web Bluetooth characteristics
     /// to subscribe to for weight notifications and command writes.
     pub fn scale_uuids(&self) -> Option<ScaleUuids> {
-        self.scale.as_ref().map(Scale::uuids)
+        self.scale.codec.as_ref().map(Scale::uuids)
     }
 
     /// Enable or disable auto-tare on shot start (default `true`). The
@@ -1881,17 +1836,14 @@ impl CremaCore {
 
     /// The scale link at the core's clock.
     pub(crate) fn scale_link(&self) -> ScaleLink {
-        self.scale_watch.link(self.clock, self.scale_dormant())
+        self.scale.link(self.clock, self.scale_dormant())
     }
 
     /// A Half Decent Scale in SoftSleep: silent by design. Not while water
     /// flows: a wake is due at state entry, and a lost one must reach the
     /// dead timeout and the backstop like any silent scale.
     fn scale_dormant(&self) -> bool {
-        self.hds
-            .as_ref()
-            .is_some_and(HdsNegotiation::is_soft_sleeping)
-            && !self.flow_running()
+        self.scale.dormant() && !self.flow_running()
     }
 
     /// The shot's metrics are still owed to a `ShotCompleted`: a session or
@@ -1951,10 +1903,10 @@ impl CremaCore {
     /// episode, [`Event::ScaleLinkDead`] once until a reading arrives. On
     /// every DE1 sample as well as the tick, so a hidden tab still notices.
     fn poll_scale_watch(&mut self, now: Duration, out: &mut CoreOutput) {
-        if self.scale.is_none() {
+        if self.scale.codec.is_none() {
             return;
         }
-        let events = self.scale_watch.poll(now, self.scale_dormant());
+        let events = self.scale.watch.poll(now, self.scale_dormant());
         if events.stale {
             out.events.push(Event::ScaleStale);
         }
@@ -1975,9 +1927,10 @@ impl CremaCore {
     pub(crate) fn scale_dead_deadline(&self) -> Option<Duration> {
         self.session?;
         let dormant = self.scale_dormant();
-        match self.scale_watch.link(self.clock, dormant) {
+        match self.scale.watch.link(self.clock, dormant) {
             ScaleLink::Silent { .. } | ScaleLink::Stale { .. } => self
-                .scale_watch
+                .scale
+                .watch
                 .dead_at(dormant)
                 .filter(|&at| at > self.clock),
             _ => None,
@@ -2976,7 +2929,7 @@ impl CremaCore {
         self.push_tare_command(&mut out);
         // Watch for the landing, so a tare that didn't zero the scale gets
         // its fallback (#654). The watch never holds the weight.
-        if self.scale.is_some() {
+        if self.scale.codec.is_some() {
             self.tare_watch = Some(TareWatch {
                 sent: self.clock,
                 fallback_sent: false,
@@ -3013,6 +2966,7 @@ impl CremaCore {
             Ok(recipe) => {
                 let lag = self
                     .scale
+                    .codec
                     .as_ref()
                     .map_or(Duration::ZERO, |s| s.sensor_lag());
                 self.brew_session = Some(BrewSessionMonitor::new(recipe, start_on_pour, lag));
@@ -3149,14 +3103,14 @@ impl CremaCore {
         self.pre_shot_zero_offset_g = 0.0;
         // And supersedes a manual tare's watch.
         self.tare_watch = None;
-        if let Some(scale) = &mut self.scale {
+        if let Some(scale) = &mut self.scale.codec {
             // A Decent Scale that may drop commands gets the frame twice
             // (scales appendix F-03); its counter is carried across reconnects.
             for data in scale.tare_writes() {
                 out.commands.push(Command::WriteScale { data });
             }
             if let Some(counter) = scale.decent_tare_counter() {
-                self.decent_tare_counter = counter;
+                self.scale.decent_tare_counter = counter;
             }
         }
     }
@@ -3167,6 +3121,7 @@ impl CremaCore {
     fn push_tare_fallback(&self, out: &mut CoreOutput) -> bool {
         let writes = self
             .scale
+            .codec
             .as_ref()
             .map(Scale::tare_fallback_writes)
             .unwrap_or_default();
@@ -3199,7 +3154,7 @@ impl CremaCore {
     /// with a scale whose timer is known to follow the commands
     /// ([`Scale::checks_timer`]).
     fn timer_check_applies(&self) -> bool {
-        !self.read_only && self.scale.as_ref().is_some_and(Scale::checks_timer)
+        !self.read_only && self.scale.codec.as_ref().is_some_and(Scale::checks_timer)
     }
 
     /// Run the pending scale-timer check on a reading's timer (#654), on
@@ -3228,8 +3183,8 @@ impl CremaCore {
             }
             TimerCheck::AfterStart { from_ms, .. } => {
                 if timer == 0 || from_ms.is_some_and(|from| timer <= from) {
-                    Self::push_timer_command(&self.scale, TimerCommand::Reset, out);
-                    Self::push_timer_command(&self.scale, TimerCommand::Start, out);
+                    Self::push_timer_command(&self.scale.codec, TimerCommand::Reset, out);
+                    Self::push_timer_command(&self.scale.codec, TimerCommand::Start, out);
                     out.events.push(Event::ScaleTimerUnresponsive {
                         stage: ScaleTimerStage::AfterStart,
                     });
@@ -3249,7 +3204,7 @@ impl CremaCore {
             return out;
         }
         let mut out = CoreOutput::default();
-        Self::push_timer_command(&self.scale, TimerCommand::Start, &mut out);
+        Self::push_timer_command(&self.scale.codec, TimerCommand::Start, &mut out);
         out
     }
 
@@ -3262,7 +3217,7 @@ impl CremaCore {
             return out;
         }
         let mut out = CoreOutput::default();
-        Self::push_timer_command(&self.scale, TimerCommand::Stop, &mut out);
+        Self::push_timer_command(&self.scale.codec, TimerCommand::Stop, &mut out);
         out
     }
 
@@ -3276,7 +3231,7 @@ impl CremaCore {
             return out;
         }
         let mut out = CoreOutput::default();
-        Self::push_timer_command(&self.scale, TimerCommand::Reset, &mut out);
+        Self::push_timer_command(&self.scale.codec, TimerCommand::Reset, &mut out);
         out
     }
 
@@ -3319,7 +3274,7 @@ impl CremaCore {
     /// [`scale_heartbeat`](Self::scale_heartbeat) writes — the shell
     /// schedules the clock; the core is sans-IO.
     pub fn enable_scale_lcd(&self, unit: WeightUnit) -> Result<CoreOutput, AppError> {
-        let scale = Self::scale_for("scale_lcd_enable", self.scale.as_ref())?;
+        let scale = Self::scale_for("scale_lcd_enable", self.scale.codec.as_ref())?;
         let writes = scale
             .lcd_enable_command(matches!(unit, WeightUnit::Grams))
             .ok_or_else(|| Self::unsupported(scale, "scale_lcd_enable", "no LCD-enable command"))?;
@@ -3335,7 +3290,7 @@ impl CremaCore {
     /// LCD-disable command. The reactive auto-policy fires this on
     /// [`MachineState::Sleep`] entry.
     pub fn disable_scale_lcd(&self) -> Result<CoreOutput, AppError> {
-        let scale = Self::scale_for("scale_lcd_disable", self.scale.as_ref())?;
+        let scale = Self::scale_for("scale_lcd_disable", self.scale.codec.as_ref())?;
         let writes = scale.lcd_disable_command().ok_or_else(|| {
             Self::unsupported(scale, "scale_lcd_disable", "no LCD-disable command")
         })?;
@@ -3368,8 +3323,9 @@ impl CremaCore {
     /// reset), the scale's own auto-off still runs rather than the link
     /// holding it awake all night.
     pub fn scale_heartbeat(&mut self) -> Result<CoreOutput, AppError> {
-        let scale = Self::scale_for("scale_heartbeat", self.scale.as_ref())?;
+        let scale = Self::scale_for("scale_heartbeat", self.scale.codec.as_ref())?;
         if self
+            .scale
             .hds
             .as_ref()
             .is_some_and(HdsNegotiation::is_soft_sleeping)
@@ -3388,6 +3344,7 @@ impl CremaCore {
         }
         let writes = self
             .scale
+            .codec
             .as_mut()
             .and_then(Scale::heartbeat_writes)
             .unwrap_or_default();
@@ -3401,7 +3358,7 @@ impl CremaCore {
     /// scale lacks a host-driven power-off (Decent / Eureka / Solo
     /// support it; everything else returns `None`).
     pub fn power_off_scale(&self) -> Result<CoreOutput, AppError> {
-        let scale = Self::scale_for("scale_power_off", self.scale.as_ref())?;
+        let scale = Self::scale_for("scale_power_off", self.scale.codec.as_ref())?;
         let writes = scale
             .power_off_command()
             .ok_or_else(|| Self::unsupported(scale, "scale_power_off", "no power-off command"))?;
@@ -3435,7 +3392,7 @@ impl CremaCore {
     /// scale. Returns [`AppError::UnsupportedOnHardware`] when no scale
     /// or the scale lacks a beep command (Eureka / Solo support it).
     pub fn scale_beep(&self) -> Result<CoreOutput, AppError> {
-        let scale = Self::scale_for("scale_beep", self.scale.as_ref())?;
+        let scale = Self::scale_for("scale_beep", self.scale.codec.as_ref())?;
         let writes = scale
             .beep_command()
             .ok_or_else(|| Self::unsupported(scale, "scale_beep", "no beep command"))?;
@@ -3452,7 +3409,7 @@ impl CremaCore {
     /// a toggle (Hiroia), call [`toggle_scale_unit`](Self::toggle_scale_unit)
     /// instead.
     pub fn set_scale_unit_grams(&self) -> Result<CoreOutput, AppError> {
-        let scale = Self::scale_for("scale_set_unit_grams", self.scale.as_ref())?;
+        let scale = Self::scale_for("scale_set_unit_grams", self.scale.codec.as_ref())?;
         let writes = scale.set_unit_grams_command().ok_or_else(|| {
             Self::unsupported(scale, "scale_set_unit_grams", "no set-unit-grams command")
         })?;
@@ -3466,7 +3423,7 @@ impl CremaCore {
     /// toggle today; every other scale returns
     /// [`AppError::UnsupportedOnHardware`].
     pub fn toggle_scale_unit(&self) -> Result<CoreOutput, AppError> {
-        let scale = Self::scale_for("scale_toggle_unit", self.scale.as_ref())?;
+        let scale = Self::scale_for("scale_toggle_unit", self.scale.codec.as_ref())?;
         let writes = scale.toggle_unit_command().ok_or_else(|| {
             Self::unsupported(scale, "scale_toggle_unit", "no toggle-unit command")
         })?;
@@ -3496,7 +3453,7 @@ impl CremaCore {
         self.auto_off_scale_on_sleep
     }
 
-    /// Resolve `&self.scale` for a capability-named feature, returning a
+    /// Resolve `&self.scale.codec` for a capability-named feature, returning a
     /// shared `AppError` on a missing scale. Shared by every public
     /// scale-write method below so the "no scale connected" branch has
     /// one home.
@@ -3566,7 +3523,7 @@ impl CremaCore {
         let Some(dose_g) = self.shot_dose_g() else {
             return;
         };
-        if let Some(bytes) = self.scale.as_mut().and_then(|s| s.dose_write(dose_g)) {
+        if let Some(bytes) = self.scale.codec.as_mut().and_then(|s| s.dose_write(dose_g)) {
             Self::push_scale_write(out, bytes);
         }
     }
@@ -3582,10 +3539,10 @@ impl CremaCore {
     /// by the methods themselves; guarded by `scale_config_queried` so the
     /// branch fires exactly once per connection.
     fn push_connect_queries_once(&mut self, out: &mut CoreOutput) {
-        if self.scale_config_queried {
+        if self.scale.config_queried {
             return;
         }
-        if let Some(scale) = &self.scale {
+        if let Some(scale) = &self.scale.codec {
             if let Some(bytes) = scale.query_serial_command() {
                 Self::push_scale_write(out, bytes);
             }
@@ -3595,7 +3552,7 @@ impl CremaCore {
         }
         // Mark the one-shot done even for a weight-only scale, so the
         // capability check is not repeated on every weight notification.
-        self.scale_config_queried = true;
+        self.scale.config_queried = true;
     }
 
     /// The post-subscribe connect handshake the shells run once, right after
@@ -3613,7 +3570,7 @@ impl CremaCore {
             return out;
         }
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale {
+        if let Some(scale) = &self.scale.codec {
             Self::push_scale_writes(&mut out, scale.connect_writes());
             // Wake the scale's display at (re)connect. The LCD-enable
             // sequence otherwise rides only a DE1 *Idle transition*
@@ -3661,7 +3618,7 @@ impl CremaCore {
     /// settable. Routed through the per-scale [`Scale::set_volume_command`].
     pub fn set_scale_volume(&self, level: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale
+        if let Some(scale) = &self.scale.codec
             && let Some(bytes) = scale.set_volume_command(level)
         {
             Self::push_scale_write(&mut out, bytes);
@@ -3677,7 +3634,7 @@ impl CremaCore {
     /// [`Scale::set_standby_command`].
     pub fn set_scale_standby(&self, minutes: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale
+        if let Some(scale) = &self.scale.codec
             && let Some(bytes) = scale.set_standby_command(minutes)
         {
             Self::push_scale_write(&mut out, bytes);
@@ -3691,7 +3648,7 @@ impl CremaCore {
     /// [`Scale::set_flow_smoothing_command`].
     pub fn set_scale_flow_smoothing(&self, enabled: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale
+        if let Some(scale) = &self.scale.codec
             && let Some(bytes) = scale.set_flow_smoothing_command(enabled)
         {
             Self::push_scale_write(&mut out, bytes);
@@ -3705,7 +3662,7 @@ impl CremaCore {
     /// through [`Scale::set_anti_mistouch_command`].
     pub fn set_scale_anti_mistouch(&self, enabled: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale
+        if let Some(scale) = &self.scale.codec
             && let Some(bytes) = scale.set_anti_mistouch_command(enabled)
         {
             Self::push_scale_write(&mut out, bytes);
@@ -3722,7 +3679,7 @@ impl CremaCore {
     /// perform the returned writes in order.
     pub fn set_scale_mode(&self, mode_id: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale
+        if let Some(scale) = &self.scale.codec
             && let Some(writes) = scale.select_mode_command(mode_id)
         {
             for bytes in writes {
@@ -3742,7 +3699,7 @@ impl CremaCore {
     /// Bookoo, until its firmware is known — or `mode_id` is out of range.
     pub fn set_scale_auto_stop(&self, mode_id: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale
+        if let Some(scale) = &self.scale.codec
             && let Some(writes) = scale.set_auto_stop_command(mode_id)
         {
             for bytes in writes {
@@ -3761,7 +3718,7 @@ impl CremaCore {
     /// is unknown. Routed through [`Scale::set_auto_stop_for_command`].
     pub fn set_scale_auto_stop_for(&self, target_id: u8, mode_id: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale
+        if let Some(scale) = &self.scale.codec
             && let Some(bytes) = scale.set_auto_stop_for_command(target_id, mode_id)
         {
             Self::push_scale_write(&mut out, bytes);
@@ -3880,7 +3837,7 @@ impl CremaCore {
             Source::De1FrameAck => self.handle_profile_frame_ack(data, now, &mut out),
             Source::De1HeaderAck => self.handle_profile_header_ack(data, now),
             Source::ScaleButton => {
-                if let Some(press) = self.scale.as_mut().and_then(|s| s.parse_button(data)) {
+                if let Some(press) = self.scale.codec.as_mut().and_then(|s| s.parse_button(data)) {
                     self.on_scale_button(press, now, &mut out);
                 }
             }
@@ -3961,10 +3918,10 @@ impl CremaCore {
     /// not ready reports nothing for them). A no-op with no scale.
     pub fn on_scale_write_result(&mut self, ok: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if self.scale.is_none() {
+        if self.scale.codec.is_none() {
             return out;
         }
-        if self.scale_watch.write_result(ok) {
+        if self.scale.watch.write_result(ok) {
             out.events.push(Event::ScaleLinkDead {
                 reason: ScaleLinkDeadReason::WritesFailing,
             });
@@ -4139,7 +4096,7 @@ impl CremaCore {
             && !self.scale_timer_stopped_for_drop
         {
             self.scale_timer_stopped_for_drop = true;
-            Self::push_timer_command(&self.scale, TimerCommand::Stop, out);
+            Self::push_timer_command(&self.scale.codec, TimerCommand::Stop, out);
         }
     }
 
@@ -4207,16 +4164,13 @@ impl CremaCore {
         // arm on every shot after a DE1 reconnect (issue #15). Carry the codec
         // (and its one-shot config-query latch) across; the scale's own drop
         // path ([`disconnect_scale`](Self::disconnect_scale)) still clears it.
-        let scale = self.scale.take();
+        let scale = self.scale.across_de1_reset(self.clock);
         // The grinder is a device link too, with its own drop path
         // ([`disconnect_grinder`](Self::disconnect_grinder)).
         let grinder = std::mem::take(&mut self.grinder);
         // The scale link outlives a DE1 reset, but a fresh reading is needed
-        // before it counts again; a dead report stays reported.
-        let mut scale_watch = self.scale_watch;
-        scale_watch.woken(self.clock);
-        let hds = self.hds.take();
-        let scale_config_queried = self.scale_config_queried;
+        // before it counts again; a dead report stays reported
+        // ([`ScaleSlot::across_de1_reset`](scale_slot::ScaleSlot::across_de1_reset)).
         // The learned SAW drip model is persistent user data, not session
         // state — losing it on every DE1 reconnect would silently restart
         // the learning from scratch.
@@ -4315,9 +4269,6 @@ impl CremaCore {
         self.brew_session = brew_session;
         self.scale = scale;
         self.grinder = grinder;
-        self.scale_watch = scale_watch;
-        self.hds = hds;
-        self.scale_config_queried = scale_config_queried;
         self.saw_model = saw_model;
         self.warmup = warmup;
         self.flow_cal = flow_cal;
@@ -4491,7 +4442,7 @@ impl CremaCore {
             // don't expose the capability stay silent. Fires on state
             // *entry* — not on every tick — via the prev-state guard.
             if prev_state != Some(info.state)
-                && let Some(scale) = self.scale.as_ref()
+                && let Some(scale) = self.scale.codec.as_ref()
             {
                 let grams = matches!(self.weight_unit_pref, WeightUnit::Grams);
                 // Wake an HDS from SoftSleep on any entry that isn't a sleep:
@@ -4499,10 +4450,10 @@ impl CremaCore {
                 // Idle's arm below sends the LCD-enable; other states get it
                 // here. The stale watchdog restarts from the wake.
                 if !matches!(info.state, MachineState::Sleep | MachineState::GoingToSleep)
-                    && let Some(wake) = self.hds.as_mut().and_then(HdsNegotiation::wake)
+                    && let Some(wake) = self.scale.hds.as_mut().and_then(HdsNegotiation::wake)
                 {
                     Self::push_scale_write(out, wake.to_vec());
-                    self.scale_watch.woken(now);
+                    self.scale.watch.woken(now);
                     if info.state != MachineState::Idle
                         && let Some(writes) = scale.lcd_enable_command(grams)
                     {
@@ -4531,8 +4482,11 @@ impl CremaCore {
                     // so the DE1's wake needs no reconnect (decaid
                     // `sleepDisplay`, `46e8c224`).
                     MachineState::Sleep
-                        if let Some(writes) =
-                            self.hds.as_mut().and_then(HdsNegotiation::enter_sleep) =>
+                        if let Some(writes) = self
+                            .scale
+                            .hds
+                            .as_mut()
+                            .and_then(HdsNegotiation::enter_sleep) =>
                     {
                         for write in writes {
                             Self::push_scale_write(out, write.to_vec());
@@ -4823,7 +4777,7 @@ impl CremaCore {
 
     /// Decode and process a scale weight notification.
     fn handle_scale_weight(&mut self, data: &[u8], now: Duration, out: &mut CoreOutput) {
-        let Some(scale) = &mut self.scale else {
+        let Some(scale) = &mut self.scale.codec else {
             return;
         };
         // A Decent Scale's button frame shares this characteristic; it never
@@ -4846,14 +4800,15 @@ impl CremaCore {
             // doesn't also false-report ScaleStale, run the one-shot
             // connect queries, and throttle the nudge so a stubborn scale
             // isn't hammered with one recovery write per notification.
-            self.scale_watch.alive(now);
+            self.scale.watch.alive(now);
             let throttled = self
+                .scale
                 .last_unit_recovery_write
                 .is_some_and(|at| now.saturating_sub(at) < UNIT_RECOVERY_THROTTLE);
             match recovery {
                 de1_scale::UnitRecovery::Drop { bytes } => {
                     if !throttled {
-                        self.last_unit_recovery_write = Some(now);
+                        self.scale.last_unit_recovery_write = Some(now);
                         out.commands.push(Command::WriteScale {
                             data: bytes.to_vec(),
                         });
@@ -4863,7 +4818,7 @@ impl CremaCore {
                 }
                 de1_scale::UnitRecovery::Continue { bytes } => {
                     if !throttled {
-                        self.last_unit_recovery_write = Some(now);
+                        self.scale.last_unit_recovery_write = Some(now);
                         out.commands.push(Command::WriteScale {
                             data: bytes.to_vec(),
                         });
@@ -4872,7 +4827,10 @@ impl CremaCore {
             }
         }
         let parsed = scale.parse_reading(data);
-        self.last_reading_g = parsed.as_ref().map(|r| r.weight_g).or(self.last_reading_g);
+        self.scale.last_reading_g = parsed
+            .as_ref()
+            .map(|r| r.weight_g)
+            .or(self.scale.last_reading_g);
         let Some(reading) = parsed else {
             // Not a weight packet — delegate to the per-device absorber.
             // The Decent variant uses this to snap the firmware version
@@ -4883,7 +4841,7 @@ impl CremaCore {
             scale.absorb_unmatched_frame(data);
             // Decent Scale: status / voltage replies drive the HDS SoftSleep
             // negotiation (the voltage probe, then a wake once granted).
-            if let Some(hds) = self.hds.as_mut() {
+            if let Some(hds) = self.scale.hds.as_mut() {
                 for write in hds.on_frame(data) {
                     Self::push_scale_write(out, write.to_vec());
                 }
@@ -4905,7 +4863,7 @@ impl CremaCore {
         // The first reading after a gap is checked against the cup's last
         // trusted weight before anything else reads it (§3.5): the first one
         // the spike gate passes, so a corrupt frame can't stand in for it.
-        let link = self.scale_watch.link(now, self.scale_dormant());
+        let link = self.scale.watch.link(now, self.scale_dormant());
         self.scale_returning |= !link.is_fresh();
         // A scale's first reading since it connected, in a shot with no
         // `last`, is sanity-checked as one arriving mid-shot is (review #29):
@@ -4924,7 +4882,7 @@ impl CremaCore {
             self.untared_window_reopened = true;
         }
         // A fresh reading re-arms the lost-scale watchdog.
-        self.scale_watch.reading(now);
+        self.scale.watch.reading(now);
         // A manual tare's landing, and the shot's scale-timer check (#654).
         self.watch_manual_tare(reading.weight_g, now, out);
         self.check_scale_timer(reading.timer_ms, now, out);
@@ -5491,7 +5449,7 @@ impl CremaCore {
     /// channel — is silently dropped (it is not a decode failure, just traffic
     /// the core does not model).
     fn handle_scale_command(&mut self, data: &[u8], out: &mut CoreOutput) {
-        let Some(scale) = &mut self.scale else {
+        let Some(scale) = &mut self.scale.codec else {
             return;
         };
         // State-only frames (the Eclair's battery) ride the next weight
@@ -6782,7 +6740,12 @@ impl CremaCore {
         // outlier-vs-expected) reject bad samples.
         if let (true, Some(capture), Some(final_g)) = (learn_drip, stop_capture, final_weight) {
             let profile = self.last_active_profile_title.clone().unwrap_or_default();
-            let scale_label = self.scale.as_ref().map_or("", |s| s.label()).to_owned();
+            let scale_label = self
+                .scale
+                .codec
+                .as_ref()
+                .map_or("", |s| s.label())
+                .to_owned();
             let drip = f64::from((final_g - capture.weight_g).max(0.0));
             let overshoot = f64::from(final_g - capture.target_g);
             self.saw_model.add_learning_point(
@@ -6911,8 +6874,9 @@ impl CremaCore {
                 // scale's, is a step and not the shot's first baseline,
                 // which would count it as coffee.
                 match self
+                    .scale
                     .last_reading_g
-                    .filter(|_| !self.auto_tare && self.scale.is_some())
+                    .filter(|_| !self.auto_tare && self.scale.codec.is_some())
                 {
                     Some(zero) => self.weight_gate.rebase(zero),
                     None => self.weight_gate.reset(),
@@ -6988,7 +6952,7 @@ impl CremaCore {
                 // follows on the readings.
                 self.timer_check = None;
                 if !self.shot_began_unseen {
-                    Self::push_timer_command(&self.scale, TimerCommand::Reset, out);
+                    Self::push_timer_command(&self.scale.codec, TimerCommand::Reset, out);
                     if self.timer_check_applies() {
                         self.timer_check = Some(TimerCheck::AfterReset { at: now });
                     }
@@ -7070,7 +7034,7 @@ impl CremaCore {
                 self.timer_check = None;
                 // Stop the scale's built-in timer alongside the auto-stop.
                 if !self.shot_began_unseen {
-                    Self::push_timer_command(&self.scale, TimerCommand::Stop, out);
+                    Self::push_timer_command(&self.scale.codec, TimerCommand::Stop, out);
                 }
                 // `record.duration` is the domain `Duration`; narrow to the
                 // u32 ms the FFI `ShotCompleted` event carries.
@@ -7100,7 +7064,7 @@ impl CremaCore {
                 // ([`maybe_finalize_post_shot_settle`]). With no scale — or a shot
                 // that recorded no weight — there is nothing to settle, so
                 // finalize immediately (the unchanged, prompt path).
-                if self.scale.is_some()
+                if self.scale.codec.is_some()
                     && self.shot_metrics.final_weight.is_some()
                     && !settle.began_unseen
                 {
@@ -7140,7 +7104,7 @@ impl CremaCore {
         // leaves the scale's timer alone: it can only be wrong, and
         // the command can beep.
         if !self.shot_began_unseen {
-            Self::push_timer_command(&self.scale, TimerCommand::Start, out);
+            Self::push_timer_command(&self.scale.codec, TimerCommand::Start, out);
             // Check that it runs (#654): this replaces the reset's check.
             self.timer_check = self
                 .timer_check_applies()
@@ -7256,6 +7220,7 @@ impl CremaCore {
     fn stop_config(&self) -> StopConfig {
         let scale_lag = self
             .scale
+            .codec
             .as_ref()
             .map_or(DEFAULT_SCALE_LAG, Scale::sensor_lag);
         StopConfig::with_legacy_lead(STOP_WEIGHT_BEFORE, scale_lag, FlowAlgorithm::TheilSen)
@@ -7968,7 +7933,7 @@ mod tests {
         assert!(core.scale_uuids().is_none());
         assert_eq!(core.scale_link(), ScaleLink::Absent);
         assert!(core.last_scale_estimate.is_none());
-        assert!(!core.scale_config_queried);
+        assert!(!core.scale.config_queried);
         // ...the stale watchdog is disarmed (no scale → no stale episode)...
         assert!(core.on_tick(9_999).events.is_empty());
         // ...but the user pref is untouched.
@@ -9995,7 +9960,7 @@ mod tests {
         let out = core.reset();
         assert_eq!(scale_writes(&out), vec![bookoo::TIMER_STOP.as_slice()]);
         // The scale link survived the reset.
-        assert!(core.scale.is_some());
+        assert!(core.scale.codec.is_some());
     }
 
     #[test]
