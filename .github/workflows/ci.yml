@@ -10,10 +10,12 @@
 # Pages only from release.yml on a `v*.*.*` tag. See DEPLOY.md.
 #
 # The main jobs (`rust`, `web` and `android`) run in parallel for shorter
-# wall-clock time. We don't gate them on per-job path filters because the web shell
-# depends on the Rust core (via wasm) and they share a cargo cache — running
-# both on every PR is cheap once warm and avoids "PR didn't run check X"
-# foot-guns when a change touches both halves.
+# wall-clock time. The required checks (`rust`, `web`, `deny`) run on every
+# PR: the web shell depends on the Rust core (via wasm) and they share a cargo
+# cache. On a PR, the slow jobs that read only part of the tree (`model`,
+# `android`, `history-browser`) run only when their paths change: the
+# `changes` job decides. Skipped, they report as skipped; pushes to main and
+# the nightly run them regardless.
 
 name: ci
 
@@ -41,6 +43,88 @@ permissions:
   contents: read
 
 jobs:
+  # ─────────────────────────────────────────────────────────────────────
+  # Path filters (PRs only): which of the slow, partial jobs this PR needs.
+  #   - model: de1-model and every local crate it builds on, followed through
+  #     the Cargo.toml path dependencies here, so a new dependency can't be
+  #     missed.
+  #   - android: android/ and all of core/ (de1-ffi builds on nearly every
+  #     crate, and the JVM tests replay the conformance vectors).
+  #   - history-browser: web/ and de1-history-wasm's crates, as above.
+  # Every filter also matches this workflow and the local actions. A filtered
+  # job runs when this job didn't succeed, so a broken filter runs everything
+  # rather than nothing.
+  # ─────────────────────────────────────────────────────────────────────
+  changes:
+    name: changes (path filters)
+    runs-on: ubuntu-26.04
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read # the PR's changed files, through the API
+    outputs:
+      model: ${{ steps.filter.outputs.model }}
+      android: ${{ steps.filter.outputs.android }}
+      history-browser: ${{ steps.filter.outputs.history-browser }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Paths each filtered job reads
+        id: paths
+        run: |
+          set -euo pipefail
+          # A crate and every local crate it builds on, as filter lines.
+          crates() {
+            local todo=("$1") seen=" " c dep
+            while ((${#todo[@]})); do
+              c=${todo[0]}
+              todo=("${todo[@]:1}")
+              [[ $seen == *" $c "* ]] && continue
+              seen+="$c "
+              while read -r dep; do
+                todo+=("$dep")
+              done < <(sed -nE 's/.*path *= *"\.\.\/([a-z0-9_-]+)".*/\1/p' "core/$c/Cargo.toml")
+            done
+            for c in $seen; do printf "  - 'core/%s/**'\n" "$c"; done
+          }
+          common() {
+            echo "  - '.github/workflows/ci.yml'"
+            echo "  - '.github/actions/**'"
+          }
+          filters=$(
+            echo 'model:'
+            crates de1-model
+            echo "  - 'core/Cargo.toml'"
+            common
+            echo 'android:'
+            echo "  - 'android/**'"
+            echo "  - 'core/**'"
+            common
+            echo 'history-browser:'
+            echo "  - 'web/**'"
+            echo "  - '.nvmrc'"
+            echo "  - 'scripts/history-wasm-*'"
+            crates de1-history-wasm
+            echo "  - 'core/Cargo.toml'"
+            echo "  - 'core/Cargo.lock'"
+            common
+          )
+          printf '%s\n' "$filters"
+          {
+            echo 'filters<<FILTERS_EOF'
+            printf '%s\n' "$filters"
+            echo 'FILTERS_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Filter
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: ${{ steps.paths.outputs.filters }}
+
   # ─────────────────────────────────────────────────────────────────────
   # Rust core gates: fmt, clippy, tests, builtin-ID idempotency check.
   # ─────────────────────────────────────────────────────────────────────
@@ -198,7 +282,12 @@ jobs:
   model:
     name: model (de1-model)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule' || github.event.schedule == '30 3 * * *'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && (github.event_name != 'schedule' || github.event.schedule == '30 3 * * *')
+      && (needs.changes.result != 'success' || needs.changes.outputs.model == 'true')
     permissions:
       contents: read
       issues: write
@@ -729,8 +818,12 @@ jobs:
   history-browser:
     name: history browser (W0, Playwright)
     runs-on: ubuntu-26.04
-    needs: history-wasm
-    if: github.event_name != 'schedule'
+    needs: [history-wasm, changes]
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && needs.history-wasm.result == 'success'
+      && (needs.changes.result != 'success' || needs.changes.outputs.history-browser == 'true')
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -784,7 +877,11 @@ jobs:
   android:
     name: android (app)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.android == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
