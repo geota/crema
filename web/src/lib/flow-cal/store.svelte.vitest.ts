@@ -79,7 +79,8 @@ function fakeCore(views: FlowCalView[]): FlowCalCore & { calls: string[] } {
 		flowCalUndo: (id) => out(`undo:${id}`),
 		flowCalResolveAttention: (keep) => out(`resolve:${keep}`),
 		flowCalDismissSuggestion: (id) => out(`dismiss:${id}`),
-		flowCalTryAgain: () => out('tryAgain')
+		flowCalTryAgain: () => out('tryAgain'),
+		flowCalShotNote: async (id) => (id === 's1' ? { counted: true, position: 2 } : null)
 	};
 }
 
@@ -193,6 +194,12 @@ describe('FlowCalStore', () => {
 		await store.setFixed('a', 1.4);
 		await store.tryAgain();
 		expect(core.calls).toEqual([]);
+	});
+
+	it('looks up a shot note, null when there is none', async () => {
+		const store = bind(fakeCore([baseView()]));
+		expect(await store.shotNote('s1')).toEqual({ counted: true, position: 2 });
+		expect(await store.shotNote('nope')).toBeNull();
 	});
 
 	it('runs Try again and the attention choices', async () => {

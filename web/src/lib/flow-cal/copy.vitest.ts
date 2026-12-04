@@ -13,6 +13,7 @@ import {
 	flagLine,
 	historyLine,
 	keepLabel,
+	shotLineSuffix,
 	machineLine,
 	rejectionShort,
 	statusLine,
@@ -183,5 +184,36 @@ describe('history and attention', () => {
 		expect(keepLabel(2000, FlowCalMode.Default)).toBe('Keep ×2.00 as machine default');
 		expect(keepLabel(2000, FlowCalMode.Auto)).toBe('Keep ×2.00');
 		expect(keepLabel(2000, FlowCalMode.Fixed)).toBe('Keep ×2.00');
+	});
+});
+
+describe('the shot line (§9.6.6)', () => {
+	it('says how an Auto shot counted', () => {
+		expect(shotLineSuffix({ counted: true, position: 3 }, FlowCalMode.Auto, 'D-Flow / Q')).toBe(
+			' auto · Counted toward calibration (3 of 5)'
+		);
+		expect(
+			shotLineSuffix(
+				{ counted: true, position: 5, check: { median: 1.12, c: 1, value: 1.12, change: true } },
+				FlowCalMode.Auto,
+				'D-Flow / Q'
+			)
+		).toBe(' auto · 5th of 5. Set D-Flow / Q to ×1.12');
+		expect(
+			shotLineSuffix(
+				{ counted: true, position: 5, check: { median: 1.01, c: 1, value: 1.01, change: false } },
+				FlowCalMode.Auto,
+				'x'
+			)
+		).toBe(' auto · 5th of 5. No change needed.');
+		expect(shotLineSuffix({ counted: false, reason: FlowCalRejection.OffTarget }, FlowCalMode.Auto, 'x')).toBe(
+			' auto · Not counted: flow held back by the pressure limit'
+		);
+	});
+
+	it('says fixed, or nothing, otherwise', () => {
+		expect(shotLineSuffix(null, FlowCalMode.Fixed, 'x')).toBe(' fixed');
+		expect(shotLineSuffix({ counted: true, position: 2 }, FlowCalMode.Default, 'x')).toBe('');
+		expect(shotLineSuffix(null, null, 'x')).toBe('');
 	});
 });

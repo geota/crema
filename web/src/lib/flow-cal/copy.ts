@@ -13,7 +13,8 @@ import {
 	type FlowCalHistoryEntry,
 	type FlowCalProfileView,
 	type FlowCalStatus,
-	type FlowCalView
+	type FlowCalView,
+	type ShotNote
 } from '#lib/core/crema-core.js';
 
 /** Thousandths as `×1.12` (two decimals, as the spec writes them). */
@@ -290,4 +291,25 @@ export function keepLabel(reads: number, mode: FlowCalMode | null): string {
 	return mode === FlowCalMode.Default || mode == null
 		? `Keep ${times(reads)} as machine default`
 		: `Keep ${times(reads)}`;
+}
+
+/**
+ * §9.6.6: what the shot line adds after "Flow ×1.06": " auto · Counted
+ * toward calibration (3 of 5)", " auto · 5th of 5. Set ‹profile› to ×1.12",
+ * " auto · Not counted: ‹reason›", or " fixed". Only the profile's current
+ * mode is known, so a profile now in Auto describes its shots as Auto.
+ */
+export function shotLineSuffix(note: ShotNote | null, mode: FlowCalMode | null, name: string): string {
+	if (mode === FlowCalMode.Fixed) return ' fixed';
+	if (mode !== FlowCalMode.Auto || note == null) return '';
+	if (!note.counted) {
+		return note.reason ? ` auto · Not counted: ${rejectionCopy(note.reason).toLowerCase()}` : ' auto';
+	}
+	if (note.position === 5 && note.check) {
+		const v = Math.round(note.check.value * 1000);
+		return note.check.change
+			? ` auto · 5th of 5. Set ${name} to ${times(v)}`
+			: ' auto · 5th of 5. No change needed.';
+	}
+	return note.position != null ? ` auto · Counted toward calibration (${note.position} of 5)` : ' auto';
 }
