@@ -272,6 +272,9 @@ pub struct BlindBound {
     pub most_g: f32,
     /// `0.95 × dose + 6`.
     pub floor_g: f32,
+    /// The margin goes on top of `high_g`: a ledger's bound. The no-scale
+    /// default is already the top of the range and takes none.
+    pub margin: bool,
 }
 
 impl BlindBound {
@@ -282,7 +285,11 @@ impl BlindBound {
     #[must_use]
     pub fn leg_g(&self, target_g: f32) -> f32 {
         let high = target_g + self.high_g;
-        let with_margin = (high + BLIND_MARGIN_G).max(high / (1.0 - BLIND_MARGIN_SHARE));
+        let with_margin = if self.margin {
+            (high + BLIND_MARGIN_G).max(high / (1.0 - BLIND_MARGIN_SHARE))
+        } else {
+            high
+        };
         with_margin
             .max(target_g + self.most_g)
             .max(target_g + self.floor_g)
@@ -354,6 +361,25 @@ pub fn blind_bound(samples: &[RetentionSample], dose_g: f32) -> Option<BlindBoun
         high_g: kept + high,
         most_g: kept + residuals[last],
         floor_g: kept + BLIND_FLOOR_G,
+        margin: true,
+    })
+}
+
+/// What a no-scale shot's water leg takes with no ledger that can say
+/// (#753, #778): `0.95 × dose + `[`BASE_MAX_G`], the top of the range a
+/// machine keeps out of the cup, with no margin past it. Decenza's 6 g
+/// base, which the estimate shows, stopped a puck that keeps more early.
+#[must_use]
+pub fn no_scale_default_bound(dose_g: f32) -> Option<BlindBound> {
+    if !(dose_g.is_finite() && dose_g > 0.0) {
+        return None;
+    }
+    let kept = DECENZA_RETENTION.per_dose * dose_g;
+    Some(BlindBound {
+        high_g: kept + BASE_MAX_G,
+        most_g: kept + BASE_MAX_G,
+        floor_g: kept + BLIND_FLOOR_G,
+        margin: false,
     })
 }
 
@@ -746,5 +772,12 @@ mod tests {
         let leg = bound.leg_g(100.0);
         assert!((leg - 127.1 / 0.95).abs() < 1e-2, "{leg}");
         assert!((leg - 127.1 - 0.05 * leg).abs() < 1e-2);
+    }
+
+    #[test]
+    fn the_no_scale_default_keeps_the_top_of_the_range_out() {
+        let bound = no_scale_default_bound(18.0).expect("a default");
+        assert!((bound.leg_g(36.0) - (36.0 + 17.1 + BASE_MAX_G)).abs() < 1e-3);
+        assert_eq!(no_scale_default_bound(0.0), None);
     }
 }
