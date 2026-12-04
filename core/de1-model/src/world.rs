@@ -1028,10 +1028,15 @@ impl World {
         }
     }
 
-    /// The core's shot completed (or a reset ended it): a weigh held during
-    /// it applies now.
+    /// The core's shot completed: a weigh held during it applies now.
     fn release_held_weigh(&mut self) {
         self.core_shot_open = false;
+        self.release_held();
+    }
+
+    /// The shot a weigh was held for is over: it is the reading now, at the
+    /// place in the dose order it took when weighed.
+    fn release_held(&mut self) {
         if let Some((g, seq)) = self.weigh_held.take() {
             self.oracle_capture(g, seq);
         }
@@ -1184,7 +1189,13 @@ impl World {
     /// An espresso opened at `now`: the last one's end is decided first, as
     /// the core completes it at a new start.
     fn oracle_shot_opened(&mut self) {
+        // The shot before ends here (or is replaced): a weigh held for it is
+        // the reading before this one records its dose (#664).
+        let ended = self.oracle_shot.is_some();
         self.decide_oracle_shot(false);
+        if ended {
+            self.release_held();
+        }
         self.oracle_shot = Some(OracleShot {
             opened_at: self.now,
             flowed_at: None,
@@ -1533,9 +1544,9 @@ impl World {
                 }
                 self.dose_window.clear();
                 self.dose_episode = false;
-                // The cup kept a held weigh, which the new core makes the
-                // reading at once: no shot of its own is open.
-                self.release_held_weigh();
+                // The cup keeps a held weigh: the machine may still be pouring
+                // its shot. The new core has no shot open yet.
+                self.core_shot_open = false;
                 self.dose_last = None;
                 if let Some(w) = self.weighed.as_mut() {
                     w.claimed = false;
@@ -1564,8 +1575,9 @@ impl World {
                 // cup end is decided then); one still pouring never does.
                 let out = self.core.reset();
                 self.ingest(out, Who::Core);
-                // A weigh held for a shot the reset ended applies now (#664).
-                self.release_held_weigh();
+                // A held weigh stays held: the pour may go on (#664). The
+                // reset core has no shot open.
+                self.core_shot_open = false;
                 self.oracle_shot = None;
                 self.blur_pending = false;
                 self.reported = None;
@@ -1975,6 +1987,16 @@ impl World {
                 self.reported = None;
             }
             self.report_state();
+            // A weigh held for a shot that no core will complete (a reset or
+            // an attach mid-shot) applies once the core hears the machine out
+            // of Espresso with no shot of its own (#664).
+            if self.weigh_held.is_some()
+                && self.oracle_shot.is_none()
+                && !self.core_shot_open
+                && self.heard.is_some_and(|s| s != MachineState::Espresso)
+            {
+                self.release_held();
+            }
             if self.now.is_multiple_of(SAMPLE_MS)
                 && self.de1.sends_samples()
                 && self.now >= self.link.samples_muted_until

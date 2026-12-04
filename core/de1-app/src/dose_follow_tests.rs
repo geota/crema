@@ -744,16 +744,36 @@ fn a_dose_button_never_starts_a_shot() {
     assert!(out.commands.is_empty());
 }
 
+/// A DE1 reset mid-pour (#755 round 2): the pour goes on, so a weigh held
+/// during it stays held until the shot completes, not taken by the pour.
 #[test]
-fn a_de1_reset_mid_shot_applies_the_held_weigh() {
-    let mut core = with_dose_scale(&grams("a", 36.0));
-    core.on_notification(Source::De1State, &[4, 5], 1_000);
-    weigh(&mut core, 18.6, 2_000);
+fn a_de1_reset_mid_pour_keeps_the_held_weigh_for_after_the_pour() {
+    let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
+    weigh(&mut core, 18.0, 100);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    weigh(&mut core, 14.0, 3_000);
     assert_eq!(core.dose_follow().status, DoseFollowStatus::Held);
     let out = core.reset();
-    assert_eq!(follow_doses(&out), vec![18.6]);
-    assert_eq!(core.cup().dose_reading.map(|r| r.g), Some(18.6));
-    assert_eq!(core.dose_follow().status, DoseFollowStatus::Captured);
+    assert!(
+        follow_doses(&out).is_empty(),
+        "nothing released at the reset"
+    );
+    // The link comes back mid-pour: the shot runs on.
+    core.on_notification(Source::De1State, &[4, 5], 6_000);
+    assert_eq!(
+        core.effective_target_weight(),
+        Some(36.0),
+        "the 18 g pour's target"
+    );
+    assert_eq!(core.cup().held_reading.map(|h| h.g), Some(14.0));
+    // The shot ends: the held 14 g is the next shot's, unspent.
+    let out = core.on_notification(Source::De1State, &[2, 0], 20_000);
+    assert_eq!(follow_doses(&out), vec![14.0]);
+    assert_eq!(
+        core.cup().dose_reading.map(|r| (r.g, r.spent)),
+        Some((14.0, false))
+    );
+    assert_eq!(core.effective_target_weight(), Some(28.0));
 }
 
 // ---- The view, the window's edges, the device writes ---------------------
@@ -1227,7 +1247,7 @@ fn swap_refused_while_a_start_is_pending() {
 }
 
 /// Item 5: a weigh held when the app restarts mid-shot is persisted with the
-/// cup and is the next shot's, weighed.
+/// cup. A relaunch that finds the machine idle makes it the next shot's.
 #[test]
 fn a_held_weigh_survives_a_restart_mid_shot() {
     let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
@@ -1235,7 +1255,8 @@ fn a_held_weigh_survives_a_restart_mid_shot() {
     core.on_notification(Source::De1State, &[4, 5], 2_000);
     weigh(&mut core, 21.0, 3_000);
     let saved = core.cup_json();
-    // A new core, the shell seeding it with the persisted cup.
+    // A new core, the shell seeding it with the persisted cup; it finds the
+    // machine idle.
     let mut next = CremaCore::new_app_start(1);
     next.set_desired_profile(
         Some(&ratio("house", 18.0, 2.0)),
@@ -1243,11 +1264,48 @@ fn a_held_weigh_survives_a_restart_mid_shot() {
         ms(0),
     );
     next.load_cup_json(Some(&saved), ms(10));
+    assert_eq!(
+        next.cup().held_reading.map(|h| h.g),
+        Some(21.0),
+        "held through the load"
+    );
+    next.on_notification(Source::De1State, &[2, 0], 500);
     assert_eq!(next.cup().dose_reading.map(|r| r.g), Some(21.0));
     assert_eq!(next.cup().held_reading, None);
     assert_eq!(next.effective_target_weight(), Some(42.0));
     shot(&mut next, 1_000, 13_000);
     assert_eq!(provenance(&next).source, DoseSource::Scale);
+}
+
+/// A relaunch mid-pour (#755 round 2): the new core finds the machine still
+/// pouring, so the held weigh waits for that shot to end.
+#[test]
+fn a_relaunch_mid_pour_keeps_the_held_weigh_for_after_the_pour() {
+    let mut core = with_dose_scale(&ratio("house", 18.0, 2.0));
+    weigh(&mut core, 18.0, 100);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    weigh(&mut core, 14.0, 3_000);
+    let saved = core.cup_json();
+    let mut next = CremaCore::new_app_start(1);
+    next.set_desired_profile(
+        Some(&ratio("house", 18.0, 2.0)),
+        &CupChanges::default(),
+        ms(0),
+    );
+    next.load_cup_json(Some(&saved), ms(10));
+    next.on_notification(Source::De1State, &[4, 5], 4_000);
+    assert_eq!(
+        next.effective_target_weight(),
+        Some(36.0),
+        "the running pour keeps 18 g"
+    );
+    assert_eq!(next.cup().held_reading.map(|h| h.g), Some(14.0));
+    next.on_notification(Source::De1State, &[2, 0], 16_000);
+    assert_eq!(
+        next.cup().dose_reading.map(|r| (r.g, r.spent)),
+        Some((14.0, false))
+    );
+    assert_eq!(next.effective_target_weight(), Some(28.0));
 }
 
 /// Nit: the window runs with the dose scale gone, and after a relaunch by

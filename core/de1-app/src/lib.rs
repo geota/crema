@@ -4416,10 +4416,6 @@ impl CremaCore {
                 policy: self.start_policy(),
             });
         }
-        // A weigh held for a shot the reset ended unfinished (#664): that
-        // shot never completes, so the weigh applies now.
-        let now = self.clock;
-        self.dose_shot_completed(now, &mut out);
         self.gate_read_only(out)
     }
 
@@ -4671,6 +4667,12 @@ impl CremaCore {
             && self.post_shot_settle.is_none()
         {
             self.release_held_activation();
+            // And a dose weigh held for that shot (#664): after a reset or a
+            // relaunch mid-pour it waits here, not for the pour still
+            // running.
+            if self.shot_cup.is_none() {
+                self.dose_shot_completed(now, out);
+            }
         }
         self.begin_flow_on_unknown(now, out);
         let events = if split {

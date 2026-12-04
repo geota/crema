@@ -323,16 +323,9 @@ impl CremaCore {
         self.cup_reading_at = None;
         self.cup_normalized_away = None;
         let mut out = CoreOutput::default();
-        // A weigh held for a shot this core never saw end (a restart
-        // mid-shot, #664): that shot is over for this core, so it is the
-        // reading now.
-        if self.shot_cup.is_none()
-            && let Some(held) = self.cup.held_reading.take()
-        {
-            self.cup.dose_reading = Some(held);
-            self.cup_reading_at = Some(now);
-            out.events.push(Event::CupChanged);
-        }
+        // A weigh held for a shot (#664) stays held: the machine may still be
+        // pouring that shot. It applies at the next completion, or when the
+        // core first sees the machine out of Espresso with no shot.
         self.refresh_cup_targets(now, &mut out);
         out
     }
