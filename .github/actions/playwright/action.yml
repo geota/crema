@@ -1,0 +1,72 @@
+# Playwright's Chromium and WebKit with their system packages, cached (#766,
+# owner decision X16). `playwright install --with-deps` sometimes spent over
+# 30 minutes on a stalled Ubuntu mirror (#710, #714). Now:
+#   - the browser download (~/.cache/ms-playwright) is cached per Playwright
+#     version, so a hit downloads nothing;
+#   - the .deb files apt fetches for the browsers' system libraries are
+#     cached per runner image and Playwright version, so a hit installs from
+#     disk (only `apt-get update` reaches the mirror);
+#   - apt gives up on a stalled connection after 30 s and retries, and each
+#     attempt at the system packages is capped at 8 minutes, three attempts.
+# Needs `pnpm install` in web/ first (it reads the installed Playwright).
+name: Playwright browsers
+description: Install Playwright's Chromium and WebKit and their system packages, from cache when possible.
+runs:
+  using: composite
+  steps:
+    - name: Playwright version
+      id: version
+      shell: bash
+      working-directory: web
+      run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+    - name: Cache the browsers
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-browsers-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.version }}-chromium-webkit
+
+    - name: Cache the system packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/playwright-apt
+        # ImageOS/ImageVersion: a new runner image may ship other package
+        # versions, so its debs start a fresh cache.
+        key: playwright-apt-${{ env.ImageOS }}-${{ env.ImageVersion }}-${{ steps.version.outputs.version }}
+
+    - name: Install the system packages
+      shell: bash
+      working-directory: web
+      run: |
+        set -euo pipefail
+        archives="$HOME/.cache/playwright-apt"
+        mkdir -p "$archives/partial"
+        # apt-get (which Playwright runs) keeps its downloads in the cached
+        # folder, and never waits on a stalled mirror for long.
+        sudo tee /etc/apt/apt.conf.d/99-playwright-cache >/dev/null <<APT
+        Dir::Cache::Archives "$archives/";
+        APT::Keep-Downloaded-Packages "true";
+        Acquire::http::Timeout "30";
+        Acquire::https::Timeout "30";
+        Acquire::Retries "3";
+        APT
+        ok=0
+        for attempt in 1 2 3; do
+          # As root, so `timeout` can stop apt too, with this PATH for pnpm.
+          if sudo env "PATH=$PATH" timeout 480 pnpm exec playwright install-deps chromium webkit; then
+            ok=1
+            break
+          fi
+          echo "::warning::Playwright's system packages, attempt $attempt failed or timed out"
+          sudo dpkg --configure -a || true
+        done
+        # The cache is saved as the runner user; apt's partial folder is root's.
+        sudo rm -rf "$archives/partial" "$archives/lock"
+        sudo chown -R "$(id -u):$(id -g)" "$archives"
+        [ "$ok" = 1 ] || { echo "::error::Playwright's system packages failed to install"; exit 1; }
+
+    - name: Install the browsers
+      shell: bash
+      working-directory: web
+      # A no-op when the cached browsers match this Playwright.
+      run: pnpm exec playwright install chromium webkit

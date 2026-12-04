@@ -4,5 +4,7 @@
 disable = ["MD013"]
 
 [per-file-ignores]
+# A changelog fragment is bullets only: CHANGELOG.md gives it its heading.
+"changelog.d/*.md" = ["MD041"]
 # The README opens with a centred HTML header (icon, title, screenshots) before its first heading.
 "README.md" = ["MD033", "MD041"]
