@@ -6,7 +6,7 @@ use de1_domain::{
     BrewDefaults, BrewOverrides, ConnectSweepSettings, CremaProfile, FlowAlgorithm, FlowEstimator,
     StopReason,
 };
-use de1_protocol::{MachineState, ShotSample, ShotSettings, SubState};
+use de1_protocol::{MachineState, ShotSample, ShotSettings, SubState, requested_state};
 use std::time::Duration;
 
 use crate::invariants::{Invariant, Violation};
@@ -34,6 +34,15 @@ const WEIGHT_TOLERANCE_G: f32 = 6.0;
 const MODEL_READ: [u8; 20] = [
     0x04, 0x80, 0x00, 0x0C, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
+
+/// The DE1's `GhcInfo` (MMR `0x80381C`) read, answering `value`.
+fn ghc_read(value: u32) -> [u8; 20] {
+    let mut packet = [0u8; 20];
+    packet[0] = 0x04;
+    packet[1..4].copy_from_slice(&[0x80, 0x38, 0x1C]);
+    packet[4..8].copy_from_slice(&value.to_le_bytes());
+    packet
+}
 
 /// Something that happens to the world.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +197,9 @@ enum Who {
 #[derive(Debug)]
 pub struct World {
     core: CremaCore,
+    /// The `GhcInfo` word the machine answers on each link's identity read,
+    /// `None` for a read that never lands (#653's start policy).
+    ghc_info: Option<u32>,
     /// The machine.
     pub de1: SimDe1,
     /// The cup.
@@ -351,7 +363,8 @@ fn weight_is_tare(data: &[u8]) -> bool {
 }
 
 impl World {
-    /// A connected, idle session.
+    /// A connected, idle session on a machine without a GHC (`GhcInfo` 0:
+    /// the app may start flows).
     #[must_use]
     pub fn new(
         params: De1Params,
@@ -360,8 +373,30 @@ impl World {
         read_only: bool,
         pre_flush: bool,
     ) -> Self {
+        Self::new_with_ghc(
+            params,
+            headspace_ml,
+            lane_timeout_ms,
+            read_only,
+            pre_flush,
+            Some(0),
+        )
+    }
+
+    /// [`new`](Self::new) on a machine whose identity read answers `GhcInfo`
+    /// `ghc_info`, or never answers it (`None`).
+    #[must_use]
+    pub fn new_with_ghc(
+        params: De1Params,
+        headspace_ml: f32,
+        lane_timeout_ms: u64,
+        read_only: bool,
+        pre_flush: bool,
+        ghc_info: Option<u32>,
+    ) -> Self {
         let mut world = Self {
             core: CremaCore::new(),
+            ghc_info,
             de1: SimDe1::new(params),
             cup: SimCup::default(),
             headspace_ml,
@@ -448,6 +483,13 @@ impl World {
             .core
             .on_notification(Source::De1MmrRead, &MODEL_READ, self.now);
         self.ingest(out, Who::Core);
+        // The GHC word, as the shells read it with the identity.
+        if let Some(value) = self.ghc_info {
+            let out = self
+                .core
+                .on_notification(Source::De1MmrRead, &ghc_read(value), self.now);
+            self.ingest(out, Who::Core);
+        }
         self.report_state();
         let sweep = ConnectSweepSettings {
             steam_temp_c: self.steam_target_c,
@@ -1470,6 +1512,30 @@ impl World {
         }
         for event in &out.events {
             self.watch_event(event);
+        }
+        // #653: no flow start unless the core's policy lets the app start.
+        if !self.core.start_policy().app_may_start() {
+            for command in &out.commands {
+                if let Command::WriteCharacteristic {
+                    target: WriteTarget::De1RequestedState,
+                    data,
+                } = command
+                    && let Some(&byte) = data.first()
+                    && [
+                        MachineState::Espresso,
+                        MachineState::Steam,
+                        MachineState::HotWater,
+                        MachineState::HotWaterRinse,
+                    ]
+                    .iter()
+                    .any(|s| requested_state(*s) == byte)
+                {
+                    self.violate(
+                        Invariant::I23,
+                        format!("flow write {byte} under {:?}", self.core.start_policy()),
+                    );
+                }
+            }
         }
         for command in out.commands {
             self.watch_command(&command, who);

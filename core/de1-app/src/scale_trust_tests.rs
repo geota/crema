@@ -208,7 +208,7 @@ fn a_stale_scale_is_noticed_on_a_sample() {
 /// Require-scale counts a silent scale as none.
 #[test]
 fn require_scale_refuses_a_scale_that_isnt_reporting() {
-    let mut core = CremaCore::new_with_model(1);
+    let mut core = CremaCore::new_app_start(1);
     core.connect_scale("BOOKOO_SC", &[]);
     core.set_start_settings(false, true, false);
     core.on_notification(Source::De1State, &[2, 0], 1_000);
@@ -376,6 +376,8 @@ fn a_sleeping_hds_in_a_flowing_shot_reaches_the_dead_timeout() {
 #[test]
 fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
     let mut core = CremaCore::new();
+    // GhcInfo read: no re-read deadline in the wakes below.
+    core.set_ghc_info_for_test(Some(0));
     core.set_test_profile_yield(Some(36.0));
     core.on_notification(Source::De1State, &[2, 0], 10);
     core.on_notification(Source::De1State, &[4, 5], 200);

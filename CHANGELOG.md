@@ -63,6 +63,24 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
   does on Android, even if you disconnected it last time. Disconnect still
   holds for the rest of that session: nothing reconnects on its own until you
   tap Connect. Forget is how to stop the next launch reconnecting.
+- **New bags start the same way everywhere** — Beans › New, the web's Quick
+  add and Android's Add all start a bag at 250 g, tracked (so shots count it
+  down and an emptied bag asks to be archived), with the roast date left
+  blank. Quick add still makes the new bag the active one, now says so
+  ("Added and made active", with Undo back to the bag you had), and no longer
+  pins it to the favourites strip. Android and web.
+- **Machines that start only from the group head** — on a DE1 whose group
+  head controller is required (it ignores app starts by design), Brew no
+  longer offers Coffee, Steam, Water and Flush: it shows "Press **Espresso**
+  on the group head" (and Steam, Water, Flush) where Start was, pulsing when a
+  press will work and saying why not while the machine heats or sleeps. Crema
+  sends no start there, a scale button doesn't either, and the post-steam
+  purge is skipped. Until the machine's group head setting is read on
+  connect, Brew says "Checking the machine…" and Crema asks again until it
+  knows. Stop always works, and shots started at
+  the group head are followed as before. An app steam, hot water or flush the
+  machine doesn't begin within 5 s now says "Didn't start · press it on the
+  machine", with Try again. Android and web.
 - **Visualizer "Auto-sync" is gone from the web** — the switch under
   Settings › Visualizer › Sync turned nothing off: background pushes follow
   each list's sync direction, as on Android. Set a direction to Pull or Off to

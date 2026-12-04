@@ -177,6 +177,38 @@
 	color: rgba(var(--tint-rgb), 0.7);
 }
 
+/* ── Group-head prompt (#653) ─────────────────────────────────────────
+   On a machine that starts flows only from its group head, a resting chip
+   reads "Press **Steam** on the group head" and a tap sends nothing: no
+   hover lift, a plain cursor. It pulses only while a press would work
+   (`.is-live`); otherwise it is static and its sub-line says why not. */
+.mc-chip.is-prompt {
+	cursor: default;
+}
+.mc-chip-prompt {
+	font-size: 12.5px;
+	font-weight: 500;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+.mc-chip-prompt strong {
+	font-weight: 700;
+}
+.mc-chip.is-prompt.is-live {
+	animation: mc-press-pulse 1.8s ease-in-out infinite;
+}
+@keyframes mc-press-pulse {
+	0%,
+	100% {
+		box-shadow: 0 0 0 0 rgba(var(--tint-rgb), 0);
+	}
+	50% {
+		box-shadow: 0 0 0 4px rgba(var(--tint-rgb), 0.14);
+	}
+}
+
 /* ── Reduced motion (cohort review 07 #12) ───────────────────────────────
    One app-wide rule: with `prefers-reduced-motion: reduce`, transitions and
    animations collapse to an instant change. State still changes visibly

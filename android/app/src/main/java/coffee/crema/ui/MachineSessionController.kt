@@ -188,11 +188,15 @@ internal class MachineSessionController(
                     prev.machineStateName != c.state -> SystemClock.elapsedRealtime()
                     else -> prev.modeStartedAtMs
                 }
+                // #653: a flow began (the late entry, or one at the group
+                // head): a "Try again" now would bounce it through Idle.
+                val flowBegan = c.state.isAppStartedFlow() && prev.machineStateName != c.state
                 prev.copy(
                     machineState = "${c.state.string} / ${c.substate.string}",
                     machineStateName = c.state,
                     machineSubstate = c.substate.string,
                     modeStartedAtMs = started,
+                    flowRetryOffer = if (flowBegan) null else prev.flowRetryOffer,
                 )
             }
             // After the state: the mode's card leaves with it, so its timer
@@ -549,6 +553,24 @@ internal class MachineSessionController(
             // Records whether this shot came from Crema or from the
             // machine's GHC — the distinction that hid geota/crema#56.
             if (event.content.phase == StartPhase.Requested) shotStartedByApp = true
+        }
+        // #653: whether the app may start a flow (the Brew prompt reads it).
+        lane.on<Event.StartPolicyChanged> { event ->
+            updateUi { it.copy(startPolicy = event.content.policy) }
+            appendLog("Start policy: ${event.content.policy}")
+        }
+        // #653: the app's steam / water / flush never began — Try again.
+        lane.on<Event.FlowNotEntered> { event ->
+            appendLog("${event.content.state.string}: ${event.content.message}")
+            updateUi {
+                it.copy(
+                    flowRetryOffer = FlowRetryOffer(
+                        event.content.state,
+                        event.content.message,
+                        (it.flowRetryOffer?.seq ?: 0L) + 1,
+                    ),
+                )
+            }
         }
         lane.on<Event.ShotStartEnded> { event ->
             updateUi { it.copy(shotStarting = false) }

@@ -2,10 +2,11 @@ package coffee.crema.beans
 
 import android.content.Context
 import coffee.crema.core.Bean
-import coffee.crema.core.BeanOrigin
+import coffee.crema.core.BlankBeanInput
 import coffee.crema.core.Grinder
 import coffee.crema.core.Roaster
 import coffee.crema.core.beanTombstoneJson
+import coffee.crema.core.blankBeanJson
 import coffee.crema.core.duplicateBeanJson
 import coffee.crema.core.roasterTombstoneJson
 import coffee.crema.core.setBeanFrozenJson
@@ -80,42 +81,33 @@ class LibraryStore(private val context: Context, private val json: Json) {
     }
 }
 
-private val emptyMeta = JsonObject(emptyMap())
-
 /**
- * Mint a new bean row, filling the [Bean] type's many required fields with
- * sensible blanks. The shell owns id minting (`bean:<uuid>`) and the
- * created/updated stamps; further edits ride on `copy(...)`.
+ * A brand-new bag: the core's `blank_bean` (#621), the one web starts from
+ * too: 250 g, tracked, the roast date blank, not a favourite. The shell mints
+ * the id (`bean:<uuid>`) and passes the clock. [core] is the UniFFI
+ * `blankBeanJson` (injectable for JVM tests).
  */
+fun blankBean(
+    nowMs: Long,
+    id: String = "bean:" + UUID.randomUUID(),
+    core: (inputJson: String) -> String = ::blankBeanJson,
+): Bean = coreBeanJson.decodeFromString(
+    Bean.serializer(),
+    core(coreBeanJson.encodeToString(BlankBeanInput.serializer(), BlankBeanInput(id = id, nowMs = nowMs))),
+)
+
+/** A new bag ([blankBean]) with what the caller already knows about it. */
 fun newBean(
     name: String,
     roasterId: String?,
     roastLevel: Int?,
     roastedOn: String?,
     nowMs: Long,
-): Bean = Bean(
-    id = "bean:" + UUID.randomUUID(),
+): Bean = blankBean(nowMs).copy(
     name = name,
     roasterId = roasterId,
-    roastedOn = roastedOn,
     roastLevel = roastLevel?.toUByte(),
-    decaf = false,
-    origin = BeanOrigin(),
-    bagSize = 0f,
-    remaining = 0f,
-    qualityScore = "",
-    tastingNotes = "",
-    // UByte.MIN_VALUE (== 0), not 0.toUByte(): the literal conversion is a
-    // compile-time constant that trips a Kotlin const-eval back-end bug
-    // (ConstEvaluationLowering: "Unknown function: toUByte(kotlin.Int)").
-    rating = UByte.MIN_VALUE,
-    notes = "",
-    favourite = false,
-    grinder = "",
-    grinderSetting = "",
-    metadata = emptyMeta,
-    createdAt = nowMs,
-    updatedAt = nowMs,
+    roastedOn = roastedOn,
 )
 
 private val coreBeanJson = Json { ignoreUnknownKeys = true }
@@ -182,6 +174,8 @@ fun setBeanFrozen(
     Bean.serializer(),
     core(coreBeanJson.encodeToString(Bean.serializer(), bean), frozen, nowMs),
 )
+
+private val emptyMeta = JsonObject(emptyMap())
 
 /** Mint a new roaster-directory row. */
 fun newRoaster(name: String, nowMs: Long): Roaster = Roaster(

@@ -457,6 +457,18 @@ pub fn roaster_tombstone_json(
     de1_domain::roaster_tombstone_json(&roaster_json, now_unix_ms).map_err(CremaError::from)
 }
 
+/// The bag every new bag starts from (#621): a `BlankBeanInput` JSON (`id`,
+/// `nowMs`) in, a `Bean` JSON out; 250 g, tracked, no roast date, not a
+/// favourite. See [`de1_domain::blank_bean`].
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input, or one without `id` or `nowMs`.
+#[uniffi::export]
+pub fn blank_bean_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::blank_bean_json(&input_json).map_err(CremaError::from)
+}
+
 /// A new bag copied from a bean (`Bean` JSON in and out): `new_id`,
 /// "<name> (copy)", `now_unix_ms` stamps, and no Visualizer id,
 /// Beanconqueror id, photo ref, tombstone, archive or pin. See
@@ -1178,6 +1190,31 @@ pub fn auto_backup_due_json(input_json: String) -> Result<String, CremaError> {
 #[uniffi::export]
 pub fn holds_screen_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::holds_screen_json(&input_json).map_err(crema_err)
+}
+
+/// Whether the app may start a flow (#653): a `StartPolicyInput` JSON
+/// (`{"ghcInfo": n | null}`) in, a JSON `StartPolicy` out. See
+/// [`de1_domain::start_policy`]. The live policy is the core's
+/// (`CremaBridge::start_policy`, `Event::StartPolicyChanged`).
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn start_policy_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::start_policy_json(&input_json).map_err(crema_err)
+}
+
+/// What to show instead of Start on a group-head-only machine (#653): a
+/// `PressPromptInput` JSON (`{"state": "Steam", "machineState", "substate"}`)
+/// in, a JSON `PressPrompt`
+/// (or `null` for a state the app doesn't start) out. See
+/// [`de1_domain::press_prompt`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn press_prompt_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::press_prompt_json(&input_json).map_err(crema_err)
 }
 
 /// Whether the pending empty-bag prompt shows now (#620): a `BagPromptInput`
@@ -5410,6 +5447,14 @@ impl CremaBridge {
     /// A shot start is pending. See `CremaCore::shot_starting`.
     pub fn shot_starting(&self) -> bool {
         self.core().shot_starting()
+    }
+
+    /// Whether the app may start a flow now, as a JSON `StartPolicy`
+    /// (`"AppStart"`, `"GroupHeadOnly"`, `"Unknown"`; #653). See
+    /// `CremaCore::start_policy`; `Event::StartPolicyChanged` reports changes.
+    pub fn start_policy(&self) -> String {
+        serde_json::to_string(&self.core().start_policy())
+            .unwrap_or_else(|_| r#""Unknown""#.to_owned())
     }
 
     /// Latch the start settings: the pre-shot flush, require-scale and the

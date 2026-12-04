@@ -28,7 +28,8 @@ import {
 	setBeanFrozenJson as wasmSetBeanFrozenJson,
 	mergeBeanEditJson as wasmMergeBeanEditJson,
 	mergeRoasterEditJson as wasmMergeRoasterEditJson,
-	editedRemainingJson as wasmEditedRemainingJson
+	editedRemainingJson as wasmEditedRemainingJson,
+	blankBeanJson as wasmBlankBeanJson
 } from '#lib/wasm/de1_wasm.js';
 
 // ── Wire types (mirrored from de1_domain::bean) ─────────────────────────
@@ -186,49 +187,13 @@ export interface Bean {
 	updatedAt: number;
 }
 
-/** Build a brand-new bag with a freshly minted id and timestamp. */
-export function blankBean(id?: string): Bean {
-	const now = Date.now();
-	return {
-		id: id ?? mintBeanId(),
-		name: '',
-		roasterId: null,
-		roastedOn: null,
-		openedOn: null,
-		frozenOn: null,
-		defrostedOn: null,
-		roastLevel: null,
-		mix: null,
-		roastType: null,
-		decaf: false,
-		origin: blankOrigin(),
-		bagSize: 0,
-		remaining: 0,
-		qualityScore: '',
-		tastingNotes: '',
-		rating: 0,
-		placeOfPurchase: null,
-		url: null,
-		notes: '',
-		favourite: false,
-		linkedProfileId: null,
-		archivedAt: null,
-		deletedAt: null,
-		grinder: '',
-		grinderSetting: '',
-		// A new bag needs no migration: it starts with no saved grinds.
-		grinds: [],
-		tags: [],
-		visualizerId: null,
-		canonicalCoffeeBagId: null,
-		canonicalRoasterId: null,
-		beanconquerorId: null,
-		imageRef: null,
-		cost: null,
-		metadata: {},
-		createdAt: now,
-		updatedAt: now
-	};
+/**
+ * A brand-new bag: the core's `blank_bean` (#621), the one Android starts
+ * from too: 250 g, tracked, the roast date blank, not a favourite. This
+ * shell mints the id and passes the clock.
+ */
+export function blankBean(id: string = mintBeanId(), nowMs: number = Date.now()): Bean {
+	return JSON.parse(wasmBlankBeanJson(JSON.stringify({ id, nowMs }))) as Bean;
 }
 
 /**
@@ -550,6 +515,9 @@ export function migrateLegacyCurrentBean(raw: unknown): {
 	const roaster = roasterStr ? blankRoaster(roasterStr) : null;
 	const bean = blankBean();
 	bean.name = typeStr || roasterStr || 'Imported bean';
+	// An old setting, not a new bag: its size was never recorded.
+	bean.bagSize = 0;
+	bean.remaining = 0;
 	bean.roasterId = roaster?.id ?? null;
 	bean.roastedOn = roastedOn;
 	bean.roastLevel = roastLevel;

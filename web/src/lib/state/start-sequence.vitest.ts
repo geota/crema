@@ -12,6 +12,7 @@ import { MachineState } from '#lib/core/crema-core.js';
 /** The core's `StartEnd::NotEntered` sentence. */
 const NOT_STARTED_NOTICE = 'The machine didn’t start the shot — start it on the machine';
 import { toast } from '#lib/components/shared/toast.svelte.js';
+import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 
 // DE1 state bytes (de1_protocol::MachineState).
 const IDLE = 2;
@@ -102,6 +103,8 @@ async function harness(opts: {
 	model.set([0x80, 0x00, 0x0c], 1);
 	new DataView(model.buffer).setUint32(4, 1, true);
 	internals.applyCoreOutput(await core.onNotification('De1MmrRead', model, performance.now()));
+	// No GHC: the machine takes app starts (#653).
+	internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 	h.onState('ready');
 	await h.report(IDLE);
 	internals.applyCoreOutput((await core.setDesiredProfile(profile, {}, performance.now())).output);

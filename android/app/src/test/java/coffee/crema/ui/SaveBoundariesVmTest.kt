@@ -42,9 +42,15 @@ class SaveBoundariesVmTest {
 
     @After fun tearDown() = VmHarness.end(store)
 
+    /**
+     * A bag from before the grinder library (#488): its grind is the legacy
+     * `grinderSetting` and it has no grind rows yet (`grinds` null), so the
+     * library migration makes its row at start. A new blank bag (#621) starts
+     * with an empty grind list instead, which the migration leaves alone.
+     */
     private fun bag(id: String, grind: String? = "4", remaining: Float = 200f, linked: String? = null) =
         newBean(id, null, null, null, 0L).copy(
-            id = id, name = "Bag $id", grinderSetting = grind, remaining = remaining, bagSize = 250f,
+            id = id, name = "Bag $id", grinderSetting = grind, grinds = null, remaining = remaining, bagSize = 250f,
             linkedProfileId = linked, updatedAt = 1L,
         )
 
@@ -59,6 +65,7 @@ class SaveBoundariesVmTest {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.appStart(vm)
         return vm
     }
 

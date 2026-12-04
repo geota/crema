@@ -107,6 +107,7 @@ class RelayedVerbPrimaryDispatchTest {
         // What a test sets must not be overwritten by the startup load: the
         // library's load writes the active bean as well as the prefs' values.
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.appStart(vm)
         // An idle DE1 on this primary: the core refuses a start with no
         // machine state (F16).
         val bridge = MainViewModel::class.java.declaredFields

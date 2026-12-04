@@ -1054,6 +1054,14 @@ export interface BeanSyncScope {
 	pushRoasters: boolean;
 }
 
+/** [`blank_bean`]'s input. Both fields are required. */
+export interface BlankBeanInput {
+	/** The shell-minted id (`bean:<uuid>`). */
+	id: string;
+	/** Now, unix ms: `createdAt` and `updatedAt`. */
+	nowMs: number;
+}
+
 /** A stepper's range: `chips` lie inside `[min, max]`. */
 export interface StepRange {
 	/** Lowest value. */
@@ -3352,6 +3360,30 @@ export type Event =
 	end: StartEnd;
 	/** The sentence to tell the user, when there is one. */
 	message?: string;
+}}
+	/**
+	 * The app's steam, hot water or flush request went out, and the machine
+	 * didn't report that flow within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT)
+	 * (it may only start flows from its group head, or the request was
+	 * lost). A shell shows `message` with a Try again. Espresso reports this
+	 * as [`StartEnd::NotEntered`](crate::StartEnd::NotEntered) instead.
+	 */
+	| { type: "FlowNotEntered", content: {
+	/** The flow that was requested. */
+	state: MachineState;
+	/** The sentence to show. */
+	message: string;
+}}
+	/**
+	 * Whether the app may start a flow changed: the DE1's `GhcInfo` read
+	 * landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
+	 * The shells draw the press prompt in place of Start unless it is
+	 * [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart). Never
+	 * emitted by a read-only mirror.
+	 */
+	| { type: "StartPolicyChanged", content: {
+	/** The policy now. */
+	policy: StartPolicy;
 }}
 	/**
 	 * A non-blocking notice for an accepted start (no scale for a shot that
@@ -5856,6 +5888,130 @@ export interface PreinfusionDial {
 	adjustable: boolean;
 }
 
+/**
+ * What the app shows instead of Start on a machine that starts `state` only
+ * from its group head: the button to press, the sentence, and whether a
+ * press would work now.
+ */
+export interface PressPrompt {
+	/**
+	 * The group-head button's name, as printed on the machine: "Espresso",
+	 * "Steam", "Water" or "Flush". A shell may set it in bold.
+	 */
+	button: string;
+	/** The whole sentence: "Press Espresso on the group head". */
+	message: string;
+	/**
+	 * A press would work now (the machine reports Idle and ready): the
+	 * prompt pulses. Otherwise it is static and shows [`Self::reason`].
+	 */
+	live: boolean;
+	/** Why a press won't work yet ("Heating", "Asleep", …), when not `live`. */
+	reason?: string;
+}
+
+/** Whether the app may start a flow (espresso, steam, hot water, flush). */
+export enum StartPolicy {
+	/** The app may start flows. */
+	AppStart = "AppStart",
+	/**
+	 * The machine starts flows only from its group head: the app shows the
+	 * press prompt and sends no start.
+	 */
+	GroupHeadOnly = "GroupHeadOnly",
+	/** `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`. */
+	Unknown = "Unknown",
+}
+
+/**
+ * DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
+ * `0..=20` are operational substates, `200..=217` are error codes.
+ */
+export enum SubState {
+	Ready = "Ready",
+	Heating = "Heating",
+	FinalHeating = "FinalHeating",
+	Stabilising = "Stabilising",
+	Preinfusion = "Preinfusion",
+	Pouring = "Pouring",
+	Ending = "Ending",
+	Steaming = "Steaming",
+	DescaleInit = "DescaleInit",
+	DescaleFillGroup = "DescaleFillGroup",
+	DescaleReturn = "DescaleReturn",
+	DescaleGroup = "DescaleGroup",
+	DescaleSteam = "DescaleSteam",
+	CleanInit = "CleanInit",
+	CleanFillGroup = "CleanFillGroup",
+	CleanSoak = "CleanSoak",
+	CleanGroup = "CleanGroup",
+	/**
+	 * The refill kit gave up on a refill (de1app's "Have we given up on a
+	 * refill?"): the tank still needs water. Not the `Refill` machine
+	 * state, which shares the value `0x11`. Earlier builds called this
+	 * `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
+	 */
+	RefillStopped = "RefillStopped",
+	PausedSteam = "PausedSteam",
+	UserNotPresent = "UserNotPresent",
+	Puffing = "Puffing",
+	/** Died with a NaN. */
+	ErrorNaN = "ErrorNaN",
+	/** Died with an infinity. */
+	ErrorInf = "ErrorInf",
+	/** Generic firmware error. */
+	ErrorGeneric = "ErrorGeneric",
+	/** Accelerometer not responding or unlocked. */
+	ErrorAcc = "ErrorAcc",
+	/** Temperature sensor error. */
+	ErrorTSensor = "ErrorTSensor",
+	/** Pressure sensor error. */
+	ErrorPSensor = "ErrorPSensor",
+	/** Water-level sensor error. */
+	ErrorWLevel = "ErrorWLevel",
+	/** DIP switches forced an error state. */
+	ErrorDip = "ErrorDip",
+	/** An assertion failed. */
+	ErrorAssertion = "ErrorAssertion",
+	/** An unsafe value was assigned. */
+	ErrorUnsafe = "ErrorUnsafe",
+	/** An invalid parameter was supplied. */
+	ErrorInvalidParm = "ErrorInvalidParm",
+	/** External flash access error. */
+	ErrorFlash = "ErrorFlash",
+	/** Out of memory. */
+	ErrorOom = "ErrorOom",
+	/** A realtime deadline was missed. */
+	ErrorDeadline = "ErrorDeadline",
+	/** Current out of bounds (too high). */
+	ErrorHiCurrent = "ErrorHiCurrent",
+	/** Not enough current. */
+	ErrorLoCurrent = "ErrorLoCurrent",
+	/** Boot pressure test failed (no water?). */
+	ErrorBootFill = "ErrorBootFill",
+	/** Front power switch is off. */
+	ErrorNoAc = "ErrorNoAc",
+	/**
+	 * A byte this build doesn't know, from [`StateInfo::parse`]. The
+	 * discriminant is outside the firmware's ranges and is never a decoded
+	 * value: [`TryFrom`] still rejects unknown bytes for strict callers. It
+	 * sits below `200` so it never reads as an error.
+	 */
+	Unknown = "Unknown",
+}
+
+/** [`press_prompt`]'s input. */
+export interface PressPromptInput {
+	/** The flow the app would start. */
+	state: MachineState;
+	/** The start policy the shell shows (`StartPolicyChanged`). */
+	policy: StartPolicy;
+	/** The machine's state, `null` before it first reports. */
+	machineState?: MachineState;
+	/** The machine's substate, `null` before it first reports. */
+	substate?: SubState;
+}
+
 /** One filter chip. */
 export interface ProfileChip {
 	/** The status (`all` / `pinned` / `hidden`) or the facet id. */
@@ -7933,6 +8089,12 @@ export interface StartNoticeLine {
 	message: string;
 }
 
+/** [`start_policy`]'s input: the raw `GhcInfo` word, `null` before it is read. */
+export interface StartPolicyInput {
+	/** The raw MMR `GhcInfo` word, or `None` before the read lands. */
+	ghcInfo?: number;
+}
+
 /** Why [`CremaCore::start_shot`] refused a start. */
 export type StartRefusal = 
 	/** A start is already pending. */
@@ -7954,7 +8116,15 @@ export type StartRefusal =
 	/** A firmware flash holds the link. */
 	| { kind: "FirmwareLocked", details?: undefined }
 	/** The machine has not reported its state (not connected yet). */
-	| { kind: "NotConnected", details?: undefined };
+	| { kind: "NotConnected", details?: undefined }
+	/**
+	 * The machine starts shots only from its group head, or its `GhcInfo`
+	 * hasn't been read yet (#653): the user presses Espresso there.
+	 */
+	| { kind: "PressOnGroupHead", details: {
+	/** The policy that refused it: never `AppStart`. */
+	policy: StartPolicy;
+}};
 
 /**
  * What [`CremaCore::start_shot`] returns: whether the start was accepted, why
@@ -8371,7 +8541,11 @@ export type ButtonRefusal =
 	| { kind: "FirmwareUpdate", details?: undefined }
 	/** Start: a maintenance cycle is running. */
 	| { kind: "Maintenance", details?: undefined }
-	/** Start: the machine only starts shots from its group head controller. */
+	/**
+	 * Start: the app's start policy isn't `AppStart` — the machine starts
+	 * shots only from its group head controller, or its `GhcInfo` hasn't
+	 * been read yet (#653).
+	 */
 	| { kind: "GhcRequired", details?: undefined }
 	/** Start: no profile is selected. */
 	| { kind: "NoProfile", details?: undefined }
@@ -8827,7 +9001,17 @@ export type MachineRequestRefusal =
 	state: MachineState;
 }}
 	/** No machine state has been reported yet (fail closed). */
-	| { kind: "MachineStateUnknown", details?: undefined };
+	| { kind: "MachineStateUnknown", details?: undefined }
+	/**
+	 * A flow start (espresso, steam, hot water, flush) on a machine that
+	 * starts flows only from its group head, or whose `GhcInfo` hasn't been
+	 * read yet ([`de1_domain::start_policy`]). The user presses the group
+	 * head's button instead ([`de1_domain::press_prompt`]).
+	 */
+	| { kind: "PressOnGroupHead", details: {
+	/** The policy that refused it: never `AppStart`. */
+	policy: StartPolicy;
+}};
 
 /** An edit to the maintenance state that both shells make the same way. */
 export type MaintenanceAction = 
@@ -9626,83 +9810,6 @@ export enum StopReason {
 	 * `stop_by_scale_button`; the shells show it on the live Last shot card.
 	 */
 	ScaleButton = "ScaleButton",
-}
-
-/**
- * DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
- * `0..=20` are operational substates, `200..=217` are error codes.
- */
-export enum SubState {
-	Ready = "Ready",
-	Heating = "Heating",
-	FinalHeating = "FinalHeating",
-	Stabilising = "Stabilising",
-	Preinfusion = "Preinfusion",
-	Pouring = "Pouring",
-	Ending = "Ending",
-	Steaming = "Steaming",
-	DescaleInit = "DescaleInit",
-	DescaleFillGroup = "DescaleFillGroup",
-	DescaleReturn = "DescaleReturn",
-	DescaleGroup = "DescaleGroup",
-	DescaleSteam = "DescaleSteam",
-	CleanInit = "CleanInit",
-	CleanFillGroup = "CleanFillGroup",
-	CleanSoak = "CleanSoak",
-	CleanGroup = "CleanGroup",
-	/**
-	 * The refill kit gave up on a refill (de1app's "Have we given up on a
-	 * refill?"): the tank still needs water. Not the `Refill` machine
-	 * state, which shares the value `0x11`. Earlier builds called this
-	 * `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
-	 */
-	RefillStopped = "RefillStopped",
-	PausedSteam = "PausedSteam",
-	UserNotPresent = "UserNotPresent",
-	Puffing = "Puffing",
-	/** Died with a NaN. */
-	ErrorNaN = "ErrorNaN",
-	/** Died with an infinity. */
-	ErrorInf = "ErrorInf",
-	/** Generic firmware error. */
-	ErrorGeneric = "ErrorGeneric",
-	/** Accelerometer not responding or unlocked. */
-	ErrorAcc = "ErrorAcc",
-	/** Temperature sensor error. */
-	ErrorTSensor = "ErrorTSensor",
-	/** Pressure sensor error. */
-	ErrorPSensor = "ErrorPSensor",
-	/** Water-level sensor error. */
-	ErrorWLevel = "ErrorWLevel",
-	/** DIP switches forced an error state. */
-	ErrorDip = "ErrorDip",
-	/** An assertion failed. */
-	ErrorAssertion = "ErrorAssertion",
-	/** An unsafe value was assigned. */
-	ErrorUnsafe = "ErrorUnsafe",
-	/** An invalid parameter was supplied. */
-	ErrorInvalidParm = "ErrorInvalidParm",
-	/** External flash access error. */
-	ErrorFlash = "ErrorFlash",
-	/** Out of memory. */
-	ErrorOom = "ErrorOom",
-	/** A realtime deadline was missed. */
-	ErrorDeadline = "ErrorDeadline",
-	/** Current out of bounds (too high). */
-	ErrorHiCurrent = "ErrorHiCurrent",
-	/** Not enough current. */
-	ErrorLoCurrent = "ErrorLoCurrent",
-	/** Boot pressure test failed (no water?). */
-	ErrorBootFill = "ErrorBootFill",
-	/** Front power switch is off. */
-	ErrorNoAc = "ErrorNoAc",
-	/**
-	 * A byte this build doesn't know, from [`StateInfo::parse`]. The
-	 * discriminant is outside the firmware's ranges and is never a decoded
-	 * value: [`TryFrom`] still rejects unknown bytes for strict callers. It
-	 * sits below `200` so it never reads as an error.
-	 */
-	Unknown = "Unknown",
 }
 
 /** What a failed cloud call means. */
