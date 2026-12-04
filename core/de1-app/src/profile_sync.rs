@@ -48,7 +48,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{BrewOverrides, CremaProfile};
+use de1_domain::{CremaProfile, CupChanges};
 use de1_protocol::{MachineState, StateInfo};
 use typeshare::typeshare;
 
@@ -103,13 +103,13 @@ pub struct ProfileSyncOutput {
 /// The targets a running shot holds to while the desired profile has moved
 /// to another id: its profile and Quick Controls (`None` = it ran with none).
 #[derive(Debug, Clone)]
-pub(crate) struct TargetHold(Option<(CremaProfile, BrewOverrides)>);
+pub(crate) struct TargetHold(Option<(CremaProfile, CupChanges)>);
 
 /// The profile the shell wants on the DE1.
 #[derive(Debug, Clone)]
 struct Desired {
     profile: CremaProfile,
-    qc: BrewOverrides,
+    qc: CupChanges,
     fingerprint: String,
 }
 
@@ -157,7 +157,7 @@ impl ProfileSync {
 
     /// The desired library profile and its overrides, when this connection
     /// pushed it and the DE1 still holds it — what a shot starting now runs.
-    pub(crate) fn held_profile(&self) -> Option<(&CremaProfile, &BrewOverrides)> {
+    pub(crate) fn held_profile(&self) -> Option<(&CremaProfile, &CupChanges)> {
         let desired = self.desired.as_ref()?;
         (self.last_pushed.as_deref() == Some(desired.fingerprint.as_str()))
             .then_some((&desired.profile, &desired.qc))
@@ -165,7 +165,7 @@ impl ProfileSync {
 
     /// The desired library profile and its overrides, if any: what the stop
     /// targets derive from (`DESIGN.md` §3.10).
-    pub(crate) fn desired_profile(&self) -> Option<(&CremaProfile, &BrewOverrides)> {
+    pub(crate) fn desired_profile(&self) -> Option<(&CremaProfile, &CupChanges)> {
         self.desired.as_ref().map(|d| (&d.profile, &d.qc))
     }
 
@@ -322,7 +322,7 @@ impl CremaCore {
     pub fn set_desired_profile(
         &mut self,
         profile: Option<&CremaProfile>,
-        qc: &BrewOverrides,
+        qc: &CupChanges,
         now: Duration,
     ) -> CoreOutput {
         self.set_desired_profile_settling(profile, qc, now, true)
@@ -334,7 +334,7 @@ impl CremaCore {
     pub(crate) fn set_desired_profile_settled(
         &mut self,
         profile: Option<&CremaProfile>,
-        qc: &BrewOverrides,
+        qc: &CupChanges,
         now: Duration,
     ) -> CoreOutput {
         self.set_desired_profile_settling(profile, qc, now, false)
@@ -345,7 +345,7 @@ impl CremaCore {
     pub(crate) fn set_desired_profile_settling(
         &mut self,
         profile: Option<&CremaProfile>,
-        qc: &BrewOverrides,
+        qc: &CupChanges,
         now: Duration,
         settle: bool,
     ) -> CoreOutput {
@@ -373,10 +373,10 @@ impl CremaCore {
     pub(crate) fn adopt_desired_profile(
         &mut self,
         profile: Option<&CremaProfile>,
-        qc: &BrewOverrides,
+        qc: &CupChanges,
     ) {
         let desired = profile.map(|p| {
-            let qc = de1_domain::normalize_brew_overrides(p, qc);
+            let qc = de1_domain::normalize_cup_changes(p, qc);
             Desired {
                 fingerprint: de1_domain::effective_profile_fingerprint(p, &qc).unwrap_or_default(),
                 profile: p.clone(),
@@ -415,7 +415,7 @@ impl CremaCore {
 
     /// The profile the stop targets come from: the one a running shot holds
     /// to, else the desired profile.
-    pub(crate) fn target_source(&self) -> Option<(&CremaProfile, &BrewOverrides)> {
+    pub(crate) fn target_source(&self) -> Option<(&CremaProfile, &CupChanges)> {
         match &self.target_hold {
             Some(hold) => hold.0.as_ref().map(|(p, qc)| (p, qc)),
             None => self.profile_sync.desired_profile(),
@@ -441,7 +441,7 @@ impl CremaCore {
 
     /// The JSON face of [`set_desired_profile`](Self::set_desired_profile)
     /// both bridges export: a library `CremaProfile` JSON (`None` = no active
-    /// profile) and an optional `BrewOverrides` JSON. A malformed payload
+    /// profile) and an optional `CupChanges` JSON. A malformed payload
     /// comes back as one [`Event::DecodeError`] and changes nothing.
     pub fn set_desired_profile_json(
         &mut self,
@@ -454,7 +454,7 @@ impl CremaCore {
             .transpose()
             .map_err(|e| format!("profile JSON parse failed: {e}"))
             .and_then(|p| {
-                de1_domain::parse_brew_overrides(qc_json)
+                de1_domain::parse_cup_changes(qc_json)
                     .map(|qc| (p, qc))
                     .map_err(|e| format!("overrides JSON parse failed: {e}"))
             });
@@ -642,7 +642,7 @@ impl CremaCore {
 impl CremaCore {
     pub(crate) fn edit_test_desired(
         &mut self,
-        edit: impl FnOnce(&mut CremaProfile, &mut BrewOverrides),
+        edit: impl FnOnce(&mut CremaProfile, &mut CupChanges),
     ) {
         let (mut profile, mut qc) = self.profile_sync.desired.as_ref().map_or_else(
             || {
@@ -653,7 +653,7 @@ impl CremaCore {
                     max_total_volume_ml: 0,
                     ..blank
                 };
-                (profile, BrewOverrides::default())
+                (profile, CupChanges::default())
             },
             |d| (d.profile.clone(), d.qc),
         );
@@ -693,7 +693,7 @@ mod tests {
         let profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
         Desired {
             profile,
-            qc: BrewOverrides::default(),
+            qc: CupChanges::default(),
             fingerprint: fp.to_owned(),
         }
     }
@@ -728,7 +728,7 @@ mod tests {
         let profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
         let _ = core.set_desired_profile_settled(
             Some(&profile),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::ZERO,
         );
         let _ = core.connect_sweep(&de1_domain::ConnectSweepSettings::default(), 10);

@@ -1,12 +1,12 @@
 package coffee.crema.ui
 
-import coffee.crema.core.BrewOverrides
+import coffee.crema.core.CupChanges
 import coffee.crema.core.BrewTempRange
 import coffee.crema.core.PreinfusionDial
 import kotlinx.serialization.json.Json
 
 /**
- * The Quick-Controls override as the core's `BrewOverrides` JSON
+ * The Quick-Controls override as the core's `CupChanges` JSON
  * (`{dose, yield, brewTemp, preinf}`): the absolute values the core applies to
  * the active profile — brew temp shifts every step, pre-infusion rescales the
  * leading pre-infusion segments, dose / yield replace — and clamps
@@ -15,8 +15,8 @@ import kotlinx.serialization.json.Json
  */
 internal fun BrewParams?.overridesJson(json: Json): String? = this?.let {
     json.encodeToString(
-        BrewOverrides.serializer(),
-        BrewOverrides(
+        CupChanges.serializer(),
+        CupChanges(
             dose = it.dose.toFloat(),
             yield = it.yieldOut.toFloat(),
             brewTemp = it.brewTemp.toFloat(),
@@ -33,7 +33,7 @@ internal fun BrewParams?.overridesJson(json: Json): String? = this?.let {
  * the profile's own dropped. Nothing left → `null` (the profile's recipe
  * applies; the Reset state). No active profile → [params] unchanged.
  *
- * [normalize] is the core's `normalizeBrewOverrides(profileJson, qcJson)` and
+ * [normalize] is the core's `normalizeCupChanges(profileJson, qcJson)` and
  * [range] its `brewTempRange(profileJson)`; injected so this stays pure.
  */
 internal fun normalizedBrewParams(
@@ -45,7 +45,7 @@ internal fun normalizedBrewParams(
 ): BrewParams? {
     if (params == null || activeCremaJson == null) return params
     return runCatching {
-        val qc = json.decodeFromString(BrewOverrides.serializer(), normalize(activeCremaJson, params.overridesJson(json)))
+        val qc = json.decodeFromString(CupChanges.serializer(), normalize(activeCremaJson, params.overridesJson(json)))
         if (qc.dose == null && qc.yield == null && qc.brewTemp == null && qc.preinf == null) return null
         val anchor = json.decodeFromString(BrewTempRange.serializer(), range(activeCremaJson)).anchor
         BrewParams(

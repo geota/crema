@@ -523,7 +523,7 @@ mod tests {
         let profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
         let _ = core.set_desired_profile_settled(
             Some(&profile),
-            &de1_domain::BrewOverrides::default(),
+            &de1_domain::CupChanges::default(),
             std::time::Duration::ZERO,
         );
         let out = core.connect_sweep(&snapshot(), 100);
@@ -562,7 +562,7 @@ mod tests {
         let profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
         let _ = core.set_desired_profile_settled(
             Some(&profile),
-            &de1_domain::BrewOverrides::default(),
+            &de1_domain::CupChanges::default(),
             std::time::Duration::ZERO,
         );
         let out = core.reapply_machine_settings(&snapshot(), 100);

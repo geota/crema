@@ -341,11 +341,11 @@ pub use dial_in::{
     dial_in_from_shot_json,
 };
 pub use effective_profile::{
-    BrewOverrides, BrewTempRange, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
+    BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
     brew_temp_anchor, brew_temp_range, brew_temp_range_json, effective_crema_profile,
     effective_crema_profile_json, effective_profile_fingerprint,
-    effective_profile_fingerprint_json, normalize_brew_overrides, normalize_brew_overrides_json,
-    parse_brew_overrides, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
+    effective_profile_fingerprint_json, normalize_cup_changes, normalize_cup_changes_json,
+    parse_cup_changes, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
     preinfusion_seconds_json, resolved_yield_g, set_ratio_override, set_yield_override,
     with_derived_brew_temp, with_derived_brew_temp_json,
 };

@@ -1,6 +1,6 @@
 package coffee.crema.ui
 
-import coffee.crema.core.BrewOverrides
+import coffee.crema.core.CupChanges
 import coffee.crema.core.DialInContext
 import coffee.crema.core.DialInPlan
 import coffee.crema.core.DialInShot
@@ -29,7 +29,7 @@ class DialInPlanTest {
         override fun activateGrinder(id: String) { calls += "grinder $id" }
         override fun loadProfile(id: String) { calls += "profile $id" }
         override fun setGrind(grind: String) { calls += "grind $grind" }
-        override fun adjustBrew(overrides: BrewOverrides, profileId: String?) { calls += "brew $overrides" }
+        override fun adjustBrew(overrides: CupChanges, profileId: String?) { calls += "brew $overrides" }
         override fun notify(message: String) { calls += "notify $message" }
     }
 
@@ -54,7 +54,7 @@ class DialInPlanTest {
                     plan.grinderId?.let { add("grinder $it") }
                     plan.profileId?.let { add("profile $it") }
                     plan.grind?.let { add("grind $it") }
-                    if (plan.overrides != BrewOverrides()) add("brew ${plan.overrides}")
+                    if (plan.overrides != CupChanges()) add("brew ${plan.overrides}")
                 }
                 add("notify ${plan.message}")
             }

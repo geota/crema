@@ -216,14 +216,14 @@ fn require_scale_refuses_a_scale_that_isnt_reporting() {
     p.yield_out = 36.0;
     let r = core.start_shot(
         &p,
-        &de1_domain::BrewOverrides::default(),
+        &de1_domain::CupChanges::default(),
         std::time::Duration::from_millis(2_000),
     );
     assert_eq!(r.refusal, Some(StartRefusal::ScaleRequired));
     core.on_notification(Source::ScaleWeight, &bookoo(0.0), 2_100);
     let r = core.start_shot(
         &p,
-        &de1_domain::BrewOverrides::default(),
+        &de1_domain::CupChanges::default(),
         std::time::Duration::from_millis(2_200),
     );
     assert!(r.accepted);

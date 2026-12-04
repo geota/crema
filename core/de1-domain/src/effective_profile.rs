@@ -1,5 +1,5 @@
 //! The **effective** profile: a library [`CremaProfile`] with the user's
-//! per-shot Quick Controls overrides ([`BrewOverrides`]) applied — the one
+//! per-shot Quick Controls overrides ([`CupChanges`]) applied — the one
 //! profile a shell may upload to the DE1, and the one its fingerprint hashes.
 //!
 //! The overrides never edit the saved profile (Decenza keeps its temperature
@@ -25,7 +25,7 @@
 //!   nothing to rescale, so the override is dropped.
 //! - **Dose / yield** replace the profile's own values.
 //!
-//! [`normalize_brew_overrides`] is the override lifecycle: it clamps the brew
+//! [`normalize_cup_changes`] is the override lifecycle: it clamps the brew
 //! temperature and drops every value that equals the profile's own (an override
 //! dialled back to the anchor is no override). Both shells store only the
 //! normalized overrides, so "dialled back to the profile" and "never touched"
@@ -58,7 +58,7 @@ pub const PREINFUSION_DIAL_MAX_S: f32 = 30.0;
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct BrewOverrides {
+pub struct CupChanges {
     /// Dose, grams.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dose: Option<f32>,
@@ -76,12 +76,12 @@ pub struct BrewOverrides {
     /// Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
     /// so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
     /// one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
-    /// and a JSON with both keeps the yield ([`normalize_brew_overrides`]).
+    /// and a JSON with both keeps the yield ([`normalize_cup_changes`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ratio: Option<f32>,
 }
 
-impl BrewOverrides {
+impl CupChanges {
     /// `true` when no field is set — the profile runs as saved.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -105,8 +105,8 @@ impl BrewOverrides {
 /// `qc` with the yield override set to `g` grams (`None` clears it), and the
 /// ratio override cleared: one yield target at a time.
 #[must_use]
-pub fn set_yield_override(qc: &BrewOverrides, g: Option<f32>) -> BrewOverrides {
-    BrewOverrides {
+pub fn set_yield_override(qc: &CupChanges, g: Option<f32>) -> CupChanges {
+    CupChanges {
         yield_g: g,
         ratio: None,
         ..*qc
@@ -116,8 +116,8 @@ pub fn set_yield_override(qc: &BrewOverrides, g: Option<f32>) -> BrewOverrides {
 /// `qc` with the ratio override set to `x` (1:x; `None` clears it), and the
 /// yield override cleared: one yield target at a time.
 #[must_use]
-pub fn set_ratio_override(qc: &BrewOverrides, x: Option<f32>) -> BrewOverrides {
-    BrewOverrides {
+pub fn set_ratio_override(qc: &CupChanges, x: Option<f32>) -> CupChanges {
+    CupChanges {
         ratio: x,
         yield_g: None,
         ..*qc
@@ -130,7 +130,7 @@ pub fn set_ratio_override(qc: &BrewOverrides, x: Option<f32>) -> BrewOverrides {
 /// ([`resolve_yield_g`]). `dose_lock` replaces the dose (a running shot's,
 /// frozen at its start).
 #[must_use]
-pub fn resolved_yield_g(profile: &CremaProfile, qc: &BrewOverrides, dose_lock: Option<f32>) -> f32 {
+pub fn resolved_yield_g(profile: &CremaProfile, qc: &CupChanges, dose_lock: Option<f32>) -> f32 {
     let target = qc
         .yield_target()
         .unwrap_or_else(|| profile.own_yield_target());
@@ -285,7 +285,7 @@ fn same(a: f32, b: f32) -> bool {
 /// every value equal to the profile's own (an override dialled back to the
 /// anchor is cleared). The result is what a shell stores and passes on.
 #[must_use]
-pub fn normalize_brew_overrides(profile: &CremaProfile, qc: &BrewOverrides) -> BrewOverrides {
+pub fn normalize_cup_changes(profile: &CremaProfile, qc: &CupChanges) -> CupChanges {
     let range = brew_temp_range(profile);
     // A target of 0 or outside the core's bounds is refused (it is no brew
     // temperature: a model default, a corrupt value), never clamped into a
@@ -359,7 +359,7 @@ pub fn normalize_brew_overrides(profile: &CremaProfile, qc: &BrewOverrides) -> B
             ))
     });
 
-    BrewOverrides {
+    CupChanges {
         dose,
         yield_g,
         brew_temp,
@@ -402,8 +402,8 @@ fn apply_preinfusion(segments: &mut [ProfileSegment], n: usize, target: f32) {
 /// saved profile's. The editors' "Brew temp" field uses it too
 /// (`{brewTemp}` only) — Decenza's `applyTemperatureToProfile`.
 #[must_use]
-pub fn effective_crema_profile(profile: &CremaProfile, qc: &BrewOverrides) -> CremaProfile {
-    let qc = normalize_brew_overrides(profile, qc);
+pub fn effective_crema_profile(profile: &CremaProfile, qc: &CupChanges) -> CremaProfile {
+    let qc = normalize_cup_changes(profile, qc);
     let mut effective = profile.clone();
     if let Some(target) = qc.brew_temp {
         let delta = target - brew_temp_anchor(profile);
@@ -452,7 +452,7 @@ pub fn effective_crema_profile(profile: &CremaProfile, qc: &BrewOverrides) -> Cr
 /// The serialisation error string (unreachable for a well-formed profile).
 pub fn effective_profile_fingerprint(
     profile: &CremaProfile,
-    qc: &BrewOverrides,
+    qc: &CupChanges,
 ) -> Result<String, String> {
     let effective = effective_crema_profile(profile, qc);
     let json = serde_json::to_string(&effective).map_err(|e| e.to_string())?;
@@ -465,20 +465,20 @@ fn parse_profile(profile_json: &str) -> Result<CremaProfile, String> {
     serde_json::from_str(profile_json).map_err(|e| e.to_string())
 }
 
-/// Parse a [`BrewOverrides`] JSON; empty / `null` = no overrides.
+/// Parse a [`CupChanges`] JSON; empty / `null` = no overrides.
 ///
 /// # Errors
 ///
 /// The JSON error string on malformed input.
-pub fn parse_brew_overrides(qc_json: Option<&str>) -> Result<BrewOverrides, String> {
+pub fn parse_cup_changes(qc_json: Option<&str>) -> Result<CupChanges, String> {
     match qc_json.map(str::trim) {
-        None | Some("" | "null") => Ok(BrewOverrides::default()),
+        None | Some("" | "null") => Ok(CupChanges::default()),
         Some(s) => serde_json::from_str(s).map_err(|e| e.to_string()),
     }
 }
 
 /// JSON facade for [`effective_crema_profile`]: a [`CremaProfile`] JSON and an
-/// optional [`BrewOverrides`] JSON in, the effective [`CremaProfile`] JSON out.
+/// optional [`CupChanges`] JSON in, the effective [`CremaProfile`] JSON out.
 ///
 /// # Errors
 ///
@@ -488,7 +488,7 @@ pub fn effective_crema_profile_json(
     qc_json: Option<&str>,
 ) -> Result<String, String> {
     let p = parse_profile(profile_json)?;
-    let qc = parse_brew_overrides(qc_json)?;
+    let qc = parse_cup_changes(qc_json)?;
     serde_json::to_string(&effective_crema_profile(&p, &qc)).map_err(|e| e.to_string())
 }
 
@@ -502,22 +502,22 @@ pub fn effective_profile_fingerprint_json(
     qc_json: Option<&str>,
 ) -> Result<String, String> {
     let p = parse_profile(profile_json)?;
-    let qc = parse_brew_overrides(qc_json)?;
+    let qc = parse_cup_changes(qc_json)?;
     effective_profile_fingerprint(&p, &qc)
 }
 
-/// JSON facade for [`normalize_brew_overrides`].
+/// JSON facade for [`normalize_cup_changes`].
 ///
 /// # Errors
 ///
 /// The JSON error string on malformed input.
-pub fn normalize_brew_overrides_json(
+pub fn normalize_cup_changes_json(
     profile_json: &str,
     qc_json: Option<&str>,
 ) -> Result<String, String> {
     let p = parse_profile(profile_json)?;
-    let qc = parse_brew_overrides(qc_json)?;
-    serde_json::to_string(&normalize_brew_overrides(&p, &qc)).map_err(|e| e.to_string())
+    let qc = parse_cup_changes(qc_json)?;
+    serde_json::to_string(&normalize_cup_changes(&p, &qc)).map_err(|e| e.to_string())
 }
 
 /// JSON facade for [`brew_temp_range`]: a [`BrewTempRange`] JSON.
@@ -593,9 +593,9 @@ mod tests {
     fn f6_1_brew_temp_shifts_every_step_by_the_delta() {
         let p = declining();
         // 94/90/88, anchored on 94: dialled to 96 (+2) → 96/92/90.
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             brew_temp: Some(96.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         let e = effective_crema_profile(&p, &qc);
         assert_eq!(temps(&e), vec![96.0, 92.0, 90.0]);
@@ -606,9 +606,9 @@ mod tests {
         // A downward dial moves them down by the same delta.
         let down = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 brew_temp: Some(92.5),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert_eq!(temps(&down), vec![92.5, 88.5, 86.5]);
@@ -628,9 +628,9 @@ mod tests {
 
         let high = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 brew_temp: Some(100.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert_eq!(temps(&high), vec![100.0, 96.0, 94.0]);
@@ -639,18 +639,18 @@ mod tests {
         // Inside the core's bounds but below the range: clamped.
         let low = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 brew_temp: Some(3.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert_eq!(temps(&low), vec![80.0, 76.0, 74.0]);
         assert!(temps(&low).iter().all(|t| *t >= STEP_FLOOR_C));
-        let n = normalize_brew_overrides(
+        let n = normalize_cup_changes(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 brew_temp: Some(3.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert_eq!(n.brew_temp, Some(80.0));
@@ -662,11 +662,11 @@ mod tests {
     fn a_brew_temp_of_zero_or_out_of_bounds_is_refused() {
         let p = declining();
         for bad in [0.0, -20.0, 100.5, 150.0, f32::NAN, f32::INFINITY] {
-            let qc = BrewOverrides {
+            let qc = CupChanges {
                 brew_temp: Some(bad),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             };
-            assert_eq!(normalize_brew_overrides(&p, &qc).brew_temp, None, "{bad}");
+            assert_eq!(normalize_cup_changes(&p, &qc).brew_temp, None, "{bad}");
             assert_eq!(
                 temps(&effective_crema_profile(&p, &qc)),
                 vec![94.0, 90.0, 88.0]
@@ -704,9 +704,9 @@ mod tests {
             for t in [r.min, r.max].into_iter().filter(|t| !same(*t, r.anchor)) {
                 let e = effective_crema_profile(
                     &p,
-                    &BrewOverrides {
+                    &CupChanges {
                         brew_temp: Some(t),
-                        ..BrewOverrides::default()
+                        ..CupChanges::default()
                     },
                 );
                 assert!(
@@ -747,15 +747,15 @@ mod tests {
         // Dialling 95 brews at 95, not 94.
         let e = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 brew_temp: Some(95.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert_eq!(temps(&e), vec![95.0, 95.0, 95.0]);
         // And no override still derives the display value from the steps.
         assert!(close(
-            effective_crema_profile(&p, &BrewOverrides::default()).brew_temp,
+            effective_crema_profile(&p, &CupChanges::default()).brew_temp,
             92.0
         ));
     }
@@ -767,9 +767,9 @@ mod tests {
         let p = declining();
         let edited = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 brew_temp: Some(91.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert_eq!(temps(&edited), vec![91.0, 87.0, 85.0]);
@@ -788,9 +788,9 @@ mod tests {
         assert!(close(preinfusion_seconds(&p), 8.0));
         let e = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 preinf: Some(12.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         // 2:6 kept → 3 + 9; the third (pour) segment untouched.
@@ -803,9 +803,9 @@ mod tests {
         // Off: every leading segment to 0 s.
         let off = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 preinf: Some(0.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert!(close(off.segments[0].time, 0.0) && close(off.segments[1].time, 0.0));
@@ -820,9 +820,9 @@ mod tests {
         p.preinfuse_step_count = 3;
         let e = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 preinf: Some(10.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert!(close(preinfusion_seconds(&e), 10.0));
@@ -832,9 +832,9 @@ mod tests {
         }
         let e = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 preinf: Some(9.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert!(e.segments.iter().all(|s| close(s.time, 3.0)));
@@ -883,11 +883,11 @@ mod tests {
         let mut p = declining();
         p.preinfuse_step_count = 0;
         assert!(close(preinfusion_seconds(&p), 0.0));
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             preinf: Some(10.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        assert_eq!(normalize_brew_overrides(&p, &qc).preinf, None);
+        assert_eq!(normalize_cup_changes(&p, &qc).preinf, None);
         assert_eq!(
             effective_crema_profile(&p, &qc),
             with_derived_brew_temp(p.clone())
@@ -900,11 +900,11 @@ mod tests {
         p.segments[1].weight = Some(3.6);
         let e = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 dose: Some(20.0),
                 brew_temp: Some(93.0),
                 preinf: Some(4.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         let weights: Vec<Option<f32>> = to_wire(&e).steps.iter().map(|s| s.weight).collect();
@@ -916,10 +916,10 @@ mod tests {
         let p = declining();
         let e = effective_crema_profile(
             &p,
-            &BrewOverrides {
+            &CupChanges {
                 dose: Some(20.0),
                 yield_g: Some(44.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         );
         assert!(close(e.dose, 20.0) && close(e.yield_out, 44.0));
@@ -931,14 +931,14 @@ mod tests {
     #[test]
     fn f6_5_overrides_at_the_anchor_are_cleared() {
         let p = declining();
-        let at_anchor = BrewOverrides {
+        let at_anchor = CupChanges {
             ratio: None,
             dose: Some(p.dose),
             yield_g: Some(p.yield_out + 0.01),
             brew_temp: Some(94.0),
             preinf: Some(6.0),
         };
-        let n = normalize_brew_overrides(&p, &at_anchor);
+        let n = normalize_cup_changes(&p, &at_anchor);
         assert!(n.is_empty(), "{n:?}");
         assert_eq!(
             effective_crema_profile(&p, &at_anchor),
@@ -946,26 +946,26 @@ mod tests {
         );
         assert_eq!(
             effective_profile_fingerprint(&p, &at_anchor).unwrap(),
-            effective_profile_fingerprint(&p, &BrewOverrides::default()).unwrap()
+            effective_profile_fingerprint(&p, &CupChanges::default()).unwrap()
         );
         // Non-finite values are no override either.
-        let junk = BrewOverrides {
+        let junk = CupChanges {
             ratio: None,
             dose: Some(f32::NAN),
             yield_g: Some(-1.0),
             brew_temp: Some(f32::INFINITY),
             preinf: Some(f32::NAN),
         };
-        assert!(normalize_brew_overrides(&p, &junk).is_empty());
+        assert!(normalize_cup_changes(&p, &junk).is_empty());
     }
 
     #[test]
     fn no_overrides_leave_the_profile_and_its_fingerprint_untouched() {
         let p = declining();
-        assert_eq!(effective_crema_profile(&p, &BrewOverrides::default()), p);
+        assert_eq!(effective_crema_profile(&p, &CupChanges::default()), p);
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(
-            effective_profile_fingerprint(&p, &BrewOverrides::default()).unwrap(),
+            effective_profile_fingerprint(&p, &CupChanges::default()).unwrap(),
             crate::profile_fingerprint(&json, None).unwrap()
         );
     }
@@ -976,19 +976,19 @@ mod tests {
     #[test]
     fn the_fingerprint_follows_the_effective_bytes() {
         let p = declining();
-        let base = effective_profile_fingerprint(&p, &BrewOverrides::default()).unwrap();
+        let base = effective_profile_fingerprint(&p, &CupChanges::default()).unwrap();
         for qc in [
-            BrewOverrides {
+            CupChanges {
                 brew_temp: Some(96.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
-            BrewOverrides {
+            CupChanges {
                 preinf: Some(9.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
-            BrewOverrides {
+            CupChanges {
                 dose: Some(19.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             },
         ] {
             let fp = effective_profile_fingerprint(&p, &qc).unwrap();
@@ -999,13 +999,13 @@ mod tests {
         }
         // 3 °C (below the range, inside the bounds) and the range's 80 °C min
         // upload the same bytes.
-        let over = BrewOverrides {
+        let over = CupChanges {
             brew_temp: Some(3.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        let at_max = BrewOverrides {
+        let at_max = CupChanges {
             brew_temp: Some(80.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         assert_eq!(
             effective_profile_fingerprint(&p, &over).unwrap(),
@@ -1016,25 +1016,25 @@ mod tests {
     #[test]
     fn overrides_clamp_dose_and_yield() {
         let p = crate::blank_profile(&crate::BrewDefaults::default());
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             dose: Some(45.0),
             yield_g: Some(400.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        let n = normalize_brew_overrides(&p, &qc);
+        let n = normalize_cup_changes(&p, &qc);
         // Yield: up to what the ratio stepper reaches (30 g × 5).
         assert_eq!((n.dose, n.yield_g), (Some(30.0), Some(150.0)));
-        let ratio = BrewOverrides {
+        let ratio = CupChanges {
             yield_g: Some(100.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        assert_eq!(normalize_brew_overrides(&p, &ratio).yield_g, Some(100.0));
-        let low = BrewOverrides {
+        assert_eq!(normalize_cup_changes(&p, &ratio).yield_g, Some(100.0));
+        let low = CupChanges {
             dose: Some(2.0),
             yield_g: Some(0.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        let n = normalize_brew_overrides(&p, &low);
+        let n = normalize_cup_changes(&p, &low);
         assert_eq!(n.dose, Some(5.0));
         assert_eq!(
             n.yield_g,
@@ -1045,19 +1045,19 @@ mod tests {
 
     #[test]
     fn overrides_json_uses_the_shell_keys() {
-        let qc = parse_brew_overrides(Some(r#"{"dose":19,"yield":40,"brewTemp":93.5,"preinf":5}"#))
+        let qc = parse_cup_changes(Some(r#"{"dose":19,"yield":40,"brewTemp":93.5,"preinf":5}"#))
             .unwrap();
         assert_eq!(qc.dose, Some(19.0));
         assert_eq!(qc.yield_g, Some(40.0));
         assert_eq!(qc.brew_temp, Some(93.5));
         assert_eq!(qc.preinf, Some(5.0));
-        assert!(parse_brew_overrides(None).unwrap().is_empty());
-        assert!(parse_brew_overrides(Some("{}")).unwrap().is_empty());
-        assert!(parse_brew_overrides(Some("null")).unwrap().is_empty());
+        assert!(parse_cup_changes(None).unwrap().is_empty());
+        assert!(parse_cup_changes(Some("{}")).unwrap().is_empty());
+        assert!(parse_cup_changes(Some("null")).unwrap().is_empty());
         // Absent fields stay absent on the way out.
-        let out = serde_json::to_string(&BrewOverrides {
+        let out = serde_json::to_string(&CupChanges {
             brew_temp: Some(93.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         })
         .unwrap();
         assert_eq!(out, r#"{"brewTemp":93.0}"#);
@@ -1083,14 +1083,14 @@ mod tests {
             serde_json::from_str(&preinfusion_dial_json(&pj).unwrap()).unwrap();
         assert!(dial.adjustable && close(dial.seconds, 6.0));
         assert!(close(preinfusion_seconds_json(&pj).unwrap(), 6.0));
-        let n: BrewOverrides = serde_json::from_str(
-            &normalize_brew_overrides_json(&pj, Some(r#"{"brewTemp":94}"#)).unwrap(),
+        let n: CupChanges = serde_json::from_str(
+            &normalize_cup_changes_json(&pj, Some(r#"{"brewTemp":94}"#)).unwrap(),
         )
         .unwrap();
         assert!(n.is_empty());
         assert_eq!(
             effective_profile_fingerprint_json(&pj, None).unwrap(),
-            effective_profile_fingerprint(&p, &BrewOverrides::default()).unwrap()
+            effective_profile_fingerprint(&p, &CupChanges::default()).unwrap()
         );
         assert!(effective_crema_profile_json("{", None).is_err());
     }
@@ -1119,18 +1119,18 @@ mod tests {
     #[test]
     fn overrides_with_yield_and_ratio_keep_yield() {
         let p = blank_profile(&BrewDefaults::default());
-        let qc: BrewOverrides = serde_json::from_str(r#"{"yield":40,"ratio":2.5}"#).unwrap();
-        let n = normalize_brew_overrides(&p, &qc);
+        let qc: CupChanges = serde_json::from_str(r#"{"yield":40,"ratio":2.5}"#).unwrap();
+        let n = normalize_cup_changes(&p, &qc);
         assert_eq!((n.yield_g, n.ratio), (Some(40.0), None));
         assert!(close(effective_crema_profile(&p, &qc).yield_out, 40.0));
     }
 
     #[test]
     fn set_ratio_override_clears_yield() {
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             dose: Some(19.0),
             yield_g: Some(40.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         let r = set_ratio_override(&qc, Some(2.2));
         assert_eq!((r.yield_g, r.ratio, r.dose), (None, Some(2.2), Some(19.0)));
@@ -1142,19 +1142,16 @@ mod tests {
     #[test]
     fn a_ratio_override_resolves_at_the_override_dose() {
         let p = blank_profile(&BrewDefaults::default());
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             dose: Some(18.6),
             ratio: Some(2.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         let e = effective_crema_profile(&p, &qc);
         assert!(close(e.yield_out, 37.2));
         assert_eq!((e.yield_mode, e.target_ratio), (YieldMode::Ratio, 2.0));
         // Without a dose override, the profile's dose.
-        let e = effective_crema_profile(
-            &p,
-            &set_ratio_override(&BrewOverrides::default(), Some(2.5)),
-        );
+        let e = effective_crema_profile(&p, &set_ratio_override(&CupChanges::default(), Some(2.5)));
         assert!(close(e.yield_out, p.dose * 2.5));
     }
 
@@ -1162,20 +1159,20 @@ mod tests {
     fn a_ratio_profile_follows_the_dose_and_a_grams_override_fixes_it() {
         let p = ratio_profile(18.0, 2.0);
         assert!(close(
-            effective_crema_profile(&p, &BrewOverrides::default()).yield_out,
+            effective_crema_profile(&p, &CupChanges::default()).yield_out,
             36.0
         ));
-        let dose = BrewOverrides {
+        let dose = CupChanges {
             dose: Some(20.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         assert!(close(effective_crema_profile(&p, &dose).yield_out, 40.0));
         // A grams override equal to the ratio profile's yield is still a change:
         // it stops the yield following the dose.
-        let fixed = BrewOverrides {
+        let fixed = CupChanges {
             dose: Some(20.0),
             yield_g: Some(36.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         let e = effective_crema_profile(&p, &fixed);
         assert!(close(e.yield_out, 36.0));
@@ -1186,18 +1183,18 @@ mod tests {
     fn a_bad_or_unchanged_ratio_is_dropped() {
         let p = ratio_profile(18.0, 2.0);
         for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            let qc = set_ratio_override(&BrewOverrides::default(), Some(bad));
-            assert_eq!(normalize_brew_overrides(&p, &qc).ratio, None, "{bad}");
+            let qc = set_ratio_override(&CupChanges::default(), Some(bad));
+            assert_eq!(normalize_cup_changes(&p, &qc).ratio, None, "{bad}");
         }
-        let same = set_ratio_override(&BrewOverrides::default(), Some(2.0));
+        let same = set_ratio_override(&CupChanges::default(), Some(2.0));
         assert_eq!(
-            normalize_brew_overrides(&p, &same).ratio,
+            normalize_cup_changes(&p, &same).ratio,
             None,
             "the profile's own ratio"
         );
         // On a grams profile, any ratio is a change.
         let g = blank_profile(&BrewDefaults::default());
-        assert_eq!(normalize_brew_overrides(&g, &same).ratio, Some(2.0));
+        assert_eq!(normalize_cup_changes(&g, &same).ratio, Some(2.0));
     }
 
     /// #735 review probe: a ratio a grams-sized step from the profile's own is
@@ -1211,8 +1208,8 @@ mod tests {
         };
         let p = ratio_profile(18.0, own);
         assert!(close(p.yield_out, 37.0));
-        let qc = set_ratio_override(&BrewOverrides::default(), Some(2.1));
-        assert_eq!(normalize_brew_overrides(&p, &qc).ratio, Some(2.1));
+        let qc = set_ratio_override(&CupChanges::default(), Some(2.1));
+        assert_eq!(normalize_cup_changes(&p, &qc).ratio, Some(2.1));
         assert!(close(effective_crema_profile(&p, &qc).yield_out, 37.8));
     }
 
@@ -1220,20 +1217,20 @@ mod tests {
     #[test]
     fn a_ratio_near_the_profiles_own_is_judged_at_the_effective_dose() {
         let p = ratio_profile(18.0, 2.0);
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             dose: Some(30.0),
             ratio: Some(2.049),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        assert_eq!(normalize_brew_overrides(&p, &qc).ratio, Some(2.049));
+        assert_eq!(normalize_cup_changes(&p, &qc).ratio, Some(2.049));
         assert!(close(effective_crema_profile(&p, &qc).yield_out, 61.5));
         // The same ratio exactly is no change.
-        let own = BrewOverrides {
+        let own = CupChanges {
             dose: Some(30.0),
             ratio: Some(2.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        assert_eq!(normalize_brew_overrides(&p, &own).ratio, None);
+        assert_eq!(normalize_cup_changes(&p, &own).ratio, None);
         assert!(close(effective_crema_profile(&p, &own).yield_out, 60.0));
     }
 
@@ -1243,12 +1240,12 @@ mod tests {
     #[test]
     fn a_ratio_is_judged_at_the_dialled_dose_not_the_profiles() {
         let p = ratio_profile(18.0, 2.0);
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             dose: Some(30.0),
             ratio: Some(1.996),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        assert_eq!(normalize_brew_overrides(&p, &qc).ratio, Some(1.996));
+        assert_eq!(normalize_cup_changes(&p, &qc).ratio, Some(1.996));
         assert!(close(effective_crema_profile(&p, &qc).yield_out, 59.9));
     }
 
@@ -1257,19 +1254,19 @@ mod tests {
     #[test]
     fn a_dose_near_the_profiles_own_is_kept_when_the_ratio_stop_differs() {
         let p = ratio_profile(18.0, 5.0);
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             dose: Some(18.04),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        assert_eq!(normalize_brew_overrides(&p, &qc).dose, Some(18.04));
+        assert_eq!(normalize_cup_changes(&p, &qc).dose, Some(18.04));
         assert!(close(effective_crema_profile(&p, &qc).yield_out, 90.2));
         let g = blank_profile(&BrewDefaults::default());
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             dose: Some(g.dose + 0.04),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         assert_eq!(
-            normalize_brew_overrides(&g, &qc).dose,
+            normalize_cup_changes(&g, &qc).dose,
             None,
             "a grams stop doesn't move"
         );
@@ -1281,12 +1278,12 @@ mod tests {
     #[test]
     fn a_ratio_beside_a_yield_equal_to_the_profiles_is_dropped() {
         let g = blank_profile(&BrewDefaults::default());
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             yield_g: Some(g.yield_out),
             ratio: Some(2.5),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        let n = normalize_brew_overrides(&g, &qc);
+        let n = normalize_cup_changes(&g, &qc);
         assert_eq!((n.yield_g, n.ratio), (None, None));
         assert!(close(
             effective_crema_profile(&g, &qc).yield_out,
@@ -1301,13 +1298,13 @@ mod tests {
     fn a_dropped_yield_never_lets_its_ratio_stop_the_shot_early() {
         let mut g = blank_profile(&BrewDefaults::default());
         g.yield_out = 149.7;
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             dose: Some(6.15),
             yield_g: Some(149.69),
             ratio: Some(1.3),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        let n = normalize_brew_overrides(&g, &qc);
+        let n = normalize_cup_changes(&g, &qc);
         assert_eq!(n.ratio, None);
         assert!(
             close(effective_crema_profile(&g, &qc).yield_out, 149.7),
@@ -1319,12 +1316,12 @@ mod tests {
     #[test]
     fn a_ratio_beside_a_negative_yield_is_kept() {
         let g = blank_profile(&BrewDefaults::default());
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             yield_g: Some(-1.0),
             ratio: Some(2.5),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
-        assert_eq!(normalize_brew_overrides(&g, &qc).ratio, Some(2.5));
+        assert_eq!(normalize_cup_changes(&g, &qc).ratio, Some(2.5));
         assert!(close(
             effective_crema_profile(&g, &qc).yield_out,
             g.dose * 2.5
@@ -1335,7 +1332,7 @@ mod tests {
     #[test]
     fn a_grams_profile_effective_bytes_are_unchanged() {
         let p = blank_profile(&BrewDefaults::default());
-        let e = effective_crema_profile(&p, &BrewOverrides::default());
+        let e = effective_crema_profile(&p, &CupChanges::default());
         let json = serde_json::to_string(&e).unwrap();
         assert!(
             !json.contains("yieldMode") && !json.contains("targetRatio"),
@@ -1354,12 +1351,12 @@ mod tests {
         while dose <= 30.0 {
             let mut ratio = 1.0_f32;
             while ratio <= 5.0 {
-                let qc = BrewOverrides {
+                let qc = CupChanges {
                     dose: Some(dose),
                     ratio: Some(ratio),
-                    ..BrewOverrides::default()
+                    ..CupChanges::default()
                 };
-                let got = resolved_yield_g(&p, &normalize_brew_overrides(&p, &qc), None);
+                let got = resolved_yield_g(&p, &normalize_cup_changes(&p, &qc), None);
                 let want = (dose * ratio).min(top);
                 assert!(
                     got >= want - 1e-3,

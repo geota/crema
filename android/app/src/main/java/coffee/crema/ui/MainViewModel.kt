@@ -2679,7 +2679,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             override fun setGrind(grind: String) {
                 if (_ui.value.mirror == null) setGrindDial(grind) else machine.execute(MachineCommand.SetGrind(grind))
             }
-            override fun adjustBrew(overrides: coffee.crema.core.BrewOverrides, profileId: String?) {
+            override fun adjustBrew(overrides: coffee.crema.core.CupChanges, profileId: String?) {
                 // AdjustBrew carries every dial: one the shot didn't record keeps
                 // the profile's own (the core drops it as no override).
                 val active = profileId?.let { p -> st.profiles.firstOrNull { it.id == p } } ?: effectiveState().activeProfile()

@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{BrewDefaults, BrewOverrides, CremaProfile};
+use de1_domain::{BrewDefaults, CremaProfile, CupChanges};
 use de1_scale::bookoo;
 
 use crate::{Command, CoreOutput, CremaCore, Source};
@@ -20,10 +20,10 @@ fn profile(dose: f32) -> CremaProfile {
 }
 
 /// Quick Controls with the dose dialled to `g`.
-fn dial(g: f32) -> BrewOverrides {
-    BrewOverrides {
+fn dial(g: f32) -> CupChanges {
+    CupChanges {
         dose: Some(g),
-        ..BrewOverrides::default()
+        ..CupChanges::default()
     }
 }
 
@@ -54,7 +54,7 @@ fn frame(tenths: u16) -> Vec<Vec<u8>> {
     vec![bookoo::set_powder_weight(tenths).to_vec()]
 }
 
-fn desire(core: &mut CremaCore, p: &CremaProfile, qc: &BrewOverrides) -> CoreOutput {
+fn desire(core: &mut CremaCore, p: &CremaProfile, qc: &CupChanges) -> CoreOutput {
     core.set_desired_profile(Some(p), qc, Duration::ZERO)
 }
 
@@ -70,14 +70,7 @@ fn bookoo_on(fw: u16) -> CremaCore {
 fn an_ultra_reporting_v3_2_4_or_later_is_sent_the_dose_it_has() {
     for fw in [324, 400, 403] {
         let mut core = CremaCore::new();
-        assert!(
-            dose_writes(&desire(
-                &mut core,
-                &profile(18.0),
-                &BrewOverrides::default()
-            ))
-            .is_empty()
-        );
+        assert!(dose_writes(&desire(&mut core, &profile(18.0), &CupChanges::default())).is_empty());
         core.connect_scale("BOOKOO_SC", &[]);
         let out = core.on_notification(Source::ScaleCommand, &serial(fw), 500);
         assert_eq!(dose_writes(&out), frame(180), "fw {fw}");
@@ -91,7 +84,7 @@ fn a_mini_an_older_ultra_and_unknown_firmware_are_never_sent_the_dose() {
     assert!(dose_writes(&desire(&mut unknown, &profile(18.0), &dial(20.0))).is_empty());
     for fw in [141, 143, 312, 323] {
         let mut core = CremaCore::new();
-        desire(&mut core, &profile(18.0), &BrewOverrides::default());
+        desire(&mut core, &profile(18.0), &CupChanges::default());
         core.connect_scale("BOOKOO_SC", &[]);
         let out = core.on_notification(Source::ScaleCommand, &serial(fw), 500);
         assert!(dose_writes(&out).is_empty(), "fw {fw}");
@@ -103,7 +96,7 @@ fn a_mini_an_older_ultra_and_unknown_firmware_are_never_sent_the_dose() {
 fn the_dose_follows_the_dial_and_the_profile_and_an_unchanged_one_is_not_resent() {
     let mut core = bookoo_on(403);
     let p18 = profile(18.0);
-    let none = BrewOverrides::default();
+    let none = CupChanges::default();
     assert_eq!(dose_writes(&desire(&mut core, &p18, &none)), frame(180));
     assert!(
         dose_writes(&desire(&mut core, &p18, &none)).is_empty(),
@@ -131,11 +124,7 @@ fn the_dose_follows_the_dial_and_the_profile_and_an_unchanged_one_is_not_resent(
 fn a_reconnected_ultra_is_sent_the_dose_again() {
     let mut core = bookoo_on(403);
     assert_eq!(
-        dose_writes(&desire(
-            &mut core,
-            &profile(18.0),
-            &BrewOverrides::default()
-        )),
+        dose_writes(&desire(&mut core, &profile(18.0), &CupChanges::default())),
         frame(180)
     );
     core.disconnect_scale();
@@ -150,7 +139,7 @@ fn a_reconnected_ultra_is_sent_the_dose_again() {
 fn a_dose_picked_mid_shot_goes_out_when_the_shot_ends() {
     use crate::scale_trust_tests::{bookoo, sample};
     let mut core = bookoo_on(403);
-    let none = BrewOverrides::default();
+    let none = CupChanges::default();
     let p18 = profile(18.0);
     let p20 = CremaProfile {
         id: "p20".to_owned(),

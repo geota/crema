@@ -3021,19 +3021,19 @@ pub fn export_profile_file(profiles_json: String) -> Result<String, CremaError> 
 }
 
 /// The Quick Controls overrides after the core's lifecycle rule
-/// ([`de1_domain::normalize_brew_overrides`]): brew temperature clamped into
+/// ([`de1_domain::normalize_cup_changes`]): brew temperature clamped into
 /// the profile's range, values equal to the profile's own dropped. JSON
-/// `BrewOverrides` in and out.
+/// `CupChanges` in and out.
 ///
 /// # Errors
 ///
 /// Returns the JSON parse error string on malformed input.
 #[uniffi::export]
-pub fn normalize_brew_overrides(
+pub fn normalize_cup_changes(
     profile_json: String,
     qc_json: Option<String>,
 ) -> Result<String, CremaError> {
-    de1_domain::normalize_brew_overrides_json(&profile_json, qc_json.as_deref()).map_err(crema_err)
+    de1_domain::normalize_cup_changes_json(&profile_json, qc_json.as_deref()).map_err(crema_err)
 }
 
 /// The brew-temperature dial's range for a `CremaProfile` JSON, as a JSON
@@ -5494,7 +5494,7 @@ impl CremaBridge {
     }
 
     /// Start an espresso shot with the library `CremaProfile` JSON and an
-    /// optional `BrewOverrides` JSON — the core runs the whole start (sync,
+    /// optional `CupChanges` JSON — the core runs the whole start (sync,
     /// guard, pre-flush, Espresso). See
     /// [`CremaCore::start_shot`](de1_app::CremaCore::start_shot). Returns a
     /// JSON `StartShotResult`.

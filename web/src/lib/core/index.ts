@@ -32,7 +32,7 @@ import type {
 import type { CalTarget, MmrRegister } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
-import type { BrewOverrides, ProfileSyncOutput, ProfileSyncStatus, StartShotResult } from './crema-core';
+import type { CupChanges, ProfileSyncOutput, ProfileSyncStatus, StartShotResult } from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
 import type { ButtonMapEntry, ShotCaptureContext, ShotSelections } from './crema-core';
 import { guardStoppedBridge } from './stopped-guard';
@@ -576,7 +576,7 @@ export interface CremaCore {
 	 */
 	setDesiredProfile(
 		profile: unknown,
-		qc: BrewOverrides,
+		qc: CupChanges,
 		nowMs: number
 	): Promise<{ output: CoreOutput; status: ProfileSyncStatus }>;
 	/**
@@ -586,7 +586,7 @@ export interface CremaCore {
 	 * `ShotStartEnded` events. Resolves to whether it was accepted (or why
 	 * not) and the first output.
 	 */
-	startShot(profile: unknown, qc: BrewOverrides, nowMs: number): Promise<StartShotResult>;
+	startShot(profile: unknown, qc: CupChanges, nowMs: number): Promise<StartShotResult>;
 	/** Latch the start settings: pre-shot flush, require-scale, post-steam purge. */
 	setStartSettings(preFlush: boolean, requireScale: boolean, steamPurge: boolean): Promise<void>;
 	/** The profile sync's state: desired / last-pushed fingerprints, uploading, retrying. */
@@ -1756,7 +1756,7 @@ export type {
 } from './crema-core';
 export { FollowStatus, GrinderLinkDeadReason, GrinderState } from './crema-core';
 export type { GrinderFollowView } from './crema-core';
-export type { BrewOverrides, ProfileSyncStatus } from './crema-core';
+export type { CupChanges, ProfileSyncStatus } from './crema-core';
 export type {
 	FirmwareArtifact,
 	FirmwareImageCheck,

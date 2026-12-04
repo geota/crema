@@ -4,9 +4,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{
-    BrewDefaults, BrewOverrides, CremaProfile, HotWaterDose, HotWaterMode, YieldMode,
-};
+use de1_domain::{BrewDefaults, CremaProfile, CupChanges, HotWaterDose, HotWaterMode, YieldMode};
 
 use crate::scale_trust_tests::{bookoo, sample};
 use crate::{CremaCore, Source, SteamHotWaterTargets};
@@ -30,10 +28,10 @@ fn with_scale() -> CremaCore {
     core
 }
 
-fn dose(g: f32) -> BrewOverrides {
-    BrewOverrides {
+fn dose(g: f32) -> CupChanges {
+    CupChanges {
         dose: Some(g),
-        ..BrewOverrides::default()
+        ..CupChanges::default()
     }
 }
 
@@ -49,7 +47,7 @@ fn ratio_yield_follows_the_typed_dose() {
     let mut core = with_scale();
     let p = ratio_profile(18.0, 2.0);
     assert_eq!(p.yield_out, 36.0);
-    core.set_desired_profile(Some(&p), &BrewOverrides::default(), Duration::ZERO);
+    core.set_desired_profile(Some(&p), &CupChanges::default(), Duration::ZERO);
     assert_eq!(core.effective_target_weight(), Some(36.0));
     core.set_desired_profile(Some(&p), &dose(20.0), Duration::ZERO);
     assert_eq!(core.effective_target_weight(), Some(40.0));
@@ -64,7 +62,7 @@ fn ratio_yield_follows_the_typed_dose() {
 fn ratio_target_locks_dose_at_shot_start() {
     let mut core = with_scale();
     let p = ratio_profile(18.0, 2.0);
-    core.set_desired_profile(Some(&p), &BrewOverrides::default(), Duration::ZERO);
+    core.set_desired_profile(Some(&p), &CupChanges::default(), Duration::ZERO);
     core.on_notification(Source::De1State, &[2, 0], 10);
     core.on_notification(Source::De1State, &[4, 5], 100);
     core.on_notification(Source::ScaleWeight, &bookoo(0.0), 150);
@@ -75,10 +73,10 @@ fn ratio_target_locks_dose_at_shot_start() {
     assert_eq!(armed(&core), Some(36.0), "the dose is the shot's own");
     assert_eq!(core.effective_target_weight(), Some(36.0));
     // A ratio change during the shot moves it, at the shot's dose.
-    let qc = BrewOverrides {
+    let qc = CupChanges {
         dose: Some(20.0),
         ratio: Some(2.5),
-        ..BrewOverrides::default()
+        ..CupChanges::default()
     };
     core.set_desired_profile(Some(&p), &qc, Duration::from_millis(400));
     assert_eq!(armed(&core), Some(45.0), "18 g (the shot's) × 2.5");
@@ -107,7 +105,7 @@ fn a_ratio_without_a_dose_stops_at_the_profiles_grams() {
     let mut p = ratio_profile(18.0, 2.0);
     p.dose = 0.0;
     p.yield_out = 36.0;
-    core.set_desired_profile(Some(&p), &BrewOverrides::default(), Duration::ZERO);
+    core.set_desired_profile(Some(&p), &CupChanges::default(), Duration::ZERO);
     assert_eq!(core.effective_target_weight(), Some(36.0));
 }
 
@@ -127,7 +125,7 @@ fn hot_water_ratio_chains_on_ratio_yield() {
     });
     let ml = |core: &CremaCore| core.hot_water_target().and_then(|t| t.volume_ml);
     let p = ratio_profile(18.0, 2.0);
-    core.set_desired_profile(Some(&p), &BrewOverrides::default(), Duration::ZERO);
+    core.set_desired_profile(Some(&p), &CupChanges::default(), Duration::ZERO);
     assert_eq!(ml(&core), Some(108.0), "18 g → 36 g → 108 ml");
     core.set_desired_profile(Some(&p), &dose(20.0), Duration::ZERO);
     assert_eq!(ml(&core), Some(120.0), "20 g → 40 g → 120 ml");
@@ -141,7 +139,7 @@ fn a_shot_started_without_a_dose_keeps_the_profiles_grams() {
     let mut p = ratio_profile(18.0, 2.0);
     p.dose = 0.0;
     p.yield_out = 36.0;
-    core.set_desired_profile(Some(&p), &BrewOverrides::default(), Duration::ZERO);
+    core.set_desired_profile(Some(&p), &CupChanges::default(), Duration::ZERO);
     core.on_notification(Source::De1State, &[2, 0], 10);
     core.on_notification(Source::De1State, &[4, 5], 100);
     core.on_notification(Source::ScaleWeight, &bookoo(0.0), 150);
@@ -167,10 +165,6 @@ fn a_lighter_dose_typed_mid_shot_never_lowers_the_stop() {
     assert_eq!(armed(&core), Some(44.0));
     core.set_desired_profile(Some(&p), &dose(14.0), Duration::from_millis(300));
     assert_eq!(armed(&core), Some(44.0), "never down to 14 g × 2 = 28 g");
-    core.set_desired_profile(
-        Some(&p),
-        &BrewOverrides::default(),
-        Duration::from_millis(400),
-    );
+    core.set_desired_profile(Some(&p), &CupChanges::default(), Duration::from_millis(400));
     assert_eq!(armed(&core), Some(44.0), "nor back to the profile's 18 g");
 }

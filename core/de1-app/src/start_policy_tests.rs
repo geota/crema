@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use de1_domain::{
-    BrewDefaults, BrewOverrides, ConnectSweepSettings, CremaProfile, FLOW_NOT_ENTERED_MESSAGE,
+    BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, FLOW_NOT_ENTERED_MESSAGE,
     StartPolicy, blank_profile, to_wire,
 };
 use de1_protocol::{MachineState, MmrRegister, requested_state};
@@ -70,7 +70,7 @@ fn profile() -> CremaProfile {
 fn start(core: &mut CremaCore, at_ms: u64) -> crate::StartShotResult {
     core.start_shot(
         &profile(),
-        &BrewOverrides::default(),
+        &CupChanges::default(),
         Duration::from_millis(at_ms),
     )
 }

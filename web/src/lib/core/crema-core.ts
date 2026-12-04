@@ -1422,35 +1422,6 @@ export interface BrewMethodPreset {
 }
 
 /**
- * The user's per-shot Quick Controls overrides — absolute values, each
- * optional (absent = the profile's own value). The JSON shape the shells
- * already pass to the fingerprint (`{dose, yield, brewTemp, preinf}`).
- */
-export interface BrewOverrides {
-	/** Dose, grams. */
-	dose?: number;
-	/** Yield target, grams. */
-	yield?: number;
-	/**
-	 * Absolute brew temperature, °C — every step is shifted by the
-	 * difference from the profile's anchor ([`brew_temp_anchor`]).
-	 */
-	brewTemp?: number;
-	/**
-	 * Total pre-infusion time, seconds, across the leading pre-infusion
-	 * segments ([`preinfusion_seconds`]).
-	 */
-	preinf?: number;
-	/**
-	 * Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
-	 * so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
-	 * one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
-	 * and a JSON with both keeps the yield ([`normalize_brew_overrides`]).
-	 */
-	ratio?: number;
-}
-
-/**
  * What a shell stores for the selection: the profile key it has today and
  * the recipe key beside it. `None` (or an unusable id) = not set.
  */
@@ -3734,6 +3705,35 @@ export interface CoreOutput {
 }
 
 /**
+ * The user's per-shot Quick Controls overrides — absolute values, each
+ * optional (absent = the profile's own value). The JSON shape the shells
+ * already pass to the fingerprint (`{dose, yield, brewTemp, preinf}`).
+ */
+export interface CupChanges {
+	/** Dose, grams. */
+	dose?: number;
+	/** Yield target, grams. */
+	yield?: number;
+	/**
+	 * Absolute brew temperature, °C — every step is shifted by the
+	 * difference from the profile's anchor ([`brew_temp_anchor`]).
+	 */
+	brewTemp?: number;
+	/**
+	 * Total pre-infusion time, seconds, across the leading pre-infusion
+	 * segments ([`preinfusion_seconds`]).
+	 */
+	preinf?: number;
+	/**
+	 * Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
+	 * so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
+	 * one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
+	 * and a JSON with both keeps the yield ([`normalize_cup_changes`]).
+	 */
+	ratio?: number;
+}
+
+/**
  * Why a custom-method label was refused. camelCase wire spelling; the
  * shells map each to their own copy.
  */
@@ -4066,7 +4066,7 @@ export interface DialInPlan {
 	/** Brew's grind, as text. */
 	grind?: string;
 	/** The next-shot overrides, each only when the shot recorded it. */
-	overrides: BrewOverrides;
+	overrides: CupChanges;
 	/** What it left alone, one sentence each. */
 	notices: string[];
 	/** The one message to show: the headline and the notices. */
@@ -6392,10 +6392,10 @@ export interface QuickSaveInput {
 	profile?: QuickSaveProfile;
 	/**
 	 * The Quick Controls override as stored, normalized by the core's
-	 * lifecycle rule (`normalize_brew_overrides`): a dial back at the
+	 * lifecycle rule (`normalize_cup_changes`): a dial back at the
 	 * profile's own value is no override, so an empty one is no change.
 	 */
-	recipeOverrides: BrewOverrides;
+	recipeOverrides: CupChanges;
 	/**
 	 * What runs now (a shot, a guided brew here): whether a copy may be made
 	 * active. Required in the shells' types.

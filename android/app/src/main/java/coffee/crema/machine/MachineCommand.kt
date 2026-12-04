@@ -140,7 +140,7 @@ sealed interface MachineCommand {
      *  shot's upload. Profiles set the defaults, so the ranges are physical
      *  limits; the brew temperature's is the core's own temperature bound. The
      *  device holding the machine then clamps it into the active profile's range
-     *  with the core (`normalizeBrewOverrides`), so no step leaves that bound. */
+     *  with the core (`normalizeCupChanges`), so no step leaves that bound. */
     data class AdjustBrew(val dose: Double, val yieldOut: Double, val brewTemp: Double, val preinf: Double?) : Config
 
     /** Drop the brew override: the active profile's recipe applies again. */

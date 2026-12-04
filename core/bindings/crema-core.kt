@@ -1307,28 +1307,6 @@ data class BrewMethodPreset (
 	val icon: String? = null
 )
 
-/// The user's per-shot Quick Controls overrides — absolute values, each
-/// optional (absent = the profile's own value). The JSON shape the shells
-/// already pass to the fingerprint (`{dose, yield, brewTemp, preinf}`).
-@Serializable
-data class BrewOverrides (
-	/// Dose, grams.
-	val dose: Float? = null,
-	/// Yield target, grams.
-	val yield: Float? = null,
-	/// Absolute brew temperature, °C — every step is shifted by the
-	/// difference from the profile's anchor ([`brew_temp_anchor`]).
-	val brewTemp: Float? = null,
-	/// Total pre-infusion time, seconds, across the leading pre-infusion
-	/// segments ([`preinfusion_seconds`]).
-	val preinf: Float? = null,
-	/// Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
-	/// so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
-	/// one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
-	/// and a JSON with both keeps the yield ([`normalize_brew_overrides`]).
-	val ratio: Float? = null
-)
-
 /// What a shell stores for the selection: the profile key it has today and
 /// the recipe key beside it. `None` (or an unusable id) = not set.
 @Serializable
@@ -3804,6 +3782,28 @@ data class CoreOutput (
 	val commands: List<Command>
 )
 
+/// The user's per-shot Quick Controls overrides — absolute values, each
+/// optional (absent = the profile's own value). The JSON shape the shells
+/// already pass to the fingerprint (`{dose, yield, brewTemp, preinf}`).
+@Serializable
+data class CupChanges (
+	/// Dose, grams.
+	val dose: Float? = null,
+	/// Yield target, grams.
+	val yield: Float? = null,
+	/// Absolute brew temperature, °C — every step is shifted by the
+	/// difference from the profile's anchor ([`brew_temp_anchor`]).
+	val brewTemp: Float? = null,
+	/// Total pre-infusion time, seconds, across the leading pre-infusion
+	/// segments ([`preinfusion_seconds`]).
+	val preinf: Float? = null,
+	/// Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
+	/// so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
+	/// one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
+	/// and a JSON with both keeps the yield ([`normalize_cup_changes`]).
+	val ratio: Float? = null
+)
+
 /// Why a custom-method label was refused. camelCase wire spelling; the
 /// shells map each to their own copy.
 @Serializable
@@ -4108,7 +4108,7 @@ data class DialInPlan (
 	/// Brew's grind, as text.
 	val grind: String? = null,
 	/// The next-shot overrides, each only when the shot recorded it.
-	val overrides: BrewOverrides,
+	val overrides: CupChanges,
 	/// What it left alone, one sentence each.
 	val notices: List<String>,
 	/// The one message to show: the headline and the notices.
@@ -6571,9 +6571,9 @@ data class QuickSaveInput (
 	/// The active profile, if any.
 	val profile: QuickSaveProfile? = null,
 	/// The Quick Controls override as stored, normalized by the core's
-	/// lifecycle rule (`normalize_brew_overrides`): a dial back at the
+	/// lifecycle rule (`normalize_cup_changes`): a dial back at the
 	/// profile's own value is no override, so an empty one is no change.
-	val recipeOverrides: BrewOverrides,
+	val recipeOverrides: CupChanges,
 	/// What runs now (a shot, a guided brew here): whether a copy may be made
 	/// active. Required in the shells' types.
 	val lock: BrewPickLockInput

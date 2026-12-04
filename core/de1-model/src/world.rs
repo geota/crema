@@ -3,7 +3,7 @@
 use de1_app::{Command, CoreOutput, CremaCore, Event, Source, WriteTarget};
 use de1_domain::session::ActiveMode;
 use de1_domain::{
-    BrewDefaults, BrewOverrides, ConnectSweepSettings, CremaProfile, FlowAlgorithm, FlowEstimator,
+    BrewDefaults, CupChanges, ConnectSweepSettings, CremaProfile, FlowAlgorithm, FlowEstimator,
     StopReason,
 };
 use de1_protocol::{MachineState, ShotSample, ShotSettings, SubState, requested_state};
@@ -552,7 +552,7 @@ impl World {
 
     /// The profile on screen and its Quick Controls: one library profile,
     /// whose yield and volume limit the ops change, and the dialled yield.
-    fn desired(&self) -> (CremaProfile, BrewOverrides) {
+    fn desired(&self) -> (CremaProfile, CupChanges) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let profile = CremaProfile {
             id: "model-profile".to_owned(),
@@ -567,11 +567,11 @@ impl World {
             max_total_volume_ml: self.volume_limit_ml.map_or(0, |ml| ml as u16),
             ..de1_domain::blank_profile(&BrewDefaults::default())
         };
-        let qc = BrewOverrides {
+        let qc = CupChanges {
             yield_g: self.dial_g,
             ratio: self.dial_ratio,
             dose: self.dose_g,
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         (profile, qc)
     }

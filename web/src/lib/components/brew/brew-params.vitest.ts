@@ -2,7 +2,7 @@
  * The Quick Sheet's brew overrides and their lifecycle (AC-F6.5, web half):
  * kept apart from the saved profile, cleared when the profile changes, and
  * cleared when dialled back to the profile's own value — with the core's rule
- * (`normalizeBrewOverrides`) agreeing with the sheet.
+ * (`normalizeCupChanges`) agreeing with the sheet.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import { ReactiveBox } from '#lib/testing/reactive-box.svelte.js';
 import {
 	blankProfile,
 	brewTempRange,
-	normalizeBrewOverrides,
+	normalizeCupChanges,
 	preinfusionSeconds,
 	type CremaProfile
 } from '#lib/profiles/index.js';
@@ -62,7 +62,7 @@ describe('brew overrides (AC-F6.5)', () => {
 		params.set('brewTemp', 95);
 		params.set('brewTemp', 93);
 		expect(params.qcOverrides()).toEqual({});
-		expect(normalizeBrewOverrides(active.value, { brewTemp: 93 })).toEqual({});
+		expect(normalizeCupChanges(active.value, { brewTemp: 93 })).toEqual({});
 		// The dial's Reset puts it back too.
 		params.set('brewTemp', 96);
 		params.resetKey('brewTemp');
@@ -75,13 +75,13 @@ describe('brew overrides (AC-F6.5)', () => {
 		// Every step at 95 °C: the dial can reach 100 and no further; a value
 		// beyond the core's bounds is refused.
 		expect(params.brewTempBounds().max).toBe(100);
-		expect(normalizeBrewOverrides(active.value, { brewTemp: 104 })).toEqual({});
+		expect(normalizeCupChanges(active.value, { brewTemp: 104 })).toEqual({});
 		// A later step at 98 °C leaves 2 °C of room: 99 is clamped to 97.
 		const hotter = profileAt(95, 'Hotter');
 		hotter.segments = hotter.segments.map((s, i) => (i === 1 ? { ...s, temp: 98 } : s));
 		active.value = hotter;
 		expect(params.brewTempBounds().max).toBe(97);
-		expect(normalizeBrewOverrides(hotter, { brewTemp: 99 })).toEqual({ brewTemp: 97 });
+		expect(normalizeCupChanges(hotter, { brewTemp: 99 })).toEqual({ brewTemp: 97 });
 	});
 });
 
