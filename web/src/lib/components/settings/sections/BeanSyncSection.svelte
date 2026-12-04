@@ -33,7 +33,6 @@
 	import StGroup from '../StGroup.svelte';
 	import StRow from '../StRow.svelte';
 	import StSegment from '../StSegment.svelte';
-	import StToggle from '../StToggle.svelte';
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { syncTimeLabel } from '#lib/utils/relative-time.js';
 
@@ -159,10 +158,6 @@
 			direction: { ...config.direction, [entity]: direction }
 		});
 		if (entity === 'shots' && !wasPushing && directionPushes(direction)) onShotPushEnabled?.();
-	}
-
-	function setAutoSync(on: boolean): void {
-		config = updateSyncConfig({ autoSync: on });
 	}
 
 	async function syncNow(): Promise<void> {
@@ -298,15 +293,6 @@
 		title="Sync"
 		sub="Per-entity direction. Shots can backup or two-way sync regardless of premium; beans and roasters need Visualizer Premium for the push side."
 	>
-		<StRow
-			title="Auto-sync"
-			sub="When on, mutations push to Visualizer in the background and the queue drains on app launch."
-		>
-			{#snippet control()}
-				<StToggle on={config.autoSync} onChange={setAutoSync} />
-			{/snippet}
-		</StRow>
-
 		<StRow
 			title="Beans"
 			sub={`${library.beans.length} bag(s). Last sync: ${syncTimeLabel(config.lastSyncAt.beans ?? beanLastSync)}.`}

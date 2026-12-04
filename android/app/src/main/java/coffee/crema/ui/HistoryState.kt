@@ -31,6 +31,9 @@ class HistoryState(
     val drinkerNames: List<String> = emptyList(),
     /** The newest row's id. */
     val newestId: String? = null,
+    /** The newest and oldest rows' times (unix ms), or null with no rows: the backup reminder's span. */
+    val newestAtMs: Long? = null,
+    val oldestAtMs: Long? = null,
     private val byId: (String) -> ShotRow? = { null },
 ) {
     val size: Int get() = count
@@ -44,7 +47,8 @@ class HistoryState(
 
     override fun equals(other: Any?): Boolean = other is HistoryState && other.version == version && other.count == count &&
         other.pinned == pinned && other.noVisualizerId == noVisualizerId && other.anyNonEspresso == anyNonEspresso &&
-        other.baristaNames == baristaNames && other.drinkerNames == drinkerNames && other.newestId == newestId
+        other.baristaNames == baristaNames && other.drinkerNames == drinkerNames && other.newestId == newestId &&
+        other.newestAtMs == newestAtMs && other.oldestAtMs == oldestAtMs
 
     override fun hashCode(): Int = java.util.Objects.hash(version, count, pinned, noVisualizerId, anyNonEspresso, newestId)
 
@@ -64,6 +68,8 @@ class HistoryState(
             baristaNames = recentNames(rows, "barista"),
             drinkerNames = recentNames(rows, "drinker"),
             newestId = rows.firstOrNull()?.id,
+            newestAtMs = rows.maxOfOrNull { it.completedAtMs },
+            oldestAtMs = rows.minOfOrNull { it.completedAtMs },
             byId = byId,
         )
     }

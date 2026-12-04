@@ -973,7 +973,7 @@ private fun SharingSection(
                 )
             }
             CremaSettingsRow("Upload finished shots", "Push each shot to Visualizer as it finishes (needs a pushing direction).") {
-                CremaSwitch(vz.autoSync, vm::setVisualizerAutoSync, enabled = vz.shotsDirection == "backup" || vz.shotsDirection == "two-way")
+                CremaSwitch(vz.autoUpload, vm::setVisualizerAutoUpload, enabled = vz.shotsDirection == "backup" || vz.shotsDirection == "two-way")
             }
             coffee.crema.ui.components.VisualizerAccountRows(vz, ui.sharing.visualizerUnsent, vm.visualizer::answerAccountChange)
             ui.sharing.catchUpOffer?.takeIf { it.destination == coffee.crema.ui.UploadTargetId.Visualizer }?.let { offer ->

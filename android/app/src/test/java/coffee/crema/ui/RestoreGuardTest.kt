@@ -26,13 +26,13 @@ class RestoreGuardTest {
         )
     }
 
-    // Final review 05 N-4a: directions, background sync and the profile flag are held too.
+    // Final review 05 N-4a: directions and the profile flag are held too.
     @Test
     fun noticeNamesEveryFieldTheCoreCanHold() {
         val notice = heldSharingNotice(GUARDED_SHARING_FIELDS)!!
         for (label in listOf(
             "upload privacy", "tasting notes in uploads", "auto-upload", "profile in uploads",
-            "background sync", "shot sync direction", "bean sync direction", "roaster sync direction",
+            "shot sync direction", "bean sync direction", "roaster sync direction",
         )) {
             assertTrue("missing $label in: $notice", label in notice)
         }

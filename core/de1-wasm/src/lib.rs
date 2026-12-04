@@ -957,6 +957,26 @@ pub fn uploads_held(account_unconfirmed: bool, account_change_ask: bool) -> bool
     })
 }
 
+/// Whether the backup reminder shows (#619): a `BackupReminderInput` JSON in,
+/// a JSON boolean out. See `de1_domain::backup_reminder_due`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `nowMs`.
+#[wasm_bindgen(js_name = backupReminderDueJson)]
+pub fn backup_reminder_due_json(input_json: &str) -> Result<String, String> {
+    de1_domain::backup_reminder_due_json(input_json)
+}
+
+/// Whether the automatic Drive copy is due (#619): an `AutoBackupDueInput`
+/// JSON in, a JSON boolean out. See `de1_domain::auto_backup_due`.
+///
+/// # Errors
+/// Throws on malformed input, or one without `nowMs` or `weekly`.
+#[wasm_bindgen(js_name = autoBackupDueJson)]
+pub fn auto_backup_due_json(input_json: &str) -> Result<String, String> {
+    de1_domain::auto_backup_due_json(input_json)
+}
+
 /// Whether to hold the screen awake (#615): a `ScreenHoldInput` JSON in, a
 /// JSON boolean out. See `de1_domain::holds_screen`.
 ///

@@ -111,6 +111,16 @@ data class ArchiveRead (
 	val refusal: ArchiveRefusal? = null
 )
 
+/// [`auto_backup_due`]'s input. Every field but `lastAutoAtMs` is required.
+@Serializable
+data class AutoBackupDueInput (
+	val nowMs: Long,
+	/// The last automatic attempt, or `None` for never.
+	val lastAutoAtMs: Long? = null,
+	/// The weekly cadence rather than the daily one.
+	val weekly: Boolean
+)
+
 /// What dropped between a device's last two backups.
 @Serializable
 enum class BackupShrinkKind(val string: String) {
@@ -411,6 +421,26 @@ data class BackupFileInfo (
 	/// Made by the daily backup, not by hand.
 	val automatic: Boolean,
 	val counts: BackupCounts? = null
+)
+
+/// The newest and oldest live shots' times (unix ms).
+@Serializable
+data class ShotSpan (
+	val newestMs: Long,
+	val oldestMs: Long
+)
+
+/// [`backup_reminder_due`]'s input. `nowMs` is required; a missing time
+/// reads as "never" and missing `shots` as none.
+@Serializable
+data class BackupReminderInput (
+	val nowMs: Long,
+	/// The last backup this device made, of any kind.
+	val lastBackupAtMs: Long? = null,
+	/// When the reminder was last dismissed.
+	val dismissedAtMs: Long? = null,
+	/// The live shots' span, or `None` with no shots.
+	val shots: ShotSpan? = null
 )
 
 /// The rows a report counts: a [`StorePlan`] without tombstones, the
@@ -2063,14 +2093,6 @@ data class CommonSettings (
 	/// blank) = no default; `Option` so an older `prefs.json` / backup still
 	/// decodes.
 	val baristaName: String? = null,
-	/// **Retired** — ignored by every shell. It drove the old "keep the DE1
-	/// awake while Crema is open" heartbeat, whose premise (a firmware
-	/// sleep timer taking over when the pokes stop) does not hold on a stock
-	/// DE1; presence is now poked on real activity only and the app owns
-	/// sleep ([`idle_sleep_min`](Self::idle_sleep_min)). Still written
-	/// (`true`) so a backup stays readable by older versions, which require
-	/// the field.
-	val suppressDe1Sleep: Boolean,
 	/// The idle-sleep timeout ("Sleep after"), minutes — one of
 	/// [`IDLE_SLEEP_CHOICES_MIN`](crate::idle_sleep::IDLE_SLEEP_CHOICES_MIN),
 	/// `0` = Never. `None` = never set: the shell migrates its old setting
@@ -5036,11 +5058,11 @@ data class GrinderUuids (
 /// activity log — those are per-device runtime state, kept shell-local and
 /// never backed up.
 /// 
-/// Two distinct auto gates (the web shell has both; Android today only honours
-/// `auto_upload`):
-/// - `auto_upload` — auto-push a shot to Visualizer as it completes.
-/// - `auto_sync` — fire background library (bean/roaster/shot) pushes on
-/// mutation; manual "Sync now" always works regardless.
+/// One auto gate, `auto_upload`: auto-push a shot to Visualizer as it
+/// completes. Background library pushes follow the sync directions alone
+/// (#614: the old `autoSync` switch gated nothing and is gone; an older blob
+/// that carries it still parses, the key ignored). Manual "Sync now" and
+/// "Upload" always work.
 /// 
 /// `#[serde(default)]` on the whole struct (via [`Default`]) so a partial blob
 /// deserialises to the canonical defaults rather than failing — a shell that
@@ -5048,13 +5070,9 @@ data class GrinderUuids (
 /// untouched, and an older/partial line fills gaps from the defaults below.
 @Serializable
 data class VisualizerSyncPrefs (
-	/// Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`;
-	/// Android's single auto gate). Default: true.
+	/// Auto-push a finished shot to Visualizer (web `visualizerAutoUpload`,
+	/// Android's "Upload finished shots"). Default: true.
 	val autoUpload: Boolean,
-	/// Fire background bean/roaster/shot pushes on mutation (web sync-config
-	/// `autoSync`). Android doesn't background-sync the library yet, so it
-	/// carries the field but doesn't act on it. Default: true.
-	val autoSync: Boolean,
 	/// Upload privacy: `"public" | "unlisted" | "private"`. Default: unlisted.
 	val privacy: String,
 	/// Include the profile block in uploads. Default: true.
@@ -5079,8 +5097,7 @@ data class GuardedVisualizerPrefs (
 	val apply: VisualizerSyncPrefs,
 	/// The camelCase names of the fields the backup would widen
 	/// (`"privacy"`, `"includeNotes"`, `"autoUpload"`, `"includeProfile"`,
-	/// `"autoSync"`, `"shotsDirection"`, `"beansDirection"`,
-	/// `"roastersDirection"`). A shell either asks the user before applying
+	/// `"shotsDirection"`, `"beansDirection"`, `"roastersDirection"`). A shell either asks the user before applying
 	/// the incoming value or keeps the current one.
 	val held: List<String>
 )

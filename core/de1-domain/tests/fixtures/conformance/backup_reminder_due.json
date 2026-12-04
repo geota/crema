@@ -1,0 +1,201 @@
+{
+  "fn": "backup_reminder_due",
+  "cases": [
+    {
+      "name": "no shots: never due",
+      "input": {
+        "nowMs": 1795000000000
+      },
+      "expected": false
+    },
+    {
+      "name": "no shots, an old backup: never due",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1786360000000
+      },
+      "expected": false
+    },
+    {
+      "name": "never backed up, oldest shot 13 days old: not yet",
+      "input": {
+        "nowMs": 1795000000000,
+        "shots": {
+          "newestMs": 1795000000000,
+          "oldestMs": 1793876800000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "never backed up, oldest shot 14 days old: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "shots": {
+          "newestMs": 1795000000000,
+          "oldestMs": 1793790400000
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "never backed up, one shot 14 days old: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "shots": {
+          "newestMs": 1793790400000,
+          "oldestMs": 1793790400000
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "backed up 13 days ago, newer shots: not yet",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1793876800000,
+        "shots": {
+          "newestMs": 1794913600000,
+          "oldestMs": 1792408000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "backed up 14 days ago less 1 ms, newer shots: not yet",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1793790400001,
+        "shots": {
+          "newestMs": 1794913600000,
+          "oldestMs": 1792408000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "backed up 14 days ago, newer shots: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1793790400000,
+        "shots": {
+          "newestMs": 1794913600000,
+          "oldestMs": 1792408000000
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "backed up 20 days ago, no shot newer: not due",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1793272000000,
+        "shots": {
+          "newestMs": 1793272000000,
+          "oldestMs": 1792408000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "backed up 20 days ago, newest shot older: not due",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1793272000000,
+        "shots": {
+          "newestMs": 1793185600000,
+          "oldestMs": 1792408000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "dismissed 13 days ago, newer shots: not yet",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1791544000000,
+        "dismissedAtMs": 1793876800000,
+        "shots": {
+          "newestMs": 1794913600000,
+          "oldestMs": 1789816000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "dismissed 14 days ago, newer shots: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1791544000000,
+        "dismissedAtMs": 1793790400000,
+        "shots": {
+          "newestMs": 1794913600000,
+          "oldestMs": 1789816000000
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "dismissed 15 days ago, no shot since: not due",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1791544000000,
+        "dismissedAtMs": 1793704000000,
+        "shots": {
+          "newestMs": 1793617600000,
+          "oldestMs": 1789816000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "never backed up, dismissed 13 days ago: not yet",
+      "input": {
+        "nowMs": 1795000000000,
+        "dismissedAtMs": 1793876800000,
+        "shots": {
+          "newestMs": 1794913600000,
+          "oldestMs": 1789816000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "never backed up, dismissed 14 days ago: due",
+      "input": {
+        "nowMs": 1795000000000,
+        "dismissedAtMs": 1793790400000,
+        "shots": {
+          "newestMs": 1794913600000,
+          "oldestMs": 1789816000000
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "a clock behind the backup: not due",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": 1795432000000,
+        "shots": {
+          "newestMs": 1795518400000,
+          "oldestMs": 1792408000000
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "times given as null read as never",
+      "input": {
+        "nowMs": 1795000000000,
+        "lastBackupAtMs": null,
+        "dismissedAtMs": null,
+        "shots": {
+          "newestMs": 1795000000000,
+          "oldestMs": 1793790400000
+        }
+      },
+      "expected": true
+    }
+  ]
+}

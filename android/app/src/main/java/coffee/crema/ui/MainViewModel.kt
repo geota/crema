@@ -416,7 +416,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     /** Visualizer's auto-upload toggle; turning it on offers the backlog once. */
-    fun setVisualizerAutoSync(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Visualizer, enabled)
+    fun setVisualizerAutoUpload(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Visualizer, enabled)
 
     /** Decent's auto-upload toggle; turning it on offers the backlog once. */
     fun setDecentAutoUpload(enabled: Boolean) = sharing.setAutoUpload(UploadTargetId.Decent, enabled)
@@ -1328,6 +1328,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The getting-full notice's Dismiss. */
     fun dismissStorageNotice() = library.dismissStorageNotice()
+
+    /** Not now: the backup reminder (#619) stays away for another 14 days, and until there are newer shots. */
+    fun dismissBackupReminder() = library.dismissBackupReminder()
 
     /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty. */
     fun resolveLostHistory(choice: LibraryController.LostChoice) = viewModelScope.launch {
