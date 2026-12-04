@@ -30,3 +30,12 @@ mutants:
     mkdir -p target
     git diff --relative origin/main... -- '*.rs' > target/mutants.diff
     cargo mutants --in-diff target/mutants.diff
+
+# Changelog fragments (changelog.d/): fold them into CHANGELOG.md's Unreleased section and delete them
+changelog:
+    node scripts/changelog.mjs assemble
+
+# Changelog fragments: check each one's name and body
+changelog-check:
+    node --test scripts/changelog.test.mjs
+    node scripts/changelog.mjs check

@@ -535,6 +535,13 @@ jobs:
           node --test scripts/settings-write-guard.test.mjs
           node scripts/settings-write-guard.mjs
 
+      # #765: changelog fragments (changelog.d/) are named <slug>.<type>.md
+      # and hold bullets only, so the release can fold them in.
+      - name: Changelog fragments
+        run: |
+          node --test scripts/changelog.test.mjs
+          node scripts/changelog.mjs check
+
       - name: pnpm install
         working-directory: web
         run: pnpm install --frozen-lockfile

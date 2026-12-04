@@ -315,7 +315,7 @@ cd core && cargo test --workspace && cargo clippy --workspace --all-targets -- -
 cd ../web && pnpm check && pnpm test && pnpm build
 ```
 
-Each user-visible change gets a [changelog](CHANGELOG.md) entry that says which shells it reaches.
+Each user-visible change gets a [changelog](CHANGELOG.md) entry that says which shells it reaches: a fragment in [`changelog.d/`](changelog.d/README.md), which the release folds into `CHANGELOG.md`.
 
 ## Acknowledgements
 
