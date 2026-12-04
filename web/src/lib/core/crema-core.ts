@@ -3801,8 +3801,13 @@ export interface CupEnded {
 export interface DoseReading {
 	/** The weighed dose, grams. */
 	g: number;
-	/** When it was weighed, Unix ms: the newer of it and a typed dose wins. */
+	/** When it was weighed, Unix ms (wall clock), for display only. */
 	atMs: number;
+	/**
+	 * Its place in this cup's dose order ([`CupState::seq`](crate::CupState::seq)):
+	 * the newer of it and a typed dose wins, whatever the wall clock did.
+	 */
+	seq?: number;
 	/** Spent by a finished cup: shown as "last weighed", no longer used. */
 	spent?: boolean;
 }
@@ -3815,10 +3820,10 @@ export interface CupInputs {
 	 */
 	changes: CupChanges;
 	/**
-	 * When the cup's dose was typed, Unix ms; `None` = unknown, which any
-	 * reading beats.
+	 * The typed dose's place in the dose order (compared with the
+	 * reading's `seq`); `None` = unknown, which any reading beats.
 	 */
-	doseTypedAtMs?: number;
+	doseTypedSeq?: number;
 	/** The active profile; `None` = no profile (the app defaults apply). */
 	profile: unknown;
 	/** The dose scale's reading, if any. */
@@ -3835,6 +3840,8 @@ export interface EndedCup {
 	profileId?: string;
 	/** When the dose was typed, Unix ms. */
 	doseTypedAtMs?: number;
+	/** The typed dose's place in the dose order. */
+	doseTypedSeq?: number;
 	/** When a value last changed, Unix ms. */
 	changedAtMs?: number;
 }
@@ -3848,8 +3855,19 @@ export interface CupState {
 	changes: CupChanges;
 	/** The profile they were set on; they apply only while it is active. */
 	profileId?: string;
-	/** When the dose was typed, Unix ms: the newer of it and a reading wins. */
+	/** When the dose was typed, Unix ms (wall clock), for display only. */
 	doseTypedAtMs?: number;
+	/**
+	 * The typed dose's place in the dose order: the newer of it and a
+	 * reading wins (by [`seq`](Self::seq), never the wall clock).
+	 */
+	doseTypedSeq?: number;
+	/**
+	 * The dose order so far: each typed dose and each reading takes the
+	 * next number, persisted with the cup, so "newest" survives a restart
+	 * and a wall clock that steps.
+	 */
+	seq: number;
 	/**
 	 * The dose scale's reading (#664). It survives every pick, and a kept
 	 * shot spends it.

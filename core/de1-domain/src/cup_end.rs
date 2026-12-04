@@ -88,6 +88,10 @@ pub struct EndedCup {
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dose_typed_at_ms: Option<u64>,
+    /// The typed dose's place in the dose order.
+    #[typeshare(serialized_as = "Option<U64>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dose_typed_seq: Option<u64>,
     /// When a value last changed, Unix ms.
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,10 +109,21 @@ pub struct CupState {
     /// The profile they were set on; they apply only while it is active.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
-    /// When the dose was typed, Unix ms: the newer of it and a reading wins.
+    /// When the dose was typed, Unix ms (wall clock), for display only.
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dose_typed_at_ms: Option<u64>,
+    /// The typed dose's place in the dose order: the newer of it and a
+    /// reading wins (by [`seq`](Self::seq), never the wall clock).
+    #[typeshare(serialized_as = "Option<U64>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dose_typed_seq: Option<u64>,
+    /// The dose order so far: each typed dose and each reading takes the
+    /// next number, persisted with the cup, so "newest" survives a restart
+    /// and a wall clock that steps.
+    #[typeshare(serialized_as = "U64")]
+    #[serde(skip_serializing_if = "is_zero")]
+    pub seq: u64,
     /// The dose scale's reading (#664). It survives every pick, and a kept
     /// shot spends it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,7 +154,11 @@ pub enum CupEvent {
         value: Option<f32>,
         /// The active profile's id.
         profile_id: Option<String>,
-        /// Now, Unix ms.
+        /// The active profile is a maintenance one: the cup is set aside
+        /// and the set is refused.
+        #[serde(default)]
+        maintenance: bool,
+        /// Now, Unix ms (wall clock).
         now_ms: u64,
     },
     /// The dose scale weighed `g` grams.
@@ -206,52 +225,65 @@ impl CupState {
             changes: ended,
             profile_id: self.profile_id.take(),
             dose_typed_at_ms: self.dose_typed_at_ms.take(),
+            dose_typed_seq: self.dose_typed_seq.take(),
             changed_at_ms: self.changed_at_ms.take(),
         });
         self.changes = CupChanges::default();
         Some(CupEnded { reason, ended })
     }
 
-    /// A kept shot ran `ran` (the changes at its stop): end those, and keep
-    /// what changed since, which is the next cup's. The yield and ratio
-    /// count as one value.
+    /// A kept shot ran `ran` (the changes at its stop): end the values still
+    /// as they ran, and keep what changed since, which is the next cup's. The
+    /// yield and ratio count as one value. A cup already ended in between
+    /// (a Reset or Save in the drip settle) has nothing left as it ran: then
+    /// nothing ends and the Undo set stays.
     fn end_done(&mut self, ran: CupChanges) -> Option<CupEnded> {
         let now = self.changes;
         let pair = |c: &CupChanges| (c.yield_g, c.ratio);
-        let since = |a: Option<f32>, b: Option<f32>| if a == b { None } else { b };
-        let mut next = CupChanges {
-            dose: since(ran.dose, now.dose),
-            brew_temp: since(ran.brew_temp, now.brew_temp),
-            preinf: since(ran.preinf, now.preinf),
-            ..CupChanges::default()
-        };
-        if pair(&ran) != pair(&now) {
-            next.yield_g = now.yield_g;
-            next.ratio = now.ratio;
+        let same = |a: Option<f32>, b: Option<f32>| a.is_some() && a == b;
+        let mut ended = CupChanges::default();
+        let mut next = now;
+        if same(ran.dose, now.dose) {
+            ended.dose = now.dose;
+            next.dose = None;
         }
-        let ended = if ran.is_empty() {
-            None
-        } else {
-            self.last_ended = Some(EndedCup {
-                changes: ran,
-                profile_id: self.profile_id.clone(),
-                dose_typed_at_ms: self.dose_typed_at_ms,
-                changed_at_ms: self.changed_at_ms,
-            });
-            Some(CupEnded {
-                reason: CupEndReason::Done,
-                ended: ran,
-            })
-        };
+        if same(ran.brew_temp, now.brew_temp) {
+            ended.brew_temp = now.brew_temp;
+            next.brew_temp = None;
+        }
+        if same(ran.preinf, now.preinf) {
+            ended.preinf = now.preinf;
+            next.preinf = None;
+        }
+        if now.yield_target().is_some() && pair(&ran) == pair(&now) {
+            ended.yield_g = now.yield_g;
+            ended.ratio = now.ratio;
+            next.yield_g = None;
+            next.ratio = None;
+        }
+        if ended.is_empty() {
+            return None;
+        }
+        self.last_ended = Some(EndedCup {
+            changes: ended,
+            profile_id: self.profile_id.clone(),
+            dose_typed_at_ms: self.dose_typed_at_ms,
+            dose_typed_seq: self.dose_typed_seq,
+            changed_at_ms: self.changed_at_ms,
+        });
         self.changes = next;
         if next.dose.is_none() {
             self.dose_typed_at_ms = None;
+            self.dose_typed_seq = None;
         }
         if next.is_empty() {
             self.profile_id = None;
             self.changed_at_ms = None;
         }
-        ended
+        Some(CupEnded {
+            reason: CupEndReason::Done,
+            ended,
+        })
     }
 
     /// Apply one event; the end it caused, if any.
@@ -261,13 +293,16 @@ impl CupState {
                 field,
                 value,
                 profile_id,
+                maintenance,
                 now_ms,
-            } => self.set_value(*field, *value, profile_id.as_deref(), *now_ms),
+            } => self.set_value(*field, *value, profile_id.as_deref(), *maintenance, *now_ms),
             CupEvent::Weigh { g, now_ms } => {
                 if g.is_finite() && *g > 0.0 {
+                    self.seq += 1;
                     self.dose_reading = Some(DoseReading {
                         g: *g,
                         at_ms: *now_ms,
+                        seq: self.seq,
                         spent: false,
                     });
                 }
@@ -316,6 +351,7 @@ impl CupState {
                     self.changes = e.changes;
                     self.profile_id = e.profile_id;
                     self.dose_typed_at_ms = e.dose_typed_at_ms;
+                    self.dose_typed_seq = e.dose_typed_seq;
                     self.changed_at_ms = e.changed_at_ms;
                 }
                 None
@@ -328,15 +364,25 @@ impl CupState {
         field: CupField,
         value: Option<f32>,
         profile_id: Option<&str>,
+        maintenance: bool,
         now_ms: u64,
     ) -> Option<CupEnded> {
-        // A cup set aside (on a maintenance profile) takes no changes and
-        // loses none: only the cup's own profile edits it (§2.4).
-        if !self.applies_to(profile_id) {
+        // On a maintenance profile the cup is set aside: it takes no changes
+        // and loses none (§2.4).
+        if maintenance {
             return None;
         }
+        // Changes on another profile (none desired, say) end before this
+        // cup starts, with Undo.
+        let ended = if self.applies_to(profile_id) {
+            None
+        } else {
+            self.end(CupEndReason::ProfileChanged)
+        };
         // A new change closes the Undo window: Undo never overwrites it.
-        self.last_ended = None;
+        if ended.is_none() {
+            self.last_ended = None;
+        }
         let value = value.filter(|v| v.is_finite());
         let before = self.clone();
         let c = self.changes;
@@ -352,6 +398,10 @@ impl CupState {
         };
         if field == CupField::Dose {
             self.dose_typed_at_ms = value.map(|_| now_ms);
+            self.dose_typed_seq = value.map(|_| {
+                self.seq += 1;
+                self.seq
+            });
         }
         if self.changes.is_empty() {
             if value.is_none() && !before.changes.is_empty() {
@@ -361,17 +411,23 @@ impl CupState {
             }
             self.profile_id = None;
             self.dose_typed_at_ms = None;
+            self.dose_typed_seq = None;
             self.changed_at_ms = None;
         } else {
             self.profile_id = profile_id.map(str::to_owned);
             self.changed_at_ms = Some(now_ms);
         }
-        None
+        ended
     }
 }
 
 fn yes() -> bool {
     true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What [`cup_end_json`] reads: a cup and the events that happen to it.
@@ -416,6 +472,7 @@ mod tests {
             field,
             value: Some(value),
             profile_id: Some(profile.to_owned()),
+            maintenance: false,
             now_ms,
         }
     }
@@ -519,6 +576,7 @@ mod tests {
                 field: CupField::Yield,
                 value: None,
                 profile_id: Some("a".to_owned()),
+                maintenance: false,
                 now_ms: 2,
             })
             .unwrap();
@@ -535,6 +593,7 @@ mod tests {
             field: CupField::Yield,
             value: None,
             profile_id: Some("a".to_owned()),
+            maintenance: false,
             now_ms: 3,
         });
         assert_eq!(ended, None);
@@ -555,7 +614,14 @@ mod tests {
     fn a_set_on_a_maintenance_profile_is_refused_and_keeps_the_cup() {
         let mut cup = dialled();
         cup.apply(&pick("clean", true));
-        assert_eq!(cup.apply(&set(CupField::Yield, 30.0, "clean", 3)), None);
+        let on_clean = CupEvent::SetValue {
+            field: CupField::Yield,
+            value: Some(30.0),
+            profile_id: Some("clean".to_owned()),
+            maintenance: true,
+            now_ms: 3,
+        };
+        assert_eq!(cup.apply(&on_clean), None);
         assert_eq!(cup.changes.yield_g, Some(40.0));
         assert_eq!(cup.changes.brew_temp, Some(94.0));
         assert_eq!(cup.profile_id.as_deref(), Some("a"));
@@ -576,7 +642,9 @@ mod tests {
                 reading_before_start: true,
             })
             .unwrap();
-        assert_eq!(ended.ended.yield_g, Some(40.0));
+        // The 94 °C ran and is still there: it ends. The 40 g was replaced
+        // in the settle: the 42 g is the next cup's.
+        assert_eq!(ended.ended.yield_g, None);
         assert_eq!(ended.ended.brew_temp, Some(94.0));
         assert_eq!(cup.changes.yield_g, Some(42.0));
         assert_eq!(cup.changes.brew_temp, None);
@@ -608,6 +676,75 @@ mod tests {
             cup.changes.yield_g, None,
             "Undo never overwrites a newer change"
         );
+    }
+
+    #[test]
+    fn a_reset_or_save_in_the_settle_leaves_nothing_for_done_and_keeps_undo() {
+        for end in [CupEvent::Reset, CupEvent::Saved] {
+            let mut cup = dialled();
+            let at_stop = cup.changes;
+            assert!(cup.apply(&end).is_some());
+            let done = cup.apply(&CupEvent::ShotCompleted {
+                disposition: ShotDisposition::Record,
+                profile_id: Some("a".to_owned()),
+                maintenance: false,
+                at_stop: Some(at_stop),
+                reading_before_start: true,
+            });
+            assert_eq!(done, None, "{end:?}: nothing left as it ran");
+            cup.apply(&CupEvent::Undo);
+            assert_eq!(cup.changes, at_stop, "{end:?}");
+            assert_eq!(cup.profile_id.as_deref(), Some("a"), "{end:?}");
+        }
+    }
+
+    #[test]
+    fn the_dose_order_not_the_wall_clock_picks_the_newest() {
+        use crate::brew_layers::cup_dose;
+        // The clock steps back 2 min, then a weigh over a typed dose.
+        let mut cup = CupState::default();
+        cup.apply(&set(CupField::Dose, 17.0, "a", 1_000_000));
+        cup.apply(&CupEvent::Weigh {
+            g: 18.6,
+            now_ms: 1_000_000 - 120_000,
+        });
+        let won = cup_dose(
+            cup.changes.dose,
+            cup.dose_typed_seq,
+            cup.dose_reading.as_ref(),
+        );
+        assert_eq!(won, Some((18.6, true)));
+        // An hour fast for a weigh, corrected, then a typed dose.
+        let mut cup = CupState::default();
+        cup.apply(&CupEvent::Weigh {
+            g: 18.0,
+            now_ms: 1_000_000 + 3_600_000,
+        });
+        cup.apply(&set(CupField::Dose, 19.0, "a", 1_000_000));
+        let won = cup_dose(
+            cup.changes.dose,
+            cup.dose_typed_seq,
+            cup.dose_reading.as_ref(),
+        );
+        assert_eq!(won, Some((19.0, false)));
+    }
+
+    #[test]
+    fn a_set_on_another_drink_profile_or_none_ends_the_old_cup_first() {
+        let mut cup = dialled();
+        let ended = cup
+            .apply(&CupEvent::SetValue {
+                field: CupField::Dose,
+                value: Some(17.0),
+                profile_id: None,
+                maintenance: false,
+                now_ms: 5,
+            })
+            .unwrap();
+        assert_eq!(ended.reason, CupEndReason::ProfileChanged);
+        assert_eq!(cup.changes.dose, Some(17.0));
+        assert_eq!(cup.changes.yield_g, None);
+        assert_eq!(cup.profile_id, None);
     }
 
     #[test]

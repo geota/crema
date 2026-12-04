@@ -91,9 +91,14 @@ pub struct Sourced<T> {
 pub struct DoseReading {
     /// The weighed dose, grams.
     pub g: f32,
-    /// When it was weighed, Unix ms: the newer of it and a typed dose wins.
+    /// When it was weighed, Unix ms (wall clock), for display only.
     #[typeshare(serialized_as = "U64")]
     pub at_ms: u64,
+    /// Its place in this cup's dose order ([`CupState::seq`](crate::CupState::seq)):
+    /// the newer of it and a typed dose wins, whatever the wall clock did.
+    #[typeshare(serialized_as = "U64")]
+    #[serde(default)]
+    pub seq: u64,
     /// Spent by a finished cup: shown as "last weighed", no longer used.
     #[serde(default)]
     pub spent: bool,
@@ -107,11 +112,11 @@ pub struct CupInputs {
     /// This cup's one-off changes (applied only while the cup's profile is
     /// the active one; the caller passes none when the cup is set aside).
     pub changes: CupChanges,
-    /// When the cup's dose was typed, Unix ms; `None` = unknown, which any
-    /// reading beats.
+    /// The typed dose's place in the dose order (compared with the
+    /// reading's `seq`); `None` = unknown, which any reading beats.
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dose_typed_at_ms: Option<u64>,
+    pub dose_typed_seq: Option<u64>,
     /// The active profile; `None` = no profile (the app defaults apply).
     #[typeshare(serialized_as = "Json")]
     pub profile: Option<CremaProfile>,
@@ -147,12 +152,13 @@ fn usable(v: f32) -> bool {
 }
 
 /// This cup's dose: the newer of the typed dose and an unspent reading, and
-/// whether the reading won. Typing wins only when it is strictly newer than
-/// the weigh; a typed dose of unknown time loses to any reading.
+/// whether the reading won. "Newer" is the order they arrived in (`seq`),
+/// never the wall clock, which can step. Typing wins only when it came after
+/// the weigh; a typed dose of unknown order loses to any reading.
 #[must_use]
 pub fn cup_dose(
     typed: Option<f32>,
-    typed_at_ms: Option<u64>,
+    typed_seq: Option<u64>,
     reading: Option<&DoseReading>,
 ) -> Option<(f32, bool)> {
     let typed = typed.filter(|g| usable(*g)).map(|g| {
@@ -161,7 +167,7 @@ pub fn cup_dose(
     });
     let reading = reading.filter(|r| !r.spent && usable(r.g));
     match (typed, reading) {
-        (Some(t), Some(r)) if typed_at_ms.is_some_and(|at| at > r.at_ms) => Some((t, false)),
+        (Some(t), Some(r)) if typed_seq.is_some_and(|seq| seq > r.seq) => Some((t, false)),
         (_, Some(r)) => Some((r.g, true)),
         (Some(t), None) => Some((t, false)),
         (None, None) => None,
@@ -190,7 +196,7 @@ pub fn resolve_cup(input: &CupInputs) -> ResolvedCup {
     let reading = input.dose_reading.filter(|r| usable(r.g));
     let last_weighed_g = reading.filter(|r| r.spent).map(|r| r.g);
     let used = last_weighed_g.map(|_| SourceNote::Used);
-    let won = cup_dose(input.changes.dose, input.dose_typed_at_ms, reading.as_ref());
+    let won = cup_dose(input.changes.dose, input.dose_typed_seq, reading.as_ref());
 
     // Normalise against the level below at the dose that will run, so "the
     // profile's own" is judged in grams at the effective dose (#735).
@@ -321,10 +327,12 @@ mod tests {
         }
     }
 
+    /// A reading at wall-clock `at_ms`, `at_ms / 1000` in the dose order.
     fn weigh(g: f32, at_ms: u64) -> Option<DoseReading> {
         Some(DoseReading {
             g,
             at_ms,
+            seq: at_ms / 1000,
             spent: false,
         })
     }
@@ -336,7 +344,7 @@ mod tests {
                 dose: Some(18.0),
                 ..CupChanges::default()
             },
-            dose_typed_at_ms: Some(2_000),
+            dose_typed_seq: Some(2),
             dose_reading: weigh(18.3, 1_000),
             ..on(ratio_profile(18.5, 2.0))
         });
@@ -353,7 +361,7 @@ mod tests {
                 dose: Some(18.0),
                 ..CupChanges::default()
             },
-            dose_typed_at_ms: Some(2_000),
+            dose_typed_seq: Some(2),
             dose_reading: weigh(18.2, 3_000),
             ..on(ratio_profile(18.5, 2.0))
         });
@@ -380,6 +388,7 @@ mod tests {
             dose_reading: Some(DoseReading {
                 g: 18.2,
                 at_ms: 1,
+                seq: 1,
                 spent: true,
             }),
             ..on(ratio_profile(18.0, 2.0))

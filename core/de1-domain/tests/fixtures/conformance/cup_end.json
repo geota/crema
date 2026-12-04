@@ -50,9 +50,11 @@
           "doseReading": {
             "g": 18.6,
             "atMs": 1,
-            "spent": false
+            "spent": false,
+            "seq": 1
           },
-          "changedAtMs": 3
+          "changedAtMs": 3,
+          "seq": 1
         },
         "ended": [
           {
@@ -109,8 +111,10 @@
           "doseReading": {
             "g": 18.4,
             "atMs": 2,
-            "spent": true
-          }
+            "spent": true,
+            "seq": 1
+          },
+          "seq": 1
         },
         "ended": [
           {
@@ -289,7 +293,8 @@
           "doseReading": {
             "g": 18.0,
             "atMs": 2,
-            "spent": true
+            "spent": true,
+            "seq": 1
           },
           "lastEnded": {
             "changes": {
@@ -297,7 +302,8 @@
             },
             "profileId": "a",
             "changedAtMs": 1
-          }
+          },
+          "seq": 1
         },
         "ended": [
           {
@@ -346,9 +352,11 @@
           "doseReading": {
             "g": 18.0,
             "atMs": 2,
-            "spent": false
+            "spent": false,
+            "seq": 1
           },
-          "changedAtMs": 1
+          "changedAtMs": 1,
+          "seq": 1
         },
         "ended": []
       }
@@ -610,7 +618,9 @@
           },
           "profileId": "b",
           "doseTypedAtMs": 3,
-          "changedAtMs": 3
+          "changedAtMs": 3,
+          "doseTypedSeq": 1,
+          "seq": 1
         },
         "ended": [
           {
@@ -655,7 +665,7 @@
       }
     },
     {
-      "name": "a kept shot ends what ran at its stop; a change made in the drip settle is the next cup's",
+      "name": "a kept shot ends the values still as they ran at its stop; a value replaced in the drip settle is the next cup's",
       "input": {
         "state": {},
         "events": [
@@ -704,7 +714,6 @@
           "changedAtMs": 9,
           "lastEnded": {
             "changes": {
-              "yield": 40.0,
               "brewTemp": 94.0
             },
             "profileId": "a",
@@ -715,7 +724,6 @@
           {
             "reason": "done",
             "ended": {
-              "yield": 40.0,
               "brewTemp": 94.0
             }
           }
@@ -757,7 +765,8 @@
           "doseReading": {
             "g": 18.6,
             "atMs": 5,
-            "spent": false
+            "spent": false,
+            "seq": 1
           },
           "lastEnded": {
             "changes": {
@@ -765,7 +774,8 @@
             },
             "profileId": "a",
             "changedAtMs": 1
-          }
+          },
+          "seq": 1
         },
         "ended": [
           {
@@ -799,7 +809,8 @@
             "field": "yield",
             "value": 30.0,
             "profileId": "clean",
-            "nowMs": 2
+            "nowMs": 2,
+            "maintenance": true
           }
         ]
       },
@@ -852,6 +863,153 @@
         "ended": [
           {
             "reason": "reset",
+            "ended": {
+              "yield": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a Reset in the drip settle leaves the kept shot nothing to end; Undo brings the cup back on its profile",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "setValue",
+            "field": "brewTemp",
+            "value": 94.0,
+            "profileId": "a",
+            "nowMs": 2
+          },
+          {
+            "event": "shotStarted"
+          },
+          {
+            "event": "reset"
+          },
+          {
+            "event": "shotCompleted",
+            "disposition": "Record",
+            "profileId": "a",
+            "maintenance": false,
+            "atStop": {
+              "yield": 40.0,
+              "brewTemp": 94.0
+            }
+          },
+          {
+            "event": "undo"
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "yield": 40.0,
+            "brewTemp": 94.0
+          },
+          "profileId": "a",
+          "changedAtMs": 2
+        },
+        "ended": [
+          {
+            "reason": "reset",
+            "ended": {
+              "yield": 40.0,
+              "brewTemp": 94.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the newest dose is the one that arrived last, whatever the wall clock says",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "dose",
+            "value": 17.0,
+            "profileId": "a",
+            "nowMs": 1000000
+          },
+          {
+            "event": "weigh",
+            "g": 18.6,
+            "nowMs": 880000
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "dose": 17.0
+          },
+          "profileId": "a",
+          "doseTypedAtMs": 1000000,
+          "doseTypedSeq": 1,
+          "doseReading": {
+            "g": 18.6,
+            "atMs": 880000,
+            "seq": 2,
+            "spent": false
+          },
+          "changedAtMs": 1000000,
+          "seq": 2
+        },
+        "ended": []
+      }
+    },
+    {
+      "name": "a set with no profile desired ends the cup on the old profile first",
+      "input": {
+        "state": {},
+        "events": [
+          {
+            "event": "setValue",
+            "field": "yield",
+            "value": 40.0,
+            "profileId": "a",
+            "nowMs": 1
+          },
+          {
+            "event": "setValue",
+            "field": "dose",
+            "value": 17.0,
+            "profileId": null,
+            "nowMs": 2
+          }
+        ]
+      },
+      "expected": {
+        "state": {
+          "changes": {
+            "dose": 17.0
+          },
+          "doseTypedAtMs": 2,
+          "doseTypedSeq": 1,
+          "changedAtMs": 2,
+          "seq": 1,
+          "lastEnded": {
+            "changes": {
+              "yield": 40.0
+            },
+            "profileId": "a",
+            "changedAtMs": 1
+          }
+        },
+        "ended": [
+          {
+            "reason": "profileChanged",
             "ended": {
               "yield": 40.0
             }

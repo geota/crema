@@ -26,8 +26,9 @@
 //! - **Persisted.** Every change emits [`Event::CupChanged`]; the shell saves
 //!   [`CremaCore::cup_json`] and seeds it back with
 //!   [`CremaCore::load_cup_json`]. Its times (typed dose, reading, last
-//!   change) are wall-clock Unix ms the shell passes in, so they compare
-//!   across a restart and the "Set yesterday" chip can read them.
+//!   change) are wall-clock Unix ms the shell passes in, for the "Set
+//!   yesterday" chip; which dose is newest is the order they arrived in (a
+//!   persisted sequence), so a wall clock that steps can't swap them.
 
 use std::time::Duration;
 
@@ -127,6 +128,7 @@ impl CremaCore {
                 field,
                 value,
                 profile_id,
+                maintenance: false,
                 now_ms: wall_ms,
             },
             now,
@@ -159,8 +161,9 @@ impl CremaCore {
     /// wall-clock `wall_ms`. The newer of it and a typed dose wins; a kept
     /// shot that started after it spends it.
     pub fn set_cup_dose_reading(&mut self, g: f32, now: Duration, wall_ms: u64) -> CoreOutput {
+        let seq = self.cup.seq;
         let out = self.cup_event(&CupEvent::Weigh { g, now_ms: wall_ms }, now);
-        if self.cup.dose_reading.is_some_and(|r| r.at_ms == wall_ms) {
+        if self.cup.dose_reading.is_some_and(|r| r.seq > seq) {
             self.cup_reading_at = Some(now);
         }
         out
@@ -318,7 +321,7 @@ impl CremaCore {
             return;
         }
         let reading = cup.dose_reading.filter(|r| !r.spent);
-        let won = cup_dose(cup.changes.dose, cup.dose_typed_at_ms, reading.as_ref());
+        let won = cup_dose(cup.changes.dose, cup.dose_typed_seq, reading.as_ref());
         let mut n = normalize_cup_changes(
             profile,
             &CupChanges {
@@ -333,11 +336,13 @@ impl CremaCore {
         };
         if n.dose.is_none() {
             cup.dose_typed_at_ms = None;
+            cup.dose_typed_seq = None;
         }
         cup.changes = n;
         if cup.changes.is_empty() {
             cup.profile_id = None;
             cup.dose_typed_at_ms = None;
+            cup.dose_typed_seq = None;
             cup.changed_at_ms = None;
         }
     }
@@ -382,6 +387,7 @@ impl CremaCore {
                 ),
                 profile_id: pending.profile_id,
                 dose_typed_at_ms: pending.dose_typed_at_ms,
+                dose_typed_seq: pending.dose_typed_seq,
                 changed_at_ms: pending.changed_at_ms,
             });
             out.events.push(Event::CupChanged);
@@ -412,8 +418,8 @@ impl CremaCore {
         } else {
             CupChanges::default()
         };
-        let typed_at = self.cup.dose_typed_at_ms.filter(|_| changes.dose.is_some());
-        let dose = cup_dose(changes.dose, typed_at, self.cup.dose_reading.as_ref())
+        let typed_seq = self.cup.dose_typed_seq.filter(|_| changes.dose.is_some());
+        let dose = cup_dose(changes.dose, typed_seq, self.cup.dose_reading.as_ref())
             .map(|(g, _)| g)
             .or(shell.dose);
         let (yield_g, ratio) = if changes.yield_target().is_some() {

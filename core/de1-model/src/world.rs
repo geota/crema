@@ -2,7 +2,7 @@
 
 use de1_app::{Command, CoreOutput, CremaCore, Event, Source, WriteTarget};
 use de1_domain::session::ActiveMode;
-use de1_domain::shot::{ABORTED_MAX_DURATION_MS, aborted_max_weight_g};
+use de1_domain::shot::ABORTED_MAX_DURATION_MS;
 use de1_domain::{
     BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, CupField, CupInputs,
     FlowAlgorithm, FlowEstimator, StopReason,
@@ -171,10 +171,9 @@ const RATIO_TOP_G: f32 = 150.0;
 /// doesn't.
 const WALL_BASE_MS: u64 = 1_796_000_000_000;
 
-/// How far from the aborted rule's thresholds the oracle trusts its own
-/// view of a shot's duration (ms) and weight (g) to say whether it was kept.
+/// How far from the aborted rule's 10 s the oracle trusts its own view of a
+/// shot's duration, ms, to say whether it was kept.
 const KEPT_MARGIN_MS: u64 = 1_000;
-const KEPT_MARGIN_G: f32 = 3.0;
 
 /// An espresso the oracle follows for this cup's end (#659), from world
 /// facts: when it opened and stopped, and the cup at its stop.
@@ -187,12 +186,11 @@ struct OracleShot {
     flowed_at: Option<u64>,
     /// The library profile it runs (the other one, or not).
     profile_b: bool,
-    /// The link dropped while it ran, or it was replaced: the core's view of
-    /// its duration and weight may differ.
+    /// The core's view of it may differ from the oracle's: the link dropped
+    /// or states were lost while it ran, it was replaced, its pour is
+    /// unnamed, or a cleaning profile may be active. Its end is doubted.
     blurred: bool,
-    /// At its stop: when, the oracle's cup, its stop target, and whether the
-    /// scale's weight is the cup's (an honest session on a zeroed cup with
-    /// the scale connected to the core) or the core saw no weight at all.
+    /// At its stop: when, and the oracle's cup.
     stop: Option<OracleStop>,
 }
 
@@ -200,19 +198,9 @@ struct OracleShot {
 struct OracleStop {
     at: u64,
     cup: CupChanges,
-    target: Option<f32>,
-    weight: StopWeight,
-}
-
-/// What the core's `final_weight` is, as the oracle sees it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum StopWeight {
-    /// None: no scale on the core, or a shot it saw begin unseen.
-    None,
-    /// The scale reads the cup: the true cup at the decision.
-    Cup,
-    /// Anything else (a fault, a load, an unzeroed cup): unknown.
-    Unknown,
+    /// The core weighed the shot (a scale on it, the shot seen begin): its
+    /// weight, which the oracle doesn't call, decides a short shot.
+    weighed: bool,
 }
 
 /// What a run reached, to prove the generator isn't vacuous.
@@ -496,6 +484,9 @@ pub struct World {
     /// The library profile the oracle's cup was set on: a kept shot on the
     /// other one leaves it.
     cup_profile_b: bool,
+    /// A doubted shot was decided before the core completed it: a change
+    /// made until the core's completion may end with it.
+    blur_pending: bool,
 }
 
 fn weight_is_tare(data: &[u8]) -> bool {
@@ -624,6 +615,7 @@ impl World {
             beverage_unsure: false,
             held_uncertain: false,
             cup_profile_b: false,
+            blur_pending: false,
         };
         world.core.set_start_settings(pre_flush, false, false);
         world.core.load_flow_calibration_json(None);
@@ -782,6 +774,9 @@ impl World {
         self.normalize_oracle_cup();
         if !self.oracle_cup().is_empty() {
             self.cup_profile_b = self.profile_b;
+            if self.blur_pending {
+                self.cup_uncertain = true;
+            }
         }
     }
 
@@ -914,12 +909,14 @@ impl World {
     /// An espresso opened at `now`: the last one's end is decided first, as
     /// the core completes it at a new start.
     fn oracle_shot_opened(&mut self) {
-        self.decide_oracle_shot();
+        self.decide_oracle_shot(false);
         self.oracle_shot = Some(OracleShot {
             opened_at: self.now,
             flowed_at: None,
             profile_b: self.profile_b,
-            blurred: self.beverage_unsure,
+            // An unnamed pour: the core times it from flow it may never
+            // name, so its duration is the core's own.
+            blurred: self.beverage_unsure || self.de1.unknown_pour(),
             stop: None,
         });
     }
@@ -936,18 +933,10 @@ impl World {
 
     /// The open espresso stopped: what it ran is the oracle's cup now.
     fn oracle_shot_stopped(&mut self) {
-        let weight = if !self.core_has_scale || self.unseen {
-            StopWeight::None
-        } else if self.honest && self.opened_near_zero && self.scale.is_some() {
-            StopWeight::Cup
-        } else {
-            StopWeight::Unknown
-        };
         let stop = OracleStop {
             at: self.now,
             cup: self.oracle_cup(),
-            target: self.weight_target(),
-            weight,
+            weighed: self.core_has_scale && !self.unseen,
         };
         if let Some(shot) = &mut self.oracle_shot
             && shot.stop.is_none()
@@ -956,37 +945,25 @@ impl World {
         }
     }
 
-    /// Whether the stopped shot was kept, from world facts: its duration,
-    /// and its weight against the aborted rule's threshold. `None` within
-    /// the margins, or when the core's view may differ.
-    fn oracle_kept(&self, shot: &OracleShot, stop: &OracleStop) -> Option<bool> {
+    /// Whether the stopped shot was kept, from world facts: its duration
+    /// against the aborted rule's 10 s, outside a margin. A shorter shot is
+    /// aborted for sure only when the core weighed nothing; with a scale its
+    /// weight decides, which the oracle doesn't call (a tare still landing,
+    /// an unzeroed cup, a fault). `None` when it can't say.
+    fn oracle_kept(shot: &OracleShot, stop: &OracleStop) -> Option<bool> {
+        if shot.blurred {
+            return None;
+        }
         let duration = stop
             .at
             .saturating_sub(shot.flowed_at.unwrap_or(shot.opened_at));
         let limit = u64::from(ABORTED_MAX_DURATION_MS);
-        if shot.blurred {
-            return None;
-        }
         if duration >= limit + KEPT_MARGIN_MS {
-            return Some(true);
-        }
-        if duration + KEPT_MARGIN_MS > limit {
-            return None;
-        }
-        let threshold = aborted_max_weight_g(stop.target);
-        match stop.weight {
-            StopWeight::None => Some(false),
-            StopWeight::Unknown => None,
-            StopWeight::Cup => {
-                let grams = self.true_cup_g();
-                if grams < threshold - KEPT_MARGIN_G {
-                    Some(false)
-                } else if grams > threshold + KEPT_MARGIN_G {
-                    Some(true)
-                } else {
-                    None
-                }
-            }
+            Some(true)
+        } else if duration + KEPT_MARGIN_MS <= limit && !stop.weighed {
+            Some(false)
+        } else {
+            None
         }
     }
 
@@ -995,7 +972,7 @@ impl World {
     /// (in the drip settle) is the next cup's. Called when the core completes
     /// a shot (for the moment only, never its disposition), at the next
     /// espresso, and on a reset.
-    fn decide_oracle_shot(&mut self) {
+    fn decide_oracle_shot(&mut self, completed: bool) {
         let Some(shot) = self.oracle_shot.take() else {
             return;
         };
@@ -1018,7 +995,12 @@ impl World {
             next.yield_g = now.yield_g;
             next.ratio = now.ratio;
         }
-        match self.oracle_kept(&shot, &stop) {
+        if shot.blurred && !completed {
+            // The core may complete it later than this, with a stop of its
+            // own: a change until then may end with it.
+            self.blur_pending = true;
+        }
+        match Self::oracle_kept(&shot, &stop) {
             Some(true) => {
                 if !stop.cup.is_empty() {
                     self.coverage.cups_ended += 1;
@@ -1145,6 +1127,10 @@ impl World {
             Op::DuplicateWrites(n) => self.link.duplicate_writes += n,
             Op::LoseStates(n) => {
                 self.honest = false;
+                // The core may miss the shot's stop: its view of it blurs.
+                if let Some(shot) = &mut self.oracle_shot {
+                    shot.blurred = true;
+                }
                 self.link.lose_states += n;
             }
             Op::MuteSamples { ms } => {
@@ -1211,6 +1197,7 @@ impl World {
                 self.flow_request_at = None;
                 // The old core's shot never completes, nor ends this cup.
                 self.oracle_shot = None;
+                self.blur_pending = false;
                 self.core = CremaCore::new();
                 self.core.load_flow_calibration_json(Some(&ledger));
                 self.core_has_scale = false;
@@ -1245,6 +1232,7 @@ impl World {
                 let out = self.core.reset();
                 self.ingest(out, Who::Core);
                 self.oracle_shot = None;
+                self.blur_pending = false;
                 self.reported = None;
                 self.heard = None;
                 self.state_heard_on_link = false;
@@ -1580,6 +1568,7 @@ impl World {
         // The weight row is espresso's; a hot-water pour's own effects are
         // checked at the tare, the skip and the stop.
         if self.open_mode != Some(ActiveMode::Espresso)
+            || self.cup_uncertain
             || self.scale.is_none()
             || self.weight_target().is_none()
             || blocked == Some("no-scale")
@@ -2009,8 +1998,10 @@ impl World {
             .core
             .auto_stop_view()
             .is_some_and(|v| v.mode == ActiveMode::Espresso);
+        // With the cup in doubt, whether a target is configured is too.
         let unguarded = flowing
             && core_flowing
+            && !self.cup_uncertain
             && self.weight_target().is_some()
             && targets.weight.is_none()
             && targets.volume.is_none()
@@ -2284,7 +2275,32 @@ impl World {
             Event::ShotStarted => self.coverage.shots += 1,
             // The core completed a shot: the moment this cup's end is
             // decided, on the oracle's own call of kept or not (#659).
-            Event::ShotCompleted { .. } => self.decide_oracle_shot(),
+            // Only a shot that has stopped: a completion the next start
+            // flushed lands after the oracle opened (and decided before) it.
+            // Any completion ends a doubt the core's later one left.
+            Event::ShotCompleted { .. }
+                if self
+                    .oracle_shot
+                    .as_ref()
+                    .is_some_and(|shot| shot.stop.is_some()) =>
+            {
+                self.blur_pending = false;
+                self.decide_oracle_shot(true);
+            }
+            Event::ShotCompleted { .. } => {
+                self.blur_pending = false;
+                // A doubted shot the oracle still sees running, which the core
+                // completed on its own view (a stop lost in an outage): it may
+                // have ended the cup with it.
+                if self
+                    .oracle_shot
+                    .as_ref()
+                    .is_some_and(|shot| shot.blurred && shot.stop.is_none())
+                    && !self.oracle_cup().is_empty()
+                {
+                    self.cup_uncertain = true;
+                }
+            }
             // The desired (espresso) profile landed on the DE1, between shots:
             // its type is the one a shot is judged on again.
             Event::ProfileUploadCompleted { .. } if self.oracle_shot.is_none() => {

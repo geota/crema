@@ -3882,8 +3882,11 @@ data class CupEnded (
 data class DoseReading (
 	/// The weighed dose, grams.
 	val g: Float,
-	/// When it was weighed, Unix ms: the newer of it and a typed dose wins.
+	/// When it was weighed, Unix ms (wall clock), for display only.
 	val atMs: Long,
+	/// Its place in this cup's dose order ([`CupState::seq`](crate::CupState::seq)):
+	/// the newer of it and a typed dose wins, whatever the wall clock did.
+	val seq: Long? = null,
 	/// Spent by a finished cup: shown as "last weighed", no longer used.
 	val spent: Boolean? = null
 )
@@ -3894,9 +3897,9 @@ data class CupInputs (
 	/// This cup's one-off changes (applied only while the cup's profile is
 	/// the active one; the caller passes none when the cup is set aside).
 	val changes: CupChanges,
-	/// When the cup's dose was typed, Unix ms; `None` = unknown, which any
-	/// reading beats.
-	val doseTypedAtMs: Long? = null,
+	/// The typed dose's place in the dose order (compared with the
+	/// reading's `seq`); `None` = unknown, which any reading beats.
+	val doseTypedSeq: Long? = null,
 	/// The active profile; `None` = no profile (the app defaults apply).
 	val profile: kotlinx.serialization.json.JsonElement,
 	/// The dose scale's reading, if any.
@@ -3914,6 +3917,8 @@ data class EndedCup (
 	val profileId: String? = null,
 	/// When the dose was typed, Unix ms.
 	val doseTypedAtMs: Long? = null,
+	/// The typed dose's place in the dose order.
+	val doseTypedSeq: Long? = null,
 	/// When a value last changed, Unix ms.
 	val changedAtMs: Long? = null
 )
@@ -3926,8 +3931,15 @@ data class CupState (
 	val changes: CupChanges,
 	/// The profile they were set on; they apply only while it is active.
 	val profileId: String? = null,
-	/// When the dose was typed, Unix ms: the newer of it and a reading wins.
+	/// When the dose was typed, Unix ms (wall clock), for display only.
 	val doseTypedAtMs: Long? = null,
+	/// The typed dose's place in the dose order: the newer of it and a
+	/// reading wins (by [`seq`](Self::seq), never the wall clock).
+	val doseTypedSeq: Long? = null,
+	/// The dose order so far: each typed dose and each reading takes the
+	/// next number, persisted with the cup, so "newest" survives a restart
+	/// and a wall clock that steps.
+	val seq: Long,
 	/// The dose scale's reading (#664). It survives every pick, and a kept
 	/// shot spends it.
 	val doseReading: DoseReading? = null,
