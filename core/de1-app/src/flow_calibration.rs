@@ -32,7 +32,7 @@ use de1_domain::{
 use de1_domain::flow_cal_control::from_milli;
 use de1_protocol::MachineState;
 
-use crate::flow_cal_writes::{Intent, Owed};
+use crate::flow_cal_writes::{Intent, NotApplied, Owed};
 use crate::{CoreOutput, CremaCore};
 
 /// The flow-calibration state the core keeps.
@@ -72,6 +72,8 @@ pub(crate) struct FlowCal {
     pub(crate) recheck: bool,
     /// The next write is the one retry of a write that didn't land.
     pub(crate) retrying: bool,
+    /// A write and its retry didn't land, waiting for Try again.
+    pub(crate) not_applied: Option<NotApplied>,
     /// The newest write sent and not yet read back.
     pub(crate) issued: Option<Intent>,
     /// The read-backs owed for the writes sent, oldest first, as
@@ -108,6 +110,7 @@ impl FlowCal {
         self.owed.clear();
         self.recheck = false;
         self.retrying = false;
+        self.not_applied = None;
         self.want = false;
         self.manual = None;
         self.requested = None;
@@ -203,6 +206,7 @@ impl CremaCore {
         self.flow_cal.issued = None;
         self.flow_cal.owed.clear();
         self.flow_cal.recheck = false;
+        self.flow_cal.not_applied = None;
         self.flow_cal.last_read = None;
         self.flow_cal.check_read_sent = false;
         self.flow_cal.readback = None;

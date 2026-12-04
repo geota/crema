@@ -90,7 +90,9 @@ pub use firmware_flash::{
     FLASHABLE_MODELS, FirmwareFlash, FlashAction, FlashBlocker, FlashFailure, FlashPhase,
     FlashShellConditions, FlashStartError, FlashStatus, FlashStep,
 };
-pub use flow_cal_writes::{FlowCalMachine, FlowCalProfileView, FlowCalStatus, FlowCalView};
+pub use flow_cal_writes::{
+    FlowCalMachine, FlowCalProfileView, FlowCalStatus, FlowCalView, NotApplied,
+};
 pub use ghc_read::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
 pub use grinder::{RECENT_GRINDS, device_scan_filters, grinder_shown_name, identify_device};
 pub use machine_requests::{

@@ -1276,3 +1276,87 @@ fn a_lost_read_back_is_read_again_and_a_failed_write_retried_once() {
     assert_eq!(writes(&activate(&mut core, "a")), Vec::<u32>::new());
     assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
 }
+
+/// A write and its retry both fail: b reads as not applied, with what the
+/// DE1 holds. Fails the write twice from a fresh hub at 1.000.
+fn not_applied_hub() -> CremaCore {
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(1.4), 1);
+    assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
+    read(&mut core, 1000);
+    assert_eq!(writes(&read(&mut core, 1000)), vec![1400], "the retry");
+    read(&mut core, 1000);
+    let out = read(&mut core, 1000);
+    assert!(writes(&out).is_empty());
+    assert!(changed(&out));
+    core
+}
+
+#[test]
+fn a_write_whose_retry_fails_shows_not_applied_until_try_again() {
+    let mut core = not_applied_hub();
+    let view = core.flow_cal_view();
+    let n = view.not_applied.clone().expect("not applied");
+    assert_eq!(
+        (n.profile_id.as_deref(), n.wanted, n.reads),
+        (Some("b"), 1400, 1000)
+    );
+    let b = view.profiles.iter().find(|p| p.profile_id == "b").unwrap();
+    assert_eq!(
+        b.status,
+        FlowCalStatus::NotApplied {
+            wanted: 1400,
+            reads: 1000
+        }
+    );
+    // Nothing more on its own.
+    assert!(writes(&core.on_tick(5_000)).is_empty());
+    // Try again: the same write, once more, and it clears on success.
+    let out = core.flow_cal_try_again();
+    assert_eq!(writes(&out), vec![1400]);
+    assert!(core.flow_cal_view().not_applied.is_none());
+    read(&mut core, 1400);
+    let b = core.flow_cal_view();
+    let b = b.profiles.iter().find(|p| p.profile_id == "b").unwrap();
+    assert_eq!(b.status, FlowCalStatus::Fixed);
+    // Nothing to try again now.
+    assert!(core.flow_cal_try_again().commands.is_empty());
+}
+
+#[test]
+fn try_again_goes_through_the_same_gate() {
+    // Busy: it waits for Idle.
+    let mut core = not_applied_hub();
+    core.on_notification(Source::De1State, &[5, 7], 6_000);
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+    assert_eq!(
+        writes(&core.on_notification(Source::De1State, &[2, 0], 7_000)),
+        vec![1400]
+    );
+    // A flow request outstanding: held until the machine answers it.
+    let mut core = not_applied_hub();
+    core.set_ghc_info_for_test(Some(0));
+    core.request_machine_state(MachineState::Steam);
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+    assert!(writes(&core.on_tick(6_000)).is_empty());
+    core.on_notification(Source::De1State, &[5, 7], 6_100);
+    assert_eq!(
+        writes(&core.on_notification(Source::De1State, &[2, 0], 6_200)),
+        vec![1400]
+    );
+    // After a drop, nothing until the next link is heard; the drop also
+    // forgets the failure (the next connect checks the register).
+    let mut core = not_applied_hub();
+    core.de1_link_lost();
+    assert!(core.flow_cal_view().not_applied.is_none());
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+    // A remote never writes.
+    let mut core = not_applied_hub();
+    core.read_only = true;
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+    // An outside change waiting for the user holds it too.
+    let mut core = not_applied_hub();
+    read(&mut core, 1777);
+    assert!(control(&core).attention.is_some());
+    assert!(writes(&core.flow_cal_try_again()).is_empty());
+}

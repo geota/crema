@@ -4849,6 +4849,15 @@ data class FlowCalStatusCantLearnInner (
 	val reason: FlowCalRejection
 )
 
+/// Generated type representing the anonymous struct variant `NotApplied` of the `FlowCalStatus` Rust enum
+@Serializable
+data class FlowCalStatusNotAppliedInner (
+	/// What Crema wrote, thousandths.
+	val wanted: UInt,
+	/// What the DE1 reads, thousandths.
+	val reads: UInt
+)
+
 /// Generated type representing the anonymous struct variant `Attention` of the `FlowCalStatus` Rust enum
 @Serializable
 data class FlowCalStatusAttentionInner (
@@ -4901,6 +4910,10 @@ sealed class FlowCalStatus {
 	@Serializable
 	@SerialName("measuringAgain")
 	object MeasuringAgain: FlowCalStatus()
+	/// "Didn't take: the DE1 still reads ×1.00" with Try again.
+	@Serializable
+	@SerialName("notApplied")
+	data class NotApplied(val content: FlowCalStatusNotAppliedInner): FlowCalStatus()
 	/// "Check: changed outside Crema".
 	@Serializable
 	@SerialName("attention")
@@ -4961,6 +4974,19 @@ enum class FlowCalMachine(val string: String) {
 	NoLedger("noLedger"),
 }
 
+/// A write and its one retry both didn't land: the DE1 holds `reads`, not
+/// `wanted`.
+@Serializable
+data class NotApplied (
+	/// The profile it was for (`None`: the machine default, or a hands-off
+	/// write).
+	val profileId: String? = null,
+	/// What Crema wrote, thousandths.
+	val wanted: UInt,
+	/// What the DE1 reads, thousandths.
+	val reads: UInt
+)
+
 /// What a shell shows for flow calibration on the connected DE1.
 @Serializable
 data class FlowCalView (
@@ -4990,6 +5016,8 @@ data class FlowCalView (
 	val applying: UInt? = null,
 	/// A change made outside Crema, waiting for the user.
 	val attention: FlowCalAttention? = null,
+	/// A write and its retry didn't land (Try again).
+	val notApplied: NotApplied? = null,
 	/// The running shot's multiplier, when a shot runs and it is known.
 	val shotMultiplier: UInt? = null,
 	/// A shot runs: the controls are read-only ("Can't change during a

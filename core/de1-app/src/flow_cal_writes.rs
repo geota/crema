@@ -66,6 +66,21 @@ pub(crate) struct Intent {
     pub(crate) retry: bool,
 }
 
+/// A write and its one retry both didn't land: the DE1 holds `reads`, not
+/// `wanted`.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotApplied {
+    /// The profile it was for (`None`: the machine default, or a hands-off
+    /// write).
+    pub profile_id: Option<String>,
+    /// What Crema wrote, thousandths.
+    pub wanted: u32,
+    /// What the DE1 reads, thousandths.
+    pub reads: u32,
+}
+
 /// A read-back Crema owes itself: the DE1 answers reads in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Owed {
@@ -147,6 +162,13 @@ pub enum FlowCalStatus {
     PausedNoScale,
     /// "Measuring again · profile changed".
     MeasuringAgain,
+    /// "Didn't take: the DE1 still reads ×1.00" with Try again.
+    NotApplied {
+        /// What Crema wrote, thousandths.
+        wanted: u32,
+        /// What the DE1 reads, thousandths.
+        reads: u32,
+    },
     /// "Check: changed outside Crema".
     Attention {
         /// What the DE1 reads, thousandths.
@@ -220,6 +242,8 @@ pub struct FlowCalView {
     pub applying: Option<u32>,
     /// A change made outside Crema, waiting for the user.
     pub attention: Option<FlowCalAttention>,
+    /// A write and its retry didn't land (Try again).
+    pub not_applied: Option<NotApplied>,
     /// The running shot's multiplier, when a shot runs and it is known.
     pub shot_multiplier: Option<u32>,
     /// A shot runs: the controls are read-only ("Can't change during a
@@ -353,6 +377,7 @@ impl CremaCore {
             recheck: false,
         });
         self.flow_cal.recheck = false;
+        self.flow_cal.not_applied = None;
         while self.flow_cal.owed.len() > OWED_MAX {
             self.flow_cal.owed.pop_front();
         }
@@ -545,6 +570,7 @@ impl CremaCore {
                 self.flow_cal.issued = None;
                 self.flow_cal.owed.clear();
                 self.flow_cal.recheck = false;
+                self.flow_cal.not_applied = None;
                 self.flow_cal.readback = Some(raw);
             }
             // A write waits: not what the DE1 will hold.
@@ -553,10 +579,21 @@ impl CremaCore {
             // nothing else owed. Write once more on the next trigger.
             _ => {
                 if failed {
-                    let retry = self.flow_cal.issued.take().is_some_and(|i| !i.retry);
+                    let dropped = self.flow_cal.issued.take();
+                    let retry = dropped.as_ref().is_some_and(|i| !i.retry);
                     self.flow_cal.owed.clear();
                     self.flow_cal.want |= retry;
                     self.flow_cal.retrying = retry;
+                    // The retry didn't land either: tell the user, and wait
+                    // for them (or the next trigger).
+                    if let Some(intent) = dropped.filter(|i| i.retry) {
+                        self.flow_cal.not_applied = Some(NotApplied {
+                            profile_id: intent.profile_id,
+                            wanted: intent.raw,
+                            reads: raw,
+                        });
+                        Self::flow_cal_changed(out);
+                    }
                 }
                 self.flow_cal.readback = Some(raw).filter(|r| *r > 0);
             }
@@ -922,6 +959,24 @@ impl CremaCore {
         out
     }
 
+    /// Try again after a write and its retry didn't land: a write trigger
+    /// like any other. The write goes through the same decision and gate
+    /// (a managed, checked link with its state heard, Idle or Sleep, nothing
+    /// running, no request outstanding), so it may wait for the machine to go
+    /// quiet, and it is retried once more if it fails. Nothing on a remote,
+    /// with no ledger, or with nothing to try again.
+    pub fn flow_cal_try_again(&mut self) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        if self.flow_cal_serial().is_none() || self.flow_cal.not_applied.take().is_none() {
+            return out;
+        }
+        Self::flow_cal_changed(&mut out);
+        self.flow_cal.retrying = false;
+        self.flow_cal.want = true;
+        self.flow_cal_pump(&mut out);
+        out
+    }
+
     /// Hide `profile_id`'s suggestion card ("Not now"). After two, it gets
     /// no more cards.
     pub fn flow_cal_dismiss_suggestion(&mut self, profile_id: &str) -> CoreOutput {
@@ -1005,6 +1060,7 @@ impl CremaCore {
             read_back: self.flow_cal.readback,
             applying,
             attention: control.attention.clone(),
+            not_applied: self.flow_cal.not_applied.clone(),
             shot_multiplier: in_shot.then_some(shot).flatten(),
             in_shot,
             active_profile_id: self.flow_cal.active.as_ref().map(|a| a.0.clone()),
@@ -1047,6 +1103,16 @@ impl CremaCore {
             FlowCalStatus::Attention {
                 reads: a.reads,
                 expects: a.expects,
+            }
+        } else if let Some(n) = self
+            .flow_cal
+            .not_applied
+            .as_ref()
+            .filter(|n| active && n.profile_id.as_deref().is_none_or(|id| id == profile.id))
+        {
+            FlowCalStatus::NotApplied {
+                wanted: n.wanted,
+                reads: n.reads,
             }
         } else if let Some(to) = applying.filter(|_| active && control.managed()) {
             FlowCalStatus::Applying {

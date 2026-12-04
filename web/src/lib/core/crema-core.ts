@@ -4707,6 +4707,13 @@ export type FlowCalStatus =
 	| { type: "pausedNoScale", content?: undefined }
 	/** "Measuring again · profile changed". */
 	| { type: "measuringAgain", content?: undefined }
+	/** "Didn't take: the DE1 still reads ×1.00" with Try again. */
+	| { type: "notApplied", content: {
+	/** What Crema wrote, thousandths. */
+	wanted: number;
+	/** What the DE1 reads, thousandths. */
+	reads: number;
+}}
 	/** "Check: changed outside Crema". */
 	| { type: "attention", content: {
 	/** What the DE1 reads, thousandths. */
@@ -4762,6 +4769,22 @@ export enum FlowCalMachine {
 	NoLedger = "noLedger",
 }
 
+/**
+ * A write and its one retry both didn't land: the DE1 holds `reads`, not
+ * `wanted`.
+ */
+export interface NotApplied {
+	/**
+	 * The profile it was for (`None`: the machine default, or a hands-off
+	 * write).
+	 */
+	profileId?: string;
+	/** What Crema wrote, thousandths. */
+	wanted: number;
+	/** What the DE1 reads, thousandths. */
+	reads: number;
+}
+
 /** What a shell shows for flow calibration on the connected DE1. */
 export interface FlowCalView {
 	/** Whether the machine can be calibrated. */
@@ -4790,6 +4813,8 @@ export interface FlowCalView {
 	applying?: number;
 	/** A change made outside Crema, waiting for the user. */
 	attention?: FlowCalAttention;
+	/** A write and its retry didn't land (Try again). */
+	notApplied?: NotApplied;
 	/** The running shot's multiplier, when a shot runs and it is known. */
 	shotMultiplier?: number;
 	/**

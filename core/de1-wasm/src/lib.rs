@@ -4530,6 +4530,12 @@ impl CremaBridge {
         )
     }
 
+    /// Try again after a write and its retry didn't land. Returns a
+    /// JSON-encoded [`CoreOutput`].
+    pub fn flow_cal_try_again(&self) -> String {
+        json(self.state().live_core().flow_cal_try_again())
+    }
+
     /// Hide a profile's suggestion card ("Not now"). Returns a JSON-encoded
     /// [`CoreOutput`].
     pub fn flow_cal_dismiss_suggestion(&self, profile_id: String) -> String {
