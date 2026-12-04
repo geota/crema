@@ -248,7 +248,7 @@ impl CremaCore {
         if self.read_only {
             return;
         }
-        let Some(scale) = self.scale.as_ref() else {
+        let Some(scale) = self.scale.codec.as_ref() else {
             return;
         };
         let layout = scale.capabilities().buttons;
@@ -507,7 +507,7 @@ impl CremaCore {
     }
 
     fn button_scale_timer(&mut self, out: &mut CoreOutput) -> Result<&'static str, ButtonRefusal> {
-        let Some(scale) = self.scale.as_ref() else {
+        let Some(scale) = self.scale.codec.as_ref() else {
             return Err(ButtonRefusal::NoTimer);
         };
         if scale.timer(TimerCommand::Start).is_none() {
@@ -1377,7 +1377,7 @@ mod tests {
                 .any(|e| matches!(e, Event::ScaleReading { .. })),
             "no weight from a button frame"
         );
-        assert_eq!(core.last_reading_g, None);
+        assert_eq!(core.scale.last_reading_g, None);
     }
 
     #[test]
