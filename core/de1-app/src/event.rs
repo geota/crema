@@ -785,6 +785,26 @@ pub enum Event {
         /// The sentence to tell the user, when there is one.
         message: Option<String>,
     },
+    /// The app's steam, hot water or flush request went out, and the machine
+    /// didn't report that flow within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT)
+    /// (it may only start flows from its group head, or the request was
+    /// lost). A shell shows `message` with a Try again. Espresso reports this
+    /// as [`StartEnd::NotEntered`](crate::StartEnd::NotEntered) instead.
+    FlowNotEntered {
+        /// The flow that was requested.
+        state: MachineState,
+        /// The sentence to show.
+        message: String,
+    },
+    /// Whether the app may start a flow changed: the DE1's `GhcInfo` read
+    /// landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
+    /// The shells draw the press prompt in place of Start unless it is
+    /// [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart). Never
+    /// emitted by a read-only mirror.
+    StartPolicyChanged {
+        /// The policy now.
+        policy: de1_domain::StartPolicy,
+    },
     /// A non-blocking notice for an accepted start (no scale for a shot that
     /// stops on weight: the weight stop is off).
     StartNotice {

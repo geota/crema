@@ -71,6 +71,8 @@ fn dispatch(func: &str) -> Option<Bridge> {
         "roaster_list_view" => de1_domain::roaster_list_view_json,
         "list_sort_keys" => de1_domain::list_sort_keys_json,
         "holds_screen" => de1_domain::holds_screen_json,
+        "start_policy" => de1_domain::start_policy_json,
+        "press_prompt" => de1_domain::press_prompt_json,
         _ => return None,
     })
 }

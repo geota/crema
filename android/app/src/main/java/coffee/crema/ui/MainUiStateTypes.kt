@@ -23,6 +23,13 @@ data class AddAnotherOffer(val name: String, val catalogueId: String?, val exist
 }
 
 /**
+ * The app's steam, hot water or flush that the machine never reported (#653,
+ * the core's `FlowNotEntered`): [message] with a "Try again" that asks for
+ * [state] again. [seq] tells one offer from the next.
+ */
+data class FlowRetryOffer(val state: coffee.crema.core.MachineState, val message: String, val seq: Long)
+
+/**
  * Summary of the most recently completed espresso shot — assembled from
  * `Event.ShotCompleted` for the Brew screen's "Last shot" card. Null until a
  * shot finishes; held until the next shot starts.

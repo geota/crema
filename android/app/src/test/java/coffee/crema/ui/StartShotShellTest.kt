@@ -30,6 +30,7 @@ class StartShotShellTest {
         val vm = VmHarness.build(store)
         VmHarness.idle()
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.appStart(vm)
         val bridge = MainViewModel::class.java.declaredFields
             .single { it.type == CremaBridge::class.java }
             .apply { isAccessible = true }.get(vm) as CremaBridge

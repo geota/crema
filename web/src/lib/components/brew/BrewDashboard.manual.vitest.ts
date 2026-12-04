@@ -11,6 +11,7 @@ import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
+import { StartPolicy } from '#lib/core/crema-core.js';
 import type { CremaApp, UiSnapshot } from '#lib/state/index.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
@@ -51,7 +52,7 @@ describe('Brew in Manual mode (wide)', () => {
 		const target = document.body.appendChild(document.createElement('div'));
 		component = mount(WithAppContext, {
 			target,
-			props: { app, component: BrewDashboard, props: { ui: { ...getCremaUiState().current, ...ui } } }
+			props: { app, component: BrewDashboard, props: { ui: { ...getCremaUiState().current, startPolicy: StartPolicy.AppStart, ...ui } } }
 		});
 		flushSync();
 		await tick();

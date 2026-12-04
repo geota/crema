@@ -295,6 +295,17 @@ data class MainUiState(
      * Espresso. The Coffee button offers Stop meanwhile, which cancels it.
      */
     val shotStarting: Boolean = false,
+    /**
+     * Whether the app may start a flow on this DE1 (#653), as the core
+     * reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).
+     * Anything but `AppStart` — `Unknown` before the read included — draws
+     * "Press … on the group head" where Start was ([pressPromptFor]); the
+     * core refuses the start anyway. A remote keeps its buttons (its hub's
+     * core decides).
+     */
+    val startPolicy: coffee.crema.core.StartPolicy = coffee.crema.core.StartPolicy.Unknown,
+    /** A steam / hot water / flush that never began, offering Try again (#653). */
+    val flowRetryOffer: FlowRetryOffer? = null,
     /** Upload progress as `"received/total"` acks while uploading, or null. */
     val profileUploadProgress: String? = null,
     /**

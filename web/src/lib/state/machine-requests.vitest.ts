@@ -8,7 +8,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CoreOutput } from '#lib/core/crema-core.js';
-import { toast } from '#lib/components/shared/toast.svelte.js';
+import { getToasts, toast } from '#lib/components/shared/toast.svelte.js';
+import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 
 const IDLE = 2;
 /** The RequestedState byte for Steam / Idle (`de1_protocol::requested_state`). */
@@ -59,6 +60,7 @@ async function setup() {
 		wake: { pending: boolean };
 	};
 	internals.applyCoreOutput(await core.onNotification('De1MmrRead', modelReply(), performance.now()));
+	internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 	internals.de1.callbacks.onState('ready');
 	internals.applyCoreOutput(
 		await core.onNotification('De1State', new Uint8Array([IDLE, 0]), performance.now())
@@ -151,5 +153,64 @@ describe('the user hears about a held, dropped or refused request (F16a validati
 		await app.requestMachineState('Descale' as never);
 		expect(requests).toEqual([]);
 		expect(error).toHaveBeenCalledWith('Descale needs the DE1 idle or asleep (it is in Espresso).');
+	});
+});
+
+describe('the start policy on web (#653)', () => {
+	it('a GHC-required machine refuses a steam request with the press prompt, writing nothing', async () => {
+		const error = vi.spyOn(toast, 'error');
+		const { app, core, internals, requests } = await setup();
+		internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(3), performance.now()));
+		expect(app.state.current.startPolicy).toBe('GroupHeadOnly');
+		requests.length = 0;
+		await app.requestMachineState('Steam' as never);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(requests).toEqual([]);
+		expect(error).toHaveBeenCalledWith('Press Steam on the group head');
+	});
+
+	for (const [name, late] of [
+		['the steam entering late', STEAM],
+		['a shot started at the group head', ESPRESSO]
+	] as const) {
+		it(`Try again never stops a running flow: ${name} takes it down`, async () => {
+			const action = vi.spyOn(toast, 'action');
+			const { app, core, internals, requests } = await setup();
+			requests.length = 0;
+			await app.requestMachineState('Steam' as never);
+			await vi.advanceTimersByTimeAsync(5_100);
+			expect(action).toHaveBeenCalledOnce();
+			const run = action.mock.calls[0][2];
+			const toasts = getToasts();
+			expect(toasts.some((t) => t.message === 'Didn’t start · press it on the machine')).toBe(true);
+			internals.applyCoreOutput(
+				await core.onNotification('De1State', new Uint8Array([late, 4]), performance.now())
+			);
+			// The toast went with the flow's start…
+			expect(getToasts().some((t) => t.message === 'Didn’t start · press it on the machine')).toBe(false);
+			// …and a tap that raced it writes nothing: no Idle bounce.
+			requests.length = 0;
+			run();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(requests).toEqual([]);
+		});
+	}
+
+	it('a steam the machine never reports says so after 5 s, with Try again that asks again', async () => {
+		const action = vi.spyOn(toast, 'action');
+		const { app, requests } = await setup();
+		requests.length = 0;
+		await app.requestMachineState('Steam' as never);
+		expect(requests).toEqual([STEAM]);
+		await vi.advanceTimersByTimeAsync(4_900);
+		expect(action).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(action).toHaveBeenCalledOnce();
+		const [message, label, run] = action.mock.calls[0];
+		expect(message).toBe('Didn’t start · press it on the machine');
+		expect(label).toBe('Try again');
+		run();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(requests).toEqual([STEAM, STEAM]);
 	});
 });

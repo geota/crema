@@ -1,0 +1,255 @@
+{
+  "fn": "press_prompt",
+  "cases": [
+    {
+      "name": "Espresso, idle and ready: live",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "Steam, idle and ready: live",
+      "input": {
+        "state": "Steam",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "Steam",
+        "message": "Press Steam on the group head",
+        "live": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "HotWater, idle and ready: live",
+      "input": {
+        "state": "HotWater",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "Water",
+        "message": "Press Water on the group head",
+        "live": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "HotWaterRinse, idle and ready: live",
+      "input": {
+        "state": "HotWaterRinse",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "Flush",
+        "message": "Press Flush on the group head",
+        "live": true,
+        "reason": null
+      }
+    },
+    {
+      "name": "Espresso, Idle Heating: static, Heating",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Heating"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Heating"
+      }
+    },
+    {
+      "name": "Espresso, Idle FinalHeating: static, Heating",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "FinalHeating"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Heating"
+      }
+    },
+    {
+      "name": "Espresso, Idle Stabilising: static, Heating",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Stabilising"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Heating"
+      }
+    },
+    {
+      "name": "Espresso, Idle RefillStopped: static, Not ready",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "RefillStopped"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Not ready"
+      }
+    },
+    {
+      "name": "Espresso, Sleep Ready: static, Asleep",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "Sleep",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Asleep"
+      }
+    },
+    {
+      "name": "Espresso, GoingToSleep Ready: static, Asleep",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "GoingToSleep",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Asleep"
+      }
+    },
+    {
+      "name": "Espresso, Refill Ready: static, Refilling",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "Refill",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Refilling"
+      }
+    },
+    {
+      "name": "Espresso, Steam Steaming: static, Busy",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": "Steam",
+        "substate": "Steaming"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Busy"
+      }
+    },
+    {
+      "name": "Espresso, None None: static, Not connected",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly",
+        "machineState": null,
+        "substate": null
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head",
+        "live": false,
+        "reason": "Not connected"
+      }
+    },
+    {
+      "name": "Idle: no prompt",
+      "input": {
+        "state": "Idle",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": null
+    },
+    {
+      "name": "Sleep: no prompt",
+      "input": {
+        "state": "Sleep",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": null
+    },
+    {
+      "name": "Descale: no prompt",
+      "input": {
+        "state": "Descale",
+        "policy": "GroupHeadOnly",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": null
+    },
+    {
+      "name": "Steam under AppStart: no prompt",
+      "input": {
+        "state": "Steam",
+        "policy": "AppStart",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": null
+    },
+    {
+      "name": "Espresso before the GhcInfo read: checking, static",
+      "input": {
+        "state": "Espresso",
+        "policy": "Unknown",
+        "machineState": "Idle",
+        "substate": "Ready"
+      },
+      "expected": {
+        "button": "",
+        "message": "Checking the machine…",
+        "live": false,
+        "reason": null
+      }
+    }
+  ]
+}

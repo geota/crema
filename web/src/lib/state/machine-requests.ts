@@ -9,6 +9,7 @@ import type {
 	MachineRequestRefusal,
 	MachineState
 } from '#lib/core/crema-core.js';
+import { pressPrompt } from './start-policy';
 
 /** One sentence the user can act on, for `MachineRequestRefused`. */
 export function machineRequestRefusalText(state: MachineState, reason: MachineRequestRefusal): string {
@@ -17,6 +18,9 @@ export function machineRequestRefusalText(state: MachineState, reason: MachineRe
 			return `${state} needs the DE1 idle or asleep (it is in ${reason.details.state}).`;
 		case 'MachineStateUnknown':
 			return `Wait for the DE1 to report its state, then start ${state} again.`;
+		case 'PressOnGroupHead':
+			// #653: the machine starts flows only from its group head.
+			return pressPrompt(state, reason.details.policy)?.message ?? `${state} was not started.`;
 		default:
 			return `${state} was not started.`;
 	}

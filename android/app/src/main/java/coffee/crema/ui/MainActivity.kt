@@ -375,6 +375,23 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // A steam / hot water / flush the machine never began (#653):
+                // "Try again" asks for it again.
+                // The offer going (a flow began) takes the message down.
+                val flowRetryShow = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+                LaunchedEffect(ui.flowRetryOffer) {
+                    flowRetryShow[0]?.cancel()
+                    flowRetryShow[0] = null
+                    val offer = ui.flowRetryOffer ?: return@LaunchedEffect
+                    flowRetryShow[0] = snackbarScope.launch {
+                        snackbarHostState.showActionMessage(
+                            offer.message,
+                            "Try again",
+                            onAction = { viewModel.retryFlow(offer.seq) },
+                            onDrop = { viewModel.consumeFlowRetryOffer(offer.seq) },
+                        )
+                    }
+                }
                 // A saved profile that wasn't loaded (a library save, or one a
                 // shot held back; #646, #611): "Load now" asks the core's verdict.
                 LaunchedEffect(ui.loadNowOffer) {

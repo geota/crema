@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CremaCore } from '#lib/core/index.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
 import { cremaProfileFromWire } from '#lib/wasm/de1_wasm.js';
+import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 
 type WriteFn = (
 	target: string,
@@ -114,6 +115,8 @@ async function knowModel(h: Harness): Promise<void> {
  *  `ready` (the app's connect sweep settles the core's profile sync). */
 async function connect(h: Harness): Promise<void> {
 	await knowModel(h);
+	// GhcInfo read (no GHC): the core has no re-read to wake for (#653).
+	h.feed(await h.core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 	h.feed(await h.core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
 	h.onState('ready');
 	await vi.advanceTimersByTimeAsync(0);

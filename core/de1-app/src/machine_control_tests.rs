@@ -806,7 +806,7 @@ fn hot_water_first_seen_heating_arms_its_stop() {
 /// Deferred (§5), unrelated to stops.
 #[test]
 fn q7_start_with_rejected_profile_waits_for_timeout() {
-    let mut core = CremaCore::new_with_model(1);
+    let mut core = CremaCore::new_app_start(1);
     core.on_notification(Source::De1State, &[2, 0], 0);
     core.connect_sweep(&de1_domain::ConnectSweepSettings::default(), 1);
     let mut p = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
@@ -833,7 +833,7 @@ fn q7_start_with_rejected_profile_waits_for_timeout() {
 /// begun after the tap ends it at once. No write either way.
 #[test]
 fn r1_lost_flush_ends_the_start_and_leaves_steam_alone() {
-    let mut core = CremaCore::new_with_model(1);
+    let mut core = CremaCore::new_app_start(1);
     core.on_notification(Source::De1State, &[2, 0], 0);
     core.connect_sweep(&de1_domain::ConnectSweepSettings::default(), 1);
     core.set_start_settings(true, false, false);
