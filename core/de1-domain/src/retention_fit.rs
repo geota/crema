@@ -296,9 +296,21 @@ impl BlindBound {
 /// undercounts its water); a spread (90th less 10th percentile) over
 /// [`BLIND_SPREAD_MAX_G`]; or a dose more than [`BLIND_DOSE_MAX_DIFF_G`]
 /// from the samples' median. The window is the ledger's recency: a machine
-/// whose shots changed shows it as spread until the old ones leave it. A
-/// change no weighed shot shows yet, the same dose in a basket with more
-/// headspace, it can't see (`DESIGN.md` §3.5).
+/// whose shots changed shows it as spread until the old ones leave it.
+///
+/// **Known limit: a change no weighed shot shows yet.** The bound is what
+/// this machine's past weighed shots kept out of the cup. A shot that keeps
+/// more than any of them did stops early by the difference past the margin:
+/// the same dose in a basket with more headspace, a flow meter reading high
+/// in a regime never weighed, or a dose typed under the real one. No ledger
+/// can see it, since every row it holds predates the change, and the rows
+/// agree with each other, so the spread check passes. The margin (5 g, or
+/// 5 % of the water) and I13's 6 g tolerance absorb about 10 ml of extra
+/// headspace, which the model draws; more needs a same-dose basket change
+/// and a blind shot before any weighed shot on the new basket. The first
+/// weighed shots after the change close it: they widen the spread past
+/// [`BLIND_SPREAD_MAX_G`], which turns the bound off, and once they fill
+/// the window the bound is the new basket's.
 #[must_use]
 pub fn blind_bound(samples: &[RetentionSample], dose_g: f32) -> Option<BlindBound> {
     if !(dose_g.is_finite() && dose_g > 0.0) {
