@@ -30,11 +30,11 @@
 	 * Flow calibration is a **separate path** — the flow multiplier lives in
 	 * the MMR register `CalibrationFlowMultiplier` (`0x80383C`), not on
 	 * `cuuid_12`. The manual-multiplier path is wired here: a numeric
-	 * input bounded 0.13..=2.00 step 0.01 that reads
+	 * input bounded 0.35..=2.00 step 0.01 that reads
 	 * `de1MachineInfo[CalibrationFlowMultiplier]` (raw `int(1000 × m)` →
 	 * divide by 1000), and on Apply + confirm writes through
 	 * `app.core.setCalibrationFlowMultiplier(value)` (core clamps to the
-	 * same 0.13..=2.0 range). The auto-derive (dispense → weigh →
+	 * same floor, up to the firmware's cap). The auto-derive (dispense → weigh →
 	 * derive) flow is deferred.
 	 *
 	 * Legacy reference: `gui.tcl:2445-2452` — the legacy calibration screen
@@ -272,9 +272,9 @@
 	//
 	// Wire value is `int(1000 × multiplier)`; the snapshot's
 	// `de1MachineInfo[CalibrationFlowMultiplier]` holds it raw. Divide by
-	// 1000 to get the human multiplier. Range 0.13..=2.0 (reaprime clamp,
-	// followed by Crema's core); step 0.01; default 1.000 (the no-correction
-	// value).
+	// 1000 to get the human multiplier. Range 0.35..=2.0: the core's floor
+	// (Decenza's machine-default minimum, #674) up to the cap every firmware
+	// takes; step 0.01; default 1.000 (the no-correction value).
 	//
 	// Apply opens a confirm modal (the same shape as the temperature /
 	// pressure apply, minus the reported / measured math — flow has no
@@ -282,7 +282,7 @@
 	// writes `1.000` (the firmware has no per-register factory-reset wire
 	// packet).
 
-	const FLOW_MIN = 0.13;
+	const FLOW_MIN = 0.35;
 	const FLOW_MAX = 2.0;
 	const FLOW_STEP = 0.01;
 	const FLOW_DEFAULT = 1.0;
@@ -319,7 +319,7 @@
 
 	/**
 	 * Clamp + round the draft to the wire's accepted resolution. Mirrors the
-	 * core clamp (0.13..=2.0) plus 3-decimal precision (the wire scale is
+	 * core clamp's floor (0.35) plus 3-decimal precision (the wire scale is
 	 * `× 1000`).
 	 */
 	function clampFlow(n: number): number {
@@ -719,7 +719,7 @@
 		sensor-calibration modal above. Asks the user to type `flow` before
 		committing. The wire write is `set_calibration_flow_multiplier`
 		(MMR `0x80383C`, scaled `int(1000 × m)`); the core also clamps
-		0.13..=2.0 as a defence-in-depth.
+		0.35 up to the firmware's cap as a defence-in-depth.
 	-->
 	<div
 		class="cal-modal-scrim"

@@ -1489,6 +1489,10 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'ProfileSyncWarning':
 			// The app's fold resolves a waiting start / shows the warning.
 			return snapshot;
+		case 'FlowCalibrationChanged':
+			// Flow calibration (#674): the shell persists the ledger and
+			// refreshes its view; nothing in the snapshot.
+			return snapshot;
 		case 'HotWaterTarget':
 			return { ...snapshot, hotWaterTarget: event.content.target };
 		case 'TimeToReady':

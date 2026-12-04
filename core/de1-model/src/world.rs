@@ -40,6 +40,18 @@ const MODEL_READ: [u8; 20] = [
     0x04, 0x80, 0x00, 0x0C, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
+/// An MMR read reply for `address` holding `value`.
+fn mmr_reply(address: u32, value: u32) -> [u8; 20] {
+    let mut packet = [0u8; 20];
+    packet[0] = 0x04;
+    packet[1..4].copy_from_slice(&address.to_be_bytes()[1..]);
+    packet[4..8].copy_from_slice(&value.to_le_bytes());
+    packet
+}
+
+/// The flow multiplier register (#674).
+const FLOW_MULT: [u8; 3] = [0x80, 0x38, 0x3C];
+
 /// The DE1's `GhcInfo` (MMR `0x80381C`) read, answering `value`.
 fn ghc_read(value: u32) -> [u8; 20] {
     let mut packet = [0u8; 20];
@@ -140,6 +152,9 @@ pub enum Op {
     },
     /// The app restarts: a new core attaches to whatever is running.
     Attach,
+    /// The user activates the other library profile (#674: a flow
+    /// calibration write trigger; the two pour at different multipliers).
+    SwitchProfile,
 }
 
 /// What a run reached, to prove the generator isn't vacuous.
@@ -205,6 +220,10 @@ pub struct Coverage {
     pub starts: u32,
     /// App starts that reached Espresso.
     pub started: u32,
+    /// Flow-multiplier writes the core sent (#674).
+    pub flow_writes: u32,
+    /// Flow-multiplier writes that landed while a shot ran.
+    pub flow_writes_in_shot: u32,
 }
 
 /// Who a command came from, for I3.
@@ -391,6 +410,19 @@ pub struct World {
     /// Every requested-state write the core sent, in order, with a
     /// `Command::Stop` as its Idle byte and `true` for a stop.
     pub requests: Vec<(u8, bool)>,
+    /// The machine's flow multiplier register (`0x80383C`), raw.
+    flow_register: u32,
+    /// The other library profile is the active one.
+    profile_b: bool,
+    /// A flow (or maintenance) request the core wrote, not yet answered by a
+    /// report of the machine leaving Idle or Sleep: when.
+    flow_request_at: Option<u64>,
+    /// The weight target the open session keeps after the user activated
+    /// another profile mid-session: the core holds the running shot's
+    /// targets when the desired profile moves to another id (`DESIGN.md`
+    /// §3.10). With it, whether the session's profile is the other one; back
+    /// on that profile, the targets follow it again.
+    held_target: Option<(Option<f32>, bool)>,
 }
 
 fn weight_is_tare(data: &[u8]) -> bool {
@@ -510,10 +542,39 @@ impl World {
             violations: Vec::new(),
             stops: Vec::new(),
             requests: Vec::new(),
+            flow_register: 1000,
+            profile_b: false,
+            flow_request_at: None,
+            held_target: None,
         };
         world.core.set_start_settings(pre_flush, false, false);
+        world.core.load_flow_calibration_json(None);
         world.attach();
+        // A managed machine (#674): Auto flow calibration on, and the other
+        // profile at a Fixed ×1.40, so a switch writes the register.
+        let now = world.now;
+        let out = world.core.flow_cal_set_switch(true, now);
+        world.ingest(out, Who::User);
+        let out = world
+            .core
+            .flow_cal_set_fixed("model-profile-b", Some(1.4), now);
+        world.ingest(out, Who::User);
         world
+    }
+
+    /// The identity a shell reads again on every connect that flow
+    /// calibration needs (#674): build, serial and the multiplier register.
+    fn reconnect_identity(&mut self) {
+        for (address, value) in [
+            (0x80_0010, 1352),
+            (0x80_3830, 1790),
+            (0x80_383C, self.flow_register),
+        ] {
+            let out =
+                self.core
+                    .on_notification(Source::De1MmrRead, &mmr_reply(address, value), self.now);
+            self.ingest(out, Who::Core);
+        }
     }
 
     /// A fresh link's setup, as the shells run it.
@@ -524,6 +585,9 @@ impl World {
             .core
             .on_notification(Source::De1MmrRead, &MODEL_READ, self.now);
         self.ingest(out, Who::Core);
+        // The rest of the identity flow calibration needs
+        // (`connect_identity_registers`).
+        self.reconnect_identity();
         // The GHC word, as the shells read it with the identity.
         if let Some(value) = self.ghc_info {
             let out = self
@@ -570,7 +634,12 @@ impl World {
     fn desired(&self) -> (CremaProfile, CupChanges) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let profile = CremaProfile {
-            id: "model-profile".to_owned(),
+            id: if self.profile_b {
+                "model-profile-b"
+            } else {
+                "model-profile"
+            }
+            .to_owned(),
             dose: PROFILE_DOSE_G,
             yield_out: self.profile_target_g.unwrap_or(0.0),
             yield_mode: if self.profile_ratio.is_some() {
@@ -661,6 +730,12 @@ impl World {
         }
     }
 
+    /// The core's flow-calibration view, for tests.
+    #[must_use]
+    pub fn flow_cal_view(&self) -> de1_app::FlowCalView {
+        self.core.flow_cal_view()
+    }
+
     /// The world's clock, ms.
     #[must_use]
     pub fn now_ms(&self) -> u64 {
@@ -687,6 +762,9 @@ impl World {
     /// usable dose, the profile's grams (#658). 0 is no target. The
     /// comparison's 6 g tolerance covers the scale's rounding.
     fn weight_target(&self) -> Option<f32> {
+        if let Some((held, _)) = self.held_target {
+            return held;
+        }
         let dose = match self.open_mode {
             Some(ActiveMode::Espresso) => self.dose_lock.unwrap_or_else(|| self.dose_now()),
             _ => self.dose_now(),
@@ -832,17 +910,38 @@ impl World {
                     self.state_heard_on_link = false;
                     // The outage may raise the alert again.
                     self.alerts = 0;
+                    self.flow_request_at = None;
                     let out = self.core.de1_link_lost();
                     self.ingest(out, Who::Core);
                     self.was_down = true;
                 }
             }
+            Op::SwitchProfile => {
+                if self.open_mode.is_some() && self.held_target.is_none() {
+                    self.held_target = Some((self.weight_target(), self.profile_b));
+                }
+                self.profile_b = !self.profile_b;
+                // Another profile ends this cup (#659); a running shot keeps
+                // its held target.
+                self.set_oracle_cup(CupChanges::default());
+                if self
+                    .held_target
+                    .is_some_and(|(_, held_b)| held_b == self.profile_b)
+                {
+                    self.held_target = None;
+                }
+                self.apply_targets();
+            }
             Op::Attach => {
                 self.honest = false;
-                // This cup is persisted until it ends (#659): a shell seeds
-                // the new core with it, as after a reload.
+                // This cup is persisted until it ends (#659), and so is the
+                // flow ledger: a shell seeds the new core with both, as after a
+                // reload.
                 let cup = self.core.cup_json();
+                let ledger = self.core.flow_calibration_json();
+                self.flow_request_at = None;
                 self.core = CremaCore::new();
+                self.core.load_flow_calibration_json(Some(&ledger));
                 self.core_has_scale = false;
                 self.core.set_read_only(self.read_only);
                 self.core.set_start_settings(self.pre_flush, false, false);
@@ -962,6 +1061,9 @@ impl World {
             self.stopped_this_flow = false;
         }
         self.heard = Some(self.de1.state);
+        if !matches!(self.de1.state, MachineState::Idle | MachineState::Sleep) {
+            self.flow_request_at = None;
+        }
         self.track_stop(bytes[1]);
         if self.start_from != self.heard {
             self.start_from = None;
@@ -995,6 +1097,7 @@ impl World {
             self.flowed = (self.flowed || !pre_flow) && !replaced;
             if replaced {
                 self.scale_zero_at_open();
+                self.held_target = None;
                 self.replacing = true;
                 self.unknown_flow = false;
                 self.unseen = false;
@@ -1009,6 +1112,7 @@ impl World {
             return;
         }
         self.open_mode = mode;
+        self.held_target = None;
         if mode == Some(ActiveMode::Espresso) {
             self.scale_zero_at_open();
         }
@@ -1186,6 +1290,7 @@ impl World {
             if self.was_down {
                 self.was_down = false;
                 self.reported = None;
+                self.reconnect_identity();
             }
             if std::mem::take(&mut self.read_requested) {
                 // A read's reply comes whatever was reported before.
@@ -1607,6 +1712,32 @@ impl World {
         if self.link.down(self.now) {
             return;
         }
+        match write.flow_mult {
+            Some(Some(raw)) => {
+                self.flow_register = raw;
+                // I25: a shot a write lands in doesn't know its multiplier.
+                let view = self.core.flow_cal_view();
+                if view.in_shot {
+                    self.coverage.flow_writes_in_shot += 1;
+                    if let Some(c) = view.shot_multiplier {
+                        self.violate(
+                            Invariant::I25,
+                            format!("write of {raw} landed in a shot with C_shot {c}"),
+                        );
+                    }
+                }
+                return;
+            }
+            Some(None) => {
+                let reply = mmr_reply(0x80_383C, self.flow_register);
+                let out = self
+                    .core
+                    .on_notification(Source::De1MmrRead, &reply, self.now);
+                self.ingest(out, Who::Core);
+                return;
+            }
+            None => {}
+        }
         if let Some(data) = write.settings {
             self.de1.on_settings(&data);
         }
@@ -1633,6 +1764,37 @@ impl World {
             if was_cup == MachineState::Idle && self.de1.active() {
                 self.cup.headspace_ml = self.headspace_ml;
             }
+        }
+    }
+
+    /// I24: a flow-multiplier write only with the link up, its state heard,
+    /// the machine heard Idle or Sleep, and no flow request outstanding.
+    fn check_flow_write(&mut self, raw: u32) {
+        self.coverage.flow_writes += 1;
+        // The core's hold lapses 10 s after its clock, which may trail the
+        // world's: lapse a second sooner here.
+        if self
+            .flow_request_at
+            .is_some_and(|at| self.now >= at + 9_000)
+        {
+            self.flow_request_at = None;
+        }
+        let quiet = matches!(self.heard, Some(MachineState::Idle | MachineState::Sleep));
+        if self.link.down(self.now)
+            || !self.state_heard_on_link
+            || !quiet
+            || self.flow_request_at.is_some()
+        {
+            let (down, heard, request) =
+                (self.link.down(self.now), self.heard, self.flow_request_at);
+            self.violate(
+                Invariant::I24,
+                format!(
+                    "flow write {raw}: link down {down}, heard on link {}, heard {heard:?}, \
+                     request {request:?}",
+                    self.state_heard_on_link
+                ),
+            );
         }
     }
 
@@ -1695,29 +1857,62 @@ impl World {
             match command {
                 Command::WriteCharacteristic { target, data } => {
                     let write = match target {
+                        WriteTarget::De1RequestedState
+                            if !data.first().is_some_and(|b| {
+                                *b == requested_state(MachineState::Idle)
+                                    || *b == requested_state(MachineState::Sleep)
+                            }) && !self.read_only =>
+                        {
+                            self.flow_request_at = Some(self.now);
+                            Some(Write {
+                                requested: data.first().copied(),
+                                settings: None,
+                                profile: None,
+                                stop: false,
+                                flow_mult: None,
+                            })
+                        }
                         WriteTarget::De1RequestedState => Some(Write {
                             requested: data.first().copied(),
                             settings: None,
                             profile: None,
                             stop: false,
+                            flow_mult: None,
                         }),
                         WriteTarget::De1ShotSettings => Some(Write {
                             requested: None,
                             settings: Some(data),
                             profile: None,
                             stop: false,
+                            flow_mult: None,
                         }),
                         WriteTarget::De1ProfileHeader => Some(Write {
                             requested: None,
                             settings: None,
                             profile: Some((true, data)),
                             stop: false,
+                            flow_mult: None,
                         }),
+                        WriteTarget::De1MmrWrite if data.get(1..4) == Some(&FLOW_MULT[..]) => {
+                            let raw = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+                            self.check_flow_write(raw);
+                            Some(Write {
+                                flow_mult: Some(Some(raw)),
+                                ..Write::default()
+                            })
+                        }
+                        WriteTarget::De1MmrRequest if data.get(1..4) == Some(&FLOW_MULT[..]) => {
+                            Some(Write {
+                                flow_mult: Some(None),
+                                ..Write::default()
+                            })
+                        }
                         WriteTarget::De1ProfileFrame => Some(Write {
                             requested: None,
                             settings: None,
                             profile: Some((false, data)),
                             stop: false,
+                            flow_mult: None,
                         }),
                         _ => None,
                     };
@@ -1737,6 +1932,7 @@ impl World {
                             settings: None,
                             profile: None,
                             stop: true,
+                            flow_mult: None,
                         });
                     }
                 }

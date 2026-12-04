@@ -29,6 +29,9 @@ pub mod error;
 pub mod event;
 pub mod firmware_flash;
 pub mod firmware_info;
+mod flow_cal_writes;
+#[cfg(test)]
+mod flow_cal_writes_tests;
 mod flow_calibration;
 #[cfg(test)]
 mod flow_calibration_tests;
@@ -90,6 +93,7 @@ pub use firmware_flash::{
     FLASHABLE_MODELS, FirmwareFlash, FlashAction, FlashBlocker, FlashFailure, FlashPhase,
     FlashShellConditions, FlashStartError, FlashStatus, FlashStep,
 };
+pub use flow_cal_writes::{FlowCalMachine, FlowCalProfileView, FlowCalStatus, FlowCalView};
 pub use ghc_read::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
 pub use grinder::{RECENT_GRINDS, device_scan_filters, grinder_shown_name, identify_device};
 pub use machine_requests::{
@@ -2342,8 +2346,11 @@ impl CremaCore {
         if let Some(out) = self.refuse_if_firmware_locked("write_mmr") {
             return out;
         }
+        // The flow multiplier goes through flow calibration (#674): clamped,
+        // idle only, read back.
         if register == MmrRegister::CalibrationFlowMultiplier {
-            self.flow_cal_written();
+            let (lo, hi) = de1_domain::flow_cal_control::default_range_milli(self.flow_cal_build());
+            return self.flow_cal_user_write(value.clamp(lo, hi), None);
         }
         mmr_write_command(register, value, byte_len)
     }
@@ -2744,28 +2751,35 @@ impl CremaCore {
     /// `set_calibration_flow_multiplier`). `multiplier` is scaled
     /// `int(1000 × multiplier)`. MMR `0x80383C`, 4-byte LE.
     ///
-    /// Clamped to 0.13..=2.0 (raw 130..=2000) — matches reaprime
-    /// `MMRItem.calFlowEst` (`min: 130, max: 2000`). A multiplier
-    /// outside this range corrupts the flow-estimation algorithm to
-    /// the point that profile-driven stops misfire (under-extracted or
-    /// flooded). Legacy TCL has no clamp; reaprime is the canonical
-    /// source.
+    /// Clamped to 0.35 up to the firmware's cap: 2.0 below build 1337 or on
+    /// an unknown build, 3.0 from 1337 (#674; spec
+    /// `auto-flow-calibration-v2.md` §2.2: Decenza's machine-default floor,
+    /// `settings_calibration.cpp:147`, and the firmware cap its comment at
+    /// `maincontroller.cpp:3663-3666` names). The value is turned into
+    /// thousandths rounded to the nearest, so `1.12` is sent as 1120;
+    /// de1app (`de1_comms.tcl:1707`), Decenza (`de1device.cpp:2331`) and
+    /// decaid (`unified_de1.mmr.dart:144`) truncate.
     ///
-    /// Wire `Len=4` — matches TCL `de1_comms.tcl:1336` and reaprime
-    /// `_writeMMRInt` (always 4 wire bytes). The raw value fits in two
-    /// bytes (max 2000), but normalising the wire-byte count to 4
-    /// aligns Crema with both references.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    /// Wire `Len=4`, one little-endian MMR word at `0x80383C` — matches
+    /// de1app `de1_comms.tcl:1705-1707`, Decenza `de1characteristics.h:269`
+    /// and decaid `de1.models.dart:307-316`.
+    ///
+    /// Written only while the machine is Idle or Sleep with no session,
+    /// settle, upload, start or firmware flash, and read back; a call while
+    /// it is busy waits for it to go quiet (see `flow_cal_writes`). On a
+    /// machine Crema manages (Auto flow calibration on, or a profile with a
+    /// Fixed value) it sets the machine default, which reaches the DE1 when
+    /// the active profile uses it. Refused while a firmware upload is in
+    /// progress.
     pub fn set_calibration_flow_multiplier(&mut self, multiplier: f32) -> CoreOutput {
         if let Some(out) = self.refuse_if_firmware_locked("set_calibration_flow_multiplier") {
             return out;
         }
-        // The read-back no longer says what the DE1 holds (#673).
-        self.flow_cal_written();
-        // Range 0.13..=2.0 multiplier — matches reaprime calFlowEst.
-        let clamped = multiplier.clamp(0.13, 2.0);
-        let raw = (clamped * 1000.0).round().clamp(0.0, 65_535.0) as u32;
-        mmr_write_command(MmrRegister::CalibrationFlowMultiplier, raw, 4)
+        let Some(raw) = de1_domain::flow_cal_control::to_milli(multiplier) else {
+            return CoreOutput::default();
+        };
+        let (lo, hi) = de1_domain::flow_cal_control::default_range_milli(self.flow_cal_build());
+        self.flow_cal_user_write(raw.clamp(lo, hi), None)
     }
 
     /// Set the hot-water phase-1 flow rate (legacy `heater_tweaks`
@@ -3898,6 +3912,8 @@ impl CremaCore {
         // leaving a flow, a foreign change); notifications keep arriving when
         // a browser tab is hidden and its timers throttle.
         self.drive_shot_settings(&mut out, false);
+        // A flow-calibration write waiting for the machine to go quiet.
+        self.flow_cal_pump(&mut out);
         self.gate_read_only(out)
     }
 
@@ -4043,6 +4059,8 @@ impl CremaCore {
                 self.map_brew_session_event(event, now, &mut out);
             }
         }
+        // A flow-calibration write waiting for the machine to go quiet.
+        self.flow_cal_pump(&mut out);
         self.gate_read_only(out)
     }
 
@@ -4121,6 +4139,9 @@ impl CremaCore {
             self.fail_profile_upload(ProfileUploadFailure::Aborted, &mut out);
         }
         self.idle_sleep.link(false);
+        // Flow calibration's link state: nothing may be written for, or
+        // confirmed by, the link that went (#674).
+        self.flow_cal.link_dropped();
         self.gate_read_only(out)
     }
 
@@ -4427,6 +4448,7 @@ impl CremaCore {
             out.events.push(Event::UnknownMachineByte { byte });
         }
         let first_on_link = self.link_state_seen(info, out);
+        self.flow_cal_state_report(info.state);
         // The start policy needs GhcInfo: ask again if the shells' read
         // doesn't land (#653).
         if first_on_link {
@@ -6553,11 +6575,13 @@ impl CremaCore {
             // `ErrorNoAc` filter (see `de1_firmware_build`).
             if register == MmrRegister::FirmwareVersion {
                 self.de1_firmware_build = Some(value);
+                self.flow_cal.link_build = Some(value);
                 if let Some(flash) = self.firmware_flash.as_mut() {
                     flash.on_build(value, flash.clock_ms());
                 }
             }
             if register == MmrRegister::SerialNumber {
+                self.flow_cal.link_serial = true;
                 // The learned warm-ups are this machine's (#671).
                 self.warmup.on_serial(value);
                 if let Some(flash) = self.firmware_flash.as_mut() {
@@ -6570,7 +6594,13 @@ impl CremaCore {
                 self.settle_ghc_read();
             }
             if register == MmrRegister::CalibrationFlowMultiplier {
-                self.flow_cal_readback(value);
+                self.flow_cal_on_read(value, out);
+            }
+            if matches!(
+                register,
+                MmrRegister::SerialNumber | MmrRegister::MachineModel
+            ) {
+                self.flow_cal_identity_read(out);
             }
             if register == MmrRegister::MachineModel {
                 self.de1_machine_model = Some(value);
@@ -13116,47 +13146,144 @@ mod tests {
         );
     }
 
-    #[test]
-    fn set_calibration_flow_multiplier_clamps_to_reaprime_range() {
-        // reaprime calFlowEst min=130, max=2000 raw
-        // (= 0.13..=2.0 multiplier). A value outside this range
-        // corrupts the flow-estimation algorithm.
+    /// The raw value of the flow-multiplier write in `out`, and that its
+    /// read-back follows it.
+    fn flow_multiplier_write(out: &CoreOutput) -> u32 {
+        let mmr: Vec<&Command> = out
+            .commands
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    Command::WriteCharacteristic {
+                        target: WriteTarget::De1MmrWrite | WriteTarget::De1MmrRequest,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(mmr.len(), 2, "a write and its read-back: {out:?}");
+        let Command::WriteCharacteristic { target, data } = mmr[0] else {
+            panic!("expected WriteCharacteristic");
+        };
+        assert_eq!(*target, WriteTarget::De1MmrWrite);
+        assert_eq!(&data[1..4], &[0x80, 0x38, 0x3C], "0x80383C");
+        let Command::WriteCharacteristic { target, data: read } = mmr[1] else {
+            panic!("expected the read-back");
+        };
+        assert_eq!(*target, WriteTarget::De1MmrRequest);
+        assert_eq!(&read[1..4], &[0x80, 0x38, 0x3C]);
+        u32::from_le_bytes([data[4], data[5], data[6], data[7]])
+    }
+
+    /// A core whose DE1 is Idle on firmware `build`.
+    fn idle_core(build: Option<u32>) -> CremaCore {
         let mut core = CremaCore::new();
-        // 1.0 multiplier → raw 1000 (legacy default), 4-byte LE.
-        let nominal = core.set_calibration_flow_multiplier(1.0);
-        let raw = u32::from_le_bytes(mmr_write_payload(&nominal));
-        assert_eq!(raw, 1000);
+        if let Some(build) = build {
+            let mut data = vec![4, 0x80, 0x00, 0x10];
+            data.extend_from_slice(&build.to_le_bytes());
+            data.resize(20, 0);
+            core.on_notification(Source::De1MmrRead, &data, 1);
+        }
+        core.on_notification(Source::De1State, &[2, 0], 2);
+        core
+    }
 
-        // 0.0 clamps up to 0.13 → raw 130.
-        let under = core.set_calibration_flow_multiplier(0.0);
-        let raw_under = u32::from_le_bytes(mmr_write_payload(&under));
+    #[test]
+    fn set_calibration_flow_multiplier_clamps_to_0_35_and_the_firmware_cap() {
+        // #674: 0.35 (Decenza's machine-default floor) up to the firmware
+        // cap, 2.0 below build 1337 or unknown, 3.0 from it.
+        let mut core = idle_core(None);
         assert_eq!(
-            raw_under, 130,
-            "0.0 must clamp up to the 0.13 reaprime floor"
+            flow_multiplier_write(&core.set_calibration_flow_multiplier(1.0)),
+            1000
         );
-
-        // 5.0 clamps down to 2.0 → raw 2000.
-        let over = core.set_calibration_flow_multiplier(5.0);
-        let raw_over = u32::from_le_bytes(mmr_write_payload(&over));
         assert_eq!(
-            raw_over, 2000,
-            "5.0 must clamp down to the 2.0 reaprime ceiling"
+            flow_multiplier_write(&core.set_calibration_flow_multiplier(0.1)),
+            350
+        );
+        assert_eq!(
+            flow_multiplier_write(&core.set_calibration_flow_multiplier(5.0)),
+            2000
+        );
+        // Nothing to send for a value that isn't one.
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(
+                core.set_calibration_flow_multiplier(bad)
+                    .commands
+                    .is_empty()
+            );
+        }
+        let mut old = idle_core(Some(1336));
+        assert_eq!(
+            flow_multiplier_write(&old.set_calibration_flow_multiplier(2.5)),
+            2000
+        );
+        let mut new = idle_core(Some(1337));
+        assert_eq!(
+            flow_multiplier_write(&new.set_calibration_flow_multiplier(2.5)),
+            2500
+        );
+        assert_eq!(
+            flow_multiplier_write(&new.set_calibration_flow_multiplier(3.5)),
+            3000
+        );
+        // Rounded to the nearest thousandth, never truncated.
+        assert_eq!(
+            flow_multiplier_write(&new.set_calibration_flow_multiplier(1.12)),
+            1120
+        );
+        assert_eq!(
+            flow_multiplier_write(&new.set_calibration_flow_multiplier(0.999_9)),
+            1000
+        );
+        // A raw MMR write of the register takes the same clamp.
+        assert_eq!(
+            flow_multiplier_write(&new.write_mmr(MmrRegister::CalibrationFlowMultiplier, 9_000, 4)),
+            3000
+        );
+        assert_eq!(
+            flow_multiplier_write(&new.write_mmr(MmrRegister::CalibrationFlowMultiplier, 0, 4)),
+            350
         );
     }
 
     #[test]
     fn set_calibration_flow_multiplier_emits_len_byte_4_and_4_byte_payload() {
-        // byte_len normalised from 2 → 4 to match TCL `de1_comms.tcl:1336`
-        // and reaprime `_writeMMRInt` (both always write 4 wire bytes).
-        let mut core = CremaCore::new();
+        // Len 4, one LE word: de1app `de1_comms.tcl:1707`, Decenza
+        // `de1device.cpp:2332`, decaid `de1.models.dart:307-316`.
+        let mut core = idle_core(None);
         let out = core.set_calibration_flow_multiplier(1.0);
         let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
             panic!("expected one WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1MmrWrite);
-        assert_eq!(data[0], 4, "Len byte must be 4 (matches TCL + reaprime)");
+        assert_eq!(data[0], 4, "Len byte must be 4");
         // 1000 = 0x03E8 → little-endian [0xE8, 0x03, 0x00, 0x00].
         assert_eq!(&data[4..8], &[0xE8, 0x03, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn set_calibration_flow_multiplier_waits_for_a_quiet_machine() {
+        // State unknown: nothing yet; the first Idle sends it.
+        let mut core = CremaCore::new();
+        assert!(
+            core.set_calibration_flow_multiplier(1.2)
+                .commands
+                .is_empty()
+        );
+        let out = core.on_notification(Source::De1State, &[2, 0], 1);
+        assert_eq!(flow_multiplier_write(&out), 1200);
+        // Pouring: waits for Idle.
+        core.on_notification(Source::De1State, &[4, 5], 2);
+        assert!(
+            core.set_calibration_flow_multiplier(1.3)
+                .commands
+                .is_empty()
+        );
+        assert!(core.on_tick(3).commands.is_empty());
+        let out = core.on_notification(Source::De1State, &[2, 0], 4);
+        assert_eq!(flow_multiplier_write(&out), 1300);
     }
 
     #[test]

@@ -1018,6 +1018,11 @@ pub enum Event {
         /// Why the upload failed.
         reason: ProfileUploadFailure,
     },
+    /// The flow-calibration state changed (#674): a write sent or confirmed,
+    /// a batch applied, a change found outside Crema, a user action. Persist
+    /// [`flow_calibration_json`](crate::CremaCore::flow_calibration_json)
+    /// and refresh [`flow_cal_view`](crate::CremaCore::flow_cal_view).
+    FlowCalibrationChanged,
     /// A profile-sync upload landed: the DE1 now holds the effective profile
     /// with this fingerprint (the shell's desired one, unless it changed
     /// meanwhile — the newer one follows). A shot start waits for its own.

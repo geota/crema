@@ -128,10 +128,10 @@ fn pull(core: &mut CremaCore, t0: u64, how: Pull) -> (serde_json::Value, u64) {
         }
         if how.write_at == Some(into) {
             assert!(
-                !core
-                    .set_calibration_flow_multiplier(1.1)
+                core.set_calibration_flow_multiplier(1.05)
                     .commands
-                    .is_empty()
+                    .is_empty(),
+                "a write waits for the machine to go quiet (#674)"
             );
         }
         if let Some(raw) = how.readback_mid.filter(|_| into == 5_000) {
@@ -228,9 +228,10 @@ fn c_shot_latches_the_last_read_back() {
 #[test]
 fn a_write_after_the_read_back_nulls_c_shot() {
     let mut core = machine(SERIAL, 2);
+    // The state isn't known yet: the write goes out at the first Idle, and
+    // the shot starts before its read-back.
     assert!(
-        !core
-            .set_calibration_flow_multiplier(1.1)
+        core.set_calibration_flow_multiplier(1.1)
             .commands
             .is_empty()
     );
@@ -245,9 +246,11 @@ fn a_write_after_the_read_back_nulls_c_shot() {
     core.write_mmr(MmrRegister::CalibrationFlowMultiplier, 1_050, 4);
     let (shot, t) = pull(&mut core, t + 1_000, Pull::default());
     assert!(shot.get("flowMultiplier").is_none());
-    // A write that lands during the shot nulls it as well.
-    mmr(&mut core, MmrRegister::CalibrationFlowMultiplier, 1_100, t);
-    let (shot, _) = pull(
+    // A write asked for during the shot waits for it to end (#674): the
+    // shot keeps the multiplier it started with, and the write goes out
+    // once the machine is quiet.
+    mmr(&mut core, MmrRegister::CalibrationFlowMultiplier, 1_050, t);
+    let (shot, t) = pull(
         &mut core,
         t + 1_000,
         Pull {
@@ -255,10 +258,13 @@ fn a_write_after_the_read_back_nulls_c_shot() {
             ..Pull::default()
         },
     );
-    assert!(shot.get("flowMultiplier").is_none());
+    assert_eq!(shot["flowMultiplier"], serde_json::json!(1.05));
+    assert_eq!(rows(&core)[2].c_shot, Some(1.05));
+    let _ = t;
     assert_eq!(
-        rows(&core)[2].rejection(),
-        Some(FlowCalRejection::MultiplierUnknown)
+        core.flow_cal.issued.as_ref().map(|i| i.raw),
+        Some(1_050),
+        "sent once the shot was over"
     );
 }
 
