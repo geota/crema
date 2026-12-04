@@ -46,6 +46,7 @@
 		smoothPressure = true,
 		telemetryRateHz = 0,
 		pinnedTimeSec = null,
+		stopMarkSec = null,
 		onPin
 	}: {
 		/** Tighter axis gutters, for the phone's chart card. */
@@ -89,6 +90,12 @@
 		 * fires {@link onPin} on click.
 		 */
 		pinnedTimeSec?: number | null;
+		/**
+		 * Elapsed time (seconds) where a press of the scale's own button
+		 * stopped the shot (`scale-buttons.md`): a dashed copper line with a
+		 * small "stop · scale" tag. `null` = none.
+		 */
+		stopMarkSec?: number | null;
 		/**
 		 * Click-on-chart handler: fires with the elapsed-time (seconds) the
 		 * user clicked, clamped to `[0, last-sample]`. Wire to the
@@ -310,6 +317,8 @@
 	 * pin marker repaints without rebuilding the chart.
 	 */
 	let pluginPinnedT: number | null = null;
+	/** The same mirror for `stopMarkSec` (the scale-button stop mark). */
+	let pluginStopMarkT: number | null = null;
 
 	/** uPlot draw plugin: the now-marker, the pin-marker, per-channel end-dots.
 	 * Colours are passed in pre-resolved (see `buildOpts`) so the draw hook,
@@ -317,7 +326,8 @@
 	function markerPlugin(
 		copperColor: string,
 		bgPageColor: string,
-		dotColors: readonly [number, string, number][]
+		dotColors: readonly [number, string, number][],
+		monoFont: string
 	): uPlot.Plugin {
 		return {
 			hooks: {
@@ -354,6 +364,31 @@
 						ctx.fillStyle = color;
 						ctx.arc(cx, cy, r * devicePixelRatio, 0, Math.PI * 2);
 						ctx.fill();
+					}
+
+					// Scale-button stop mark: a dashed line and a small tag.
+					if (pluginStopMarkT !== null) {
+						const sx = u.valToPos(pluginStopMarkT, 'x', true);
+						const dpr = devicePixelRatio;
+						ctx.beginPath();
+						ctx.setLineDash([4 * dpr, 5 * dpr]);
+						ctx.strokeStyle = copperColor;
+						ctx.lineWidth = 1.5 * dpr;
+						ctx.moveTo(sx, top);
+						ctx.lineTo(sx, bot);
+						ctx.stroke();
+						ctx.setLineDash([]);
+						const tag = 'stop · scale';
+						ctx.font = `${11 * dpr}px ${monoFont}`;
+						const w = ctx.measureText(tag).width + 12 * dpr;
+						const h = 18 * dpr;
+						const tx = Math.min(Math.max(sx - w / 2, u.bbox.left), u.bbox.left + u.bbox.width - w);
+						ctx.fillStyle = bgPageColor;
+						ctx.fillRect(tx, top + 2 * dpr, w, h);
+						ctx.fillStyle = copperColor;
+						ctx.textAlign = 'center';
+						ctx.textBaseline = 'middle';
+						ctx.fillText(tag, tx + w / 2, top + 2 * dpr + h / 2);
 					}
 
 					// Pin-marker: a brighter vertical line at the pinned moment,
@@ -456,6 +491,9 @@
 		const telWeight2 = cssVar('--tel-weight-2');
 		const copperColor = cssVar('--copper-500');
 		const bgPageColor = cssVar('--bg-page');
+		// The stop mark's tag font (`cssVar`'s fallback is a colour, not a font).
+		const monoVar = cssVar('--font-mono');
+		const monoFont = monoVar === '#888' ? 'monospace' : monoVar;
 		// Per-channel end-dot colours, resolved from the DOTS layout and handed
 		// to the marker plugin so its draw hook never touches `getComputedStyle`.
 		const dotColors = DOTS.map(
@@ -562,7 +600,7 @@
 					points: { show: false }
 				}
 			],
-			plugins: [markerPlugin(copperColor, bgPageColor, dotColors)]
+			plugins: [markerPlugin(copperColor, bgPageColor, dotColors, monoFont)]
 		};
 	}
 
@@ -676,6 +714,10 @@
 	// avoids rebuilding the chart on every pin move.
 	$effect(() => {
 		pluginPinnedT = pinnedTimeSec ?? null;
+		chart?.redraw();
+	});
+	$effect(() => {
+		pluginStopMarkT = stopMarkSec ?? null;
 		chart?.redraw();
 	});
 

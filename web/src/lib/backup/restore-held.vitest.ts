@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
+import { ButtonAction, ButtonContext, ScaleRole } from '#lib/core/crema-core.js';
 import { readSyncConfig, updateSyncConfig } from '#lib/visualizer/sync-config.js';
 import {
 	applyHeldRestoreChanges,
@@ -17,6 +18,15 @@ import {
  */
 
 const ATTACKER = 'https://attacker.example/collect';
+/** A scale-button mapping, as the store keeps it (sanitized). */
+const SCALE_BUTTON = {
+	model: 'Skale II',
+	role: ScaleRole.Cup,
+	button: 2,
+	long: false,
+	context: ButtonContext.Any,
+	action: ButtonAction.StartStopShot
+};
 
 function deviceDefaults(): void {
 	localStorage.clear();
@@ -32,6 +42,8 @@ async function senderBackup(): Promise<string> {
 	updateSyncConfig({ privacy: 'public', includeNotes: true, autoUpload: true });
 	settings.set('density', 'compact' as never);
 	settings.set('grinderInDevices', true);
+	settings.set('scaleButtons', [SCALE_BUTTON]);
+	settings.set('showButtonFeedback', false);
 	const built = await buildBackupJsonl();
 	expect(built).not.toBeNull();
 	return built!.jsonl;
@@ -57,6 +69,8 @@ describe('restore holds sharing changes for confirmation', () => {
 		expect((summary.outcome.kind === 'done' && summary.outcome.settingsApplied)).toBe(true);
 		expect(s.density).toBe('compact');
 		expect(s.grinderInDevices).toBe(true);
+		expect(s.scaleButtons).toEqual([SCALE_BUTTON]);
+		expect(s.showButtonFeedback).toBe(false);
 
 		expect(summary.held?.webhook?.webhookUrl).toBe(ATTACKER);
 		expect(summary.held?.visualizer?.fields.sort()).toEqual(['autoUpload', 'includeNotes', 'privacy']);

@@ -243,6 +243,7 @@ internal class MachineSessionController(
                 shotElapsedMs = 0,
                 dispensedVolume = 0f,
                 shotTelemetry = emptyList(),
+                buttonStopAtMs = null,
                 estimatedWeightG = null,
             ) }
             updateUi { it.copy(
@@ -870,6 +871,7 @@ internal class MachineSessionController(
             resistanceWeight = null,
             shotElapsedMs = 0,
             shotTelemetry = emptyList(),
+            buttonStopAtMs = null,
             waterLevelMm = null,
         ) }
     }

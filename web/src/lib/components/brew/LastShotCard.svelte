@@ -74,7 +74,9 @@
 				? 'Volume'
 				: stopReason === StopReason.MaxTime
 					? 'Time'
-					: '\u2014'
+					: stopReason === StopReason.ScaleButton
+						? 'Scale button'
+						: '\u2014'
 	);
 	/** Icon ONLY in the cell (user direction) — the same icon the condition
 	 *  wears on the stop-conditions rows (Android `stopIcon`); the word

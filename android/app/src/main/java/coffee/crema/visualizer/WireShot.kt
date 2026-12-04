@@ -165,6 +165,7 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
         put("autoTare", shot.autoTare)
         shot.stopReason?.let { put("stopReason", it) }
         if (shot.stopEstimated) put("stopEstimated", true)
+        if (shot.stopByScaleButton) put("stopByScaleButton", true)
         if (forBackup) shot.estimatedYieldG?.let { put("estimatedYield", it) }
         // Local only (#673): backups carry it, uploads never do.
         if (forBackup) shot.flowMultiplier?.let { put("flowMultiplier", it) }
@@ -330,6 +331,7 @@ fun storedShotFromBackupJson(o: JsonObject, json: kotlinx.serialization.json.Jso
         autoTare = boolOf("autoTare"),
         stopReason = str("stopReason")?.takeIf { it.isNotBlank() },
         stopEstimated = boolOf("stopEstimated") == true,
+        stopByScaleButton = boolOf("stopByScaleButton") == true,
         estimatedYieldG = str("estimatedYield")?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f },
         flowMultiplier = str("flowMultiplier")?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f },
         visualizerId = str("visualizerId"),

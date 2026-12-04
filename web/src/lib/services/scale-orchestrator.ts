@@ -29,8 +29,12 @@ export interface ScaleConnectDeps {
 	readonly advertisedName: string;
 	readonly onStatus: (line: string) => void;
 	readonly onCoreOutput: (output: CoreOutput) => void;
-	/** The core identified the scale — the manager reads capabilities + renders gated UI. */
-	readonly onScaleIdentified: (advertisedName: string) => void;
+	/**
+	 * The core identified the scale — the manager reads capabilities + renders
+	 * gated UI. `label` is the core's model label (`Scale::label()`, the
+	 * scale-button map's key).
+	 */
+	readonly onScaleIdentified: (advertisedName: string, label: string) => void;
 	/**
 	 * The core reported the scale's GATT UUIDs. The manager stores them + installs
 	 * its notification sink HERE — before the program subscribes, so the sink's
@@ -117,7 +121,7 @@ export const scaleConnectProgram = (d: ScaleConnectDeps): Effect.Effect<void, Sc
 		}
 
 		// Capability-gated config UI hangs off this.
-		d.onScaleIdentified(d.advertisedName);
+		d.onScaleIdentified(d.advertisedName, label);
 
 		// Baseline settings query so the scale's `03 0e` response lands
 		// (empty for a weight-only scale).

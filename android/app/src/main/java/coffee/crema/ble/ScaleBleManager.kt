@@ -101,7 +101,7 @@ class ScaleBleManager(
      * in the scale card; it is the device's identity before the core's `0x0a`
      * connect query returns the firmware / serial.
      */
-    private val onScaleIdentified: (advertisedName: String) -> Unit = {},
+    private val onScaleIdentified: (advertisedName: String, label: String) -> Unit = { _, _ -> },
     /** Per-episode reconnect timelines (Settings → Advanced, diagnostics). */
     private val timeline: ReconnectTimelineRecorder? = null,
     /** Debug-build fault injection (DESIGN.md §7): whether to drop a weight
@@ -422,7 +422,7 @@ class ScaleBleManager(
 
         // The core now knows the scale's codec; let the owner read its
         // capabilities and render capability-gated config UI.
-        onScaleIdentified(advertisedName)
+        onScaleIdentified(advertisedName, label)
 
         _state.value = State.SUBSCRIBING
         onStatus("Subscribing to scale weight…")

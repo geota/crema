@@ -1752,6 +1752,93 @@ export interface BurrWear {
 	enabled?: boolean;
 }
 
+/**
+ * How a scale's own buttons are drawn: the Skale II's circle and square, or
+ * the Decent Scale's O and [].
+ */
+export enum ButtonKind {
+	/** Skale II: button 1 is a circle, 2 a square. */
+	CircleSquare = "CircleSquare",
+	/** Decent Scale: button 1 is an O, 2 a []. */
+	OSquare = "OSquare",
+}
+
+/** The scale has buttons whose presses reach Crema (`scale-buttons.md`). */
+export interface ButtonLayout {
+	/** How to draw them. */
+	kind: ButtonKind;
+	/**
+	 * A long press is told apart from a short one. `false` until the press
+	 * code is verified on a real scale: the long-press rows stay hidden, and
+	 * a decoded long press acts as a short one, as de1app (which ignores the
+	 * press code) does.
+	 */
+	long_press: boolean;
+}
+
+/**
+ * Which scale a press came from. Only the cup scale until the dose slot
+ * (dual scale, #664) lands.
+ */
+export enum ScaleRole {
+	/** The scale under the cup. */
+	Cup = "cup",
+}
+
+/** When a map entry applies. */
+export enum ButtonContext {
+	/** Always, unless a [`Manual`](Self::Manual) entry overrides it. */
+	Any = "any",
+	/** While a guided brew session is running or paused ("During a recipe"). */
+	Manual = "manual",
+}
+
+/**
+ * What a press does, in the picker's order: the useful ones, then (after a
+ * divider) the scale timer, wake / sleep and nothing.
+ */
+export enum ButtonAction {
+	/** Tare the scale. Refused mid-shot. */
+	Tare = "tare",
+	/**
+	 * From Idle, start the shot the Coffee button would; in Espresso (or
+	 * while a start is pending), stop it.
+	 */
+	StartStopShot = "startStopShot",
+	/**
+	 * Stop espresso, steam, hot water, flush or a maintenance cycle. Never
+	 * starts anything.
+	 */
+	StopRunning = "stopRunning",
+	/** The guided brew's skip. Elsewhere it does nothing. */
+	NextStep = "nextStep",
+	/** Start or stop the scale's own timer. */
+	ScaleTimer = "scaleTimer",
+	/** Wake a sleeping DE1, or put an awake one to sleep (not mid-shot). */
+	WakeSleep = "wakeSleep",
+	/** Nothing. */
+	Nothing = "nothing",
+}
+
+/**
+ * One stored mapping. Kept in [`crate::CommonSettings::scale_buttons`], so a
+ * backup carries it and it applies on either shell.
+ */
+export interface ButtonMapEntry {
+	/** The scale model, `Scale::label()`. */
+	model: string;
+	/** The scale's role. */
+	role?: ScaleRole;
+	/** `1` = circle / O, `2` = square / []. */
+	button: number;
+	/** A long press. */
+	long?: boolean;
+	/** When it applies. */
+	context?: ButtonContext;
+	/** What it does. */
+	action: ButtonAction;
+}
+
 /** A recorded BLE session file, as the Android shell lists it. */
 export interface CaptureSession {
 	name: string;
@@ -2291,6 +2378,22 @@ export interface CommonSettings {
 	qcFlushTimeS: number;
 	/** Quick-Controls group-flush temperature, °C. */
 	qcFlushTempC: number;
+	/**
+	 * What the scale's own buttons do (`scale-buttons.md`): entries keyed
+	 * by model, role, button, long press and context. Empty = the defaults
+	 * (circle / O = Tare, square / [] = Nothing). Shared, so a backup
+	 * restores it on either shell. Always written (`[]` when empty): the
+	 * typeshare Kotlin field has no default, so a missing key fails the
+	 * Android decode. A blob from before the field parses through the
+	 * struct's `serde(default)`.
+	 */
+	scaleButtons: ButtonMapEntry[];
+	/**
+	 * "Show what a press did": the pill a scale-button press drops from
+	 * the top. `None` = never set, read as on. The activity log and the
+	 * chart mark stay either way.
+	 */
+	showButtonFeedback?: boolean;
 }
 
 /**
@@ -3074,6 +3177,36 @@ export type Event =
 	/** The raw button byte the scale reported. */
 	button: number;
 }}
+	/**
+	 * What a press of the scale's own button did (`scale-buttons.md`): the
+	 * mapped action and its outcome, after the debounce. Never on a
+	 * read-only mirror; a hub relays `message` to its remotes as an `event`
+	 * frame for their pill.
+	 */
+	| { type: "ScaleButtonAction", content: {
+	/** The pressed scale's role. */
+	role: ScaleRole;
+	/** `1` = circle / O, `2` = square / []. */
+	button: number;
+	/** A long press (only when the scale's layout verifies them). */
+	long: boolean;
+	/** The action the map gave the press. */
+	action: ButtonAction;
+	/** What happened. */
+	outcome: ButtonOutcome;
+	/**
+	 * The pill's sentence ("Tared", "The DE1 is asleep", "Square does
+	 * nothing yet"); `None` when the press shows nothing (a stored
+	 * Nothing).
+	 */
+	message?: string;
+}}
+	/**
+	 * A scale-button press mapped to Next step, inside a guided brew: the
+	 * shell calls the session's skip (`brew_session_skip`), as its own Skip
+	 * does. Follows the `ScaleButtonAction` with outcome `Done`.
+	 */
+	| { type: "ScaleButtonNextStep", content?: undefined }
 	/**
 	 * The connected scale reported its dynamic configuration on its command
 	 * characteristic (the Bookoo's `ff12` channel).
@@ -6761,6 +6894,14 @@ export interface ScaleCapabilities {
 	 * so the shell no longer carries a parallel constant.
 	 */
 	heartbeat_interval_ms?: number;
+	/**
+	 * The scale's own buttons reach Crema, so a press can be mapped to an
+	 * action — `None` when they don't. The Skale II always has them; a
+	 * Decent Scale only once it has sent a `0xAA` button frame (an HDS clone
+	 * may never send one), so the shell re-reads the capabilities on
+	 * `ScaleButtonPressed`.
+	 */
+	buttons?: ButtonLayout;
 }
 
 /**
@@ -8127,6 +8268,67 @@ export enum BrewSessionPhase {
 	Done = "done",
 }
 
+/** What a press did. */
+export type ButtonOutcome = 
+	/** The action ran. */
+	| { kind: "Done", details?: undefined }
+	/** The action was refused. */
+	| { kind: "Refused", details: {
+	/** Why. */
+	reason: ButtonRefusal;
+}}
+	/** The press has no mapping and its default does nothing. */
+	| { kind: "Unmapped", details?: undefined };
+
+/** Why a press did nothing. */
+export type ButtonRefusal = 
+	/** The DE1 sleeps: only Wake / sleep acts. */
+	| { kind: "Asleep", details?: undefined }
+	/** The DE1 isn't connected (start, wake / sleep). */
+	| { kind: "NotConnected", details?: undefined }
+	/** Tare while a shot pours (the app's `TareRefusedMidShot`). */
+	| { kind: "MidShot", details?: undefined }
+	/** Sleep while the DE1 pours or a start is pending. */
+	| { kind: "Pouring", details?: undefined }
+	/** Start: the machine isn't Idle. */
+	| { kind: "NotIdle", details?: undefined }
+	/** Start: a profile upload is running. */
+	| { kind: "UploadingProfile", details?: undefined }
+	/** A firmware update holds the link. */
+	| { kind: "FirmwareUpdate", details?: undefined }
+	/** Start: a maintenance cycle is running. */
+	| { kind: "Maintenance", details?: undefined }
+	/** Start: the machine only starts shots from its group head controller. */
+	| { kind: "GhcRequired", details?: undefined }
+	/** Start: no profile is selected. */
+	| { kind: "NoProfile", details?: undefined }
+	/** Start: the start itself was refused, for the Coffee button's reason. */
+	| { kind: "Start", details: {
+	/** Why. */
+	refusal: StartRefusal;
+}}
+	/** Next step outside a guided brew. */
+	| { kind: "NotInRecipe", details?: undefined }
+	/**
+	 * Start while a guided brew is armed, running or paused: the app hides
+	 * its Coffee button there.
+	 */
+	| { kind: "InRecipe", details?: undefined }
+	/**
+	 * Tare while a guided brew runs or is paused: the app's own tare
+	 * refuses it there, since the brew's targets would shift.
+	 */
+	| { kind: "TareInRecipe", details?: undefined }
+	/**
+	 * Sleep during a maintenance cycle, or in Refill on firmware that would
+	 * latch the request and sleep after the refill.
+	 */
+	| { kind: "Busy", details?: undefined }
+	/** Stop what's running with nothing running. */
+	| { kind: "NothingRunning", details?: undefined }
+	/** Scale timer on a scale without one. */
+	| { kind: "NoTimer", details?: undefined };
+
 /**
  * What a calibration packet asks the DE1 to do.
  * 
@@ -9343,6 +9545,14 @@ export enum StopReason {
 	 * with `stop_estimated`.
 	 */
 	FlowEstimate = "FlowEstimate",
+	/**
+	 * A press of a button on the scale, mapped to Start / stop shot or Stop
+	 * what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
+	 * so it never trains the drip model. A stored shot records it as a
+	 * manual stop (no `stop_reason`, which older builds parse) with
+	 * `stop_by_scale_button`; the shells show it on the live Last shot card.
+	 */
+	ScaleButton = "ScaleButton",
 }
 
 /**

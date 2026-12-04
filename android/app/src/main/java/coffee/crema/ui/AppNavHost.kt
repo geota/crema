@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -60,6 +61,10 @@ fun AppNavHost(
     /** Dynamic owning tabs for [initialRoute]'s pushed routes ([NavRestore.owners]). */
     routeOwners: Map<String, String> = emptyMap(),
     topBar: @Composable (onNav: (String) -> Unit) -> Unit = {},
+    /** A route the app asks for (the scale-button pill's "Set up"); opened
+     *  once, then [onNavRequestHandled]. */
+    navRequest: String? = null,
+    onNavRequestHandled: () -> Unit = {},
 ) {
     val nav = rememberNavController()
     // Rail destinations replace one another (single-top, no back-stack buildup);
@@ -100,4 +105,7 @@ fun AppNavHost(
         }
     }
     SyncNavRoute(nav, initialRoute, NavRestore.TABLET_ROUTES, onNav, onRouteChange, routeOwners)
+    LaunchedEffect(navRequest) {
+        navRequest?.let { onNav(it); onNavRequestHandled() }
+    }
 }

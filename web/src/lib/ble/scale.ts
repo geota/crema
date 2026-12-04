@@ -105,9 +105,10 @@ export interface ScaleManagerCallbacks {
 	onWriteFailed?: () => void;
 	/**
 	 * The core identified the connected scale. Carries the BLE advertised name
-	 * — the orchestrator surfaces it and reads `core.scaleCapabilities()`.
+	 * — the orchestrator surfaces it and reads `core.scaleCapabilities()` —
+	 * and the core's model label (`Scale::label()`).
 	 */
-	onScaleIdentified: (advertisedName: string) => void;
+	onScaleIdentified: (advertisedName: string, label: string) => void;
 	/**
 	 * The auto-reconnect loop recovered the scale link — GATT back up,
 	 * notifications replayed. Lets the orchestrator re-run a settings query so
@@ -363,8 +364,8 @@ export class ScaleManager {
 				onCoreOutput: (output) => {
 					if (current()) queryOutput = output;
 				},
-				onScaleIdentified: (name) => {
-					if (current()) this.callbacks.onScaleIdentified(name);
+				onScaleIdentified: (name, label) => {
+					if (current()) this.callbacks.onScaleIdentified(name, label);
 				},
 				// Store the UUIDs + install the sink HERE — before the program
 				// subscribes — so the sink's UUID→source mapping is ready.

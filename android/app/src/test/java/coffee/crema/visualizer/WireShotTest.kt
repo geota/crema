@@ -117,4 +117,27 @@ class WireShotTest {
         val plain = storedShotFromBackupJson(wireShotJson(shot.copy(stopEstimated = false), forBackup = true), json)!!
         assertEquals(false, plain.stopEstimated)
     }
+
+    /** A scale-button stop (#672) is stored as a manual stop, which older
+     *  builds read, plus `stopByScaleButton`; it survives a backup. */
+    @Test
+    fun `a scale button stop survives a backup round trip`() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val shot = shotWithBean(null).copy(stopReason = null, stopByScaleButton = true)
+        val wire = wireShotJson(shot, forBackup = true)
+        assertEquals(kotlinx.serialization.json.JsonPrimitive(true), wire["stopByScaleButton"])
+        val back = storedShotFromBackupJson(wire, json)!!
+        assertNull(back.stopReason)
+        assertTrue(back.stopByScaleButton)
+        val plain = storedShotFromBackupJson(wireShotJson(shot.copy(stopByScaleButton = false), forBackup = true), json)!!
+        assertEquals(false, plain.stopByScaleButton)
+    }
+
+    @Test
+    fun `the last shot card says the scale button stopped it`() {
+        assertEquals("Scale button", coffee.crema.ui.stopText(coffee.crema.core.StopReason.ScaleButton))
+        assertNull(coffee.crema.ui.stopIcon(coffee.crema.core.StopReason.ScaleButton))
+        assertEquals("", coffee.crema.ui.stopText(coffee.crema.core.StopReason.Weight))
+        assertEquals("\u2014", coffee.crema.ui.stopText(null))
+    }
 }

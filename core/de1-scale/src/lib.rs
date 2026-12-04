@@ -36,6 +36,7 @@ pub mod timemore;
 pub mod varia_aku;
 
 pub use scale::{
-    DecentScaleFirmwareVersion, ModeInfo, RangeCapability, Scale, ScaleCapabilities,
-    ScaleConfigUpdate, ScaleReading, ScaleUuids, TimerCommand, UnitRecovery,
+    ButtonKind, ButtonLayout, ButtonPress, DecentScaleFirmwareVersion, ModeInfo, RangeCapability,
+    Scale, ScaleCapabilities, ScaleConfigUpdate, ScaleReading, ScaleUuids, TimerCommand,
+    UnitRecovery,
 };
