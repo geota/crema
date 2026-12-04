@@ -266,6 +266,9 @@ pub struct MachineControl {
     pub profiles: BTreeMap<String, ProfileControl>,
     /// The machine default's changes, newest last.
     pub history: Vec<FlowCalHistoryEntry>,
+    /// "Use defaults" on the weight estimate's retention (#675): the refit
+    /// doesn't run until "Learn again".
+    pub retention_defaults: bool,
 }
 
 /// A profile's mode on a machine.

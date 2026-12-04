@@ -161,6 +161,10 @@ pub struct CompletedShot {
     /// The flow-calibration multiplier the shot ran with (`C_shot`), when
     /// known: stamped as [`StoredShot::flow_multiplier`].
     pub flow_multiplier: Option<f32>,
+    /// The weighed shots behind the learned retention the estimate used
+    /// (#675), `None` with the default: stamped as
+    /// [`StoredShot::estimate_model_shots`] on a shot with an estimate.
+    pub estimate_model_shots: Option<u32>,
 }
 
 fn non_blank(s: Option<&str>) -> Option<String> {
@@ -255,6 +259,9 @@ pub fn assemble_stored_shot(shot: CompletedShot, ctx: ShotCaptureContext) -> Opt
     s.grind_rpm = typed_rpm.or_else(|| shot.grinder_observed.as_ref().and_then(|o| o.grind_rpm));
     s.grinder_observed = shot.grinder_observed;
     s.flow_multiplier = shot.flow_multiplier;
+    s.estimate_model_shots = shot
+        .estimate_model_shots
+        .filter(|_| s.estimated_yield.is_some());
     s.metadata.barista = non_blank(ctx.barista.as_deref());
     s.grinder_model = non_blank(sel.grinder_name.as_deref());
     s.grinder_id = non_blank(sel.grinder_id.as_deref());
@@ -335,6 +342,7 @@ mod tests {
             selections: ShotSelections::default(),
             grinder_observed: None,
             flow_multiplier: Some(1.05),
+            estimate_model_shots: None,
         }
     }
 

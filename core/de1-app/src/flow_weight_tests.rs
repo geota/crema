@@ -196,3 +196,267 @@ fn a_scale_connecting_mid_shot_keeps_the_flow_leg() {
     assert_ne!(reason, StopReason::Volume, "the limit stayed off");
     assert!(at > 22_000, "not at once: {reason:?} at {at}");
 }
+
+// ---- The learned retention (#675) -------------------------------------------
+
+const SERIAL: u32 = 1790;
+
+/// A ledger of 20 weighed 18 g shots on machine `SERIAL` whose puck and group
+/// keep `0.95 × 18 + base` (with a little noise), at ×1.00.
+fn ledger(base: f32) -> String {
+    ledger_of(base, 20)
+}
+
+/// [`ledger`] with `shots` rows.
+fn ledger_of(base: f32, shots: usize) -> String {
+    use de1_domain::flow_calibration::{FlowCalibrationState, LedgerRow, RULE_VERSION, RowOutcome};
+    let mut state = FlowCalibrationState::default();
+    for i in 0..shots {
+        let noise = [0.2_f32, -0.3, 0.1, -0.1, 0.25][i % 5];
+        let settled = 36.0 + (i % 3) as f32;
+        state.append(
+            SERIAL,
+            LedgerRow {
+                shot_id: format!("w{i}"),
+                seq: 0,
+                profile_id: Some("p".into()),
+                profile_fingerprint: Some("fp".into()),
+                beverage_type: de1_domain::BeverageType::Espresso,
+                fw_build: Some(1352),
+                scale_model: Some("Bookoo".into()),
+                c_shot: Some(1.0),
+                rule_version: RULE_VERSION,
+                outcome: RowOutcome::Ideal(1.0),
+                window: None,
+                v_cup_ml: settled + 0.95 * 18.0 + base + noise,
+                settled_g: Some(settled),
+                dose_g: Some(18.0),
+                scale_trusted_whole_shot: true,
+            },
+        );
+    }
+    state.to_json()
+}
+
+fn mmr(core: &mut CremaCore, register: de1_protocol::MmrRegister, value: u32) {
+    let addr = register.address().to_be_bytes();
+    let mut data = vec![4, addr[1], addr[2], addr[3]];
+    data.extend_from_slice(&value.to_le_bytes());
+    data.resize(20, 0);
+    core.on_notification(Source::De1MmrRead, &data, 5);
+}
+
+/// [`scale_less_shot`] on an identified DE1 whose ledger is `blob`.
+fn learned_shot(blob: Option<&str>, opt_in: bool) -> CremaCore {
+    let mut core = CremaCore::new();
+    core.load_flow_calibration_json(blob);
+    mmr(&mut core, de1_protocol::MmrRegister::FirmwareVersion, 1352);
+    mmr(&mut core, de1_protocol::MmrRegister::MachineModel, 2);
+    mmr(&mut core, de1_protocol::MmrRegister::SerialNumber, SERIAL);
+    core.set_test_profile_yield(Some(36.0));
+    core.set_flow_estimate_stop(opt_in);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    core
+}
+
+#[test]
+fn the_live_estimate_uses_the_adopted_model() {
+    let blob = ledger(10.0);
+    let mut learned = learned_shot(Some(&blob), false);
+    let mut default = scale_less_shot(false);
+    let (_, a) = pour(&mut learned, 200, 20_000);
+    let (_, b) = pour(&mut default, 200, 20_000);
+    let (a, b) = (a.unwrap(), b.unwrap());
+    // The machine keeps 4 g more than Decenza's 6 g: its estimate reads 4 g
+    // less, never more.
+    assert!(((b - a) - 4.0).abs() < 0.4, "learned {a} vs default {b}");
+    let view = learned.retention_view();
+    assert!(view.fit.adopted, "{view:?}");
+    assert_eq!(view.machine, FlowCalMachine::Ready);
+    assert_eq!(
+        serde_json::from_str::<RetentionView>(&learned.retention_view_json()).ok(),
+        Some(view.clone())
+    );
+    assert!((view.base_in_use_g - 10.0).abs() < 0.4);
+    assert!(
+        view.row.starts_with("Learned from 20 weighed shots"),
+        "{}",
+        view.row
+    );
+}
+
+#[test]
+fn a_learned_estimate_stops_no_earlier_than_the_default() {
+    // A machine whose shots say it keeps almost nothing: the fit can't go
+    // under Decenza's 6 g, so the estimate and its stop stay the default's.
+    let blob = ledger(0.5);
+    let mut learned = learned_shot(Some(&blob), true);
+    let mut default = scale_less_shot(true);
+    let (a, _) = pour(&mut learned, 200, 60_000);
+    let (b, _) = pour(&mut default, 200, 60_000);
+    assert_eq!(a.map(|s| s.1), b.map(|s| s.1), "same stop time");
+    assert!(!learned.retention_view().fit.adopted);
+    // A machine that keeps more stops later.
+    let blob = ledger(12.0);
+    let mut more = learned_shot(Some(&blob), true);
+    let (c, _) = pour(&mut more, 200, 60_000);
+    assert!(c.unwrap().1 > b.unwrap().1, "later: {c:?} vs {b:?}");
+}
+
+#[test]
+fn a_stored_shot_records_the_model_shots() {
+    let blob = ledger(10.0);
+    let mut core = learned_shot(Some(&blob), true);
+    pour(&mut core, 200, 60_000);
+    core.on_notification(Source::De1State, &[2, 0], 60_100);
+    for t in (60_200..70_000).step_by(500) {
+        core.on_tick(t);
+    }
+    let shot = core
+        .take_stored_shot(ShotCaptureContext::default())
+        .expect("a stored shot");
+    assert!(shot.estimated_yield.is_some());
+    assert_eq!(shot.estimate_model_shots, Some(20));
+    // With the default, nothing.
+    let mut plain = scale_less_shot(true);
+    pour(&mut plain, 200, 60_000);
+    plain.on_notification(Source::De1State, &[2, 0], 60_100);
+    for t in (60_200..70_000).step_by(500) {
+        plain.on_tick(t);
+    }
+    let shot = plain
+        .take_stored_shot(ShotCaptureContext::default())
+        .unwrap();
+    assert_eq!(shot.estimate_model_shots, None);
+    assert!(
+        !serde_json::to_string(&shot)
+            .unwrap()
+            .contains("estimateModelShots")
+    );
+}
+
+#[test]
+fn use_defaults_stops_the_refit_until_learn_again() {
+    let blob = ledger(10.0);
+    let mut core = learned_shot(Some(&blob), false);
+    let out = core.retention_use_defaults();
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::FlowCalibrationChanged))
+    );
+    let view = core.retention_view();
+    assert!(view.use_defaults);
+    assert_eq!(view.button, "Learn again");
+    assert!((view.base_in_use_g - 6.0).abs() < 1e-6);
+    assert!(
+        view.row.starts_with("Using standard values"),
+        "{}",
+        view.row
+    );
+    assert_eq!(
+        core.retention_in_use().0,
+        de1_domain::flow_weight::DECENZA_RETENTION
+    );
+    // It survives the ledger's round trip.
+    let saved = core.flow_calibration_json();
+    let mut again = learned_shot(Some(&saved), false);
+    assert!(again.retention_view().use_defaults);
+    again.retention_learn_again();
+    let view = again.retention_view();
+    assert!(!view.use_defaults && view.fit.adopted);
+    assert_eq!(view.button, "Use defaults");
+}
+
+#[test]
+fn a_missing_or_corrupt_ledger_or_a_remote_keeps_the_default() {
+    let blob = ledger(10.0);
+    let unseeded = {
+        let mut c = learned_shot(None, false);
+        c.flow_cal.ledger_ok = false;
+        c
+    };
+    assert_eq!(
+        unseeded.retention_in_use().0,
+        de1_domain::flow_weight::DECENZA_RETENTION
+    );
+    let corrupt = learned_shot(Some(&blob[..blob.len() / 2]), false);
+    assert_eq!(corrupt.retention_view().machine, FlowCalMachine::NoLedger);
+    assert!(!corrupt.retention_view().button_enabled);
+    assert_eq!(
+        corrupt.retention_in_use().0,
+        de1_domain::flow_weight::DECENZA_RETENTION
+    );
+    let mut remote = learned_shot(Some(&blob), false);
+    remote.read_only = true;
+    assert_eq!(
+        remote.retention_in_use().0,
+        de1_domain::flow_weight::DECENZA_RETENTION
+    );
+    let view = remote.retention_view();
+    assert_eq!(view.row, "Change on the hub.");
+    assert!(!view.button_enabled);
+    assert!(remote.retention_use_defaults().events.is_empty());
+    // Too few shots.
+    let few = learned_shot(Some(r#"{"machines":{}}"#), false);
+    assert!(few.retention_view().row.contains("Weigh 8 or more shots"));
+}
+
+#[test]
+fn a_fit_not_adopted_says_why() {
+    // Shots that say about 6.1 g: the fit doesn't beat the default by 0.3 g.
+    let blob = ledger_of(6.0, 8);
+    let core = learned_shot(Some(&blob), false);
+    let view = core.retention_view();
+    assert_eq!(view.fit.shots, 8);
+    assert!(!view.fit.adopted, "{view:?}");
+    assert!(view.fit.base_g > 6.0, "{view:?}");
+    assert_eq!(
+        view.row,
+        "Standard values are still more accurate on your shots."
+    );
+    // Shots that say under 6 g: the fit sits on its floor.
+    let blob = ledger_of(2.0, 20);
+    let view = learned_shot(Some(&blob), false).retention_view();
+    assert!(!view.fit.adopted);
+    assert_eq!(
+        view.row,
+        "This machine keeps back less than the standard values. Crema keeps them, so shots never stop early."
+    );
+    let blob = ledger_of(6.0, 7);
+    let view = learned_shot(Some(&blob), false).retention_view();
+    assert!(view.row.contains("Weigh 8 or more shots"), "{}", view.row);
+}
+
+#[test]
+fn a_weighed_shot_on_a_learned_machine_records_no_model_shots() {
+    let blob = ledger(10.0);
+    let mut core = CremaCore::new();
+    core.load_flow_calibration_json(Some(&blob));
+    mmr(&mut core, de1_protocol::MmrRegister::FirmwareVersion, 1352);
+    mmr(&mut core, de1_protocol::MmrRegister::MachineModel, 2);
+    mmr(&mut core, de1_protocol::MmrRegister::SerialNumber, SERIAL);
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    let mut g = 0.0;
+    for t in (200..30_000u64).step_by(100) {
+        core.on_notification(Source::De1ShotSample, &sample((t / 8) as u16), t);
+        g += 0.15;
+        core.on_notification(Source::ScaleWeight, &bookoo(g), t + 1);
+    }
+    core.on_notification(Source::De1State, &[2, 0], 30_100);
+    for t in (30_200..40_000).step_by(500) {
+        core.on_notification(Source::ScaleWeight, &bookoo(g), t);
+        core.on_tick(t);
+    }
+    let shot = core
+        .take_stored_shot(ShotCaptureContext::default())
+        .expect("a stored shot");
+    assert!(shot.metadata.yield_out.is_some());
+    assert_eq!(shot.estimated_yield, None);
+    assert_eq!(shot.estimate_model_shots, None);
+}

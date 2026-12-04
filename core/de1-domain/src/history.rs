@@ -448,6 +448,11 @@ pub struct StoredShot {
     /// Visualizer or Decent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_multiplier: Option<f32>,
+    /// The weighed shots behind the learned retention that made
+    /// [`estimated_yield`](Self::estimated_yield) (#675): "learned from 12
+    /// weighed shots". `None` with Decenza's default, and omitted then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_model_shots: Option<u32>,
     /// Barista journal metadata. `#[serde(default)]` so a legacy shot that
     /// predates this field (or a foreign import that omits it) still loads
     /// rather than failing the whole history read; `ShotMetadata` is all-Option
@@ -660,6 +665,7 @@ impl StoredShot {
             stop_by_scale_button: false,
             estimated_yield: None,
             flow_multiplier: None,
+            estimate_model_shots: None,
             metadata: ShotMetadata::default(),
             record,
             bean: None,
