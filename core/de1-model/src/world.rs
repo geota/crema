@@ -468,9 +468,10 @@ pub struct World {
     /// The scale's link is down while the scale itself carries on
     /// ([`Op::ScaleLinkDown`]).
     scale_link_down: bool,
-    /// The puck's retention beyond 0.95 × the dose, per machine, g, and the
-    /// generator of each shot's noise on it: `None` for no puck at all.
-    retention: Option<(f32, u64)>,
+    /// The puck's retention beyond 0.95 × the dose, per machine, g, the dose
+    /// really in the basket, g, and the generator of each shot's noise on
+    /// it: `None` for no puck at all.
+    retention: Option<(f32, f32, u64)>,
     /// The realistic model's oracle: I13 judges every single-fault shot,
     /// unseen loads included, and I13-late is checked.
     strict: bool,
@@ -1127,27 +1128,29 @@ impl World {
         }
     }
 
-    /// An espresso's puck holds `0.95 × dose + base_g` of its water, give or
-    /// take up to 0.5 g a shot from `seed` (Decenza's retention model): the
-    /// cup sees that much less. Without it the sim's cup is the water past
-    /// the headspace.
-    pub fn set_puck_retention(&mut self, base_g: f32, seed: u64) {
-        self.retention = Some((base_g, seed));
+    /// An espresso's puck of `dose_g` (what is really in the basket, apart
+    /// from any dose the user typed) holds `0.95 × dose_g + base_g` of its
+    /// water, give or take up to 0.5 g a shot from `seed` (Decenza's
+    /// retention model, `flowscale.cpp`). The water held back before the cup
+    /// sees any is the larger of that and the headspace: the capture on disk
+    /// holds 55 to 59 ml, puck included, which the 50 ml headspace was set
+    /// from. Without it the sim's cup is the water past the headspace.
+    pub fn set_puck_retention(&mut self, base_g: f32, dose_g: f32, seed: u64) {
+        self.retention = Some((base_g, dose_g, seed));
     }
 
     /// The water a pour starting now holds back before the cup sees any, ml:
-    /// the headspace, and an espresso's puck.
+    /// the headspace, or an espresso's puck where that holds more.
     fn pour_headspace(&mut self) -> f32 {
-        let dose = self.dose_now();
         let espresso = self.de1.state == MachineState::Espresso;
         match self.retention.as_mut() {
-            Some((base_g, rng)) if espresso => {
+            Some((base_g, dose_g, rng)) if espresso => {
                 *rng = rng
                     .wrapping_mul(6_364_136_223_846_793_005)
                     .wrapping_add(1_442_695_040_888_963_407);
                 #[allow(clippy::cast_precision_loss)]
                 let noise = ((*rng >> 33) % 101) as f32 / 100.0 - 0.5;
-                self.headspace_ml + 0.95 * dose + *base_g + noise
+                self.headspace_ml.max(0.95 * *dose_g + *base_g + noise)
             }
             _ => self.headspace_ml,
         }
