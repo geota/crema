@@ -1405,13 +1405,14 @@ fn a_scales_first_reading_mid_shot_meets_the_untared_guard() {
     assert_eq!(core.weight_stop_blocked_by(), Some("untared-cup"));
 }
 
-/// An espresso with a 36 g target, auto-tare off, entering `substate` at
-/// 100 ms (#721's review harness). Then 100 ms steps up to 120 s: a sample
+/// An espresso with a `target` g target, auto-tare off, entering `substate`
+/// at 100 ms, the DE1 reporting `flow` ml/s (#721's review harness). Then 100 ms steps up to 120 s: a sample
 /// each, the true cup being the water dispensed past `headspace` ml, and the
 /// scale's reading from `read(t, cup)`; preinfusion turns to pouring at
 /// `pour_at`. Returns the first stop and the true cup then.
 fn slow_shot(
     target: f32,
+    flow: f32,
     substate: u8,
     pour_at: u64,
     headspace: f32,
@@ -1432,7 +1433,9 @@ fn slow_shot(
             core.on_notification(Source::De1State, &[4, 5], t);
         }
         let mut reasons = vec![];
-        let o = core.on_notification(Source::De1ShotSample, &sample((t / 8) as u16), t);
+        let mut s = sample((t / 8) as u16);
+        s[4..6].copy_from_slice(&((flow * 4096.0) as u16).to_be_bytes());
+        let o = core.on_notification(Source::De1ShotSample, &s, t);
         reasons.extend(stop_reasons(&o));
         let cup = (core.volume_integrator.dispensed_ml() - headspace).max(0.0);
         if let Some(g) = read(t, cup) {
@@ -1456,7 +1459,7 @@ fn slow_shot(
 fn a_return_after_preinfusion_counts_its_water() {
     for (pour_at, gap_at_g) in [(8_000, 20.0), (12_000, 30.0)] {
         let mut gap = 0..0;
-        let (_, stop) = slow_shot(60.0, 4, pour_at, 0.0, |t, cup| {
+        let (_, stop) = slow_shot(60.0, 2.5, 4, pour_at, 0.0, |t, cup| {
             if gap.is_empty() && cup >= gap_at_g {
                 gap = t..t + 1_600;
             }
@@ -1500,12 +1503,12 @@ fn a_slow_scales_gate_opens_on_time() {
 
 /// #711 (a), from #721's reviews: on a scale reading every 1 to 1.4 s, a
 /// bump on the cup while it's empty or just filling. With the gate's flow
-/// over 3 s alone, a bump held two readings opened the gate with `last` on
-/// it, the lift went `ScaleRezeroed`, and the estimate, counting the bump,
-/// stopped early (a true 16.8 g of 36 for 7 g held 1.5 s at 1 Hz; 25.4 g
-/// for 10 g held 4 s at 1.2 s with coffee landing). On a slow scale the gate
-/// now needs the weight to rise over its hold and no weight the pour can't
-/// explain on the cup, so it opens on the coffee once the bump has lifted.
+/// over 3 s alone (#721's first try), a bump held two readings opened the
+/// gate with `last` on it, the lift went `ScaleRezeroed`, and the estimate,
+/// counting the bump, stopped early (a true 16.8 g of 36 for 7 g held 1.5 s
+/// at 1 Hz; 25.4 g for 10 g held 4 s at 1.2 s with coffee landing). On a
+/// slow scale the gate now weighs the cup without the bump and opens only
+/// once it has lifted.
 #[test]
 fn a_bump_on_a_slow_scale_never_leaves_last_on_it() {
     // (cadence ms, headspace ml, bump g, from ms, held ms)
@@ -1519,7 +1522,7 @@ fn a_bump_on_a_slow_scale_never_leaves_last_on_it() {
         (1_400, 50.0, 15.0, 23_000, 4_000),
     ];
     for (every, headspace, grams, at, ms) in cases {
-        let (_, stop) = slow_shot(36.0, 5, 0, headspace, |t, cup| {
+        let (_, stop) = slow_shot(36.0, 2.5, 5, 0, headspace, |t, cup| {
             let bump = if (at..at + ms).contains(&t) {
                 grams
             } else {
@@ -1537,4 +1540,43 @@ fn a_bump_on_a_slow_scale_never_leaves_last_on_it() {
             "{every} ms, {grams} g at {at}: {reason:?} at a true {cup} g"
         );
     }
+}
+
+/// #725's review: the weight no pour explains has to come off whole when the
+/// load lifts while coffee lands. Counting the fall without the water
+/// dispensed meanwhile left 4.2 g behind a 7 g bump on a 1 s scale at
+/// 4 ml/s, and the gate never opened: with the scale lost at 25 g the shot
+/// ran to the backstop where main's estimate stops near target. A bump lifted
+/// just before a load set down and left: the gate opens on the cup between
+/// them, as main's does, and the returning check refuses the load.
+#[test]
+fn a_load_lifted_while_coffee_lands_leaves_nothing_behind() {
+    // 1 s scale, 4 ml/s, a 7 g bump from 1.5 s for 2.5 s, lost at 25 g.
+    let (core, stop) = slow_shot(36.0, 4.0, 5, 0, 0.0, |t, cup| {
+        let bump = if (1_500..4_000).contains(&t) {
+            7.0
+        } else {
+            0.0
+        };
+        (cup < 25.0 && t.is_multiple_of(1_000)).then_some(cup + bump)
+    });
+    let (reason, cup) = stop.expect("a stop");
+    assert_eq!(reason, StopReason::EstimatedWeight, "a true {cup} g");
+    assert!((33.0..39.0).contains(&cup), "a true {cup} g");
+    assert_eq!(core.unexplained_g, 0.0);
+    // 1 s scale, 2.5 ml/s, 20 ml of headspace: a 7 g bump from 8 s for
+    // 2.5 s, then 10 g set down at a true 15 g and left.
+    let mut load_on = false;
+    let (_, stop) = slow_shot(36.0, 2.5, 5, 0, 20.0, |t, cup| {
+        load_on |= cup >= 15.0;
+        let bump = if (8_000..10_500).contains(&t) {
+            7.0
+        } else {
+            0.0
+        };
+        let load = if load_on { 10.0 } else { 0.0 };
+        t.is_multiple_of(1_000).then_some(cup + bump + load)
+    });
+    let (reason, cup) = stop.expect("a stop");
+    assert!(cup >= 33.0, "{reason:?} at a true {cup} g");
 }

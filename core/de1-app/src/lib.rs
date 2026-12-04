@@ -779,11 +779,15 @@ pub struct CremaCore {
     gate_since: Option<Duration>,
     /// The net weight when the gate's hold began, grams.
     gate_from_g: Option<f32>,
-    /// Weight that returns on a flowing `Tared` session added beyond the
-    /// water dispensed between them, since the zero, grams: a load set down
-    /// while the scale wasn't reporting. On a slow scale the gate stays shut
-    /// while it's on (#711 (a)).
+    /// Weight readings on a flowing session with no `last` added beyond the
+    /// water dispensed between them, grams: a load on the cup. On a slow
+    /// scale the gate weighs the cup without it, and opens only while there's
+    /// none (#711 (a)).
     unexplained_g: f32,
+    /// The level before that load first landed, grams, and the water
+    /// dispensed then, ml: a return back within the pour's reach of it says
+    /// the load is off.
+    unexplained_from: Option<(f32, f32)>,
     /// The water dispensed at the last reading the spike gate passed, ml.
     accepted_dispensed_ml: Option<f32>,
     /// When the last DE1 sample arrived: `last` pairs only with one under
@@ -1329,6 +1333,7 @@ impl CremaCore {
             gate_since: None,
             gate_from_g: None,
             unexplained_g: 0.0,
+            unexplained_from: None,
             accepted_dispensed_ml: None,
             last_sample_at: None,
             scale_returning: false,
@@ -4824,7 +4829,7 @@ impl CremaCore {
                 // The baseline legitimately stepped to ~0 — don't let the
                 // spike gate read the drop as a corrupt jump.
                 self.weight_gate.reset();
-                self.unexplained_g = 0.0;
+                self.clear_unexplained();
                 // A wait that gave up with a load still on, one that rose onto
                 // the held readings or arrives on this one, judges this
                 // reading against the last held one less that load, so the
@@ -4932,8 +4937,12 @@ impl CremaCore {
             .accepted_dispensed_ml
             .replace(dispensed)
             .map_or(0.0, |at| (dispensed - at).max(0.0));
-        if unchecked_return && let Some(from) = from_net {
-            self.track_unexplained(net_weight - from, since_ml);
+        let untrusted = weighing
+            && !self
+                .session
+                .is_some_and(|s| matches!(s.baseline, Baseline::Trusted(_)));
+        if untrusted && let Some(from) = from_net {
+            self.track_unexplained(net_weight, from, since_ml);
         }
         if std::mem::take(&mut self.scale_returning) {
             self.check_returning_scale(net_weight);
@@ -4963,11 +4972,7 @@ impl CremaCore {
         }
         let estimate = self.flow.update(net_weight, now);
         if verdict == WeightVerdict::Accept {
-            let gate_flow = self
-                .flow
-                .flow_within(cup_trust::GATE_FLOW_SPAN)
-                .unwrap_or(estimate.flow);
-            self.update_trust(net_weight, gate_flow, now);
+            self.update_trust(net_weight, estimate.flow, now);
         }
         // Cache the latest smoothed weight + flow so the DE1 telemetry
         // handler can fold them onto the next `Event::Telemetry` —
@@ -5191,7 +5196,7 @@ impl CremaCore {
                 // spike gate: the net baseline just stepped by -offset.
                 self.flow.reset();
                 self.weight_gate.reset();
-                self.unexplained_g = 0.0;
+                self.clear_unexplained();
                 if let Some(session) = self.session.as_mut() {
                     session.tared();
                 }
@@ -6739,7 +6744,7 @@ impl CremaCore {
                 self.tare_fallback_wait_ended = None;
                 self.gate_since = None;
                 self.gate_from_g = None;
-                self.unexplained_g = 0.0;
+                self.clear_unexplained();
                 // Re-arm the "did the app stop this shot" latch — see the
                 // field doc.
                 self.stop_triggered_this_shot = false;
@@ -6978,7 +6983,7 @@ impl CremaCore {
                 self.volume_integrator.reset();
                 self.gate_since = None;
                 self.gate_from_g = None;
-                self.unexplained_g = 0.0;
+                self.clear_unexplained();
                 // Hot water with a scale: the user's volume IS the target,
                 // auto-translated to grams — no separate setting. Tare on
                 // entry (with the settle gate, same as an espresso start)

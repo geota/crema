@@ -2548,9 +2548,9 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
 /// its next reading. The core's gate hadn't opened: its flow estimate spans
 /// 15 readings, 18 s on this scale, and the zeros before the pour held it at
 /// 0 (§3.5's F1). `Tared` has no returning check, so the load read as coffee
-/// and the weight stop fired at a true 28.0 g of 36. The gate now reads the
-/// flow over the last 3 s, opens at 8.4 g, and the returning check refuses
-/// the load: the estimate finishes.
+/// and the weight stop fired at a true 28.0 g of 36. On a slow scale the
+/// gate now opens on the cup's own rise, before the load lands, and the
+/// returning check refuses the load: the estimate finishes.
 #[test]
 fn a_load_in_a_slow_scales_gap_meets_the_returning_check() {
     let pace = Pace {
