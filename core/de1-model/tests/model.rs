@@ -3188,3 +3188,44 @@ fn a_load_set_down_while_a_flapping_scale_tares_is_never_coffee() {
         world.stops
     );
 }
+
+/// #752, model seed 13, found in #750's review (on main too). A 10 Hz scale
+/// stalls at the group head while the shot-start tare is in flight, and comes
+/// back 2.5 to 6 s later with a load on the cup. The tare's wait heard no
+/// reading from before the stall, so it timed out on the return with no
+/// reference for the step band, and the load read as coffee: a weight stop at
+/// a true 9.6 g of 36 for 30 to 120 g, 23 g for 12 g. A wait that heard
+/// nothing from before the scale went quiet now takes a return over what the
+/// water dispensed could put in the cup for a disturbance from the tare's
+/// zero: still moving, the backstop ends the shot. The oracle, which skipped
+/// I13 for any return before the gate, now accepts one only within the step
+/// band across its gap, so it judges this shape.
+#[test]
+fn a_load_set_down_while_the_scale_stalls_through_the_tare_is_never_coffee() {
+    for stall in [2_500, 4_400, 6_000] {
+        for grams in [12.0, 30.0, 52.0, 120.0] {
+            let world = run(&case_711(
+                1_000,
+                0.0,
+                None,
+                None,
+                vec![
+                    Op::Advance { ms: 100 },
+                    Op::GroupHead(MachineState::Espresso),
+                    Op::Scale(ScaleMode::Stall),
+                    Op::Advance { ms: stall },
+                    Op::Scale(ScaleMode::StepUp { grams }),
+                    Op::Advance { ms: 100 },
+                ],
+            ));
+            let what = format!("{stall} ms, {grams} g");
+            assert!(
+                world.violations.is_empty(),
+                "{what}: {:?}",
+                world.violations
+            );
+            let (reason, cup) = world.stops[0];
+            assert_eq!(reason, StopReason::Volume, "{what}: a true {cup} g");
+        }
+    }
+}

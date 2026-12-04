@@ -1715,3 +1715,30 @@ fn a_return_after_preinfusion_goes_the_late_way() {
         assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
     }
 }
+
+/// #752: the scale stalls from before the shot-start tare until well past its
+/// wait, and comes back with 30 g on the cup. The wait held no reading from
+/// before the stall, so the step band had nothing to judge the return
+/// against, and the 30 g read as coffee: a weight stop at a true 9.6 g of 36.
+/// Over what the water dispensed could put in the cup, it is now a
+/// disturbance from the tare's zero: the load never settles on a filling cup,
+/// so weight is off and the backstop ends the shot.
+#[test]
+fn a_return_through_a_tare_wait_that_heard_nothing_is_a_disturbance() {
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 100);
+    // Silent from here; the flow starts at 1 s and its tare goes out.
+    core.on_notification(Source::De1State, &[4, 5], 1_000);
+    let mut pour = Pour::from(1_000, 0.0);
+    let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
+        sample: true,
+        reading: (t >= 5_400).then_some(cup + 30.0),
+    });
+    let (reason, cup) = stop.expect("the backstop");
+    assert_eq!(reason, StopReason::Volume, "a true {cup} g");
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+}

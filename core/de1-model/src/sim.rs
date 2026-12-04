@@ -545,6 +545,16 @@ impl SimScale {
             )
     }
 
+    /// Whether it reports at a pace of a second or slower, every reading a
+    /// return: a sparse or pulsing scale.
+    #[must_use]
+    pub fn slow_pace(&self) -> bool {
+        matches!(
+            self.mode,
+            ScaleMode::Sparse { every_ms } if every_ms >= 1_000
+        ) || matches!(self.mode, ScaleMode::Pulse { off_ms, .. } if off_ms >= 1_000)
+    }
+
     /// Whether it has stopped sending: stalled or silent.
     #[must_use]
     pub fn lost(&self) -> bool {

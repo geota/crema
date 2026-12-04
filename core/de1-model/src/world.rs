@@ -1528,14 +1528,20 @@ impl World {
             // round the other way, and a case the core decides by a float
             // can't fail I13 (REVIEW-553 F2: a 1.6 s stall, then a 7 g bump,
             // read 17.4 g on a band of 17.4 g).
-            let accepted = if gap_ms >= 1_000 {
-                // A return: `Tared` has no check; after the gate, the core's
-                // band, `last − 3 g` to `last + 1.5 × poured + 5 g`.
-                !self.gate_seen
-                    || (-3.0 - BAND_AMBIGUITY_G..=1.5 * gain.max(0.0) + 5.0 + BAND_AMBIGUITY_G)
-                        .contains(&step)
+            let slow = self.scale.as_ref().is_some_and(SimScale::slow_pace);
+            let accepted = if gap_ms >= 1_000 && self.gate_seen {
+                // A return after the gate: the core's band, `last − 3 g` to
+                // `last + 1.5 × poured + 5 g`.
+                (-3.0 - BAND_AMBIGUITY_G..=1.5 * gain.max(0.0) + 5.0 + BAND_AMBIGUITY_G)
+                    .contains(&step)
+            } else if gap_ms >= 1_000 && slow {
+                // A return before the gate on a scale at a second or slower:
+                // still the blanket limit.
+                true
             } else {
-                // Not a return: the step band, `3 g + 12 g/s × dt`.
+                // A return before the gate, judged by the step band across its
+                // gap since #750 (#752), or a reading that isn't a return: the
+                // step band, `3 g + 12 g/s × dt`.
                 step.abs() <= 3.0 + 12.0 * gap_s + BAND_AMBIGUITY_G
             };
             // A new scale's first reading over the target (or 50 g) is the

@@ -724,6 +724,9 @@ pub struct CremaCore {
     /// level over the landing's 0.3 g: the tare may have landed between
     /// readings with something on the cup since (model seed bc333960).
     tare_fell: bool,
+    /// The tare's wait heard its first reading after a gap: nothing it held
+    /// came from before the scale went quiet (#752).
+    tare_heard_late: bool,
     /// The water dispensed at the last reading the spike gate passed, ml:
     /// how far a pour could have moved the cup since.
     accepted_dispensed_ml: Option<f32>,
@@ -1378,6 +1381,7 @@ impl CremaCore {
             tare_held: None,
             tare_load: None,
             tare_fell: false,
+            tare_heard_late: false,
             accepted_dispensed_ml: None,
             stop_on_weight: true,
             outage_check: None,
@@ -5063,8 +5067,25 @@ impl CremaCore {
                 let pour_bound_g = cup_trust::RETURN_POUR_FACTOR
                     * self.volume_integrator.dispensed_ml()
                     + cup_trust::RETURN_ABOVE_G;
+                // A wait that heard nothing from before the scale went quiet,
+                // stalled from before the tare until the timeout or into the
+                // wait, ends on a return no reading before it can judge: the
+                // step band's reference went with the wait (#752: a 30 g load
+                // set down in a stall at the group head read as coffee). Over
+                // the same bound, it is a disturbance from the zero the tare
+                // aimed for: at rest, the zero moves by it; still moving,
+                // weight is off and the backstop ends the shot.
+                // The bound needs the pour: with no DE1 sample under 1 s old,
+                // the water dispensed says nothing about the cup.
+                let heard_late = std::mem::take(&mut self.tare_heard_late);
+                let pour_known = self
+                    .last_sample_at
+                    .is_some_and(|at| now.saturating_sub(at) < cup_trust::LAST_SAMPLE_FRESH);
+                // A scale's first reading since it connected is the untared
+                // guard's, not a stall's (#721 (e)).
+                let unheard = (held.is_none() && !first_since_connect || heard_late) && pour_known;
                 if !landed
-                    && fell
+                    && (fell || unheard)
                     && raw_g > pour_bound_g.max(TARE_SETTLE_G)
                     && self.saw_zero_offset_g == 0.0
                     && self.untared_settle.is_none()
@@ -5076,7 +5097,7 @@ impl CremaCore {
                         band_min: raw_g,
                         band_max: raw_g,
                         band_count: 0,
-                        disturbed_from: None,
+                        disturbed_from: unheard.then_some(0.0),
                     });
                 }
             } else {
@@ -5084,6 +5105,9 @@ impl CremaCore {
                 // recorded shot shows the pan/cup weight. A scale back from a
                 // gap is back now, not when the wait ends: the reading that
                 // ends it is judged as a live one, with the band on.
+                if self.tare_held.is_none() {
+                    self.tare_heard_late = self.scale_returning && !first_since_connect;
+                }
                 self.scale_returning = false;
                 // A rise past the band, from a held reading not under 0, is a
                 // load on the cup: the tare landing brings the reading to
@@ -5351,6 +5375,7 @@ impl CremaCore {
         self.tare_held = None;
         self.tare_load = None;
         self.tare_fell = false;
+        self.tare_heard_late = false;
     }
 
     /// The untared-cup guard (Decenza `weightprocessor.cpp:242-253`, evolved
