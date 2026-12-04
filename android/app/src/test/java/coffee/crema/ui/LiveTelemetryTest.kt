@@ -34,7 +34,7 @@ class LiveTelemetryTest {
     private val remote = RemoteFixture(store)
     private val collectors = CoroutineScope(Dispatchers.Unconfined)
 
-    @After fun tearDown() { collectors.cancel(); store.clear(); VmHarness.idle(); remote.kill() }
+    @After fun tearDown() { collectors.cancel(); VmHarness.end(store); remote.kill() }
 
     private fun build(): MainViewModel {
         val vm = VmHarness.build(store)

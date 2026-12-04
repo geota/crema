@@ -135,8 +135,7 @@ class RestoreMatrixTest(private val name: String) {
     }
 
     @After fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         HistoryStore.legacyOnlyForTest = false
     }
 

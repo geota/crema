@@ -44,8 +44,7 @@ class HistoryUpgradeVmTest {
     }
 
     @After fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun vm(): MainViewModel = VmHarness.build(store).also { VmHarness.idle(); VmHarness.awaitStartupLoaded(it) }

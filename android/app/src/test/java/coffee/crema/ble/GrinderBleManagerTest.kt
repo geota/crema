@@ -8,7 +8,7 @@ import coffee.crema.core.RunKind
 import coffee.crema.ui.CoreLane
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.Json
@@ -25,7 +25,8 @@ import kotlin.test.assertTrue
  * link, old firmware is refused, and a look-alike is refused.
  */
 class GrinderBleManagerTest {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val dispatcher = StandardTestDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val bridge = CremaBridge()
     private val events = CopyOnWriteArrayList<Event>()
     private val json = Json { ignoreUnknownKeys = true }
@@ -47,6 +48,7 @@ class GrinderBleManagerTest {
             writeScale = {},
             writeGrinder = { bytes -> manager.writeCommand(bytes) },
             profileWriteFailed = { "{}" },
+            dispatcher = dispatcher,
         )
         for (type in listOf(
             Event.GrinderReady::class, Event.GrinderReading::class, Event.GrinderInfoChanged::class,
@@ -63,16 +65,32 @@ class GrinderBleManagerTest {
             onStatus = status,
             onMismatch = { rigRef?.mismatched = true },
             nowMs = { fake.clock.get() },
+            dispatcher = dispatcher,
         )
         return Rig(fake, manager, lane).also { rigRef = it }
     }
 
-    private fun until(what: String, timeoutMs: Long = 5_000, ok: () -> Boolean) {
-        val end = System.currentTimeMillis() + timeoutMs
+    /**
+     * Virtual time (#709): every coroutine here (the manager, the lane, the
+     * controller) runs on [dispatcher], and [until] and [pass] advance it, so
+     * the reconnect backoff and the write timeout run deterministically and a
+     * loaded machine can't time a wait out.
+     */
+    private fun until(what: String, timeoutMs: Long = 60_000, ok: () -> Boolean) {
+        val s = dispatcher.scheduler
+        val end = s.currentTime + timeoutMs
+        s.runCurrent()
         while (!ok()) {
-            check(System.currentTimeMillis() < end) { "timed out waiting for $what" }
-            Thread.sleep(10)
+            check(s.currentTime < end) { "timed out waiting for $what" }
+            s.advanceTimeBy(10)
+            s.runCurrent()
         }
+    }
+
+    /** Let [ms] of virtual time pass. */
+    private fun pass(ms: Long) {
+        dispatcher.scheduler.advanceTimeBy(ms)
+        dispatcher.scheduler.runCurrent()
     }
 
     private inline fun <reified E : Event> seen(): List<E> = events.filterIsInstance<E>()
@@ -141,7 +159,7 @@ class GrinderBleManagerTest {
         connected(r)
         r.fake.writes.clear()
         r.fake.drop()
-        until("the second handshake", timeoutMs = 15_000) { r.fake.writes.size == 4 }
+        until("the second handshake") { r.fake.writes.size == 4 }
         assertEquals(2, r.fake.connects)
         r.manager.disconnect()
     }
@@ -217,7 +235,7 @@ class GrinderBleManagerTest {
         r.manager.connect(FakeGrinder.Handle, FakeGrinder.NAME)
         until("the mismatch") { r.mismatched }
         until("stopped") { r.manager.isUserDisconnected }
-        Thread.sleep(200)
+        pass(200)
         assertEquals(0, r.fake.writes.size, "nothing written to it")
         // REVIEW-565: the name's suffix may derive from the serial; status
         // lines name the model prefix only.

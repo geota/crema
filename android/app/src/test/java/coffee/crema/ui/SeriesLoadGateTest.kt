@@ -37,8 +37,7 @@ class SeriesLoadGateTest {
 
     @After fun tearDown() {
         HistoryStore.holdOpen = null
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private val shot = StoredShot(

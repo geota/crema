@@ -48,8 +48,7 @@ class HistoryViewCapVmTest {
     }
 
     @After fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun vm(): MainViewModel = VmHarness.build(store).also { current = it; VmHarness.idle(); VmHarness.awaitStartupLoaded(it) }
@@ -242,6 +241,8 @@ class HistoryViewCapVmTest {
         vm.confirmRestore()
         VmHarness.idleUntil("the merge") { dbIds().size == 345 }
         assertEquals(mine.map { it.id }.toSet() + theirs.map { it.id }, dbIds(), "the union, nothing lost")
+        // Its restore stays parked at the kill: teardown doesn't wait for it (#709).
+        VmHarness.abandon(vm)
 
         // The next launch: the marker says it didn't finish; a re-run completes it.
         val next = relaunch()

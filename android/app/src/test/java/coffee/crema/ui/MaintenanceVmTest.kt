@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
 class MaintenanceVmTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     /** The core's own test `ShotSample` (positive group flow). */
     private val sample = intArrayOf(

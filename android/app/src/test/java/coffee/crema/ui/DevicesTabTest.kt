@@ -33,8 +33,7 @@ class DevicesTabTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     @Test
