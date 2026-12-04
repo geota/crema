@@ -208,7 +208,7 @@ fn a_stale_scale_is_noticed_on_a_sample() {
 /// Require-scale counts a silent scale as none.
 #[test]
 fn require_scale_refuses_a_scale_that_isnt_reporting() {
-    let mut core = CremaCore::new_with_model(1);
+    let mut core = CremaCore::new_app_start(1);
     core.connect_scale("BOOKOO_SC", &[]);
     core.set_start_settings(false, true, false);
     core.on_notification(Source::De1State, &[2, 0], 1_000);

@@ -57,6 +57,8 @@ mod scale_trust_tests;
 mod schedule;
 pub mod shot_start;
 #[cfg(test)]
+mod start_policy_tests;
+#[cfg(test)]
 mod steam_rinse_tests;
 mod stop_control;
 mod sweep;
@@ -90,7 +92,8 @@ pub use profile_sync::{
 };
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
-    StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal, StartShotResult,
+    FLOW_ENTRY_TIMEOUT, StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal,
+    StartShotResult,
 };
 pub use stop_control::AutoStopView;
 use stop_control::{FlowStop, NO_LEGS, StopLegs};
@@ -1068,7 +1071,8 @@ pub struct CremaCore {
     /// touching the user's stored setting.
     maintenance_steam_off: bool,
     /// The DE1's raw MMR `GhcInfo` word, cached from the connect-time read —
-    /// the cold-maintenance gate needs to know whether a GHC is fitted.
+    /// the cold-maintenance gate needs to know whether a GHC is fitted, and
+    /// the start policy whether it is required ([`Self::start_policy`]).
     de1_ghc_info: Option<u32>,
     /// The latest timestamp the shell has handed the core (notification or
     /// tick) — the clock for work started from a call that carries none
@@ -1255,6 +1259,16 @@ impl Default for CremaCore {
     }
 }
 
+/// A `ReadFromMMR` reply carrying `value` for `register`, as the DE1 sends it.
+#[cfg(test)]
+pub(crate) fn mmr_reply(register: MmrRegister, value: u32) -> [u8; de1_protocol::MMR_PACKET_LEN] {
+    let mut packet = [0u8; de1_protocol::MMR_PACKET_LEN];
+    let [_, a, b, c] = register.address().to_be_bytes();
+    packet[1..4].copy_from_slice(&[a, b, c]);
+    packet[4..8].copy_from_slice(&value.to_le_bytes());
+    packet
+}
+
 impl CremaCore {
     /// A core that already read the machine `model` (MachineModel MMR) — the
     /// state every upload test starts from, since an upload waits for it.
@@ -1263,6 +1277,21 @@ impl CremaCore {
         let mut core = CremaCore::new();
         core.de1_machine_model = Some(model);
         core
+    }
+
+    /// [`new_with_model`](Self::new_with_model) on a machine that takes app
+    /// starts: `GhcInfo` read as 0 (no GHC), the start policy `AppStart`.
+    #[cfg(test)]
+    pub(crate) fn new_app_start(model: u32) -> CremaCore {
+        let mut core = CremaCore::new_with_model(model);
+        core.de1_ghc_info = Some(0);
+        core
+    }
+
+    /// Set the cached `GhcInfo` word as if read (`None`: not read yet).
+    #[cfg(test)]
+    pub(crate) fn set_ghc_info_for_test(&mut self, ghc_info: Option<u32>) {
+        self.de1_ghc_info = ghc_info;
     }
 
     /// Create a core in the idle state.
@@ -1904,6 +1933,16 @@ impl CremaCore {
             .expect("built-in profiles are plain data and always serialize")
     }
 
+    /// Whether the app may start a flow on this DE1 — de1app's
+    /// `ghc_required` over the cached `GhcInfo` word
+    /// ([`de1_domain::start_policy`]): [`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)
+    /// until the read lands (and again after a [`reset`](Self::reset)),
+    /// which fails closed. [`Event::StartPolicyChanged`] reports it.
+    #[must_use]
+    pub fn start_policy(&self) -> de1_domain::StartPolicy {
+        de1_domain::start_policy(self.de1_ghc_info)
+    }
+
     /// Build a [`Command`] that asks the DE1 to enter `state` — e.g.
     /// [`MachineState::Espresso`] to start a shot, [`MachineState::Idle`] to
     /// stop one or wake from sleep.
@@ -1946,6 +1985,14 @@ impl CremaCore {
     /// (descale, clean, air purge, steam rinse) is refused unless the machine
     /// is in Idle or Sleep ([`Event::MachineRequestRefused`]).
     ///
+    /// A flow start (Espresso / Steam / HotWater / HotWaterRinse) is refused
+    /// the same way — nothing written — unless
+    /// [`start_policy`](Self::start_policy) is
+    /// [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart)
+    /// ([`MachineRequestRefusal::PressOnGroupHead`]). A steam, hot water or
+    /// flush that goes out but that the machine doesn't report within
+    /// [`FLOW_ENTRY_TIMEOUT`] ends in one [`Event::FlowNotEntered`].
+    ///
     /// Waits out the firmware's profile-download guard: during a profile
     /// upload and for 500 ms after it, the request is held and goes out on a
     /// later tick ([`Event::MachineRequestHeld`], [`Event::WakeAt`]). Idle is
@@ -1957,6 +2004,10 @@ impl CremaCore {
         }
         // A maintenance cycle only from Idle or Sleep (the Run-now gate).
         if let Some(out) = self.refuse_run_now(state) {
+            return out;
+        }
+        // A flow start only when the machine takes app starts (#653).
+        if let Some(out) = self.refuse_by_start_policy(state) {
             return out;
         }
         // The idle-sleep timer: an app Sleep (power button, sleep-on-quit) is
@@ -4187,6 +4238,13 @@ impl CremaCore {
         self.profile_sync = profile_sync;
         self.link = link;
         self.steam_hotwater_targets = steam_hotwater_targets;
+        // The DE1's GhcInfo went with the link: no app start until the next
+        // one is read (#653).
+        if !self.read_only {
+            out.events.push(Event::StartPolicyChanged {
+                policy: self.start_policy(),
+            });
+        }
         self.gate_read_only(out)
     }
 
@@ -6388,7 +6446,8 @@ impl CremaCore {
             {
                 flash.on_serial(value, flash.clock_ms());
             }
-            if register == MmrRegister::GhcInfo {
+            let policy_read = register == MmrRegister::GhcInfo;
+            if policy_read {
                 self.de1_ghc_info = Some(value);
             }
             if register == MmrRegister::CalibrationFlowMultiplier {
@@ -6406,6 +6465,13 @@ impl CremaCore {
                     .set_machine_info(self.de1_firmware_build, self.de1_machine_model);
             }
             out.events.push(Event::MmrValue { register, value });
+            // Every GhcInfo read restates the policy, so a shell that missed
+            // one (a reconnect, a recovered core) catches up (#653).
+            if policy_read && !self.read_only {
+                out.events.push(Event::StartPolicyChanged {
+                    policy: self.start_policy(),
+                });
+            }
             // A Bengle learns the app's idle timeout as its own firmware
             // timeout once its model is known (de1app pushes it on connect).
             if register == MmrRegister::MachineModel {
@@ -10904,6 +10970,7 @@ mod tests {
         // Cohort review 02 P2-1: de1app and reaprime send only the state
         // requests; no MMR write (GhcMode 0x803820) precedes a start.
         let mut core = CremaCore::new();
+        core.set_ghc_info_for_test(Some(0));
         core.on_notification(Source::De1State, &[5, 7], 0); // Steam
         let out = core.request_machine_state(MachineState::Espresso);
         assert_eq!(
@@ -10924,6 +10991,7 @@ mod tests {
     #[test]
     fn a_flow_start_from_idle_skips_the_idle_bounce() {
         let mut core = CremaCore::new();
+        core.set_ghc_info_for_test(Some(0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         for state in [
             MachineState::Steam,
@@ -10948,6 +11016,7 @@ mod tests {
         // 05 F2: a duplicate start must not bounce through Idle, which would
         // stop the running shot and restart it.
         let mut core = CremaCore::new();
+        core.set_ghc_info_for_test(Some(0));
         for substate in [1, 4, 5] {
             core.on_notification(Source::De1State, &[4, substate], 0);
             let out = core.request_machine_state(MachineState::Espresso);
@@ -12833,7 +12902,7 @@ mod tests {
     fn set_cup_warmer_temperature_is_bengle_only() {
         // de1app set_cupwarmer_temperature returns early unless
         // is_bengle_model (cohort review 02 P3-4).
-        let mut core = CremaCore::new_with_model(3); // DE1PRO
+        let mut core = CremaCore::new_app_start(3); // DE1PRO
         assert!(
             core.set_cup_warmer_temperature(60).commands.is_empty(),
             "classic DE1"
@@ -13680,7 +13749,7 @@ mod tests {
                 preinf: Some(12.0),
                 ..BrewOverrides::default()
             };
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let (out, fp) = core.upload_crema_profile(&p, &qc, Duration::ZERO).unwrap();
             let frames = uploaded_frames(&out);
             let temps: Vec<f32> = frames.iter().map(|f| f.temperature).collect();
@@ -13695,14 +13764,14 @@ mod tests {
                 fp,
                 de1_domain::effective_profile_fingerprint(&p, &qc).unwrap()
             );
-            let mut reference = CremaCore::new_with_model(1);
+            let mut reference = CremaCore::new_app_start(1);
             let expected = reference
                 .upload_profile(&de1_domain::to_wire(&effective), Duration::ZERO)
                 .unwrap();
             assert_eq!(out.commands, expected.commands);
 
             // No overrides: the saved profile's own bytes and fingerprint.
-            let mut bare = CremaCore::new_with_model(1);
+            let mut bare = CremaCore::new_app_start(1);
             let (bare_out, bare_fp) = bare
                 .upload_crema_profile(&p, &BrewOverrides::default(), Duration::ZERO)
                 .unwrap();
@@ -13722,7 +13791,7 @@ mod tests {
                     brew_temp: Some(brew_temp),
                     ..BrewOverrides::default()
                 };
-                let mut core = CremaCore::new_with_model(1);
+                let mut core = CremaCore::new_app_start(1);
                 let (out, _) = core.upload_crema_profile(&p, &qc, Duration::ZERO).unwrap();
                 uploaded_frames(&out)
                     .iter()
@@ -13742,16 +13811,13 @@ mod tests {
             // The firmware-side dispensed-volume stop stays disarmed no
             // matter what the profile says (reference-app consensus): a
             // 100 ml profile uploads the same 0 = "no limit" tail.
-            let zero_tail = tail_write(&mut CremaCore::new_with_model(1), 0);
-            assert_eq!(
-                tail_write(&mut CremaCore::new_with_model(1), 100),
-                zero_tail
-            );
+            let zero_tail = tail_write(&mut CremaCore::new_app_start(1), 0);
+            assert_eq!(tail_write(&mut CremaCore::new_app_start(1), 100), zero_tail);
         }
 
         #[test]
         fn minimum_profile_emits_header_one_frame_and_tail() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile("Minimum", vec![step("a", Pump::Flow, None)]);
             let out = core.upload_profile(&p, Duration::ZERO).unwrap();
             // 1 header + 1 frame + 0 extensions + 1 tail = 3 writes.
@@ -13785,7 +13851,7 @@ mod tests {
 
         #[test]
         fn three_step_no_limiter_progresses_then_completes() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "Triple",
                 vec![
@@ -13829,7 +13895,7 @@ mod tests {
         #[test]
         fn completing_an_uploaded_cleaning_profile_skips_the_shot() {
             use de1_domain::ShotDisposition;
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let mut p = profile("Backflush", vec![step("a", Pump::Pressure, None)]);
             p.beverage_type = BeverageType::Cleaning;
             let started = core.upload_profile(&p, Duration::ZERO).unwrap();
@@ -13858,7 +13924,7 @@ mod tests {
         #[test]
         fn a_long_espresso_shot_records_and_a_short_dry_one_discards() {
             use de1_domain::ShotDisposition;
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             assert_eq!(
                 run_shot_disposition(&mut core, 1_000, 12_000),
                 ShotDisposition::Record
@@ -13876,7 +13942,7 @@ mod tests {
             // Decenza; only the code-built cold-maintenance profile goes out
             // unlimited (see maintenance_run tests).
             for beverage_type in [BeverageType::Cleaning, BeverageType::Calibrate] {
-                let mut core = CremaCore::new_with_model(1);
+                let mut core = CremaCore::new_app_start(1);
                 let mut p = profile("Flush", vec![step("rinse", Pump::Pressure, None)]);
                 p.beverage_type = beverage_type;
                 let out = core.upload_profile(&p, Duration::ZERO).unwrap();
@@ -13898,7 +13964,7 @@ mod tests {
             // de1app apply_default_flow_limit_to_pressure_steps / Decenza
             // 0dbcc442 (report 08 S1): extension frame [32+i][U8P4 8.0 =
             // 0x80][U8P4 1.0 = 0x10][0 …]. A flow step stays unlimited.
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "Default",
                 vec![
@@ -13928,7 +13994,7 @@ mod tests {
 
         #[test]
         fn middle_step_limiter_places_extension_after_frames() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "MidLimiter",
                 vec![
@@ -13975,7 +14041,7 @@ mod tests {
 
         #[test]
         fn every_step_has_a_limiter() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "AllLimited",
                 (0..4)
@@ -14005,7 +14071,7 @@ mod tests {
         fn twenty_step_profile_is_at_the_boundary() {
             // de1app and pyDE1 cap a profile at 20 frames (cohort review 02
             // P1-1).
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "Max",
                 (0..20)
@@ -14019,7 +14085,7 @@ mod tests {
 
         #[test]
         fn a_21_step_profile_is_rejected_and_writes_nothing() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "TwentyOne",
                 (0..21)
@@ -14039,7 +14105,7 @@ mod tests {
         fn a_bengle_gets_the_v2_frame_encoding() {
             // Report 02 P1-3: de1app / reaprime send HeaderV 2 with U8D1
             // pressure / flow to a Bengle (model >= 128).
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             core.de1_machine_model = Some(128);
             let p = profile("Bengle", vec![step("a", Pump::Flow, None)]);
             let out = core.upload_profile(&p, Duration::ZERO).unwrap();
@@ -14066,7 +14132,7 @@ mod tests {
         fn the_header_carries_de1app_constant_limits() {
             // de1app binary.tcl sends MinimumPressure 0 / MaximumFlow 6.0 on a
             // classic DE1 whatever the profile says (cohort review 02 P3-2).
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let mut p = profile("Limits", vec![step("a", Pump::Pressure, None)]);
             p.minimum_pressure = 4.0;
             p.maximum_flow = 9.0;
@@ -14080,7 +14146,7 @@ mod tests {
 
         #[test]
         fn empty_profile_returns_no_steps_err() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile("Empty", vec![]);
             let err = core.upload_profile(&p, Duration::ZERO).unwrap_err();
             assert!(matches!(err, AppError::ProfileUpload(_)));
@@ -14089,7 +14155,7 @@ mod tests {
 
         #[test]
         fn thirty_three_step_profile_returns_too_many_err() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "TooMany",
                 (0..33)
@@ -14105,7 +14171,7 @@ mod tests {
 
         #[test]
         fn wrong_frame_to_write_byte_fails_with_unexpected_ack() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "Two",
                 vec![
@@ -14133,7 +14199,7 @@ mod tests {
 
         #[test]
         fn frame_ack_with_no_upload_in_flight_is_dropped() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let mut bogus = [0u8; 8];
             bogus[0] = 0;
             let out = core.on_notification(Source::De1FrameAck, &bogus, 10);
@@ -14142,7 +14208,7 @@ mod tests {
 
         #[test]
         fn cancel_mid_upload_emits_aborted() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "Two",
                 vec![
@@ -14163,7 +14229,7 @@ mod tests {
 
         #[test]
         fn cancel_without_upload_is_a_noop() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let out = core.cancel_profile_upload();
             assert!(out.events.is_empty());
             assert!(out.commands.is_empty());
@@ -14171,7 +14237,7 @@ mod tests {
 
         #[test]
         fn re_entry_aborts_prior_upload_then_starts_anew() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile("First", vec![step("a", Pump::Pressure, None)]);
             let _ = core.upload_profile(&p, Duration::ZERO).unwrap();
             let q = profile("Second", vec![step("a", Pump::Pressure, None)]);
@@ -14189,7 +14255,7 @@ mod tests {
 
         #[test]
         fn on_tick_after_timeout_fires_ack_timeout() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "Two",
                 vec![
@@ -14213,7 +14279,7 @@ mod tests {
 
         #[test]
         fn timeout_resets_on_each_ack() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "Two",
                 vec![
@@ -14243,7 +14309,7 @@ mod tests {
 
         #[test]
         fn reset_mid_upload_clears_state() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let p = profile(
                 "Two",
                 vec![
@@ -14292,7 +14358,7 @@ mod tests {
         fn the_tail_ack_writes_the_profiles_tank_temperature() {
             // de1app de1_send_shot_frames / reaprime setProfile write the tank
             // threshold after every upload (cohort review 02 P2-3).
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let mut p = profile("Tank", vec![step("a", Pump::Pressure, None)]);
             p.tank_temperature = 38.0;
             assert_eq!(tank_write(&completion_commands(&mut core, &p)), Some(38));
@@ -14308,7 +14374,7 @@ mod tests {
             // CONNECT time — so switching from a 45 °C profile to one with no
             // tank target kept heating the tank to 45. de1app writes 0 for
             // every profile without one (`de1_send_shot_frames`).
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             core.tank_temp_threshold_c = Some(45); // the sweep, profile A
             let b = profile("NoTank", vec![step("a", Pump::Pressure, None)]);
             assert_eq!(tank_write(&completion_commands(&mut core, &b)), Some(0));
@@ -14478,7 +14544,7 @@ mod tests {
 
         #[test]
         fn a_classic_upload_never_writes_the_end_of_shot_weight() {
-            let mut core = CremaCore::new_with_model(3);
+            let mut core = CremaCore::new_app_start(3);
             let p = profile("Classic", vec![step("a", Pump::Pressure, None)]);
             let done = completion_commands(&mut core, &p);
             assert_eq!(end_of_shot_weight_write(&done), None);
@@ -14532,7 +14598,7 @@ mod tests {
             // Cohort review 2026-10-28 #2 N2 / #6 #3: the shell reports a
             // write that never reached the DE1 and stops the rest of the
             // batch, so the core fails now instead of on the next stale ack.
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let _ = core.on_notification(Source::De1State, &[2, 0], 0); // Idle
             let up = core.upload_profile(&two_step(), Duration::ZERO).unwrap();
             let id = up.started_upload_id();
@@ -14555,7 +14621,7 @@ mod tests {
             // the batch coroutine with no upload identity, so a report about
             // upload N that landed after a shot start began upload N+1 failed
             // N+1 and refused the shot.
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let _ = core.on_notification(Source::De1State, &[2, 0], 0); // Idle
             let n = core.upload_profile(&two_step(), Duration::ZERO).unwrap();
             let n_plus_1 = core
@@ -14581,7 +14647,7 @@ mod tests {
             // upload but before the shell's generation moved on. Its header
             // ack (same step count) used to count as the new header, its frame
             // acks as the new frames.
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let a = core.upload_profile(&two_step(), Duration::ZERO).unwrap();
             let b = core
                 .upload_profile(&two_step(), Duration::from_millis(10))
@@ -14648,7 +14714,7 @@ mod tests {
         fn upload_ids_stay_unique_across_a_reset() {
             // A report about an upload from before a reconnect must not match
             // the first upload after it.
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let before = core
                 .upload_profile(&two_step(), Duration::ZERO)
                 .unwrap()
@@ -14676,7 +14742,7 @@ mod tests {
             // Cohort review 02 P0-2: a failed header write must fail the
             // upload; the DE1 would otherwise run the new frames under the
             // previous profile's frame count.
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let up = core.upload_profile(&two_step(), Duration::ZERO).unwrap();
             let first_frame = up
                 .commands
@@ -14698,7 +14764,7 @@ mod tests {
 
         #[test]
         fn a_missing_header_ack_times_out_as_header_not_acked() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let _ = core.upload_profile(&two_step(), Duration::ZERO).unwrap();
             let tick = core
                 .on_tick(u64::try_from(PROFILE_UPLOAD_ACK_TIMEOUT.as_millis()).unwrap_or(u64::MAX));
@@ -14711,7 +14777,7 @@ mod tests {
         fn a_header_ack_for_other_bytes_is_ignored() {
             // A superseded upload's late header write must not stand in for
             // this upload's header.
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let up = core.upload_profile(&two_step(), Duration::ZERO).unwrap();
             let out = core.on_notification(Source::De1HeaderAck, &[1, 7, 0, 0, 0x60], 1);
             assert!(out.events.is_empty());
@@ -14808,7 +14874,7 @@ mod tests {
 
             /// An idle, model-known core whose connection has not settled.
             fn connected() -> CremaCore {
-                let mut core = CremaCore::new_with_model(1);
+                let mut core = CremaCore::new_app_start(1);
                 let _ = idle(&mut core, 0);
                 core
             }
@@ -15178,7 +15244,7 @@ mod tests {
             #[test]
             fn f7_5_deferred_while_busy() {
                 let p = library("Daily");
-                let mut core = CremaCore::new_with_model(1);
+                let mut core = CremaCore::new_app_start(1);
                 let _ = core.on_notification(Source::De1State, &[4, 5], 0); // Espresso
                 let _ = desire(&mut core, &p, &BrewOverrides::default(), 0);
                 assert_eq!(uploads(&sweep(&mut core, 10)), 0, "mid-shot");
@@ -15188,7 +15254,7 @@ mod tests {
                 assert_eq!(uploads(&core.on_tick(32_000)), 0, "steaming");
                 assert_eq!(uploads(&idle(&mut core, 40_000)), 1, "once idle");
                 // Unknown state (a fresh connection before the seed read): wait.
-                let mut fresh = CremaCore::new_with_model(1);
+                let mut fresh = CremaCore::new_app_start(1);
                 let _ = desire(&mut fresh, &p, &BrewOverrides::default(), 0);
                 assert_eq!(uploads(&sweep(&mut fresh, 10)), 0, "state not known yet");
                 assert_eq!(uploads(&idle(&mut fresh, 20)), 1);
@@ -15785,7 +15851,7 @@ mod tests {
 
         #[test]
         fn completed_upload_records_active_title() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             assert_eq!(core.active_profile_title(), None);
             let p = profile("Active!", vec![step("a", Pump::Pressure, None)]);
             let started = core.upload_profile(&p, Duration::ZERO).unwrap();
@@ -15795,7 +15861,7 @@ mod tests {
 
         #[test]
         fn header_read_emits_profile_header_read_event() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             // A 5-byte ShotHeader: version 1, frame_count 4, preinfuse 2,
             // min_pressure raw=0x10 (1.0 bar), max_flow raw=0x60 (6.0 ml/s).
             let packet = [0x01, 4, 2, 0x10, 0x60];
@@ -15812,7 +15878,7 @@ mod tests {
 
         #[test]
         fn truncated_header_emits_decode_error() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             let out = core.on_notification(Source::De1ProfileHeader, &[0x01, 4], 0);
             assert!(
                 out.events
@@ -15830,7 +15896,7 @@ mod tests {
         /// Upload (and ack) a profile whose steps carry `weights`.
         fn core_with_profile(weights: &[Option<f32>]) -> CremaCore {
             let profile = weights_profile(weights);
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             upload(&mut core, &profile);
             core.on_notification(Source::De1State, &[2, 0], 1);
             core
@@ -16066,7 +16132,7 @@ mod tests {
         /// shell ACTIVATES `weights` without uploading — the fingerprint-skip
         /// path: the DE1 already holds the profile.
         fn activated_core(weights: &[Option<f32>]) -> CremaCore {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             core.set_active_profile(Some(&weights_profile(weights)));
             core.connect_scale("BOOKOO_SC", &[]);
             core.set_auto_tare(false);
@@ -16212,7 +16278,7 @@ mod tests {
         /// weights, and applies once the shot is recorded.
         #[test]
         fn a_mid_shot_activation_holds_the_beverage_type_for_the_running_shot() {
-            let mut core = CremaCore::new_with_model(1);
+            let mut core = CremaCore::new_app_start(1);
             core.set_active_profile(Some(&weights_profile(&[None, Some(3.6), None])));
             core.on_notification(Source::De1State, &[2, 0], 1);
             pour_on_frame(&mut core, 1);

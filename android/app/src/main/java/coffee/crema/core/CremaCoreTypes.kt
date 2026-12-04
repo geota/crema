@@ -2923,6 +2923,22 @@ data class EventShotStartEndedInner (
 	val message: String? = null
 )
 
+/// Generated type representing the anonymous struct variant `FlowNotEntered` of the `Event` Rust enum
+@Serializable
+data class EventFlowNotEnteredInner (
+	/// The flow that was requested.
+	val state: MachineState,
+	/// The sentence to show.
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `StartPolicyChanged` of the `Event` Rust enum
+@Serializable
+data class EventStartPolicyChangedInner (
+	/// The policy now.
+	val policy: StartPolicy
+)
+
 /// Generated type representing the anonymous struct variant `StartNotice` of the `Event` Rust enum
 @Serializable
 data class EventStartNoticeInner (
@@ -3498,6 +3514,22 @@ sealed class Event {
 	@Serializable
 	@SerialName("ShotStartEnded")
 	data class ShotStartEnded(val content: EventShotStartEndedInner): Event()
+	/// The app's steam, hot water or flush request went out, and the machine
+	/// didn't report that flow within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT)
+	/// (it may only start flows from its group head, or the request was
+	/// lost). A shell shows `message` with a Try again. Espresso reports this
+	/// as [`StartEnd::NotEntered`](crate::StartEnd::NotEntered) instead.
+	@Serializable
+	@SerialName("FlowNotEntered")
+	data class FlowNotEntered(val content: EventFlowNotEnteredInner): Event()
+	/// Whether the app may start a flow changed: the DE1's `GhcInfo` read
+	/// landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
+	/// The shells draw the press prompt in place of Start unless it is
+	/// [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart). Never
+	/// emitted by a read-only mirror.
+	@Serializable
+	@SerialName("StartPolicyChanged")
+	data class StartPolicyChanged(val content: EventStartPolicyChangedInner): Event()
 	/// A non-blocking notice for an accepted start (no scale for a shot that
 	/// stops on weight: the weight stop is off).
 	@Serializable
@@ -5950,6 +5982,24 @@ data class PreinfusionDial (
 	val adjustable: Boolean
 )
 
+/// What the app shows instead of Start on a machine that starts `state` only
+/// from its group head: the button to press, and the sentence.
+@Serializable
+data class PressPrompt (
+	/// The group-head button's name, as printed on the machine: "Espresso",
+	/// "Steam", "Water" or "Flush". A shell may set it in bold.
+	val button: String,
+	/// The whole sentence: "Press Espresso on the group head".
+	val message: String
+)
+
+/// [`press_prompt`]'s input.
+@Serializable
+data class PressPromptInput (
+	/// The flow the app would start.
+	val state: MachineState
+)
+
 /// One filter chip.
 @Serializable
 data class ProfileChip (
@@ -7834,6 +7884,13 @@ data class StartNoticeLine (
 	val message: String
 )
 
+/// [`start_policy`]'s input: the raw `GhcInfo` word, `null` before it is read.
+@Serializable
+data class StartPolicyInput (
+	/// The raw MMR `GhcInfo` word, or `None` before the read lands.
+	val ghcInfo: UInt? = null
+)
+
 /// Generated type representing the anonymous struct variant `TooManySteps` of the `StartRefusal` Rust enum
 @Serializable
 data class StartRefusalTooManyStepsInner (
@@ -7841,6 +7898,13 @@ data class StartRefusalTooManyStepsInner (
 	val name: String,
 	/// Its step count.
 	val count: UInt
+)
+
+/// Generated type representing the anonymous struct variant `PressOnGroupHead` of the `StartRefusal` Rust enum
+@Serializable
+data class StartRefusalPressOnGroupHeadInner (
+	/// The policy that refused it: never `AppStart`.
+	val policy: StartPolicy
 )
 
 /// Why [`CremaCore::start_shot`] refused a start.
@@ -7871,6 +7935,11 @@ sealed class StartRefusal {
 	@Serializable
 	@SerialName("NotConnected")
 	object NotConnected: StartRefusal()
+	/// The machine starts shots only from its group head, or its `GhcInfo`
+	/// hasn't been read yet (#653): the user presses Espresso there.
+	@Serializable
+	@SerialName("PressOnGroupHead")
+	data class PressOnGroupHead(val details: StartRefusalPressOnGroupHeadInner): StartRefusal()
 }
 
 /// What [`CremaCore::start_shot`] returns: whether the start was accepted, why
@@ -8353,7 +8422,9 @@ sealed class ButtonRefusal {
 	@Serializable
 	@SerialName("Maintenance")
 	object Maintenance: ButtonRefusal()
-	/// Start: the machine only starts shots from its group head controller.
+	/// Start: the app's start policy isn't `AppStart` — the machine starts
+	/// shots only from its group head controller, or its `GhcInfo` hasn't
+	/// been read yet (#653).
 	@Serializable
 	@SerialName("GhcRequired")
 	object GhcRequired: ButtonRefusal()
@@ -9025,6 +9096,13 @@ data class MachineRequestRefusalMachineNotIdleInner (
 	val state: MachineState
 )
 
+/// Generated type representing the anonymous struct variant `PressOnGroupHead` of the `MachineRequestRefusal` Rust enum
+@Serializable
+data class MachineRequestRefusalPressOnGroupHeadInner (
+	/// The policy that refused it: never `AppStart`.
+	val policy: StartPolicy
+)
+
 /// Why a machine state request was refused before it reached the DE1.
 @Serializable
 sealed class MachineRequestRefusal {
@@ -9036,6 +9114,13 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("MachineStateUnknown")
 	object MachineStateUnknown: MachineRequestRefusal()
+	/// A flow start (espresso, steam, hot water, flush) on a machine that
+	/// starts flows only from its group head, or whose `GhcInfo` hasn't been
+	/// read yet ([`de1_domain::start_policy`]). The user presses the group
+	/// head's button instead ([`de1_domain::press_prompt`]).
+	@Serializable
+	@SerialName("PressOnGroupHead")
+	data class PressOnGroupHead(val details: MachineRequestRefusalPressOnGroupHeadInner): MachineRequestRefusal()
 }
 
 /// Generated type representing the anonymous struct variant `ShotRecorded` of the `MaintenanceAction` Rust enum
@@ -10058,6 +10143,21 @@ enum class StartPhase(val string: String) {
 	/// Espresso was requested; waiting for the machine to report it.
 	@SerialName("Requested")
 	Requested("Requested"),
+}
+
+/// Whether the app may start a flow (espresso, steam, hot water, flush).
+@Serializable
+enum class StartPolicy(val string: String) {
+	/// The app may start flows.
+	@SerialName("AppStart")
+	AppStart("AppStart"),
+	/// The machine starts flows only from its group head: the app shows the
+	/// press prompt and sends no start.
+	@SerialName("GroupHeadOnly")
+	GroupHeadOnly("GroupHeadOnly"),
+	/// `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`.
+	@SerialName("Unknown")
+	Unknown("Unknown"),
 }
 
 /// Why a steam-clog warning was raised — which threshold the telemetry tripped.

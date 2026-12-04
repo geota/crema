@@ -1,0 +1,66 @@
+{
+  "fn": "press_prompt",
+  "cases": [
+    {
+      "name": "Espresso",
+      "input": {
+        "state": "Espresso"
+      },
+      "expected": {
+        "button": "Espresso",
+        "message": "Press Espresso on the group head"
+      }
+    },
+    {
+      "name": "Steam",
+      "input": {
+        "state": "Steam"
+      },
+      "expected": {
+        "button": "Steam",
+        "message": "Press Steam on the group head"
+      }
+    },
+    {
+      "name": "HotWater",
+      "input": {
+        "state": "HotWater"
+      },
+      "expected": {
+        "button": "Water",
+        "message": "Press Water on the group head"
+      }
+    },
+    {
+      "name": "HotWaterRinse",
+      "input": {
+        "state": "HotWaterRinse"
+      },
+      "expected": {
+        "button": "Flush",
+        "message": "Press Flush on the group head"
+      }
+    },
+    {
+      "name": "Idle: no prompt",
+      "input": {
+        "state": "Idle"
+      },
+      "expected": null
+    },
+    {
+      "name": "Sleep: no prompt",
+      "input": {
+        "state": "Sleep"
+      },
+      "expected": null
+    },
+    {
+      "name": "Descale: no prompt",
+      "input": {
+        "state": "Descale"
+      },
+      "expected": null
+    }
+  ]
+}

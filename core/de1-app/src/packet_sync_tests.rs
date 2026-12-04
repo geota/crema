@@ -50,6 +50,7 @@ fn state(core: &mut CremaCore, s: u8, sub: u8, now_ms: u64) -> CoreOutput {
 /// A connected DE1 after its on-ready sweep, Idle, holding `dose`.
 fn connected(dose: HotWaterDose) -> CremaCore {
     let mut core = CremaCore::new();
+    core.set_ghc_info_for_test(Some(0));
     core.link.settled = true;
     let _ = state(&mut core, 2, 0, 0);
     let _ = core.set_steam_hotwater_targets(&targets(dose));

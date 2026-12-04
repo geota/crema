@@ -1,0 +1,588 @@
+//! The start policy (#653): no app start unless the DE1 takes them, the
+//! policy reported to the shells, and a "didn't start" for steam, hot water
+//! and flush the machine never reports.
+
+use std::time::Duration;
+
+use de1_domain::{
+    BrewDefaults, BrewOverrides, ConnectSweepSettings, CremaProfile, FLOW_NOT_ENTERED_MESSAGE,
+    StartPolicy, blank_profile, to_wire,
+};
+use de1_protocol::{MachineState, MmrRegister, requested_state};
+
+use crate::machine_requests::Initiator;
+use crate::{
+    Command, CoreOutput, CremaCore, Event, FLOW_ENTRY_TIMEOUT, MachineRequestRefusal, Source,
+    StartRefusal, mmr_reply,
+};
+
+const IDLE: [u8; 2] = [2, 0];
+const SLEEP: [u8; 2] = [0, 0];
+const ESPRESSO: [u8; 2] = [4, 5];
+const STEAM: [u8; 2] = [5, 7];
+const HOT_WATER: [u8; 2] = [6, 5];
+const FLUSH: [u8; 2] = [15, 5];
+
+/// The flows the app starts.
+const FLOWS: [MachineState; 4] = [
+    MachineState::Espresso,
+    MachineState::Steam,
+    MachineState::HotWater,
+    MachineState::HotWaterRinse,
+];
+/// The flows that get the "didn't start" timeout (espresso has its own).
+const TIMED_FLOWS: [(MachineState, [u8; 2]); 3] = [
+    (MachineState::Steam, STEAM),
+    (MachineState::HotWater, HOT_WATER),
+    (MachineState::HotWaterRinse, FLUSH),
+];
+
+/// A connected, idle, settled core whose GhcInfo read `ghc` (`None`: not
+/// read yet), stop-on-weight off, at 1 s.
+fn connected(ghc: Option<u32>) -> CremaCore {
+    let mut core = CremaCore::new_with_model(1);
+    core.set_stop_on_weight(false);
+    core.set_start_settings(false, false, false);
+    if let Some(value) = ghc {
+        let _ = read_ghc(&mut core, value, 500);
+    }
+    let _ = report(&mut core, IDLE, 1_000);
+    let _ = core.connect_sweep(&ConnectSweepSettings::default(), 1_000);
+    core
+}
+
+fn read_ghc(core: &mut CremaCore, value: u32, at_ms: u64) -> CoreOutput {
+    core.on_notification(
+        Source::De1MmrRead,
+        &mmr_reply(MmrRegister::GhcInfo, value),
+        at_ms,
+    )
+}
+
+fn report(core: &mut CremaCore, packet: [u8; 2], at_ms: u64) -> CoreOutput {
+    core.on_notification(Source::De1State, &packet, at_ms)
+}
+
+fn profile() -> CremaProfile {
+    blank_profile(&BrewDefaults::default())
+}
+
+fn start(core: &mut CremaCore, at_ms: u64) -> crate::StartShotResult {
+    core.start_shot(
+        &profile(),
+        &BrewOverrides::default(),
+        Duration::from_millis(at_ms),
+    )
+}
+
+fn policies(out: &CoreOutput) -> Vec<StartPolicy> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::StartPolicyChanged { policy } => Some(*policy),
+            _ => None,
+        })
+        .collect()
+}
+
+fn not_entered(out: &CoreOutput) -> Vec<(MachineState, String)> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::FlowNotEntered { state, message } => Some((*state, message.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wakes(out: &CoreOutput) -> Vec<f64> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::WakeAt { at_ms } => Some(*at_ms),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The machine-state requests in `out`, Stop included, as `Some(byte)` /
+/// `None` (Stop).
+fn machine_writes(out: &CoreOutput) -> Vec<Option<u8>> {
+    out.commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteCharacteristic {
+                target: crate::WriteTarget::De1RequestedState,
+                data,
+            } => Some(data.first().copied()),
+            Command::Stop => Some(None),
+            _ => None,
+        })
+        .collect()
+}
+
+// ── The policy ────────────────────────────────────────────────────────────
+
+/// The core reads the same table as the domain function, and fails closed
+/// before the read.
+#[test]
+fn the_core_policy_follows_the_ghc_read() {
+    let core = connected(None);
+    assert_eq!(core.start_policy(), StartPolicy::Unknown);
+    for (ghc, want) in [
+        (0, StartPolicy::AppStart),
+        (1, StartPolicy::AppStart),
+        (2, StartPolicy::AppStart),
+        (3, StartPolicy::GroupHeadOnly),
+        (4, StartPolicy::AppStart),
+        (5, StartPolicy::GroupHeadOnly),
+        (8, StartPolicy::GroupHeadOnly),
+        (u32::MAX, StartPolicy::GroupHeadOnly),
+    ] {
+        let mut core = connected(None);
+        let out = read_ghc(&mut core, ghc, 2_000);
+        assert_eq!(core.start_policy(), want, "{ghc}");
+        assert_eq!(policies(&out), vec![want], "{ghc}: the read reports it");
+        // The raw register still reaches the shells, before the policy.
+        let mmr = out
+            .events
+            .iter()
+            .position(|e| matches!(e, Event::MmrValue { register: MmrRegister::GhcInfo, value } if *value == ghc));
+        let policy = out
+            .events
+            .iter()
+            .position(|e| matches!(e, Event::StartPolicyChanged { .. }));
+        assert!(mmr.is_some() && mmr < policy, "{ghc}: {:?}", out.events);
+    }
+}
+
+/// Other registers say nothing about the policy.
+#[test]
+fn only_the_ghc_read_reports_the_policy() {
+    let mut core = connected(None);
+    for register in [
+        MmrRegister::FirmwareVersion,
+        MmrRegister::MachineModel,
+        MmrRegister::SerialNumber,
+    ] {
+        let out = core.on_notification(Source::De1MmrRead, &mmr_reply(register, 3), 2_000);
+        assert!(policies(&out).is_empty(), "{register:?}");
+    }
+    assert_eq!(core.start_policy(), StartPolicy::Unknown);
+}
+
+/// A reset (the shells' disconnect) forgets the read: Unknown again, and
+/// reported, until the next connection's read lands.
+#[test]
+fn a_reset_forgets_the_policy_until_the_next_read() {
+    let mut core = connected(Some(0));
+    assert_eq!(core.start_policy(), StartPolicy::AppStart);
+    let out = core.reset();
+    assert_eq!(policies(&out), vec![StartPolicy::Unknown]);
+    assert_eq!(core.start_policy(), StartPolicy::Unknown);
+    let _ = report(&mut core, IDLE, 5_000);
+    let out = core.request_machine_state(MachineState::Steam);
+    assert!(out.commands.is_empty(), "no start before the read: {out:?}");
+    let _ = read_ghc(&mut core, 3, 5_100);
+    assert_eq!(core.start_policy(), StartPolicy::GroupHeadOnly);
+}
+
+/// A read-only mirror never reports the policy, never refuses with it and
+/// never times a flow (#653: "never applies or emits any of this").
+#[test]
+fn a_mirror_emits_none_of_it() {
+    let mut core = CremaCore::new_with_model(1);
+    core.set_read_only(true);
+    assert!(policies(&read_ghc(&mut core, 3, 500)).is_empty());
+    assert!(policies(&core.reset()).is_empty(), "nor on a reset");
+    let _ = read_ghc(&mut core, 3, 600);
+    let _ = report(&mut core, IDLE, 1_000);
+    for state in FLOWS {
+        let out = core.request_machine_state(state);
+        assert!(out.commands.is_empty(), "{state:?}");
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| matches!(e, Event::MachineRequestRefused { .. })),
+            "{state:?}: {out:?}"
+        );
+    }
+    let r = start(&mut core, 1_500);
+    assert!(!matches!(
+        r.refusal,
+        Some(StartRefusal::PressOnGroupHead { .. })
+    ));
+    assert!(not_entered(&core.on_tick(20_000)).is_empty());
+}
+
+// ── No start unless AppStart ──────────────────────────────────────────────
+
+/// `start_shot` and every flow request refuse at once — nothing written,
+/// nothing held, nothing pending — under `GroupHeadOnly` and `Unknown`.
+#[test]
+fn start_refused_unless_app_start() {
+    for ghc in [None, Some(3), Some(5), Some(u32::MAX)] {
+        let policy = de1_domain::start_policy(ghc);
+        assert!(!policy.app_may_start());
+
+        // Espresso: the app's Start.
+        let mut core = connected(ghc);
+        let r = start(&mut core, 2_000);
+        assert!(!r.accepted, "{ghc:?}");
+        assert_eq!(
+            r.refusal,
+            Some(StartRefusal::PressOnGroupHead { policy }),
+            "{ghc:?}"
+        );
+        assert_eq!(
+            r.message.as_deref(),
+            Some("Press Espresso on the group head")
+        );
+        assert!(r.output.commands.is_empty(), "{ghc:?}: {:?}", r.output);
+        assert!(!core.shot_starting(), "{ghc:?}");
+        assert!(machine_writes(&core.on_tick(20_000)).is_empty(), "{ghc:?}");
+
+        // Each flow request, from Idle and from Sleep.
+        for from in [IDLE, SLEEP] {
+            for state in FLOWS {
+                let mut core = connected(ghc);
+                let _ = report(&mut core, from, 1_500);
+                let out = core.request_machine_state(state);
+                assert!(out.commands.is_empty(), "{ghc:?} {state:?}: {out:?}");
+                assert!(
+                    out.events.contains(&Event::MachineRequestRefused {
+                        state,
+                        reason: MachineRequestRefusal::PressOnGroupHead { policy },
+                    }),
+                    "{ghc:?} {state:?}: {out:?}"
+                );
+                assert!(!core.request_held(), "{ghc:?} {state:?}: nothing held");
+                let later = core.on_tick(20_000);
+                assert!(machine_writes(&later).is_empty(), "{ghc:?} {state:?}");
+                assert!(not_entered(&later).is_empty(), "{ghc:?} {state:?}");
+            }
+        }
+    }
+}
+
+/// The same requests go out on a machine that takes app starts.
+#[test]
+fn app_start_sends_every_flow() {
+    for ghc in [0, 1, 2, 4] {
+        for state in FLOWS {
+            let mut core = connected(Some(ghc));
+            let out = core.request_machine_state(state);
+            assert_eq!(
+                machine_writes(&out),
+                vec![Some(requested_state(state))],
+                "{ghc} {state:?}"
+            );
+        }
+        let mut core = connected(Some(ghc));
+        assert!(start(&mut core, 2_000).accepted, "{ghc}");
+    }
+}
+
+/// A refusal is immediate even while a profile upload holds requests: it is
+/// never held for later.
+#[test]
+fn a_refusal_is_never_held_through_an_upload() {
+    let mut core = connected(Some(3));
+    let profile = to_wire(&profile());
+    let _ = core
+        .upload_profile(&profile, Duration::from_millis(1_200))
+        .unwrap();
+    assert!(core.profile_upload_in_progress());
+    let out = core.request_machine_state(MachineState::Steam);
+    assert!(
+        !out.events
+            .iter()
+            .any(|e| matches!(e, Event::MachineRequestHeld { .. })),
+        "{out:?}"
+    );
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::MachineRequestRefused { .. }))
+    );
+    assert!(!core.request_held());
+}
+
+/// Stop, Idle and Sleep are never gated: the app may always stop a flow,
+/// started at the group head or not.
+#[test]
+fn stop_and_sleep_are_never_gated() {
+    for ghc in [None, Some(3)] {
+        // A flow running (started at the group head): Idle is the session's
+        // Stop.
+        for running in [ESPRESSO, STEAM, HOT_WATER, FLUSH] {
+            let mut core = connected(ghc);
+            let _ = report(&mut core, running, 2_000);
+            let out = core.request_machine_state(MachineState::Idle);
+            assert_eq!(machine_writes(&out), vec![None], "{ghc:?} {running:?}");
+        }
+        // Sleep and wake from Idle / Sleep are plain writes.
+        let mut core = connected(ghc);
+        assert_eq!(
+            machine_writes(&core.request_machine_state(MachineState::Sleep)),
+            vec![Some(requested_state(MachineState::Sleep))]
+        );
+        let _ = report(&mut core, SLEEP, 3_000);
+        assert_eq!(
+            machine_writes(&core.request_machine_state(MachineState::Idle)),
+            vec![Some(requested_state(MachineState::Idle))]
+        );
+    }
+}
+
+/// The request gate itself drops a flow start from anyone, so no path can
+/// slip one past it (the core's own purge, a start's flush).
+#[test]
+fn the_request_gate_drops_a_flow_start_whoever_asks() {
+    for initiator in [Initiator::User, Initiator::Start, Initiator::Core] {
+        for state in FLOWS {
+            let mut core = connected(Some(3));
+            let mut out = CoreOutput::default();
+            assert!(!core.request_state(state, initiator, &mut out), "{state:?}");
+            assert!(out.commands.is_empty(), "{initiator:?} {state:?}");
+            // Under AppStart the same call writes.
+            let mut core = connected(Some(0));
+            let mut out = CoreOutput::default();
+            assert!(core.request_state(state, initiator, &mut out), "{state:?}");
+            assert_eq!(machine_writes(&out), vec![Some(requested_state(state))]);
+        }
+    }
+}
+
+/// The post-steam auto-purge (an app `HotWaterRinse`) is skipped unless the
+/// policy is `AppStart`: the machine would ignore it.
+#[test]
+fn the_auto_purge_needs_app_start() {
+    for (ghc, purges) in [(Some(0), true), (Some(3), false), (None, false)] {
+        let mut core = connected(ghc);
+        core.set_start_settings(false, false, true);
+        let _ = report(&mut core, STEAM, 5_000);
+        let _ = report(&mut core, IDLE, 10_000);
+        let out = core.on_tick(11_500);
+        assert_eq!(
+            machine_writes(&out) == vec![Some(requested_state(MachineState::HotWaterRinse))],
+            purges,
+            "{ghc:?}: {out:?}"
+        );
+        assert!(machine_writes(&core.on_tick(30_000)).is_empty(), "{ghc:?}");
+    }
+}
+
+/// A GhcInfo that lands after a purge was armed still stops it.
+#[test]
+fn a_purge_armed_before_a_group_head_only_read_never_fires() {
+    let mut core = connected(Some(0));
+    core.set_start_settings(false, false, true);
+    let _ = report(&mut core, STEAM, 5_000);
+    let _ = report(&mut core, IDLE, 10_000);
+    core.set_ghc_info_for_test(Some(3));
+    assert!(machine_writes(&core.on_tick(11_500)).is_empty());
+}
+
+// ── Didn't start ──────────────────────────────────────────────────────────
+
+/// An app steam, hot water or flush the machine doesn't report within 5 s
+/// ends in one `FlowNotEntered`; entered at 4.9 s, none.
+#[test]
+fn steam_water_flush_time_out_when_not_entered() {
+    assert_eq!(FLOW_ENTRY_TIMEOUT, Duration::from_secs(5));
+    for (state, packet) in TIMED_FLOWS {
+        // Not entered.
+        let mut core = connected(Some(0));
+        let out = core.request_machine_state(state);
+        assert_eq!(machine_writes(&out), vec![Some(requested_state(state))]);
+        assert!(
+            wakes(&out).contains(&6_000.0),
+            "{state:?}: the wake hint asks for the deadline: {out:?}"
+        );
+        assert!(not_entered(&core.on_tick(5_999)).is_empty(), "{state:?}");
+        assert_eq!(
+            not_entered(&core.on_tick(6_000)),
+            vec![(state, FLOW_NOT_ENTERED_MESSAGE.to_owned())],
+            "{state:?}"
+        );
+        assert!(
+            not_entered(&core.on_tick(7_000)).is_empty(),
+            "{state:?}: once"
+        );
+        assert!(
+            not_entered(&core.on_tick(60_000)).is_empty(),
+            "{state:?}: once"
+        );
+        // No retry: nothing more is written.
+        assert!(machine_writes(&core.on_tick(61_000)).is_empty());
+
+        // Entered at 4.9 s.
+        let mut core = connected(Some(0));
+        let _ = core.request_machine_state(state);
+        let _ = report(&mut core, packet, 5_900);
+        for t in [6_000, 7_000, 60_000] {
+            assert!(not_entered(&core.on_tick(t)).is_empty(), "{state:?} @ {t}");
+        }
+    }
+    assert_eq!(
+        FLOW_NOT_ENTERED_MESSAGE,
+        "Didn’t start · press it on the machine"
+    );
+}
+
+/// Espresso keeps its own `StartEnd::NotEntered`: no `FlowNotEntered`.
+#[test]
+fn espresso_reports_through_the_start_not_flow_not_entered() {
+    let mut core = connected(Some(0));
+    let r = start(&mut core, 1_000);
+    assert!(r.accepted);
+    for t in (1_000..=30_000).step_by(500) {
+        assert!(not_entered(&core.on_tick(t)).is_empty(), "@ {t}");
+    }
+}
+
+/// Anything the user does next, a link drop or a reset settles the watch; a
+/// different flow beginning does too.
+#[test]
+fn the_watch_is_settled_by_what_comes_next() {
+    type Next = fn(&mut CremaCore);
+    let nexts: [(&str, Next); 6] = [
+        ("stop", |c| {
+            let _ = c.request_machine_state(MachineState::Idle);
+        }),
+        ("sleep", |c| {
+            let _ = c.request_machine_state(MachineState::Sleep);
+        }),
+        ("a start", |c| {
+            let _ = start(c, 2_000);
+        }),
+        ("a link drop", |c| {
+            let _ = c.de1_link_lost();
+        }),
+        ("a reset", |c| {
+            let _ = c.reset();
+        }),
+        ("another flow at the group head", |c| {
+            let _ = report(c, ESPRESSO, 2_000);
+        }),
+    ];
+    for (state, _) in TIMED_FLOWS {
+        for (name, next) in nexts {
+            let mut core = connected(Some(0));
+            let _ = core.request_machine_state(state);
+            next(&mut core);
+            for t in [6_000, 7_000, 60_000] {
+                assert!(
+                    not_entered(&core.on_tick(t)).is_empty(),
+                    "{state:?} then {name} @ {t}"
+                );
+            }
+        }
+    }
+}
+
+/// A second request replaces the first: only the newer one is watched, from
+/// its own write.
+#[test]
+fn a_newer_request_restarts_the_watch() {
+    let mut core = connected(Some(0));
+    let _ = core.request_machine_state(MachineState::Steam);
+    let _ = report(&mut core, IDLE, 4_000);
+    let _ = core.request_machine_state(MachineState::HotWater);
+    assert!(
+        not_entered(&core.on_tick(6_000)).is_empty(),
+        "steam's deadline is gone"
+    );
+    assert_eq!(
+        not_entered(&core.on_tick(9_000)),
+        vec![(MachineState::HotWater, FLOW_NOT_ENTERED_MESSAGE.to_owned())]
+    );
+}
+
+/// A request held through a profile upload is timed from its write, not the
+/// tap; one dropped never goes out and is never timed.
+#[test]
+fn a_held_request_is_timed_from_its_write() {
+    let mut core = connected(Some(0));
+    let wire = to_wire(&profile());
+    let upload = core
+        .upload_profile(&wire, Duration::from_millis(1_000))
+        .unwrap();
+    let out = core.request_machine_state(MachineState::Steam);
+    assert!(machine_writes(&out).is_empty(), "held");
+    // The upload completes at 2 s; the request goes out past the guard.
+    for c in &upload.commands {
+        if let Command::WriteCharacteristic { target, data } = c {
+            let source = match target {
+                crate::WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
+                crate::WriteTarget::De1ProfileFrame => Source::De1FrameAck,
+                _ => continue,
+            };
+            let _ = core.on_notification(source, data, 2_000);
+        }
+    }
+    let released = core.on_tick(2_500);
+    assert_eq!(
+        machine_writes(&released),
+        vec![Some(requested_state(MachineState::Steam))]
+    );
+    assert!(
+        not_entered(&core.on_tick(7_499)).is_empty(),
+        "timed from 2.5 s"
+    );
+    assert_eq!(not_entered(&core.on_tick(7_500)).len(), 1);
+}
+
+/// Steam reported in any substate (heating up, say) is the entry.
+#[test]
+fn a_steam_report_in_any_substate_is_the_entry() {
+    let mut core = connected(Some(0));
+    let _ = core.request_machine_state(MachineState::Steam);
+    let _ = report(&mut core, [5, 3], 3_000);
+    assert!(not_entered(&core.on_tick(6_000)).is_empty());
+}
+
+// ── Group-head starts are unchanged ───────────────────────────────────────
+
+/// On a GHC-required machine a shot started at the group head is followed
+/// as before: recorded, its stop armed (as
+/// `stop_targets_survive_a_reset_so_a_ghc_shot_still_arms`).
+#[test]
+fn group_head_start_is_unchanged() {
+    for ghc in [None, Some(3)] {
+        let mut core = connected(ghc);
+        core.set_test_profile_yield(Some(36.0));
+        core.set_max_shot_duration(Some(80.0));
+        let out = report(&mut core, ESPRESSO, 2_000);
+        assert!(
+            out.events.iter().any(|e| matches!(e, Event::ShotStarted)),
+            "{ghc:?}: {out:?}"
+        );
+        let armed = &core
+            .auto_stop
+            .as_ref()
+            .expect("a group-head shot arms its stop")
+            .stop;
+        assert_eq!(armed.targets().max_time, Some(80.0), "{ghc:?}");
+        // Nothing is refused, nothing written for the start, no timeout.
+        assert!(
+            !out.events.iter().any(|e| matches!(
+                e,
+                Event::MachineRequestRefused { .. } | Event::FlowNotEntered { .. }
+            )),
+            "{ghc:?}"
+        );
+        assert!(machine_writes(&out).is_empty(), "{ghc:?}");
+        // Steam at the group head opens its session as before.
+        let mut core = connected(ghc);
+        let out = report(&mut core, STEAM, 2_000);
+        assert!(
+            out.events
+                .iter()
+                .any(|e| matches!(e, Event::SteamSessionStarted)),
+            "{ghc:?}: {out:?}"
+        );
+        assert!(not_entered(&core.on_tick(30_000)).is_empty());
+    }
+}
