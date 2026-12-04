@@ -53,6 +53,11 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Visualizer "Auto-sync" is gone from the web** — the switch under
+  Settings › Visualizer › Sync turned nothing off: background pushes follow
+  each list's sync direction, as on Android. Set a direction to Pull or Off to
+  stop pushing. "Sync now" and Upload are unchanged. A backup or saved setting
+  that still carries it restores as before, the old value ignored.
 - **The profile library sorts and filters the same way on both apps** —
   Profiles opens on Recent (the profile you loaded last first) on Android too,
   with the same sort keys as the web (Recent, Name, Dose, Roast, Beverage,
