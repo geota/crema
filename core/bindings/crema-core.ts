@@ -4623,6 +4623,52 @@ export interface FlowCalAttention {
 	expects?: number;
 }
 
+/** The Brew chip (§9.6.2). */
+export interface FlowCalChip {
+	/** Wide layouts: `×1.12 auto`. */
+	full: string;
+	/** Phone: `×1.12 A`. */
+	compact: string;
+	/** Amber (attention). */
+	amber: boolean;
+	/** The accessible name ("Flow calibration ×1.12, auto · settled. Open."). */
+	description: string;
+	/** A tap opens the sheet (at rest; inert during a shot). */
+	tappable: boolean;
+}
+
+/** The machine's words. */
+export interface FlowCalCopy {
+	/** §9.2: the line under the Auto switch. */
+	machineLine: string;
+	/** "Your scale suggests changes for 2 profiles." */
+	suggestionsLine?: string;
+	/** The Brew chip, when shown. */
+	chip?: FlowCalChip;
+	/** The sheet's left choice: "Auto" or "Machine default ×1.00". */
+	leftChoice: string;
+	/** The turn-on confirm's body (§9.6.4). */
+	turnOnBody: string;
+	/** The toast after the switch goes off. */
+	switchOffToast: string;
+	/** The outside-change card's text, when one waits. */
+	attention?: string;
+	/** Its "Use ×1.12" button, when Crema has a value to put back. */
+	attentionUse?: string;
+	/** Its "Keep ×2.00" (or "… as machine default") button. */
+	attentionKeep?: string;
+	/** The "didn't take" card's text, when one waits. */
+	notApplied?: string;
+	/** The Brew status card's detail, when the user is needed. */
+	statusCard?: string;
+	/** Added to a toast while a write waits for an idle machine. */
+	busyNote: string;
+	/** The sheet's note during a shot. */
+	inShotNote: string;
+	/** The sheet's footnote. */
+	footnote: string;
+}
+
 /** Which value a history entry changed. */
 export enum FlowCalSlot {
 	/** The profile's Auto value. */
@@ -4665,6 +4711,48 @@ export interface FlowCalHistoryEntry {
 	source: FlowCalSource;
 	/** Shots behind it (a batch's), else 0. */
 	shots: number;
+}
+
+/** A row's dot (§9.3): `●` copper or green, `○`, `▲` amber. */
+export enum FlowCalTone {
+	/** `●` copper: something is happening. */
+	Copper = "copper",
+	/** `●` green: settled. */
+	Green = "green",
+	/** `○`: nothing to do. */
+	Plain = "plain",
+	/** `▲` amber: needs the user. */
+	Amber = "amber",
+}
+
+/** One profile's words. */
+export interface FlowCalProfileCopy {
+	/** Its row status (§9.3), "Suggests ×1.12 (+12 %)" included. */
+	row: string;
+	/** The row's dot. */
+	tone: FlowCalTone;
+	/** `●` / `○` / `▲`. */
+	dot: string;
+	/** The amber line a high or capped value adds. */
+	flag?: string;
+	/** The sheet's state block (learning, can't learn, paused…). */
+	stateBlock?: string;
+	/** Its history, newest first. */
+	history: string[];
+	/** The suggestion card on the shot that completed its batch. */
+	suggestionCard?: string;
+	/** "Use fixed ×2.00", while a Fixed value is remembered in Auto. */
+	useFixed?: string;
+	/** The relearn confirm's title and body. */
+	relearnTitle: string;
+	/** See [`relearn_title`](Self::relearn_title). */
+	relearnBody: string;
+	/** The toast after a Fixed value applies. */
+	fixedToast?: string;
+	/** The toast after a relearn. */
+	relearnToast: string;
+	/** The toast for its newest history entry, when Auto made it. */
+	autoToast?: string;
 }
 
 /** A profile's mode on a machine. */
@@ -4765,6 +4853,14 @@ export interface FlowCalProfileView {
 	aboveCap: boolean;
 	/** Newest last, at most 10. */
 	history: FlowCalHistoryEntry[];
+	/** Its words (the core fills it). */
+	copy?: FlowCalProfileCopy;
+}
+
+/** What the shot line adds for one stored shot (§9.6.6). */
+export interface FlowCalShotLine {
+	/** Added after "Flow ×1.06"; may hold `{name:ID}`. */
+	suffix: string;
 }
 
 /** Why the machine can't be calibrated. */
@@ -4841,6 +4937,8 @@ export interface FlowCalView {
 	activeProfileId?: string;
 	/** Every profile Crema has seen on this machine, and the active one. */
 	profiles: FlowCalProfileView[];
+	/** The machine's words (the core fills it). */
+	copy?: FlowCalCopy;
 }
 
 /**

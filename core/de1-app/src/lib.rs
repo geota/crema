@@ -26,6 +26,7 @@ pub mod error;
 pub mod event;
 pub mod firmware_flash;
 pub mod firmware_info;
+mod flow_cal_copy;
 mod flow_cal_writes;
 #[cfg(test)]
 mod flow_cal_writes_tests;
@@ -89,6 +90,9 @@ pub use event::{
 pub use firmware_flash::{
     FLASHABLE_MODELS, FirmwareFlash, FlashAction, FlashBlocker, FlashFailure, FlashPhase,
     FlashShellConditions, FlashStartError, FlashStatus, FlashStep,
+};
+pub use flow_cal_copy::{
+    FlowCalChip, FlowCalCopy, FlowCalProfileCopy, FlowCalShotLine, FlowCalTone,
 };
 pub use flow_cal_writes::{
     FlowCalMachine, FlowCalProfileView, FlowCalStatus, FlowCalView, NotApplied,

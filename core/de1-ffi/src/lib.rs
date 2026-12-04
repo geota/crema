@@ -4743,10 +4743,11 @@ impl CremaBridge {
         self.emit(self.core().flow_cal_resolve_attention(keep, now_ms))
     }
 
-    /// What the flow-calibration ledger says about a stored shot, as a JSON
-    /// `ShotNote` or `null`. Read-only. See `CremaCore::flow_cal_shot_note`.
-    pub fn flow_cal_shot_note_json(&self, shot_id: String) -> String {
-        self.core().flow_cal_shot_note_json(&shot_id)
+    /// What the shot line adds for a stored shot of a profile, as a JSON
+    /// `FlowCalShotLine`. Read-only. See `CremaCore::flow_cal_shot_line`.
+    pub fn flow_cal_shot_line_json(&self, shot_id: String, profile_id: Option<String>) -> String {
+        self.core()
+            .flow_cal_shot_line_json(&shot_id, profile_id.as_deref())
     }
 
     /// Try again after a write and its retry didn't land. Returns a

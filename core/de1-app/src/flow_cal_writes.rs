@@ -47,6 +47,9 @@ use de1_protocol::{MachineState, MmrRegister};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::flow_cal_copy::{
+    FlowCalCopy, FlowCalProfileCopy, FlowCalShotLine, machine_copy, profile_copy, shot_line_suffix,
+};
 use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
 
 /// Read-backs remembered as owed (a run of rapid switches).
@@ -209,6 +212,8 @@ pub struct FlowCalProfileView {
     pub above_cap: bool,
     /// Newest last, at most 10.
     pub history: Vec<FlowCalHistoryEntry>,
+    /// Its words (the core fills it).
+    pub copy: Option<FlowCalProfileCopy>,
 }
 
 /// What a shell shows for flow calibration on the connected DE1.
@@ -253,6 +258,8 @@ pub struct FlowCalView {
     pub active_profile_id: Option<String>,
     /// Every profile Crema has seen on this machine, and the active one.
     pub profiles: Vec<FlowCalProfileView>,
+    /// The machine's words (the core fills it).
+    pub copy: Option<FlowCalCopy>,
 }
 
 impl CremaCore {
@@ -1046,7 +1053,7 @@ impl CremaCore {
                 ))
             })
             .collect();
-        FlowCalView {
+        let mut view = FlowCalView {
             machine,
             remote: self.read_only,
             switch_on: control.switch_on,
@@ -1065,7 +1072,19 @@ impl CremaCore {
             in_shot,
             active_profile_id: self.flow_cal.active.as_ref().map(|a| a.0.clone()),
             profiles,
+            copy: None,
+        };
+        // The words, from the finished view.
+        let copies: Vec<FlowCalProfileCopy> = view
+            .profiles
+            .iter()
+            .map(|p| profile_copy(p, &view))
+            .collect();
+        for (p, c) in view.profiles.iter_mut().zip(copies) {
+            p.copy = Some(c);
         }
+        view.copy = Some(machine_copy(&view, self.scale.is_some()));
+        view
     }
 
     fn flow_cal_profile_view(
@@ -1142,6 +1161,7 @@ impl CremaCore {
             unusually_high: value.is_some_and(|v| v > UNUSUALLY_HIGH_MILLI),
             above_cap: value.is_some_and(|v| v > fw_cap_milli(build)),
             history: own.map(|p| p.history.clone()).unwrap_or_default(),
+            copy: None,
         }
     }
 
@@ -1200,6 +1220,33 @@ impl CremaCore {
     pub fn flow_cal_shot_note_json(&self, shot_id: &str) -> String {
         serde_json::to_string(&self.flow_cal_shot_note(shot_id))
             .unwrap_or_else(|_| "null".to_owned())
+    }
+
+    /// What the shot line adds after "Flow ×v" for stored shot `shot_id` of
+    /// profile `profile_id` (§9.6.6): its note, read in the profile's mode
+    /// now. Read-only.
+    #[must_use]
+    pub fn flow_cal_shot_line(&self, shot_id: &str, profile_id: Option<&str>) -> FlowCalShotLine {
+        let mode = profile_id.and_then(|id| {
+            let serial = self.flow_cal_machine().ok()?;
+            let control = self.flow_cal.state.control(serial)?;
+            let beverage = self.flow_cal_beverage(serial, id)?;
+            Some(control.mode(ActiveProfile { id, beverage }))
+        });
+        FlowCalShotLine {
+            suffix: shot_line_suffix(
+                self.flow_cal_shot_note(shot_id).as_ref(),
+                mode,
+                profile_id.unwrap_or_default(),
+            ),
+        }
+    }
+
+    /// [`flow_cal_shot_line`](Self::flow_cal_shot_line) as JSON.
+    #[must_use]
+    pub fn flow_cal_shot_line_json(&self, shot_id: &str, profile_id: Option<&str>) -> String {
+        serde_json::to_string(&self.flow_cal_shot_line(shot_id, profile_id))
+            .unwrap_or_else(|_| r#"{"suffix":""}"#.to_owned())
     }
 
     /// [`flow_cal_view`](Self::flow_cal_view) as JSON.
