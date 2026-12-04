@@ -7469,6 +7469,43 @@ data class RestorePlan (
 	val clearActiveGrinder: Boolean
 )
 
+/// What the fit found for one machine.
+@Serializable
+data class RetentionFit (
+	/// The fitted `base_g`, grams, 6 to 15 (the default's 6 g with too few
+	/// shots).
+	val baseG: Float,
+	/// Qualifying shots the fit took (at most [`RETENTION_SHOTS`]).
+	val shots: UInt,
+	/// The fit's prequential mean absolute error, grams.
+	val maeFit: Float? = null,
+	/// The default's, over the same shots.
+	val maeDefault: Float? = null,
+	/// The fit predicts better than the default by [`GATE_G`]: the estimate
+	/// uses it.
+	val adopted: Boolean
+)
+
+/// The "Weight estimate model" row (#675).
+@Serializable
+data class RetentionView (
+	/// Whether the machine can learn (as flow calibration's).
+	val machine: FlowCalMachine,
+	/// "Use defaults" is set.
+	val useDefaults: Boolean,
+	/// The fit on this machine's weighed shots (the default's with none).
+	val fit: RetentionFit,
+	/// The `base_g` the estimate uses now, grams.
+	val baseInUseG: Float,
+	/// The row's text.
+	val row: String,
+	/// The row's button: "Use defaults", or "Learn again" after it.
+	val button: String,
+	/// The button works here (not on a remote, a machine Crema doesn't
+	/// identify, or with no ledger).
+	val buttonEnabled: Boolean
+)
+
 /// What deleting a roaster does (web `RoasterDeleteSplit` + the store's
 /// `deleteRoaster` / `deleteRoasterAndBeans`). A **detach** keeps the linked
 /// bags and clears their roaster; a **cascade** deletes them too. The remote

@@ -175,6 +175,8 @@ pub struct Coverage {
     pub weight_stops: u32,
     /// `StopTriggered` on the estimate.
     pub estimated_stops: u32,
+    /// `StopTriggered` on the no-scale flow estimate (#588, #675).
+    pub flow_estimate_stops: u32,
     /// Espresso sessions with a load that changed while no readings arrived,
     /// which I13 skips (§3.5's known limit).
     pub unseen_loads: u32,
@@ -418,6 +420,9 @@ pub struct World {
     /// §3.10). With it, whether the session's profile is the other one; back
     /// on that profile, the targets follow it again.
     held_target: Option<(Option<f32>, bool)>,
+    /// "Stop on estimated weight without a scale" (#588), kept across an
+    /// attach as the shell's setting is.
+    flow_estimate_stop: bool,
 }
 
 fn weight_is_tare(data: &[u8]) -> bool {
@@ -539,6 +544,7 @@ impl World {
             profile_b: false,
             flow_request_at: None,
             held_target: None,
+            flow_estimate_stop: false,
         };
         world.core.set_start_settings(pre_flush, false, false);
         world.core.load_flow_calibration_json(None);
@@ -679,6 +685,30 @@ impl World {
         if let Some(scale) = self.scale.as_mut() {
             scale.tare_latency_ms = ms;
         }
+    }
+
+    /// Turn "Stop on estimated weight without a scale" on or off (#588).
+    pub fn set_flow_estimate_stop(&mut self, on: bool) {
+        self.flow_estimate_stop = on;
+        self.core.set_flow_estimate_stop(on);
+    }
+
+    /// Seed the core with a persisted flow-calibration ledger, as a shell
+    /// does at launch (#675: the weight estimate's refit reads it).
+    pub fn load_ledger(&mut self, json: &str) {
+        self.core.load_flow_calibration_json(Some(json));
+    }
+
+    /// The core's ledger as the shell would persist it.
+    #[must_use]
+    pub fn ledger_json(&self) -> String {
+        self.core.flow_calibration_json()
+    }
+
+    /// The core's weight-estimate model row (#675), for tests.
+    #[must_use]
+    pub fn retention_view(&self) -> de1_app::RetentionView {
+        self.core.retention_view()
     }
 
     /// The core's flow-calibration view, for tests.
@@ -892,6 +922,7 @@ impl World {
                 self.core_has_scale = false;
                 self.core.set_read_only(self.read_only);
                 self.core.set_start_settings(self.pre_flush, false, false);
+                self.core.set_flow_estimate_stop(self.flow_estimate_stop);
                 self.apply_targets();
                 self.reported = None;
                 self.heard = None;
@@ -2005,6 +2036,21 @@ impl World {
                                 format!(
                                     "{reason:?} stop at a true {grams} g of {target} g, honest scale{lost}"
                                 ),
+                            );
+                        }
+                    }
+                    // The no-scale estimate (#588), learned retention
+                    // included (#675): judged on the sim's true cup, never on
+                    // what the estimate or its refit believed.
+                    StopReason::FlowEstimate => {
+                        self.coverage.flow_estimate_stops += 1;
+                        if judged
+                            && let Some(target) = self.weight_target()
+                            && grams < target - WEIGHT_TOLERANCE_G
+                        {
+                            self.violate(
+                                Invariant::I13,
+                                format!("FlowEstimate stop at a true {grams} g of {target} g"),
                             );
                         }
                     }

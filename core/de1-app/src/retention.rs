@@ -1,0 +1,182 @@
+//! The weight estimate's learned retention (#675): the core's side of
+//! [`de1_domain::retention_fit`].
+//!
+//! At each shot's start the estimate takes the machine's adopted model (the
+//! fit from its weighed shots, when it predicts them better than Decenza's
+//! default), else the default. The fit never lowers the retention below the
+//! default's, so a stop on the learned estimate never fires earlier than on
+//! the default's (see the domain module). Nothing is learned or used:
+//!
+//! - before the shell seeds the ledger, or after a blob that didn't parse;
+//! - on a remote (its own ledger isn't the hub's);
+//! - on a machine Crema doesn't identify (no serial, a Bengle);
+//! - while "Use defaults" is set, until "Learn again".
+//!
+//! The model is derived from the ledger on every use; only the "Use
+//! defaults" flag is stored. Nothing here writes to the DE1.
+
+use de1_domain::flow_cal_control::{ActiveProfile, from_milli, write_raw};
+use de1_domain::flow_weight::{DECENZA_RETENTION, RetentionModel};
+use de1_domain::retention_fit::{RetentionFit, fit_retention, retention_samples};
+use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
+
+use crate::flow_cal_writes::FlowCalMachine;
+use crate::{CoreOutput, CremaCore, Event};
+
+/// The "Weight estimate model" row (#675).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetentionView {
+    /// Whether the machine can learn (as flow calibration's).
+    pub machine: FlowCalMachine,
+    /// "Use defaults" is set.
+    pub use_defaults: bool,
+    /// The fit on this machine's weighed shots (the default's with none).
+    pub fit: RetentionFit,
+    /// The `base_g` the estimate uses now, grams.
+    pub base_in_use_g: f32,
+    /// The row's text.
+    pub row: String,
+    /// The row's button: "Use defaults", or "Learn again" after it.
+    pub button: String,
+    /// The button works here (not on a remote, a machine Crema doesn't
+    /// identify, or with no ledger).
+    pub button_enabled: bool,
+}
+
+impl CremaCore {
+    /// The fit on machine `serial`'s weighed shots, each read at its
+    /// profile's multiplier today (`C_now`).
+    fn retention_fit_for(&self, serial: u32) -> RetentionFit {
+        let build = self.flow_cal_build();
+        let control = self.flow_cal.state.control(serial);
+        // A hands-off machine pours every profile at what the register holds.
+        let register = control
+            .and_then(|c| c.last_verified_raw)
+            .or(self.flow_cal.readback);
+        let c_now = |id: &str| -> Option<f32> {
+            let control = control?;
+            let raw = if control.managed() {
+                let beverage = self.flow_cal_beverage(serial, id)?;
+                write_raw(
+                    control.value_for(Some(ActiveProfile { id, beverage }), true)?,
+                    build,
+                )
+            } else {
+                register?
+            };
+            Some(from_milli(raw))
+        };
+        fit_retention(&retention_samples(self.flow_cal.state.rows(serial), c_now))
+    }
+
+    /// The model a shot starting now takes, and the weighed shots behind it
+    /// when it is a learned one.
+    pub(crate) fn retention_in_use(&self) -> (RetentionModel, Option<u32>) {
+        let Some(serial) = self.flow_cal_serial() else {
+            return (DECENZA_RETENTION, None);
+        };
+        if self
+            .flow_cal
+            .state
+            .control(serial)
+            .is_some_and(|c| c.retention_defaults)
+        {
+            return (DECENZA_RETENTION, None);
+        }
+        let fit = self.retention_fit_for(serial);
+        if fit.adopted {
+            (fit.model(), Some(fit.shots))
+        } else {
+            (DECENZA_RETENTION, None)
+        }
+    }
+
+    /// The "Weight estimate model" row for the connected DE1.
+    #[must_use]
+    pub fn retention_view(&self) -> RetentionView {
+        let machine = match self.flow_cal_machine() {
+            _ if self.read_only => FlowCalMachine::Remote,
+            Ok(_) if !self.flow_cal.ledger_ok => FlowCalMachine::NoLedger,
+            Ok(_) => FlowCalMachine::Ready,
+            Err(m) => m,
+        };
+        let serial = self.flow_cal_serial();
+        let use_defaults = serial
+            .and_then(|s| self.flow_cal.state.control(s))
+            .is_some_and(|c| c.retention_defaults);
+        let fit = serial.map_or(
+            RetentionFit {
+                base_g: DECENZA_RETENTION.base_g,
+                shots: 0,
+                mae_fit: None,
+                mae_default: None,
+                adopted: false,
+            },
+            |s| self.retention_fit_for(s),
+        );
+        let (model, _) = self.retention_in_use();
+        let row = if machine == FlowCalMachine::Remote {
+            "Change on the hub.".to_owned()
+        } else if use_defaults {
+            "Using standard values: the puck and group hold 0.95 g per g of dose + 6 g.".to_owned()
+        } else if fit.adopted {
+            format!(
+                "Learned from {} weighed shots: the puck and group hold 0.95 g per g of dose + {:.1} g.",
+                fit.shots, model.base_g
+            )
+        } else if (fit.shots as usize) < de1_domain::retention_fit::MIN_RETENTION_SHOTS {
+            "Using standard values. Weigh 8 or more shots with a scale to learn this machine's."
+                .to_owned()
+        } else {
+            "Standard values are still more accurate on your shots.".to_owned()
+        };
+        RetentionView {
+            machine,
+            use_defaults,
+            fit,
+            base_in_use_g: model.base_g,
+            row,
+            button: if use_defaults {
+                "Learn again"
+            } else {
+                "Use defaults"
+            }
+            .to_owned(),
+            button_enabled: serial.is_some(),
+        }
+    }
+
+    /// [`retention_view`](Self::retention_view) as JSON.
+    #[must_use]
+    pub fn retention_view_json(&self) -> String {
+        serde_json::to_string(&self.retention_view()).unwrap_or_else(|_| "{}".to_owned())
+    }
+
+    fn retention_set_defaults(&mut self, on: bool) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        let Some(serial) = self.flow_cal_serial() else {
+            return out;
+        };
+        let control = self.flow_cal.state.control_mut(serial);
+        if control.retention_defaults != on {
+            control.retention_defaults = on;
+            out.events.push(Event::FlowCalibrationChanged);
+        }
+        out
+    }
+
+    /// "Use defaults": the estimate takes Decenza's retention and the refit
+    /// stops until [`retention_learn_again`](Self::retention_learn_again).
+    /// Nothing on a remote, an unidentified machine or with no ledger.
+    pub fn retention_use_defaults(&mut self) -> CoreOutput {
+        self.retention_set_defaults(true)
+    }
+
+    /// "Learn again" (and Undo of "Use defaults"): the refit runs again.
+    pub fn retention_learn_again(&mut self) -> CoreOutput {
+        self.retention_set_defaults(false)
+    }
+}

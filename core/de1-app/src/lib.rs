@@ -50,6 +50,7 @@ mod packet_sync_tests;
 mod profile_sync;
 #[cfg(test)]
 mod request_gate_tests;
+mod retention;
 mod scale_buttons;
 #[cfg(test)]
 mod scale_dose_tests;
@@ -106,6 +107,7 @@ pub use machine_requests::{
 pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
+pub use retention::RetentionView;
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
     FLOW_ENTRY_TIMEOUT, StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal,
@@ -120,9 +122,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use de1_domain::connect_sweep::MAX_TANK_TEMP_C;
-use de1_domain::flow_weight::{
-    DECENZA_RETENTION, FlowWeightEstimator, counts_toward_cup, estimates_cup_weight,
-};
+use de1_domain::flow_weight::{FlowWeightEstimator, counts_toward_cup, estimates_cup_weight};
 use de1_domain::saw_learning::{SawLearningModel, SawModelLoad};
 use de1_domain::scale_trust::{
     ScaleLink, WeightAuthority, prospective_authority, weight_authority,
@@ -775,6 +775,9 @@ pub struct CremaCore {
     /// shots and for a shot with no dose. Shown and recorded only while no
     /// scale speaks for the cup, always marked as an estimate.
     flow_weight: Option<FlowWeightEstimator>,
+    /// The weighed shots behind the learned retention the running shot's
+    /// estimate took (#675), `None` with the default.
+    flow_weight_model_shots: Option<u32>,
     /// The flow-estimate leg stood in this shot (see
     /// `StopIntent::flow_estimate_latched`). Cleared on `ShotStarted`.
     flow_leg_latched: bool,
@@ -1360,6 +1363,7 @@ impl CremaCore {
             volume_stop_with_scale: false,
             flow_estimate_stop: false,
             flow_weight: None,
+            flow_weight_model_shots: None,
             flow_leg_latched: false,
             max_shot_duration: None,
             auto_stop: None,
@@ -6736,6 +6740,10 @@ impl CremaCore {
                 .unwrap_or_else(|| self.shot_selections.clone()),
             grinder_observed: self.shot_grinder_observed.take(),
             flow_multiplier,
+            estimate_model_shots: self
+                .flow_weight_model_shots
+                .take()
+                .filter(|_| estimated_weight.is_some()),
         });
         self.pending_grind_ended_at = self.shot_grind_ended_at.take();
         // Drip learning (Decenza SAW learning): the measured sample is (final
@@ -6896,9 +6904,13 @@ impl CremaCore {
                 // poor at the low resistance of a pour-over, cleaning or
                 // calibration profile.
                 self.flow_leg_latched = false;
+                // The machine's learned retention when adopted (#675), else
+                // Decenza's; never less retention than Decenza's.
+                let (retention, model_shots) = self.retention_in_use();
                 self.flow_weight = estimates_cup_weight(self.active_beverage_type)
-                    .then(|| FlowWeightEstimator::new(self.shot_dose_g(), DECENZA_RETENTION))
+                    .then(|| FlowWeightEstimator::new(self.shot_dose_g(), retention))
                     .flatten();
+                self.flow_weight_model_shots = model_shots.filter(|_| self.flow_weight.is_some());
                 // Wipe the previous shot's running peaks so this one starts
                 // from a clean slate. (`Completed` already drains, but the
                 // explicit reset keeps the invariant independent of call
