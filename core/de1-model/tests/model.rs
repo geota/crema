@@ -1015,10 +1015,6 @@ const KNOWN_FAILURES: &[(Invariant, &str)] = &[
     // few milliseconds and reads as a flow far past the pour's.
     (Invariant::I13, "short stall, backlog @ any"),
     (Invariant::I13, "* @ burst"),
-    // Early. The tare is lost, and what the scale read before it counts as
-    // coffee; or it lands seconds late, mid-flow.
-    (Invariant::I13, "lost tare @ any"),
-    (Invariant::I13, "slow tare @ any"),
     // Early, rarely: a touch, and the DE1's link down over the start of
     // that shot or the next one, whose estimate then counts from the touched
     // shot's weight (`model.proptest-regressions`).
@@ -1031,12 +1027,15 @@ const KNOWN_FAILURES: &[(Invariant, &str)] = &[
     (Invariant::I13Late, "garbage packet @ any"),
     (Invariant::I13Late, "late cup @ any"),
     (Invariant::I13Late, "reconnect @ any"),
+    // A tare that lands seconds into the flow after the scale already read
+    // 0, so its wait ended at once: the drop is a disturbance before the
+    // gate (`model.proptest-regressions`).
     (Invariant::I13Late, "slow tare @ any"),
     (Invariant::I13Late, "touch mid-pour @ any"),
     (Invariant::I13Late, "touch through the tare @ any"),
-    // Late, on I22's honest session: a tare landing seconds into the flow;
-    // and a 2 Hz scale lost for good after the gate, where the estimate
-    // doesn't take over (`model.proptest-regressions`).
+    // Late, on I22's honest session: the slow tare above; and a 2 Hz scale
+    // lost for good after the gate, where the estimate doesn't take over
+    // (`model.proptest-regressions`).
     (Invariant::I22, "slow tare @ any"),
     (Invariant::I22, "stall for good @ any"),
 ];
