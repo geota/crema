@@ -2520,11 +2520,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Visualizer, or on its way there, leaves a tombstone so a pull doesn't bring
      * its remote copy back (web parity); [alsoOnVisualizer] deletes that copy too,
      * retried on each sync until it lands. A shot never uploaded just goes.
+     * The returned job completes once the local delete is on disk (null: no
+     * such shot).
      */
-    fun deleteShot(id: String, alsoOnVisualizer: Boolean = false) {
-        val shot = library.findShot(id) ?: return
-        library.deleteShot(id)
+    fun deleteShot(id: String, alsoOnVisualizer: Boolean = false): kotlinx.coroutines.Job? {
+        val shot = library.findShot(id) ?: return null
+        val written = library.deleteShot(id)
         visualizer.tombstoneDeleted(shot, deleteRemote = alsoOnVisualizer)
+        return written
     }
 
     /** Every history row, newest first: the store's (#310 A3b). Over every row: read it off the main thread. */

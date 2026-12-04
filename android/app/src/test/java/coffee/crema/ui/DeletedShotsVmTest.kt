@@ -73,14 +73,21 @@ class DeletedShotsVmTest {
 
     private fun ledgerFile() = File(VmHarness.app().filesDir, DeletedShotStore.FILE_NAME)
 
+    /** Delete [id] and wait for the delete to reach the disk: the ledger and the row. */
+    private fun deleteWritten(vm: MainViewModel, id: String) {
+        val written = checkNotNull(vm.deleteShot(id)) { "no shot $id" }
+        VmHarness.onMain("the delete of $id written") { written.join() }
+    }
+
     @Test
     fun `a deleted imported shot stays deleted on a re-import, across a restart`() {
         val vm = vmWith()
         import(vm)
         assertEquals(2, shots(vm).size)
         val gone = shots(vm).first()
-        vm.deleteShot(gone.id)
-        VmHarness.idleUntil("the ledger written") { ledgerFile().exists() }
+        deleteWritten(vm, gone.id)
+        assertTrue(ledgerFile().exists())
+        assertFalse(gone.id in VmHarness.truthIds(vm), "the row is off the disk too")
         assertEquals(1, shots(vm).size)
 
         import(vm)
@@ -88,11 +95,12 @@ class DeletedShotsVmTest {
         assertFalse(shots(vm).any { it.completedAtMs == gone.completedAtMs })
 
         // The ledger is on disk: a fresh start still keeps it out, through the
-        // import's wait for the ledger's load.
+        // import's wait for the ledger's load. The next build waits for every
+        // coroutine the ended ViewModel left (VmHarness.settleEnded).
         store.clear()
-        VmHarness.idle()
         val kept = shots(vm).single()
         val again = vmWith(listOf(StoredShot(id = kept.id, completedAtMs = kept.completedAtMs, durationMs = kept.durationMs, bean = kept.bean)))
+        assertEquals(1, shots(again).size, "the deleted shot didn't come back with the history")
         import(again)
         assertEquals(1, shots(again).size)
     }
@@ -101,8 +109,7 @@ class DeletedShotsVmTest {
     fun `Erase all clears the ledger, and a re-import lands the brew again`() {
         val vm = vmWith()
         import(vm)
-        vm.deleteShot(shots(vm).first().id)
-        VmHarness.idleUntil("the ledger written") { ledgerFile().exists() }
+        deleteWritten(vm, shots(vm).first().id)
         vm.eraseAll()
         VmHarness.idleUntil("the ledger erased") { !ledgerFile().exists() && shots(vm).isEmpty() }
         import(vm)
@@ -115,11 +122,44 @@ class DeletedShotsVmTest {
         import(vm)
         val (a, b) = shots(vm)
         // Two deletes back to back: each key is on the ledger at once, with no save in between.
-        vm.deleteShot(a.id)
-        vm.deleteShot(b.id)
+        val first = checkNotNull(vm.deleteShot(a.id))
+        val second = checkNotNull(vm.deleteShot(b.id))
         assertTrue(shots(vm).isEmpty())
         import(vm)
         assertTrue(shots(vm).isEmpty(), "neither comes back, saved or not")
-        VmHarness.idleUntil("the ledger written") { ledgerFile().exists() && ledgerFile().readText().count { it == '{' } == 2 }
+        VmHarness.onMain("both deletes written") { first.join(); second.join() }
+        assertEquals(2, ledgerFile().readText().count { it == '{' })
+    }
+
+    /**
+     * #754: the user deletes a shot and leaves before its delete reaches the
+     * disk. The ViewModel ends with the row gone from memory and still on
+     * disk; the delete still lands, so the next start doesn't bring it back.
+     */
+    @Test
+    fun `a delete reaches the disk though the ViewModel ends before it`() {
+        val vm = vmWith()
+        import(vm)
+        VmHarness.idleUntil("the import written") { VmHarness.truthIds(vm).size == 2 }
+        val gone = shots(vm).first()
+        // Hold the delete, suspended, between the history save and the row's
+        // delete: where a slow save leaves it when the user leaves.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        VmHarness.library(vm).deleteSavedForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        val written = checkNotNull(vm.deleteShot(gone.id))
+        VmHarness.idleUntil("the delete held") { held.isCompleted }
+        // The app leaves: the ViewModel's scope ends, then the delete goes on.
+        store.clear()
+        release.complete(Unit)
+        VmHarness.onMain("the delete written") { written.join() }
+        assertFalse(gone.id in VmHarness.truthIds(vm), "the row is off the disk")
+        val again = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(again)
+        assertFalse(shots(again).any { it.id == gone.id }, "the deleted shot stays deleted")
+        assertEquals(1, shots(again).size)
     }
 }
