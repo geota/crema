@@ -36,7 +36,7 @@ class BagDebitVmTest {
 
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun bag(id: String, remaining: Float, size: Float, rating: Int = 0) =
         newBean(id, null, null, null, 0L).copy(id = id, remaining = remaining, bagSize = size, rating = rating.toUByte())

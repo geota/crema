@@ -43,8 +43,7 @@ class RestoreAndRecoveryKeepEditsVmTest {
     }
 
     @After fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun vm(): MainViewModel = VmHarness.build(store).also { current = it; VmHarness.idle(); VmHarness.awaitStartupLoaded(it) }

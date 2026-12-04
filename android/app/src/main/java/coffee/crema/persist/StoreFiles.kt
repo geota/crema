@@ -191,7 +191,10 @@ object SaveFloor {
         if (SafeFile.savesOpen(target)) return true
         if (throwOnRefusal) {
             val built = owners.joinToString(", ").takeIf { it.isNotEmpty() }?.let { "; the last ViewModels were built by $it (newest last)" }.orEmpty()
-            throw AssertionError("saved ${target.name} before it loaded$built")
+            // The path names the test whose files these are (Robolectric gives
+            // each test its own data dir), so a save that outlived its test
+            // says which test left it (#709).
+            throw AssertionError("saved ${target.name} before it loaded (${target.path})$built")
         }
         if (noticed.add(target.path)) {
             persistLog("refused a save to ${target.name}: it hasn't loaded")

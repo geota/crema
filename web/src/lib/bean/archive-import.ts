@@ -48,6 +48,7 @@ import { prepareImportedShot, type CoreImportedShot } from './imported-shot';
 import type { StoredShot } from '#lib/history/index.js';
 import { everyId, getHistoryReads, rowsNamed, type HistoryReads } from '#lib/history/reads.svelte.js';
 import { mergeBeanImport } from './import-merge';
+import { deletedShots } from '#lib/history/deleted-shots.js';
 
 /** An import refused whole: nothing of it is applied. */
 export class ArchiveRefused extends Error {
@@ -294,13 +295,17 @@ export function planArchiveApply(
 }
 
 /**
- * Every shot row's dedupe key, deleted ones too: deleting a shot keeps its
- * row as a tombstone, and a re-import must not bring it back. Every id (the
+ * Every shot row's dedupe key, tombstones included, and every deleted shot's
+ * (#723): a shot removed outright, or whose tombstone has gone, is on the
+ * deleted-shots ledger, and a re-import must not bring it back. Every id (the
  * sync projection, tombstones included), then those rows, from one state (W3).
  */
 export async function historyShotKeys(reads: Pick<HistoryReads, 'answer'> = getHistoryReads()): Promise<ShotKeyRow[]> {
 	const rows = await reads.answer(rowsNamed(await reads.answer(everyId())));
-	return rows.map((s) => ({ completedAt: s.completedAt, beanName: s.bean?.name ?? null }));
+	return [
+		...rows.map((s) => ({ completedAt: s.completedAt, beanName: s.bean?.name ?? null })),
+		...deletedShots().map((d) => ({ completedAt: d.completedAt, beanName: d.beanName }))
+	];
 }
 
 /** Where an import lands: the shell's stores, read and written at commit time. */

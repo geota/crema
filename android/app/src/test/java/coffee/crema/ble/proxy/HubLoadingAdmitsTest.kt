@@ -38,8 +38,7 @@ class HubLoadingAdmitsTest {
     @After
     fun tearDown() {
         remoteScope.cancel()
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     @Test

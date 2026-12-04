@@ -31,8 +31,7 @@ class VmSavesDrainTest {
 
     @After fun tearDown() {
         SafeFile.beforeRename = {}
-        stores.forEach { it.clear() }
-        VmHarness.idle()
+        stores.forEach { VmHarness.end(it) }
     }
 
     @Test

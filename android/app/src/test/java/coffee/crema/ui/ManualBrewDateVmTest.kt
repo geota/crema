@@ -38,8 +38,7 @@ class ManualBrewDateVmTest {
     private val hour = 3_600_000L
 
     @After fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun vm(): MainViewModel = VmHarness.build(store).also {

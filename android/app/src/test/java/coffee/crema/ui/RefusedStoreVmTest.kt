@@ -54,8 +54,7 @@ class RefusedStoreVmTest {
         shots.setReadable(true)
         HistoryStore.holdOpen = null
         MainViewModel.holdStoreReload = null
-        stores.forEach { it.clear() }
-        VmHarness.idle()
+        stores.forEach { VmHarness.end(it) }
         SafeFile.resetForTest()
         Stores.resetForTest()
     }

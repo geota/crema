@@ -25,8 +25,7 @@ class ProfileEditMergeVmTest {
     private val store = ViewModelStore()
 
     @After fun clear() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun vm(): MainViewModel = VmHarness.build(store).also {

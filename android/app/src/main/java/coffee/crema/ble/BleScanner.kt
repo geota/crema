@@ -36,6 +36,8 @@ class BleScanner(
     private val transport: BleTransport,
     /** Called with human-readable status transitions for the UI log. */
     private val onStatus: (String) -> Unit,
+    /** Where the scans' coroutines run (a test passes a test dispatcher, #709). */
+    context: kotlin.coroutines.CoroutineContext = kotlin.coroutines.EmptyCoroutineContext,
 ) {
     /** A single registered discovery request and the job collecting its scan. */
     private class Want(
@@ -44,7 +46,7 @@ class BleScanner(
     )
 
     /** The scanner's own coroutine scope; cancelled per-want on match/cancel. */
-    private val scope = CoroutineScope(SupervisorJob())
+    private val scope = CoroutineScope(SupervisorJob() + context)
 
     /** Outstanding wants, keyed by label. Guarded by `this`. */
     private val wants = LinkedHashMap<String, Want>()

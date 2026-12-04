@@ -39,8 +39,7 @@ class StandaloneSettingsTest {
     @After
     fun tearDown() {
         scope.cancel()
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     private fun build(role: String): MainViewModel {

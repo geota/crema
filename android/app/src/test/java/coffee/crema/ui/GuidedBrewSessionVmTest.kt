@@ -29,7 +29,7 @@ import kotlin.test.assertTrue
 class GuidedBrewSessionVmTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private val recipe = BrewRecipe(
         id = coffee.crema.core.newRecipeId(),

@@ -18,6 +18,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+	recordDeletedShotsJson,
 	autoBackupDueJson,
 	backupReminderDueJson,
 	archivePhotoBindsJson,
@@ -63,7 +64,8 @@ const DISPATCH: Readonly<Record<string, Bridge>> = {
 	auto_backup_due: autoBackupDueJson,
 	bag_prompt_shows: bagPromptShowsJson,
 	profile_library_view: profileLibraryViewJson,
-	rank_for_picker: rankForPickerJson
+	rank_for_picker: rankForPickerJson,
+	record_deleted_shots: recordDeletedShotsJson
 };
 
 /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */

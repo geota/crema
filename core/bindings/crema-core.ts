@@ -3824,6 +3824,27 @@ export interface DecentMachine {
 }
 
 /**
+ * One deleted shot, as the ledger keeps it. Its first two fields are a shot
+ * key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+ */
+export interface DeletedShot {
+	/** When the shot completed, Unix ms, down to the whole second. */
+	completedAt: number;
+	/** Its bag's name, trimmed and lowercased; empty for a shot with no bag. */
+	beanName: string;
+	/** When it was deleted, Unix ms. */
+	deletedAt: number;
+}
+
+/** A shot being deleted, as the shell has it. */
+export interface DeletingShot {
+	/** When it completed, Unix ms. */
+	completedAt: number;
+	/** Its bag's name, as stored; `None` for a shot with no bag. */
+	beanName?: string;
+}
+
+/**
  * Structured detector outputs — the typed values behind the prose lines,
  * mirroring Decenza's `DetectorResults` (`shotanalysis.h:479-600`).
  * `*_checked == false` means the detector was suppressed (pour-truncated
@@ -6384,6 +6405,16 @@ export interface RecipeSummary {
 	/** [`BrewRecipe::estimated_duration`]; `None` = show no time. */
 	estimated?: RecipeTimeEstimate;
 	stepCount: number;
+}
+
+/** [`record_deleted_shots`]' input. Every field is required. */
+export interface RecordDeletedInput {
+	/** The ledger as it stands. */
+	ledger: DeletedShot[];
+	/** The shots just deleted. */
+	deleted: DeletingShot[];
+	/** Now, Unix ms: the entries' `deletedAt`. */
+	nowMs: number;
 }
 
 /** What [`edited_remaining`] reads: the bag editor's size and remaining. */

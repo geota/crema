@@ -24,7 +24,7 @@ import kotlin.test.assertTrue
 class StartShotShellTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun build(): Pair<MainViewModel, CremaBridge> {
         val vm = VmHarness.build(store)

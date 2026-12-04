@@ -23,7 +23,7 @@ import kotlin.test.assertEquals
 class ScaleBatteryWarnLaneTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun warnings(vm: MainViewModel) = vm.ui.value.userMessages.count { it.startsWith("Scale battery low") }
 

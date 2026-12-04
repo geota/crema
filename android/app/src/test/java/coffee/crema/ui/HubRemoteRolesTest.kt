@@ -48,8 +48,7 @@ class HubRemoteRolesTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         hubScope.cancel()
         hubEndpoint?.kill()
     }

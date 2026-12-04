@@ -56,6 +56,7 @@ fn dispatch(func: &str) -> Option<Bridge> {
         "dial_in_from_shot" => de1_domain::dial_in_from_shot_json,
         "can_push_shots" => de1_domain::can_push_shots_json,
         "can_delete_remote" => de1_domain::can_delete_remote_json,
+        "record_deleted_shots" => de1_domain::record_deleted_shots_json,
         "backup_reminder_due" => de1_domain::backup_reminder_due_json,
         "auto_backup_due" => de1_domain::auto_backup_due_json,
         "profile_library_view" => de1_domain::profile_library_view_json,

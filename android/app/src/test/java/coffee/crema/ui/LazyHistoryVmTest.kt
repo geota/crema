@@ -50,8 +50,7 @@ class LazyHistoryVmTest {
     }
 
     @After fun tearDown() {
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     /** Rows of every shape, planted as a previous launch left them; none pinned, so the order is by date.

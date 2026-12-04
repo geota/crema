@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
 class WakeAtVmTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     private fun deliver(vm: MainViewModel, json: String) = VmHarness.applyCoreOutput(vm, json)
 

@@ -9,6 +9,7 @@ import coffee.crema.core.autoBackupDueJson
 import coffee.crema.core.backupReminderDueJson
 import coffee.crema.core.bagPromptShowsJson
 import coffee.crema.core.dialInFromShotJson
+import coffee.crema.core.recordDeletedShotsJson
 import coffee.crema.core.archivePhotoBindsJson
 import coffee.crema.core.archiveReadPlanJson
 import coffee.crema.core.bcArchiveImportJson
@@ -50,6 +51,7 @@ val ConformanceDispatch: Map<String, (String) -> String> = mapOf(
     "can_push_shots" to ::canPushShotsJson,
     "can_delete_remote" to ::canDeleteRemoteJson,
     "dial_in_from_shot" to ::dialInFromShotJson,
+    "record_deleted_shots" to ::recordDeletedShotsJson,
     "backup_reminder_due" to ::backupReminderDueJson,
     "auto_backup_due" to ::autoBackupDueJson,
     "dial_in_from_shot" to ::dialInFromShotJson,
