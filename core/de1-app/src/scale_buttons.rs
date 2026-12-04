@@ -572,7 +572,7 @@ impl CremaCore {
 #[cfg(test)]
 mod tests {
     use de1_domain::{
-        BrewDefaults, BrewOverrides, ConnectSweepSettings, CremaProfile, ShotCaptureContext,
+        BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, ShotCaptureContext,
         blank_profile,
     };
     use de1_protocol::requested_state;
@@ -692,7 +692,7 @@ mod tests {
         let mut core = core();
         let _ = core.set_desired_profile(
             Some(&profile(36.0)),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_000),
         );
         // The upload waits out the dial's settle.
@@ -858,7 +858,7 @@ mod tests {
         );
         let _ = core.set_desired_profile(
             Some(&profile(36.0)),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_000),
         );
         let _ = core.on_tick(1_600);

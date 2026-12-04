@@ -116,7 +116,7 @@ fn pull(core: &mut CremaCore, t0: u64, how: Pull) -> (serde_json::Value, u64) {
     // The DE1 holds the profile (the core pushed it on this link).
     core.shot_as_run = Some(AsRunShot {
         profile,
-        qc: BrewOverrides::default(),
+        qc: CupChanges::default(),
     });
     let start = t0 + 200;
     let mut g = 0.0_f32;
@@ -353,7 +353,7 @@ fn a_mirror_copy_is_not_fully_recorded_and_a_replay_adds_no_row() {
         core.on_notification(Source::De1State, &[4, 5], 1_100);
         core.shot_as_run = Some(AsRunShot {
             profile,
-            qc: BrewOverrides::default(),
+            qc: CupChanges::default(),
         });
         let mut g = 0.0;
         for t in (1_200..26_200).step_by(100) {

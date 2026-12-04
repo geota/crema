@@ -797,7 +797,7 @@ mod tests {
         let profile = blank_profile(&BrewDefaults::default());
         let out = core.set_desired_profile_settled(
             Some(&profile),
-            &de1_domain::BrewOverrides::default(),
+            &de1_domain::CupChanges::default(),
             Duration::from_millis(1_300),
         );
         assert!(!core.profile_upload_in_progress(), "{:?}", out.events);
@@ -907,22 +907,22 @@ mod tests {
     /// header must not chase a machine entering Steam (F7.5).
     #[test]
     fn releasing_a_flow_request_starts_no_upload_with_it() {
-        use de1_domain::{BrewOverrides, ConnectSweepSettings};
+        use de1_domain::{ConnectSweepSettings, CupChanges};
         let mut core = CremaCore::new_app_start(1);
         let _ = core.on_notification(Source::De1State, &IDLE, 1_000);
         let _ = core.connect_sweep(&ConnectSweepSettings::default(), 1_000);
         let p = blank_profile(&BrewDefaults::default());
         let upload = core.set_desired_profile_settled(
             Some(&p),
-            &BrewOverrides::default(),
+            &CupChanges::default(),
             Duration::from_millis(1_100),
         );
         assert!(core.profile_upload_in_progress());
         let _ = core.request_machine_state(MachineState::Steam); // held
         // The dial moves: a new desired profile, waiting for the upload.
-        let dialled = BrewOverrides {
+        let dialled = CupChanges {
             brew_temp: Some(p.segments[0].temp + 1.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         };
         let _ = core.set_desired_profile_settled(Some(&p), &dialled, Duration::from_millis(1_200));
         let done = complete(&mut core, &upload, 1_300);

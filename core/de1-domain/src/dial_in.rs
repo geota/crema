@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::brew_selection::BrewPickLockInput;
-use crate::effective_profile::BrewOverrides;
+use crate::effective_profile::CupChanges;
 use crate::load_verdict::profile_load_verdict;
 
 /// The fields of a stored shot the plan reads. Each is `None` when the shot
@@ -122,7 +122,7 @@ pub struct DialInPlan {
     /// Brew's grind, as text.
     pub grind: Option<String>,
     /// The next-shot overrides, each only when the shot recorded it.
-    pub overrides: BrewOverrides,
+    pub overrides: CupChanges,
     /// What it left alone, one sentence each.
     pub notices: Vec<String>,
     /// The one message to show: the headline and the notices.
@@ -200,7 +200,7 @@ pub fn dial_in_from_shot(shot: &DialInShot, live: &DialInContext) -> DialInPlan 
         .map(str::trim)
         .filter(|g| !g.is_empty())
         .map(str::to_owned);
-    let overrides = BrewOverrides {
+    let overrides = CupChanges {
         ratio: None,
         dose: shot.dose.filter(|v| v.is_finite() && *v > 0.0),
         yield_g: shot.yield_target.filter(|v| v.is_finite() && *v > 0.0),
@@ -341,9 +341,9 @@ mod tests {
         let plan = dial_in_from_shot(&shot, &live());
         assert_eq!(
             plan.overrides,
-            BrewOverrides {
+            CupChanges {
                 preinf: Some(0.0),
-                ..BrewOverrides::default()
+                ..CupChanges::default()
             }
         );
         assert_eq!(plan.grind, None);

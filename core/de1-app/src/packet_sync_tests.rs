@@ -402,7 +402,7 @@ fn packet_deferred_in_flow_and_unknown_states() {
                 brew_temp_c: 90.0,
                 ..de1_domain::BrewDefaults::default()
             })),
-            &de1_domain::BrewOverrides::default(),
+            &de1_domain::CupChanges::default(),
             std::time::Duration::from_millis(400),
         ));
         for out in &outs {

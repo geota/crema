@@ -920,6 +920,21 @@ pub enum Event {
     /// [`CremaCore::warmup_model_json`](crate::CremaCore::warmup_model_json)
     /// (device-local, never in a backup).
     WarmupModelChanged,
+    /// This cup changed (#659): a value was set or cleared, a reading came,
+    /// the cup ended or an Undo restored it. The shell saves
+    /// [`CremaCore::cup_json`](crate::CremaCore::cup_json) (persisted until
+    /// the cup ends) and reads the next cup again.
+    CupChanged,
+    /// This cup's one-off changes ended (#659, settings-layering §2.4): a
+    /// kept shot, Save, Reset or a profile change. `ended` is what cleared,
+    /// for the reset line, Save and
+    /// [`CremaCore::undo_cup_end`](crate::CremaCore::undo_cup_end).
+    CupEnded {
+        /// Why it ended.
+        reason: de1_domain::CupEndReason,
+        /// The changes it cleared.
+        ended: de1_domain::CupChanges,
+    },
     /// The resolved hot-water target changed (the dose, the target yield a
     /// ratio applies to, or whether a scale is operational). The shells
     /// render the hot-water readout, chips and mode card from it; its wire

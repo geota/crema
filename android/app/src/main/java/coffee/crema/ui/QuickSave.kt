@@ -1,6 +1,6 @@
 package coffee.crema.ui
 
-import coffee.crema.core.BrewOverrides
+import coffee.crema.core.CupChanges
 import coffee.crema.core.QuickSaveInput
 import coffee.crema.core.QuickSavePlan
 import coffee.crema.core.QuickSaveProfile
@@ -67,8 +67,8 @@ internal fun MainUiState.quickSaveInput(): QuickSaveInput {
         // The override is stored normalized: a dial back at the profile's own
         // value is dropped, and nothing left is no override.
         recipeOverrides = brewParams?.let {
-            BrewOverrides(dose = it.dose.toFloat(), yield = it.yieldOut.toFloat(), brewTemp = it.brewTemp.toFloat(), preinf = it.preinf?.toFloat())
-        } ?: BrewOverrides(),
+            CupChanges(dose = it.dose.toFloat(), yield = it.yieldOut.toFloat(), brewTemp = it.brewTemp.toFloat(), preinf = it.preinf?.toFloat())
+        } ?: CupChanges(),
         // Whether a copy may be made active (#611): the core decides.
         lock = brewPickLockInput(),
     )

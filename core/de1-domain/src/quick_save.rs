@@ -33,7 +33,7 @@ use typeshare::typeshare;
 use crate::bag_grind::{BagGrind, saved_grind};
 use crate::bean::Bean;
 use crate::brew_selection::BrewPickLockInput;
-use crate::effective_profile::BrewOverrides;
+use crate::effective_profile::CupChanges;
 use crate::grind_value::{BrewGrindInput, brew_grind_view};
 use crate::grinder::Grinder;
 use crate::load_verdict::{SaveLoadInput, SaveOrigin, save_load_plan};
@@ -80,9 +80,9 @@ pub struct QuickSaveInput {
     /// The active profile, if any.
     pub profile: Option<QuickSaveProfile>,
     /// The Quick Controls override as stored, normalized by the core's
-    /// lifecycle rule (`normalize_brew_overrides`): a dial back at the
+    /// lifecycle rule (`normalize_cup_changes`): a dial back at the
     /// profile's own value is no override, so an empty one is no change.
-    pub recipe_overrides: BrewOverrides,
+    pub recipe_overrides: CupChanges,
     /// What runs now (a shot, a guided brew here): whether a copy may be made
     /// active. Required in the shells' types.
     pub lock: BrewPickLockInput,
@@ -418,17 +418,17 @@ mod tests {
         })
     }
 
-    fn dialled() -> BrewOverrides {
-        BrewOverrides {
+    fn dialled() -> CupChanges {
+        CupChanges {
             dose: Some(19.0),
-            ..BrewOverrides::default()
+            ..CupChanges::default()
         }
     }
 
     fn input(
         brew_grind: Option<&str>,
         profile: Option<QuickSaveProfile>,
-        qc: BrewOverrides,
+        qc: CupChanges,
     ) -> QuickSaveInput {
         QuickSaveInput {
             bag: Some(bag(vec![row("grinder:ek", "8")])),
@@ -491,7 +491,7 @@ mod tests {
         let p = quick_save_plan(&input(
             Some("9"),
             profile(QuickSaveProfileKind::Builtin),
-            BrewOverrides::default(),
+            CupChanges::default(),
         ));
         assert_eq!(p.grind.as_deref(), Some("9"));
         assert!(p.enabled && p.includes_grind);
@@ -502,7 +502,7 @@ mod tests {
             (Some("bean:1"), Some("EK43"))
         );
         // The same grind as saved (as numbers) is no change.
-        let same = quick_save_plan(&input(Some("8.0"), None, BrewOverrides::default()));
+        let same = quick_save_plan(&input(Some("8.0"), None, CupChanges::default()));
         assert_eq!(same.grind, None);
         assert!(!same.enabled, "nothing changed: Save is off");
     }
@@ -543,7 +543,7 @@ mod tests {
             quick_save_plan(&input(None, profile(QuickSaveProfileKind::None), dialled()));
         assert!(!none_kind.enabled, "a profile of kind None is no profile");
         // No bag: no grind to save.
-        let mut no_bag = input(Some("9"), None, BrewOverrides::default());
+        let mut no_bag = input(Some("9"), None, CupChanges::default());
         no_bag.bag = None;
         assert!(!quick_save_plan(&no_bag).enabled);
     }

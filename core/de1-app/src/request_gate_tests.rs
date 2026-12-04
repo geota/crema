@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{BrewDefaults, BrewOverrides, ConnectSweepSettings, CremaProfile, blank_profile};
+use de1_domain::{BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, blank_profile};
 use de1_protocol::{MachineState, requested_state};
 
 use crate::machine_requests::Initiator;
@@ -251,7 +251,7 @@ fn ack(core: &mut CremaCore, writes: &CoreOutput, at_ms: u64) {
 /// needs no upload.
 fn holding(p: &CremaProfile) -> CremaCore {
     let mut core = connected();
-    let r = core.start_shot(p, &BrewOverrides::default(), Duration::from_millis(2_000));
+    let r = core.start_shot(p, &CupChanges::default(), Duration::from_millis(2_000));
     ack(&mut core, &r.output, 2_100);
     core.on_tick(3_000);
     report(&mut core, POURING, 4_000);
@@ -277,7 +277,7 @@ fn a_start_tapped_over_hot_water_bounces_it() {
     let p = profile(36.0);
     let mut core = holding(&p);
     report(&mut core, HOT_WATER, 10_000);
-    let r = core.start_shot(&p, &BrewOverrides::default(), Duration::from_millis(11_000));
+    let r = core.start_shot(&p, &CupChanges::default(), Duration::from_millis(11_000));
     assert!(r.accepted);
     assert_eq!(
         plain_writes(&r.output),
@@ -290,7 +290,7 @@ fn a_start_tapped_over_hot_water_bounces_it() {
 fn a_flow_begun_after_the_tap_ends_the_start() {
     let p = profile(36.0);
     let mut core = connected();
-    let r = core.start_shot(&p, &BrewOverrides::default(), Duration::from_millis(2_000));
+    let r = core.start_shot(&p, &CupChanges::default(), Duration::from_millis(2_000));
     assert!(r.accepted, "syncing");
     let out = report(&mut core, STEAM, 2_050);
     assert_eq!(
@@ -312,7 +312,7 @@ fn the_flow_at_the_tap_lapses_once_the_machine_leaves_it() {
     let p = profile(36.0);
     let mut core = connected();
     report(&mut core, HOT_WATER, 1_500);
-    let r = core.start_shot(&p, &BrewOverrides::default(), Duration::from_millis(2_000));
+    let r = core.start_shot(&p, &CupChanges::default(), Duration::from_millis(2_000));
     assert!(r.accepted, "syncing: the upload waits for the pour");
     report(&mut core, IDLE, 2_500);
     let out = report(&mut core, HOT_WATER, 2_600);

@@ -352,7 +352,7 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         let loaded: crate::CremaProfile = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded, p);
-        let effective = crate::effective_crema_profile(&loaded, &crate::BrewOverrides::default());
+        let effective = crate::effective_crema_profile(&loaded, &crate::CupChanges::default());
         assert_eq!(effective, p);
         let e = profile_editor_bounds();
         assert!(!e.yield_g.contains(p.yield_out) && !e.tank_temp_c.contains(p.tank_temperature_c));

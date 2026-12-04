@@ -12,7 +12,7 @@ import {
 	effectiveCremaProfile,
 	getProfileStore,
 	newProfileId,
-	normalizeBrewOverrides,
+	normalizeCupChanges,
 	type CremaProfile
 } from '#lib/profiles/index.js';
 import { quickSavePlan, QuickSaveUndoOutcome, runQuickSave, undoQuickSave, type QuickSaveDeps } from './quick-save';
@@ -50,7 +50,7 @@ function custom(): CremaProfile {
 
 /** The plan and the run's options for a dialled dose on `profile`, with Brew's grind as the stepper writes `dial`. */
 function dialled(profile: CremaProfile | null, dial: number, dose?: number, lock: BrewPickLockInput = IDLE) {
-	const overrides = profile && dose !== undefined ? normalizeBrewOverrides(profile, { dose }) : {};
+	const overrides = profile && dose !== undefined ? normalizeCupChanges(profile, { dose }) : {};
 	const brewGrind = grindText(dial, beans.activeGrinder?.scale ?? null);
 	return {
 		plan: quickSavePlan({ bean: beans.activeBean, grinder: beans.activeGrinder, brewGrind, profile, overrides, lock }),

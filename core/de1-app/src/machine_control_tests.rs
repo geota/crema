@@ -652,7 +652,7 @@ fn no_target_profile(core: &mut CremaCore, id: &str, dial: Option<f32>) {
         yield_out: 0.0,
         ..de1_domain::blank_profile(&de1_domain::BrewDefaults::default())
     };
-    let qc = de1_domain::BrewOverrides {
+    let qc = de1_domain::CupChanges {
         yield_g: dial,
         ..Default::default()
     };
@@ -813,7 +813,7 @@ fn q7_start_with_rejected_profile_waits_for_timeout() {
     p.segments.clear();
     let r = core.start_shot(
         &p,
-        &de1_domain::BrewOverrides::default(),
+        &de1_domain::CupChanges::default(),
         Duration::from_millis(2),
     );
     assert!(r.accepted);
@@ -844,7 +844,7 @@ fn r1_lost_flush_ends_the_start_and_leaves_steam_alone() {
     .remove(0);
     let r = core.start_shot(
         &p,
-        &de1_domain::BrewOverrides::default(),
+        &de1_domain::CupChanges::default(),
         Duration::from_millis(2),
     );
     assert!(r.accepted);

@@ -75,6 +75,7 @@ pub mod brand;
 pub mod brew;
 pub mod brew_builtin;
 pub mod brew_custom;
+pub mod brew_layers;
 pub mod brew_selection;
 pub mod brew_session;
 pub mod builtin;
@@ -86,6 +87,7 @@ pub mod confirm;
 pub mod connect_sweep;
 pub mod crema_jsonl;
 pub mod crema_profile;
+pub mod cup_end;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
@@ -281,6 +283,10 @@ pub use brew_custom::{
     custom_method_preset, is_custom_method_id, resolve_brew_method_preset,
     validate_custom_method_label, validate_custom_method_label_json,
 };
+pub use brew_layers::{
+    CupInputs, DoseReading, Level, ResolvedCup, SourceNote, Sourced, cup_dose, resolve_cup,
+    resolve_cup_json,
+};
 pub use brew_selection::{
     BrewMode, BrewPickInput, BrewPickLock, BrewPickLockInput, BrewPickLockReason, BrewSelection,
     BrewSelectionInput, BrewSelectionKind, BrewSelectionView, HubProfileInput, LOCK_NOTE_BREW,
@@ -320,6 +326,10 @@ pub use crema_profile::{
     crema_profile_to_wire_json, default_brew_defaults_json, default_segments,
     default_segments_json, from_wire, to_wire,
 };
+pub use cup_end::{
+    CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField, CupState, EndedCup,
+    cup_end_json,
+};
 pub use decent_applog::{
     APPLOG_UPLOAD_PATH, DecentAppLogBody, DecentAppLogInput, DecentAppLogReply, decent_applog_body,
     decent_applog_body_json, decent_applog_reply, decent_applog_reply_json,
@@ -342,11 +352,11 @@ pub use dial_in::{
     dial_in_from_shot_json,
 };
 pub use effective_profile::{
-    BrewOverrides, BrewTempRange, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
+    BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
     brew_temp_anchor, brew_temp_range, brew_temp_range_json, effective_crema_profile,
     effective_crema_profile_json, effective_profile_fingerprint,
-    effective_profile_fingerprint_json, normalize_brew_overrides, normalize_brew_overrides_json,
-    parse_brew_overrides, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
+    effective_profile_fingerprint_json, normalize_cup_changes, normalize_cup_changes_json,
+    parse_cup_changes, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
     preinfusion_seconds_json, resolved_yield_g, set_ratio_override, set_yield_override,
     with_derived_brew_temp, with_derived_brew_temp_json,
 };

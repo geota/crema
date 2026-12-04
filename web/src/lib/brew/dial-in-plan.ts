@@ -12,7 +12,7 @@
  * A core call that fails applies nothing: no dial-in on a guess.
  */
 import type {
-	BrewOverrides,
+	CupChanges,
 	BrewPickLockInput,
 	DialInContext,
 	DialInPlan,
@@ -99,13 +99,13 @@ export interface DialInSteps {
 	/** Brew's grind, as text. */
 	setGrind(grind: string): void;
 	/** One next-shot override. (A ratio isn't one of Brew's own yet: #662.) */
-	setOverride(key: Exclude<keyof BrewOverrides, 'ratio'>, value: number): void;
+	setOverride(key: Exclude<keyof CupChanges, 'ratio'>, value: number): void;
 	/** The plan's message; `warn` when it carries a notice or was refused. */
 	notify(message: string, warn: boolean): void;
 }
 
 /** The overrides in the order Brew sets them. */
-const OVERRIDE_KEYS = ['dose', 'yield', 'brewTemp', 'preinf'] as const satisfies readonly (keyof BrewOverrides)[];
+const OVERRIDE_KEYS = ['dose', 'yield', 'brewTemp', 'preinf'] as const satisfies readonly (keyof CupChanges)[];
 
 /** Carry out `plan`: the picks first, then the grind and the overrides on top. */
 export async function applyDialInPlan(plan: DialInPlan, steps: DialInSteps): Promise<void> {

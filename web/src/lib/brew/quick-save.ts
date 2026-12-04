@@ -59,7 +59,7 @@ export type QuickSavePlan = Omit<CorePlan, 'grind'> & {
  * The plan for the active `bean`, the active `grinder`, Brew's grind
  * (`brewGrind` as text, `null` = not set), the active `profile` and its
  * `overrides` — normalized by the core's lifecycle rule
- * (`normalizeBrewOverrides`), so a dial back at the profile's own value is
+ * (`normalizeCupChanges`), so a dial back at the profile's own value is
  * no change. No grind on Brew is no grind change either. `lock` is what runs
  * now (`currentPickLockInput`): it decides whether a copy is made active.
  */

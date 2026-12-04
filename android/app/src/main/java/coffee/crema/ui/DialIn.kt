@@ -1,6 +1,6 @@
 package coffee.crema.ui
 
-import coffee.crema.core.BrewOverrides
+import coffee.crema.core.CupChanges
 import coffee.crema.core.DialInContext
 import coffee.crema.core.DialInPlan
 import coffee.crema.core.DialInProfile
@@ -29,7 +29,7 @@ fun dialInPlan(shot: DialInShot, live: DialInContext): DialInPlan = runCatching 
     coreJson.decodeFromString(DialInPlan.serializer(), coffee.crema.core.dialInFromShotJson(input.toString()))
 }.getOrElse {
     // Never expected: the input is this app's own data.
-    DialInPlan(apply = false, overrides = BrewOverrides(), notices = emptyList(), message = "Couldn’t dial in from this shot")
+    DialInPlan(apply = false, overrides = CupChanges(), notices = emptyList(), message = "Couldn’t dial in from this shot")
 }
 
 /** The fields of this shot the plan reads; [dateLabel] is the message's date. */
@@ -68,7 +68,7 @@ interface DialInSteps {
     /** Brew's grind, as text. */
     fun setGrind(grind: String)
     /** The next-shot overrides, all at once (only called when one is set). */
-    fun adjustBrew(overrides: BrewOverrides, profileId: String?)
+    fun adjustBrew(overrides: CupChanges, profileId: String?)
     fun notify(message: String)
 }
 

@@ -1015,6 +1015,21 @@ data class BlankBeanInput (
 	val nowMs: Long
 )
 
+/// The user's brew defaults, passed in from the shell's settings store so a
+/// fresh profile starts from the user's dialled-in numbers. The core has no
+/// settings store, so the shell supplies these to [`blank_profile`].
+@Serializable
+data class BrewDefaults (
+	/// Default dose, grams.
+	val doseG: Float,
+	/// Default yield-to-dose ratio (the x in 1:x).
+	val ratio: Float,
+	/// Default brew temperature, °C.
+	val brewTempC: Float,
+	/// Default pre-infusion seconds (the first segment's `time`).
+	val preinfusionS: Float
+)
+
 /// A stepper's range: `chips` lie inside `[min, max]`.
 @Serializable
 data class StepRange (
@@ -1319,28 +1334,6 @@ data class BrewMethodPreset (
 	/// A custom method's chosen icon key — `None` = the style default
 	/// (and always `None` on the curated presets).
 	val icon: String? = null
-)
-
-/// The user's per-shot Quick Controls overrides — absolute values, each
-/// optional (absent = the profile's own value). The JSON shape the shells
-/// already pass to the fingerprint (`{dose, yield, brewTemp, preinf}`).
-@Serializable
-data class BrewOverrides (
-	/// Dose, grams.
-	val dose: Float? = null,
-	/// Yield target, grams.
-	val yield: Float? = null,
-	/// Absolute brew temperature, °C — every step is shifted by the
-	/// difference from the profile's anchor ([`brew_temp_anchor`]).
-	val brewTemp: Float? = null,
-	/// Total pre-infusion time, seconds, across the leading pre-infusion
-	/// segments ([`preinfusion_seconds`]).
-	val preinf: Float? = null,
-	/// Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
-	/// so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
-	/// one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
-	/// and a JSON with both keeps the yield ([`normalize_brew_overrides`]).
-	val ratio: Float? = null
 )
 
 /// What a shell stores for the selection: the profile key it has today and
@@ -3071,6 +3064,15 @@ data class EventTimeToReadyInner (
 	val view: TimeToReadyView
 )
 
+/// Generated type representing the anonymous struct variant `CupEnded` of the `Event` Rust enum
+@Serializable
+data class EventCupEndedInner (
+	/// Why it ended.
+	val reason: CupEndReason,
+	/// The changes it cleared.
+	val ended: CupChanges
+)
+
 /// Generated type representing the anonymous struct variant `HotWaterTarget` of the `Event` Rust enum
 @Serializable
 data class EventHotWaterTargetInner (
@@ -3660,6 +3662,20 @@ sealed class Event {
 	@Serializable
 	@SerialName("WarmupModelChanged")
 	object WarmupModelChanged: Event()
+	/// This cup changed (#659): a value was set or cleared, a reading came,
+	/// the cup ended or an Undo restored it. The shell saves
+	/// [`CremaCore::cup_json`](crate::CremaCore::cup_json) (persisted until
+	/// the cup ends) and reads the next cup again.
+	@Serializable
+	@SerialName("CupChanged")
+	object CupChanged: Event()
+	/// This cup's one-off changes ended (#659, settings-layering §2.4): a
+	/// kept shot, Save, Reset or a profile change. `ended` is what cleared,
+	/// for the reset line, Save and
+	/// [`CremaCore::undo_cup_end`](crate::CremaCore::undo_cup_end).
+	@Serializable
+	@SerialName("CupEnded")
+	data class CupEnded(val content: EventCupEndedInner): Event()
 	/// The resolved hot-water target changed (the dose, the target yield a
 	/// ratio applies to, or whether a scale is operational). The shells
 	/// render the hot-water readout, chips and mode card from it; its wire
@@ -3823,6 +3839,128 @@ data class CoreOutput (
 	val events: List<Event>,
 	/// BLE writes the shell should perform, in order.
 	val commands: List<Command>
+)
+
+/// This cup's one-off changes (settings-layering §2.3; `BrewOverrides` before
+/// #659): absolute values, each optional (absent = the level below's own
+/// value). They last until the cup ends (`de1-app`'s cup state) and never
+/// edit the saved profile. The JSON shape the shells already pass to the
+/// fingerprint (`{dose, yield, brewTemp, preinf, ratio}`).
+@Serializable
+data class CupChanges (
+	/// Dose, grams.
+	val dose: Float? = null,
+	/// Yield target, grams.
+	val yield: Float? = null,
+	/// Absolute brew temperature, °C — every step is shifted by the
+	/// difference from the profile's anchor ([`brew_temp_anchor`]).
+	val brewTemp: Float? = null,
+	/// Total pre-infusion time, seconds, across the leading pre-infusion
+	/// segments ([`preinfusion_seconds`]).
+	val preinf: Float? = null,
+	/// Yield as a ratio, the `x` of 1:x (#658): the yield is dose × ratio,
+	/// so it follows the dose. Never with [`yield_g`](Self::yield_g): setting
+	/// one ([`set_yield_override`], [`set_ratio_override`]) clears the other,
+	/// and a JSON with both keeps the yield ([`normalize_cup_changes`]).
+	val ratio: Float? = null
+)
+
+/// Why this cup's changes ended.
+@Serializable
+enum class CupEndReason(val string: String) {
+	/// A kept shot completed.
+	@SerialName("done")
+	Done("done"),
+	/// Save wrote them to their owner.
+	@SerialName("saved")
+	Saved("saved"),
+	/// Reset, or ↺ on the last value.
+	@SerialName("reset")
+	Reset("reset"),
+	/// The cup's profile changed.
+	@SerialName("profileChanged")
+	ProfileChanged("profileChanged"),
+}
+
+/// What an end cleared: the reset line names it, and Save and Undo use it.
+@Serializable
+data class CupEnded (
+	/// Why the cup ended.
+	val reason: CupEndReason,
+	/// The changes it cleared.
+	val ended: CupChanges
+)
+
+/// A dose scale's reading for this cup (#664 fills it).
+@Serializable
+data class DoseReading (
+	/// The weighed dose, grams.
+	val g: Float,
+	/// When it was weighed, Unix ms (wall clock), for display only.
+	val atMs: Long,
+	/// Its place in this cup's dose order ([`CupState::seq`](crate::CupState::seq)):
+	/// the newer of it and a typed dose wins, whatever the wall clock did.
+	val seq: Long? = null,
+	/// Spent by a finished cup: shown as "last weighed", no longer used.
+	val spent: Boolean? = null
+)
+
+/// What [`resolve_cup`] reads.
+@Serializable
+data class CupInputs (
+	/// This cup's one-off changes (applied only while the cup's profile is
+	/// the active one; the caller passes none when the cup is set aside).
+	val changes: CupChanges,
+	/// The typed dose's place in the dose order (compared with the
+	/// reading's `seq`); `None` = unknown, which any reading beats.
+	val doseTypedSeq: Long? = null,
+	/// The active profile; `None` = no profile (the app defaults apply).
+	val profile: kotlinx.serialization.json.JsonElement,
+	/// The dose scale's reading, if any.
+	val doseReading: DoseReading? = null,
+	/// The app defaults (`CommonSettings.default_*`).
+	val defaults: BrewDefaults
+)
+
+/// An ended set, kept for Undo.
+@Serializable
+data class EndedCup (
+	/// The changes.
+	val changes: CupChanges,
+	/// The profile they were set on.
+	val profileId: String? = null,
+	/// When the dose was typed, Unix ms.
+	val doseTypedAtMs: Long? = null,
+	/// The typed dose's place in the dose order.
+	val doseTypedSeq: Long? = null,
+	/// When a value last changed, Unix ms.
+	val changedAtMs: Long? = null
+)
+
+/// This cup: its one-off changes, the profile they were set on, the dose
+/// reading, and the last ended set.
+@Serializable
+data class CupState (
+	/// The one-off changes.
+	val changes: CupChanges,
+	/// The profile they were set on; they apply only while it is active.
+	val profileId: String? = null,
+	/// When the dose was typed, Unix ms (wall clock), for display only.
+	val doseTypedAtMs: Long? = null,
+	/// The typed dose's place in the dose order: the newer of it and a
+	/// reading wins (by [`seq`](Self::seq), never the wall clock).
+	val doseTypedSeq: Long? = null,
+	/// The dose order so far: each typed dose and each reading takes the
+	/// next number, persisted with the cup, so "newest" survives a restart
+	/// and a wall clock that steps.
+	val seq: Long,
+	/// The dose scale's reading (#664). It survives every pick, and a kept
+	/// shot spends it.
+	val doseReading: DoseReading? = null,
+	/// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
+	val changedAtMs: Long? = null,
+	/// The last ended set, for Undo, until the next end or shot start.
+	val lastEnded: EndedCup? = null
 )
 
 /// Why a custom-method label was refused. camelCase wire spelling; the
@@ -4129,7 +4267,7 @@ data class DialInPlan (
 	/// Brew's grind, as text.
 	val grind: String? = null,
 	/// The next-shot overrides, each only when the shot recorded it.
-	val overrides: BrewOverrides,
+	val overrides: CupChanges,
 	/// What it left alone, one sentence each.
 	val notices: List<String>,
 	/// The one message to show: the headline and the notices.
@@ -7009,9 +7147,9 @@ data class QuickSaveInput (
 	/// The active profile, if any.
 	val profile: QuickSaveProfile? = null,
 	/// The Quick Controls override as stored, normalized by the core's
-	/// lifecycle rule (`normalize_brew_overrides`): a dial back at the
+	/// lifecycle rule (`normalize_cup_changes`): a dial back at the
 	/// profile's own value is no override, so an empty one is no change.
-	val recipeOverrides: BrewOverrides,
+	val recipeOverrides: CupChanges,
 	/// What runs now (a shot, a guided brew here): whether a copy may be made
 	/// active. Required in the shells' types.
 	val lock: BrewPickLockInput
@@ -7321,6 +7459,89 @@ data class ReplayMeta (
 	/// `grind` key; a capture from before it carries the grind only in the
 	/// bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	val grind: String? = null
+)
+
+/// Where a resolved value came from (settings-layering §2.1). `Recipe`,
+/// `Bag` and `Machine` are named for the levels the later work adds;
+/// [`resolve_cup`] returns `Cup`, `Profile` or `Default` today.
+@Serializable
+enum class Level(val string: String) {
+	/// This cup's one-off change or reading.
+	@SerialName("cup")
+	Cup("cup"),
+	/// The armed recipe's step.
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// The bag (grind and grinder settings only).
+	@SerialName("bag")
+	Bag("bag"),
+	/// The active profile.
+	@SerialName("profile")
+	Profile("profile"),
+	/// The machine settings (steam, water, flush).
+	@SerialName("machine")
+	Machine("machine"),
+	/// The app defaults (Settings › Brew defaults).
+	@SerialName("default")
+	Default("default"),
+}
+
+/// What a value's source line adds (settings-layering §4.1).
+@Serializable
+enum class SourceNote(val string: String) {
+	/// A scale reading ("weighed on Lunar").
+	@SerialName("weighed")
+	Weighed("weighed"),
+	/// Computed from other values ("= 1:2 × 18.3").
+	@SerialName("derived")
+	Derived("derived"),
+	/// A reading spent by a finished cup ("last weighed 18.2 g"): it no
+	/// longer wins.
+	@SerialName("used")
+	Used("used"),
+	/// A reading too old to use (the readings window, #664).
+	@SerialName("stale")
+	Stale("stale"),
+}
+
+/// A resolved value with its level and note.
+@Serializable
+data class Sourced<T> (
+	/// The value.
+	val value: T,
+	/// The level it came from.
+	val from: Level,
+	/// What its source line adds, if anything.
+	val note: SourceNote? = null
+)
+
+/// The yield one level holds: grams, or a ratio (the `x` of 1:x).
+@Serializable
+sealed class YieldTarget {
+	@Serializable
+	@SerialName("grams")
+	data class Grams(val value: Float): YieldTarget()
+	@Serializable
+	@SerialName("ratio")
+	data class Ratio(val value: Float): YieldTarget()
+}
+
+/// Every shot value of the next cup, each with its source.
+@Serializable
+data class ResolvedCup (
+	/// Dose, grams.
+	val dose: Sourced<Float>,
+	/// Yield target, grams: what the shot stops at.
+	val yieldG: Sourced<Float>,
+	/// The yield as the winning level stores it, grams or ratio (the
+	/// `g | 1:x` toggle's state).
+	val yieldTarget: YieldTarget,
+	/// Brew temperature, °C (the profile's anchor, or this cup's).
+	val brewTemp: Sourced<Float>,
+	/// Pre-infusion, seconds.
+	val preinf: Sourced<Float>,
+	/// A spent reading's grams, for "last weighed 18.2 g".
+	val lastWeighedG: Float? = null
 )
 
 /// What the user chose in the report.
@@ -9414,6 +9635,26 @@ enum class Compare(val string: String) {
 	Under("under"),
 }
 
+/// One value of this cup.
+@Serializable
+enum class CupField(val string: String) {
+	/// Dose, grams.
+	@SerialName("dose")
+	Dose("dose"),
+	/// Yield, grams (clears a ratio).
+	@SerialName("yield")
+	Yield("yield"),
+	/// Yield as a ratio (clears a grams yield).
+	@SerialName("ratio")
+	Ratio("ratio"),
+	/// Brew temperature, °C.
+	@SerialName("brewTemp")
+	BrewTemp("brewTemp"),
+	/// Pre-infusion, seconds.
+	@SerialName("preinf")
+	Preinf("preinf"),
+}
+
 /// Generated type representing the anonymous struct variant `Rejected` of the `DecentAppLogReply` Rust enum
 @Serializable
 data class DecentAppLogReplyRejectedInner (
@@ -11330,16 +11571,5 @@ enum class YieldMode(val string: String) {
 	/// Dose × ratio: it follows the dose.
 	@SerialName("ratio")
 	Ratio("ratio"),
-}
-
-/// The yield one level holds: grams, or a ratio (the `x` of 1:x).
-@Serializable
-sealed class YieldTarget {
-	@Serializable
-	@SerialName("grams")
-	data class Grams(val value: Float): YieldTarget()
-	@Serializable
-	@SerialName("ratio")
-	data class Ratio(val value: Float): YieldTarget()
 }
 

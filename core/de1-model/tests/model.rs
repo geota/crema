@@ -156,7 +156,9 @@ fn user_op() -> impl Strategy<Value = Op> {
         1 => prop_oneof![Just(0.0f32), Just(148.0f32)].prop_map(Op::SetSteamTarget),
         1 => any::<bool>().prop_map(Op::SetAutoTare),
         1 => prop_oneof![Just(None), Just(Some(3.6f32))].prop_map(Op::SetStepWeight),
-        1 => Just(Op::Attach),
+        // A relaunch, or Android's core reset on a DE1 disconnect: this cup
+        // survives both (#659).
+        1 => prop_oneof![Just(Op::Attach), Just(Op::De1Reset)],
         2 => Just(Op::SwitchProfile),
     ]
 }
@@ -420,6 +422,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.flow_writes_in_shot += c.flow_writes_in_shot;
         total.ratio_weight_stops += c.ratio_weight_stops;
         total.mid_shot_doses += c.mid_shot_doses;
+        total.cups_ended += c.cups_ended;
     }
     println!("{total:#?}");
     for (name, count) in [
@@ -448,6 +451,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("flow writes", total.flow_writes),
         ("ratio weight stops", total.ratio_weight_stops),
         ("mid-shot doses", total.mid_shot_doses),
+        ("cups ended by a kept shot", total.cups_ended),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
     }
@@ -2740,6 +2744,29 @@ fn a_profile_switch_mid_flow_or_offline_waits_for_a_quiet_link() {
     // a's ×1.00 already; then b's goes out once the hot water is over.
     assert_eq!(world.coverage.flow_writes, 1, "{:?}", world.coverage);
     assert_eq!(world.flow_cal_view().read_back, Some(1400));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// #659 / #740: an aborted shot keeps this cup, and the next, kept shot runs
+/// it. Pinned so the PR gate (256 cases) catches a core that ends the cup on
+/// any `ShotCompleted`, not only a kept one: that core stops the second shot
+/// at the profile's 36 g instead of the dialled 60 g (I13). The aborted shot
+/// runs with no scale, so the oracle knows it was aborted (the core weighed
+/// nothing) without calling its weight.
+#[test]
+fn an_aborted_shot_keeps_the_cup_for_the_kept_shot_after_it() {
+    let mut world = plain_world();
+    world.apply(&Op::ScaleDisconnect);
+    world.apply(&Op::Dial(Some(60.0)));
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 3_000 });
+    world.apply(&Op::UserStop);
+    world.apply(&Op::Advance { ms: 5_000 });
+    world.apply(&Op::ScaleConnect);
+    world.apply(&Op::Advance { ms: 2_000 });
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 90_000 });
+    assert!(world.coverage.weight_stops >= 1, "{:?}", world.coverage);
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
