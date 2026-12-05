@@ -761,10 +761,10 @@ fn this_cup_undo_expires_after_30_s() {
     );
 }
 
-/// #806 review (X15): on a filter profile, the `g | 1:x` toggle and one step
-/// of either stepper never shorten the shot. 1:17 at 15 g is 255 g: to grams
-/// stays the ratio (past the 150 g grams top), one ratio step down is 1:16.9
-/// (253.5 g), and a 250 g grams profile switches to 1:16.7 and back to 250 g.
+/// #806 review (X15): on a filter profile, the `g | 1:x` toggle, one step of
+/// either stepper and a dose change never shorten the shot. 1:17 at 15 g is
+/// 255 g: to grams keeps 255 g, one ratio step down is 1:16.9 (253.5 g), and
+/// a 250 g grams profile switches to 1:16.7 and back to 250 g.
 #[test]
 fn a_filter_cup_never_drops_to_the_grams_top() {
     let defaults = BrewDefaults::default();
@@ -805,7 +805,7 @@ fn a_filter_cup_never_drops_to_the_grams_top() {
     );
     core.set_cup_value(CupField::Yield, Some(249.5), ms(3), wall(3));
     assert_eq!(core.effective_target_weight(), Some(249.5));
-    // A cup's own 1:17 on an espresso profile: to g stays the ratio.
+    // A cup's own 1:17 on an espresso profile: to g keeps 255 g.
     let mut core = CremaCore::new_app_start(1);
     pick(&mut core, &grams("a", 36.0), 0);
     core.set_cup_value(CupField::Dose, Some(15.0), ms(1), wall(1));
@@ -817,13 +817,34 @@ fn a_filter_cup_never_drops_to_the_grams_top() {
         Some(255.0),
         "the cup's 1:17 to g"
     );
-    assert_eq!(core.cup().changes.ratio, Some(17.0));
-    // A grams yield the user dials past the top on an espresso profile still
-    // stops at 150 g.
+    assert_eq!(core.cup().changes.yield_g, Some(255.0));
+    // The grams the user has are the target, whatever the dose (#806
+    // review round 2): 1:17 at 15 g to g is 255 g, and a typed or weighed
+    // dose of 14 g keeps 255 g.
+    for weighed in [false, true] {
+        let mut core = CremaCore::new_app_start(1);
+        pick(&mut core, &ratio("filter", 15.0, 17.0), 0);
+        core.set_cup_yield_mode(YieldMode::Grams, &defaults, ms(1), wall(1));
+        assert_eq!(core.cup().changes.yield_g, Some(255.0));
+        if weighed {
+            core.set_cup_dose_reading(14.0, ms(2), wall(2));
+        } else {
+            core.set_cup_value(CupField::Dose, Some(14.0), ms(2), wall(2));
+        }
+        assert_eq!(
+            core.effective_target_weight(),
+            Some(255.0),
+            "a dose of 14 g (weighed {weighed}) keeps 255 g"
+        );
+    }
+    // The stepper's 150 g never rewrites a target: only the editor's top
+    // bounds a grams yield.
     let mut core = CremaCore::new_app_start(1);
     pick(&mut core, &grams("a", 36.0), 0);
     core.set_cup_value(CupField::Yield, Some(400.0), ms(1), wall(1));
-    assert_eq!(core.effective_target_weight(), Some(150.0));
+    assert_eq!(core.effective_target_weight(), Some(400.0));
+    core.set_cup_value(CupField::Yield, Some(5_000.0), ms(2), wall(2));
+    assert_eq!(core.effective_target_weight(), Some(2_000.0));
 }
 
 /// #806 review: the ready card's "Back to … · Save" line is what Undo brings

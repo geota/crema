@@ -281,15 +281,13 @@ fn same(a: f32, b: f32) -> bool {
     (a - b).abs() < SAME_VALUE_EPSILON
 }
 
-/// The highest grams yield this cup may hold on `profile` at `dose_g`: the
-/// Quick Controls top (150 g), raised to the profile's own grams there, so a
-/// filter profile's 255 g (1:17 at 15 g) is never cut (X15: the 150 g top is
-/// for grams the user dials, and a ratio is uncapped).
+/// The highest grams yield a cup may hold: the profile editor's top, a
+/// sanity bound only. A grams target is the grams the user has, whatever
+/// the dose (X15); the Quick Controls' 150 g limits only what its stepper
+/// offers, never an existing target.
 #[must_use]
-pub fn quick_yield_top(profile: &CremaProfile, dose_g: f32) -> f32 {
-    let own = resolve_yield_g(profile.own_yield_target(), Some(dose_g), profile.yield_out);
-    let top = crate::bounds::quick_control_bounds().override_yield_g.max;
-    if own.is_finite() { top.max(own) } else { top }
+pub fn cup_yield_max_g() -> f32 {
+    crate::bounds::profile_editor_bounds().yield_g.max
 }
 
 /// The override lifecycle rule (Decenza `applyTemperatureOverride`): clamp the
@@ -326,9 +324,9 @@ pub fn normalize_cup_changes(profile: &CremaProfile, qc: &CupChanges) -> CupChan
         .dose
         .filter(|d| d.is_finite() && *d > 0.0)
         .map(|d| q.dose_g.clamp_or(d, d));
-    // Never below the profile's own grams at this dose (X15): one step down
-    // from a filter's 255 g is 254.5 g, not the 150 g top.
-    let top = quick_yield_top(profile, dose.unwrap_or(profile.dose));
+    // A grams yield is the user's grams, whatever the dose (X15): only a
+    // sanity bound above, never the stepper's 150 g.
+    let top = cup_yield_max_g();
     let yield_g = qc
         .yield_g
         .filter(|y| y.is_finite() && *y >= 0.0)
@@ -1033,12 +1031,18 @@ mod tests {
         let p = crate::blank_profile(&crate::BrewDefaults::default());
         let qc = CupChanges {
             dose: Some(45.0),
-            yield_g: Some(400.0),
+            yield_g: Some(4_000.0),
             ..CupChanges::default()
         };
         let n = normalize_cup_changes(&p, &qc);
-        // Yield: up to what the ratio stepper reaches (30 g × 5).
-        assert_eq!((n.dose, n.yield_g), (Some(30.0), Some(150.0)));
+        // Yield: the user's grams, bounded only by the editor's top (X15; the
+        // Quick Controls' 150 g limits what its stepper offers, #806 review).
+        assert_eq!((n.dose, n.yield_g), (Some(30.0), Some(2_000.0)));
+        let filter = CupChanges {
+            yield_g: Some(400.0),
+            ..CupChanges::default()
+        };
+        assert_eq!(normalize_cup_changes(&p, &filter).yield_g, Some(400.0));
         let ratio = CupChanges {
             yield_g: Some(100.0),
             ..CupChanges::default()

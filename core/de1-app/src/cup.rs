@@ -172,7 +172,7 @@ impl CremaCore {
     }
 
     /// The `g | 1:x` toggle (#662): this cup's yield in `mode`, keeping the
-    /// number (to grams only while they fit [`de1_domain::quick_yield_top`],
+    /// number (to grams only while they fit [`de1_domain::cup_yield_max_g`],
     /// else the cup stays a ratio, X15) ([`de1_domain::switch_yield_mode`]): grams → ratio stores
     /// yield ÷ dose, ratio → grams the resolved grams. Already in `mode`:
     /// nothing changes. The value goes through [`set_cup_value`](Self::set_cup_value),
@@ -196,7 +196,7 @@ impl CremaCore {
             YieldTarget::Ratio(r) => self.set_cup_value(CupField::Ratio, Some(r), now, wall_ms),
             // Past what a grams yield may hold here, the cup stays a ratio
             // (X15): switching never shortens the shot (#806 review).
-            YieldTarget::Grams(g) if g > self.cup_yield_top(cup.dose.value) + 0.05 => {
+            YieldTarget::Grams(g) if g > de1_domain::cup_yield_max_g() + 0.05 => {
                 CoreOutput::default()
             }
             YieldTarget::Grams(g) => self.set_cup_value(CupField::Yield, Some(g), now, wall_ms),
@@ -215,16 +215,6 @@ impl CremaCore {
             return true;
         }
         u128::from(now_ms.saturating_sub(ended_ms)) <= CUP_UNDO_WINDOW.as_millis()
-    }
-
-    /// The highest grams yield this cup may hold at `dose_g`
-    /// ([`de1_domain::quick_yield_top`] on the profile it applies to; the
-    /// Quick Controls top with none).
-    fn cup_yield_top(&self, dose_g: f32) -> f32 {
-        self.target_source().map_or_else(
-            || de1_domain::quick_control_bounds().override_yield_g.max,
-            |(p, _)| de1_domain::quick_yield_top(p, dose_g),
-        )
     }
 
     /// The JSON face of [`set_cup_yield_mode`](Self::set_cup_yield_mode):
