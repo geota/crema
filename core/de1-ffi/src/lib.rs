@@ -2171,6 +2171,24 @@ pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::list_sort_keys_json(&input_json).map_err(crema_err)
 }
 
+/// "Smooth pressure curve" (X8, #630): the core's trailing mean over the
+/// live chart's pressure series; `None` stays missing. See
+/// [`de1_domain::smooth_pressure`].
+#[uniffi::export]
+pub fn smooth_pressure(values: Vec<Option<f64>>) -> Vec<Option<f64>> {
+    de1_domain::smooth_pressure(&values)
+}
+
+/// [`smooth_pressure`] over JSON, for the conformance runner: a
+/// `SmoothPressureInput` JSON in, the values out.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn smooth_pressure_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::smooth_pressure_json(&input_json).map_err(crema_err)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult` JSON object.

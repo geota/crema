@@ -426,7 +426,7 @@
 		the persisted Settings bundle (`showPressure` etc.), just a more
 		discoverable home next to the chart they control.
 	-->
-	<StRow title="Smooth pressure curve">
+	<StRow title="Smooth pressure curve" sub="Filter chart noise on the live readout.">
 		{#snippet control()}
 			<StToggle
 				on={prefs.smoothPressure}

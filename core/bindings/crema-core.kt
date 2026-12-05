@@ -2263,7 +2263,11 @@ data class CommonSettings (
 	/// "Show what a press did": the pill a scale-button press drops from
 	/// the top. `None` = never set, read as on. The activity log and the
 	/// chart mark stay either way.
-	val showButtonFeedback: Boolean? = null
+	val showButtonFeedback: Boolean? = null,
+	/// "Smooth pressure curve" on the live chart (X8, #630): a trailing mean
+	/// ([`crate::chart_transform::smooth_pressure`]). `None` = never set,
+	/// read as on. Was a web platform key; web migrates its stored value.
+	val smoothPressure: Boolean? = null
 )
 
 /// What the user set: the mode plus every mode's value, so switching modes
@@ -8937,6 +8941,12 @@ data class ShotSummary (
 	val peakTemp: Float,
 	/// The row chart, as described in the module docs; `None` with no series.
 	val spark: String? = null
+)
+
+/// [`smooth_pressure`]'s input over JSON.
+@Serializable
+data class SmoothPressureInput (
+	val values: List<Double?>
 )
 
 /// One pill in a sort control.

@@ -12,6 +12,7 @@ import {
 	settingsToCommon,
 	applyCommonToSettings,
 	settingsPlatformExtras,
+	withLegacySmoothPressure,
 	DEFAULT_SETTINGS,
 	brewCueSoundOn,
 	brewCueHapticsOn,
@@ -101,17 +102,31 @@ describe('common-settings mapping', () => {
 		const s: Settings = {
 			...DEFAULT_SETTINGS,
 			density: 'compact',
-			webhookUrl: 'https://x.test',
-			smoothPressure: false,
-			telemetryRateHz: 30
+			webhookUrl: 'https://x.test'
 		};
 		const back = applyCommonToSettings(settingsToCommon(s), s);
 		expect(settingsPlatformExtras(back)).toMatchObject({
 			density: 'compact',
-			webhookUrl: 'https://x.test',
-			smoothPressure: false,
-			telemetryRateHz: 30
+			webhookUrl: 'https://x.test'
 		});
+	});
+
+	it('"Smooth pressure curve" is a common setting now, unset when on (X8, #630)', () => {
+		expect(settingsToCommon({ ...DEFAULT_SETTINGS, smoothPressure: false }).smoothPressure).toBe(false);
+		expect(settingsToCommon(DEFAULT_SETTINGS).smoothPressure).toBeUndefined();
+		expect(settingsPlatformExtras(DEFAULT_SETTINGS)).not.toHaveProperty('smoothPressure');
+		expect(settingsPlatformExtras(DEFAULT_SETTINGS)).not.toHaveProperty('telemetryRateHz');
+		const off = applyCommonToSettings({ ...settingsToCommon(DEFAULT_SETTINGS), smoothPressure: false }, DEFAULT_SETTINGS);
+		expect(off.smoothPressure).toBe(false);
+		expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), off).smoothPressure).toBe(true);
+	});
+
+	it('a pre-X8 stored or backed-up platform smoothPressure: false carries over', () => {
+		const common = settingsToCommon(DEFAULT_SETTINGS);
+		expect(withLegacySmoothPressure(common, { smoothPressure: false }).smoothPressure).toBe(false);
+		expect(withLegacySmoothPressure(common, { smoothPressure: true }).smoothPressure).toBeUndefined();
+		// The shared value, once set, wins over a stale platform one.
+		expect(withLegacySmoothPressure({ ...common, smoothPressure: true }, { smoothPressure: false }).smoothPressure).toBe(true);
 	});
 
 	describe('guided-brew cue defaults (issue #10)', () => {
@@ -260,14 +275,12 @@ describe('core-owned defaults, sanitize and reset (F15)', () => {
 		store.set('weightUnit', 'oz');
 		store.set('lineFrequencyHz', 60);
 		store.set('grinderModel', 'Niche');
-		store.set('telemetryRateHz', 10);
 		store.reset();
 		expect(store.current.weightUnit).toBe('oz');
 		expect(store.current.lineFrequencyHz).toBe(60);
 		expect(store.current.theme).toBe('dark');
 		// #488: the grinder is equipment, kept like the weight unit.
 		expect(store.current.grinderModel).toBe('Niche');
-		expect(store.current.telemetryRateHz).toBe(DEFAULT_SETTINGS.telemetryRateHz);
 		store.set('weightUnit', 'g');
 		store.set('lineFrequencyHz', 0);
 		store.set('grinderModel', '');

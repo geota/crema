@@ -518,6 +518,7 @@ fun BrewScreen(
                                     enabledChannels = ui.chartChannels,
                                     modifier = m.padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                                     buttonStopAtMs = live.buttonStopAtMs,
+                                    smoothPressure = ui.smoothPressure != false,
                                 )
                             }
                         }

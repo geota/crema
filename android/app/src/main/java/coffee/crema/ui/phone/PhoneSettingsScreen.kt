@@ -135,7 +135,6 @@ fun PhoneSettingsScreen(
 
     // Local design-faithful prefs (pilled rows keep local state only).
     var density by rememberSaveable { mutableStateOf("comfortable") }
-    var smoothPressure by rememberSaveable { mutableStateOf(true) }
     var tempOffset by rememberSaveable { mutableStateOf(0.0) }
     var waterSource by rememberSaveable { mutableStateOf("filtered") }
     var hardnessPpm by rememberSaveable { mutableStateOf(68) }
@@ -198,7 +197,6 @@ fun PhoneSettingsScreen(
                         )
                         "advanced" -> AdvancedSection(
                             vm, ui.let { it }, connected, onNav,
-                            smoothPressure, { smoothPressure = it },
                             onStageLineFreq = { confirm.pendingLineFreq = it },
                             onStageHeaterVoltage = { confirm.pendingHeaterVoltage = it },
                             onResetPrefs = { confirm.confirmResetPrefs = true },
@@ -368,7 +366,6 @@ private fun MachineSection(
         CremaSettingsRow("Keep connected in the background", KEEP_CONNECTED_HINT) {
             CremaSwitch(ui.keepConnectedScreenOff, vm::setKeepConnectedScreenOff)
         }
-        CremaSettingsRow("Telemetry rate", "How often the chart samples live data.", notImplemented = true) { CremaSettingsSelect("50 Hz") }
         // Tablet charging from the DE1's USB port (Decenza BatteryManager modes; default Always on, as decaid):
         // core decides from the tablet battery on connect and every minute after;
         // an explicit disconnect always leaves it on.
@@ -1221,7 +1218,6 @@ private fun AdvancedSection(
     ui: coffee.crema.ui.MainUiState,
     connected: Boolean,
     onNav: (String) -> Unit,
-    smoothPressure: Boolean, onSmoothPressure: (Boolean) -> Unit,
     onStageLineFreq: (String) -> Unit,
     onStageHeaterVoltage: (String) -> Unit,
     onResetPrefs: () -> Unit,
@@ -1256,7 +1252,8 @@ private fun AdvancedSection(
                 fillWidth = true,
             )
         }
-        CremaSettingsRow("Smooth pressure curve", "Filter chart noise on the live readout.", last = true, notImplemented = true) { CremaSwitch(smoothPressure, onSmoothPressure) }
+        // The core's trailing mean on the live chart, shared with web (X8, #630).
+        CremaSettingsRow("Smooth pressure curve", "Filter chart noise on the live readout.", last = true) { CremaSwitch(ui.smoothPressure != false, vm::setSmoothPressure) }
     }
     SettingsGroup("Diagnostics") {
         CremaSettingsRow("Show debug / event-log panel", "Surfaces the raw BLE event log below.") {

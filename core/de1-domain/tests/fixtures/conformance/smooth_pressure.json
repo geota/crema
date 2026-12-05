@@ -1,0 +1,52 @@
+{
+  "fn": "smooth_pressure",
+  "cases": [
+    {
+      "name": "a trailing mean over five samples",
+      "input": {
+        "values": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          12
+        ]
+      },
+      "expected": [
+        1.0,
+        1.5,
+        2.0,
+        2.5,
+        3.0,
+        4.0,
+        6.0
+      ]
+    },
+    {
+      "name": "a missing sample stays missing and is left out of the means",
+      "input": {
+        "values": [
+          2,
+          null,
+          4,
+          6
+        ]
+      },
+      "expected": [
+        2.0,
+        null,
+        3.0,
+        4.0
+      ]
+    },
+    {
+      "name": "no samples",
+      "input": {
+        "values": []
+      },
+      "expected": []
+    }
+  ]
+}
