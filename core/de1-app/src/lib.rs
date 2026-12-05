@@ -805,6 +805,9 @@ pub struct CremaCore {
     /// This shot's blind bound, grams (#753): the most water the machine
     /// keeps out of the cup, from its weighed shots, when they can say.
     blind_bound: Option<de1_domain::retention_fit::BlindBound>,
+    /// This shot's no-scale default bound (#778), from its dose at the start:
+    /// a dose edited mid-shot doesn't move the leg.
+    no_scale_bound: Option<de1_domain::retention_fit::BlindBound>,
     /// What this shot's estimate keeps out of the cup, grams: the no-scale
     /// water leg never stops before the estimate reads the target.
     estimate_kept_g: Option<f32>,
@@ -1472,6 +1475,7 @@ impl CremaCore {
             flow_estimate_stop: false,
             flow_weight: None,
             blind_bound: None,
+            no_scale_bound: None,
             estimate_kept_g: None,
             flow_weight_model_shots: None,
             flow_leg_latched: false,
@@ -1945,9 +1949,14 @@ impl CremaCore {
             flow_estimate: self.flow_estimate_stop && self.flow_estimate_producible(),
             flow_estimate_latched: self.flow_leg_latched,
             blind_bound: self.blind_bound,
-            no_scale_bound: self
-                .shot_dose_g()
-                .and_then(de1_domain::retention_fit::no_scale_default_bound),
+            // Locked at the shot's start, as the blind bound is; between
+            // shots, what the next one would take.
+            no_scale_bound: if self.shot_started.is_some() {
+                self.no_scale_bound
+            } else {
+                self.shot_dose_g()
+                    .and_then(de1_domain::retention_fit::no_scale_default_bound)
+            },
             estimate_kept_g: self.estimate_kept_g,
         };
         let refused = self
@@ -6911,6 +6920,7 @@ impl CremaCore {
         // The blind bound is this shot's too: a session no `Started` opens
         // has neither, so the water leg can't count another shot's water.
         self.blind_bound = None;
+        self.no_scale_bound = None;
         self.estimate_kept_g = None;
         let estimated_weight = self
             .flow_weight
@@ -7145,6 +7155,10 @@ impl CremaCore {
                 self.blind_bound = self
                     .flow_weight
                     .and_then(|_| self.blind_bound_in_use(self.shot_dose_g()));
+                self.no_scale_bound = self
+                    .flow_weight
+                    .and(self.shot_dose_g())
+                    .and_then(de1_domain::retention_fit::no_scale_default_bound);
                 self.estimate_kept_g = self
                     .flow_weight
                     .and(self.shot_dose_g())
