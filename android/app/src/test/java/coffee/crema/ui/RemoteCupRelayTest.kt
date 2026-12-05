@@ -107,6 +107,10 @@ class RemoteCupRelayTest {
         fixture.echoEdits = true
         vm.setCupValue(CupField.Ratio, 2.5)
         assertEquals(listOf("adjustCup" to """{"ratio":2.5}"""), brewSends(1))
+        VmHarness.idleUntil("the edit settled") { VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty() }
+        // A real hub's next snapshot comes after the reply (its lane's
+        // CupChanged): the remote then shows the hub's resolved cup.
+        fixture.push(fixture.current)
         VmHarness.idleUntil("the hub's resolved cup") {
             vm.ui.value.resolvedCup == fixture.current.cup?.resolved && VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty()
         }
