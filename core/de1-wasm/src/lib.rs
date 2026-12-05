@@ -1048,6 +1048,16 @@ pub fn holds_screen_json(input_json: &str) -> Result<String, String> {
     de1_domain::holds_screen_json(input_json)
 }
 
+/// A setting row's words (#782): a `SettingCopyInput` JSON in, a
+/// `SettingCopy` JSON out. See `de1_domain::setting_copy`.
+///
+/// # Errors
+/// Throws on malformed input, or a setting with no copy in the core.
+#[wasm_bindgen(js_name = settingCopyJson)]
+pub fn setting_copy_json(input_json: &str) -> Result<String, String> {
+    de1_domain::setting_copy_json(input_json)
+}
+
 /// Whether the app may start a flow (#653): a `StartPolicyInput` JSON
 /// (`{"ghcInfo": n | null}`) in, a JSON `StartPolicy` out. See
 /// `de1_domain::start_policy`. The live policy is the core's

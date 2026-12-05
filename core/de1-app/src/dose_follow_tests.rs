@@ -1374,3 +1374,40 @@ fn a_weigh_after_a_relaunch_beats_the_held_one() {
     assert_eq!(next.cup().dose_reading.map(|r| r.g), Some(20.0));
     assert_eq!(next.effective_target_weight(), Some(40.0));
 }
+
+/// #788 (I28 at seed 61, review-750): two weighs before the shell told the
+/// wall clock, then a relaunch. The first capture's unknown time (0) used to
+/// set the wall offset to minus the core time, so the second got a made-up
+/// wall time, and the relaunched core, once told the real clock, read it as
+/// decades old: the window turned the reading typed, and the shot's dose
+/// source said `typed` for a dose the scale weighed.
+#[test]
+fn weighs_before_the_wall_clock_keep_no_time_and_stay_weighed_after_a_relaunch() {
+    let profile = grams("a", 36.0);
+    let mut core = CremaCore::new_app_start(1);
+    core.set_desired_profile(Some(&profile), &CupChanges::default(), ms(0));
+    core.connect_dose_scale("BOOKOO_SC", &[]);
+    weigh(&mut core, 10.0, 100);
+    weigh(&mut core, 18.0, 2_000);
+    let reading = core.cup().dose_reading.expect("the second weigh");
+    assert_eq!(reading.g, 18.0);
+    assert_eq!(reading.at_ms, 0, "no wall clock yet: no time");
+    // The relaunch: a new core seeded with the cup, then the shell's clock.
+    let cup = core.cup_json();
+    let mut core = CremaCore::new_app_start(2);
+    core.set_desired_profile(Some(&profile), &CupChanges::default(), ms(3_500));
+    core.load_cup_json(Some(&cup), ms(3_500));
+    core.set_wall_clock(3_500, wall(3_500));
+    core.connect_dose_scale("BOOKOO_SC", &[]);
+    weigh(&mut core, 18.0, 3_600);
+    assert_eq!(
+        core.cup().changes.dose,
+        None,
+        "still the scale's, not typed"
+    );
+    assert!(
+        core.cup()
+            .dose_reading
+            .is_some_and(|r| r.g == 18.0 && !r.spent)
+    );
+}

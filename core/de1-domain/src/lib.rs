@@ -135,6 +135,7 @@ pub mod scale_buttons;
 pub mod scale_trust;
 pub mod screen_hold;
 pub mod session;
+pub mod setting_copy;
 pub mod settings_import;
 pub mod settings_import_plan;
 pub mod shot;
@@ -479,6 +480,7 @@ pub use scale_buttons::{
 };
 pub use screen_hold::{ScreenHoldInput, holds_screen, holds_screen_json};
 pub use session::SessionTimer;
+pub use setting_copy::{SettingCopy, SettingCopyInput, setting_copy, setting_copy_json};
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};
 pub use settings_import_plan::{
     SettingsImportChange, SettingsImportPlan, plan_settings_tdb_import,

@@ -1291,6 +1291,16 @@ pub fn holds_screen_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::holds_screen_json(&input_json).map_err(crema_err)
 }
 
+/// A setting row's words (#782): a `SettingCopyInput` JSON in, a
+/// `SettingCopy` JSON out. See [`de1_domain::setting_copy`].
+///
+/// # Errors
+/// On malformed input, or a setting with no copy in the core.
+#[uniffi::export]
+pub fn setting_copy_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::setting_copy_json(&input_json).map_err(crema_err)
+}
+
 /// Whether the app may start a flow (#653): a `StartPolicyInput` JSON
 /// (`{"ghcInfo": n | null}`) in, a JSON `StartPolicy` out. See
 /// [`de1_domain::start_policy`]. The live policy is the core's
