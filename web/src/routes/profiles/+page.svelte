@@ -55,6 +55,7 @@
 	import { ProfileSort, ProfileStatus as CoreProfileStatus } from '#lib/core/crema-core.js';
 	import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getBeanStore } from '#lib/bean/index.js';
 	import { bagsPreferring, profileDeleteMessage } from '#lib/profiles/delete-confirm.js';
 	import CustomMethodDialog from '#lib/components/brewlog/CustomMethodDialog.svelte';
@@ -344,9 +345,9 @@
 			return;
 		}
 		if (profile.source === 'builtin') {
-			if (await confirmDialog({ message: `Hide "${profile.name}" from the library?`, confirmLabel: 'Hide' })) {
-				store.delete(id);
-			}
+			// Hiding loses nothing (#632): no confirm, and Undo puts it back.
+			store.delete(id);
+			toast.action(`Hid "${profile.name}"`, 'Undo', () => store.unhideBuiltin(id));
 			return;
 		}
 		// Deleting clears every bag's preference for it (REVIEW-FINAL-2 N3): say how many.
@@ -435,7 +436,6 @@
 							icon: ArchiveIcon,
 							label: 'Hide from library',
 							sub: 'Built-in profile. Restore it from the Hidden filter.',
-							danger: true,
 							dividerAbove: true,
 							onclick: () => void remove(p.id)
 						}
@@ -467,15 +467,16 @@
 	});
 
 	/**
-	 * Export every profile in the library as one `.jsonl` file — one
-	 * community-v2 profile per line, written by the core (the same file
-	 * Android exports). Built-ins and custom profiles are both included; the
-	 * file round-trips through this page's Import button.
+	 * Export the library's profiles as one `.jsonl` file — one community-v2
+	 * profile per line, written by the core. The set and order are the core's
+	 * `profiles_to_export` (#634): built-ins first, hidden ones left out, then
+	 * customs, as Android exports. The file round-trips through Import.
 	 */
 	function exportAllProfiles(): void {
-		if (profiles.length === 0) return;
+		const exportable = store.exportable;
+		if (exportable.length === 0) return;
 		try {
-			const blob = new Blob([exportProfileFile(profiles)], { type: 'application/x-ndjson' });
+			const blob = new Blob([exportProfileFile(exportable)], { type: 'application/x-ndjson' });
 			downloadBlob(`crema-profiles-${filenameStamp()}.jsonl`, blob);
 		} catch (e) {
 			importBanner = {
@@ -767,7 +768,7 @@
 				class="pp-btn pp-btn-secondary"
 				disabled={profiles.length === 0}
 				onclick={exportAllProfiles}
-				title="Download every profile as one .jsonl file — one community-v2 profile per line"
+				title="Download the library's profiles as one .jsonl file, one community-v2 profile per line. Hidden built-ins are left out."
 			><DownloadSimpleIcon aria-hidden="true" /> Export</button>
 
 			<button

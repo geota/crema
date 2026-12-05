@@ -25,6 +25,7 @@ import {
 	beanTombstoneJson as wasmBeanTombstoneJson,
 	roasterTombstoneJson as wasmRoasterTombstoneJson,
 	duplicateBeanJson as wasmDuplicateBeanJson,
+	duplicateRoasterJson as wasmDuplicateRoasterJson,
 	setBeanFrozenJson as wasmSetBeanFrozenJson,
 	mergeBeanEditJson as wasmMergeBeanEditJson,
 	mergeRoasterEditJson as wasmMergeRoasterEditJson,
@@ -551,6 +552,23 @@ export function coerceBean(raw: unknown): Bean | null {
  */
 export function duplicateBean(src: Bean, newId: string = mintBeanId(), nowMs = Date.now()): Bean {
 	return JSON.parse(wasmDuplicateBeanJson(JSON.stringify(src), newId, nowMs)) as Bean;
+}
+
+/**
+ * "Duplicate roaster" (#635): the core's copy (`de1_domain::duplicate_roaster`),
+ * as Android makes it — the first free "X (copy)" / "X (copy n)" name among
+ * `existingNames`, a new id, no merge link, no Visualizer id; bags stay on
+ * the original.
+ */
+export function duplicateRoaster(
+	src: Roaster,
+	existingNames: readonly string[],
+	newId: string = mintRoasterId(),
+	nowMs = Date.now()
+): Roaster {
+	return JSON.parse(
+		wasmDuplicateRoasterJson(JSON.stringify({ source: src, existingNames, newId, nowMs }))
+	) as Roaster;
 }
 
 /**

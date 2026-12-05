@@ -70,13 +70,30 @@ describe('the Profiles page exports the core file (AC-F12.6, web)', () => {
 
 	it("Export is the core's .jsonl of the whole library", async () => {
 		const page = await mountPage();
-		const button = page.querySelector('button[title^="Download every profile"]') as HTMLButtonElement;
+		const button = page.querySelector('button[title^="Download the library\'s profiles"]') as HTMLButtonElement;
 		expect(button, 'the Export button').not.toBeNull();
 		button.click();
 		expect(downloads.map((d) => d.name)).toEqual(['crema-profiles-stamp.jsonl']);
 		const all = getProfileStore().all;
 		expect(await downloads[0].blob.text()).toBe(coreExportProfileFile(JSON.stringify(all)));
 		expect((await downloads[0].blob.text()).split('\n').filter(Boolean)).toHaveLength(all.length);
+	});
+
+	it('Export leaves hidden built-ins out, built-ins first then customs (#634)', async () => {
+		const store = getProfileStore();
+		const hidden = store.all.find((p) => p.source === 'builtin')!;
+		store.delete(hidden.id);
+		try {
+			const ids = store.exportable.map((p) => p.id);
+			expect(ids).not.toContain(hidden.id);
+			const firstCustom = store.exportable.findIndex((p) => p.source === 'custom');
+			expect(firstCustom).toBeGreaterThan(0);
+			expect(store.exportable.slice(firstCustom).every((p) => p.source === 'custom')).toBe(true);
+			// The same set the library shows.
+			expect(ids).toEqual(store.all.map((p) => p.id));
+		} finally {
+			store.unhideBuiltin(hidden.id);
+		}
 	});
 	it('F12b Import skips what the library has, hidden built-ins included, and says so', async () => {
 		const store = getProfileStore();

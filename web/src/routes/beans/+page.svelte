@@ -49,7 +49,7 @@
 		getBeanStore,
 		bagState,
 		duplicateBean,
-		mintRoasterId,
+		duplicateRoaster as coreDuplicateRoaster,
 		type Bean,
 		type Roaster, activateBean } from '#lib/bean/index.js';
 	import { searchBeans, searchRoasters } from '#lib/bean/search.js';
@@ -642,28 +642,11 @@
 		library.upsertBean(duplicateBean(src));
 	}
 
-	/** Clone a roaster row. Bags pointing at the original are not moved. */
+	/** Clone a roaster row through the core's copy (#635). Bags stay on the original. */
 	function duplicateRoaster(id: string): void {
 		const src = library.getRoaster(id);
 		if (!src) return;
-		// Pick a unique name — append " (copy)" then " 2", " 3"… until clear.
-		let name = `${src.name} (copy)`;
-		let n = 2;
-		while (library.findRoasterByName(name)) {
-			name = `${src.name} (copy ${n})`;
-			n += 1;
-		}
-		library.upsertRoaster({
-			...src,
-			id: mintRoasterId(),
-			name,
-			// A fresh clone is itself canonical; never inherit a merge link.
-			canonicalRoasterId: null,
-			visualizerId: null,
-			metadata: { ...src.metadata },
-			createdAt: Date.now(),
-			updatedAt: Date.now()
-		});
+		library.upsertRoaster(coreDuplicateRoaster(src, library.roasters.map((r) => r.name)));
 	}
 
 	function editRoaster(id: string): void {

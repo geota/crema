@@ -19,6 +19,7 @@ export {
 	coerceRoaster,
 	daysOffRoast,
 	duplicateBean,
+	duplicateRoaster,
 	beanTombstone,
 	setBeanFrozen,
 	mergeBeanEdit,

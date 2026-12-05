@@ -4457,6 +4457,16 @@ data class DoseWeighed (
 	val scale: String? = null
 )
 
+/// [`duplicate_roaster`]'s input over JSON.
+@Serializable
+data class DuplicateRoasterInput (
+	val source: Roaster,
+	/// The live roasters' names (the original's among them).
+	val existingNames: List<String>,
+	val newId: String,
+	val nowMs: Long
+)
+
 /// A row that failed this run and may hold the cursor.
 @Serializable
 data class FailedRow (
@@ -7131,6 +7141,17 @@ data class ProfileSyncOutput (
 	val output: CoreOutput,
 	/// The sync's status after the call.
 	val status: ProfileSyncStatus
+)
+
+/// [`profiles_to_export`]'s input: the library's ids as each shell holds them.
+@Serializable
+data class ProfilesToExportInput (
+	/// Every built-in, in the library's order, hidden ones included.
+	val builtinIds: List<String>,
+	/// The custom profiles, in the store's order.
+	val customIds: List<String>,
+	/// The built-ins the user has hidden.
+	val hiddenIds: List<String>? = null
 )
 
 /// Generated type representing the anonymous struct variant `Partial` of the `RunEnd` Rust enum
