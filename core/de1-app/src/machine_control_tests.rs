@@ -459,8 +459,10 @@ fn p4_a_scale_arriving_after_pouring_begins_leaves_the_shot_blind() {
 }
 
 /// P5: a connected scale that never reports doesn't demote the volume limit:
-/// the shot stops at 40 ml. The link is dead 6 s after connect, once, and the
-/// weight row says the scale isn't reporting (PR 5).
+/// the shot stops at 40 ml. The link is dead 6 s after connect, once. Silent
+/// since it connected is a gap before the gate (#753 step 2), so the shot is
+/// blind as one whose scale stopped reporting; the first-flow tare's wait no
+/// longer hides that past its own length (#802).
 #[test]
 fn p5_a_silent_scale_leaves_the_volume_limit_live() {
     let mut core = CremaCore::new();
@@ -493,7 +495,7 @@ fn p5_a_silent_scale_leaves_the_volume_limit_live() {
     assert_eq!(stops.first(), Some(&(MachineState::Idle as u8)));
     assert!(core.volume_integrator.pour_ml() >= 40.0);
     assert_eq!(watchdog, ["ScaleLinkDead { reason: Silent }"]);
-    assert_eq!(core.weight_stop_blocked_by(), Some("scale-silent"));
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
 }
 
 fn run_shot(core: &mut CremaCore) -> u64 {

@@ -1369,12 +1369,14 @@ const KNOWN_FAILURES: &[Known] = &[
     // (#753 step 2), and with no water leg (no ledger to bound the water, or
     // no estimate to count it) the backstop ends it (X29's cost). Excused
     // only where a qualifying ledger clears it, or there's no estimate;
-    // first, so the shapes below count only the rest.
+    // first, so the shapes below count only the rest. 38 since a stall that
+    // outlasts a tare's wait is blind too (#802): one more sample case ends
+    // on the backstop.
     Known {
         invariant: Invariant::I13Late,
         shape: "* @ any",
         cause: Cause::NoWaterLeg,
-        ceiling: 37,
+        ceiling: 38,
     },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
@@ -4214,6 +4216,7 @@ fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
             ghc_info: Some(0),
             ledger: Vec::new(),
             ops: vec![
+                Op::SetAutoTare(false),
                 Op::GroupHead(MachineState::Espresso),
                 Op::Scale(ScaleMode::Bump {
                     grams: 6.0,
@@ -4240,16 +4243,15 @@ fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
     }
 }
 
-/// #705 after the gate, from #715's review (on main too). The same bump, zero
-/// and reconnect (in a 3 s preheat, so the bump settles before first flow;
-/// one still settling then is blind, #753 step 2), but the gate opened at
-/// 9.0 s, so the session had a `last`
-/// and the returning check judged the new link's first reading. With a 1.5 s
-/// gap its band (`last + 1.5 × poured + 5 g`) took 9.6 g to 18.8 g, the old
-/// zero's 6 g included, and the weight stop fired at a true 29.2 g of 36. A
-/// connect with a software zero in force now refuses weight whatever the
-/// session's stage: after the gate the estimate finishes from `last`. With
-/// no gap the band is tighter, and the shot ends the same way.
+/// #705 after the gate, from #715's review (on main too). A virtual zero, a
+/// gate opened at 9.0 s so the session has a `last`, then a reconnect: with a
+/// 1.5 s gap the returning check's band (`last + 1.5 × poured + 5 g`) took
+/// 9.6 g to 18.8 g, the old zero's 6 g included, and the weight stop fired at
+/// a true 29.2 g of 36. A connect with a software zero in force refuses
+/// weight, and after the gate the estimate finishes from `last`. Since X30
+/// only auto-tare off makes a preheat virtual zero (a cup set down after
+/// start); with auto-tare on, the same bump lifted below its tare's zero is
+/// blind at first flow, before the reconnect matters.
 #[test]
 fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
     for gap_ms in [1_500, 0] {
@@ -4292,6 +4294,43 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
             "{gap_ms} ms: {:?}",
             world.violations
         );
+        // X30: the bump lifts in preheat, below the zero its shot-start tare
+        // took, and no re-tare fixes that: blind at first flow, before the
+        // reconnect matters. Late, never early.
+        let (reason, grams) = world.stops[0];
+        assert_eq!(reason, StopReason::Volume, "{gap_ms} ms: a true {grams} g");
+        assert!(grams >= 36.0, "{gap_ms} ms: a true {grams} g");
+    }
+}
+
+/// The same #705 reconnect after the gate on the path that still makes a
+/// preheat virtual zero (X31): auto-tare off, a 6 g load set down in preheat
+/// settles into it, the gate opens, and the scale reconnects. Weight is
+/// refused as re-zeroed, and the estimate finishes from `last` near 36 g.
+#[test]
+fn an_auto_tare_off_reconnect_after_the_gate_drops_a_virtual_zero() {
+    for gap_ms in [1_500, 0] {
+        let mut ops = vec![
+            Op::SetAutoTare(false),
+            Op::GroupHead(MachineState::Espresso),
+            Op::Advance { ms: 500 },
+            Op::Load {
+                grams: 6.0,
+                ms: None,
+            },
+            Op::Advance { ms: 8_400 },
+            Op::ScaleDisconnect,
+        ];
+        if gap_ms > 0 {
+            ops.push(Op::Advance { ms: gap_ms });
+        }
+        ops.push(Op::ScaleConnect);
+        let world = run(&case_711(3_000, 0.0, None, None, ops));
+        assert!(
+            world.violations.is_empty(),
+            "{gap_ms} ms: {:?}",
+            world.violations
+        );
         let (reason, grams) = world.stops[0];
         assert_eq!(
             reason,
@@ -4300,7 +4339,7 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
         );
         assert!(
             (33.0..40.0).contains(&grams),
-            "{gap_ms} ms: stopped at a true {grams} g"
+            "{gap_ms} ms: a true {grams} g"
         );
     }
 }
@@ -4321,6 +4360,7 @@ fn a_preheat_reconnect_judges_the_new_link_on_its_own() {
             None,
             None,
             vec![
+                Op::SetAutoTare(false),
                 Op::GroupHead(MachineState::Espresso),
                 Op::Advance { ms: 1_000 },
                 Op::Scale(ScaleMode::Bump {
@@ -4349,12 +4389,12 @@ fn a_preheat_reconnect_judges_the_new_link_on_its_own() {
 }
 
 /// #726's review: the stale zero #715 re-judges in preheat. A 6 g bump is on
-/// the cup when the shot-start tare lands; it lifts, and the step detector
-/// moves the zero back by 6 g. The scale reconnects before flow, on the empty
-/// cup's zero: its first reading is judged against the detector's last, the
-/// step moves the zero again, and the shot stops near 36 g. Resetting the
-/// detector on every disconnect left nothing to judge it against, so the
-/// stale zero stayed and the shot stopped at a true 29.0 g.
+/// the cup when the shot-start tare lands; it lifts, and the scale reconnects
+/// before flow, on the empty cup's zero. Resetting the step detector on every
+/// disconnect once left the stale zero standing, and the shot stopped at a
+/// true 29.0 g. Since X30 the lift is an anomaly no re-tare resolves (the
+/// scale reads below its zero), and a preheat reconnect is blind anyway: the
+/// shot ends late, on volume.
 #[test]
 fn a_preheat_reconnect_re_judges_a_stale_zero() {
     let world = run(&case_711(
@@ -4374,9 +4414,11 @@ fn a_preheat_reconnect_re_judges_a_stale_zero() {
         ],
     ));
     assert!(world.violations.is_empty(), "{:?}", world.violations);
+    // X30: the lift leaves the scale below its zero, which no re-tare fixes,
+    // and the reconnect is in preheat: blind at first flow, late.
     let (reason, grams) = world.stops[0];
-    assert_eq!(reason, StopReason::Weight, "a true {grams} g");
-    assert!((33.0..40.0).contains(&grams), "a true {grams} g");
+    assert_eq!(reason, StopReason::Volume, "a true {grams} g");
+    assert!(grams >= 36.0, "a true {grams} g");
 }
 
 /// #674: a flow-multiplier write held in the shell's lane lands after a
@@ -6000,5 +6042,267 @@ fn a_load_in_the_last_slow_interval_never_counts_as_coffee() {
                 );
             }
         }
+    }
+}
+
+/// One preheat shape for [`preheat_grid`]: a 6 s preheat, then a 36 g shot.
+#[derive(Debug, Clone, Copy)]
+struct PreheatShape {
+    /// The scale's pace: (`every_ms`, `burst_ms`).
+    pace: (u64, u64),
+    auto_tare: bool,
+    /// What happens to the scale in preheat, at `at_ms` after the start.
+    event: PreheatEvent,
+    at_ms: u64,
+    /// The tare's latency, ms, and whether the next tare is lost.
+    tare: (u64, bool),
+    /// A real scale's imperfect zero: a tare landing 0.05–0.3 g over the
+    /// load, and ±0.1 g of noise at rest (X31).
+    noisy: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PreheatEvent {
+    /// A load of so many grams, on for so long (`None` for good, past first
+    /// flow included).
+    Load(f32, Option<u64>),
+    /// The scale disconnects and reconnects.
+    Reconnect,
+    /// The scale stalls for 1.5 s.
+    Stall,
+}
+
+/// The world after `shape`'s shot.
+fn run_preheat(shape: PreheatShape, seed: u64) -> World {
+    let params = De1Params {
+        preinfusion: false,
+        ending: Ending::None,
+        idle_ignored: 0,
+        two_tap_steam: false,
+        unknown_pour: false,
+        heating_ms: 6_000,
+    };
+    let mut world = World::new(params, 0.0, 5_000, false, false);
+    world.set_tare_latency(shape.tare.0);
+    world.set_scale_pace(
+        ScalePace {
+            every_ms: shape.pace.0,
+            burst_ms: shape.pace.1,
+            jitter_ms: 0,
+        },
+        seed,
+    );
+    if shape.noisy {
+        world.set_scale_noise((0.05, 0.3), 0.1, seed);
+    }
+    world.apply(&Op::SetAutoTare(shape.auto_tare));
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    if shape.tare.1 {
+        // After the shot-start tare: it's the re-tare that's lost.
+        world.apply(&Op::Advance { ms: 1_000 });
+        world.apply(&Op::LoseTare);
+        world.apply(&Op::Advance {
+            ms: shape.at_ms.saturating_sub(1_000),
+        });
+    } else {
+        world.apply(&Op::Advance { ms: shape.at_ms });
+    }
+    match shape.event {
+        PreheatEvent::Load(grams, ms) => world.apply(&Op::Load { grams, ms }),
+        PreheatEvent::Reconnect => {
+            world.apply(&Op::ScaleDisconnect);
+            world.apply(&Op::Advance { ms: 500 });
+            world.apply(&Op::ScaleConnect);
+        }
+        PreheatEvent::Stall => {
+            world.apply(&Op::Scale(ScaleMode::Stall));
+            world.apply(&Op::Advance { ms: 1_500 });
+            world.apply(&Op::Scale(ScaleMode::Healthy));
+        }
+    }
+    world.apply(&Op::Advance { ms: 90_000 });
+    world
+}
+
+/// Every preheat shape: loads of 1 to 30 g and touches of 0.3 to 3 s, set
+/// down 0.2 to 5 s into a 6 s preheat, lifted before flow, after it or never;
+/// reconnects and stalls; at 10, 5 and 2 Hz and burst; auto-tare on and off;
+/// a re-tare on time, 1.5 or 3 s late, or lost; an exact or a noisy scale.
+fn preheat_grid(stride: usize) -> Vec<PreheatShape> {
+    let mut events = vec![PreheatEvent::Reconnect, PreheatEvent::Stall];
+    for grams in [1.0, 3.0, 6.0, 12.0, 30.0] {
+        for ms in [Some(300), Some(1_000), Some(3_000), Some(9_000), None] {
+            events.push(PreheatEvent::Load(grams, ms));
+        }
+    }
+    let mut shapes = Vec::new();
+    for pace in [(100, 0), (200, 0), (500, 0), (100, 500)] {
+        for auto_tare in [true, false] {
+            for &event in &events {
+                for at_ms in [200, 1_500, 3_500, 5_000] {
+                    for tare in [(200, false), (1_500, false), (3_000, false), (200, true)] {
+                        for noisy in [false, true] {
+                            shapes.push(PreheatShape {
+                                pace,
+                                auto_tare,
+                                event,
+                                at_ms,
+                                tare,
+                                noisy,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    shapes.into_iter().step_by(stride).collect()
+}
+
+/// X30/X31: no preheat shape stops a shot early (I13), on either auto-tare
+/// path. Every eleventh shape of the grid; `report_preheat_grid` runs all.
+#[test]
+fn no_preheat_shape_stops_early() {
+    let early: Vec<String> = preheat_grid(11)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, shape)| {
+            run_preheat(shape, i as u64)
+                .violations
+                .into_iter()
+                .filter(|v| v.invariant == Invariant::I13)
+                .map(move |v| format!("{shape:?}: {v}"))
+        })
+        .take(5)
+        .collect();
+    assert!(early.is_empty(), "{early:#?}");
+}
+
+/// A tare not seen landing before the gate leaves the zero unknown, whether
+/// or not one was known before it: weight waits for a landing, late, never
+/// early. From the preheat grid, all with a tare landing 3 s after it's sent:
+/// a 3 g load at 5 Hz (early on main too: the scale's zero, not the load, was
+/// the problem), and two loads set down while a re-tare at the landing band's
+/// edge was in flight on a noisy scale (early with X31's 0.3 g until this).
+#[test]
+fn a_tare_not_seen_landing_never_lets_a_load_count_as_coffee() {
+    let slow = |pace, event, at_ms, noisy| PreheatShape {
+        pace,
+        auto_tare: true,
+        event,
+        at_ms,
+        tare: (3_000, false),
+        noisy,
+    };
+    for shape in [
+        slow((200, 0), PreheatEvent::Load(3.0, None), 1_500, false),
+        slow((100, 0), PreheatEvent::Load(12.0, Some(3_000)), 5_000, true),
+        slow((100, 500), PreheatEvent::Load(6.0, None), 5_000, true),
+    ] {
+        for seed in 0..20 {
+            let world = run_preheat(shape, seed);
+            let early: Vec<_> = world
+                .violations
+                .iter()
+                .filter(|v| v.invariant == Invariant::I13)
+                .collect();
+            assert!(early.is_empty(), "{shape:?}, seed {seed}: {early:?}");
+        }
+    }
+}
+
+/// review-750's #802 grid shape: a slow scale (tares land 2.5 s after they're
+/// sent) reading 1.5 g in preheat re-tares every 1.6 s at 0.3 g (at 1.5, 3.1
+/// and 4.7 s), and a 4.4 s stall begins with the last one's wait open, a load
+/// set down in it. The wait ends only on a reading: kept open through the
+/// stall, it hid the gap, and the stall's return, coffee and the load, landed
+/// as the tare, a weight stop at a true 28.0 g of 36. The wait now hides a
+/// gap only for as long as it can last, so the shot is blind: late, never
+/// early.
+#[test]
+fn a_stall_over_an_open_tare_wait_is_still_a_gap() {
+    for stall_from in [5_000, 5_500] {
+        for grams in [7.0, 9.5, 12.0] {
+            let mut world = World::new_with_ghc(
+                De1Params {
+                    preinfusion: false,
+                    ending: Ending::None,
+                    idle_ignored: 0,
+                    two_tap_steam: false,
+                    unknown_pour: false,
+                    heating_ms: 6_000,
+                },
+                0.0,
+                5_000,
+                false,
+                false,
+                Some(0),
+            );
+            world.set_tare_latency(2_500);
+            world.set_untared_cup(1.5);
+            for op in [
+                Op::Advance { ms: 100 },
+                Op::GroupHead(MachineState::Espresso),
+                Op::Advance { ms: stall_from },
+                Op::Scale(ScaleMode::Stall),
+                Op::Advance { ms: 2_200 },
+                Op::Load { grams, ms: None },
+                Op::Advance { ms: 2_200 },
+                Op::Scale(ScaleMode::Healthy),
+                Op::Advance { ms: 60_000 },
+            ] {
+                world.apply(&op);
+            }
+            assert!(
+                world.violations.is_empty(),
+                "{stall_from} ms, {grams} g: {:?}",
+                world.violations
+            );
+            assert!(
+                world.stops.first().is_some_and(|(_, g)| *g >= 36.0),
+                "{stall_from} ms, {grams} g: {:?}",
+                world.stops
+            );
+        }
+    }
+}
+
+/// The whole preheat grid: early stops (none expected), and the tares each
+/// shot sent, by auto-tare and scale (X31's measurement). Run with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore = "a report, not a gate"]
+fn report_preheat_grid() {
+    use std::collections::BTreeMap;
+    let mut tares: BTreeMap<(bool, bool), BTreeMap<u32, u32>> = BTreeMap::new();
+    let mut early = Vec::new();
+    let mut late = 0u32;
+    let shapes = preheat_grid(1);
+    for (i, shape) in shapes.iter().enumerate() {
+        let world = run_preheat(*shape, i as u64);
+        early.extend(
+            world
+                .violations
+                .iter()
+                .filter(|v| v.invariant == Invariant::I13)
+                .map(|v| format!("{shape:?}: {v}")),
+        );
+        late += u32::from(world.stops.first().is_some_and(|(_, g)| *g > 42.0));
+        *tares
+            .entry((shape.auto_tare, shape.noisy))
+            .or_default()
+            .entry(world.coverage.tares)
+            .or_default() += 1;
+    }
+    println!(
+        "{} shapes; early: {}; stopped past 42 g: {late}",
+        shapes.len(),
+        early.len()
+    );
+    for e in early.iter().take(40) {
+        println!("  EARLY {e}");
+    }
+    for ((auto_tare, noisy), counts) in &tares {
+        println!("auto-tare {auto_tare}, noisy {noisy}: tares per shot {counts:?}");
     }
 }
