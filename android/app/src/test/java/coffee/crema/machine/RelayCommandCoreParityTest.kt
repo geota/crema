@@ -73,8 +73,8 @@ class RelayCommandCoreParityTest {
             "setQcGrind" to "12" + " ".repeat(60_000), "setQcGrind" to "1e3", "setQcGrind" to "\u001C",
             "setActiveGrinder" to "grinder:niche-zero", "setActiveGrinder" to "grinder:niche-zero\n",
             "setActiveGrinder" to "grinder:niche-zero\nNiche\nZero", "setActiveGrinder" to "\nNiche Zero",
-            "quickAdjustBrew" to "18.0,36.0", "quickAdjustBrew" to "NaN,36.0,93.0,", "quickAdjustBrew" to "18,36,93,8,1",
-            "quickAdjustBrew" to "18,36,93,abc", "quickAdjustBrew" to " 18d,0x1.2p5,93f,", "quickAdjustBrew" to "18,36,inf,",
+            "adjustCup" to "18.0,36.0", "adjustCup" to "{}", "adjustCup" to "[]", "adjustCup" to """{"dose":"18"}""",
+            "adjustCup" to """{"yield":36,"ratio":2}""", "adjustCup" to """{"preinf":-1}""", "quickAdjustBrew" to "18,36,93,8",
             "setStopOnWeight" to "yes", "setAutoTare" to "", "setActiveProfile" to "", "setActiveProfile" to "x".repeat(200),
             "setActiveBean" to "a\u0000b", "startShot" to "x", "handoff" to "", "writeMmr" to "0x803828",
             "quickSave" to "x", "quickSave" to "new: ", "quickSave" to "copy:" + "n".repeat(129), "m".repeat(40) to "",
@@ -88,7 +88,12 @@ class RelayCommandCoreParityTest {
         repeat(5_000) {
             val method = if (random.nextInt(5) == 0) text(40) else methods[random.nextInt(methods.size)]
             val args = when (method) {
-                "quickAdjustBrew" -> List(random.nextInt(2, 6)) { if (random.nextBoolean()) number().toString() else text(6) }.joinToString(",")
+                "adjustCup" -> if (random.nextInt(4) == 0) {
+                    text(12)
+                } else {
+                    listOf("dose", "yield", "ratio", "brewTemp", "preinf", "steamS").filter { random.nextBoolean() }
+                        .joinToString(",", "{", "}") { k -> "\"$k\":${random.nextDouble(-5.0, 120.0).toFloat()}" }
+                }
                 "machineState" -> if (random.nextBoolean()) MachineRequest.entries.random(random).name else text(40)
                 else -> text(if (random.nextInt(10) == 0) 140 else 40)
             }
@@ -105,17 +110,28 @@ class RelayCommandCoreParityTest {
                 2 -> MachineCommand.SetActiveGrinder(if (random.nextBoolean()) text() else null, if (random.nextBoolean()) text(140) else null)
                 3 -> MachineCommand.SetQc(QcField.entries.random(random), float())
                 4 -> MachineCommand.SetGrind(text())
-                5 -> MachineCommand.AdjustBrew(
-                    if (random.nextBoolean()) number() else null,
-                    if (random.nextBoolean()) number() else null,
-                    if (random.nextBoolean()) number() else null,
-                    if (random.nextBoolean()) number() else null,
+                5 -> MachineCommand.AdjustCup(
+                    coffee.crema.core.CupChanges(
+                        dose = if (random.nextBoolean()) number().toFloat() else null,
+                        yield = if (random.nextBoolean()) number().toFloat() else null,
+                        ratio = if (random.nextInt(4) == 0) number().toFloat() else null,
+                        brewTemp = if (random.nextBoolean()) number().toFloat() else null,
+                        preinf = if (random.nextBoolean()) number().toFloat() else null,
+                    ),
                 )
                 6 -> MachineCommand.QuickSave(if (random.nextBoolean()) text(140) else null, random.nextBoolean())
                 else -> listOf(MachineCommand.SetStopOnWeight(random.nextBoolean()), MachineCommand.SetAutoTare(random.nextBoolean()), MachineCommand.Wake).random(random)
             }
             assertEquals(Oracle.refusal(cmd), cmd.refusal(), "refusal of $cmd")
-            assertEquals(Oracle.encode(cmd), MachineCommandCodec.encode(cmd), "encode $cmd")
+            if (cmd is MachineCommand.AdjustCup) {
+                // The core's JSON (#663): an accepted change decodes back to itself.
+                if (cmd.refusal() == null) {
+                    val wire = MachineCommandCodec.encode(cmd)!!
+                    assertEquals(MachineCommandCodec.Decoded.Valid(cmd), MachineCommandCodec.decode(wire.method, wire.args), "round trip $cmd")
+                }
+            } else {
+                assertEquals(Oracle.encode(cmd), MachineCommandCodec.encode(cmd), "encode $cmd")
+            }
         }
         for (field in QcField.entries) {
             for (v in listOf(0f, -0f, Float.NaN, Float.POSITIVE_INFINITY, 1.2f, 148f, 120f, 61f, 501f, 265428.625f, Float.MIN_VALUE)) {
@@ -169,9 +185,8 @@ class RelayCommandCoreParityTest {
             is MachineCommand.SetAutoTare -> MachineCommandCodec.Wire(SET_AUTO_TARE, cmd.on.toString())
             is MachineCommand.SetQc -> null
             is MachineCommand.SetGrind -> MachineCommandCodec.Wire(SET_QC_GRIND, cmd.grind)
-            is MachineCommand.AdjustBrew ->
-                MachineCommandCodec.Wire(QUICK_ADJUST_BREW, "${cmd.dose ?: ""},${cmd.yieldOut ?: ""},${cmd.brewTemp ?: ""},${cmd.preinf ?: ""}")
-            is MachineCommand.ResetBrew -> MachineCommandCodec.Wire(RESET_BREW, cmd.field?.string ?: "")
+            is MachineCommand.AdjustCup -> error("compared by round trip")
+            is MachineCommand.ResetCup -> MachineCommandCodec.Wire(RESET_CUP, cmd.field?.string ?: "")
         }
 
         fun decode(method: String, args: String): MachineCommandCodec.Decoded {
@@ -181,7 +196,7 @@ class RelayCommandCoreParityTest {
 
         val METHODS: Set<String> = setOf(
             START_SHOT, MACHINE_STATE, CANCEL_MAINTENANCE, TARE_SCALE, SET_ACTIVE_PROFILE,
-            SET_ACTIVE_BEAN, SET_STOP_ON_WEIGHT, SET_AUTO_TARE, QUICK_ADJUST_BREW, RESET_BREW,
+            SET_ACTIVE_BEAN, SET_STOP_ON_WEIGHT, SET_AUTO_TARE, ADJUST_CUP, RESET_CUP,
             SET_ACTIVE_GRINDER, QUICK_SAVE, SET_QC_GRIND,
         )
 
@@ -215,17 +230,20 @@ class RelayCommandCoreParityTest {
                     else -> null
                 }
             }
-            is MachineCommand.AdjustBrew -> {
+            is MachineCommand.AdjustCup -> {
                 val q = CoreBounds.qc
-                val yieldRange = q.overrideYieldG.min.toDouble()..q.overrideYieldG.max.toDouble()
-                val inRange = (cmd.dose == null || cmd.dose.within(q.doseG.min.toDouble()..q.doseG.max.toDouble())) &&
-                    (cmd.yieldOut == null || cmd.yieldOut == 0.0 || cmd.yieldOut.within(yieldRange)) &&
-                    (cmd.brewTemp == null || cmd.brewTemp.within(0.0..ProfileBounds.INSTANCE.maxTemperatureC.toDouble())) &&
-                    (cmd.preinf == null || cmd.preinf.within(0.0..MAX_PREINF_S))
+                val c = cmd.changes
+                fun Float?.ok(range: ClosedFloatingPointRange<Double>) = this == null || toDouble().within(range)
+                val inRange = c.dose.ok(q.doseG.min.toDouble()..q.doseG.max.toDouble()) &&
+                    (c.yield == 0f || c.yield.ok(q.overrideYieldG.min.toDouble()..q.overrideYieldG.max.toDouble())) &&
+                    c.ratio.ok(q.ratio.min.toDouble()..q.ratio.max.toDouble()) &&
+                    c.brewTemp.ok(0.0..ProfileBounds.INSTANCE.maxTemperatureC.toDouble()) &&
+                    c.preinf.ok(0.0..MAX_PREINF_S)
                 when {
-                    cmd == MachineCommand.AdjustBrew() -> "a brew change needs a value"
+                    c == coffee.crema.core.CupChanges() -> "a cup change needs a value"
+                    c.yield != null && c.ratio != null -> "a yield in grams and as a ratio together"
                     inRange -> null
-                    else -> "brew override out of range"
+                    else -> "cup change out of range"
                 }
             }
             is MachineCommand.QuickSave -> when {
@@ -255,10 +273,10 @@ class RelayCommandCoreParityTest {
             START_SHOT -> MachineCommand.StartShot.takeIf { args.isEmpty() }
             CANCEL_MAINTENANCE -> MachineCommand.CancelMaintenance.takeIf { args.isEmpty() }
             TARE_SCALE -> MachineCommand.TareScale.takeIf { args.isEmpty() }
-            RESET_BREW -> if (args.isEmpty()) {
-                MachineCommand.ResetBrew()
+            RESET_CUP -> if (args.isEmpty()) {
+                MachineCommand.ResetCup()
             } else {
-                coffee.crema.core.CupField.entries.firstOrNull { it.string == args }?.let { MachineCommand.ResetBrew(it) }
+                coffee.crema.core.CupField.entries.firstOrNull { it.string == args }?.let { MachineCommand.ResetCup(it) }
             }
             MACHINE_STATE -> stateRequests[args]
             SET_ACTIVE_PROFILE -> MachineCommand.SetActiveProfile(args)
@@ -280,15 +298,15 @@ class RelayCommandCoreParityTest {
             }
             SET_STOP_ON_WEIGHT -> flag(args)?.let { MachineCommand.SetStopOnWeight(it) }
             SET_AUTO_TARE -> flag(args)?.let { MachineCommand.SetAutoTare(it) }
-            QUICK_ADJUST_BREW -> brew(args)
+            ADJUST_CUP -> adjustCup(args)
             else -> null
         }
 
         private fun parseRefusal(method: String, args: String): String = when {
             method == MACHINE_STATE -> "machine state not relayable: ${args.take(32)}"
             method == SET_STOP_ON_WEIGHT || method == SET_AUTO_TARE -> "$method needs true or false"
-            method == QUICK_ADJUST_BREW -> "quickAdjustBrew needs dose,yield,temp[,preinf]"
-            method == RESET_BREW -> "resetBrew takes nothing or a cup value"
+            method == ADJUST_CUP -> "adjustCup needs this cup's changes as JSON"
+            method == RESET_CUP -> "resetCup takes nothing or a cup value"
             method == QUICK_SAVE -> "quickSave takes nothing, copy:<name> or new:<name>"
             method in METHODS -> "$method takes no arguments"
             else -> "unknown relayed control: ${method.take(32)}"
@@ -300,19 +318,15 @@ class RelayCommandCoreParityTest {
             else -> null
         }
 
-        private fun brew(args: String): MachineCommand.AdjustBrew? {
-            val p = args.split(",")
-            if (p.size !in 3..4) return null
-            fun value(i: Int): Result<Double?> = when (val t = p.getOrNull(i)?.takeIf { it.isNotEmpty() }) {
-                null -> Result.success(null)
-                else -> t.toDoubleOrNull()?.let { Result.success(it) } ?: Result.failure(IllegalArgumentException(t))
-            }
-            val dose = value(0).getOrElse { return null }
-            val yieldOut = value(1).getOrElse { return null }
-            val brewTemp = value(2).getOrElse { return null }
-            val preinf = value(3).getOrElse { return null }
-            return MachineCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf).takeUnless { it == MachineCommand.AdjustBrew() }
-        }
+        private val lenient = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+        /** A `CupChanges` JSON object; unknown keys ignored. */
+        private fun adjustCup(args: String): MachineCommand.AdjustCup? = runCatching {
+            val o = lenient.parseToJsonElement(args) as kotlinx.serialization.json.JsonObject
+            // Numbers only, as the core reads them: a quoted number is malformed.
+            require(o.values.all { it is kotlinx.serialization.json.JsonNull || (it is kotlinx.serialization.json.JsonPrimitive && !it.isString) })
+            MachineCommand.AdjustCup(lenient.decodeFromString(coffee.crema.core.CupChanges.serializer(), args))
+        }.getOrNull()
 
         private fun idRefusal(id: String): String? = when {
             id.isEmpty() -> "an id is required"
@@ -336,8 +350,8 @@ class RelayCommandCoreParityTest {
         private const val SET_ACTIVE_BEAN = "setActiveBean"
         private const val SET_STOP_ON_WEIGHT = "setStopOnWeight"
         private const val SET_AUTO_TARE = "setAutoTare"
-        private const val QUICK_ADJUST_BREW = "quickAdjustBrew"
-        private const val RESET_BREW = "resetBrew"
+        private const val ADJUST_CUP = "adjustCup"
+        private const val RESET_CUP = "resetCup"
         private const val SET_ACTIVE_GRINDER = "setActiveGrinder"
         private const val QUICK_SAVE = "quickSave"
         private const val SET_QC_GRIND = "setQcGrind"

@@ -6125,6 +6125,19 @@ export interface HotWaterTarget {
 	stopWeightG?: number;
 }
 
+/**
+ * The hub's cup as its config snapshot carries it to a paired remote
+ * (#663): this cup's changes, and the next cup they resolve to with each
+ * value's source. A remote shows `resolved` and lays its unanswered edits
+ * over `changes`; it has no cup of its own while paired.
+ */
+export interface HubCup {
+	/** This cup's changes on the hub. */
+	changes: CupChanges;
+	/** The next cup as the hub resolves it. */
+	resolved: ResolvedCup;
+}
+
 /** [`follow_hub_profile`]'s input, for the JSON bridges. */
 export interface HubProfileInput {
 	stored: StoredBrewSelection;

@@ -66,12 +66,13 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     // #488 round 2: a text grind, as text end to end. A remote sends it from
     // "Start from this shot", which needs a stored shot: RemoteBagGrindTest.
     RelayedVerbSample("setQcGrind.text", "setQcGrind", "2.1.3", send = null),
-    // This cup (#662): a remote sends the hub's dial with one value changed,
-    // the relay's all-fields verb until it carries the cup (#663).
-    RelayedVerbSample("quickAdjustBrew", "quickAdjustBrew", "18.0,36.0,93.0,8.0") { it.relayBrewDial(18.0, 36.0, 93.0, 8.0) },
-    RelayedVerbSample("quickAdjustBrew.noPreinf", "quickAdjustBrew", "18.0,36.0,93.0,") { it.relayBrewDial(18.0, 36.0, 93.0) },
-    // #751 review: a remote relays just the value it changed, and its ↺ as a clear.
-    RelayedVerbSample("quickAdjustBrew.doseOnly", "quickAdjustBrew", "18.5,,,") { it.setCupValue(coffee.crema.core.CupField.Dose, 18.5) },
-    RelayedVerbSample("resetBrew", "resetBrew", "") { it.resetCup() },
-    RelayedVerbSample("resetBrew.yield", "resetBrew", "yield") { it.setCupValue(coffee.crema.core.CupField.Yield, null) },
+    // This cup (#663): a remote relays only the values it changed, as the
+    // core's `CupChanges`, and its ↺ as a clear (#751 review). Several values
+    // at once come from "Start from this shot", which needs a stored shot.
+    RelayedVerbSample("adjustCup.grams", "adjustCup", """{"dose":18.0,"yield":36.0,"brewTemp":93.0,"preinf":8.0}""", send = null),
+    RelayedVerbSample("adjustCup.noPreinf", "adjustCup", """{"dose":18.0,"yield":36.0,"brewTemp":93.0}""", send = null),
+    RelayedVerbSample("adjustCup.ratio", "adjustCup", """{"ratio":2.5}""") { it.setCupValue(coffee.crema.core.CupField.Ratio, 2.5) },
+    RelayedVerbSample("adjustCup.doseOnly", "adjustCup", """{"dose":18.5}""") { it.setCupValue(coffee.crema.core.CupField.Dose, 18.5) },
+    RelayedVerbSample("resetCup", "resetCup", "") { it.resetCup() },
+    RelayedVerbSample("resetCup.yield", "resetCup", "yield") { it.setCupValue(coffee.crema.core.CupField.Yield, null) },
 )

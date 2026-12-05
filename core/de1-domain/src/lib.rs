@@ -288,7 +288,7 @@ pub use brew_custom::{
     validate_custom_method_label, validate_custom_method_label_json,
 };
 pub use brew_layers::{
-    CupInputs, DoseReading, Level, ResolvedCup, SourceNote, Sourced, cup_dose, resolve_cup,
+    CupInputs, DoseReading, HubCup, Level, ResolvedCup, SourceNote, Sourced, cup_dose, resolve_cup,
     resolve_cup_json,
 };
 pub use brew_selection::{

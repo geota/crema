@@ -12,8 +12,7 @@ authors.workspace = true
 # relayed command is checked against are the domain's own tables.
 [dependencies]
 de1-domain = { path = "../de1-domain" }
-
-[dev-dependencies]
+# A relayed cup change carries the core's `CupChanges` JSON (#663).
 serde_json.workspace = true
 
 [lints]

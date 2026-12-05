@@ -1,6 +1,7 @@
 package coffee.crema.settings
 
-import coffee.crema.ui.BrewParams
+import coffee.crema.core.CupChanges
+import coffee.crema.ui.RemoteFixture
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.adopt
 import coffee.crema.ui.adoptableChanges
@@ -13,7 +14,7 @@ class AdoptTest {
     private val own = MainUiState(qcSteamTempC = 140f, stopOnWeight = false, steamEco = false, activeBeanId = "bean:p", qcGrind = "10", themeMode = "light")
     private val cfg = v4Snapshot(own).copy(
         qcSteamTempC = 150f, stopOnWeight = true, steamEco = true, activeBeanId = "bean:s", qcGrind = "15",
-        brewDoseG = 20.0, brewYieldG = 40.0, brewTempC = 94.0,
+        cup = RemoteFixture.hubCupWith(null, CupChanges(dose = 20f, yield = 40f, brewTemp = 94f)),
     )
 
     @Test
@@ -32,7 +33,7 @@ class AdoptTest {
         assertEquals(true, adopted.steamEco)
         assertEquals("15", adopted.qcGrind)
         assertEquals("bean:s", adopted.activeBeanId)
-        assertEquals(BrewParams(20.0, 40.0, 94.0, null), adopted.brewParams)
+        assertEquals(CupChanges(dose = 20f, yield = 40f, brewTemp = 94f), adopted.brewParams)
         assertEquals("light", adopted.themeMode)
     }
 

@@ -30,9 +30,9 @@ class RemoteCupRelayTest {
 
     private fun brewSends(n: Int): List<Pair<String, String>> {
         VmHarness.idleUntil("$n brew controls at the hub") {
-            fixture.handled.count { it.first == "quickAdjustBrew" || it.first == "resetBrew" } >= n
+            fixture.handled.count { it.first == "adjustCup" || it.first == "resetCup" } >= n
         }
-        return fixture.handled.filter { it.first == "quickAdjustBrew" || it.first == "resetBrew" }
+        return fixture.handled.filter { it.first == "adjustCup" || it.first == "resetCup" }
     }
 
     /** Probe 1: "Start from this shot" sends the shot's own values, not the
@@ -46,7 +46,7 @@ class RemoteCupRelayTest {
         val vm = fixture.start()
         fixture.push()
         vm.startFromShot("shot-dose")
-        assertEquals(listOf("quickAdjustBrew" to "18.5,,,"), brewSends(1))
+        assertEquals(listOf("adjustCup" to """{"dose":18.5}"""), brewSends(1))
     }
 
     /** Probe 2: two quick dose taps both arrive, each with just the dose; the
@@ -64,7 +64,7 @@ class RemoteCupRelayTest {
         VmHarness.idle()
         assertEquals(21.0, vm.ui.value.effectiveBrew().dose, 0.001, "the edits show before the hub's snapshot")
         fixture.holdReplies = false
-        assertEquals(listOf("quickAdjustBrew" to "20.5,,,", "quickAdjustBrew" to "21.0,,,"), brewSends(2))
+        assertEquals(listOf("adjustCup" to """{"dose":20.5}""", "adjustCup" to """{"dose":21.0}"""), brewSends(2))
     }
 
     /** Probe 3: the remote's ↺ on the yield sends a clear of it; the hub
@@ -74,7 +74,7 @@ class RemoteCupRelayTest {
         val vm = fixture.start()
         fixture.push()
         vm.setCupValue(CupField.Yield, null)
-        assertEquals(listOf("resetBrew" to "yield"), brewSends(1))
+        assertEquals(listOf("resetCup" to "yield"), brewSends(1))
     }
 
     /** #751's re-review: a refused edit's cup goes back to the hub's at
@@ -82,7 +82,7 @@ class RemoteCupRelayTest {
      *  hub won't stop at. The same re-read runs on an ack and on a drop. */
     @Test
     fun `a refused dose edit puts the hub's cup back without a snapshot`() {
-        fixture.refused += "quickAdjustBrew"
+        fixture.refused += "adjustCup"
         fixture.holdReplies = true
         val vm = fixture.start()
         fixture.push()
@@ -91,9 +91,56 @@ class RemoteCupRelayTest {
             vm.ui.value.resolvedCup?.dose?.value?.let { kotlin.math.abs(it - 20.5) < 0.001 } == true
         }
         fixture.holdReplies = false
-        assertEquals(listOf("quickAdjustBrew" to "20.5,,,"), brewSends(1))
+        assertEquals(listOf("adjustCup" to """{"dose":20.5}"""), brewSends(1))
         VmHarness.idleUntil("the hub's cup again") {
             vm.ui.value.resolvedCup?.dose?.value?.let { kotlin.math.abs(it - 20.0) < 0.001 } == true
         }
+    }
+
+    /** #663: a remote's ratio relays as the ratio itself, and the remote then
+     *  shows the hub's resolved cup with its sources, from the snapshot. */
+    @Test
+    fun `remote_adjust_cup_sets_hub_cup_with_sources`() {
+        val vm = fixture.start()
+        fixture.current = RemoteFixture.S
+        fixture.push()
+        fixture.echoEdits = true
+        vm.setCupValue(CupField.Ratio, 2.5)
+        assertEquals(listOf("adjustCup" to """{"ratio":2.5}"""), brewSends(1))
+        VmHarness.idleUntil("the hub's resolved cup") {
+            vm.ui.value.resolvedCup == fixture.current.cup?.resolved && VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty()
+        }
+        val cup = vm.ui.value.resolvedCup!!
+        assertEquals(coffee.crema.core.YieldTarget.Ratio(2.5f), cup.yieldTarget)
+        assertEquals(coffee.crema.core.Level.Cup, cup.yieldG.from)
+        assertEquals(50f, cup.yieldG.value, "1:2.5 at the hub's 20 g")
+    }
+
+    /** #663: Reset on a remote sends `resetCup` and the hub's cup comes back
+     *  with no changes. */
+    @Test
+    fun `remote_reset_cup_ends_changes`() {
+        val vm = fixture.start()
+        fixture.current = RemoteFixture.S
+        fixture.push()
+        fixture.echoEdits = true
+        vm.resetCup()
+        assertEquals(listOf("resetCup" to ""), brewSends(1))
+        VmHarness.idleUntil("the hub's cup with no changes") {
+            VmHarness.ownState(vm).mirror?.snapshot?.cup?.changes == coffee.crema.core.CupChanges() &&
+                VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty()
+        }
+        assertEquals(null, vm.ui.value.brewParams, "no changes left")
+    }
+
+    /** #663: machine settings stay the hub's; a remote never relays them. */
+    @Test
+    fun `remote_set_qc_still_refused`() {
+        val vm = fixture.start()
+        fixture.push()
+        vm.setQcSteamTime(RemoteFixture.S.qcSteamTimeS + 5f)
+        VmHarness.idle()
+        assertTrue(fixture.handled.none { it.first.startsWith("setQc") && it.first != "setQcGrind" }, "${fixture.handled}")
+        assertEquals(RemoteFixture.S.qcSteamTimeS, vm.ui.value.qcSteamTimeS)
     }
 }

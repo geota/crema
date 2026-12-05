@@ -136,21 +136,15 @@ sealed interface MachineCommand {
      */
     data class SetGrind(val grind: String) : Config
 
-    /** The live Quick-Controls brew override, applied by the core to the next
-     *  shot's upload. Profiles set the defaults, so the ranges are physical
-     *  limits; the brew temperature's is the core's own temperature bound. The
-     *  device holding the machine then clamps it into the active profile's range
-     *  with the core (`normalizeCupChanges`), so no step leaves that bound. */
-    data class AdjustBrew(
-        val dose: Double? = null,
-        val yieldOut: Double? = null,
-        val brewTemp: Double? = null,
-        val preinf: Double? = null,
-    ) : Config
+    /** This cup's values a remote changed (#663): only those, the yield in
+     *  grams or as a ratio. The device holding the machine sets each as its
+     *  own Brew screen does (the core's `adjust_cup`); the relay's refusal
+     *  checks the ranges. */
+    data class AdjustCup(val changes: coffee.crema.core.CupChanges) : Config
 
     /** Clear one of this cup's values ([field], a remote's ↺), or all of them
      *  (Reset) with none (#662). */
-    data class ResetBrew(val field: coffee.crema.core.CupField? = null) : Config
+    data class ResetCup(val field: coffee.crema.core.CupField? = null) : Config
 
     /**
      * Quick Controls' Save (#488, review F8): the device holding the machine

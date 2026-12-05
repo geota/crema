@@ -2,6 +2,7 @@
 //! refuses with (the Android shell's MachineCommandCodecTest cases, and the
 //! texts its users see).
 
+use de1_domain::CupChanges;
 use de1_relay_app::{
     Decoded, QcField, RelayCommand as C, Wire, decode_command, encode_command, refusal,
 };
@@ -204,79 +205,67 @@ fn quick_save() {
 }
 
 #[test]
-fn brew_override() {
-    let brew = |dose: f64, yield_out: f64, brew_temp: f64, preinf| C::AdjustBrew {
-        dose: Some(dose),
-        yield_out: Some(yield_out),
-        brew_temp: Some(brew_temp),
-        preinf,
+fn cup_change() {
+    let cup = |changes: CupChanges| C::AdjustCup { changes };
+    // Grams, a ratio, and one value alone: only what changed travels.
+    let grams = CupChanges {
+        dose: Some(18.0),
+        yield_g: Some(36.0),
+        brew_temp: Some(93.0),
+        preinf: Some(8.0),
+        ..CupChanges::default()
     };
+    let wire = r#"{"dose":18.0,"yield":36.0,"brewTemp":93.0,"preinf":8.0}"#;
+    assert_eq!(ok("adjustCup", wire), cup(grams));
+    assert_eq!(encode_command(&cup(grams)), w("adjustCup", wire));
+    let ratio = CupChanges {
+        ratio: Some(2.5),
+        ..CupChanges::default()
+    };
+    assert_eq!(ok("adjustCup", r#"{"ratio":2.5}"#), cup(ratio));
     assert_eq!(
-        ok("quickAdjustBrew", "18.0,36.0,93.0,"),
-        brew(18.0, 36.0, 93.0, None)
+        encode_command(&cup(ratio)),
+        w("adjustCup", r#"{"ratio":2.5}"#)
     );
-    assert_eq!(
-        ok("quickAdjustBrew", "18.0,36.0,93.0,8.0"),
-        brew(18.0, 36.0, 93.0, Some(8.0))
-    );
-    assert_eq!(
-        ok("quickAdjustBrew", "18.0,36.0,93.0"),
-        brew(18.0, 36.0, 93.0, None)
-    );
-    assert_eq!(
-        ok("quickAdjustBrew", "18,0,93d, 0x1p3 "),
-        brew(18.0, 0.0, 93.0, Some(8.0))
-    );
-    assert_eq!(
-        encode_command(&brew(18.0, 36.0, 93.0, Some(8.0))),
-        w("quickAdjustBrew", "18.0,36.0,93.0,8.0")
-    );
-    assert_eq!(
-        encode_command(&brew(18.0, 36.0, 93.0, None)),
-        w("quickAdjustBrew", "18.0,36.0,93.0,")
-    );
-    // One value alone (#662): the rest are left as they are on the hub.
-    let dose_only = C::AdjustBrew {
+    let dose_only = CupChanges {
         dose: Some(18.5),
-        yield_out: None,
-        brew_temp: None,
-        preinf: None,
+        ..CupChanges::default()
     };
-    assert_eq!(ok("quickAdjustBrew", "18.5,,,"), dose_only);
-    assert_eq!(ok("quickAdjustBrew", "18.5,,"), dose_only);
-    assert_eq!(encode_command(&dose_only), w("quickAdjustBrew", "18.5,,,"));
+    assert_eq!(ok("adjustCup", r#"{"dose":18.5}"#), cup(dose_only));
+    // A field this hub doesn't know is an older or newer remote's: ignored.
     assert_eq!(
-        ok("quickAdjustBrew", ",,94.0,"),
-        C::AdjustBrew {
-            dose: None,
-            yield_out: None,
-            brew_temp: Some(94.0),
-            preinf: None
-        }
+        ok("adjustCup", r#"{"dose":18.5,"steamS":30}"#),
+        cup(dose_only)
     );
-    let shape = "quickAdjustBrew needs dose,yield,temp[,preinf]";
+    let shape = "adjustCup needs this cup's changes as JSON";
     for bad in [
-        "18.0,36.0",
-        "18,36,93,8,1",
-        "18,36,93,abc",
-        "18,36,inf,",
         "",
-        ",,,",
-        ",,",
+        "18,36,93,8",
+        "[]",
+        "null",
+        r#"{"dose":"18"}"#,
+        r#"{"dose":1e999}"#,
     ] {
-        assert_eq!(refused("quickAdjustBrew", bad), shape, "{bad}");
+        assert_eq!(refused("adjustCup", bad), shape, "{bad}");
     }
-    let range = "brew override out of range";
+    assert_eq!(refused("adjustCup", "{}"), "a cup change needs a value");
+    assert_eq!(
+        refused("adjustCup", r#"{"yield":36,"ratio":2}"#),
+        "a yield in grams and as a ratio together"
+    );
+    let range = "cup change out of range";
     for bad in [
-        "NaN,36.0,93.0,",
-        "18.0,36.0,Infinity,",
-        "18.0,36.0,93.0,-1",
-        "18.0,36.0,500.0,",
-        "4.9,36,93,",
-        "18,4.9,93,",
+        r#"{"brewTemp":500}"#,
+        r#"{"preinf":-1}"#,
+        r#"{"dose":4.9}"#,
+        r#"{"yield":4.9}"#,
+        r#"{"ratio":0.5}"#,
+        r#"{"ratio":20}"#,
     ] {
-        assert_eq!(refused("quickAdjustBrew", bad), range, "{bad}");
+        assert_eq!(refused("adjustCup", bad), range, "{bad}");
     }
+    // No yield target at all is a choice.
+    ok("adjustCup", r#"{"yield":0}"#);
 }
 
 #[test]
@@ -311,28 +300,36 @@ fn flags_ids_and_no_argument_verbs() {
         assert_eq!(refused(v, "x"), format!("{v} takes no arguments"));
     }
     // Reset all of this cup, or clear one value (#662: a remote's ↺).
-    assert_eq!(ok("resetBrew", ""), C::ResetBrew { field: None });
+    assert_eq!(ok("resetCup", ""), C::ResetCup { field: None });
     assert_eq!(
-        ok("resetBrew", "yield"),
-        C::ResetBrew {
+        ok("resetCup", "yield"),
+        C::ResetCup {
             field: Some(de1_domain::CupField::Yield)
         }
     );
     assert_eq!(
-        encode_command(&C::ResetBrew {
+        encode_command(&C::ResetCup {
             field: Some(de1_domain::CupField::BrewTemp)
         }),
-        w("resetBrew", "brewTemp")
+        w("resetCup", "brewTemp")
     );
     assert_eq!(
-        refused("resetBrew", "x"),
-        "resetBrew takes nothing or a cup value"
+        refused("resetCup", "x"),
+        "resetCup takes nothing or a cup value"
     );
 }
 
 #[test]
 fn unknown_and_retired_methods() {
-    for m in ["handoff", "writeMmr", "setQcSteamTime", "setQcFlushTemp"] {
+    // No backward compatibility (#663): the old brew verbs are unknown.
+    for m in [
+        "handoff",
+        "writeMmr",
+        "setQcSteamTime",
+        "setQcFlushTemp",
+        "quickAdjustBrew",
+        "resetBrew",
+    ] {
         assert_eq!(refused(m, "30.0"), format!("unknown relayed control: {m}"));
     }
     assert_eq!(

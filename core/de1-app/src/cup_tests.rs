@@ -576,35 +576,50 @@ fn the_resolved_cup_follows_the_cup_and_the_defaults() {
     );
 }
 
-/// #662 / #735 blocker 1: a remote's all-fields dial sets only what moved.
-/// On a 1:2 profile at 18 g, a dose of 20 stops at 40, not 36; a
-/// temperature-only edit doesn't pin the yield.
+/// #663 (and #735 blocker 1): a remote's `AdjustCup` carries only what its
+/// user changed, set as the hub's own Brew screen sets it. On a 1:2 profile
+/// at 18 g, a dose of 20 stops at 40, not 36; a temperature alone pins no
+/// yield; a ratio sets the ratio.
 #[test]
-fn a_relayed_all_fields_dial_sets_only_what_moved() {
-    let defaults = BrewDefaults::default();
+fn a_relayed_cup_change_sets_only_what_it_carries() {
     let mut core = CremaCore::new_app_start(1);
     let p = ratio("house", 18.0, 2.0);
     pick(&mut core, &p, 0);
     let anchor = de1_domain::brew_temp_anchor(&p);
-    let preinf = de1_domain::preinfusion_seconds(&p);
-    let dial = |dose: f32, yield_g: f32, temp: f32| CupChanges {
-        dose: Some(dose),
-        yield_g: Some(yield_g),
-        brew_temp: Some(temp),
-        preinf: Some(preinf),
-        ratio: None,
+    let dose = CupChanges {
+        dose: Some(20.0),
+        ..CupChanges::default()
     };
-    core.set_cup_from_dial(&dial(20.0, 36.0, anchor), &defaults, ms(1), wall(1));
+    core.adjust_cup(&dose, ms(1), wall(1));
     assert_eq!(core.cup().changes.yield_g, None, "the yield wasn't touched");
     assert_eq!(core.effective_target_weight(), Some(40.0));
-    // A temperature-only edit: the yield stays the ratio's.
+    // A temperature alone: the yield stays the ratio's.
     let mut core = CremaCore::new_app_start(1);
     pick(&mut core, &p, 0);
-    core.set_cup_from_dial(&dial(18.0, 36.0, anchor + 1.0), &defaults, ms(1), wall(1));
+    let temp = CupChanges {
+        brew_temp: Some(anchor + 1.0),
+        ..CupChanges::default()
+    };
+    core.adjust_cup(&temp, ms(1), wall(1));
     assert_eq!(core.cup().changes.yield_g, None);
     assert_eq!(core.cup().changes.brew_temp, Some(anchor + 1.0));
     core.set_cup_value(CupField::Dose, Some(20.0), ms(2), wall(2));
     assert_eq!(core.effective_target_weight(), Some(40.0));
+    // A ratio from the remote's `1:x` stepper.
+    let r = CupChanges {
+        ratio: Some(2.5),
+        ..CupChanges::default()
+    };
+    core.adjust_cup(&r, ms(3), wall(3));
+    assert_eq!(core.effective_target_weight(), Some(50.0), "1:2.5 at 20 g");
+    // A malformed change sets nothing.
+    let out = core.adjust_cup_json("{", 4, wall(4));
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::DecodeError { .. }))
+    );
+    assert_eq!(core.effective_target_weight(), Some(50.0));
 }
 
 /// #751 review: a Save ends only a cup that applies to the saved or the

@@ -137,7 +137,7 @@ class RemoteEditFlowTest {
     }
 
     /** S with the relayed values the golden samples set changed away from them. */
-    private val base = S.copy(stopOnWeight = false, autoTare = true, qcGrind = "15", brewDoseG = 20.0, brewYieldG = 40.0, brewTempC = 94.0, brewPreinfuseS = 6.0, rev = 1)
+    private val base = S.copy(stopOnWeight = false, autoTare = true, qcGrind = "15", cup = RemoteFixture.hubCupWith(null, coffee.crema.core.CupChanges(dose = 20f, yield = 40f, brewTemp = 94f, preinf = 6f)), rev = 1)
 
     /** A relayed edit: its golden sample, its setting, and how the screen shows it. */
     private class Edit(val fixture: String, val setting: Setting, val edited: Any?, val shown: (MainUiState) -> Any?)
@@ -145,7 +145,7 @@ class RemoteEditFlowTest {
     private val edits = listOf(
         Edit("setStopOnWeight", Setting.STOP_ON_WEIGHT, true) { it.stopOnWeight },
         Edit("setAutoTare", Setting.AUTO_TARE, false) { it.autoTare },
-        Edit("quickAdjustBrew", Setting.BREW_PARAMS, BrewParams(18.0, 36.0, 93.0, 8.0)) { it.brewParams },
+        Edit("adjustCup.doseOnly", Setting.BREW_PARAMS, coffee.crema.core.CupChanges(dose = 18.5f, yield = 40f, brewTemp = 94f, preinf = 6f)) { it.brewParams },
         Edit("setQcGrind", Setting.QC_GRIND, "14.5") { it.qcGrind },
     )
 

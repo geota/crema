@@ -134,13 +134,12 @@ enum class Setting(
         B, REL, SettingStore.LIBRARY, null, SNAP, "activeGrinderId", false, listOf("$VM.setActiveGrinder(String?)"),
         uiField = "activeGrinderId", snapshotExtras = listOf("activeGrinderName", "activeGrinderScale"),
     ),
+    /** This cup (#663): the hub's changes and resolved cup in the snapshot's
+     *  `cup`; a remote's edits relay as `AdjustCup` / `ResetCup`. */
     BREW_PARAMS(
-        B, REL, SettingStore.MEMORY, null, SNAP, "brewDoseG", true,
-        listOf(
-            "$VM.setCupValue(CupField, Double?)", "$VM.setCupYieldMode(YieldMode)",
-            "$VM.relayBrewDial(Double?, Double?, Double?, Double?)", "$VM.resetCup()",
-        ),
-        uiField = "brewParams", snapshotExtras = listOf("brewYieldG", "brewTempC", "brewPreinfuseS"),
+        B, REL, SettingStore.MEMORY, null, SNAP, "cup", true,
+        listOf("$VM.setCupValue(CupField, Double?)", "$VM.setCupYieldMode(YieldMode)", "$VM.resetCup()"),
+        uiField = "brewParams",
     ),
 
     // ── C: personal (59) ─────────────────────────────────────────────────────
@@ -356,7 +355,7 @@ fun MachineCommand.Config.setting(): Setting = when (this) {
     is MachineCommand.SetAutoTare -> Setting.AUTO_TARE
     is MachineCommand.SetQc -> field.setting()
     is MachineCommand.SetGrind -> Setting.QC_GRIND
-    is MachineCommand.AdjustBrew, is MachineCommand.ResetBrew -> Setting.BREW_PARAMS
+    is MachineCommand.AdjustCup, is MachineCommand.ResetCup -> Setting.BREW_PARAMS
 }
 
 /** The setting a Quick-Controls field edits. */

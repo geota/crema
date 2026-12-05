@@ -45,7 +45,7 @@ internal fun hubValue(cfg: ConfigSnapshot, setting: Setting): Any? = when (setti
     Setting.QC_GRIND -> cfg.qcGrind
     Setting.ACTIVE_PROFILE -> cfg.activeProfileId
     Setting.ACTIVE_BEAN -> cfg.activeBeanId
-    Setting.BREW_PARAMS -> BrewParams(cfg.brewDoseG, cfg.brewYieldG, cfg.brewTempC, cfg.brewPreinfuseS).takeUnless { it.isEmpty }
+    Setting.BREW_PARAMS -> cfg.cup?.changes?.takeUnless { it.isEmpty }
     else -> null
 }
 
@@ -136,9 +136,9 @@ fun adopt(own: MainUiState, cfg: ConfigSnapshot, changes: Set<Setting>, hasBean:
                 s.copy(activeProfileId = BrewSelectionRules.followHub(s.storedBrewSelection(), it).activeProfileId)
             } ?: s
             Setting.ACTIVE_BEAN -> s.copy(activeBeanId = cfg.activeBeanId?.takeIf(hasBean))
-            Setting.BREW_PARAMS -> when (val p = hubValue(cfg, Setting.BREW_PARAMS) as BrewParams?) {
+            Setting.BREW_PARAMS -> when (val p = hubValue(cfg, Setting.BREW_PARAMS) as coffee.crema.core.CupChanges?) {
                 null -> s.copy(brewParams = null)
-                else -> if (MachineCommand.AdjustBrew(p.dose, p.yieldOut, p.brewTemp, p.preinf).refusal() == null) s.copy(brewParams = p) else s
+                else -> if (MachineCommand.AdjustCup(p).refusal() == null) s.copy(brewParams = p) else s
             }
             else -> s
         }

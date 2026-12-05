@@ -21,8 +21,8 @@
 use std::sync::LazyLock;
 
 use de1_domain::{
-    CupField, HOT_WATER_FIRMWARE, QuickControlBounds, StepRange, grind_number, hot_water_bounds,
-    profile_bounds::MAX_TEMPERATURE_C, quick_control_bounds,
+    CupChanges, CupField, HOT_WATER_FIRMWARE, QuickControlBounds, StepRange, grind_number,
+    hot_water_bounds, profile_bounds::MAX_TEMPERATURE_C, quick_control_bounds,
 };
 
 use crate::jvm;
@@ -93,20 +93,16 @@ pub enum RelayCommand {
         /// The grind as typed or recorded (`"14.5"`, `"2.1.3"`, `"4⅓"`).
         grind: String,
     },
-    /// This cup's values a remote sets on the hub (#662): each `None` is
-    /// left as it is, so an edit sends only what changed.
-    AdjustBrew {
-        /// Dose, g.
-        dose: Option<f64>,
-        /// Yield, g (`0` = no weight target).
-        yield_out: Option<f64>,
-        /// Brew temperature, °C.
-        brew_temp: Option<f64>,
-        /// Pre-infusion, s.
-        preinf: Option<f64>,
+    /// This cup's values a remote sets on the hub (#662, #663): only what
+    /// the user changed (each `None` is left as it is), the yield in grams
+    /// or as a ratio. The hub sets them through the same setters as its own
+    /// Brew screen.
+    AdjustCup {
+        /// The changed values.
+        changes: CupChanges,
     },
-    /// Clear one of this cup's values (↺), or all of them (Reset) with none.
-    ResetBrew {
+    /// Clear one of this cup's values (↺), or end them all (Reset) with none.
+    ResetCup {
         /// The value to clear; `None` = all.
         field: Option<CupField>,
     },
@@ -164,8 +160,8 @@ const SET_ACTIVE_PROFILE: &str = "setActiveProfile";
 const SET_ACTIVE_BEAN: &str = "setActiveBean";
 const SET_STOP_ON_WEIGHT: &str = "setStopOnWeight";
 const SET_AUTO_TARE: &str = "setAutoTare";
-const QUICK_ADJUST_BREW: &str = "quickAdjustBrew";
-const RESET_BREW: &str = "resetBrew";
+const ADJUST_CUP: &str = "adjustCup";
+const RESET_CUP: &str = "resetCup";
 const SET_ACTIVE_GRINDER: &str = "setActiveGrinder";
 const QUICK_SAVE: &str = "quickSave";
 const SET_QC_GRIND: &str = "setQcGrind";
@@ -184,8 +180,8 @@ pub const METHODS: [&str; 13] = [
     SET_ACTIVE_BEAN,
     SET_STOP_ON_WEIGHT,
     SET_AUTO_TARE,
-    QUICK_ADJUST_BREW,
-    RESET_BREW,
+    ADJUST_CUP,
+    RESET_CUP,
     SET_ACTIVE_GRINDER,
     QUICK_SAVE,
     SET_QC_GRIND,
@@ -262,24 +258,13 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
         RelayCommand::SetQc { .. } => None,
         // The grind as text ("14.5", "2.1.3", "4⅓"), end to end (#488 round 2).
         RelayCommand::SetGrind { grind } => wire(SET_QC_GRIND, grind.as_str()),
-        // `dose,yield,temp,preinf`, each empty = left as it is; Java's number text.
-        RelayCommand::AdjustBrew {
-            dose,
-            yield_out,
-            brew_temp,
-            preinf,
-        } => wire(
-            QUICK_ADJUST_BREW,
-            format!(
-                "{},{},{},{}",
-                dose.map(jvm::double_to_string).unwrap_or_default(),
-                yield_out.map(jvm::double_to_string).unwrap_or_default(),
-                brew_temp.map(jvm::double_to_string).unwrap_or_default(),
-                preinf.map(jvm::double_to_string).unwrap_or_default(),
-            ),
+        // The core's `CupChanges` JSON: only the values set.
+        RelayCommand::AdjustCup { changes } => wire(
+            ADJUST_CUP,
+            serde_json::to_string(changes).unwrap_or_default(),
         ),
-        RelayCommand::ResetBrew { field } => {
-            wire(RESET_BREW, field.map(cup_field_name).unwrap_or_default())
+        RelayCommand::ResetCup { field } => {
+            wire(RESET_CUP, field.map(cup_field_name).unwrap_or_default())
         }
     }
 }
@@ -309,7 +294,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         START_SHOT => no_args(RelayCommand::StartShot),
         CANCEL_MAINTENANCE => no_args(RelayCommand::CancelMaintenance),
         TARE_SCALE => no_args(RelayCommand::TareScale),
-        RESET_BREW => reset_brew(args),
+        RESET_CUP => reset_cup(args),
         MACHINE_STATE => MACHINE_STATES
             .iter()
             .find(|(name, _)| *name == args)
@@ -327,7 +312,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         QUICK_SAVE => quick_save(args),
         SET_STOP_ON_WEIGHT => flag().map(|on| RelayCommand::SetStopOnWeight { on }),
         SET_AUTO_TARE => flag().map(|on| RelayCommand::SetAutoTare { on }),
-        QUICK_ADJUST_BREW => brew(args),
+        ADJUST_CUP => adjust_cup(args),
         _ => None,
     }
 }
@@ -337,8 +322,8 @@ fn parse_refusal(method: &str, args: &str) -> String {
     match method {
         MACHINE_STATE => format!("machine state not relayable: {}", jvm::take_utf16(args, 32)),
         SET_STOP_ON_WEIGHT | SET_AUTO_TARE => format!("{method} needs true or false"),
-        QUICK_ADJUST_BREW => "quickAdjustBrew needs dose,yield,temp[,preinf]".to_owned(),
-        RESET_BREW => "resetBrew takes nothing or a cup value".to_owned(),
+        ADJUST_CUP => "adjustCup needs this cup's changes as JSON".to_owned(),
+        RESET_CUP => "resetCup takes nothing or a cup value".to_owned(),
         QUICK_SAVE => "quickSave takes nothing, copy:<name> or new:<name>".to_owned(),
         _ if METHODS.contains(&method) => format!("{method} takes no arguments"),
         _ => format!("unknown relayed control: {}", jvm::take_utf16(method, 32)),
@@ -378,48 +363,25 @@ fn quick_save(args: &str) -> Option<RelayCommand> {
     Some(RelayCommand::QuickSave { copy_name, as_new })
 }
 
-/// `dose,yield,temp[,preinf]`, each empty (preinf also absent) = left as it
-/// is; at least one value.
-fn brew(args: &str) -> Option<RelayCommand> {
-    let p: Vec<&str> = args.split(',').collect();
-    if !(3..=4).contains(&p.len()) {
-        return None;
-    }
-    let value = |i: usize| -> Option<Option<f64>> {
-        match p.get(i).filter(|t| !t.is_empty()) {
-            Some(t) => jvm::parse_double(t).map(Some),
-            None => Some(None),
-        }
-    };
-    let cmd = RelayCommand::AdjustBrew {
-        dose: value(0)?,
-        yield_out: value(1)?,
-        brew_temp: value(2)?,
-        preinf: value(3)?,
-    };
-    match cmd {
-        RelayCommand::AdjustBrew {
-            dose: None,
-            yield_out: None,
-            brew_temp: None,
-            preinf: None,
-        } => None,
-        cmd => Some(cmd),
-    }
+/// A `CupChanges` JSON object; unknown keys are an older or newer field.
+fn adjust_cup(args: &str) -> Option<RelayCommand> {
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(args).ok()?;
+    let changes = serde_json::from_str::<CupChanges>(args).ok()?;
+    Some(RelayCommand::AdjustCup { changes })
 }
 
 /// Nothing (all of this cup's values) or one value's name (`yield`).
-fn reset_brew(args: &str) -> Option<RelayCommand> {
+fn reset_cup(args: &str) -> Option<RelayCommand> {
     if args.is_empty() {
-        return Some(RelayCommand::ResetBrew { field: None });
+        return Some(RelayCommand::ResetCup { field: None });
     }
     let field = CUP_FIELDS.iter().find(|f| cup_field_name(**f) == args)?;
-    Some(RelayCommand::ResetBrew {
+    Some(RelayCommand::ResetCup {
         field: Some(*field),
     })
 }
 
-/// The cup values a `resetBrew` can name.
+/// The cup values a `resetCup` can name.
 const CUP_FIELDS: [CupField; 5] = [
     CupField::Dose,
     CupField::Yield,
@@ -479,22 +441,7 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         } => id_refusal(id).or_else(|| name_refusal(name)),
         RelayCommand::SetQc { field, value } => qc_refusal(*field, *value),
         RelayCommand::SetGrind { grind } => grind_refusal(grind),
-        RelayCommand::AdjustBrew {
-            dose,
-            yield_out,
-            brew_temp,
-            preinf,
-        } => {
-            if dose.is_none() && yield_out.is_none() && brew_temp.is_none() && preinf.is_none() {
-                return Some("a brew change needs a value".to_owned());
-            }
-            let q = &BOUNDS.0;
-            let in_range = dose.is_none_or(|d| within_step(d, &q.dose_g))
-                && yield_out.is_none_or(|y| y == 0.0 || within_step(y, &q.override_yield_g))
-                && brew_temp.is_none_or(|t| within(t, 0.0, f64::from(MAX_TEMPERATURE_C)))
-                && preinf.is_none_or(|p| within(p, 0.0, MAX_PREINF_S));
-            (!in_range).then(|| "brew override out of range".to_owned())
-        }
+        RelayCommand::AdjustCup { changes } => cup_refusal(changes),
         RelayCommand::QuickSave { copy_name, as_new } => match copy_name {
             None => as_new.then(|| "Save as new needs a name".to_owned()),
             Some(name) if jvm::is_blank(name) => Some("a copy needs a name".to_owned()),
@@ -517,7 +464,7 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         | RelayCommand::TareScale
         | RelayCommand::SetStopOnWeight { .. }
         | RelayCommand::SetAutoTare { .. }
-        | RelayCommand::ResetBrew { .. } => None,
+        | RelayCommand::ResetCup { .. } => None,
     }
 }
 
@@ -612,6 +559,25 @@ fn name_refusal(name: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Why a relayed cup change is refused: nothing set, a yield in grams and
+/// as a ratio at once, or a value outside Quick Controls' range.
+fn cup_refusal(c: &CupChanges) -> Option<String> {
+    if *c == CupChanges::default() {
+        return Some("a cup change needs a value".to_owned());
+    }
+    if c.yield_g.is_some() && c.ratio.is_some() {
+        return Some("a yield in grams and as a ratio together".to_owned());
+    }
+    let q = &BOUNDS.0;
+    let v = |x: Option<f32>| x.map(f64::from);
+    let in_range = v(c.dose).is_none_or(|d| within_step(d, &q.dose_g))
+        && v(c.yield_g).is_none_or(|y| y == 0.0 || within_step(y, &q.override_yield_g))
+        && v(c.ratio).is_none_or(|r| within_step(r, &q.ratio))
+        && v(c.brew_temp).is_none_or(|t| within(t, 0.0, f64::from(MAX_TEMPERATURE_C)))
+        && v(c.preinf).is_none_or(|p| within(p, 0.0, MAX_PREINF_S));
+    (!in_range).then(|| "cup change out of range".to_owned())
 }
 
 fn within(v: f64, min: f64, max: f64) -> bool {

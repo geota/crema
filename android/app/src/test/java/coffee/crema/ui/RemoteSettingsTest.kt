@@ -101,7 +101,7 @@ class RemoteSettingsTest {
         assertEquals(S.qcGrind, ui.qcGrind)
         assertEquals(PROFILE_S, ui.activeProfileId)
         assertEquals(BEAN_S, ui.activeBeanId)
-        assertEquals(BrewParams(20.0, 40.0, 94.0, 6.0), ui.brewParams)
+        assertEquals(coffee.crema.core.CupChanges(dose = 20f, yield = 40f, brewTemp = 94f, preinf = 6f), ui.brewParams)
         // The display fields a v4 hub sends (§6.1).
         assertEquals(listOf(true, true, 58f, 8f, true, true, true, true, 60), listOf(ui.steamEco, ui.steamTwoTap, ui.fanThresholdC, ui.waterRefillPointMm, ui.volumeStopWithScale, ui.requireScale, ui.preFlush, ui.steamPurge, ui.idleSleepMin))
         assertEquals(230u, ui.de1MachineInfo[coffee.crema.core.MmrRegister.HeaterVoltage])
@@ -342,7 +342,7 @@ class RemoteSettingsTest {
         // core reads it as its desired profile.
         val customJson = kotlinx.serialization.json.Json { encodeDefaults = true }
             .encodeToString(coffee.crema.profiles.CremaProfile.serializer(), custom)
-        fixture.push(S.copy(activeProfileId = "custom-on-the-hub", activeProfileJson = customJson, brewDoseG = null, brewYieldG = null, brewTempC = null, brewPreinfuseS = null, rev = 2))
+        fixture.push(S.copy(activeProfileId = "custom-on-the-hub", activeProfileJson = customJson, cup = null, rev = 2))
         VmHarness.idle()
         assertEquals("custom-on-the-hub", vm.ui.value.activeProfileId)
         VmHarness.drainCoreLane(vm)
@@ -361,7 +361,7 @@ class RemoteSettingsTest {
         val hubs = own.copy(yieldOut = own.yieldOut + 3f)
         val hubJson = kotlinx.serialization.json.Json { encodeDefaults = true }
             .encodeToString(coffee.crema.profiles.CremaProfile.serializer(), hubs)
-        fixture.push(S.copy(activeProfileJson = hubJson, brewDoseG = null, brewYieldG = null, brewTempC = null, brewPreinfuseS = null, rev = 2))
+        fixture.push(S.copy(activeProfileJson = hubJson, cup = null, rev = 2))
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
         assertEquals(hubs.yieldOut, vm.ui.value.stopTargets?.weightConfiguredG, "the hub's yield")

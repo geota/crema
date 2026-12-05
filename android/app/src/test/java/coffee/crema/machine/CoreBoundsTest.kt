@@ -16,7 +16,7 @@ import kotlin.test.assertNull
  */
 class CoreBoundsTest {
     @Test
-    fun `QcField and AdjustBrew ranges come from the core table`() {
+    fun `QcField and AdjustCup ranges come from the core table`() {
         val q = CoreBounds.qc
         assertEquals(q.flushTimeS.min.toDouble(), QcBounds.FLUSH_TIME_MIN_S)
         assertEquals(q.steamTempC.max.toDouble(), QcSteam.MAX_TEMP_C)
@@ -29,7 +29,8 @@ class CoreBoundsTest {
         assertNull(QcField.STEAM_TEMP.refusal(0f), "steam off is always allowed")
         assertNotNull(QcField.STEAM_TEMP.refusal(120f))
 
-        fun brew(dose: Double, yieldOut: Double) = MachineCommand.AdjustBrew(dose, yieldOut, 93.0, null).refusal()
+        fun brew(dose: Double, yieldOut: Double) =
+            MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = dose.toFloat(), yield = yieldOut.toFloat(), brewTemp = 93f)).refusal()
         assertNull(brew(30.0, 36.0))
         assertNotNull(brew(31.0, 36.0), "dose above the stepper")
         assertNull(brew(30.0, 150.0), "the ratio stepper reaches 30 g × 5")

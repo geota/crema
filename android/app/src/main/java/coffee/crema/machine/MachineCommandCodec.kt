@@ -115,8 +115,8 @@ object MachineCommandCodec {
         is MachineCommand.SetAutoTare -> RelayCommand.SetAutoTare(on)
         is MachineCommand.SetQc -> RelayCommand.SetQc(field.toCore(), value)
         is MachineCommand.SetGrind -> RelayCommand.SetGrind(grind.wellFormed())
-        is MachineCommand.AdjustBrew -> RelayCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf)
-        is MachineCommand.ResetBrew -> RelayCommand.ResetBrew(field?.toRelay())
+        is MachineCommand.AdjustCup -> RelayCommand.AdjustCup(changes.dose, changes.yield, changes.ratio, changes.brewTemp, changes.preinf)
+        is MachineCommand.ResetCup -> RelayCommand.ResetCup(field?.toRelay())
         is MachineCommand.QuickSave -> RelayCommand.QuickSave(copyName?.wellFormed(), asNew)
     }
 
@@ -140,8 +140,8 @@ object MachineCommandCodec {
         is RelayCommand.SetAutoTare -> MachineCommand.SetAutoTare(on)
         is RelayCommand.SetQc -> MachineCommand.SetQc(field.toQcField(), value)
         is RelayCommand.SetGrind -> MachineCommand.SetGrind(grind)
-        is RelayCommand.AdjustBrew -> MachineCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf)
-        is RelayCommand.ResetBrew -> MachineCommand.ResetBrew(field?.toCup())
+        is RelayCommand.AdjustCup -> MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = dose, yield = yieldG, ratio = ratio, brewTemp = brewTemp, preinf = preinf))
+        is RelayCommand.ResetCup -> MachineCommand.ResetCup(field?.toCup())
         is RelayCommand.QuickSave -> MachineCommand.QuickSave(copyName, asNew)
     }
 
