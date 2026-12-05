@@ -872,6 +872,11 @@ pub struct CremaCore {
     /// When the last DE1 sample arrived: `last` pairs only with one under
     /// 1 s old.
     last_sample_at: Option<Duration>,
+    /// Since when a flowing espresso's samples have shown no flow, and when
+    /// the core last asked the machine its state because of it: a shot whose
+    /// end the core didn't hear is still open while the machine sits idle,
+    /// and the next shot would carry its estimate (#769).
+    quiet_flow: Option<(Duration, Option<Duration>)>,
     /// A reading arrived after a gap, and the spike gate hasn't passed one
     /// since: the next it passes goes to the returning check.
     scale_returning: bool,
@@ -1118,6 +1123,13 @@ pub struct CremaCore {
     /// still gets the tare it always got. While set, readings report zero
     /// exactly as under [`tare_gate`](Self::tare_gate).
     auto_tare_pending: bool,
+    /// The DE1 link dropped between shot start and first flow, and no
+    /// pre-flow state has been heard since: the machine may have begun to
+    /// pour unseen, so a reading can't be told to be pre-flow. No pre-flow
+    /// tare fires, and a shot-start tare still waiting doesn't fire at the
+    /// first flow heard either: the cup may hold coffee already (#769, as
+    /// de1app tares only in a pre-pour state it heard).
+    pre_flow_unwatched: bool,
     /// The last [`de1_domain::AUTO_TARE_SETTLE_SAMPLES`] raw pre-flow
     /// readings, for the settle test.
     auto_tare_window: TareSettleWindow,
@@ -1212,6 +1224,12 @@ const TARE_SETTLE_G: f32 = 0.3;
 /// confirmation window is 1 s; a touch more so a failed tare never zeroes
 /// forever), and the length of the one extra window after a fallback tare.
 const TARE_SETTLE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// A flowing espresso's samples at no flow this long make the core ask the
+/// machine its state (#769): past the 2.3 s tail of a flow that ended.
+const QUIET_FLOW_ASK_AFTER: Duration = Duration::from_secs(5);
+/// And ask again this often while they stay at no flow.
+const QUIET_FLOW_ASK_EVERY: Duration = Duration::from_secs(10);
 /// How long after a timer reset or start the scale's timer is checked.
 const TIMER_CHECK_AFTER: Duration = Duration::from_secs(1);
 
@@ -1490,6 +1508,7 @@ impl CremaCore {
             untared_settle: None,
             gate_since: None,
             last_sample_at: None,
+            quiet_flow: None,
             scale_returning: false,
             users_zero_pending: false,
             stop_retried_this_shot: false,
@@ -1539,6 +1558,7 @@ impl CremaCore {
             unknown_substates_reported: BTreeSet::new(),
             scale_timer_stopped_for_drop: false,
             auto_tare_pending: false,
+            pre_flow_unwatched: false,
             auto_tare_window: TareSettleWindow::new(),
             last_auto_tare: None,
             tare_observed: false,
@@ -4096,6 +4116,34 @@ impl CremaCore {
         out
     }
 
+    /// A flowing espresso whose samples show no flow for
+    /// [`QUIET_FLOW_ASK_AFTER`] asks the machine its state, again every
+    /// [`QUIET_FLOW_ASK_EVERY`] while that lasts. The DE1 streams samples
+    /// in Idle too, at no flow, so a shot whose end the core missed (its
+    /// state reports lost) shows as one gone quiet: an Idle answer closes
+    /// it as any heard Idle does. A bloom answers Espresso, and nothing
+    /// changes (#769).
+    fn ask_after_quiet_flow(&mut self, group_flow: f32, now: Duration, out: &mut CoreOutput) {
+        // A mirror sends nothing of its own: the hub asks.
+        let flowing = !self.read_only
+            && self
+                .session
+                .is_some_and(|s| s.mode == ActiveMode::Espresso && s.flowed);
+        if !flowing || group_flow >= de1_domain::stop::FLOW_PROOF_ML_S {
+            self.quiet_flow = None;
+            return;
+        }
+        let (since, asked) = self.quiet_flow.get_or_insert((now, None));
+        let due = match asked {
+            None => now.saturating_sub(*since) >= QUIET_FLOW_ASK_AFTER,
+            Some(at) => now.saturating_sub(*at) >= QUIET_FLOW_ASK_EVERY,
+        };
+        if due {
+            *asked = Some(now);
+            out.commands.push(Command::ReadState);
+        }
+    }
+
     /// Feed a periodic clock tick. Drives the lost-scale watchdog (if a scale
     /// is connected but has not reported weight for [`STALE_AFTER`](de1_domain::scale_trust::STALE_AFTER),
     /// emit [`Event::ScaleStale`] once per stale episode), the steam
@@ -4237,6 +4285,12 @@ impl CremaCore {
         // A new connection generation: what was pushed is forgotten.
         self.link_lost_session(&mut out);
         self.stop_scale_timer_for_link_loss(&mut out);
+        if self.shot_started.is_some()
+            && self.flow_started.is_none()
+            && self.sample_flow_at.is_none()
+        {
+            self.pre_flow_unwatched = true;
+        }
         self.tank_level.reset();
         // The tank may be refilled while the link is down: warn afresh.
         self.low_water.rearm();
@@ -4581,6 +4635,12 @@ impl CremaCore {
         }
         let (session, change) = Session::on_state(self.session, info, first_on_link);
         self.session = session;
+        if change != SessionChange::Kept {
+            self.quiet_flow = None;
+        }
+        if info.state == MachineState::Espresso && is_pre_flow(info.substate) {
+            self.pre_flow_unwatched = false;
+        }
         // The user's zero waits on the session it was taken for.
         if change != SessionChange::Kept {
             self.users_zero_pending = false;
@@ -4771,6 +4831,7 @@ impl CremaCore {
             }
         };
         self.last_sample_at = Some(now);
+        self.ask_after_quiet_flow(sample.group_flow, now, out);
         // Proof of flow counts before anything this sample sends.
         self.note_flow_proof(sample.group_flow);
         // Two in a row, as for the retry's proof of flow, and only once the
@@ -4795,7 +4856,7 @@ impl CremaCore {
             // the coffee. A shot-start tare still waiting fires now, as at
             // first flow.
             if self.flow_started.is_none() && self.auto_tare_pending {
-                self.fire_auto_tare(now, out);
+                self.fire_shot_start_tare_late(now, out);
             }
         }
         // A link's first espresso state waits for this sample's frame: a lower
@@ -5375,7 +5436,7 @@ impl CremaCore {
     ///
     /// Returns whether a tare fired on this reading.
     fn evaluate_auto_tare(&mut self, raw_g: f32, now: Duration, out: &mut CoreOutput) -> bool {
-        if !self.auto_tare {
+        if !self.auto_tare || self.pre_flow_unwatched {
             return false;
         }
         self.auto_tare_window.push(raw_g);
@@ -5395,6 +5456,22 @@ impl CremaCore {
         }
         self.fire_auto_tare(now, out);
         true
+    }
+
+    /// The shot-start tare still waiting at first flow: it fires now, so a
+    /// scale that never settled still gets it, unless an outage hid the
+    /// flow's start. Then the cup may hold coffee already, and the tare
+    /// would zero it: the cup was never tared, and the session refuses
+    /// weight, which a flow first seen mid-pour does too (#317, #769).
+    fn fire_shot_start_tare_late(&mut self, now: Duration, out: &mut CoreOutput) {
+        if self.pre_flow_unwatched {
+            self.auto_tare_pending = false;
+            if let Some(session) = self.session.as_mut() {
+                session.refuse(Blocked::ScaleNotTared);
+            }
+            return;
+        }
+        self.fire_auto_tare(now, out);
     }
 
     /// Send an auto-tare and open the tare-settling gate so the pre-tare
@@ -5571,6 +5648,20 @@ impl CremaCore {
                 self.untared_settle = None;
                 if let Some(session) = self.session.as_mut() {
                     session.refuse(Blocked::ScaleDisturbed);
+                }
+                self.refresh_auto_stop_targets();
+                return Some(raw_g - self.saw_zero_offset_g);
+            } else if settle.window_closed(now, flowing) && self.pre_flow_unwatched {
+                // Never settled, on a pour that began during an outage: the
+                // coffee poured unseen, or a cup set down meanwhile, can't be
+                // told apart. Weight is off as for a cup never tared, which
+                // keeps the backstop and the water leg (#769); the
+                // untared-cup fallback has neither, and the shot would run to
+                // the profile's end.
+                self.untared_settle = None;
+                self.untared_cup_tripped = true;
+                if let Some(session) = self.session.as_mut() {
+                    session.refuse(Blocked::ScaleNotTared);
                 }
                 self.refresh_auto_stop_targets();
                 return Some(raw_g - self.saw_zero_offset_g);
@@ -7186,6 +7277,7 @@ impl CremaCore {
                 // no tare, here or at first flow (#317).
                 self.shot_began_unseen = self.began_unseen();
                 self.auto_tare_pending = self.auto_tare && !self.shot_began_unseen;
+                self.pre_flow_unwatched = false;
                 // With auto-tare off the user's own zero stands, unless the
                 // scale reads a load when the shot opens (§3.5).
                 if !self.auto_tare {
@@ -7356,7 +7448,7 @@ impl CremaCore {
         // Fallback: a scale that never settled during preheat (or
         // never reported) still gets its shot-start tare now.
         if self.auto_tare_pending {
-            self.fire_auto_tare(now, out);
+            self.fire_shot_start_tare_late(now, out);
         }
         self.auto_tare_window.reset();
         // Pump on: start the scale's built-in timer from the same

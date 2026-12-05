@@ -1719,3 +1719,158 @@ fn a_heating_sample_after_the_flow_state_never_splits_the_shot() {
     assert!(!o.events.contains(&Event::ShotStarted), "the same shot");
     assert_ne!(core.weight_stop_blocked_by(), Some("began-unseen"));
 }
+
+/// A shot sample at `flow` ml/s.
+fn flow_sample(t: u16, flow: f32) -> [u8; 19] {
+    let mut s = sample(t);
+    s[4..6].copy_from_slice(&((flow * 4096.0) as u16).to_be_bytes());
+    s
+}
+
+/// The `ReadState`s in an output.
+fn reads(o: &CoreOutput) -> usize {
+    o.commands
+        .iter()
+        .filter(|c| **c == Command::ReadState)
+        .count()
+}
+
+/// #769: the DE1 streams samples in Idle too, at no flow. A flowing
+/// espresso's samples at no flow for 5 s ask the machine its state, and
+/// again every 10 s while they stay so. An Espresso answer (a bloom, a long
+/// pause) changes nothing; an Idle answer closes the shot whose end the
+/// lost reports hid.
+#[test]
+fn a_flowing_shot_gone_quiet_reads_the_state_back() {
+    let mut core = core_with_cup();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 20);
+    let mut asked = vec![];
+    let mut t = 200;
+    while t <= 4_000 {
+        let o = core.on_notification(Source::De1ShotSample, &flow_sample(1, 2.0), t);
+        assert_eq!(reads(&o), 0, "flowing");
+        t += 200;
+    }
+    while t <= 30_000 {
+        let o = core.on_notification(Source::De1ShotSample, &flow_sample(1, 0.0), t);
+        if reads(&o) > 0 {
+            asked.push(t);
+            core.on_notification(Source::De1State, &[4, 5], t + 50);
+        }
+        t += 200;
+    }
+    assert_eq!(asked, [9_200, 19_200, 29_200], "5 s in, then every 10 s");
+    assert!(core.session.is_some(), "an Espresso answer keeps the shot");
+    // The pour resumes, then goes quiet for good: Idle answers.
+    core.on_notification(Source::De1ShotSample, &flow_sample(1, 2.0), 30_200);
+    let mut t = 30_400;
+    loop {
+        let o = core.on_notification(Source::De1ShotSample, &flow_sample(1, 0.0), t);
+        if reads(&o) > 0 {
+            break;
+        }
+        t += 200;
+        assert!(t < 40_000, "a read");
+    }
+    assert_eq!(t, 35_400);
+    core.on_notification(Source::De1State, &[2, 0], t + 50);
+    assert!(core.session.is_none(), "an Idle answer closes it");
+    let o = core.on_notification(Source::De1ShotSample, &flow_sample(1, 0.0), 50_000);
+    assert_eq!(reads(&o), 0, "nothing open to ask about");
+}
+
+/// A mirror never asks: the hub reads its own machine.
+#[test]
+fn a_mirror_never_reads_the_state_back() {
+    let mut core = core_with_cup();
+    core.set_read_only(true);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 20);
+    core.on_notification(Source::De1ShotSample, &flow_sample(1, 2.0), 200);
+    for t in (400..30_000).step_by(200) {
+        let o = core.on_notification(Source::De1ShotSample, &flow_sample(1, 0.0), t);
+        assert_eq!(reads(&o), 0, "at {t}");
+    }
+}
+
+/// A shot whose pour hasn't begun asks nothing: a long preheat or
+/// preinfusion heard pre-flow is the machine's to time.
+#[test]
+fn a_shot_still_pre_flow_asks_nothing() {
+    let mut core = core_with_cup();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 2], 20);
+    for t in (200..30_000).step_by(200) {
+        let o = core.on_notification(Source::De1ShotSample, &flow_sample(1, 0.0), t);
+        assert_eq!(reads(&o), 0, "at {t}");
+    }
+}
+
+/// #769: the DE1 link drops before first flow, and the pour begins during
+/// the outage. The coffee landing on a tared cup is no cup put down in
+/// preheat: no pre-flow tare fires until a pre-flow state is heard again,
+/// and the cup keeps its zero.
+#[test]
+fn an_outage_before_first_flow_holds_the_pre_flow_tares() {
+    let mut core = core_with_cup();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    let mut sent = tares(&core.on_notification(Source::De1State, &[4, 2], 100));
+    for (i, t) in (200..1_400).step_by(100).enumerate() {
+        let g = if i < 4 { 20.0 } else { 0.0 };
+        sent += tares(&core.on_notification(Source::ScaleWeight, &bookoo(g), t));
+    }
+    assert_eq!(sent, 1, "the shot-start tare, landed");
+    core.de1_link_lost();
+    let mut sent = 0;
+    for (i, t) in (2_000..12_000).step_by(100).enumerate() {
+        let g = (i as f32 * 0.2).max(0.0);
+        sent += tares(&core.on_notification(Source::ScaleWeight, &bookoo(g), t));
+    }
+    sent += tares(&core.on_notification(Source::De1State, &[4, 5], 12_000));
+    assert_eq!(sent, 0, "the pour's coffee is never tared");
+    assert_eq!(core.weight_stop_blocked_by(), None);
+}
+
+/// #769: a shot-start tare still waiting (the cell never settled) when the
+/// link drops isn't sent into the pour heard after it: the cup may hold
+/// coffee already. Never tared, the session refuses weight, as a flow first
+/// seen mid-pour does (#317).
+#[test]
+fn a_shot_start_tare_still_waiting_isnt_sent_into_a_pour_heard_after_an_outage() {
+    let mut core = core_with_cup();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 2], 100);
+    for (i, t) in (200..1_000).step_by(100).enumerate() {
+        let g = if i % 2 == 0 { 20.0 } else { 23.0 };
+        core.on_notification(Source::ScaleWeight, &bookoo(g), t);
+    }
+    assert!(core.auto_tare_pending, "a ringing cell: the tare waits");
+    core.de1_link_lost();
+    let mut sent = tares(&core.on_notification(Source::De1State, &[4, 5], 9_000));
+    sent += tares(&core.on_notification(Source::De1ShotSample, &flow_sample(1, 2.0), 9_100));
+    sent += tares(&core.on_notification(Source::ScaleWeight, &bookoo(30.0), 9_200));
+    assert_eq!(sent, 0);
+    assert!(!core.auto_tare_pending);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-not-tared"));
+}
+
+/// The same outage with a pre-flow state heard on the new link: the machine
+/// hadn't begun to pour, and the waiting tare fires as it always did.
+#[test]
+fn a_pre_flow_state_after_the_outage_lets_the_tare_fire() {
+    let mut core = core_with_cup();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 2], 100);
+    for (i, t) in (200..1_000).step_by(100).enumerate() {
+        let g = if i % 2 == 0 { 20.0 } else { 23.0 };
+        core.on_notification(Source::ScaleWeight, &bookoo(g), t);
+    }
+    core.de1_link_lost();
+    core.on_notification(Source::De1State, &[4, 2], 9_000);
+    let mut sent = 0;
+    for t in (9_100..10_000).step_by(100) {
+        sent += tares(&core.on_notification(Source::ScaleWeight, &bookoo(20.0), t));
+    }
+    assert_eq!(sent, 1, "settled, pre-flow, heard");
+}
