@@ -351,8 +351,10 @@ fun QuickControlsSheet(
                         modifier = m,
                         value = ratioTarget ?: yieldOut,
                         unit = if (ratioTarget != null) "" else "g",
-                        min = if (ratioTarget != null) QcBounds.RATIO_MIN else QcBounds.YIELD_MIN_G,
-                        max = if (ratioTarget != null) QcBounds.RATIO_MAX else QcBounds.YIELD_MAX_G,
+                        // Widened to hold the cup's own value: one step from a
+                        // filter's 255 g or 1:17 is a step, never the top (X15).
+                        min = minOf(if (ratioTarget != null) QcBounds.RATIO_MIN else QcBounds.YIELD_MIN_G, ratioTarget ?: yieldOut),
+                        max = maxOf(if (ratioTarget != null) QcBounds.RATIO_MAX else QcBounds.YIELD_MAX_G, ratioTarget ?: yieldOut),
                         step = if (ratioTarget != null) 0.1 else 0.5,
                         fmt = if (ratioTarget != null) ({ "1:" + fmt("%.1f", it) }) else niceFmt,
                         chips = if (ratioTarget != null) listOf(1.5, 2.0, 2.5, 3.0) else listOf(28.0, 32.0, 36.0, 40.0, 45.0),

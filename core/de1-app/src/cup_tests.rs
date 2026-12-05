@@ -760,3 +760,85 @@ fn this_cup_undo_expires_after_30_s() {
         "a kept shot's too"
     );
 }
+
+/// #806 review (X15): on a filter profile, the `g | 1:x` toggle and one step
+/// of either stepper never shorten the shot. 1:17 at 15 g is 255 g: to grams
+/// stays the ratio (past the 150 g grams top), one ratio step down is 1:16.9
+/// (253.5 g), and a 250 g grams profile switches to 1:16.7 and back to 250 g.
+#[test]
+fn a_filter_cup_never_drops_to_the_grams_top() {
+    let defaults = BrewDefaults::default();
+    for x in [16.0_f32, 17.0] {
+        let mut core = CremaCore::new_app_start(1);
+        pick(&mut core, &ratio("filter", 15.0, x), 0);
+        let want = (15.0 * x * 10.0).ceil() / 10.0;
+        assert_eq!(core.effective_target_weight(), Some(want));
+        core.set_cup_yield_mode(YieldMode::Grams, &defaults, ms(1), wall(1));
+        assert_eq!(
+            core.effective_target_weight(),
+            Some(want),
+            "1:{x} to g keeps {want} g"
+        );
+        core.set_cup_yield_mode(YieldMode::Ratio, &defaults, ms(2), wall(2));
+        assert_eq!(core.effective_target_weight(), Some(want));
+        core.set_cup_value(CupField::Ratio, Some(x - 0.1), ms(3), wall(3));
+        let step = (15.0 * (x - 0.1) * 10.0).ceil() / 10.0;
+        assert_eq!(
+            core.effective_target_weight(),
+            Some(step),
+            "one step down from 1:{x}"
+        );
+    }
+    // A grams filter profile: to 1:x and back keeps 250 g; a grams step
+    // down keeps 249.5 g.
+    let mut core = CremaCore::new_app_start(1);
+    let mut p = grams("pour-over", 250.0);
+    p.dose = 15.0;
+    pick(&mut core, &p, 0);
+    core.set_cup_yield_mode(YieldMode::Ratio, &defaults, ms(1), wall(1));
+    assert_eq!(core.effective_target_weight(), Some(250.0));
+    core.set_cup_yield_mode(YieldMode::Grams, &defaults, ms(2), wall(2));
+    assert_eq!(
+        core.effective_target_weight(),
+        Some(250.0),
+        "back to g keeps 250 g"
+    );
+    core.set_cup_value(CupField::Yield, Some(249.5), ms(3), wall(3));
+    assert_eq!(core.effective_target_weight(), Some(249.5));
+    // A cup's own 1:17 on an espresso profile: to g stays the ratio.
+    let mut core = CremaCore::new_app_start(1);
+    pick(&mut core, &grams("a", 36.0), 0);
+    core.set_cup_value(CupField::Dose, Some(15.0), ms(1), wall(1));
+    core.set_cup_value(CupField::Ratio, Some(17.0), ms(2), wall(2));
+    assert_eq!(core.effective_target_weight(), Some(255.0));
+    core.set_cup_yield_mode(YieldMode::Grams, &defaults, ms(3), wall(3));
+    assert_eq!(
+        core.effective_target_weight(),
+        Some(255.0),
+        "the cup's 1:17 to g"
+    );
+    assert_eq!(core.cup().changes.ratio, Some(17.0));
+    // A grams yield the user dials past the top on an espresso profile still
+    // stops at 150 g.
+    let mut core = CremaCore::new_app_start(1);
+    pick(&mut core, &grams("a", 36.0), 0);
+    core.set_cup_value(CupField::Yield, Some(400.0), ms(1), wall(1));
+    assert_eq!(core.effective_target_weight(), Some(150.0));
+}
+
+/// #806 review: the ready card's "Back to … · Save" line is what Undo brings
+/// back, so it goes when the Undo window does (X20): shown at 30 s after a
+/// kept shot, gone after, and Undo then restores nothing.
+#[test]
+fn the_back_to_line_goes_with_the_undo_window() {
+    let mut core = dialled();
+    shot(&mut core, 1_000, 12_000);
+    let at = |ms: u64| de1_domain::CupViewRequest {
+        now_ms: wall(ms),
+        ..view_request()
+    };
+    assert_eq!(core.cup_view(&at(42_000)).lines.len(), 1, "open at 30 s");
+    assert!(core.cup_view(&at(42_001)).lines.is_empty(), "gone after");
+    let out = core.undo_cup_end(ms(42_001));
+    assert!(!changed(&out), "and nothing comes back");
+}

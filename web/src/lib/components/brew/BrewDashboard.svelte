@@ -838,13 +838,27 @@
 				return resolved.preinf.value;
 		}
 	}
-	/** ↺ on one of this cup's values, with Undo (sets it back). */
+	/** Whether `field` is this cup's own value now (the yield and ratio as one). */
+	function cupOwns(field: CupField): boolean {
+		if (!resolved) return false;
+		const v =
+			field === CupField.Dose
+				? resolved.dose
+				: field === CupField.BrewTemp
+					? resolved.brewTemp
+					: field === CupField.Preinf
+						? resolved.preinf
+						: resolved.yieldG;
+		return v.from === Level.Cup && v.note !== SourceNote.Weighed;
+	}
+	/** ↺ on one of this cup's values, with Undo (sets it back, unless the
+	 *  value was changed again since: a newer edit wins, #806 review). */
 	function resetCupItem(item: CupItem): void {
 		const before = cupValue(item.field);
 		void app?.setCupValue(item.field, null);
 		if (before === null) return;
 		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => {
-			void app?.setCupValue(item.field, before);
+			if (!cupOwns(item.field)) void app?.setCupValue(item.field, before);
 		});
 	}
 	/** Reset all of this cup's changes, with Undo (the core's). */
@@ -867,7 +881,9 @@
 			saveBrewGrind();
 			return;
 		}
-		await app?.undoCupEnd();
+		// The line's values come back as this cup, then Save writes them;
+		// when nothing came back (the window passed), nothing is saved.
+		if (!(await app?.undoCupEnd())) return;
 		await tick();
 		await runSave(false);
 	}

@@ -44,6 +44,7 @@ import coffee.crema.ui.components.LocalMessageAnchors
 import coffee.crema.ui.components.MessageAnchors
 import coffee.crema.ui.components.showDiscardMessage
 import coffee.crema.ui.components.showActionMessage
+import coffee.crema.ui.components.showCupUndoMessage
 import coffee.crema.ui.components.showUndoMessage
 import coffee.crema.ui.components.showKeptAsideMessage
 import androidx.compose.material3.Surface
@@ -357,7 +358,7 @@ class MainActivity : ComponentActivity() {
                 // A newer Save (with or without an Undo of its own) takes the
                 // older message down: its Undo would do nothing (follow-up 3).
                 val quickSaveSlot = remember(snackbarScope, snackbarHostState) {
-                    coffee.crema.ui.components.UndoMessageSlot(snackbarScope, snackbarHostState)
+                    coffee.crema.ui.components.UndoMessageSlot(snackbarScope, snackbarHostState, cupUndo = true)
                 }
                 LaunchedEffect(ui.quickSaveUndo) {
                     quickSaveSlot.follow(ui.quickSaveUndo, onUndo = viewModel::undoQuickSave, onDrop = viewModel::consumeQuickSaveUndo)
@@ -451,7 +452,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(ui.cupPickUndo) {
                     val notice = ui.cupPickUndo ?: return@LaunchedEffect
                     snackbarScope.launch {
-                        snackbarHostState.showUndoMessage(
+                        snackbarHostState.showCupUndoMessage(
                             notice.message,
                             onUndo = { viewModel.undoCupPick(notice.seq) },
                             onDrop = { viewModel.consumeCupPickUndo(notice.seq) },
@@ -462,7 +463,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(ui.cupResetUndo) {
                     val notice = ui.cupResetUndo ?: return@LaunchedEffect
                     snackbarScope.launch {
-                        snackbarHostState.showUndoMessage(
+                        snackbarHostState.showCupUndoMessage(
                             notice.message,
                             onUndo = { viewModel.undoCupReset(notice.seq) },
                             onDrop = { viewModel.consumeCupResetUndo(notice.seq) },

@@ -281,6 +281,17 @@ fn same(a: f32, b: f32) -> bool {
     (a - b).abs() < SAME_VALUE_EPSILON
 }
 
+/// The highest grams yield this cup may hold on `profile` at `dose_g`: the
+/// Quick Controls top (150 g), raised to the profile's own grams there, so a
+/// filter profile's 255 g (1:17 at 15 g) is never cut (X15: the 150 g top is
+/// for grams the user dials, and a ratio is uncapped).
+#[must_use]
+pub fn quick_yield_top(profile: &CremaProfile, dose_g: f32) -> f32 {
+    let own = resolve_yield_g(profile.own_yield_target(), Some(dose_g), profile.yield_out);
+    let top = crate::bounds::quick_control_bounds().override_yield_g.max;
+    if own.is_finite() { top.max(own) } else { top }
+}
+
 /// The override lifecycle rule (Decenza `applyTemperatureOverride`): clamp the
 /// brew temperature into [`brew_temp_range`] and pre-infusion into what the
 /// leading segments can hold, drop non-finite or non-positive values, and drop
@@ -311,11 +322,13 @@ pub fn normalize_cup_changes(profile: &CremaProfile, qc: &CupChanges) -> CupChan
     // stepper's, and for the yield what the yield or ratio stepper reaches;
     // a yield of 0 keeps its meaning (no weight target).
     let q = crate::bounds::quick_control_bounds();
-    let yield_range = q.override_yield_g;
     let dose = qc
         .dose
         .filter(|d| d.is_finite() && *d > 0.0)
         .map(|d| q.dose_g.clamp_or(d, d));
+    // Never below the profile's own grams at this dose (X15): one step down
+    // from a filter's 255 g is 254.5 g, not the 150 g top.
+    let top = quick_yield_top(profile, dose.unwrap_or(profile.dose));
     let yield_g = qc
         .yield_g
         .filter(|y| y.is_finite() && *y >= 0.0)
@@ -323,7 +336,7 @@ pub fn normalize_cup_changes(profile: &CremaProfile, qc: &CupChanges) -> CupChan
             if y == 0.0 {
                 y
             } else {
-                yield_range.clamp_or(y, y)
+                y.clamp(q.override_yield_g.min, top)
             }
         })
         // Equal to a grams profile's own yield: no change. A ratio profile's

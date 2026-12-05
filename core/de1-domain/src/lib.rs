@@ -368,8 +368,8 @@ pub use effective_profile::{
     effective_crema_profile_json, effective_profile_fingerprint,
     effective_profile_fingerprint_json, normalize_cup_changes, normalize_cup_changes_json,
     parse_cup_changes, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
-    preinfusion_seconds_json, resolved_yield_g, set_ratio_override, set_yield_override,
-    with_derived_brew_temp, with_derived_brew_temp_json,
+    preinfusion_seconds_json, quick_yield_top, resolved_yield_g, set_ratio_override,
+    set_yield_override, with_derived_brew_temp, with_derived_brew_temp_json,
 };
 pub use error::{DomainError, ImportError};
 pub use firmware_builds::{

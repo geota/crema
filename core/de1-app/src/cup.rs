@@ -172,7 +172,8 @@ impl CremaCore {
     }
 
     /// The `g | 1:x` toggle (#662): this cup's yield in `mode`, keeping the
-    /// number ([`de1_domain::switch_yield_mode`]): grams → ratio stores
+    /// number (to grams only while they fit [`de1_domain::quick_yield_top`],
+    /// else the cup stays a ratio, X15) ([`de1_domain::switch_yield_mode`]): grams → ratio stores
     /// yield ÷ dose, ratio → grams the resolved grams. Already in `mode`:
     /// nothing changes. The value goes through [`set_cup_value`](Self::set_cup_value),
     /// so one equal to the profile's own is no change.
@@ -193,8 +194,37 @@ impl CremaCore {
         }
         match switch_yield_mode(cup.yield_target, Some(cup.dose.value), cup.yield_g.value) {
             YieldTarget::Ratio(r) => self.set_cup_value(CupField::Ratio, Some(r), now, wall_ms),
+            // Past what a grams yield may hold here, the cup stays a ratio
+            // (X15): switching never shortens the shot (#806 review).
+            YieldTarget::Grams(g) if g > self.cup_yield_top(cup.dose.value) + 0.05 => {
+                CoreOutput::default()
+            }
             YieldTarget::Grams(g) => self.set_cup_value(CupField::Yield, Some(g), now, wall_ms),
         }
+    }
+
+    /// Whether the last cup end's Undo is still open at wall time `now_ms`
+    /// ([`CUP_UNDO_WINDOW`]); open when either wall time is unknown, as the
+    /// Undo itself judges on the core's clock.
+    fn cup_undo_open_at_wall(&self, now_ms: u64) -> bool {
+        let Some(at) = self.cup_ended_at else {
+            return true;
+        };
+        let ended_ms = self.wall_ms_at(at);
+        if ended_ms == 0 || now_ms == 0 {
+            return true;
+        }
+        u128::from(now_ms.saturating_sub(ended_ms)) <= CUP_UNDO_WINDOW.as_millis()
+    }
+
+    /// The highest grams yield this cup may hold at `dose_g`
+    /// ([`de1_domain::quick_yield_top`] on the profile it applies to; the
+    /// Quick Controls top with none).
+    fn cup_yield_top(&self, dose_g: f32) -> f32 {
+        self.target_source().map_or_else(
+            || de1_domain::quick_control_bounds().override_yield_g.max,
+            |(p, _)| de1_domain::quick_yield_top(p, dose_g),
+        )
     }
 
     /// The JSON face of [`set_cup_yield_mode`](Self::set_cup_yield_mode):
@@ -488,11 +518,14 @@ impl CremaCore {
             .profile_sync
             .desired_profile()
             .map(|(p, _)| p.id.clone());
+        // Its lines offer what Undo brings back: only while Undo can (X20,
+        // #806 review), judged on the view's wall clock.
         let ended = self
             .cup
             .last_ended
             .clone()
-            .filter(|e| e.profile_id.is_some() && e.profile_id == desired);
+            .filter(|e| e.profile_id.is_some() && e.profile_id == desired)
+            .filter(|_| self.cup_undo_open_at_wall(input.now_ms));
         cup_view(&CupViewInput {
             cup,
             changed_at_ms: self.cup.changed_at_ms,

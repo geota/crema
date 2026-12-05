@@ -132,7 +132,9 @@ fun CupLines(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modif
             lines.forEach { line -> CupLineRow(line) {
                 when {
                     line.kind == CupLineKind.Grind -> vm.saveBrewGrind()
-                    else -> { pendingSave = true; vm.undoCupEnd() }
+                    // When nothing came back (the window passed), nothing is
+                    // saved later on its own (#806 review).
+                    else -> { pendingSave = true; vm.undoCupEnd { restored -> if (!restored) pendingSave = false } }
                 }
             } }
         }

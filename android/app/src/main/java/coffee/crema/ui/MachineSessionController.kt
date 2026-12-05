@@ -45,6 +45,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.roundToInt
@@ -411,7 +412,9 @@ internal class MachineSessionController(
         }
         lane.on<Event.CupEnded> { e ->
             refreshCupOnLane()
-            if (e.content.reason == coffee.crema.core.CupEndReason.ProfileChanged && uiState().mirror == null) {
+            // Only a pick's own end (a profile this device sent), not a set-aside
+            // cup's ended by a later edit (#806 review).
+            if (e.content.reason == coffee.crema.core.CupEndReason.ProfileChanged && uiState().mirror == null && sendingProfile) {
                 offerPickUndo(e.content.ended)
             }
         }
@@ -790,7 +793,7 @@ internal class MachineSessionController(
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
     /** Run a cup call on the lane, apply its output, and read the next cup. */
-    private fun cupCall(label: String, call: () -> String) {
+    private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, call: () -> String) {
         scope.launch(lane.dispatcher) {
             val raw = runCatching(call).getOrElse {
                 appendLog("$label failed: ${it.message}")
@@ -798,9 +801,18 @@ internal class MachineSessionController(
             }
             lane.applyJson(raw)
             refreshCupOnLane()
-            scope.launch { refreshStopTargetProjection() }
+            scope.launch {
+                refreshStopTargetProjection()
+                onOutput?.invoke(raw)
+            }
         }
     }
+
+    /** Whether a `CoreOutput` JSON carries a `CupChanged`: the cup changed. */
+    private fun cupChangedIn(raw: String): Boolean = runCatching {
+        json.parseToJsonElement(raw).jsonObject["events"]?.jsonArray.orEmpty()
+            .any { it.jsonObject["type"]?.jsonPrimitive?.content == "CupChanged" }
+    }.getOrDefault(false)
 
     /** Set ([value]) or clear (null, ↺) one of this cup's values in the core,
      *  one value at a time. The device holding the machine only. */
@@ -813,10 +825,11 @@ internal class MachineSessionController(
     /** Restore what the last cup end cleared. A Save's Undo passes the profile
      *  body it put back ([restoredProfileJson]), made the desired profile
      *  first, so the restored cup isn't judged against the saved one. */
-    fun undoCupEnd(restoredProfileJson: String? = null) = cupCall("Undo the cup end") {
-        restoredProfileJson?.let { setDesiredOnLane(it, null) }
-        bridge.undoCupEnd(nowMs())
-    }
+    fun undoCupEnd(restoredProfileJson: String? = null, onDone: (restored: Boolean) -> Unit = {}) =
+        cupCall("Undo the cup end", onOutput = { onDone(cupChangedIn(it)) }) {
+            restoredProfileJson?.let { setDesiredOnLane(it, null) }
+            bridge.undoCupEnd(nowMs())
+        }
 
     /** The `g | 1:x` toggle (#662): this cup's yield in [mode], keeping the number. */
     fun setCupYieldMode(mode: coffee.crema.core.YieldMode) = cupCall("Set the yield mode") {
@@ -826,6 +839,9 @@ internal class MachineSessionController(
     /** The profile last made the desired one, and the one before it (a pick's Undo). */
     private var desiredProfileId: String? = null
     private var pickedFrom: String? = null
+    /** A pick of another profile is being sent to the core (on the lane):
+     *  the cup end it causes offers the pick's Undo. */
+    private var sendingProfile = false
     private var pickedName: String = ""
     private var pickUndoSeq = 0L
     /** The pick whose message offers Undo: its seq and the profile before it. */
@@ -860,8 +876,9 @@ internal class MachineSessionController(
         val (at, before) = pickUndo?.takeIf { it.first == seq } ?: return
         pickUndo = null
         updateUi { st -> if (st.cupPickUndo?.seq == at) st.copy(cupPickUndo = null) else st }
-        undoCupEnd()
-        before?.let(pick)
+        // The profile before comes back only with its cup: past the window,
+        // or after a change since, nothing does and the pick stays (#806 review).
+        undoCupEnd { restored -> if (restored) before?.let(pick) }
     }
 
     /** The pick [seq]'s message went without Undo. */
@@ -917,8 +934,9 @@ internal class MachineSessionController(
                 bridge.cupView(json.encodeToString(coffee.crema.core.CupViewRequest.serializer(), request))
             } else {
                 val cup = s.resolvedCup ?: return null
+                // No grind line on a remote: the relay has no grind-only Save.
                 val input = coffee.crema.core.CupViewInput(
-                    cup = cup, grind = grind, nowMs = System.currentTimeMillis(), tzOffsetMin = tz,
+                    cup = cup, grind = null, nowMs = System.currentTimeMillis(), tzOffsetMin = tz,
                     tempUnit = s.tempUnit, weightUnit = s.weightUnit,
                 )
                 coffee.crema.core.cupViewJson(json.encodeToString(coffee.crema.core.CupViewInput.serializer(), input))
@@ -1112,7 +1130,12 @@ internal class MachineSessionController(
         desiredPushJob = scope.launch(lane.dispatcher) {
             pickedFrom = desiredProfileId
             this@MachineSessionController.pickedName = pickedName
-            setDesiredOnLane(cremaJson, qcJson)
+            sendingProfile = pickedId != desiredProfileId
+            try {
+                setDesiredOnLane(cremaJson, qcJson)
+            } finally {
+                sendingProfile = false
+            }
             desiredProfileId = pickedId
             refreshCupOnLane()
             // The targets came with it: re-read them on the UI side. A hub

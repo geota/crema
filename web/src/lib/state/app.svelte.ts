@@ -2067,8 +2067,10 @@ export class CremaApp {
 		if (line === null) return;
 		toast.action(line, 'Undo', () => {
 			void (async () => {
-				this.applyCoreOutput(await this.core.undoCupEnd(performance.now()));
-				getProfileStore().setActive(before);
+				// The profile before comes back only with its cup: past the
+				// window, or after a change since, Undo brings nothing back
+				// and the pick stays (#806 review).
+				if (await this.undoCupEnd()) getProfileStore().setActive(before);
 			})();
 		});
 	}
@@ -2132,16 +2134,19 @@ export class CremaApp {
 		await this.refreshStopTargets();
 	}
 
-	/** Restore what the last cup end cleared. */
-	async undoCupEnd(restored?: CremaProfile | null): Promise<void> {
+	/** Restore what the last cup end cleared. Whether anything came back:
+	 *  past the 30 s window (X20), or after a change since, nothing does. */
+	async undoCupEnd(restored?: CremaProfile | null): Promise<boolean> {
 		// A Save's Undo puts the profile body back first, so the restored cup
 		// isn't judged against the body the Save wrote.
 		if (restored !== undefined) {
 			this.applyCoreOutput((await this.core.setDesiredProfile(restored, performance.now())).output);
 		}
-		this.applyCoreOutput(await this.core.undoCupEnd(performance.now()));
+		const out = await this.core.undoCupEnd(performance.now());
+		this.applyCoreOutput(out);
 		await this.refreshCup();
 		await this.refreshStopTargets();
+		return out.events.some((e) => e.type === 'CupChanged');
 	}
 
 	/**

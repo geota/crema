@@ -149,6 +149,9 @@ pub struct ProfileEditorBounds {
     pub tank_temp_c: StepRange,
 }
 
+/// The espresso ratio the 150 g grams top is sized for (30 g × 1:5).
+const ESPRESSO_RATIO_MAX: f32 = 5.0;
+
 /// The Quick Controls table with the default grind scale (no active
 /// grinder): [`quick_control_bounds_for`] the default.
 #[must_use]
@@ -162,10 +165,13 @@ pub fn quick_control_bounds() -> QuickControlBounds {
 pub fn quick_control_bounds_for(grind: &GrindScale) -> QuickControlBounds {
     let dose_g = range(5.0, 30.0, 0.1);
     let yield_g = range(10.0, 80.0, 0.5);
-    let ratio = range(1.0, 5.0, 0.1);
+    // The ratio stepper reaches a filter's 1:17 (#806 review), as the
+    // editor's does; a ratio yield is uncapped (X15). The grams an override
+    // may carry stay the espresso table's: up to 30 g × 1:5.
+    let ratio = range(1.0, 20.0, 0.1);
     let override_yield_g = range(
         yield_g.min.min(dose_g.min * ratio.min),
-        yield_g.max.max(dose_g.max * ratio.max),
+        yield_g.max.max(dose_g.max * ESPRESSO_RATIO_MAX),
         yield_g.step,
     );
     QuickControlBounds {
@@ -270,7 +276,7 @@ mod tests {
             (&q.dose_g, 5.0, 30.0),
             (&q.grind, 0.0, 20.0),
             (&q.yield_g, 10.0, 80.0),
-            (&q.ratio, 1.0, 5.0),
+            (&q.ratio, 1.0, 20.0),
             (&q.brew_temp_c, MIN_BREW_TEMPERATURE_C, MAX_TEMPERATURE_C),
             (&q.preinfuse_s, 0.0, PREINFUSION_DIAL_MAX_S),
             (&q.steam_time_s, 1.0, 60.0),

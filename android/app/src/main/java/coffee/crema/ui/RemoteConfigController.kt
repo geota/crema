@@ -45,8 +45,8 @@ internal class RemoteConfigController(
     /** The connected grinder's latest reading (5 Hz, kept out of the UI
      *  state), for the snapshot's grinder block. */
     private val grinderReading: () -> coffee.crema.core.GrinderReading? = { null },
-    /** A pending edit was acknowledged, refused or dropped: the views built
-     *  over it (this remote's cup) read the hub's values again (#662). */
+    /** A pending edit was refused or dropped: the views built over it (this
+     *  remote's cup) read the hub's values again (#662). */
     private val onPendingSettled: () -> Unit = {},
 ) {
     // ── The hub's snapshot ───────────────────────────────────────────────────
@@ -273,9 +273,11 @@ internal class RemoteConfigController(
                 val m = s.mirror?.takeUnless { it.frozen } ?: return@updateUi s
                 s.copy(mirror = m.settled(key, generation, outcome))
             }
-            // A refused edit left this remote's cup showing a target the hub
-            // won't stop at until the next snapshot (#751's re-review).
-            onPendingSettled()
+            // A refused (or dropped) edit left this remote's cup showing a
+            // target the hub won't stop at until the next snapshot (#751's
+            // re-review). An accepted one stays shown until the snapshot that
+            // carries it: re-reading now would show the hub's old value.
+            if (outcome is coffee.crema.machine.CommandOutcome.Refused || outcome is coffee.crema.machine.CommandOutcome.Unknown) onPendingSettled()
         }
     }
 

@@ -259,8 +259,9 @@ fun PhoneQuickSheet(
                                 value = ratioTarget ?: yieldOut,
                                 unit = if (yieldRatioMode == YieldRatioMode.Yield) "g" else "",
                                 step = if (yieldRatioMode == YieldRatioMode.Yield) 0.5 else 0.1,
-                                min = if (yieldRatioMode == YieldRatioMode.Yield) QcBounds.YIELD_MIN_G else QcBounds.RATIO_MIN,
-                                max = if (yieldRatioMode == YieldRatioMode.Yield) QcBounds.YIELD_MAX_G else QcBounds.RATIO_MAX,
+                                // Widened to hold the cup's own value (X15).
+                                min = minOf(if (yieldRatioMode == YieldRatioMode.Yield) QcBounds.YIELD_MIN_G else QcBounds.RATIO_MIN, ratioTarget ?: yieldOut),
+                                max = maxOf(if (yieldRatioMode == YieldRatioMode.Yield) QcBounds.YIELD_MAX_G else QcBounds.RATIO_MAX, ratioTarget ?: yieldOut),
                                 presets = if (yieldRatioMode == YieldRatioMode.Yield) listOf(32.0, 36.0, 40.0, 45.0) else listOf(1.5, 2.0, 2.5, 3.0),
                                 fmt = { if (yieldRatioMode == YieldRatioMode.Yield) fmt("%.1f", it) else fmt("1:%.1f", it) },
                                 onChange = {
