@@ -138,6 +138,7 @@ pub mod session;
 pub mod setting_copy;
 pub mod settings_import;
 pub mod settings_import_plan;
+pub mod settings_registry;
 pub mod shot;
 pub mod shot_capture;
 pub mod shot_dose;

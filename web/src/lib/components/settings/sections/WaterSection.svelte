@@ -428,7 +428,7 @@
 	title="Water chemistry"
 	sub="Tap or bottled? Crema uses this to estimate scale buildup."
 >
-	<StRow title="Water source" notImplemented>
+	<StRow title="Water source" soon="WATER_SOURCE">
 		{#snippet control()}
 			<StSegment
 				value={waterSource}
@@ -445,7 +445,7 @@
 	<StRow
 		title="Hardness (ppm CaCO₃)"
 		sub="Helps schedule descaling cycles accurately."
-		notImplemented
+		soon="WATER_HARDNESS"
 	>
 		{#snippet control()}
 			<StStepper
@@ -461,7 +461,7 @@
 	<StRow
 		title="Total dissolved solids"
 		sub="Affects extraction; optional but useful for tuning."
-		notImplemented
+		soon="WATER_TDS"
 	>
 		{#snippet control()}
 			<StStepper
