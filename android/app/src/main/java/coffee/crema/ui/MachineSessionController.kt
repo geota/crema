@@ -581,14 +581,25 @@ internal class MachineSessionController(
             appendLog("MMR ${c.register}: ${c.value}")
             if (c.register == MmrRegister.SerialNumber) checkStolenSerial(c.value)
         }
-        // Calibration value replies (current / factory) have no settings row
-        // yet, so keep logging them. Core surfaces only WriteKey-0 replies,
+        // Calibration value replies (current / factory) fill Settings ›
+        // Calibration's rows (#631). Core surfaces only WriteKey-0 replies,
         // never echoes of our own requests; the stored value is `measured`.
         lane.on<Event.Calibration> { event ->
-            appendLog(
-                "Calibration ${event.content.target} " +
-                    "(${event.content.command}): ${event.content.measured}",
-            )
+            val c = event.content
+            appendLog("Calibration ${c.target} (${c.command}): ${c.measured}")
+            val factory = c.command == coffee.crema.core.CalCommand.ReadFactory
+            updateUi { st ->
+                val was = st.de1Calibration[c.target] ?: CalibrationValues()
+                val now = if (factory) was.copy(factory = c.measured) else was.copy(current = c.measured)
+                st.copy(de1Calibration = st.de1Calibration + (c.target to now))
+            }
+        }
+        // The firmware's own refusal (target byte 255) arrives later than the
+        // Apply, after its dialog closed: say it in a message, in the core's words.
+        lane.on<Event.CalibrationRefused> { event ->
+            if (event.content.reason is coffee.crema.core.CalibrationRefusal.FirmwareRejected) {
+                notify(calibrationRefusalMessage(event.content.reason))
+            }
         }
         lane.on<Event.WakeAt> { event -> armWake(event.content.at_ms.toLong()) }
         // F16: the core runs the shot start.
@@ -1053,7 +1064,7 @@ internal class MachineSessionController(
             de1MachineInfo = emptyMap(),
             serialStolen = false,
             lineFreqHz = null,
-            lineFreqOverride = 0f,
+            // The pin stays (#651): it is the user's, and the core keeps it.
             profileUploading = false,
             profileUploadProgress = null,
         ) }

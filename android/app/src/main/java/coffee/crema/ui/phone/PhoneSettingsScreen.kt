@@ -136,7 +136,6 @@ fun PhoneSettingsScreen(
     // Local design-faithful prefs (pilled rows keep local state only).
     var density by rememberSaveable { mutableStateOf("comfortable") }
     var smoothPressure by rememberSaveable { mutableStateOf(true) }
-    var tempOffset by rememberSaveable { mutableStateOf(0.0) }
     var waterSource by rememberSaveable { mutableStateOf("filtered") }
     var hardnessPpm by rememberSaveable { mutableStateOf(68) }
     var tdsPpm by rememberSaveable { mutableStateOf(110) }
@@ -193,7 +192,6 @@ fun PhoneSettingsScreen(
                         "sharing" -> SharingSection(vm, ui.let { it }, confirm.launchSave, confirm.launchSaveFile, confirm.launchRestore, confirm.launchDe1appImport, onResync = { confirm.pendingResync = true })
                         "calibration" -> CalibrationSection(
                             vm, ui.let { it }, connected,
-                            tempOffset, { tempOffset = it },
                             onApplyFlow = { confirm.pendingFlowMultiplier = it },
                         )
                         "advanced" -> AdvancedSection(
@@ -1163,15 +1161,12 @@ private fun CalibrationSection(
     vm: MainViewModel,
     ui: coffee.crema.ui.MainUiState,
     connected: Boolean,
-    tempOffset: Double, onTempOffset: (Double) -> Unit,
     onApplyFlow: (Float) -> Unit,
 ) {
     val flowGate = ui.gate(Setting.FLOW_MULTIPLIER)
     SettingsGroup("Sensor calibration") {
-        CremaSettingsRow("Temperature", "Shift every temperature reading.", soon = "TEMP_OFFSET") {
-            CremaStepper(value = tempOffset, unit = "°C", step = 0.1, min = -5.0, max = 5.0, fmt = { fmt("%+.1f", it) }, style = CremaStepperStyle.BareCompact, onChange = onTempOffset)
-        }
-        CremaSettingsRow("Pressure", "Re-zero the pressure sensor at idle.", soon = "PRESSURE_ZERO", last = true) { CremaMonoReadout("0.0 bar", strong = true) }
+        // Temperature and pressure calibration (#631), web's rows.
+        coffee.crema.ui.components.CalibrationSensorRows(vm, ui, connected)
     }
     // Flow calibration (#674, spec §9.4): the switch, the Machine default
     // (staged draft + type-to-confirm), the machine's value, the profiles.

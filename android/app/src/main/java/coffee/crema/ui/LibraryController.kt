@@ -2293,7 +2293,10 @@ class LibraryController(
                     if (!extras) {
                         withCommon
                     } else {
-                        withCommon.copy(qcGrind = p.qcGrind ?: withCommon.qcGrind)
+                        withCommon.copy(
+                            qcGrind = p.qcGrind ?: withCommon.qcGrind,
+                            lineFrequencyOverride = p.lineFrequencyHz ?: withCommon.lineFrequencyOverride,
+                        )
                     }
                 } ?: p.prefs?.takeIf { extras }
                 if (target != null) ok = deps.restoreSettings(target) && ok

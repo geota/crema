@@ -1752,6 +1752,93 @@ data class ButtonMapEntry (
 	val action: ButtonAction
 )
 
+/// Generated type representing the anonymous struct variant `OutOfRange` of the `CalibrationRefusal` Rust enum
+@Serializable
+data class CalibrationRefusalOutOfRangeInner (
+	/// The rejected value.
+	val value: Float,
+	/// Band minimum.
+	val min: Float,
+	/// Band maximum.
+	val max: Float
+)
+
+/// Generated type representing the anonymous struct variant `MachineNotIdle` of the `CalibrationRefusal` Rust enum
+@Serializable
+data class CalibrationRefusalMachineNotIdleInner (
+	/// The state the machine last reported.
+	val state: MachineState
+)
+
+/// Why a calibration write or reset was refused.
+@Serializable
+sealed class CalibrationRefusal {
+	/// A value was NaN or infinite.
+	@Serializable
+	@SerialName("NonFinite")
+	object NonFinite: CalibrationRefusal()
+	/// The reported value encodes as zero on a ratio sensor (flow, pressure).
+	@Serializable
+	@SerialName("ZeroReported")
+	object ZeroReported: CalibrationRefusal()
+	/// A value fell outside the sensor's band.
+	@Serializable
+	@SerialName("OutOfRange")
+	data class OutOfRange(val details: CalibrationRefusalOutOfRangeInner): CalibrationRefusal()
+	/// The machine is not in Sleep or Idle.
+	@Serializable
+	@SerialName("MachineNotIdle")
+	data class MachineNotIdle(val details: CalibrationRefusalMachineNotIdleInner): CalibrationRefusal()
+	/// No machine state has been reported yet (fail closed).
+	@Serializable
+	@SerialName("MachineStateUnknown")
+	object MachineStateUnknown: CalibrationRefusal()
+	/// The DE1 answered the request with its calibration error reply
+	/// (target byte 255).
+	@Serializable
+	@SerialName("FirmwareRejected")
+	object FirmwareRejected: CalibrationRefusal()
+	/// A state request, a shot start or a maintenance cycle is still
+	/// outstanding: a write behind it would land as that flow starts, while
+	/// the firmware re-reads calibration on every sample.
+	@Serializable
+	@SerialName("MachineBusy")
+	object MachineBusy: CalibrationRefusal()
+}
+
+/// [`calibration_refusal_message`]'s input over JSON.
+@Serializable
+data class CalibrationRefusalInput (
+	val reason: CalibrationRefusal
+)
+
+/// Which sensor a calibration applies to.
+@Serializable
+enum class CalTarget(val string: String) {
+	/// The flow-rate sensor.
+	@SerialName("Flow")
+	Flow("Flow"),
+	/// The pressure sensor.
+	@SerialName("Pressure")
+	Pressure("Pressure"),
+	/// The temperature sensor.
+	@SerialName("Temperature")
+	Temperature("Temperature"),
+}
+
+/// [`CalibrationRowText`]'s input over JSON.
+@Serializable
+data class CalibrationRowInput (
+	val target: CalTarget
+)
+
+/// What a calibration row needs from the core for `target`.
+@Serializable
+data class CalibrationRowText (
+	val confirmWord: String,
+	val showFactoryReset: Boolean
+)
+
 /// A recorded BLE session file, as the Android shell lists it.
 @Serializable
 data class CaptureSession (
@@ -9784,68 +9871,6 @@ enum class CalCommand(val string: String) {
 	/// Read the factory calibration.
 	@SerialName("ReadFactory")
 	ReadFactory("ReadFactory"),
-}
-
-/// Which sensor a calibration applies to.
-@Serializable
-enum class CalTarget(val string: String) {
-	/// The flow-rate sensor.
-	@SerialName("Flow")
-	Flow("Flow"),
-	/// The pressure sensor.
-	@SerialName("Pressure")
-	Pressure("Pressure"),
-	/// The temperature sensor.
-	@SerialName("Temperature")
-	Temperature("Temperature"),
-}
-
-/// Generated type representing the anonymous struct variant `OutOfRange` of the `CalibrationRefusal` Rust enum
-@Serializable
-data class CalibrationRefusalOutOfRangeInner (
-	/// The rejected value.
-	val value: Float,
-	/// Band minimum.
-	val min: Float,
-	/// Band maximum.
-	val max: Float
-)
-
-/// Generated type representing the anonymous struct variant `MachineNotIdle` of the `CalibrationRefusal` Rust enum
-@Serializable
-data class CalibrationRefusalMachineNotIdleInner (
-	/// The state the machine last reported.
-	val state: MachineState
-)
-
-/// Why a calibration write or reset was refused.
-@Serializable
-sealed class CalibrationRefusal {
-	/// A value was NaN or infinite.
-	@Serializable
-	@SerialName("NonFinite")
-	object NonFinite: CalibrationRefusal()
-	/// The reported value encodes as zero on a ratio sensor (flow, pressure).
-	@Serializable
-	@SerialName("ZeroReported")
-	object ZeroReported: CalibrationRefusal()
-	/// A value fell outside the sensor's band.
-	@Serializable
-	@SerialName("OutOfRange")
-	data class OutOfRange(val details: CalibrationRefusalOutOfRangeInner): CalibrationRefusal()
-	/// The machine is not in Sleep or Idle.
-	@Serializable
-	@SerialName("MachineNotIdle")
-	data class MachineNotIdle(val details: CalibrationRefusalMachineNotIdleInner): CalibrationRefusal()
-	/// No machine state has been reported yet (fail closed).
-	@Serializable
-	@SerialName("MachineStateUnknown")
-	object MachineStateUnknown: CalibrationRefusal()
-	/// The DE1 answered the request with its calibration error reply
-	/// (target byte 255).
-	@Serializable
-	@SerialName("FirmwareRejected")
-	object FirmwareRejected: CalibrationRefusal()
 }
 
 /// Generated type representing the anonymous struct variant `Newest` of the `CaptureKeep` Rust enum

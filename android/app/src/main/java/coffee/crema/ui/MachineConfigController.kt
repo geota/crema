@@ -14,6 +14,7 @@ import coffee.crema.settings.Setting
 import coffee.crema.settings.hotWaterDose
 import kotlin.math.roundToInt
 import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 /**
@@ -211,6 +212,10 @@ internal class MachineConfigController(
         configureIdleSleep(state.idleSleepMin)
         pushSchedule()
         pushScaleButtons(state)
+        // The saved mains pin (#651): before any telemetry, so volume never
+        // integrates on the host clock while a pin is set.
+        runCatching { bridge.setLineFrequencyOverride(state.lineFreqOverride) }
+            .onFailure { appendLog("Set line frequency failed: ${it.message}") }
     }
 
     /** The scale-button map (`CommonSettings.scaleButtons`) to the core,
@@ -310,8 +315,45 @@ internal class MachineConfigController(
             }
             val resolved = runCatching { bridge.lineFrequencyHz() }.getOrNull() ?: hz
             updateUi { it.copy(lineFreqHz = resolved, lineFreqOverride = hz) }
+            persistPrefs() // a pin survives a relaunch (#651)
             pushConfig() // remotes show the hub's line frequency (§6.1)
         }
+    }
+
+    // ── Temperature and pressure calibration (#631) ────────────────────────
+
+    /** Settings › Calibration opened: read the in-use and factory
+     *  temperature and pressure calibration, as web does on mount. Not on a
+     *  remote, whose rows show "Change on <hub>". */
+    fun readCalibrations() {
+        if (uiState().mirror != null) return
+        for (sensor in listOf(coffee.crema.core.CalSensor.TEMPERATURE, coffee.crema.core.CalSensor.PRESSURE)) {
+            lane.route("Read calibration") { bridge.readCalibration(sensor) }
+            lane.route("Read factory calibration") { bridge.readFactoryCalibration(sensor) }
+        }
+    }
+
+    /**
+     * Apply a calibration: the DE1 reported [reported] while the measured
+     * value was [measured], both canonical (°C / bar). The core's guard
+     * decides (Sleep or Idle heard on this link, no request outstanding, in
+     * band); a refusal comes back as the core's sentence and nothing is
+     * written. Otherwise the write goes out and the in-use value is re-read.
+     * Null when it went out.
+     */
+    fun writeCalibration(target: coffee.crema.core.CalTarget, reported: Float, measured: Float): String? {
+        if (refusesOwnEdit(calibrationSetting(target))) return "Change on ${uiState().remoteHubLabel()}"
+        val sensor = calSensor(target)
+        val raw = runCatching { bridge.writeCalibration(sensor, reported, measured) }.getOrElse {
+            appendLog("Write calibration failed: ${it.message}")
+            return "The calibration request failed."
+        }
+        val out = runCatching { json.decodeFromString(coffee.crema.core.CoreOutput.serializer(), raw) }.getOrNull()
+        val refused = out?.events?.firstNotNullOfOrNull { (it as? coffee.crema.core.Event.CalibrationRefused)?.content?.reason }
+        if (refused != null) return calibrationRefusalMessage(refused)
+        lane.deliver(raw)
+        lane.route("Read calibration") { bridge.readCalibration(sensor) }
+        return null
     }
 
     /** Re-read the auto-detector's current resolved line frequency so the AC-
@@ -438,3 +480,35 @@ internal class MachineConfigController(
 /** The core's wire spelling (`"grams" | "ounces"`) of the `"g" | "oz"` weight-unit pref. */
 private fun coreWeightUnit(pref: String): String =
     if (pref == "oz") WeightUnit.Ounces.string else WeightUnit.Grams.string
+
+private fun calSensor(target: coffee.crema.core.CalTarget): coffee.crema.core.CalSensor = when (target) {
+    coffee.crema.core.CalTarget.Temperature -> coffee.crema.core.CalSensor.TEMPERATURE
+    coffee.crema.core.CalTarget.Pressure -> coffee.crema.core.CalSensor.PRESSURE
+    coffee.crema.core.CalTarget.Flow -> coffee.crema.core.CalSensor.FLOW
+}
+
+private fun calibrationSetting(target: coffee.crema.core.CalTarget): Setting =
+    if (target == coffee.crema.core.CalTarget.Pressure) Setting.PRESSURE_CALIBRATION else Setting.TEMP_CALIBRATION
+
+private val calibrationJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+/** A calibration refusal's sentence, the core's (`calibration_refusal_message`),
+ *  as web shows it. */
+internal fun calibrationRefusalMessage(
+    reason: coffee.crema.core.CalibrationRefusal,
+    core: (String) -> String = { coffee.crema.core.calibrationRefusalMessageJson(it) },
+): String = runCatching {
+    calibrationJson.decodeFromString(
+        String.serializer(),
+        core(calibrationJson.encodeToString(coffee.crema.core.CalibrationRefusalInput.serializer(), coffee.crema.core.CalibrationRefusalInput(reason))),
+    )
+}.getOrDefault("The calibration request was refused.")
+
+/** A calibration row's confirm word, reset flag and band, the core's (#631). */
+internal fun calibrationRowText(target: coffee.crema.core.CalTarget): coffee.crema.core.CalibrationRowText =
+    calibrationJson.decodeFromString(
+        coffee.crema.core.CalibrationRowText.serializer(),
+        coffee.crema.core.calibrationRowTextJson(
+            calibrationJson.encodeToString(coffee.crema.core.CalibrationRowInput.serializer(), coffee.crema.core.CalibrationRowInput(target)),
+        ),
+    )

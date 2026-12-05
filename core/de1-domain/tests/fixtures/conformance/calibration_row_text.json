@@ -1,0 +1,41 @@
+{
+  "fn": "calibration_row_text",
+  "cases": [
+    {
+      "name": "temperature",
+      "input": {
+        "target": "Temperature"
+      },
+      "expected": {
+        "confirmWord": "temperature",
+        "showFactoryReset": false,
+        "min": 80.0,
+        "max": 100.0
+      }
+    },
+    {
+      "name": "pressure",
+      "input": {
+        "target": "Pressure"
+      },
+      "expected": {
+        "confirmWord": "pressure",
+        "showFactoryReset": false,
+        "min": 2.0,
+        "max": 10.0
+      }
+    },
+    {
+      "name": "flow",
+      "input": {
+        "target": "Flow"
+      },
+      "expected": {
+        "confirmWord": "flow",
+        "showFactoryReset": false,
+        "min": 0.1,
+        "max": 8.0
+      }
+    }
+  ]
+}

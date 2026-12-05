@@ -329,6 +329,20 @@ impl CremaCore {
         }
     }
 
+    /// A state request Crema wrote that the machine hasn't answered (within
+    /// [`REQUEST_HOLD`]), a shot start running, or a maintenance cycle: a
+    /// machine write now would land as that flow starts. The flow-calibration
+    /// gate ([`Self::flow_cal_gate`]'s `starting` and `requesting`) and the
+    /// calibration guard both read it.
+    pub(crate) fn state_request_outstanding(&self) -> bool {
+        self.start_running()
+            || self.maintenance.is_some()
+            || self
+                .flow_cal
+                .requested
+                .is_some_and(|(_, _, at)| self.clock < at + REQUEST_HOLD)
+    }
+
     /// The profile the DE1 is meant to hold: the shell's desired profile.
     fn flow_cal_desired_profile(&self) -> Option<(String, BeverageType)> {
         self.profile_sync

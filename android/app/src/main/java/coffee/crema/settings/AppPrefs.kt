@@ -191,6 +191,11 @@ data class AppPrefs(
     /** The scale models whose first unmapped press already showed "Set up"
      *  (once per model). Platform extra: per device, never backed up. */
     val scaleButtonsNudged: List<String> = emptyList(),
+    /** The AC mains frequency pin (#651): 0 = Auto, else 50 / 60. A
+     *  per-device platform setting, outside the shared settings; handed to
+     *  the core at start before any telemetry, so a pin survives a relaunch.
+     *  It rides in the backup's Android `_shell` blob, as web's does. */
+    val lineFrequencyOverride: Float = 0f,
     // ── Machine sleep ────────────────────────────────────────────────────────
     /** "Sleep after": idle minutes before Crema puts the DE1 to sleep — one
      *  of the core's `idleSleepChoices()`, 0 = Never (de1app

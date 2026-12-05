@@ -2664,6 +2664,24 @@ pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
     de1_domain::filter_pills_json(input_json)
 }
 
+/// A calibration refusal's sentence (#631). See `de1_domain::calibration_refusal_message`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = calibrationRefusalMessageJson)]
+pub fn calibration_refusal_message_json(input_json: &str) -> Result<String, String> {
+    de1_domain::calibration_refusal_message_json(input_json)
+}
+
+/// A calibration row's confirm word and reset flag (#631). See `de1_domain::calibration_confirm_word`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = calibrationRowTextJson)]
+pub fn calibration_row_text_json(input_json: &str) -> Result<String, String> {
+    de1_domain::calibration_row_text_json(input_json)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult`. See

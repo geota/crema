@@ -107,6 +107,7 @@ internal class SettingsController(
             qcFlushTimeS = p.qcFlushTimeS,
             qcFlushTempC = p.qcFlushTempC,
             qcGrind = p.qcGrind,
+            lineFreqOverride = p.lineFrequencyOverride.takeIf { it == 50f || it == 60f } ?: 0f,
             // Restore the last session's profile selection; refreshProfiles
             // self-heals if the id no longer resolves (e.g. deleted custom).
             // A selection the user cleared stays clear (follow-up 5); only a
@@ -191,6 +192,7 @@ internal class SettingsController(
             qcFlushTimeS = p.qcFlushTimeS,
             qcFlushTempC = p.qcFlushTempC,
             qcGrind = p.qcGrind,
+            lineFreqOverride = p.lineFrequencyOverride.takeIf { it == 50f || it == 60f } ?: 0f,
         ) }
     }
 
@@ -258,6 +260,7 @@ internal class SettingsController(
         qcFlushTimeS = uiState().qcFlushTimeS,
         qcFlushTempC = uiState().qcFlushTempC,
         qcGrind = uiState().qcGrind,
+        lineFrequencyOverride = uiState().lineFreqOverride,
         activeProfileId = uiState().activeProfileId,
         profileCleared = uiState().profileCleared && uiState().activeProfileId == null,
         activeRecipeId = uiState().activeRecipeId,

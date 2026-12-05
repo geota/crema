@@ -193,6 +193,8 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json, withShots: Boolean
             put("common", common)
             put("_shell", "android")
             portable.qcGrind?.let { put("qcGrind", it) }
+            // The mains pin (#651), re-applied only on Android, as web's own.
+            put("lineFrequencyHz", portable.lineFrequencyOverride)
         },
     )
     // Profile organisation — pinned + hidden BUILT-IN ids (cross-shell; custom
@@ -265,6 +267,8 @@ data class ParsedBackup(
     val prefs: AppPrefs?,
     val common: CommonSettings?,
     val qcGrind: String?,
+    /** The Android backup's mains pin (#651), or null (none, or another shell's). */
+    val lineFrequencyHz: Float? = null,
     val profileMeta: JsonObject?,
     val maintenance: MaintenanceState?,
     val visualizerPrefs: VisualizerSyncPrefs?,
@@ -304,6 +308,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
     var prefs: AppPrefs? = null
     var common: CommonSettings? = null
     var qcGrind: String? = null
+    var lineFrequencyHz: Float? = null
     obj("settings")?.let { settings ->
         val shell = (settings["_shell"] as? JsonPrimitive)?.content
         val commonObj = settings["common"] as? JsonObject
@@ -314,6 +319,8 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
             common = coffee.crema.settings.sanitizeCommonSettings(commonObj)
             if (shell == null || shell == "android") {
                 qcGrind = coffee.crema.beans.grindTextOf(settings["qcGrind"] as? JsonPrimitive)
+                lineFrequencyHz = (settings["lineFrequencyHz"] as? JsonPrimitive)?.content?.toFloatOrNull()
+                    ?.takeIf { it == 0f || it == 50f || it == 60f }
             }
         } else if (shell == null || shell == "android") {
             // Pre-unification Android backup — a flat AppPrefs settings line.
@@ -329,6 +336,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         prefs = prefs,
         common = common,
         qcGrind = qcGrind,
+        lineFrequencyHz = lineFrequencyHz,
         profileMeta = obj("profileMeta"),
         maintenance = obj("maintenance")?.let { decodeFilled(json, MaintenanceState.serializer(), defaultMaintenanceState(nowMs), it) },
         visualizerPrefs = obj("visualizerPrefs")?.let { decodeFilled(json, VisualizerSyncPrefs.serializer(), DEFAULT_VISUALIZER_SYNC_PREFS, it) },
