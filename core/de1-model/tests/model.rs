@@ -5457,3 +5457,53 @@ fn dose_doubts_leave_the_checks_strict_773() {
 const FLOOR_RATIO_I13_STRICT: u32 = 130;
 const FLOOR_I28_JUDGED: u32 = 640;
 const FLOOR_VERDICTS: u32 = 140;
+
+/// review-750's I28 at seed 61 (multi-fault, main e3d28b74), shrunk: two
+/// dose weighs before the shell told the core the wall clock, lost states,
+/// then a relaunch (`Attach`) and a group-head shot. The first capture's
+/// unknown time set a made-up wall offset, so the relaunched core read the
+/// second weigh as decades old and turned it typed: the shot said `typed`
+/// for a dose the scale weighed. Fixed in the core (`note_wall_clock`).
+#[test]
+fn weighs_before_the_wall_clock_and_a_relaunch_keep_the_scale_source() {
+    let params = De1Params {
+        preinfusion: false,
+        ending: Ending::None,
+        idle_ignored: 0,
+        two_tap_steam: false,
+        unknown_pour: false,
+        heating_ms: 1_000,
+    };
+    let mut world = World::new_with_ghc(params, 0.0, 5_000, false, false, Some(0));
+    world.set_tare_latency(200);
+    let step = |ms| Op::Advance { ms };
+    let mut ops = vec![Op::DoseScaleConnect, Op::DoseWeigh { grams: 10.0 }];
+    ops.extend((0..5).map(|_| step(100)));
+    ops.push(Op::LoseStates(2));
+    ops.extend([
+        step(100),
+        step(100),
+        step(100),
+        step(200),
+        Op::DoseWeigh { grams: 18.0 },
+    ]);
+    ops.extend((0..5).map(|_| step(100)));
+    ops.extend([
+        step(900),
+        Op::Attach,
+        Op::Dial(Some(36.0)),
+        Op::GroupHead(MachineState::Espresso),
+    ]);
+    ops.extend((0..7).map(|_| step(100)));
+    ops.push(step(3_200));
+    ops.extend((0..6).map(|_| step(100)));
+    ops.extend([step(200), step(15_600), step(100), step(100), step(90_000)]);
+    for op in &ops {
+        world.apply(op);
+    }
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    assert_eq!(
+        world.coverage.weighed_shots, 1,
+        "the shot opened on the weigh"
+    );
+}
