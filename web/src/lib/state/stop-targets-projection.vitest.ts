@@ -84,12 +84,12 @@ describe('the blocked note', () => {
 			fakeCore({
 				weightConfigured: 36,
 				weightBlocked: 'scale-lost',
-				weightBlockedNote: 'Scale stopped reporting. Stop this shot by hand.'
+				weightBlockedNote: 'Scale stopped reporting. Crema will stop by water volume.'
 			}) as Parameters<typeof refreshStopTargetsProjection>[0]
 		);
 		const s = getCremaUiState().current.stopTargets;
 		expect(s?.weightBlockedNote).toBe(
-			'Scale stopped reporting. Stop this shot by hand.'
+			'Scale stopped reporting. Crema will stop by water volume.'
 		);
 	});
 });

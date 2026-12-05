@@ -12,6 +12,7 @@
 	 */
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { brewDefaultsBounds, quickControlBounds } from '#lib/core/bounds.js';
+	import { settingCopy } from '#lib/core/setting-copy.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import { steamEcoSub } from '#lib/settings/steam-eco.js';
@@ -97,6 +98,7 @@
 	}
 	/** The steppers' ranges, from the core's table (F8). */
 	const bd = brewDefaultsBounds();
+	const flowEstimateCopy = settingCopy('flowEstimateStop');
 	const qc = quickControlBounds();
 </script>
 
@@ -217,15 +219,12 @@
 			/>
 		{/snippet}
 	</StRow>
-	<StRow
-		title="Stop on estimated weight without a scale"
-		sub="With no scale connected, estimate the cup from the machine's flow (less what the puck and group hold back) and stop at the weight target. An estimate, shown as ≈ g est. The volume limit then follows Volume stop with scale."
-	>
+	<StRow title={flowEstimateCopy.title} sub={flowEstimateCopy.sub}>
 		{#snippet control()}
 			<StToggle
 				on={prefs.flowEstimateStop}
 				onChange={setFlowEstimateStop}
-				label="Stop on estimated weight without a scale"
+				label={flowEstimateCopy.title}
 			/>
 		{/snippet}
 	</StRow>

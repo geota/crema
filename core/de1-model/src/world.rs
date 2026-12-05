@@ -241,6 +241,10 @@ struct OracleShot {
     /// Where its dose comes from, by the oracle's own record at its open
     /// (#664); `None` when the oracle can't tell.
     dose_source: Option<de1_domain::DoseSource>,
+    /// The core's own kept-or-not for it, from its `ShotCompleted`, where
+    /// that came while the oracle still held it (#773): what decides the
+    /// dose reading's spend when the oracle can't call it.
+    core_kept: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -336,6 +340,20 @@ pub struct Coverage {
     pub flow_writes: u32,
     /// Flow-multiplier writes that landed while a shot ran.
     pub flow_writes_in_shot: u32,
+    /// I13 judgements of a stop on a ratio target at the one dose the oracle
+    /// knows (#773).
+    pub ratio_i13_strict: u32,
+    /// I13 judgements of a stop on a ratio target while the oracle can't
+    /// tell whether the reading was spent (the core never gave its own
+    /// verdict): judged at the lower of the two targets, the core's armed
+    /// target checked to be one of them.
+    pub ratio_i13_doubted: u32,
+    /// Completed shots whose dose source I28 judged.
+    pub i28_judged: u32,
+    /// Completed shots I28 skipped: the oracle couldn't tell the source.
+    pub i28_skipped: u32,
+    /// Core verdicts that decided a reading's spend the oracle couldn't call.
+    pub verdicts_adopted: u32,
 }
 
 /// Who a command came from, for I3.
@@ -610,6 +628,24 @@ pub struct World {
     /// Whether a kept-or-not the oracle couldn't call spent the dose reading
     /// (#664): I13 waits until a new weigh or typed dose decides the dose.
     dose_uncertain: bool,
+    /// The reading (by its order) a decided shot started on, whose spend the
+    /// oracle couldn't call (a blurred end): it waits for the core's own
+    /// kept-or-not for that shot (#773). While it waits, a ratio target has
+    /// two candidates.
+    spend_doubt: Option<(u64, bool)>,
+    /// The open espresso's dose was locked and the core's `ShotStarted` for
+    /// it hasn't come: a verdict on the shot before, landing now, comes
+    /// before the core's own lock, so the oracle locks again (#773).
+    lock_before_core_start: bool,
+    /// The other candidate dose for the open espresso's ratio target, while
+    /// [`spend_doubt`](Self::spend_doubt) waits.
+    dose_lock_alt: Option<f32>,
+    /// The weight target the core armed last (`StopTargetsArmed`).
+    armed_weight: Option<f32>,
+    /// The reading (by its order) the last decided shot started on, and its
+    /// profile: the shot a core completion lands for once the oracle has
+    /// opened the next one (I29).
+    decided_started_on: Option<(u64, bool)>,
     /// The core's active profile may be a cleaning one (`SetStepWeight`
     /// activates the cold-maintenance profile), so a shot may be skipped as
     /// cleaning rather than kept: until a desired profile's upload lands.
@@ -795,6 +831,11 @@ impl World {
             oracle_shot: None,
             cup_uncertain: false,
             dose_uncertain: false,
+            spend_doubt: None,
+            lock_before_core_start: false,
+            dose_lock_alt: None,
+            armed_weight: None,
+            decided_started_on: None,
             beverage_unsure: false,
             held_uncertain: false,
             cup_profile_b: false,
@@ -942,9 +983,12 @@ impl World {
             let mut n = de1_domain::normalize_cup_changes(&profile, &cup);
             // A typed dose stays while a dose reading is older than it, or
             // newer (#740's rule, #664's reading): equal to the profile's or
-            // not, it is what decides against the reading.
+            // not, it is what decides against the reading. A typed 0 too:
+            // no dose for the value, but the cup's change all the same, as
+            // the core keeps it, so the cup is on the profile it was typed
+            // on (#774).
             let reading = self.weighed.filter(|w| !w.spent);
-            let typed = cup.dose.filter(|g| *g > 0.0);
+            let typed = cup.dose;
             if let (Some(t), Some(r)) = (typed, reading) {
                 let typed_newer = self.typed_seq.is_some_and(|seq| seq > r.seq);
                 n.dose = if typed_newer {
@@ -986,6 +1030,19 @@ impl World {
     fn dose_now(&self) -> f32 {
         let typed = self.dose_g.filter(|g| *g > 0.0);
         let reading = self.weighed.filter(|w| !w.spent);
+        match (typed, reading) {
+            (Some(t), Some(r)) if self.typed_seq.is_some_and(|seq| seq > r.seq) => t,
+            (_, Some(r)) => r.g,
+            (Some(t), None) => t,
+            (None, None) => PROFILE_DOSE_G,
+        }
+    }
+
+    /// [`dose_now`](Self::dose_now) with the reading spent or not: the two
+    /// candidates while its spend is in doubt (#773).
+    fn dose_with_reading_spent(&self, spent: bool) -> f32 {
+        let typed = self.dose_g.filter(|g| *g > 0.0);
+        let reading = self.weighed.filter(|_| !spent);
         match (typed, reading) {
             (Some(t), Some(r)) if self.typed_seq.is_some_and(|seq| seq > r.seq) => t,
             (_, Some(r)) => r.g,
@@ -1084,6 +1141,7 @@ impl World {
         });
         self.dose_last = Some((g, seq));
         self.dose_uncertain = false;
+        self.spend_doubt = None;
         self.coverage.dose_captures += 1;
     }
 
@@ -1094,11 +1152,14 @@ impl World {
             return;
         };
         let (Some(expected), false) = (shot.dose_source, shot.blurred) else {
+            self.coverage.i28_skipped += 1;
             return;
         };
         if self.read_only || self.unseen || self.dose_uncertain || self.cup_uncertain {
+            self.coverage.i28_skipped += 1;
             return;
         }
+        self.coverage.i28_judged += 1;
         let got = self.core.completed_dose_source();
         if got != Some(expected) {
             self.violate(
@@ -1254,6 +1315,53 @@ impl World {
     /// own copy of this cup, which it ends itself (#659). A session whose
     /// profile was switched away keeps its target.
     fn weight_target(&self) -> Option<f32> {
+        self.weight_target_at(self.target_dose())
+    }
+
+    /// I13's and I13-late's targets for the open espresso: `(low, high)`,
+    /// and whether they differ because a reading's spend is in doubt with
+    /// no verdict from the core (#773). Only a ratio target depends on the
+    /// dose, so a grams target is always one.
+    fn weight_targets(&self) -> Option<(f32, f32, bool)> {
+        let target = self.weight_target()?;
+        let alt = self
+            .doubted_alt_dose()
+            .and_then(|dose| self.weight_target_at(dose));
+        Some(match alt {
+            Some(other) if (other - target).abs() > 0.05 => {
+                (target.min(other), target.max(other), true)
+            }
+            _ => (target, target, false),
+        })
+    }
+
+    /// The open espresso's other candidate dose while the spend of the
+    /// reading it may have started on waits for the core's verdict.
+    fn doubted_alt_dose(&self) -> Option<f32> {
+        let (seq, _) = self.spend_doubt?;
+        if self.open_mode != Some(ActiveMode::Espresso) {
+            return None;
+        }
+        self.dose_lock_alt.or_else(|| {
+            let w = self.weighed.filter(|w| w.seq == seq)?;
+            Some(self.dose_with_reading_spent(!w.spent))
+        })
+    }
+
+    /// A ratio target while a reading's spend waits for the core's verdict.
+    fn ratio_spend_doubted(&self) -> bool {
+        self.spend_doubt.is_some() && self.ratio_target()
+    }
+
+    /// Whether the target is a ratio of the dose (#658).
+    fn ratio_target(&self) -> bool {
+        self.held_target.is_none()
+            && self.dial_g.is_none()
+            && (self.dial_ratio.is_some() || self.profile_ratio.is_some())
+    }
+
+    /// [`weight_target`](Self::weight_target) at `dose`.
+    fn weight_target_at(&self, dose: f32) -> Option<f32> {
         if let Some((held, _)) = self.held_target {
             return held;
         }
@@ -1262,7 +1370,6 @@ impl World {
             (None, Some(r), _) | (None, None, Some(r)) => r,
             (None, None, None) => return self.profile_target_g.filter(|g| *g > 0.0),
         };
-        let dose = self.target_dose();
         if dose > 0.0 && ratio > 0.0 {
             let up = ((dose * ratio * 10.0 - 1e-3).ceil()) / 10.0;
             // No cap on a ratio target (owner decision X15, #764).
@@ -1330,6 +1437,7 @@ impl World {
             blurred: self.beverage_unsure || self.de1.unknown_pour(),
             stop: None,
             dose_source: None,
+            core_kept: None,
         });
     }
 
@@ -1354,6 +1462,102 @@ impl World {
             && shot.stop.is_none()
         {
             shot.stop = Some(stop);
+        }
+    }
+
+    /// The shot that started on reading `seq` ended where the oracle can't
+    /// call kept: `verdict` is the core's own (its `ShotCompleted`), or none
+    /// yet. A kept shot on the cup's profile spends the reading; a discarded
+    /// one leaves it (#664). With no verdict, the spend waits for one.
+    fn spend_on_verdict(&mut self, seq: u64, verdict: Option<bool>, profile_b: bool) {
+        match verdict {
+            Some(kept) => {
+                self.coverage.verdicts_adopted += 1;
+                let on_profile = self.oracle_cup().is_empty() || self.cup_profile_b == profile_b;
+                if kept
+                    && on_profile
+                    && let Some(w) = self.weighed.as_mut().filter(|w| w.seq == seq)
+                {
+                    w.spent = true;
+                }
+            }
+            None => self.spend_doubt = Some((seq, profile_b)),
+        }
+    }
+
+    /// The core completed a shot, kept or not (`disposition`). Where the
+    /// oracle holds that shot, its verdict is kept for the decision; where
+    /// the oracle already decided the shot before without a call, the
+    /// verdict settles the reading's spend now, and the open espresso's
+    /// lock follows if the core hasn't started it yet (#773).
+    fn core_verdict(&mut self, kept: bool) {
+        if self.lock_before_core_start || self.oracle_shot.is_none() {
+            // A shot before the open one, or none open: the doubted one.
+            if let Some((seq, profile_b)) = self.spend_doubt.take() {
+                self.coverage.verdicts_adopted += 1;
+                let on_profile = self.oracle_cup().is_empty() || self.cup_profile_b == profile_b;
+                if kept
+                    && on_profile
+                    && let Some(w) = self.weighed.as_mut().filter(|w| w.seq == seq)
+                {
+                    w.spent = true;
+                }
+                if self.lock_before_core_start {
+                    self.lock_dose();
+                }
+            }
+        } else if let Some(shot) = self.oracle_shot.as_mut() {
+            shot.core_kept = Some(kept);
+        }
+    }
+
+    /// I29: the core's own spend agrees with its verdict. A completed shot
+    /// that started on the cup's dose reading (`scale`) spends it when kept
+    /// and leaves it when discarded, as long as the cup is still on that
+    /// shot's profile (settings-layering §2.4, #664).
+    fn check_spend(&mut self, kept: bool) {
+        if self.core.completed_dose_source() != Some(de1_domain::DoseSource::Scale) {
+            return;
+        }
+        // The reading the shot started on, by the oracle's record, and the
+        // profile it ran.
+        let started_on = match &self.oracle_shot {
+            // The oracle opened the next shot already, or holds none: the
+            // completion is the shot it decided last.
+            Some(_) if self.lock_before_core_start => self.decided_started_on,
+            None => self.decided_started_on,
+            Some(shot) => self.weighed_at_open.map(|seq| (seq, shot.profile_b)),
+        };
+        let Some((seq, profile_b)) = started_on else {
+            return;
+        };
+        // A cup the core holds for another profile isn't the one the shot
+        // ran: the core leaves the reading, kept or not (`CupState::applies_to`).
+        let ran = if profile_b {
+            "model-profile-b"
+        } else {
+            "model-profile"
+        };
+        if self
+            .core
+            .cup()
+            .profile_id
+            .as_deref()
+            .is_some_and(|id| id != ran)
+        {
+            return;
+        }
+        let Some(r) = self.core.cup().dose_reading.filter(|r| r.seq == seq) else {
+            return;
+        };
+        if r.spent != kept {
+            self.violate(
+                Invariant::I29,
+                format!(
+                    "reading {seq} spent {}, the core's verdict kept {kept}",
+                    r.spent
+                ),
+            );
         }
     }
 
@@ -1388,8 +1592,22 @@ impl World {
         let Some(shot) = self.oracle_shot.take() else {
             return;
         };
+        // The dose reading this shot started on, if still unspent.
+        let started_on = self
+            .weighed_at_open
+            .take()
+            .filter(|seq| self.weighed.is_some_and(|w| w.seq == *seq && !w.spent));
+        self.decided_started_on = started_on.map(|seq| (seq, shot.profile_b));
         let Some(stop) = shot.stop else {
-            // Never stopped: the core drops it unfinished.
+            // Never stopped, by the oracle's view. Unblurred, the core drops
+            // it unfinished. Blurred (states lost, the link down), the core
+            // may have seen it end and kept it (#773): its own verdict
+            // decides the reading, or the oracle waits for one.
+            if shot.blurred
+                && let Some(seq) = started_on
+            {
+                self.spend_on_verdict(seq, shot.core_kept, shot.profile_b);
+            }
             return;
         };
         // A cup set on the other profile (picked during the shot) isn't the
@@ -1412,18 +1630,16 @@ impl World {
             // own: a change until then may end with it.
             self.blur_pending = true;
         }
-        // The dose reading this shot started on: a kept shot spends it (#664).
-        let started_on = self
-            .weighed_at_open
-            .take()
-            .filter(|seq| self.weighed.is_some_and(|w| w.seq == *seq && !w.spent));
-        match Self::oracle_kept(&shot, &stop) {
-            Some(true) if started_on.is_some() => {
+        // The dose reading this shot started on: a kept shot spends it
+        // (#664). Where the oracle can't call kept, the core's own verdict
+        // decides, or the oracle waits for it (#773).
+        match (Self::oracle_kept(&shot, &stop), started_on) {
+            (Some(true), Some(_)) => {
                 if let Some(w) = self.weighed.as_mut() {
                     w.spent = true;
                 }
             }
-            None if started_on.is_some() => self.dose_uncertain = true,
+            (None, Some(seq)) => self.spend_on_verdict(seq, shot.core_kept, shot.profile_b),
             _ => {}
         }
         match Self::oracle_kept(&shot, &stop) {
@@ -1897,6 +2113,17 @@ impl World {
             .on_notification(Source::De1State, &bytes, self.now);
         self.ingest(out, Who::Core);
         self.check_replaced();
+        // A weigh held for a shot that no core will complete (a reset or an
+        // attach mid-shot) applies once the core hears the machine out of
+        // Espresso with no shot of its own (#664), on the state it hears that
+        // on, as the core's own check does: an attach's first report too.
+        if self.weigh_held.is_some()
+            && self.oracle_shot.is_none()
+            && !self.core_shot_open
+            && self.heard.is_some_and(|s| s != MachineState::Espresso)
+        {
+            self.release_held();
+        }
     }
 
     /// I6's oracle, apart from the core's own session: a mode opens unseen
@@ -2045,31 +2272,8 @@ impl World {
         // pour (the core's `ShotEvent::Started` lock), a weighed one included
         // (#664); the start claims the weigh, and a kept shot spends the
         // reading it started on.
-        self.dose_lock = Some(self.dose_now());
-        let source = if self.reading_wins() {
-            match self.weighed.as_mut() {
-                Some(w) if !w.claimed => {
-                    w.claimed = true;
-                    self.coverage.weighed_shots += 1;
-                    de1_domain::DoseSource::Scale
-                }
-                // One weigh, one shot.
-                _ => de1_domain::DoseSource::Typed,
-            }
-        } else if self.dose_g.is_some_and(|g| g > 0.0) {
-            de1_domain::DoseSource::Typed
-        } else {
-            de1_domain::DoseSource::Profile
-        };
-        // A maintenance profile may be active: the core takes no cup dose
-        // there, so which shot claims the weigh can't be told.
-        if self.beverage_unsure {
-            self.dose_uncertain = true;
-        }
-        if let Some(shot) = self.oracle_shot.as_mut() {
-            shot.dose_source = Some(source);
-        }
-        self.weighed_at_open = self.weighed.filter(|w| !w.spent).map(|w| w.seq);
+        self.lock_dose();
+        self.lock_before_core_start = true;
         self.unseen_load = false;
         self.gate_since = None;
         self.gate_seen = false;
@@ -2108,6 +2312,47 @@ impl World {
         self.overshot = false;
         self.open_cup_g = self.cup.grams;
         self.opened_dry = self.de1.poured_ml() == 0.0;
+    }
+
+    /// The dose the open espresso started with, and where it comes from:
+    /// taken at its open, and again when a verdict on the shot before lands
+    /// before the core's own start (#773). With the spend of a reading still
+    /// in doubt, the ratio target's other candidate is the dose with that
+    /// reading the other way.
+    fn lock_dose(&mut self) {
+        self.dose_lock = Some(self.dose_now());
+        self.dose_lock_alt = self.spend_doubt.and_then(|(seq, _)| {
+            let w = self.weighed.filter(|w| w.seq == seq)?;
+            Some(self.dose_with_reading_spent(!w.spent))
+        });
+        let source = if self.reading_wins() {
+            match self.weighed.as_mut() {
+                Some(w) if !w.claimed => {
+                    w.claimed = true;
+                    self.coverage.weighed_shots += 1;
+                    de1_domain::DoseSource::Scale
+                }
+                // One weigh, one shot.
+                _ => de1_domain::DoseSource::Typed,
+            }
+        } else if self.dose_g.is_some_and(|g| g > 0.0) {
+            de1_domain::DoseSource::Typed
+        } else {
+            de1_domain::DoseSource::Profile
+        };
+        // A maintenance profile may be active: the core takes no cup dose
+        // there, so which shot claims the weigh can't be told.
+        if self.beverage_unsure {
+            self.dose_uncertain = true;
+        }
+        // Opened under a doubt (which cup applies, whether a reading was
+        // spent): the source is one of two, and a later clear of the doubt
+        // (a profile switch, a verdict) doesn't reach back to it (#774).
+        let doubted = self.cup_uncertain || self.dose_uncertain || self.spend_doubt.is_some();
+        if let Some(shot) = self.oracle_shot.as_mut() {
+            shot.dose_source = (!doubted).then_some(source);
+        }
+        self.weighed_at_open = self.weighed.filter(|w| !w.spent).map(|w| w.seq);
     }
 
     /// I22's gate starts over, as the core's flow estimate does when a
@@ -2181,16 +2426,6 @@ impl World {
                 self.reported = None;
             }
             self.report_state();
-            // A weigh held for a shot that no core will complete (a reset or
-            // an attach mid-shot) applies once the core hears the machine out
-            // of Espresso with no shot of its own (#664).
-            if self.weigh_held.is_some()
-                && self.oracle_shot.is_none()
-                && !self.core_shot_open
-                && self.heard.is_some_and(|s| s != MachineState::Espresso)
-            {
-                self.release_held();
-            }
             if self.now.is_multiple_of(SAMPLE_MS)
                 && self.de1.sends_samples()
                 && self.now >= self.link.samples_muted_until
@@ -2418,7 +2653,7 @@ impl World {
         }
         // The pour since the session opened: a tare still landing leaves the
         // true net on the last shot's zero.
-        if let Some(target) = self.weight_target()
+        if let Some((_, target, _)) = self.weight_targets()
             && self.cup.grams - self.open_cup_g >= target
         {
             // The truth for long enough, and still: a scale silent past
@@ -2456,7 +2691,7 @@ impl World {
         if !self.judged_late() || !pouring || self.stopped_this_flow || self.owed_last.is_some() {
             return;
         }
-        let Some(target) = self.weight_target() else {
+        let Some((_, target, _)) = self.weight_targets() else {
             return;
         };
         let grams = self.cup.grams - self.open_cup_g;
@@ -2481,6 +2716,38 @@ impl World {
             && self.de1.state == MachineState::Espresso
     }
 
+    /// I13 on a weight stop at a true `grams`: not under the target less the
+    /// tolerance. While a reading's spend waits for the core's verdict, a
+    /// ratio target is the lower of its two candidates, and the core's armed
+    /// target must be exactly one of them (#773).
+    fn check_early(&mut self, reason: StopReason, grams: f32) {
+        let Some((low, high, doubted)) = self.weight_targets() else {
+            return;
+        };
+        if self.ratio_target() {
+            if doubted {
+                self.coverage.ratio_i13_doubted += 1;
+                if let Some(armed) = self.armed_weight
+                    && (armed - low).abs() > 0.05
+                    && (armed - high).abs() > 0.05
+                {
+                    self.violate(
+                        Invariant::I13,
+                        format!("armed target {armed} g is neither {low} g nor {high} g"),
+                    );
+                }
+            } else {
+                self.coverage.ratio_i13_strict += 1;
+            }
+        }
+        if grams < low - WEIGHT_TOLERANCE_G {
+            self.violate(
+                Invariant::I13,
+                format!("{reason:?} stop at a true {grams} g of {low} g"),
+            );
+        }
+    }
+
     /// Whether I13 and I22 judge a stop on the open espresso now: the core
     /// isn't a mirror, the cup opened zeroed, no load moved unseen, and the
     /// machine is in the espresso the oracle tracks.
@@ -2488,6 +2755,9 @@ impl World {
         !self.read_only
             && !self.cup_uncertain
             && !self.dose_uncertain
+            // A ratio target with the reading's spend in doubt (#773): I13
+            // judges it at the lower candidate, I22 and I26 wait.
+            && !self.ratio_spend_doubted()
             && (!self.held_uncertain || self.held_target.is_none())
             && !self.unseen_load
             && self.opened_near_zero
@@ -2996,8 +3266,26 @@ impl World {
 
     fn watch_event(&mut self, event: &Event) {
         match event {
+            // The core's own kept-or-not, before the arms below decide the
+            // shot (#773): I29 on its spend, then what the oracle takes.
+            Event::ShotCompleted { disposition, .. } => {
+                let kept = *disposition == de1_domain::shot::ShotDisposition::Record;
+                self.check_spend(kept);
+                self.core_verdict(kept);
+            }
+            Event::StopTargetsArmed { weight, .. } => self.armed_weight = *weight,
+            _ => {}
+        }
+        match event {
             Event::ShotStarted => {
                 self.coverage.shots += 1;
+                // A second start for the espresso the oracle holds (states
+                // lost: the core ended it and began another the oracle
+                // doesn't see): that start may claim a weigh (#774).
+                if self.oracle_shot.is_some() && !self.lock_before_core_start {
+                    self.dose_uncertain = true;
+                }
+                self.lock_before_core_start = false;
                 // A weigh from here to the completion is the next shot's.
                 self.core_shot_open = true;
                 // A start the oracle has no open shot for claims a weigh the
@@ -3135,7 +3423,7 @@ impl World {
                     WEIGHT_TOLERANCE_G
                 };
                 if self.judged_late()
-                    && let Some(target) = self.weight_target()
+                    && let Some((_, target, _)) = self.weight_targets()
                     && grams > target + late_tolerance
                 {
                     self.late_failed = true;
@@ -3163,14 +3451,8 @@ impl World {
                         if self.unseen {
                             self.violate(Invariant::I6, format!("{reason:?} stop while unseen"));
                         }
-                        if judged_i13
-                            && let Some(target) = self.weight_target()
-                            && grams < target - WEIGHT_TOLERANCE_G
-                        {
-                            self.violate(
-                                Invariant::I13,
-                                format!("{reason:?} stop at a true {grams} g of {target} g"),
-                            );
+                        if judged_i13 {
+                            self.check_early(*reason, grams);
                         }
                         if judged_honest
                             && let Some(target) = self.weight_target()
@@ -3194,14 +3476,8 @@ impl World {
                             self.no_scale_overs
                                 .push((poured - target, self.opened_dry && self.de1_honest));
                         }
-                        if judged_i13
-                            && let Some(target) = self.weight_target()
-                            && grams < target - WEIGHT_TOLERANCE_G
-                        {
-                            self.violate(
-                                Invariant::I13,
-                                format!("FlowEstimate stop at a true {grams} g of {target} g"),
-                            );
+                        if judged_i13 {
+                            self.check_early(StopReason::FlowEstimate, grams);
                         }
                     }
                     StopReason::Volume => {
