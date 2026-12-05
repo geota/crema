@@ -7117,6 +7117,17 @@ data class ProfileSyncOutput (
 	val status: ProfileSyncStatus
 )
 
+/// [`profiles_to_export`]'s input: the library's ids as each shell holds them.
+@Serializable
+data class ProfilesToExportInput (
+	/// Every built-in, in the library's order, hidden ones included.
+	val builtinIds: List<String>,
+	/// The custom profiles, in the store's order.
+	val customIds: List<String>,
+	/// The built-ins the user has hidden.
+	val hiddenIds: List<String>? = null
+)
+
 /// Generated type representing the anonymous struct variant `Partial` of the `RunEnd` Rust enum
 @Serializable
 data class RunEndPartialInner (

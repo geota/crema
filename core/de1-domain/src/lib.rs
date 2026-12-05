@@ -444,8 +444,9 @@ pub use profile::{
 };
 pub use profile_file::{
     MAX_PROFILES_PER_FILE, MAX_REPORTED_ERRORS, ProfileFileError, ProfileFileImport,
-    export_profile_file, export_profile_file_json, import_profile_file, import_profile_file_into,
-    import_profile_file_json,
+    ProfilesToExportInput, export_profile_file, export_profile_file_json, import_profile_file,
+    import_profile_file_into, import_profile_file_json, profiles_to_export,
+    profiles_to_export_json,
 };
 pub use profile_fingerprint::profile_fingerprint;
 pub use profile_import::{

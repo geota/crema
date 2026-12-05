@@ -2636,6 +2636,16 @@ pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
     de1_domain::list_sort_keys_json(input_json)
 }
 
+/// Which profiles "Export all profiles" writes, in order (#634): a
+/// `ProfilesToExportInput` in, the ids out. See `de1_domain::profiles_to_export`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = profilesToExportJson)]
+pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
+    de1_domain::profiles_to_export_json(input_json)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult`. See

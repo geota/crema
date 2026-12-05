@@ -6826,6 +6826,16 @@ export interface ProfileSyncOutput {
 	status: ProfileSyncStatus;
 }
 
+/** [`profiles_to_export`]'s input: the library's ids as each shell holds them. */
+export interface ProfilesToExportInput {
+	/** Every built-in, in the library's order, hidden ones included. */
+	builtinIds: string[];
+	/** The custom profiles, in the store's order. */
+	customIds: string[];
+	/** The built-ins the user has hidden. */
+	hiddenIds?: string[];
+}
+
 /** Why a walk stopped early. */
 export type RunEnd = 
 	| { kind: "Partial", details: {

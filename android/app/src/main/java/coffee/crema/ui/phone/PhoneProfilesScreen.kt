@@ -84,6 +84,12 @@ fun PhoneProfilesScreen(
         val t = pendingExport; pendingExport = null
         if (uri != null && t != null) vm.writeTextToUri(uri, t)
     }
+    // One profile downloads as `<name>.json` (#634), as web's card menu does.
+    val saveJsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val t = pendingExport; pendingExport = null
+        if (uri != null && t != null) vm.writeTextToUri(uri, t)
+    }
+    val saveProfile: (String) -> Unit = { id -> vm.profileFile(id)?.let { (name, text) -> pendingExport = text; saveJsonLauncher.launch(name) } }
 
     // The same library view as the tablet, from the core (#623): Hidden is
     // offered only while something is hidden and falls back to All after.
@@ -309,12 +315,12 @@ fun PhoneProfilesScreen(
             items = buildList {
                 add(SheetItem("star", if (p.pinned) "Unpin from favourites" else "Pin to favourites") { vm.togglePinProfile(p.id) })
                 add(SheetItem("copy", "Duplicate") { vm.duplicateProfile(p.id, coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") })
-                add(SheetItem("download-simple", "Download", sub = "Export as .json profile") { vm.exportProfile(p.id) })
+                add(SheetItem("download-simple", "Download", sub = "Export as .json profile") { saveProfile(p.id) })
                 add(SheetItem(divider = true))
                 when {
                     isHidden -> add(SheetItem("arrow-counter-clockwise", "Restore profile") { vm.unarchiveBuiltinProfile(p.id) })
                     isCustom -> add(SheetItem("trash", "Delete profile", danger = true) { confirmDelete = p })
-                    else -> add(SheetItem("archive", "Hide from library", sub = "Built-in profile", danger = true) { vm.archiveBuiltinProfile(p.id) })
+                    else -> add(SheetItem("archive", "Hide from library", sub = "Built-in profile") { vm.archiveBuiltinProfile(p.id) })
                 }
             },
             onDismiss = { menuFor = null },
