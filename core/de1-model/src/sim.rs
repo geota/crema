@@ -630,6 +630,33 @@ pub struct SimScale {
     /// When a [`ScaleMode::Bookoo`] episode began: the tare that set it off
     /// landed then.
     episode_at: Option<u64>,
+    /// A real scale's imperfect zero (X31): a tare lands this far over the
+    /// load, grams, drawn per tare from the range, and every reading carries
+    /// up to this much noise either way. `None` for an exact scale.
+    noise: Option<ScaleNoise>,
+}
+
+/// [`SimScale::set_noise`]'s settings.
+#[derive(Debug, Clone, Copy)]
+struct ScaleNoise {
+    landing_g: (f32, f32),
+    rest_g: f32,
+    rng: u64,
+    /// The offset the last tare landed with, grams.
+    offset_g: f32,
+}
+
+impl ScaleNoise {
+    /// A uniform draw in `0..1`.
+    fn draw(&mut self) -> f32 {
+        self.rng = self
+            .rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        #[allow(clippy::cast_precision_loss)]
+        let unit = (self.rng >> 40) as f32 / (1u64 << 24) as f32;
+        unit
+    }
 }
 
 impl SimScale {
@@ -655,7 +682,20 @@ impl SimScale {
             lose_next_tare: false,
             tare_lost: false,
             episode_at: None,
+            noise: None,
         }
+    }
+
+    /// Weigh like a real scale (X31): each tare lands `landing_g.0` to
+    /// `landing_g.1` g over the load, and each reading carries up to
+    /// `rest_g` g of noise either way, drawn from `seed`.
+    pub fn set_noise(&mut self, landing_g: (f32, f32), rest_g: f32, seed: u64) {
+        self.noise = Some(ScaleNoise {
+            landing_g,
+            rest_g,
+            rng: seed,
+            offset_g: 0.0,
+        });
     }
 
     /// Weigh at `pace` from now on, its jitter drawn from `seed`.
@@ -885,6 +925,11 @@ impl SimScale {
             self.tare_at = None;
             self.tare_landed = true;
             self.zero_g = gross;
+            if let Some(noise) = self.noise.as_mut() {
+                let (lo, hi) = noise.landing_g;
+                noise.offset_g = lo + (hi - lo) * noise.draw();
+                self.zero_g -= noise.offset_g;
+            }
             self.tared_cup_g = cup_g;
             self.zeroed_load_g = gross - cup_g;
             if matches!(self.mode, ScaleMode::Bookoo { .. }) && self.episode_at.is_none() {
@@ -892,7 +937,10 @@ impl SimScale {
                 self.counts.episodes += 1;
             }
         }
-        let net = gross - self.zero_g;
+        let mut net = gross - self.zero_g;
+        if let Some(noise) = self.noise.as_mut() {
+            net += noise.rest_g * (2.0 * noise.draw() - 1.0);
+        }
         match self.mode {
             ScaleMode::Healthy | ScaleMode::Bump { .. } | ScaleMode::StepUp { .. } => {
                 due.then_some(net)

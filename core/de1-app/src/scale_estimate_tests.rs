@@ -872,148 +872,234 @@ fn an_untared_cup_with_no_limits_stops_at_the_backstop() {
     );
 }
 
-/// An espresso with auto-tare on that heats from 100 ms and flows at
-/// `flow_at`. Before flow the scale reads `preheat(t)` every `period` ms; the
-/// test plays the scale, so a tare lands only where `preheat` says it does.
-/// Returns the core, flowing, and the times the core sent a tare.
-fn preheat_then_flow(
+/// A preheat on a scale that tares as a real one does: it reads `load(t)`
+/// less its zero, and a tare it's sent zeroes it on its next reading when it
+/// `honours` tares. The espresso opens in Heating at 100 ms, with auto-tare
+/// on or off, and readings come every `period` ms until first flow at
+/// `flow_at`. Returns the core, the times tares went out, and the scale's
+/// zero at flow (what a pour's readings are less).
+fn preheat_on(
     period: u64,
     flow_at: u64,
-    preheat: impl Fn(u64) -> f32,
-) -> (CremaCore, Vec<u64>, Vec<f32>) {
+    auto_tare: bool,
+    honours: bool,
+    load: impl Fn(u64) -> f32,
+) -> (CremaCore, Vec<u64>, f32) {
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_auto_tare(auto_tare);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::ScaleWeight, &bookoo(load(0)), 0);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 100);
+    let (mut tares, mut zero, mut pending) = (vec![], 0.0, false);
+    for t in (period..flow_at).step_by(period as usize) {
+        if std::mem::take(&mut pending) && honours {
+            zero = load(t);
+        }
+        let o = core.on_notification(Source::ScaleWeight, &bookoo(load(t) - zero), t);
+        if o.commands
+            .iter()
+            .any(|c| matches!(c, Command::WriteScale { .. }))
+        {
+            tares.push(t);
+            pending = true;
+        }
+    }
+    core.on_notification(Source::De1State, &[4, 5], flow_at);
+    // The scale's next reading, at first flow.
+    core.on_notification(Source::ScaleWeight, &bookoo(load(flow_at) - zero), flow_at);
+    (core, tares, zero)
+}
+
+/// X30: a spoon set down in preheat, with auto-tare on, gets Decenza's
+/// settled re-tare once four readings hold still over 0.3 g; it lands, and
+/// the shot stops at a true 36 g. Set down too late for its four readings
+/// (0.3 s before flow at 10 Hz, or 1.5 s at 2 Hz), nothing weighed it, so the
+/// shot is blind (#753 step 2): late, never early.
+#[test]
+fn a_spoon_set_down_in_preheat_is_re_tared_or_the_shot_is_blind() {
+    // (period, spoon lands, first flow, re-tared in time)
+    for (period, at, flow_at, in_time) in [
+        (100, 1_200, 2_500, true),
+        (100, 1_200, 1_500, false),
+        (500, 3_000, 6_000, true),
+        (500, 3_000, 4_500, false),
+    ] {
+        let spoon = |t: u64| if t >= at { 6.0 } else { 0.0 };
+        let (mut core, tares, zero) = preheat_on(period, flow_at, true, true, spoon);
+        let mut pour = Pour::from(flow_at, 30.0);
+        let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
+            sample: true,
+            reading: t.is_multiple_of(period).then_some(cup + 6.0 - zero),
+        });
+        if in_time {
+            assert_eq!(
+                tares.len(),
+                2,
+                "{period} ms: the shot-start tare and the re-tare"
+            );
+            assert_eq!(zero, 6.0, "{period} ms: the re-tare zeroed the spoon");
+            near_target(stop, StopReason::Weight);
+        } else {
+            assert_eq!(tares.len(), 1, "{period} ms: the shot-start tare only");
+            ends_late(stop);
+            assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+        }
+    }
+}
+
+/// X30, review-750's must-hold: a preheat anomaly is resolved by a re-tare
+/// seen landing, not by one sent. A settled 10 g load's re-tare that the
+/// scale never honours leaves the load on the reading; counted as coffee, it
+/// would stop the shot 10 g early. The shot is blind instead.
+#[test]
+fn a_preheat_re_tare_never_seen_landing_leaves_the_shot_blind() {
+    let load = |t: u64| if t >= 2_000 { 10.0 } else { 0.0 };
+    let (mut core, tares, zero) = preheat_on(100, 4_500, true, false, load);
+    assert!(tares.len() >= 2, "the re-tare went out: {tares:?}");
+    assert_eq!(zero, 0.0);
+    let mut pour = Pour::from(4_500, 30.0);
+    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+        sample: true,
+        reading: Some(cup + 10.0),
+    });
+    ends_late(stop);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+}
+
+/// X30: a hand that rests on the cup in preheat and lifts before its re-tare
+/// settles back at the zero: nothing is left to re-tare (Decenza does
+/// nothing at or under its threshold), and the shot stops at a true 36 g. One
+/// that rests long enough to be re-tared, then lifts, leaves the scale below
+/// its new zero, which no re-tare fixes: blind.
+#[test]
+fn a_hand_lifted_in_preheat_is_back_at_zero_or_the_shot_is_blind() {
+    // (hand rests until, re-tared with it on)
+    for (until, retared) in [(2_250, false), (2_600, true)] {
+        let hand = |t: u64| {
+            if (2_000..until).contains(&t) {
+                8.0
+            } else {
+                0.0
+            }
+        };
+        let (mut core, tares, zero) = preheat_on(100, 4_000, true, true, hand);
+        assert_eq!(
+            tares.len(),
+            if retared { 2 } else { 1 },
+            "{until}: {tares:?}"
+        );
+        let mut pour = Pour::from(4_000, 30.0);
+        let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+            sample: true,
+            reading: Some(cup - zero),
+        });
+        if retared {
+            ends_late(stop);
+        } else {
+            near_target(stop, StopReason::Weight);
+        }
+    }
+}
+
+/// X30: a preheat reconnect, after the zero was known, makes the shot blind
+/// at first flow, whatever the new link reads (#705: it may read from another
+/// zero), and a re-tare on the new link doesn't bring weight back.
+#[test]
+fn a_preheat_reconnect_leaves_the_shot_blind() {
     let mut core = CremaCore::new();
     core.connect_scale("BOOKOO_SC", &[]);
     core.set_test_profile_yield(Some(36.0));
     core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
     core.on_notification(Source::De1State, &[2, 0], 10);
     core.on_notification(Source::De1State, &[4, 1], 100);
-    let (mut tares, mut zeroed) = (vec![], vec![]);
-    for t in (period..flow_at).step_by(period as usize) {
-        let o = core.on_notification(Source::ScaleWeight, &bookoo(preheat(t)), t);
-        if o.commands
-            .iter()
-            .any(|c| matches!(c, Command::WriteScale { .. }))
-        {
-            tares.push(t);
-        }
-        zeroed.extend(o.events.iter().filter_map(|e| match e {
-            Event::SawAutoZeroed { offset_g } => Some(*offset_g),
-            _ => None,
-        }));
+    for t in (200..1_500).step_by(100) {
+        core.on_notification(Source::ScaleWeight, &bookoo(0.0), t);
     }
-    core.on_notification(Source::De1State, &[4, 5], flow_at);
-    (core, tares, zeroed)
-}
-
-/// #389: a spoon set down in preheat after the tare reads as coffee unless
-/// the step detector watches from the tare. It does: set down 1.3 s before
-/// flow, it's dealt with in preheat and the shot stops at a true 36 g. Set
-/// down 0.3 s before flow, its settle is still in flight at first flow, so the
-/// shot is blind (#753 step 2): late, never early.
-#[test]
-fn a_spoon_set_down_in_preheat_moves_the_zero() {
-    // 10 Hz; the shot-start tare fires at 400 ms.
-    let (mut core, _, _) = preheat_then_flow(100, 2_500, |t| if t >= 1_200 { 6.0 } else { 0.0 });
-    let mut pour = Pour::from(2_500, 30.0);
-    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
-        sample: true,
-        reading: Some(cup + 6.0),
-    });
-    near_target(stop, StopReason::Weight);
-    // Too late for the re-tare's four settled readings, and for the settle.
-    let (mut core, tares, zeroed) =
-        preheat_then_flow(100, 1_500, |t| if t >= 1_200 { 6.0 } else { 0.0 });
-    assert_eq!(tares.len(), 1, "the shot-start tare only: {tares:?}");
-    assert!(zeroed.is_empty(), "the settle is still in flight at flow");
-    let mut pour = Pour::from(1_500, 30.0);
-    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
-        sample: true,
-        reading: Some(cup + 6.0),
-    });
-    ends_late(stop);
-    assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
-}
-
-/// A 5 g spoon settles inside the empty cup's range (rule (b)'s up to 5 g),
-/// but higher than before it landed: a load arriving, not one leaving, so the
-/// zero moves by it. Kept, the zero would count the spoon as coffee and stop
-/// the shot 5 g early.
-#[test]
-fn a_light_spoon_set_down_in_preheat_moves_the_zero() {
-    // 2 Hz: the spoon lands at 3 s and settles into a virtual zero at 4 s,
-    // before the late-cup re-tare's four readings are in. With rule (b) gone
-    // (#753 step 2) a preheat settle always moves the zero by the step.
-    let (mut core, _, zeroed) =
-        preheat_then_flow(500, 4_500, |t| if t >= 3_000 { 5.0 } else { 0.0 });
-    assert_eq!(zeroed, vec![5.0]);
-    core.on_notification(Source::ScaleWeight, &bookoo(5.0), 4_500);
-    let mut pour = Pour::from(4_500, 30.0);
-    let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
-        sample: true,
-        reading: t.is_multiple_of(500).then_some(cup + 5.0),
-    });
-    near_target(stop, StopReason::Weight);
-}
-
-/// A slow scale (2 Hz) settles the spoon into a virtual zero before the
-/// late-cup re-tare's four readings are in. The re-tare then lands and zeroes
-/// the spoon too, so the virtual zero goes: kept, it would count the spoon
-/// twice and the shot would run 6 g over.
-#[test]
-fn a_retare_that_lands_over_a_virtual_zero_clears_it() {
-    // The shot-start tare fires at 2 s and lands at 2.5 s; the spoon lands at
-    // 3 s; the virtual zero latches at 4 s and the re-tare fires at 4.5 s.
-    let (mut core, tares, zeroed) = preheat_then_flow(500, 6_000, |t| match t {
-        3_000..5_000 => 6.0,
-        _ => 0.0,
-    });
-    assert_eq!(tares, vec![2_000, 4_500]);
-    assert_eq!(zeroed, vec![6.0]);
-    // The scale's next reading, at first flow.
-    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 6_000);
-    let mut pour = Pour::from(6_000, 30.0);
-    let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
-        sample: true,
-        reading: t.is_multiple_of(500).then_some(cup),
-    });
-    near_target(stop, StopReason::Weight);
-}
-
-/// A late-cup re-tare the scale never honours times out, and the settle it
-/// fired over still stands: the spoon latches a virtual zero and the shot
-/// stops at a true 36 g. Ending the settle when the re-tare fired would leave
-/// the spoon reading as coffee, 6 g early.
-#[test]
-fn a_retare_that_never_lands_leaves_the_virtual_zero() {
-    let (mut core, tares, zeroed) =
-        preheat_then_flow(100, 4_500, |t| if t >= 2_000 { 6.0 } else { 0.0 });
-    assert_eq!(tares.first(), Some(&400), "the shot-start tare");
-    assert_eq!(tares.get(1), Some(&2_300), "the re-tare, which never lands");
-    assert_eq!(zeroed, vec![6.0]);
-    let mut pour = Pour::from(4_500, 30.0);
-    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
-        sample: true,
-        reading: Some(cup + 6.0),
-    });
-    near_target(stop, StopReason::Weight);
-}
-
-/// A hand rested on the cup in preheat and lifted again settles back at the
-/// empty cup, so the zero stays (rule (b)) and the core says nothing: no
-/// "re-zeroed, 0 g was on it". The shot stops at a true 36 g.
-#[test]
-fn a_hand_lifted_in_preheat_leaves_the_zero_quietly() {
-    let (mut core, _, zeroed) = preheat_then_flow(100, 4_000, |t| match t {
-        2_000..2_500 => 8.0,
-        _ => 0.0,
-    });
-    assert!(zeroed.is_empty(), "{zeroed:?}");
+    core.disconnect_scale();
+    core.connect_scale("BOOKOO_SC", &[]);
+    for t in (2_000..4_000).step_by(100) {
+        core.on_notification(Source::ScaleWeight, &bookoo(0.0), t);
+    }
+    core.on_notification(Source::De1State, &[4, 5], 4_000);
     let mut pour = Pour::from(4_000, 30.0);
     let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
         sample: true,
         reading: Some(cup),
     });
+    ends_late(stop);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
+}
+
+/// X30: two anomalies in one preheat. The first spoon is re-tared; a second
+/// set down after that landing is an anomaly of its own, re-tared too, and
+/// the shot stops at a true 36 g.
+#[test]
+fn two_preheat_anomalies_are_each_re_tared() {
+    let load = |t: u64| match t {
+        ..1_000 => 0.0,
+        1_000..3_000 => 6.0,
+        _ => 11.0,
+    };
+    let (mut core, tares, zero) = preheat_on(100, 5_500, true, true, load);
+    assert_eq!(tares.len(), 3, "{tares:?}");
+    assert_eq!(zero, 11.0);
+    let mut pour = Pour::from(5_500, 30.0);
+    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
+        sample: true,
+        reading: Some(cup),
+    });
     near_target(stop, StopReason::Weight);
+}
+
+/// X31: auto-tare off keeps the preheat settle, the user owning the zero: a
+/// cup set down after start, at 10, 5 and 2 Hz, settles into a virtual zero
+/// and the shot stops at a true 36 g. No tare goes out.
+#[test]
+fn auto_tare_off_keeps_the_preheat_settle_for_a_cup_set_down_after_start() {
+    for period in [100, 200, 500] {
+        let cup_on = |t: u64| if t >= 1_000 { 4.5 } else { 0.0 };
+        let (mut core, tares, _) = preheat_on(period, 6_000, false, true, cup_on);
+        assert!(tares.is_empty(), "{period} ms: {tares:?}");
+        let mut pour = Pour::from(6_000, 30.0);
+        let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
+            sample: true,
+            reading: t.is_multiple_of(period).then_some(cup + 4.5),
+        });
+        near_target(stop, StopReason::Weight);
+    }
+}
+
+/// X31: a load too light for the step band (1 g, under its 3 g) that holds
+/// still over 0.3 g is re-tared all the same, so it isn't counted as coffee.
+#[test]
+fn a_light_load_settled_in_preheat_is_re_tared() {
+    let load = |t: u64| if t >= 1_000 { 1.0 } else { 0.0 };
+    let (_, tares, zero) = preheat_on(100, 4_000, true, true, load);
+    assert_eq!(tares.len(), 2, "{tares:?}");
+    assert_eq!(zero, 1.0);
+}
+
+/// X31: the re-tare's threshold is the landing band's 0.3 g. A scale at rest
+/// within it, a tare landing at 0.2 g or jitter of ±0.1 g, gets no re-tare.
+#[test]
+fn a_scale_at_rest_within_the_landing_band_gets_no_re_tare() {
+    let jitter = |t: u64| ((t / 100 * 2_654_435_761) % 1_000) as f32 / 1_000.0 * 0.2 - 0.1;
+    for (name, rest) in [
+        (
+            "landed at 0.2 g",
+            Box::new(|_: u64| 0.2_f32) as Box<dyn Fn(u64) -> f32>,
+        ),
+        ("jitter ±0.1 g", Box::new(jitter)),
+    ] {
+        let (_, tares, _) = preheat_on(100, 20_000, true, false, rest);
+        assert_eq!(
+            tares.len(),
+            1,
+            "{name}: the shot-start tare only, {tares:?}"
+        );
+    }
 }
 
 /// An auto-tare-off espresso that opens in preheat at 100 ms on the scale's
@@ -1117,32 +1203,6 @@ fn a_settle_cut_short_by_a_reset_never_trains_the_drip_model() {
     assert_eq!(cut.saw_model_json(), before, "no drip learning");
 }
 
-/// REVIEW-404 M1: the slow scale's re-tare lands, but the scale reads 0.5 g
-/// after it, over the wait's 0.3 g, so the wait times out with the drop of
-/// the load inside it. The reading is nearer 0 than the virtual zero, so the
-/// scale zeroed the load and the virtual zero goes. Kept, it would count the
-/// load twice: a true 41 g of 36 with a 6 g spoon, 54 g with 20 g.
-#[test]
-fn a_retare_that_lands_a_little_over_zero_clears_the_virtual_zero() {
-    for load in [6.0, 20.0] {
-        let (mut core, tares, zeroed) = preheat_then_flow(500, 6_000, |t| match t {
-            ..3_000 => 0.0,
-            3_000..5_000 => load,
-            _ => 0.5,
-        });
-        assert_eq!(tares, vec![2_000, 4_500], "{load} g");
-        assert_eq!(zeroed, vec![load], "{load} g");
-        // The scale's next reading, at first flow.
-        core.on_notification(Source::ScaleWeight, &bookoo(0.5), 6_000);
-        let mut pour = Pour::from(6_000, 30.0);
-        let stop = run(&mut core, &mut pour, 90_000, |t, cup| Step {
-            sample: true,
-            reading: t.is_multiple_of(500).then_some(cup + 0.5),
-        });
-        near_target(stop, StopReason::Weight);
-    }
-}
-
 /// REVIEW-404 M2: the Preinfusion report is lost, so the state says Heating
 /// from 1.5 s to 9 s while the cup fills at 2.6 g/s, and the scale goes quiet
 /// for 0.9 s at 2 s (over 1 s, a gap in the pour before the gate is blind,
@@ -1206,39 +1266,6 @@ fn a_pour_heard_as_heating_is_not_preheat() {
         );
         near_target(stop, StopReason::Weight);
     }
-}
-
-/// The tail of a flow just before the shot (a flush, the last shot) runs
-/// into its heating with the reported flow still high. That isn't this
-/// shot's pour: preheat is watched until a still sample has come and two
-/// flowing ones after it. So a spoon set down 1.3 s before flow is preheat's:
-/// it settles or is re-tared away, and the shot stops at a true 36 g. Taking
-/// the tail for flow, the spoon read as coffee and stopped the shot 6 g early
-/// (and since #753 step 2 it would be a step in the pour: blind).
-#[test]
-fn a_flows_tail_into_heating_is_not_the_pour() {
-    let mut core = CremaCore::new();
-    core.connect_scale("BOOKOO_SC", &[]);
-    core.set_test_profile_yield(Some(36.0));
-    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
-    core.on_notification(Source::De1State, &[2, 0], 10);
-    core.on_notification(Source::De1State, &[4, 1], 100);
-    for t in (200..2_500).step_by(100) {
-        let mut s = sample((t / 8) as u16);
-        if t >= 1_000 {
-            s[4..6].copy_from_slice(&[0, 0]);
-        }
-        core.on_notification(Source::De1ShotSample, &s, t);
-        let g = if t >= 1_200 { 6.0 } else { 0.0 };
-        core.on_notification(Source::ScaleWeight, &bookoo(g), t + 1);
-    }
-    core.on_notification(Source::De1State, &[4, 5], 2_500);
-    let mut pour = Pour::from(2_500, 30.0);
-    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
-        sample: true,
-        reading: Some(cup + 6.0),
-    });
-    near_target(stop, StopReason::Weight);
 }
 
 /// A shot sample with this group pressure, bar, and flow, ml/s.
@@ -1341,89 +1368,6 @@ fn a_waiting_shot_start_tare_fires_when_the_samples_show_the_pour() {
     assert_eq!(tared_at, Some(2_100), "on the second sample of the pour");
 }
 
-/// #705: a hand on the cup when the shot-start tare lands is zeroed in; it
-/// lifts in preheat, so the step detector moves the zero back by 6 g. Before
-/// the gate the scale disconnects and reconnects. The new link may read from
-/// another zero, here the empty cup's, and kept, the old virtual zero counted
-/// 6 g of nothing as coffee: the shot stopped 6 g early. Whichever zero the
-/// scale comes back on, weight is off for the session and the backstop ends
-/// the shot, late but never early.
-#[test]
-fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
-    // (what the reconnected scale reads over the true cup)
-    for zero in [0.0, -6.0] {
-        let (mut core, tares, zeroed) = preheat_then_flow(100, 4_000, |t| match t {
-            ..500 => 6.0,
-            500..1_500 => 0.0,
-            _ => -6.0,
-        });
-        assert_eq!(tares, vec![400], "the shot-start tare");
-        assert_eq!(zeroed, vec![-6.0], "the hand's lift moves the zero");
-        let mut pour = Pour::from(4_000, 30.0);
-        let early = run(&mut core, &mut pour, 6_000, |_, cup| Step {
-            sample: true,
-            reading: Some(cup - 6.0),
-        });
-        assert_eq!(early, None);
-        core.disconnect_scale();
-        core.connect_scale("BOOKOO_SC", &[]);
-        let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
-            sample: true,
-            reading: Some(cup + zero),
-        });
-        let (reason, cup) = stop.expect("the backstop");
-        assert_eq!(reason, StopReason::Volume, "{zero}: a true {cup} g");
-        assert!(core.pour_ml() >= 114.0, "{zero}");
-        assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
-    }
-}
-
-/// #705 after the gate (#715's review): the same zeroed-in hand, lifted in
-/// preheat, then a reconnect once the cup holds 10 g. The returning check's
-/// band widens with the gap, so it took the new link's first reading, 6 g
-/// heavy, and the weight stop fired 6 g early. Now the reconnect refuses
-/// weight, and the estimate finishes from `last` near target.
-#[test]
-fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
-    for zero in [0.0, -6.0] {
-        let (mut core, _, zeroed) = preheat_then_flow(100, 4_000, |t| match t {
-            ..500 => 6.0,
-            500..1_500 => 0.0,
-            _ => -6.0,
-        });
-        assert_eq!(zeroed, vec![-6.0], "the hand's lift moves the zero");
-        let mut pour = Pour::from(4_000, 30.0);
-        let early = run(&mut core, &mut pour, 20_000, |_, cup| Step {
-            sample: true,
-            reading: Some(cup - 6.0),
-        });
-        assert_eq!(early, None);
-        assert!(
-            matches!(core.session.map(|s| s.baseline), Some(Baseline::Trusted(_))),
-            "the gate has opened"
-        );
-        core.disconnect_scale();
-        let gap = run(&mut core, &mut pour, 21_500, |_, _| Step {
-            sample: true,
-            reading: None,
-        });
-        assert_eq!(gap, None);
-        core.connect_scale("BOOKOO_SC", &[]);
-        let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
-            sample: true,
-            reading: Some(cup + zero),
-        });
-        assert_eq!(core.weight_stop_blocked_by(), Some("scale-rezeroed"));
-        let (reason, cup) = stop.expect("a stop");
-        assert_eq!(
-            reason,
-            StopReason::EstimatedWeight,
-            "{zero}: a true {cup} g"
-        );
-        assert!((33.0..39.0).contains(&cup), "{zero}: a true {cup} g");
-    }
-}
-
 /// #711 (c): before the gate, a scale back from a 1.5 s gap with 40 g on a
 /// cup that holds 7 g of the 7.5 ml poured. No pour makes that step, nor puts
 /// that much in the cup: a disturbance, so `Blind`, and the backstop ends the
@@ -1503,82 +1447,6 @@ fn a_scales_first_reading_mid_shot_meets_the_untared_guard() {
         "{stop:?}"
     );
     assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
-}
-
-/// #717: in preheat a 12 g bump opens a settle, and the scale disconnects
-/// before it ends. The step detector kept the bump as the old link's last
-/// reading, so the new link's first, at the empty cup, opened a settle from
-/// 12 g; it outlived the late-cup re-tare that a 6 g hand set off, and when
-/// the hand lifted the zero latched at -18 g, not -6: 12 g early. A
-/// disconnect now drops the detector's last reading, and a tare that lands
-/// ends a settle in flight, so the zero moves by the hand alone.
-#[test]
-fn a_preheat_reconnect_judges_the_new_link_on_its_own() {
-    let mut core = CremaCore::new();
-    core.connect_scale("BOOKOO_SC", &[]);
-    core.set_test_profile_yield(Some(36.0));
-    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
-    core.on_notification(Source::De1State, &[2, 0], 10);
-    core.on_notification(Source::De1State, &[4, 1], 100);
-    let mut tares = vec![];
-    let mut zeroed = vec![];
-    let mut feed = |core: &mut CremaCore, from: u64, to: u64, g: &dyn Fn(u64) -> f32| {
-        for t in (from..to).step_by(100) {
-            let o = core.on_notification(Source::ScaleWeight, &bookoo(g(t)), t);
-            if o.commands
-                .iter()
-                .any(|c| matches!(c, Command::WriteScale { .. }))
-            {
-                tares.push(t);
-            }
-            zeroed.extend(o.events.iter().filter_map(|e| match e {
-                Event::SawAutoZeroed { offset_g } => Some(*offset_g),
-                _ => None,
-            }));
-        }
-    };
-    // The shot-start tare lands; a 12 g bump at 1 s opens a settle.
-    feed(&mut core, 200, 1_600, &|t| match t {
-        1_000..1_300 => 12.0,
-        _ => 0.0,
-    });
-    core.disconnect_scale();
-    core.connect_scale("BOOKOO_SC", &[]);
-    // Back on the empty cup. A 6 g hand sets off the re-tare, which lands
-    // with the hand on; then the hand lifts.
-    feed(&mut core, 2_100, 6_000, &|t| match t {
-        ..2_600 => 0.0,
-        2_600..3_000 => 6.0,
-        3_000..3_300 => 0.0,
-        _ => -6.0,
-    });
-    assert_eq!(tares.last(), Some(&2_900), "the re-tare: {tares:?}");
-    assert_eq!(zeroed, vec![-6.0], "the hand's lift alone moves the zero");
-    core.on_notification(Source::De1State, &[4, 5], 6_000);
-    let mut pour = Pour::from(6_000, 30.0);
-    let stop = run(&mut core, &mut pour, 90_000, |_, cup| Step {
-        sample: true,
-        reading: Some(cup - 6.0),
-    });
-    near_target(stop, StopReason::Weight);
-}
-
-/// #717: a tare that lands zeroes whatever a settle in flight was weighing,
-/// so the settle ends with it: settled later, it would move the zero by a
-/// step measured from before the tare. Here the late-cup re-tare lands over
-/// a spoon still settling.
-#[test]
-fn a_tare_that_lands_ends_a_settle_in_flight() {
-    let (core, tares, zeroed) = preheat_then_flow(100, 2_700, |t| match t {
-        2_000..2_500 => 6.0,
-        _ => 0.0,
-    });
-    assert_eq!(tares.get(1), Some(&2_300), "the re-tare");
-    assert!(zeroed.is_empty(), "{zeroed:?}");
-    assert!(
-        core.untared_settle.is_none(),
-        "the settle ended with the tare"
-    );
 }
 
 /// #726's review: before the gate, a scale disconnects and comes back heavy

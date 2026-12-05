@@ -179,8 +179,18 @@ impl CremaCore {
                 session.refuse(Blocked::ScaleDisturbed);
                 false
             }
-            // In preheat, the untared-cup settle tells a load at rest from a
-            // hand (#389).
+            // In preheat, with auto-tare on: Decenza's settled re-tare zeroes
+            // a load once it holds still, and the anomaly waits for that
+            // re-tare to land; unresolved at first flow, the shot is blind
+            // (X30). No settle. A mirror's hub judges its own preheat.
+            Baseline::Tared if mode == Some(ActiveMode::Espresso) && self.auto_tare => {
+                if !self.read_only {
+                    self.preheat_anomaly_at = Some(now);
+                }
+                false
+            }
+            // In preheat, with auto-tare off: the user owns the zero, and the
+            // untared-cup settle tells a load at rest from a hand (#389, X31).
             Baseline::Tared if mode == Some(ActiveMode::Espresso) => {
                 let Some(from) = from_net else {
                     return false;
@@ -243,11 +253,21 @@ impl CremaCore {
     }
 
     /// First flow (#753 step 2): a scale that isn't fresh then (stale, or
-    /// silent since it connected), or a preheat settle still weighing a load,
+    /// silent since it connected), a preheat settle still weighing a load, a
+    /// preheat anomaly no re-tare resolved, or a preheat disconnect (X30)
     /// makes the shot blind. A scale asleep by design isn't an anomaly, and
-    /// with no scale there's nothing to judge.
+    /// with no scale there's nothing to judge. A re-tare's wait still open
+    /// defers to its end ([`blind_on_preheat_anomaly`](Self::blind_on_preheat_anomaly)).
     pub(crate) fn check_at_first_flow(&mut self, now: Duration) {
         if self.scale.codec.is_none() || !self.before_gate_flowing() {
+            return;
+        }
+        if std::mem::take(&mut self.preheat_link_lost) {
+            self.blind_before_gate(Blocked::ScaleLost);
+            return;
+        }
+        if self.preheat_anomaly_at.take().is_some() {
+            self.blind_before_gate(Blocked::ScaleDisturbed);
             return;
         }
         let link = self.scale.watch.link(now, self.scale_dormant());
@@ -269,6 +289,16 @@ impl CremaCore {
 }
 
 impl CremaCore {
+    /// A preheat re-tare's wait ended (X30): in flow, an anomaly it didn't
+    /// resolve (not seen landing, or sent before the anomaly) makes the shot
+    /// blind. In preheat, first flow decides.
+    pub(crate) fn blind_on_preheat_anomaly(&mut self) {
+        let flowing = self.flow_started.is_some() || self.sample_flow_at.is_some();
+        if flowing && self.preheat_anomaly_at.take().is_some() {
+            self.blind_before_gate(Blocked::ScaleDisturbed);
+        }
+    }
+
     /// Auto-tare is off: the user's zero stands, so the session is `Tared`,
     /// unless the scale reads over 5 g as it opens. Then whatever is on it,
     /// last shot's cup or a spoon, can't be told from coffee, and the weight
