@@ -1407,6 +1407,12 @@ const KNOWN_FAILURES: &[Known] = &[
     // its zero phase, two faults: its readings 2 s apart widen the band to
     // about 27 g, so at 5 Hz an 8 g load at 5 s stops at a true 27.0 g of 36,
     // and a 14 g load at 6 s at 21.0 (review-stop2, after #780).
+    // Not a row, not an early stop: the preheat re-tare's command churn
+    // (X31, accepted with no backoff). At the landing band's 0.3 g a scale
+    // resting at 0.25–0.3 g with jitter re-tares every second (16 to 18 in
+    // 20 s); on the noisy scale (`SimScale::set_noise`) about a third of shots
+    // with nothing set down send 2 to 6 tares; a slow scale over 0.3 g
+    // re-tares every 1.6 s (`report_preheat_grid` counts them).
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
     // doesn't take over (`a_2_hz_scale_lost_for_good_is_the_known_i22_limit`,

@@ -5561,9 +5561,13 @@ impl CremaCore {
     ///    latest reading over its threshold, 1 s apart), at the one number
     ///    that also says a tare landed (X31), so "not at zero" means the same
     ///    everywhere. Decenza's 2 g "avoids noise"; crema's 0.3 g is the
-    ///    landing band's. Known limit: a scale whose zero rests at 0.25–0.3 g
-    ///    with jitter across the line re-tares every second through preheat
-    ///    (16 to 18 tares in 20 s, measured), each zeroing what's on it.
+    ///    landing band's. Known limits (X31, accepted with no backoff): a
+    ///    scale whose zero rests at 0.25–0.3 g with jitter across the line
+    ///    re-tares every second through preheat (16 to 18 tares in 20 s); on
+    ///    the model's noisy scale (tares landing 0.05–0.3 g high, ±0.1 g at
+    ///    rest) about a third of shots with nothing set down send 2 to 6; and
+    ///    a slow scale reading over 0.3 g, whose tares don't land within the
+    ///    wait, re-tares every 1.6 s. Each tare zeroes what's on the scale.
     ///
     /// Returns whether a tare fired on this reading.
     fn evaluate_auto_tare(&mut self, raw_g: f32, now: Duration, out: &mut CoreOutput) -> bool {
