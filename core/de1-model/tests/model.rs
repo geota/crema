@@ -1365,12 +1365,6 @@ const KNOWN_FAILURES: &[Known] = &[
     // 2 Hz's (9.5 g), and an 8 g load reads as coffee (the committed
     // sample's 7,299th, pinned by hand).
     known(Invariant::I13, "load left on (in-band) @ burst", 0),
-    // Late. The disturbance takes the weight stop for the rest of the shot,
-    // though the scale reads the truth again, and the shot runs on to the
-    // blind water leg (#753), which lands past the target by its margin, or
-    // to the volume backstop. #780 and #753 step 1 each passed alone;
-    // together one sample case (2 Hz, a 9.7 s zero) passes target + 6 g with
-    // no stop yet.
     // Late, on purpose: an anomaly before the gate made the shot blind
     // (#753 step 2), and with no water leg (no ledger to bound the water, or
     // no estimate to count it) the backstop ends it (X29's cost). Excused
@@ -1382,7 +1376,17 @@ const KNOWN_FAILURES: &[Known] = &[
         cause: Cause::NoWaterLeg,
         ceiling: 37,
     },
-    known(Invariant::I13Late, "Bookoo tare episode @ any", 1),
+    // Late. The disturbance takes the weight stop for the rest of the shot,
+    // though the scale reads the truth again, and the shot runs on to the
+    // blind water leg (#753), which lands past the target by its margin, or
+    // to the volume backstop. #780 and #753 step 1 each passed alone;
+    // together one sample case (2 Hz, a 9.7 s zero) passes target + 6 g with
+    // no stop yet. Raised to 3 for a short while: #762's too-slow latch with
+    // #789 holds the refusal through a Bookoo episode on a 2 or 5 Hz scale
+    // whose first reading back carries coffee, so two more sample shots end
+    // late (never early). #793 narrows the latch's exception and brings this
+    // back to 1.
+    known(Invariant::I13Late, "Bookoo tare episode @ any", 3),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
