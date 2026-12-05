@@ -98,7 +98,7 @@ pub enum Invariant {
     /// session seen from its start) with no scale anomaly the core could see
     /// is never refused as blind (`scale-lost` or `scale-disturbed`). The
     /// oracle over-counts anomalies, so it never flags a shot that had one: a
-    /// scale delivery gap of 1 s or more once flowing, a scale op (a load, a mode,
+    /// scale delivery gap of `PRE_GATE_GAP` once flowing, a scale op (a load, a mode,
     /// a connect, a link change) from 3 s before first flow on, standing in
     /// for a preheat settle still moving then.
     I29,

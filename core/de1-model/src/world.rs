@@ -509,7 +509,7 @@ pub struct World {
     /// the blind leg (#753) stops on. With none (no dose, or a profile that
     /// isn't an espresso's), no water leg can stand.
     estimate_seen: bool,
-    /// I29: when the last scale delivery gap of 900 ms or more ended, ms.
+    /// I29: when the last scale delivery gap the core could see ended, ms.
     delivery_gap_ms: Option<u64>,
     /// I29: a scale connected or its link came up since the session opened.
     connected_in_session: bool,
@@ -2527,6 +2527,14 @@ impl World {
         }
     }
 
+    /// The delivery gap I29 counts as one the core could see, ms: one step
+    /// under the core's [`PRE_GATE_GAP`](de1_domain::scale_trust::PRE_GATE_GAP),
+    /// so a gap the core judges is never missed.
+    fn gap_seen_ms() -> u64 {
+        u64::try_from(de1_domain::scale_trust::PRE_GATE_GAP.as_millis()).unwrap_or(u64::MAX)
+            - STEP_MS
+    }
+
     /// A scale op took effect now, lasting until `until`, ms (I29).
     fn scale_changed(&mut self, until: u64) {
         self.scale_changed_ms = Some(self.scale_changed_ms.map_or(until, |at| at.max(until)));
@@ -2543,7 +2551,7 @@ impl World {
         let flow_at = *self.flow_at_ms.get_or_insert(self.now);
         let gap = self
             .last_weight_ms
-            .is_none_or(|at| self.now.saturating_sub(at) >= 900)
+            .is_none_or(|at| self.now.saturating_sub(at) >= Self::gap_seen_ms())
             || self
                 .delivery_gap_ms
                 .is_some_and(|at| at.saturating_add(1_000) >= flow_at);
@@ -2615,11 +2623,10 @@ impl World {
         if !taring && (grams - reading.truth_g).abs() > 0.5 {
             self.scale_changed(self.now);
         }
-        // I29: a delivery gap the core's stale rule (1 s) can see, one step
-        // under it so a 1 s gap on a 2 Hz scale is never missed.
+        // I29: a delivery gap the core's pre-gate rule can see.
         if self
             .last_weight_ms
-            .is_some_and(|last| at.saturating_sub(last) >= 900)
+            .is_some_and(|last| at.saturating_sub(last) >= Self::gap_seen_ms())
         {
             self.delivery_gap_ms = Some(at);
         }

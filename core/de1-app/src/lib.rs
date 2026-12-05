@@ -858,6 +858,10 @@ pub struct CremaCore {
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
     untared_cup_tripped: bool,
+    /// The reading being judged came back from a gap of
+    /// [`PRE_GATE_GAP`](de1_domain::scale_trust::PRE_GATE_GAP) or more (#753
+    /// step 2), unless the tare wait took it.
+    pre_gate_gap: bool,
     /// The software zero latched by the untared-cup guard, grams — every
     /// later reading this shot is netted against it, exactly what the tare
     /// would have done (the same concept as the Smartchef's software tare).
@@ -1497,6 +1501,7 @@ impl CremaCore {
             cup_reading_at: None,
             cup_normalized_away: None,
             untared_cup_tripped: false,
+            pre_gate_gap: false,
             saw_zero_offset_g: 0.0,
             untared_settle: None,
             gate_since: None,
@@ -2067,7 +2072,8 @@ impl CremaCore {
         // A scale gone quiet in a flowing shot before its gate ends the
         // weight stop for the session, now rather than at its return
         // (#753 step 2): the backstop and the water leg are live at once.
-        if events.stale || events.dead {
+        let link = self.scale.watch.link(now, self.scale_dormant());
+        if de1_domain::scale_trust::shows_pre_gate_gap(link, now) {
             self.blind_before_gate(Blocked::ScaleLost);
         }
         if events.stale {
@@ -5148,6 +5154,7 @@ impl CremaCore {
         // the spike gate passes, so a corrupt frame can't stand in for it.
         let link = self.scale.watch.link(now, self.scale_dormant());
         self.scale_returning |= !link.is_fresh();
+        self.pre_gate_gap |= de1_domain::scale_trust::shows_pre_gate_gap(link, now);
         // A fresh reading re-arms the lost-scale watchdog.
         self.scale.watch.reading(now);
         // A manual tare's landing, and the shot's scale-timer check (#654).
@@ -5205,6 +5212,7 @@ impl CremaCore {
                 // notifications while they do. A load set down in it is
                 // bounded by the landing's allowance (#756's limit).
                 self.scale_returning = false;
+                self.pre_gate_gap = false;
                 self.tare_landed(now);
             } else if timed_out {
                 self.tare_gate = None;
@@ -5234,6 +5242,7 @@ impl CremaCore {
                 // the recorded shot shows the pan/cup weight. A scale back
                 // from a gap is back now, not when the wait ends.
                 self.scale_returning = false;
+                self.pre_gate_gap = false;
                 self.push_suppressed_reading(&reading, now, out);
                 return;
             }
@@ -5245,7 +5254,7 @@ impl CremaCore {
         // the weight stop for the session (#753 step 2): what the scale read
         // meanwhile can't be told from coffee. Usually the stale poll got
         // there first; this catches a gap no poll saw.
-        if self.scale_returning {
+        if std::mem::take(&mut self.pre_gate_gap) {
             self.blind_before_gate(Blocked::ScaleLost);
         }
         // The pre-shot zero correction (Decenza `da2e5495`): `0.0` except
@@ -5272,8 +5281,9 @@ impl CremaCore {
         // (#389): nothing pours yet, so the band is 3 g at any gap, and a
         // returning reading is judged too.
         let from_net = self.weight_gate.last_accepted();
-        // A return before the gate already made the session blind (#753
-        // step 2); after it, the returning check judges it.
+        // A return of `PRE_GATE_GAP` or more before the gate already made the
+        // session blind (#753 step 2); after the gate, the returning check
+        // judges it.
         let weighing = self.weighing_mode().is_some();
         let rate_g_s = if weighing {
             (!self.scale_returning).then_some(de1_domain::weight_gate::DISTURB_RATE_G_S)

@@ -8,7 +8,6 @@
 
 use std::time::Duration;
 
-use de1_domain::scale_trust::ScaleLink;
 use de1_domain::session::{
     ActiveMode, Baseline, Blocked, EMPTY_CUP_G, GATE_FLOW_G_S, GATE_HOLD, GATE_WEIGHT_G,
     LastTrusted, UNTARED_AT_OPEN_G,
@@ -252,7 +251,7 @@ impl CremaCore {
             return;
         }
         let link = self.scale.watch.link(now, self.scale_dormant());
-        let quiet = !link.is_fresh() && link != ScaleLink::Dormant;
+        let quiet = de1_domain::scale_trust::shows_pre_gate_gap(link, now);
         let settling = self
             .untared_settle
             .is_some_and(|s| s.disturbed_from.is_some());
