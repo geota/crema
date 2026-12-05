@@ -179,6 +179,11 @@ impl CremaCore {
         }
         self.schedule_pending_sleep_until = None;
         self.schedule = schedule;
+        // The hold follows the new schedule at once, not a tick later: off,
+        // or the running wake removed, holds nothing (review of #867).
+        if !self.schedule.enabled || !self.schedule_runner.in_wake_window() {
+            self.schedule_hold = false;
+        }
         // New windows get their own attempts.
         self.bengle_schedule.attempts = 0;
         self.bengle_schedule.retry_at = None;
@@ -255,7 +260,8 @@ impl CremaCore {
         out
     }
 
-    /// Local `local_ms` falls in a window this Bengle was sent (the first
+    /// Local `local_ms` falls in a window the current schedule pushes to this
+    /// Bengle (the first
     /// [`FIRMWARE_MAX_WAKE_WINDOWS`](de1_domain::wake_schedule::FIRMWARE_MAX_WAKE_WINDOWS),
     /// what the firmware holds). A window split at midnight is its own
     /// next-day entry.
@@ -950,6 +956,87 @@ mod tests {
         assert!(core.firmware_flash_exit());
         let out = tick_at(&mut core, MONDAY + 7 * H + SCHEDULE_GRACE_MS + 60_000);
         assert!(state_writes(&out).is_empty());
+    }
+
+    /// One minute of ticks from `from` to `to` (local), schedule and idle
+    /// sleep together: the Sleeps sent and the blocked or unconfirmed events.
+    fn run_idle(core: &mut CremaCore, from: i64, to: i64) -> (Vec<i64>, usize) {
+        let mut sleeps = Vec::new();
+        let mut blocked = 0;
+        let mut t = from;
+        while t < to {
+            let since = u64::try_from(t - MONDAY).unwrap();
+            let mut slept = false;
+            for out in [
+                tick_at(core, t),
+                core.idle_sleep(IdleSleepInput::Tick, since),
+            ] {
+                if state_writes(&out).iter().any(|w| w.first() == Some(&0)) {
+                    sleeps.push(t);
+                    slept = true;
+                }
+                blocked += out
+                    .events
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            Event::IdleSleepBlocked { .. } | Event::IdleSleepUnconfirmed
+                        )
+                    })
+                    .count();
+            }
+            if slept {
+                state_at(core, 0, t + 500); // the machine reports Sleep
+            }
+            t += 60_000;
+        }
+        (sleeps, blocked)
+    }
+
+    /// A 07:00–08:00 window every day, and Crema last used at 06:59.
+    fn windowed(core: &mut CremaCore) {
+        let mut s = wake_only();
+        s.wakes[0].keep_awake_min = Some(60);
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 15 }, 0);
+        core.set_machine_schedule(s, MONDAY);
+        let at = MONDAY + 6 * H + 59 * 60_000;
+        core.idle_sleep(
+            IdleSleepInput::Activity {
+                kind: IdleActivity::Touch,
+            },
+            u64::try_from(at - MONDAY).unwrap(),
+        );
+    }
+
+    /// X18 on a Bengle: inside a pushed window idle sleep holds off (no
+    /// Sleep, nothing blocked) and counts down again from the window's end.
+    #[test]
+    fn a_bengles_pushed_window_holds_idle_sleep() {
+        let mut core = bengle(2);
+        windowed(&mut core);
+        let (sleeps, blocked) = run_idle(&mut core, MONDAY + 7 * H, MONDAY + 8 * H + 20 * 60_000);
+        assert_eq!(blocked, 0, "a hold is not a blocked sleep");
+        assert_eq!(sleeps.len(), 1, "{sleeps:?}");
+        assert!(
+            sleeps[0] >= MONDAY + 8 * H + 14 * 60_000,
+            "counted from the window's end: {}",
+            (sleeps[0] - MONDAY - 8 * H) / 60_000
+        );
+    }
+
+    /// The same times on a classic DE1 with no wake episode hold nothing.
+    #[test]
+    fn a_classic_machine_without_an_episode_does_not_hold() {
+        let mut core = linked(2);
+        core.de1_machine_model = Some(1);
+        windowed(&mut core);
+        let (sleeps, _) = run_idle(&mut core, MONDAY + 7 * H, MONDAY + 7 * H + 30 * 60_000);
+        assert_eq!(sleeps.len(), 1, "{sleeps:?}");
+        assert!(
+            sleeps[0] <= MONDAY + 7 * H + 16 * 60_000,
+            "15 min after the last use"
+        );
     }
 
     /// The push order and values decaid's `bengle_wake_schedule_test.dart`
