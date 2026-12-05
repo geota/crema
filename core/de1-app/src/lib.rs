@@ -120,8 +120,8 @@ pub use profile_sync::{
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
-    FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal,
-    StartShotResult,
+    FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, StartCheck, StartEnd, StartNoticeLine, StartPhase,
+    StartRefusal, StartShotResult,
 };
 pub use stop_control::AutoStopView;
 use stop_control::{FlowStop, NO_LEGS, StopLegs};

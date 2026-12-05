@@ -522,7 +522,9 @@ impl CremaCore {
     fn start_after_sync(&mut self, out: &mut CoreOutput) {
         // A group-head machine starts the flush only from its own button, so
         // asking for one would light Flush and need two presses (#808).
-        if self.starter.settings.pre_flush && self.start_policy() != de1_domain::StartPolicy::GroupHeadOnly {
+        if self.starter.settings.pre_flush
+            && self.start_policy() != de1_domain::StartPolicy::GroupHeadOnly
+        {
             self.set_start_phase(
                 Phase::Flushing {
                     started: false,
@@ -1048,7 +1050,10 @@ mod tests {
         let r = start(&mut core, &profile(36.0), 2_000);
         let _ = ack(&mut core, &r.output, 2_200);
         let _ = core.on_tick(2_700);
-        assert_eq!(ends(&report(&mut core, ESPRESSO, 40_000)), vec![StartEnd::Started]);
+        assert_eq!(
+            ends(&report(&mut core, ESPRESSO, 40_000)),
+            vec![StartEnd::Started]
+        );
     }
 
     /// AC-F16.5: a profile the DE1 already holds skips the wait, not the

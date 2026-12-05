@@ -248,7 +248,11 @@ fn every_flow_tap_goes_out_under_every_policy() {
                     want.push(Some(requested_state(MachineState::Idle)));
                 }
                 want.push(Some(requested_state(state)));
-                assert_eq!(machine_writes(&out), want, "{ghc:?} {state:?} from {from:?}");
+                assert_eq!(
+                    machine_writes(&out),
+                    want,
+                    "{ghc:?} {state:?} from {from:?}"
+                );
                 assert!(
                     !out.events
                         .iter()
@@ -335,7 +339,11 @@ fn the_request_gate_holds_back_only_the_cores_own_starts() {
             let mut core = connected(Some(3));
             let mut out = CoreOutput::default();
             let sent = core.request_state(state, initiator, &mut out);
-            assert_eq!(sent, initiator != Initiator::Core, "{initiator:?} {state:?}");
+            assert_eq!(
+                sent,
+                initiator != Initiator::Core,
+                "{initiator:?} {state:?}"
+            );
             // Under AppStart, and before the read, the same call writes.
             for ghc in [Some(0), None] {
                 let mut core = connected(ghc);

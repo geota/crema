@@ -940,7 +940,10 @@ mod tests {
                 started.output.state_requests(),
                 "GhcInfo {ghc:?}: the same writes"
             );
-            assert!(button_started, "GhcInfo {ghc:?}: every policy starts (#808)");
+            assert!(
+                button_started,
+                "GhcInfo {ghc:?}: every policy starts (#808)"
+            );
         }
     }
 
