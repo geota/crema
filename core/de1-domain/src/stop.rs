@@ -1604,6 +1604,18 @@ mod tests {
         // A limit over the backstop stands.
         let high = intent(Some(36.0), Some(150.0), None);
         assert_eq!(legs(high, WeightAuthority::Blind, true).volume, Some(150.0));
+        // Quiet before the gate, the session refused for good (#753 step 2):
+        // the backstop at once, with the reason, though the link is back.
+        let lost = resolve_legs(
+            i,
+            LegContext {
+                authority: WeightAuthority::Blind,
+                scale_gone: false,
+                refused: Some(Blocked::ScaleLost),
+            },
+        );
+        assert_eq!(lost.volume, Some(114.0));
+        assert_eq!(lost.blocked, Some(Blocked::ScaleLost));
     }
 
     #[test]

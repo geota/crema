@@ -513,6 +513,11 @@ mod tests {
             why: Blocked::ScaleDisturbed,
             last: None,
         };
+        // A gap or a scale leaving before the gate (#753 step 2).
+        let lost_early = Baseline::Refused {
+            why: Blocked::ScaleLost,
+            last: None,
+        };
         for link in [fresh, silent, stale, dead, ScaleLink::Absent] {
             assert_eq!(
                 weight_authority(refused, link, true),
@@ -520,6 +525,7 @@ mod tests {
             );
             assert_eq!(weight_authority(rezeroed, link, true), Lost(last));
             assert_eq!(weight_authority(disturbed_early, link, true), Blind);
+            assert_eq!(weight_authority(lost_early, link, true), Blind);
         }
     }
 

@@ -1414,14 +1414,15 @@ fn known_failure(blame: &Blame, case: &RealCase) -> Option<&'static Known> {
     })
 }
 
-/// The dose the core knows for the case's shots: the last one typed, or the
-/// profile's 18 g (none, or 0, puts it back).
-fn known_dose(case: &RealCase) -> f32 {
+/// The dose the core locks for shot `shot` of the case: the last one typed
+/// before it starts, or the profile's 18 g (none, or 0, puts it back).
+fn known_dose(case: &RealCase, shot: usize) -> f32 {
     let mut known = 18.0;
-    for (between, shot) in &case.shots {
-        let mut during: Vec<_> = shot.during.iter().collect();
+    for (i, (between, run)) in case.shots.iter().enumerate().take(shot + 1) {
+        let mut during: Vec<_> = run.during.iter().collect();
         during.sort_by_key(|(at, _)| *at);
-        for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
+        let during = during.into_iter().map(|(_, op)| op).filter(|_| i < shot);
+        for op in between.iter().chain(during) {
             if let Op::SetDose(dose) = op {
                 known = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
             }
@@ -1459,7 +1460,7 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
             if run_realistic(case).0.late_without_water.contains(&at) {
                 return true;
             }
-            let dose_g = known_dose(case);
+            let dose_g = known_dose(case, blame.shots.map_or(0, |(_, broke)| broke));
             let bound = realistic_ledger(case).is_some_and(|state| {
                 let samples =
                     de1_domain::retention_fit::retention_samples(state.rows(SIM_SERIAL), |_| None);
