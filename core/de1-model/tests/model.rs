@@ -1282,12 +1282,11 @@ const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known
 }
 
 const KNOWN_FAILURES: &[Known] = &[
-    // Early. A queued stall's backlog, or a burst after any gap, lands in a
-    // few milliseconds and reads as a flow far past the pour's.
-    known(Invariant::I13, "short stall, backlog @ any", 1),
-    // A stopgap: every gap on the burst pace has that cause, whatever the
-    // disturbance. Narrowed to the shapes seen once the burst fix lands.
-    known(Invariant::I13, "* @ burst", 0),
+    // Early, at burst pace only: the Bookoo's truth after its zeros. Not the
+    // backlog's flow, which the flow estimator's same-reading rule fixed
+    // (#763's burst rows): this fails as often with the rule as without, and
+    // goes with the truth-return work.
+    known(Invariant::I13, "Bookoo tare episode @ burst", 0),
     // Early, rarely: a touch, with the DE1's link down over the start of that
     // shot or the next one, whose estimate then counts from the touched
     // shot's weight (#769; `model.proptest-regressions`). Excused only where
