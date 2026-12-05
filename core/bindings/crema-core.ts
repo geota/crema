@@ -2484,6 +2484,12 @@ export interface CommonSettings {
 	 * chart mark stay either way.
 	 */
 	showButtonFeedback?: boolean;
+	/**
+	 * "Smooth pressure curve" on the live chart (X8, #630): a trailing mean
+	 * ([`crate::chart_transform::smooth_pressure`]). `None` = never set,
+	 * read as on. Was a web platform key; web migrates its stored value.
+	 */
+	smoothPressure?: boolean;
 }
 
 /**
@@ -8888,6 +8894,11 @@ export interface ShotSummary {
 	peakTemp: number;
 	/** The row chart, as described in the module docs; `None` with no series. */
 	spark?: string;
+}
+
+/** [`smooth_pressure`]'s input over JSON. */
+export interface SmoothPressureInput {
+	values: number[];
 }
 
 /** One pill in a sort control. */

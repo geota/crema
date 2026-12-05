@@ -129,6 +129,7 @@ internal class SettingsController(
             grinderInDevices = p.grinderInDevices,
             scaleButtons = p.scaleButtons,
             showButtonFeedback = p.showButtonFeedback,
+            smoothPressure = p.smoothPressure,
             scaleButtonsNudged = p.scaleButtonsNudged,
         ) }
     }
@@ -171,6 +172,7 @@ internal class SettingsController(
             grinderInDevices = p.grinderInDevices,
             scaleButtons = p.scaleButtons,
             showButtonFeedback = p.showButtonFeedback,
+            smoothPressure = p.smoothPressure,
             grinderModel = p.grinderModel,
             baristaName = p.baristaName,
             showDebugPanel = p.showDebugPanel,
@@ -278,6 +280,7 @@ internal class SettingsController(
         grinderInDevices = uiState().grinderInDevices,
         scaleButtons = uiState().scaleButtons,
         showButtonFeedback = uiState().showButtonFeedback,
+        smoothPressure = uiState().smoothPressure,
         scaleButtonsNudged = uiState().scaleButtonsNudged,
         de1CompanionId = companionIdFor(connectionState().rememberedDe1Address),
         scaleCompanionId = companionIdFor(connectionState().rememberedScaleAddress),
@@ -407,6 +410,12 @@ internal class SettingsController(
     /** "Show what a press did" (the scale-button pill). Shared, backed up. */
     fun setShowButtonFeedback(on: Boolean) {
         updateUi { it.copy(showButtonFeedback = on) }
+        persistPrefs()
+    }
+
+    /** "Smooth pressure curve" on the live chart (X8, #630). Shared, backed up. */
+    fun setSmoothPressure(on: Boolean) {
+        updateUi { it.copy(smoothPressure = on) }
         persistPrefs()
     }
 

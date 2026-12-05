@@ -2636,6 +2636,28 @@ pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
     de1_domain::list_sort_keys_json(input_json)
 }
 
+/// "Smooth pressure curve" (X8, #630): the core's trailing mean over the
+/// live chart's pressure series. `NaN` marks a missing sample, in and out.
+/// See `de1_domain::smooth_pressure`.
+#[wasm_bindgen(js_name = smoothPressure)]
+#[must_use]
+pub fn smooth_pressure(values: &[f64]) -> Vec<f64> {
+    let input: Vec<Option<f64>> = values.iter().map(|v| v.is_finite().then_some(*v)).collect();
+    de1_domain::smooth_pressure(&input)
+        .into_iter()
+        .map(|v| v.unwrap_or(f64::NAN))
+        .collect()
+}
+
+/// [`smooth_pressure`] over JSON, for the conformance runner.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = smoothPressureJson)]
+pub fn smooth_pressure_json(input_json: &str) -> Result<String, String> {
+    de1_domain::smooth_pressure_json(input_json)
+}
+
 /// Which profiles "Export all profiles" writes, in order (#634): a
 /// `ProfilesToExportInput` in, the ids out. See `de1_domain::profiles_to_export`.
 ///
@@ -2645,6 +2667,7 @@ pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
 pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
     de1_domain::profiles_to_export_json(input_json)
 }
+
 /// "Duplicate roaster" (#635): a `DuplicateRoasterInput` in, the copy's
 /// `Roaster` out. See `de1_domain::duplicate_roaster`.
 ///
@@ -2654,6 +2677,7 @@ pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
 pub fn duplicate_roaster_json(input_json: &str) -> Result<String, String> {
     de1_domain::duplicate_roaster_json(input_json)
 }
+
 /// A filter row's pills and its "More…" menu (X10, #643): a
 /// `FilterPillsInput` in, a `FilterPills` out. See `de1_domain::filter_pills`.
 ///

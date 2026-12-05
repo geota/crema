@@ -2227,7 +2227,6 @@
 		showWeight={prefs.showWeight}
 		showWeightFlow={prefs.showWeightFlow}
 		smoothPressure={prefs.smoothPressure}
-		telemetryRateHz={prefs.telemetryRateHz}
 		pinnedTimeSec={pinnedTimeSec}
 		stopMarkSec={getScaleButtonFeedback().stopMarkSec}
 		onPin={(t) => pinnedTimeSec = t}

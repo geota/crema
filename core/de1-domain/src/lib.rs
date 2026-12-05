@@ -81,6 +81,7 @@ pub mod brew_session;
 pub mod builtin;
 pub mod calibration_copy;
 pub mod capture_retention;
+pub mod chart_transform;
 /// Lenient number-or-string deserialization shared by the JSON importers.
 mod coerce;
 pub mod cold_maintenance;
@@ -314,6 +315,9 @@ pub use calibration_copy::{
 pub use capture_retention::{
     CaptureKeep, CaptureSession, CapturedShot, captures_to_drop, captures_to_drop_json,
     sessions_to_drop, sessions_to_drop_json,
+};
+pub use chart_transform::{
+    PRESSURE_SMOOTH_WINDOW, SmoothPressureInput, smooth_pressure, smooth_pressure_json,
 };
 pub use cold_maintenance::{
     COLD_MAINTENANCE_MIN_FIRMWARE_BUILD, DESCALE_SCHEDULE, DESCALE_TOTAL_SECONDS, DescaleProgress,

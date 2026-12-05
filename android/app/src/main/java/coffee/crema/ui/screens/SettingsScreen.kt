@@ -182,7 +182,6 @@ fun SettingsScreen(
     // Pilled placeholder rows keep local state only (their pills mark them
     // not-implemented); everything functional reads ui.* / AppPrefs.
     var density by rememberSaveable { mutableStateOf("comfortable") }
-    var smoothPressure by rememberSaveable { mutableStateOf(true) }
     var waterSource by rememberSaveable { mutableStateOf("filtered") }
     var hardnessPpm by rememberSaveable { mutableStateOf(68) }
     var tdsPpm by rememberSaveable { mutableStateOf(110) }
@@ -258,7 +257,6 @@ fun SettingsScreen(
                             CremaSettingsRow("Keep connected in the background", KEEP_CONNECTED_HINT) {
                                 CremaSwitch(ui.keepConnectedScreenOff, vm::setKeepConnectedScreenOff)
                             }
-                            CremaSettingsRow("Telemetry rate", "How often the chart samples live data.", soon = "TELEMETRY_RATE") { CremaSettingsSelect("50 Hz") }
                             // Tablet charging from the DE1's USB port (Decenza BatteryManager modes; default Always on, as decaid):
                             // core decides from the tablet battery on connect and every minute after;
                             // an explicit disconnect always leaves it on.
@@ -1173,7 +1171,8 @@ fun SettingsScreen(
                                     uniform = true,
                                 )
                             }
-                            CremaSettingsRow("Smooth pressure curve", "Filter chart noise on the live readout.", last = true, soon = "SMOOTH_PRESSURE") { CremaSwitch(smoothPressure, { smoothPressure = it }) }
+                            // The core's trailing mean on the live chart, shared with web (X8, #630).
+                            CremaSettingsRow("Smooth pressure curve", "Filter chart noise on the live readout.", last = true) { CremaSwitch(ui.smoothPressure != false, vm::setSmoothPressure) }
                         }
                         SetGroup("Diagnostics") {
                             // Web parity: a persisted toggle revealing the event log

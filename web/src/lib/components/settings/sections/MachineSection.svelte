@@ -411,23 +411,7 @@
 		`navigator.bluetooth.getDevices()`-driven "Offer reconnect on launch"
 		can land as a separate row when ready (settings-audit.md §20).
 	-->
-	<StRow
-		title="Telemetry rate"
-		sub="How often the chart redraws. Higher = smoother curves."
-	>
-		{#snippet control()}
-			<StSelect
-				value={String(prefs.telemetryRateHz)}
-				options={[
-					{ value: '10', label: '10 Hz' },
-					{ value: '25', label: '25 Hz' },
-					{ value: '50', label: '50 Hz (recommended)' },
-					{ value: '100', label: '100 Hz' }
-				]}
-				onChange={(v) => settings.set('telemetryRateHz', Number(v))}
-			/>
-		{/snippet}
-	</StRow>
+	<!-- No "Telemetry rate" (X8, #630): the chart draws every sample, as Android's does. -->
 	<StRow
 		title="Fan on above"
 		sub="The internal temperature that turns the case fan on. Higher =

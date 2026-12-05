@@ -169,6 +169,8 @@ enum class Setting(
         "$VM.resetScaleButtons(String)",
     )),
     SHOW_BUTTON_FEEDBACK(C, LOC, AP, "showButtonFeedback", NONE, null, false, listOf("$VM.setShowButtonFeedback(Boolean)")),
+    /** "Smooth pressure curve" (X8, #630): how this device draws its chart. */
+    SMOOTH_PRESSURE(C, LOC, AP, "smoothPressure", NONE, null, false, listOf("$VM.setSmoothPressure(Boolean)")),
     /** The models whose first unmapped press offered "Set up"; no setter. */
     SCALE_BUTTONS_NUDGED(C, LOC, AP, "scaleButtonsNudged", NONE, null, false, emptyList()),
     SCREENSAVER_AFTER(C, LOC, AP, "screensaverAfterMin", NONE, null, false, listOf("$VM.setScreensaverAfterMin(Int)")),

@@ -106,7 +106,13 @@ fun CanvasShotChart(
     /** Where a press of the scale's button stopped the shot, ms into it: a
      *  small dashed mark there (scale-buttons.md). Null = none. */
     buttonStopAtMs: Long? = null,
+    /** "Smooth pressure curve" (X8, #630): draw the core's trailing mean of
+     *  the pressure, as web's live chart does. */
+    smoothPressure: Boolean = false,
 ) {
+    val raw = samples
+    @Suppress("NAME_SHADOWING")
+    val samples = if (smoothPressure) remember(raw) { smoothedPressure(raw) } else raw
     val tel = CremaTheme.telemetry
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -295,6 +301,21 @@ fun CanvasShotChart(
 /** The plot's horizontal insets, for the axis labels; scrub gestures need them too. */
 internal val ChartPadLeft = 30.dp
 internal val ChartPadRight = 34.dp
+
+/**
+ * [samples] with the pressure the core smooths (`de1_domain::smooth_pressure`,
+ * a trailing mean over five samples; X8, #630). Web's live chart draws the
+ * same line. A failed core call leaves the samples as they are.
+ */
+internal fun smoothedPressure(
+    samples: List<TelemetrySample>,
+    core: (List<Double?>) -> List<Double?> = { coffee.crema.core.smoothPressure(it) },
+): List<TelemetrySample> {
+    if (samples.size < 2) return samples
+    val smoothed = runCatching { core(samples.map { it.pressure.toDouble() }) }.getOrNull()
+        ?.takeIf { it.size == samples.size } ?: return samples
+    return samples.mapIndexed { i, s -> smoothed[i]?.let { s.copy(pressure = it.toFloat()) } ?: s }
+}
 
 /** The x-window for [samples]: 10 s steps when live, fitted to 5 s when finished. Floor 10 s. */
 internal fun shotChartXMaxSec(samples: List<TelemetrySample>, live: Boolean): Float {

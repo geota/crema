@@ -143,6 +143,8 @@ data class MainUiState(
     val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),
     /** "Show what a press did" (persisted, shared); null = never set, read as on. */
     val showButtonFeedback: Boolean? = null,
+    /** "Smooth pressure curve" (persisted, shared, X8); null = never set, read as on. */
+    val smoothPressure: Boolean? = null,
     /** Scale models whose first unmapped press already offered "Set up"
      *  (persisted, per device). */
     val scaleButtonsNudged: List<String> = emptyList(),
