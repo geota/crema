@@ -2222,6 +2222,17 @@ pub fn filter_pills_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::filter_pills_json(&input_json).map_err(crema_err)
 }
 
+/// A Bengle's wake windows and how many it can't hold (#678): a
+/// `MachineSchedule` JSON in, a `FirmwareWakeWindowPlan` JSON out. See
+/// [`de1_domain::firmware_wake_window_plan`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn firmware_wake_window_plan_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::firmware_wake_window_plan_json(&input_json).map_err(crema_err)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult` JSON object.

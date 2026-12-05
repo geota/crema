@@ -172,15 +172,22 @@ impl CremaCore {
         if self.schedule == schedule {
             return CoreOutput::default();
         }
-        self.schedule_runner.rebase(local_ms);
-        self.schedule_pending_wake_until = None;
+        // A running keep-awake whose wake is still there stays (#678).
+        self.schedule_runner.rebase_for(&schedule, local_ms);
+        if !self.schedule_runner.wake_armed() {
+            self.schedule_pending_wake_until = None;
+        }
         self.schedule_pending_sleep_until = None;
         self.schedule = schedule;
         // New windows get their own attempts.
         self.bengle_schedule.attempts = 0;
         self.bengle_schedule.retry_at = None;
         let mut out = CoreOutput::default();
-        self.maybe_push_bengle_schedule(local_ms, &mut out);
+        // A mirror never starts a push (#678): no batch whose writes
+        // `gate_read_only` would drop. Leaving read-only, the next tick pushes.
+        if !self.read_only {
+            self.maybe_push_bengle_schedule(local_ms, &mut out);
+        }
         self.gate_read_only(out)
     }
 
@@ -240,10 +247,37 @@ impl CremaCore {
         }
         self.schedule_wake_if_due(local_ms, &mut out);
         self.schedule_sleep_if_due(local_ms, &mut out);
+        self.schedule_hold =
+            self.schedule_runner.in_wake_window() || self.in_bengle_window(local_ms);
         self.bengle_push_timeout();
         self.maybe_push_bengle_schedule(local_ms, &mut out);
         self.maybe_resync_bengle_clock(local_ms, &mut out);
         out
+    }
+
+    /// Local `local_ms` falls in a window this Bengle was sent (the first
+    /// [`FIRMWARE_MAX_WAKE_WINDOWS`](de1_domain::wake_schedule::FIRMWARE_MAX_WAKE_WINDOWS),
+    /// what the firmware holds). A window split at midnight is its own
+    /// next-day entry.
+    fn in_bengle_window(&self, local_ms: i64) -> bool {
+        if !self.de1_machine_model.is_some_and(is_bengle_model) {
+            return false;
+        }
+        const DAY_MS: i64 = 86_400_000;
+        let day = local_ms.div_euclid(DAY_MS);
+        // 1970-01-01 was a Thursday: firmware day 4 (0 = Sunday).
+        let dow = u8::try_from((day + 4).rem_euclid(7)).unwrap_or(0);
+        let minute = u16::try_from(local_ms.rem_euclid(DAY_MS) / 60_000).unwrap_or(0);
+        firmware_wake_windows(&self.schedule)
+            .iter()
+            .any(|w| w.dow == dow && w.start_min <= minute && minute < w.end_min)
+    }
+
+    /// The idle-sleep tick holds off inside a scheduled wake window (X18):
+    /// "not due", never "blocked", and its countdown starts over when the
+    /// window ends, so it never fires the instant the hold lets go.
+    pub(crate) fn schedule_holds_idle_sleep(&self) -> bool {
+        self.schedule_hold
     }
 
     /// A wake waiting for the link or the machine's state goes out once it
@@ -557,7 +591,7 @@ fn mmr_frame(command: &crate::Command) -> Option<Vec<u8>> {
 mod tests {
     use std::time::Duration;
 
-    use de1_domain::wake_schedule::{MachineSchedule, SleepTime, WakeTime};
+    use de1_domain::wake_schedule::{MachineSchedule, SCHEDULE_GRACE_MS, SleepTime, WakeTime};
 
     use de1_domain::idle_sleep::{IdleActivity, IdleSleepInput};
 
@@ -783,6 +817,141 @@ mod tests {
         assert!(out.commands.is_empty());
     }
 
+    /// #678 item 3: a mirror records no Bengle push; leaving read-only, the
+    /// next tick pushes the whole table.
+    #[test]
+    fn a_mirror_records_no_bengle_push() {
+        let mut core = bengle(2);
+        core.set_read_only(true);
+        let out = core.set_machine_schedule(schedule(), MONDAY);
+        assert!(out.commands.is_empty());
+        assert!(core.bengle_schedule.in_flight.is_none(), "no batch to drop");
+        core.set_read_only(false);
+        let out = core.schedule_tick(MONDAY + 1000, MONDAY + 1000, secs(1));
+        assert!(!mmr_frames(&out).is_empty(), "the full push");
+    }
+
+    /// #678 item 4: a day chip changed for next week keeps today's running
+    /// keep-awake, which still sleeps the machine 30 min after the wake.
+    #[test]
+    fn editing_another_day_keeps_the_running_keep_awake() {
+        let mut core = linked(0);
+        let mut s = wake_only();
+        s.wakes[0].days = vec![1]; // Monday
+        core.set_machine_schedule(s.clone(), MONDAY);
+        tick_at(&mut core, MONDAY + 7 * H + 1000);
+        state_at(&mut core, 2, MONDAY + 7 * H + 3000); // awake
+        tick_at(&mut core, MONDAY + 7 * H + 5000);
+        // 07:10: Tuesday added.
+        s.wakes[0].days = vec![1, 2];
+        core.set_machine_schedule(s, MONDAY + 7 * H + 10 * 60_000);
+        assert!(state_writes(&tick_at(&mut core, MONDAY + 7 * H + 29 * 60_000)).is_empty());
+        let out = tick_at(&mut core, MONDAY + 7 * H + 31 * 60_000);
+        assert_eq!(state_writes(&out).len(), 1, "the kept rule sleeps it");
+    }
+
+    /// #678 item 4: removing the running wake ends its keep-awake; the
+    /// machine is the idle sleep's again.
+    #[test]
+    fn removing_the_running_wake_ends_its_keep_awake() {
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        tick_at(&mut core, MONDAY + 7 * H + 1000);
+        state_at(&mut core, 2, MONDAY + 7 * H + 3000);
+        tick_at(&mut core, MONDAY + 7 * H + 5000);
+        let mut s = wake_only();
+        s.wakes.clear();
+        core.set_machine_schedule(s, MONDAY + 7 * H + 10 * 60_000);
+        assert!(state_writes(&tick_at(&mut core, MONDAY + 7 * H + 31 * 60_000)).is_empty());
+        assert!(!core.schedule_hold, "no hold once the wake is gone");
+    }
+
+    /// X18: inside a running wake window idle sleep holds off, and only the
+    /// window's own Sleep goes out, once, at its cap.
+    #[test]
+    fn idle_sleep_holds_off_for_the_whole_wake_window() {
+        let mut core = linked(0);
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 15 }, 0);
+        let mut s = wake_only();
+        s.wakes[0].sleep_after_use_min = Some(120);
+        s.wakes[0].sleep_cap_min = Some(120);
+        core.set_machine_schedule(s, MONDAY);
+        tick_at(&mut core, MONDAY + 7 * H + 1000);
+        state_at(&mut core, 2, MONDAY + 7 * H + 3000);
+        let mut sleeps = 0;
+        let mut blocked = 0;
+        let mut t = MONDAY + 7 * H + 5000;
+        while t < MONDAY + 9 * H + 10 * 60_000 {
+            let since = u64::try_from(t - MONDAY).unwrap();
+            for out in [
+                tick_at(&mut core, t),
+                core.idle_sleep(IdleSleepInput::Tick, since),
+            ] {
+                sleeps += state_writes(&out)
+                    .iter()
+                    .filter(|w| w.first() == Some(&0))
+                    .count();
+                blocked += out
+                    .events
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            Event::IdleSleepBlocked { .. } | Event::IdleSleepUnconfirmed { .. }
+                        )
+                    })
+                    .count();
+            }
+            if sleeps > 0 {
+                assert!(t >= MONDAY + 9 * H, "not before the cap ({t})");
+                state_at(&mut core, 0, t + 500); // asleep
+            }
+            t += 60_000;
+        }
+        assert_eq!(sleeps, 1, "one Sleep, at the cap");
+        assert_eq!(blocked, 0, "a hold is not a blocked sleep");
+    }
+
+    /// #678 item 2: during a flash, ticks across a due wake report at most
+    /// one lockout and write nothing; a wake still inside its grace
+    /// (`SCHEDULE_GRACE_MS`) goes out after the flash.
+    #[test]
+    fn a_flash_reports_one_lockout_and_ticks_stay_silent() {
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        core.firmware_flash_restore_awaiting(1358, false, 1_000);
+        assert!(core.firmware_locks_writes());
+        let mut lockouts = 0;
+        for i in 0..10 {
+            let out = tick_at(&mut core, MONDAY + 7 * H + i * 20_000);
+            assert!(out.commands.is_empty(), "nothing written mid-flash");
+            lockouts += out
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::FirmwareLockoutHit { .. }))
+                .count();
+        }
+        assert!(lockouts <= 1, "{lockouts} lockouts");
+        assert!(core.firmware_flash_exit());
+        let out = tick_at(&mut core, MONDAY + 7 * H + SCHEDULE_GRACE_MS - 60_000);
+        assert_eq!(
+            state_writes(&out).len(),
+            1,
+            "the wake goes out after the flash"
+        );
+    }
+
+    #[test]
+    fn a_wake_past_its_grace_during_a_flash_is_missed() {
+        let mut core = linked(0);
+        core.set_machine_schedule(wake_only(), MONDAY);
+        core.firmware_flash_restore_awaiting(1358, false, 1_000);
+        tick_at(&mut core, MONDAY + 7 * H + 1000);
+        assert!(core.firmware_flash_exit());
+        let out = tick_at(&mut core, MONDAY + 7 * H + SCHEDULE_GRACE_MS + 60_000);
+        assert!(state_writes(&out).is_empty());
+    }
+
     /// The push order and values decaid's `bengle_wake_schedule_test.dart`
     /// checks: clear, clock, each entry, enable. Landed once every write is
     /// answered; an unchanged table isn't pushed again.
@@ -817,6 +986,23 @@ mod tests {
         assert_eq!(
             mmr_writes(&core.set_machine_schedule(off, MONDAY)),
             vec![(0x80_38C8, 0), (0x80_38C0, 86_400)]
+        );
+    }
+
+    /// #678 (decaid skips an unchanged table, `presence_controller.dart:396-401`):
+    /// an edit that changes no window pushes nothing.
+    #[test]
+    fn an_edit_that_changes_no_windows_pushes_nothing() {
+        let mut core = bengle(2);
+        let out = core.set_machine_schedule(schedule(), MONDAY + 8 * H);
+        answer(&mut core, &out, None);
+        let mut edited = schedule();
+        edited.wakes[0].sleep_after_use_min = Some(45); // classic-only rule
+        edited.sleep_after_shot_min = Some(20);
+        let out = core.set_machine_schedule(edited, MONDAY + 8 * H + 60_000);
+        assert!(mmr_writes(&out).is_empty());
+        assert!(
+            mmr_writes(&core.schedule_tick(MONDAY + 9 * H, MONDAY + 9 * H, secs(5))).is_empty()
         );
     }
 

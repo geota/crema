@@ -2688,6 +2688,16 @@ pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
     de1_domain::filter_pills_json(input_json)
 }
 
+/// A Bengle's wake windows and how many it can't hold (#678). See
+/// `de1_domain::firmware_wake_window_plan`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = firmwareWakeWindowPlanJson)]
+pub fn firmware_wake_window_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::firmware_wake_window_plan_json(input_json)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult`. See

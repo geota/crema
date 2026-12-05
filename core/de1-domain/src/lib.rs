@@ -588,6 +588,9 @@ pub use visualizer_wire::{
     visualizer_shot_patch_json, wire_shot_from_detail, wire_shot_from_detail_json,
 };
 pub use volume::{LineFreqDetector, VolumeIntegrator};
+pub use wake_schedule::{
+    FirmwareWakeWindowPlan, firmware_wake_window_plan, firmware_wake_window_plan_json,
+};
 pub use warmup::{
     TimeToReadyView, TtrCopy, TtrSource, TtrStatus, WarmupModel, WarmupRow, time_to_ready_copy,
     time_to_ready_copy_json,
