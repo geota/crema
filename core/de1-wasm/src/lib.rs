@@ -3895,6 +3895,13 @@ pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
 }
 
+/// The settings registry (`SettingSpec` rows as JSON), for the web's
+/// registry test (#663).
+#[wasm_bindgen(js_name = settingsRegistryJson)]
+pub fn settings_registry_json() -> String {
+    de1_domain::settings_registry::settings_registry_json()
+}
+
 /// The Crema core, exposed to the web shell.
 ///
 /// Methods that produce a [`CoreOutput`] return it as a JSON string; the shell

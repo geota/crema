@@ -3031,6 +3031,14 @@ pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
 }
 
+/// The settings registry (`SettingSpec` rows as JSON), for the shell's
+/// registry test (#663): [`de1_domain::settings_registry`].
+#[uniffi::export]
+#[must_use]
+pub fn settings_registry_json() -> String {
+    de1_domain::settings_registry::settings_registry_json()
+}
+
 /// djb2 base-36 fingerprint of the effective profile — the library
 /// `CremaProfile` JSON with the optional Quick Controls overrides JSON applied
 /// — i.e. the hash of exactly the bytes `an upload of `(profile, qc)` writes. See

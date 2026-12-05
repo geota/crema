@@ -671,7 +671,7 @@
 	<StRow
 		title="Grinder"
 		sub="Doesn't report dose; Crema logs a manual grind setting."
-		notImplemented
+		soon="GRINDER_ADDRESS"
 	>
 		{#snippet control()}
 			<!-- Grinder is not implemented — empty dot always. -->
