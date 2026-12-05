@@ -131,6 +131,7 @@ import coffee.crema.profiles.CremaProfile
 import coffee.crema.profiles.rankProfilesForPicker
 import coffee.crema.beans.rankBeansForPicker
 import coffee.crema.beans.searchBeans
+import coffee.crema.beans.stripBeans
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.TooltipBox
@@ -586,7 +587,7 @@ fun BrewScreen(
                     cup = ui.resolvedCup,
                     fromCup = { ui.fromCup(it) },
                     pinnedProfiles = ui.profiles.filter { it.pinned },
-                    favBeans = ui.beans.filter { it.favourite == true },
+                    favBeans = stripBeans(ui.beans),
                     activeProfileId = ui.activeProfileId,
                     activeBeanId = ui.activeBeanId,
                     autoTare = ui.autoTare,

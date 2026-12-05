@@ -111,4 +111,17 @@ class BeanPickerTest {
     @Test fun aRowWithNothingToSayShowsADash() {
         assertEquals("—", beanPickerMeta(bag("plain")))
     }
+
+    @Test fun theFavouritesStripShowsOnlyLiveFavourites() {
+        // #647: an archived favourite never reaches the Quick Controls strip,
+        // where a tap would make it the active bag.
+        val beans = listOf(
+            bag("live").copy(favourite = true),
+            bag("plain"),
+            bag("finished", archived = 5).copy(favourite = true),
+            bag("gone", deleted = 9).copy(favourite = true),
+            bag("second").copy(favourite = true),
+        )
+        assertEquals(listOf("live", "second"), stripBeans(beans).map { it.id })
+    }
 }

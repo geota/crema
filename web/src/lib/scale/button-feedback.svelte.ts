@@ -120,7 +120,7 @@ export class ScaleButtonFeedback {
 	stopMarkSec = $state<number | null>(null);
 	/**
 	 * A screensaver covers the screen: a press shows no pill. The web has
-	 * no screensaver yet (Settings › Screensaver is "Soon"); one sets this.
+	 * no screensaver yet (#616, D3); the web saver sets this.
 	 */
 	screensaverActive = $state(false);
 
