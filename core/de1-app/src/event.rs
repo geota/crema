@@ -842,6 +842,16 @@ pub enum Event {
         /// The sentence to show.
         message: String,
     },
+    /// On a machine that starts flows only from its group head, the app's
+    /// steam, hot water or flush request lit the button and nobody pressed it
+    /// within [`GROUP_HEAD_PRESS_WAIT`](crate::GROUP_HEAD_PRESS_WAIT) (#808).
+    /// A shell takes its press prompt down; nothing failed, so no Try again.
+    /// Espresso reports this as
+    /// [`StartEnd::NotPressed`](crate::StartEnd::NotPressed).
+    GroupHeadNotPressed {
+        /// The flow that was requested.
+        state: MachineState,
+    },
     /// Whether the app may start a flow changed: the DE1's `GhcInfo` read
     /// landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
     /// The shells draw the press prompt in place of Start unless it is

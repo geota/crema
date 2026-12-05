@@ -12,8 +12,8 @@ use de1_protocol::{MachineState, MmrRegister, requested_state};
 
 use crate::machine_requests::Initiator;
 use crate::{
-    Command, CoreOutput, CremaCore, Event, FLOW_ENTRY_TIMEOUT, MachineRequestRefusal, Source,
-    StartRefusal, mmr_reply,
+    Command, CoreOutput, CremaCore, Event, FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, Source,
+    mmr_reply,
 };
 
 const IDLE: [u8; 2] = [2, 0];
@@ -95,6 +95,16 @@ fn not_entered(out: &CoreOutput) -> Vec<(MachineState, String)> {
         .collect()
 }
 
+fn not_pressed(out: &CoreOutput) -> Vec<MachineState> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::GroupHeadNotPressed { state } => Some(*state),
+            _ => None,
+        })
+        .collect()
+}
+
 fn wakes(out: &CoreOutput) -> Vec<f64> {
     out.events
         .iter()
@@ -123,8 +133,8 @@ fn machine_writes(out: &CoreOutput) -> Vec<Option<u8>> {
 
 // ── The policy ────────────────────────────────────────────────────────────
 
-/// The core reads the same table as the domain function, and fails closed
-/// before the read.
+/// The core reads the same table as the domain function; before the read
+/// it's `Unknown`, which behaves as `AppStart` (#811).
 #[test]
 fn the_core_policy_follows_the_ghc_read() {
     let core = connected(None);
@@ -182,7 +192,11 @@ fn a_reset_forgets_the_policy_until_the_next_read() {
     assert_eq!(core.start_policy(), StartPolicy::Unknown);
     let _ = report(&mut core, IDLE, 5_000);
     let out = core.request_machine_state(MachineState::Steam);
-    assert!(out.commands.is_empty(), "no start before the read: {out:?}");
+    assert_eq!(
+        machine_writes(&out),
+        vec![Some(requested_state(MachineState::Steam))],
+        "before the read a start goes out, as de1app's and Decenza's: {out:?}"
+    );
     let _ = read_ghc(&mut core, 3, 5_100);
     assert_eq!(core.start_policy(), StartPolicy::GroupHeadOnly);
 }
@@ -207,61 +221,40 @@ fn a_mirror_emits_none_of_it() {
             "{state:?}: {out:?}"
         );
     }
-    let r = start(&mut core, 1_500);
-    assert!(!matches!(
-        r.refusal,
-        Some(StartRefusal::PressOnGroupHead { .. })
-    ));
     assert!(not_entered(&core.on_tick(20_000)).is_empty());
+    assert!(not_pressed(&core.on_tick(90_000)).is_empty());
 }
 
-// ── No start unless AppStart ──────────────────────────────────────────────
+// ── Every flow tap goes out (#808, #811) ────────────────────────────────
 
-/// `start_shot` and every flow request refuse at once — nothing written,
-/// nothing held, nothing pending — under `GroupHeadOnly` and `Unknown`.
+/// `start_shot` and every flow request go out under every policy, as
+/// de1app's `start_*` do (`de1plus/machine.tcl`): from Idle the flow state,
+/// from Sleep the go-idle bounce (which wakes the machine) and then the flow
+/// state. On a group-head machine the request lights the matching button.
 #[test]
-fn start_refused_unless_app_start() {
-    for ghc in [None, Some(3), Some(5), Some(u32::MAX)] {
-        let policy = de1_domain::start_policy(ghc);
-        assert!(!policy.app_may_start());
-
-        // Espresso: the app's Start.
+fn every_flow_tap_goes_out_under_every_policy() {
+    for ghc in [None, Some(0), Some(3), Some(5), Some(u32::MAX)] {
         let mut core = connected(ghc);
         let r = start(&mut core, 2_000);
-        assert!(!r.accepted, "{ghc:?}");
-        assert_eq!(
-            r.refusal,
-            Some(StartRefusal::PressOnGroupHead { policy }),
-            "{ghc:?}"
-        );
-        let words = if ghc.is_none() {
-            "Checking the machine…"
-        } else {
-            "Press Espresso on the group head"
-        };
-        assert_eq!(r.message.as_deref(), Some(words), "{ghc:?}");
-        assert!(r.output.commands.is_empty(), "{ghc:?}: {:?}", r.output);
-        assert!(!core.shot_starting(), "{ghc:?}");
-        assert!(machine_writes(&core.on_tick(20_000)).is_empty(), "{ghc:?}");
-
-        // Each flow request, from Idle and from Sleep.
-        for from in [IDLE, SLEEP] {
+        assert!(r.accepted, "{ghc:?}: {:?}", r.refusal);
+        assert!(core.shot_starting(), "{ghc:?}");
+        for (from, bounce) in [(IDLE, false), (SLEEP, true)] {
             for state in FLOWS {
                 let mut core = connected(ghc);
                 let _ = report(&mut core, from, 1_500);
                 let out = core.request_machine_state(state);
-                assert!(out.commands.is_empty(), "{ghc:?} {state:?}: {out:?}");
+                let mut want = vec![];
+                if bounce {
+                    want.push(Some(requested_state(MachineState::Idle)));
+                }
+                want.push(Some(requested_state(state)));
+                assert_eq!(machine_writes(&out), want, "{ghc:?} {state:?} from {from:?}");
                 assert!(
-                    out.events.contains(&Event::MachineRequestRefused {
-                        state,
-                        reason: MachineRequestRefusal::PressOnGroupHead { policy },
-                    }),
+                    !out.events
+                        .iter()
+                        .any(|e| matches!(e, Event::MachineRequestRefused { .. })),
                     "{ghc:?} {state:?}: {out:?}"
                 );
-                assert!(!core.request_held(), "{ghc:?} {state:?}: nothing held");
-                let later = core.on_tick(20_000);
-                assert!(machine_writes(&later).is_empty(), "{ghc:?} {state:?}");
-                assert!(not_entered(&later).is_empty(), "{ghc:?} {state:?}");
             }
         }
     }
@@ -285,10 +278,10 @@ fn app_start_sends_every_flow() {
     }
 }
 
-/// A refusal is immediate even while a profile upload holds requests: it is
-/// never held for later.
+/// On a group-head machine a request is held through a profile upload like
+/// any other, and goes out after it.
 #[test]
-fn a_refusal_is_never_held_through_an_upload() {
+fn a_group_head_request_is_held_through_an_upload() {
     let mut core = connected(Some(3));
     let profile = to_wire(&profile());
     let _ = core
@@ -297,17 +290,12 @@ fn a_refusal_is_never_held_through_an_upload() {
     assert!(core.profile_upload_in_progress());
     let out = core.request_machine_state(MachineState::Steam);
     assert!(
-        !out.events
+        out.events
             .iter()
             .any(|e| matches!(e, Event::MachineRequestHeld { .. })),
         "{out:?}"
     );
-    assert!(
-        out.events
-            .iter()
-            .any(|e| matches!(e, Event::MachineRequestRefused { .. }))
-    );
-    assert!(!core.request_held());
+    assert!(core.request_held());
 }
 
 /// Stop, Idle and Sleep are never gated: the app may always stop a flow,
@@ -337,30 +325,34 @@ fn stop_and_sleep_are_never_gated() {
     }
 }
 
-/// The request gate itself drops a flow start from anyone, so no path can
-/// slip one past it (the core's own purge, a start's flush).
+/// The request gate lets the user's and a start's flow requests through on
+/// a group-head machine, and holds back only what the core starts by itself
+/// (the post-steam purge), which would light a button nobody asked for.
 #[test]
-fn the_request_gate_drops_a_flow_start_whoever_asks() {
+fn the_request_gate_holds_back_only_the_cores_own_starts() {
     for initiator in [Initiator::User, Initiator::Start, Initiator::Core] {
         for state in FLOWS {
             let mut core = connected(Some(3));
             let mut out = CoreOutput::default();
-            assert!(!core.request_state(state, initiator, &mut out), "{state:?}");
-            assert!(out.commands.is_empty(), "{initiator:?} {state:?}");
-            // Under AppStart the same call writes.
-            let mut core = connected(Some(0));
-            let mut out = CoreOutput::default();
-            assert!(core.request_state(state, initiator, &mut out), "{state:?}");
-            assert_eq!(machine_writes(&out), vec![Some(requested_state(state))]);
+            let sent = core.request_state(state, initiator, &mut out);
+            assert_eq!(sent, initiator != Initiator::Core, "{initiator:?} {state:?}");
+            // Under AppStart, and before the read, the same call writes.
+            for ghc in [Some(0), None] {
+                let mut core = connected(ghc);
+                let mut out = CoreOutput::default();
+                assert!(core.request_state(state, initiator, &mut out), "{state:?}");
+                assert_eq!(machine_writes(&out), vec![Some(requested_state(state))]);
+            }
         }
     }
 }
 
-/// The post-steam auto-purge (an app `HotWaterRinse`) is skipped unless the
-/// policy is `AppStart`: the machine would ignore it.
+/// The post-steam auto-purge (an app `HotWaterRinse`) is skipped on a
+/// group-head machine, where it would light Flush unasked; before the read it
+/// runs, as on an app-start machine.
 #[test]
-fn the_auto_purge_needs_app_start() {
-    for (ghc, purges) in [(Some(0), true), (Some(3), false), (None, false)] {
+fn the_auto_purge_skips_a_group_head_machine() {
+    for (ghc, purges) in [(Some(0), true), (Some(3), false), (None, true)] {
         let mut core = connected(ghc);
         core.set_start_settings(false, false, true);
         let _ = report(&mut core, STEAM, 5_000);
@@ -431,6 +423,28 @@ fn steam_water_flush_time_out_when_not_entered() {
         FLOW_NOT_ENTERED_MESSAGE,
         "Didn’t start · press it on the machine"
     );
+}
+
+/// On a group-head machine the request lit the button: the wait is the walk
+/// to it (60 s), and it ends quietly in `GroupHeadNotPressed`, with no
+/// `FlowNotEntered` (Espresso: `shot_start`'s own test).
+#[test]
+fn a_group_head_tap_waits_for_the_press_and_ends_quietly() {
+    assert_eq!(GROUP_HEAD_PRESS_WAIT, Duration::from_secs(60));
+    for (state, packet) in TIMED_FLOWS {
+        let mut core = connected(Some(3));
+        let _ = core.request_machine_state(state);
+        assert!(not_entered(&core.on_tick(6_000)).is_empty(), "{state:?}");
+        assert!(not_pressed(&core.on_tick(60_999)).is_empty(), "{state:?}");
+        let end = core.on_tick(61_000);
+        assert_eq!(not_pressed(&end), vec![state], "{state:?}");
+        assert!(not_entered(&end).is_empty(), "{state:?}");
+        // Pressed at 30 s: no end at all.
+        let mut core = connected(Some(3));
+        let _ = core.request_machine_state(state);
+        let _ = report(&mut core, packet, 31_000);
+        assert!(not_pressed(&core.on_tick(61_000)).is_empty(), "{state:?}");
+    }
 }
 
 /// Espresso keeps its own `StartEnd::NotEntered`: no `FlowNotEntered`.
@@ -624,8 +638,9 @@ fn a_dropped_ghc_read_is_asked_again_until_it_lands() {
         }
     }
     assert_eq!(sent, vec![10_001, 22_001, 46_001, 76_001, 106_001, 136_001]);
-    // Meanwhile nothing starts.
-    assert!(!start(&mut core, 140_500).accepted);
+    // Meanwhile a start goes out, as before the read on any app (#811).
+    assert!(start(&mut core, 140_500).accepted);
+    core.cancel_start(&mut CoreOutput::default());
     // A retry's reply lands: AppStart, no more reads, the start goes.
     let landed = read_ghc(&mut core, 0, 141_000);
     assert_eq!(policies(&landed), vec![StartPolicy::AppStart]);

@@ -13,14 +13,24 @@
 //!   `ghc_is_installed` is Data0 alone, an unsigned char
 //!   (`bluetooth.tcl:2898`, `de1_comms.tcl:372`), and Decenza reads `d[4]`
 //!   (`de1device.cpp:1224`), so `0x100` is 0 and starts from the app;
-//! - not read yet is [`StartPolicy::Unknown`], which fails closed: the app
-//!   draws the press prompt, as for `GroupHeadOnly`, until the read lands.
+//! - not read yet is [`StartPolicy::Unknown`], which behaves as `AppStart`,
+//!   as in de1app (`ghc_is_installed` defaults to 0, so `ghc_required()` is 0
+//!   until the word is read) and Decenza (`de1device.h`: `m_isHeadless =
+//!   true`, "Defaulting false would brick every start button until the GHC
+//!   MMR read returns — and forever if that read is ever slow or dropped";
+//!   restored on every disconnect) (#811).
 //!
-//! The core holds the policy (`CremaCore::start_policy` in `de1-app`) and
-//! refuses every app start unless it is `AppStart`; the shells draw
-//! [`press_prompt`] in the slot where Start was. Stop and Idle are never
-//! gated: the app may always stop a flow. Maintenance cycles keep their own
-//! "GHC fitted" rule ([`crate::cold_maintenance`]).
+//! The policy decides what the app shows, not what it sends (#808): a user's
+//! flow tap always sends its request, as de1app's `start_espresso`,
+//! `start_steam`, `start_water` and `start_flush` do on every machine
+//! (`de1plus/machine.tcl:800-816, 867-883, 1073-1097, 1140-1156`): the go-idle
+//! bounce, then the flow state, then the group-head message on a machine that
+//! needs it. The firmware enforces the press (UL compliance); the request
+//! lights the matching button. So under `GroupHeadOnly` the shells keep the
+//! buttons and draw [`press_prompt`] after a tap. Only what isn't a user's tap
+//! (the post-steam purge) waits for [`StartPolicy::app_may_start`].
+//! Maintenance cycles keep their own "GHC fitted" rule
+//! ([`crate::cold_maintenance`]).
 
 use de1_protocol::state::{MachineState, SubState};
 use serde::{Deserialize, Serialize};
@@ -32,19 +42,23 @@ use typeshare::typeshare;
 pub enum StartPolicy {
     /// The app may start flows.
     AppStart,
-    /// The machine starts flows only from its group head: the app shows the
-    /// press prompt and sends no start.
+    /// The machine starts flows only from its group head: an app request
+    /// lights the matching button, and the app shows the press prompt.
     GroupHeadOnly,
-    /// `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`.
+    /// `GhcInfo` hasn't been read yet. Behaves as `AppStart` (de1app,
+    /// Decenza).
     #[default]
     Unknown,
 }
 
 impl StartPolicy {
-    /// Whether an app start may be sent: only under [`StartPolicy::AppStart`].
+    /// Whether a flow the app starts by itself (not a user's tap: the
+    /// post-steam purge) starts on this machine: not under
+    /// [`StartPolicy::GroupHeadOnly`], where it would light a button nobody
+    /// asked for. `Unknown` behaves as `AppStart`.
     #[must_use]
     pub const fn app_may_start(self) -> bool {
-        matches!(self, Self::AppStart)
+        !matches!(self, Self::GroupHeadOnly)
     }
 }
 
@@ -146,15 +160,12 @@ pub const fn press_blocker(
     }
 }
 
-/// What the app shows in place of Start while `GhcInfo` hasn't been read
-/// ([`StartPolicy::Unknown`]): static, no button named.
-pub const CHECKING_MESSAGE: &str = "Checking the machine…";
-
-/// What the app shows in place of Start for `state` under `policy`, with the
-/// machine as it reports now — or `None` when the app may start it
-/// (`AppStart`) or it isn't an app-started flow. `Unknown` is
-/// [`CHECKING_MESSAGE`], static, with an empty `button`; `GroupHeadOnly` is
-/// "Press … on the group head", live when a press would work.
+/// What the app shows after a tap on `state`'s button under `policy`, with
+/// the machine as it reports now (the request went out and lit the button,
+/// #808): "Press … on the group head", live when a press would work. `None`
+/// when the machine takes the app's start (`AppStart`, or `Unknown`, which
+/// behaves as it) or `state` isn't an app-started flow. de1app shows its
+/// `ghc_message` page at the same point (`de1plus/machine.tcl:1044`).
 #[must_use]
 pub fn press_prompt(
     state: MachineState,
@@ -163,17 +174,8 @@ pub fn press_prompt(
     substate: Option<SubState>,
 ) -> Option<PressPrompt> {
     let button = group_head_button(state)?;
-    match policy {
-        StartPolicy::AppStart => return None,
-        StartPolicy::Unknown => {
-            return Some(PressPrompt {
-                button: String::new(),
-                message: CHECKING_MESSAGE.to_owned(),
-                live: false,
-                reason: None,
-            });
-        }
-        StartPolicy::GroupHeadOnly => {}
+    if policy != StartPolicy::GroupHeadOnly {
+        return None;
     }
     let reason = press_blocker(machine_state, substate);
     Some(PressPrompt {
@@ -248,7 +250,7 @@ mod tests {
             assert_eq!(start_policy(ghc), want, "{ghc:?}");
             assert_eq!(
                 start_policy(ghc).app_may_start(),
-                want == StartPolicy::AppStart
+                want != StartPolicy::GroupHeadOnly
             );
         }
         // Every value below 64 outside {0, 1, 2, 4} is group-head only.
@@ -258,9 +260,11 @@ mod tests {
         }
     }
 
+    /// #811: unread behaves as AppStart (de1app, Decenza); only a read that
+    /// says the GHC is required holds back what the app starts by itself.
     #[test]
-    fn unknown_fails_closed() {
-        assert!(!StartPolicy::Unknown.app_may_start());
+    fn unknown_behaves_as_app_start() {
+        assert!(StartPolicy::Unknown.app_may_start());
         assert!(!StartPolicy::GroupHeadOnly.app_may_start());
         assert_eq!(StartPolicy::default(), StartPolicy::Unknown);
     }
@@ -340,24 +344,15 @@ mod tests {
         }
     }
 
-    /// AppStart draws no prompt; Unknown says it is checking, static.
+    /// Only a group-head machine gets the prompt; AppStart and Unknown (which
+    /// behaves as it) draw none.
     #[test]
     fn the_prompt_follows_the_policy() {
         let idle = (Some(MachineState::Idle), Some(SubState::Ready));
         for state in [MachineState::Espresso, MachineState::Steam] {
-            assert_eq!(
-                press_prompt(state, StartPolicy::AppStart, idle.0, idle.1),
-                None
-            );
-            assert_eq!(
-                press_prompt(state, StartPolicy::Unknown, idle.0, idle.1),
-                Some(PressPrompt {
-                    button: String::new(),
-                    message: "Checking the machine…".to_owned(),
-                    live: false,
-                    reason: None,
-                })
-            );
+            for policy in [StartPolicy::AppStart, StartPolicy::Unknown] {
+                assert_eq!(press_prompt(state, policy, idle.0, idle.1), None);
+            }
             assert!(press_prompt(state, StartPolicy::GroupHeadOnly, idle.0, idle.1).is_some());
         }
         assert_eq!(

@@ -91,10 +91,6 @@ pub enum ButtonRefusal {
     FirmwareUpdate,
     /// Start: a maintenance cycle is running.
     Maintenance,
-    /// Start: the app's start policy isn't `AppStart` — the machine starts
-    /// shots only from its group head controller, or its `GhcInfo` hasn't
-    /// been read yet (#653).
-    GhcRequired,
     /// Start: no profile is selected.
     NoProfile,
     /// Start: the start itself was refused, for the Coffee button's reason.
@@ -132,9 +128,6 @@ impl ButtonRefusal {
             Self::UploadingProfile => "Can’t start shot · Uploading profile…".to_owned(),
             Self::FirmwareUpdate => "Not during a firmware update".to_owned(),
             Self::Maintenance => "Can’t start shot · a cleaning cycle is running".to_owned(),
-            Self::GhcRequired => {
-                de1_domain::press_message(MachineState::Espresso).unwrap_or_default()
-            }
             Self::NoProfile => "Can’t start shot · no profile selected".to_owned(),
             Self::Start { refusal } => refusal.message(),
             Self::NotInRecipe => "Next step does nothing here".to_owned(),
@@ -450,11 +443,6 @@ impl CremaCore {
         if self.profile_upload_in_progress() {
             return Err(ButtonRefusal::UploadingProfile);
         }
-        // The Coffee button's start policy (#653): fails closed before the
-        // GhcInfo read, like `start_shot`.
-        if !self.start_policy().app_may_start() {
-            return Err(ButtonRefusal::GhcRequired);
-        }
         let Some((profile, qc)) = self
             .profile_sync
             .desired_profile()
@@ -584,15 +572,10 @@ mod tests {
 
     use super::*;
     use crate::{Command, Source, WriteTarget};
-    use de1_domain::StartPolicy;
-    use de1_protocol::MmrRegister;
 
     const IDLE: [u8; 2] = [2, 0];
     const SLEEP: [u8; 2] = [0, 0];
 
-    fn ghc_packet(value: u32) -> [u8; de1_protocol::MMR_PACKET_LEN] {
-        crate::mmr_reply(MmrRegister::GhcInfo, value)
-    }
     const ESPRESSO: [u8; 2] = [4, 5];
     const STEAM: [u8; 2] = [5, 7];
     const DESCALE: [u8; 2] = [10, 0];
@@ -901,53 +884,25 @@ mod tests {
         assert!(out.state_requests().is_empty());
     }
 
+    /// #808: a press starts on a GHC-required machine and before the GhcInfo
+    /// read, as the Coffee button does: the request lights Espresso on the
+    /// group head, or starts the shot on a machine that takes the app's start.
     #[test]
-    fn start_refused_on_a_ghc_required_machine() {
-        let mut core = ready_to_start();
-        core.de1_ghc_info = Some(3);
-        let out = press(&mut core, 2, 3_000);
-        assert_eq!(
-            actions(&out),
-            refused(ButtonAction::StartStopShot, ButtonRefusal::GhcRequired)
-        );
-        assert_eq!(
-            message(&out).as_deref(),
-            Some("Press Espresso on the group head")
-        );
-        assert!(out.commands.is_empty(), "nothing is written: {out:?}");
-        assert!(!core.shot_starting());
-        // Fitted but not required (1, 2, 4) starts.
-        core.de1_ghc_info = Some(4);
-        assert_eq!(
-            actions(&press(&mut core, 2, 4_000)),
-            done(ButtonAction::StartStopShot)
-        );
+    fn a_press_starts_under_every_policy() {
+        for ghc in [Some(3), None, Some(4)] {
+            let mut core = ready_to_start();
+            core.de1_ghc_info = ghc;
+            assert_eq!(
+                actions(&press(&mut core, 2, 3_000)),
+                done(ButtonAction::StartStopShot),
+                "GhcInfo {ghc:?}"
+            );
+            assert!(core.shot_starting(), "GhcInfo {ghc:?}");
+        }
     }
 
-    /// #653: before the GhcInfo read the policy is `Unknown`, which fails
-    /// closed for a press as for the Coffee button (it used to start).
-    #[test]
-    fn start_refused_before_the_ghc_read() {
-        let mut core = ready_to_start();
-        core.de1_ghc_info = None;
-        let out = press(&mut core, 2, 3_000);
-        assert_eq!(
-            actions(&out),
-            refused(ButtonAction::StartStopShot, ButtonRefusal::GhcRequired)
-        );
-        assert!(out.commands.is_empty(), "nothing is written: {out:?}");
-        assert!(!core.shot_starting());
-        // The read lands (no GHC): the next press starts.
-        let _ = core.on_notification(Source::De1MmrRead, &ghc_packet(0), 3_500);
-        assert_eq!(
-            actions(&press(&mut core, 2, 4_000)),
-            done(ButtonAction::StartStopShot)
-        );
-        assert!(core.shot_starting());
-    }
-
-    /// #653: a press starts a shot exactly when the app's own Start would —
-    /// over every GhcInfo value in the policy table.
+    /// A press starts a shot exactly when the app's own Start would, over
+    /// every GhcInfo value in the policy table: always (#808).
     #[test]
     fn a_press_starts_only_what_the_coffee_button_could() {
         for ghc in [
@@ -985,11 +940,7 @@ mod tests {
                 started.output.state_requests(),
                 "GhcInfo {ghc:?}: the same writes"
             );
-            assert_eq!(
-                button_started,
-                by_button.start_policy() == StartPolicy::AppStart,
-                "GhcInfo {ghc:?}"
-            );
+            assert!(button_started, "GhcInfo {ghc:?}: every policy starts (#808)");
         }
     }
 

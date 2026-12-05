@@ -237,19 +237,14 @@
       "expected": null
     },
     {
-      "name": "Espresso before the GhcInfo read: checking, static",
+      "name": "Espresso before the GhcInfo read: no prompt, Unknown behaves as AppStart (#811)",
       "input": {
         "state": "Espresso",
         "policy": "Unknown",
         "machineState": "Idle",
         "substate": "Ready"
       },
-      "expected": {
-        "button": "",
-        "message": "Checking the machine…",
-        "live": false,
-        "reason": null
-      }
+      "expected": null
     }
   ]
 }

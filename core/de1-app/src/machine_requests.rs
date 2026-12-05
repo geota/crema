@@ -35,16 +35,18 @@
 //! rule); any other request is refused with
 //! [`Event::MachineRequestRefused`] and nothing is written.
 //!
-//! **Start policy** (#653). A flow start (espresso, steam, hot water, flush)
-//! goes out only when [`CremaCore::start_policy`] is
-//! [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart): a machine
-//! that starts flows only from its group head ignores it, and an unread
-//! `GhcInfo` fails closed. The user's request is refused with
-//! [`MachineRequestRefusal::PressOnGroupHead`]; the request gate drops any
-//! other (the post-steam purge, a start's flush). Idle and Sleep are never
-//! gated. An app steam, hot water or flush that went out but that the machine
-//! didn't report within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT) ends
-//! in [`Event::FlowNotEntered`].
+//! **Start policy** (#653, #808). A user's flow request (espresso, steam, hot
+//! water, flush) always goes out, whatever [`CremaCore::start_policy`] says,
+//! as de1app's `start_*` send theirs (`de1plus/machine.tcl`): on a machine
+//! that starts flows only from its group head it lights the matching button,
+//! and the firmware waits for the press (UL compliance). Only what the core
+//! starts by itself (the post-steam purge) waits for
+//! [`StartPolicy::app_may_start`](de1_domain::StartPolicy::app_may_start). An
+//! app steam, hot water or flush that went out but that the machine didn't
+//! report within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT) ends in
+//! [`Event::FlowNotEntered`]; on a group-head machine the wait is
+//! [`GROUP_HEAD_PRESS_WAIT`](crate::GROUP_HEAD_PRESS_WAIT) and ends quietly in
+//! [`Event::GroupHeadNotPressed`].
 //!
 //! **Request gate** (`.scratch/machine-control/DESIGN.md` §3.7). Every
 //! machine-state write, the user's and the core's, goes through
@@ -110,14 +112,6 @@ pub enum MachineRequestRefusal {
     },
     /// No machine state has been reported yet (fail closed).
     MachineStateUnknown,
-    /// A flow start (espresso, steam, hot water, flush) on a machine that
-    /// starts flows only from its group head, or whose `GhcInfo` hasn't been
-    /// read yet ([`de1_domain::start_policy`]). The user presses the group
-    /// head's button instead ([`de1_domain::press_prompt`]).
-    PressOnGroupHead {
-        /// The policy that refused it: never `AppStart`.
-        policy: de1_domain::StartPolicy,
-    },
 }
 
 /// The guard's bookkeeping.
@@ -286,22 +280,6 @@ impl CremaCore {
         self.emit_wake(out);
     }
 
-    /// The start policy's gate for the user's request: `Some` (the refusal)
-    /// when `state` is a flow start and the policy isn't `AppStart`. A
-    /// read-only mirror refuses nothing here (it sends nothing anyway).
-    pub(crate) fn refuse_by_start_policy(&self, state: MachineState) -> Option<CoreOutput> {
-        let policy = self.start_policy();
-        if self.read_only || !is_flow_state(state) || policy.app_may_start() {
-            return None;
-        }
-        let mut out = CoreOutput::default();
-        out.events.push(Event::MachineRequestRefused {
-            state,
-            reason: MachineRequestRefusal::PressOnGroupHead { policy },
-        });
-        Some(out)
-    }
-
     /// The Run-now gate: `Some` (the refusal) when `state` is a maintenance
     /// cycle and the machine is not in Idle or Sleep.
     pub(crate) fn refuse_run_now(&self, state: MachineState) -> Option<CoreOutput> {
@@ -397,8 +375,10 @@ impl CremaCore {
     /// sent.
     ///
     /// - A mirror sends nothing, whoever asked.
-    /// - A flow state only under [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart),
-    ///   whoever asked (#653).
+    /// - A flow state the core starts by itself (the post-steam purge) only
+    ///   where the app's starts work
+    ///   ([`StartPolicy::app_may_start`](de1_domain::StartPolicy::app_may_start));
+    ///   the user's and a start's go out under every policy (#808).
     /// - Idle with a flow session open is [`Command::Stop`]; with none, a
     ///   plain write.
     /// - Sleep with a session open only from the user (the power button).
@@ -417,12 +397,13 @@ impl CremaCore {
         if self.read_only {
             return false;
         }
-        // The app never sends a start the machine would ignore (#653); a
-        // start refused here is over.
-        if is_flow_state(state) && !self.start_policy().app_may_start() {
-            if initiator == Initiator::Start {
-                self.cancel_start(out);
-            }
+        // What the core starts by itself waits for a machine that takes the
+        // app's starts: on a group-head machine it would light a button
+        // nobody asked for (#808).
+        if is_flow_state(state)
+            && initiator == Initiator::Core
+            && !self.start_policy().app_may_start()
+        {
             return false;
         }
         let current = self.last_state.map(|info| info.state);
@@ -438,6 +419,13 @@ impl CremaCore {
         if is_run_now_state(state) && !maintenance_request_allowed(current) {
             return false;
         }
+        // A flow goes out as de1app's `start_espresso`, `start_steam`,
+        // `start_water` and `start_flush` send it on every machine, a
+        // group-head one included (`de1plus/machine.tcl:800-816, 867-883,
+        // 1073-1097, 1140-1156`): the go-idle bounce unless the machine is
+        // known Idle, then the flow state (#808). From Sleep the bounce wakes
+        // it (#811); on a group-head machine the flow state lights the
+        // matching button, and the firmware waits for the press.
         if is_flow_state(state) && current != Some(MachineState::Idle) {
             if let Some(running) = current.filter(|s| s.is_flow_state())
                 && !self.may_bounce(running, initiator)
