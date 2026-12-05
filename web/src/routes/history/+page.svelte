@@ -34,6 +34,7 @@
 	import PhoneSortPill from '#lib/shell/PhoneSortPill.svelte';
 	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
+	import FunnelSimpleIcon from 'phosphor-svelte/lib/FunnelSimpleIcon';
 	import FileCodeIcon from 'phosphor-svelte/lib/FileCodeIcon';
 	import FileTextIcon from 'phosphor-svelte/lib/FileTextIcon';
 	/**
@@ -118,7 +119,9 @@
 	import { appendSyncLog, readSyncConfig } from '#lib/visualizer/index.js';
 	import { uploadPending } from '#lib/history/store.svelte.js';
 	import { p3RowsOf } from '#lib/history/p3-rows.js';
-	import { getHistoryReads, liveRows } from '#lib/history/reads.svelte.js';
+	import { getHistoryReads, liveRows, rowsListed } from '#lib/history/reads.svelte.js';
+	import { shotHistoryJsonl } from '#lib/history/crema-jsonl.js';
+	import type { HistoryQuery } from '#lib/history-db/window.svelte.js';
 	import { canDeleteRemote, canPushShots as canPushShotsNow } from '#lib/visualizer/sync-config.js';
 	import { markShotEdit, type ShotEdit } from '#lib/visualizer/pending-edits.js';
 	import { readQueue } from '#lib/services/queue-store.js';
@@ -200,6 +203,34 @@
 	 *   captures. Shots without raw bytes (imports, pre-recorder)
 	 *   are skipped with a count logged.
 	 */
+	/**
+	 * History's main export (#625), as Android's: the Crema `crema/v1` file
+	 * (`shotHistoryJsonl`, the one Settings › Sharing writes and both shells
+	 * import), of every shot or of the ones the current filter lists.
+	 */
+	async function exportCrema(scope: 'all' | 'filter'): Promise<void> {
+		if (shots.length === 0 || exporting) return;
+		exporting = true;
+		try {
+			const query =
+				scope === 'all'
+					? liveRows()
+					: rowsListed(JSON.parse(indexQueryKey) as HistoryQuery, () => model.filtered);
+			const ids = (await historyReads.answer(query)).map((s) => s.id);
+			const whole = [];
+			for (let i = 0; i < ids.length; i += 25) whole.push(...(await store.loadMany(ids.slice(i, i + 25))));
+			const blob = new Blob([shotHistoryJsonl(whole, Date.now(), __APP_VERSION__)], {
+				type: 'application/x-ndjson'
+			});
+			downloadBlob(`crema-history-${filenameStamp()}.crema.jsonl`, blob);
+		} catch (err) {
+			console.error('History export failed', err);
+			toast.error(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			exporting = false;
+		}
+	}
+
 	async function exportAllCommunity(): Promise<void> {
 		if (shots.length === 0 || exporting) return;
 		exporting = true;
@@ -1497,10 +1528,24 @@
 
 	const exportItems = $derived<OverflowItem[]>([
 		{
+			id: 'crema-all',
+			icon: DownloadSimpleIcon,
+			label: 'All shots (.crema.jsonl)',
+			sub: 'Every shot, in Crema’s format. Web and Android import it.',
+			onclick: () => void exportCrema('all')
+		},
+		{
+			id: 'crema-filter',
+			icon: FunnelSimpleIcon,
+			label: 'Current filter (.crema.jsonl)',
+			sub: 'Only the shots the list shows now, in Crema’s format.',
+			onclick: () => void exportCrema('filter')
+		},
+		{
 			id: 'community',
 			icon: FileTextIcon,
 			label: 'Community v2 (.jsonl)',
-			sub: 'One JSON per shot, portable across reaprime / Visualizer / de1app.',
+			sub: 'Every shot, one JSON per line, portable across reaprime / Visualizer / de1app.',
 			onclick: () => void exportAllCommunity()
 		},
 		{
@@ -1668,16 +1713,28 @@
 			<SplitButton
 				icon="ph ph-download-simple"
 				label={exporting ? 'Exporting…' : 'Export'}
-				title="Download every shot as one .jsonl file — community-v2 JSON, one shot per line"
+				title="Download every shot as one Crema .crema.jsonl file, the format web and Android import"
 				disabled={shots.length === 0 || exporting}
-				onPrimary={() => void exportAllCommunity()}
+				onPrimary={() => void exportCrema('all')}
 				caretAriaLabel="Choose export format"
 				menuHead="Export as"
 				items={[
 					{
+						icon: 'ph-duotone ph-download-simple',
+						title: 'All shots (.crema.jsonl)',
+						sub: 'Every shot, in Crema’s format. Web and Android import it.',
+						onclick: () => void exportCrema('all')
+					},
+					{
+						icon: 'ph-duotone ph-funnel',
+						title: 'Current filter (.crema.jsonl)',
+						sub: 'Only the shots the list shows now, in Crema’s format.',
+						onclick: () => void exportCrema('filter')
+					},
+					{
 						icon: 'ph-duotone ph-file-text',
 						title: 'Community v2 (.jsonl)',
-						sub: 'One JSON per shot, one shot per line. Portable across reaprime / Visualizer / de1app.',
+						sub: 'Every shot, one JSON per line. Portable across reaprime / Visualizer / de1app.',
 						onclick: () => void exportAllCommunity()
 					},
 					{
