@@ -63,6 +63,14 @@ fun rankBeansForPicker(
     core: (String, String, String) -> String = { b, r, q -> coreBeanPicker(b, r, q) },
 ): List<Bean> = beanPickerRows(beans, emptyList(), activeId, includeArchived = true, search = "", core).beans
 
+/**
+ * The Quick Controls favourites strip (#647): favourite bags that are live
+ * (not archived, not deleted), in library order, as web's strip shows them.
+ * An archived bag is never offered for a tap that would make it active.
+ */
+fun stripBeans(beans: List<Bean>): List<Bean> =
+    beans.filter { it.favourite == true && it.archivedAt == null && it.deletedAt == null }
+
 /** A picker row's second line: what tells two similar bags apart. */
 fun beanPickerMeta(bean: Bean): String = listOfNotNull(
     "Archived".takeIf { bean.archivedAt != null },
