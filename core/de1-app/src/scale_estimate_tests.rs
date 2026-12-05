@@ -258,11 +258,13 @@ fn scheduled(on: impl Fn(u64) -> bool, lose_at: f32) -> impl FnMut(u64, f32) -> 
     }
 }
 
-/// REVIEW-414 M1: a scale that reports every second, each reading a return,
-/// still opens the gate, so when it's lost after the gate the estimate stops
-/// the shot near target, not the 114 ml backstop.
+/// DECISIONS X13: a scale that reports every second is too slow to stop on
+/// weight, so it never opens the gate. Lost later, there is no trusted
+/// weight to estimate from, and the shot ends on the backstop: late on
+/// purpose, never early. It used to open the gate on bands stretched for it
+/// (REVIEW-414 M1).
 #[test]
-fn a_1_hz_scale_lost_after_the_gate_stops_on_estimate() {
+fn a_1_hz_scale_never_opens_the_gate_and_ends_late() {
     let mut core = espresso(36.0);
     let mut pour = Pour::from(100, 10.0);
     let stop = run(
@@ -271,7 +273,10 @@ fn a_1_hz_scale_lost_after_the_gate_stops_on_estimate() {
         90_000,
         scheduled(|t| t % 1_000 == 0, 25.0),
     );
-    near_target(stop, StopReason::EstimatedWeight);
+    let (reason, cup) = stop.expect("a stop");
+    assert_ne!(reason, StopReason::Weight, "a true {cup} g");
+    assert_ne!(reason, StopReason::EstimatedWeight, "a true {cup} g");
+    assert!(cup > 36.0, "not early: a true {cup} g");
 }
 
 /// REVIEW-414 M1: the same for a scale flapping on 1 s and off 1 s, the
@@ -289,22 +294,41 @@ fn a_flapping_scale_lost_after_the_gate_stops_on_estimate() {
     near_target(stop, StopReason::EstimatedWeight);
 }
 
-/// REVIEW-414 S1: an honest scale that reports every second steps 2.5 g a
-/// reading, a pour's step, so the weight leg keeps its flow history and its
-/// lead: it stops by weight under 37 g, not 2.5 g over.
+/// DECISIONS X13: a scale that reports every second is too slow to stop on
+/// weight. It's refused, the weight row says so, and the shot ends late on
+/// purpose (the backstop), never early. It used to keep its lead through
+/// bands stretched for it (REVIEW-414 S1).
 #[test]
-fn a_1_hz_scale_keeps_its_lead() {
-    let mut core = espresso(36.0);
-    let mut pour = Pour::from(100, 10.0);
+fn a_1_hz_scale_is_refused_and_never_stops_early() {
+    // Reporting every second since well before the shot, as a connected
+    // scale does: its pace is known when the shot starts.
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_auto_tare(false);
+    core.set_test_profile_yield(Some(36.0));
+    for k in 0..8u64 {
+        core.on_notification(Source::ScaleWeight, &bookoo(0.0), k * 1_000);
+    }
+    core.on_notification(Source::De1State, &[2, 0], 7_100);
+    core.on_notification(Source::De1State, &[4, 5], 7_200);
+    let mut pour = Pour::from(7_200, 10.0);
     let stop = run(
         &mut core,
         &mut pour,
-        90_000,
-        scheduled(|t| t % 1_000 == 800, f32::INFINITY),
+        97_000,
+        scheduled(|t| t % 1_000 == 0, f32::INFINITY),
+    );
+    assert_eq!(
+        core.weight_blocked_note(),
+        Some(de1_domain::session::Blocked::ScaleTooSlow.note())
     );
     let (reason, cup) = stop.expect("a stop");
-    assert_eq!(reason, StopReason::Weight, "stopped at a true {cup} g");
-    assert!((33.0..37.0).contains(&cup), "stopped at a true {cup} g");
+    assert_ne!(
+        reason,
+        StopReason::Weight,
+        "never by weight: a true {cup} g"
+    );
+    assert!(cup > 36.0, "not early: a true {cup} g");
 }
 
 /// #412, under the band: a scale that read 0 g while the cup filled, then went
