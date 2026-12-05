@@ -505,7 +505,7 @@ class MainActivity : ComponentActivity() {
                         onDismiss = { viewModel.answerDisconnect(false) },
                     )
                 }
-                // Forget asks first (#618), in the core's words, as web does.
+                // Forget asks first (#618), in the core's words on both shells.
                 ui.forgetConfirm?.let { kind ->
                     val text = remember(kind) { forgetDeviceText(kind) }
                     CremaConfirmDialog(

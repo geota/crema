@@ -3335,7 +3335,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Auto-connect (per device) ─────────────────────────────────────────────
 
-    /** "Forget" the remembered DE1: asks first (#618), as web does. */
+    /** "Forget" the remembered DE1: asks first (#618), on both shells. */
     fun forgetDe1() = _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.De1) }
 
     /** "Forget" the remembered scale: asks first (#618). */
