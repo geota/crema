@@ -3430,6 +3430,18 @@ export type Event =
 	message: string;
 }}
 	/**
+	 * On a machine that starts flows only from its group head, the app's
+	 * steam, hot water or flush request lit the button and nobody pressed it
+	 * within [`GROUP_HEAD_PRESS_WAIT`](crate::GROUP_HEAD_PRESS_WAIT) (#808).
+	 * A shell takes its press prompt down; nothing failed, so no Try again.
+	 * Espresso reports this as
+	 * [`StartEnd::NotPressed`](crate::StartEnd::NotPressed).
+	 */
+	| { type: "GroupHeadNotPressed", content: {
+	/** The flow that was requested. */
+	state: MachineState;
+}}
+	/**
 	 * Whether the app may start a flow changed: the DE1's `GhcInfo` read
 	 * landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
 	 * The shells draw the press prompt in place of Start unless it is
@@ -6576,11 +6588,14 @@ export enum StartPolicy {
 	/** The app may start flows. */
 	AppStart = "AppStart",
 	/**
-	 * The machine starts flows only from its group head: the app shows the
-	 * press prompt and sends no start.
+	 * The machine starts flows only from its group head: an app request
+	 * lights the matching button, and the app shows the press prompt.
 	 */
 	GroupHeadOnly = "GroupHeadOnly",
-	/** `GhcInfo` hasn't been read yet. Fails closed, like `GroupHeadOnly`. */
+	/**
+	 * `GhcInfo` hasn't been read yet. Behaves as `AppStart` (de1app,
+	 * Decenza).
+	 */
 	Unknown = "Unknown",
 }
 
@@ -8966,15 +8981,7 @@ export type StartRefusal =
 	/** A firmware flash holds the link. */
 	| { kind: "FirmwareLocked", details?: undefined }
 	/** The machine has not reported its state (not connected yet). */
-	| { kind: "NotConnected", details?: undefined }
-	/**
-	 * The machine starts shots only from its group head, or its `GhcInfo`
-	 * hasn't been read yet (#653): the user presses Espresso there.
-	 */
-	| { kind: "PressOnGroupHead", details: {
-	/** The policy that refused it: never `AppStart`. */
-	policy: StartPolicy;
-}};
+	| { kind: "NotConnected", details?: undefined };
 
 /**
  * What [`CremaCore::start_shot`] returns: whether the start was accepted, why
@@ -9499,12 +9506,6 @@ export type ButtonRefusal =
 	| { kind: "FirmwareUpdate", details?: undefined }
 	/** Start: a maintenance cycle is running. */
 	| { kind: "Maintenance", details?: undefined }
-	/**
-	 * Start: the app's start policy isn't `AppStart` — the machine starts
-	 * shots only from its group head controller, or its `GhcInfo` hasn't
-	 * been read yet (#653).
-	 */
-	| { kind: "GhcRequired", details?: undefined }
 	/** Start: no profile is selected. */
 	| { kind: "NoProfile", details?: undefined }
 	/** Start: the start itself was refused, for the Coffee button's reason. */
@@ -9983,17 +9984,7 @@ export type MachineRequestRefusal =
 	state: MachineState;
 }}
 	/** No machine state has been reported yet (fail closed). */
-	| { kind: "MachineStateUnknown", details?: undefined }
-	/**
-	 * A flow start (espresso, steam, hot water, flush) on a machine that
-	 * starts flows only from its group head, or whose `GhcInfo` hasn't been
-	 * read yet ([`de1_domain::start_policy`]). The user presses the group
-	 * head's button instead ([`de1_domain::press_prompt`]).
-	 */
-	| { kind: "PressOnGroupHead", details: {
-	/** The policy that refused it: never `AppStart`. */
-	policy: StartPolicy;
-}};
+	| { kind: "MachineStateUnknown", details?: undefined };
 
 /** An edit to the maintenance state that both shells make the same way. */
 export type MaintenanceAction = 
@@ -10719,6 +10710,11 @@ export type StartEnd =
 	| { kind: "FlushNotEntered", details?: undefined }
 	/** The machine did not report Espresso within [`ESPRESSO_ENTRY_TIMEOUT`]. */
 	| { kind: "NotEntered", details?: undefined }
+	/**
+	 * A group-head machine's Espresso button was lit and not pressed within
+	 * [`GROUP_HEAD_PRESS_WAIT`] (#808): the prompt ends, quietly.
+	 */
+	| { kind: "NotPressed", details?: undefined }
 	/** A user's request, a link drop or a reset cancelled it. */
 	| { kind: "Cancelled", details?: undefined }
 	/** The shot was started at the group head first. */

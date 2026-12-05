@@ -426,13 +426,20 @@ export interface UiSnapshot {
 	 */
 	readonly shotStarting: boolean;
 	/**
-	 * Whether the app may start a flow on this DE1 (#653), as the core
-	 * reports it (`StartPolicyChanged`, on each GhcInfo read and on a reset).
-	 * Anything but `AppStart` — `Unknown` before the read included — draws
-	 * "Press … on the group head" where Start was; the core refuses the start
-	 * anyway.
+	 * Whether this DE1 starts flows only from its group head (#653), as the
+	 * core reports it (`StartPolicyChanged`, on each GhcInfo read and on a
+	 * reset). It changes only what Brew shows (#808): every tap sends its
+	 * request, which on a `GroupHeadOnly` machine lights the matching button.
+	 * `Unknown`, before the read, behaves as `AppStart` (#811).
 	 */
 	readonly startPolicy: StartPolicy;
+	/**
+	 * The flow whose group-head button the user's last tap lit, on a
+	 * `GroupHeadOnly` machine (#808): Brew shows "Press … on the group head"
+	 * for it until the flow begins, the core says it wasn't pressed
+	 * (`GroupHeadNotPressed`, or a start's `NotPressed`), or the user cancels.
+	 */
+	readonly groupHeadArmed: MachineState | null;
 
 	// ---- DE1 diagnostics — READ side of doc 11 (R1, R3, R5) --------------
 	//
@@ -774,6 +781,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	profileUploadProgress: null,
 	shotStarting: false,
 	startPolicy: StartPolicy.Unknown,
+	groupHeadArmed: null,
 	de1MachineInfo: {},
 	de1Calibration: EMPTY_DE1_CALIBRATION,
 	de1ShotSettings: null,
@@ -965,6 +973,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				...(espressoEntering ? { shotInProgress: true } : null),
 				...(enteringRest ? { idleSince: performance.now() } : null),
 				...(resting ? null : { idleSince: null }),
+				// The lit button was pressed, or the machine moved on (#808).
+				...(stateName === 'Idle' ? null : { groupHeadArmed: null }),
 				eventLog: appendLog(snapshot.eventLog, `MachineState -> ${machineState}`)
 			};
 		}
@@ -1752,11 +1762,27 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// F16: the core's shot start — the app patches `shotStarting` and
 		// tells the user; the log keeps the notices.
 		case 'ShotStartProgress':
-		case 'ShotStartEnded':
 			return snapshot;
-		// #653: whether the app may start a flow — the Brew prompt reads it.
+		// A start that ended, pressed or not, takes Espresso's prompt down.
+		case 'ShotStartEnded':
+			return snapshot.groupHeadArmed === 'Espresso'
+				? { ...snapshot, groupHeadArmed: null }
+				: snapshot;
+		// #653: whether the DE1 starts flows only from its group head.
 		case 'StartPolicyChanged':
-			return { ...snapshot, startPolicy: event.content.policy };
+			return {
+				...snapshot,
+				startPolicy: event.content.policy,
+				...(event.content.policy === StartPolicy.GroupHeadOnly ? null : { groupHeadArmed: null })
+			};
+		// #808: the lit button wasn't pressed in time: the prompt ends,
+		// quietly (nothing failed).
+		case 'GroupHeadNotPressed':
+			return {
+				...snapshot,
+				groupHeadArmed: null,
+				eventLog: appendLog(snapshot.eventLog, `${event.content.state}: not pressed on the group head`)
+			};
 		// #653: the app's steam / water / flush never began — the app tells
 		// the user (with Try again); the log keeps it.
 		case 'FlowNotEntered':

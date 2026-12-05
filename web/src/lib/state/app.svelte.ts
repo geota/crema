@@ -26,7 +26,13 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import { FollowStatus, MachineState, MmrRegister, WriteTarget } from '#lib/core/crema-core.js';
+import {
+	FollowStatus,
+	MachineState,
+	MmrRegister,
+	StartPolicy,
+	WriteTarget
+} from '#lib/core/crema-core.js';
 import type {
 	BrewDefaults,
 	BrewRecipe,
@@ -2949,6 +2955,8 @@ export class CremaApp {
 		}
 		await this.pushStartSettings();
 		const result = await this.core.startShot(profile, performance.now());
+		// #808: on a group-head machine the start lights Espresso there.
+		if (result.accepted) this.#armGroupHead(MachineState.Espresso);
 		const ended = result.accepted
 			? new Promise<void>((resolve, reject) => {
 					this.#startWaiter = { resolve, reject };
@@ -2968,11 +2976,6 @@ export class CremaApp {
 				case 'ScaleRequired':
 					toast.action('Connect the scale to start the shot', 'Connect', () => void this.connectScale());
 					throw new ScaleRequiredError();
-				case 'PressOnGroupHead':
-					// #653: Brew draws the prompt instead of Start; a tap that
-					// raced the policy hears the same words.
-					toast.info(message);
-					return;
 				default:
 					throw new ProfileSyncFailedError(message);
 			}
@@ -2994,6 +2997,12 @@ export class CremaApp {
 		() => performance.now(),
 		(now) => void this.core.onTick(now).then((out) => this.applyCoreOutput(out))
 	);
+
+	/** #808: the flow whose group-head button a tap lit, for Brew's prompt. */
+	#armGroupHead(state: MachineState): void {
+		const groupHead = this.state.current.startPolicy === StartPolicy.GroupHeadOnly;
+		this.state.patch({ groupHeadArmed: groupHead && isAppStartedFlow(state) ? state : null });
+	}
 
 	/** The pending {@link startShot}, settled by the core's `ShotStartEnded`. */
 	#startWaiter: { resolve: () => void; reject: (e: Error) => void } | null = null;
@@ -3025,6 +3034,11 @@ export class CremaApp {
 				break;
 			case 'StoodDown':
 				this.state.log('Shot started on the machine — app start dropped.');
+				break;
+			case 'NotPressed':
+				// #808: Espresso was lit on the group head and nobody pressed
+				// it: the prompt ends, quietly.
+				this.state.log('Espresso was not pressed on the group head within 60 s.');
 				break;
 			case 'Cancelled':
 				this.state.log('Shot start cancelled.');
@@ -3110,6 +3124,9 @@ export class CremaApp {
 
 	async requestMachineState(state: MachineState): Promise<void> {
 		this.#machineRequests += 1;
+		// #808: on a group-head machine a flow tap lights the button, and Brew
+		// shows the press prompt for it; any other request takes it down.
+		this.#armGroupHead(state);
 		// A user's request (a control, the power button, a maintenance run)
 		// cancels a pending shot start in the core (05 F2, F16): a Stop, or
 		// another mode, during the sync or the pre-flush never ends in

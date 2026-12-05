@@ -1,9 +1,10 @@
 /**
- * The start policy on Brew (#653): on a DE1 that starts flows only from its
- * group head, or before its GhcInfo is read, Coffee and the Steam / Water /
- * Flush chips draw the core's "Press … on the group head" prompt and a tap
- * sends nothing; on one that takes app starts they send as before. The
- * policy reaches the snapshot from the core's own read, end to end.
+ * The start policy on Brew (#653, #808, #811): every tap sends, as de1app's
+ * do. On a DE1 that starts flows only from its group head the buttons read
+ * Ready, and the button whose group-head light a tap lit draws the core's
+ * "Press … on the group head" prompt; a tap on it cancels. Before the
+ * GhcInfo read Brew is as on any machine. The policy reaches the snapshot
+ * from the core's own read, end to end.
  */
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,7 +17,7 @@ import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 import BrewDashboard from './BrewDashboard.svelte';
 
-describe('Brew under the start policy (#653)', () => {
+describe('Brew under the start policy (#653, #808, #811)', () => {
 	let component: ReturnType<typeof mount> | null = null;
 
 	beforeEach(async () => {
@@ -81,46 +82,72 @@ describe('Brew under the start policy (#653)', () => {
 		expect(await policyFor(0)).toBe(StartPolicy.AppStart);
 	});
 
-	it('GhcInfo 3: Brew shows the prompt and tapping sends nothing', async () => {
+	it('GhcInfo 3: the buttons read Ready and every tap sends', async () => {
 		const startPolicy = await policyFor(3);
 		const { target, requestMachineState, startShot } = await render({ startPolicy });
-		const prompt = target.querySelector<HTMLElement>('[data-testid="press-prompt"]');
-		expect(prompt).not.toBeNull();
-		expect(prompt!.textContent).toContain('Press Espresso on the group head');
-		expect(prompt!.querySelector('strong')?.textContent).toBe('Espresso');
-		expect(prompt!.classList.contains('is-live')).toBe(true);
-		expect(target.querySelector('button.crema-bigbtn')).toBeNull();
-		prompt!.click();
+		expect(target.querySelector('[data-testid="press-prompt"]')).toBeNull();
+		const coffee = target.querySelector<HTMLButtonElement>('button.crema-bigbtn')!;
+		expect(coffee.textContent).toContain('Ready');
+		expect(coffee.disabled).toBe(false);
+		coffee.click();
+		await vi.waitFor(() => expect(startShot).toHaveBeenCalledOnce());
 		expect(chips(target).map((c) => c.getAttribute('aria-label'))).toEqual([
-			'Press Steam on the group head',
-			'Press Water on the group head',
-			'Press Flush on the group head'
+			'Ready Steam',
+			'Ready Hot water',
+			'Ready Flush'
 		]);
-		for (const c of chips(target)) {
-			expect(c.classList.contains('is-prompt')).toBe(true);
-			c.click();
-		}
-		await tick();
-		expect(startShot).not.toHaveBeenCalled();
-		expect(requestMachineState).not.toHaveBeenCalled();
+		for (const c of chips(target)) c.click();
+		expect(requestMachineState.mock.calls.map((c) => c[0])).toEqual([
+			MachineState.Steam,
+			MachineState.HotWater,
+			MachineState.HotWaterRinse
+		]);
 	});
 
-	it('GhcInfo unread: Brew says it is checking the machine, static, and tapping sends nothing', async () => {
+	it('GhcInfo 3: a lit button shows the prompt, and a tap on it cancels', async () => {
+		const { target, requestMachineState, stopShot } = await render({
+			startPolicy: StartPolicy.GroupHeadOnly,
+			groupHeadArmed: MachineState.Espresso,
+			shotStarting: true
+		});
+		const prompt = target.querySelector<HTMLButtonElement>('[data-testid="press-prompt"]')!;
+		expect(prompt.textContent).toContain('Press Espresso on the group head');
+		expect(prompt.querySelector('strong')?.textContent).toBe('Espresso');
+		expect(prompt.classList.contains('is-live')).toBe(true);
+		prompt.click();
+		await vi.waitFor(() => expect(stopShot).toHaveBeenCalledOnce());
+		unmount(component!);
+		component = null;
+
+		const steam = await render({ startPolicy: StartPolicy.GroupHeadOnly, groupHeadArmed: MachineState.Steam });
+		const [chip, water] = chips(steam.target);
+		expect(chip.getAttribute('aria-label')).toBe('Press Steam on the group head. Tap to cancel.');
+		expect(chip.classList.contains('is-prompt')).toBe(true);
+		expect(water.classList.contains('is-prompt')).toBe(false);
+		chip.click();
+		expect(steam.requestMachineState).toHaveBeenCalledWith(MachineState.Idle);
+	});
+
+	it('GhcInfo unread: Brew is as on any machine, and the buttons send (#811)', async () => {
 		const { target, requestMachineState, startShot } = await render({ startPolicy: StartPolicy.Unknown });
-		const prompt = target.querySelector<HTMLElement>('[data-testid="press-prompt"]');
-		expect(prompt!.textContent?.trim()).toBe('Checking the machine…');
-		expect(prompt!.querySelector('strong')).toBeNull();
-		expect(prompt!.classList.contains('is-live')).toBe(false);
-		expect(target.querySelector('button.crema-bigbtn')).toBeNull();
-		prompt!.click();
-		for (const c of chips(target)) {
-			expect(c.getAttribute('aria-label')).toBe('Checking the machine…');
-			expect(c.classList.contains('is-live')).toBe(false);
-			c.click();
+		expect(target.querySelector('[data-testid="press-prompt"]')).toBeNull();
+		expect(target.textContent).not.toContain('Checking the machine');
+		const coffee = target.querySelector<HTMLButtonElement>('button.crema-bigbtn')!;
+		expect(coffee.textContent).toContain('Coffee');
+		coffee.click();
+		await vi.waitFor(() => expect(startShot).toHaveBeenCalledOnce());
+		for (const c of chips(target)) c.click();
+		expect(requestMachineState).toHaveBeenCalledTimes(3);
+	});
+
+	it('the buttons are greyed only while the DE1 is disconnected', async () => {
+		for (const startPolicy of [StartPolicy.Unknown, StartPolicy.GroupHeadOnly, StartPolicy.AppStart]) {
+			const { target } = await render({ startPolicy, de1State: 'idle' });
+			expect(target.querySelector<HTMLButtonElement>('button.crema-bigbtn')!.disabled).toBe(true);
+			expect(chips(target).every((c) => c.disabled)).toBe(true);
+			unmount(component!);
+			component = null;
 		}
-		await tick();
-		expect(startShot).not.toHaveBeenCalled();
-		expect(requestMachineState).not.toHaveBeenCalled();
 	});
 
 	it('GhcInfo 0: Coffee starts and the chips send', async () => {
@@ -140,6 +167,8 @@ describe('Brew under the start policy (#653)', () => {
 	it('the prompt is static and says why while the machine heats or sleeps', async () => {
 		const heating = await render({
 			startPolicy: StartPolicy.GroupHeadOnly,
+			groupHeadArmed: MachineState.Espresso,
+			shotStarting: true,
 			machineSubstate: SubState.Heating
 		});
 		const prompt = heating.target.querySelector<HTMLElement>('[data-testid="press-prompt"]')!;
@@ -150,6 +179,8 @@ describe('Brew under the start policy (#653)', () => {
 
 		const asleep = await render({
 			startPolicy: StartPolicy.GroupHeadOnly,
+			groupHeadArmed: MachineState.Espresso,
+			shotStarting: true,
 			machineStateName: MachineState.Sleep
 		});
 		const sleeping = asleep.target.querySelector<HTMLElement>('[data-testid="press-prompt"]')!;

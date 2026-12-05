@@ -16,6 +16,8 @@ const IDLE = 2;
 const STEAM = 5;
 const STOP = 2;
 const ESPRESSO = 4;
+/** The De1State byte for Steam. */
+const STEAM_STATE = 5;
 
 function modelReply(): Uint8Array {
 	const packet = new Uint8Array(20);
@@ -158,17 +160,43 @@ describe('the user hears about a held, dropped or refused request (F16a validati
 	});
 });
 
-describe('the start policy on web (#653)', () => {
-	it('a GHC-required machine refuses a steam request with the press prompt, writing nothing', async () => {
+describe('the start policy on web (#653, #808, #811)', () => {
+	it('a GHC-required machine gets the steam request, and Brew shows the prompt until 60 s pass', async () => {
 		const error = vi.spyOn(toast, 'error');
+		const action = vi.spyOn(toast, 'action');
 		const { app, core, internals, requests } = await setup();
 		internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(3), performance.now()));
 		expect(app.state.current.startPolicy).toBe('GroupHeadOnly');
 		requests.length = 0;
 		await app.requestMachineState('Steam' as never);
+		expect(requests, 'the request lights Steam on the group head').toEqual([STEAM]);
+		expect(app.state.current.groupHeadArmed).toBe('Steam');
+		// No 5 s "didn't start": the walk to the machine takes longer.
 		await vi.advanceTimersByTimeAsync(10_000);
-		expect(requests).toEqual([]);
-		expect(error).toHaveBeenCalledWith('Press Steam on the group head');
+		expect(action).not.toHaveBeenCalled();
+		expect(app.state.current.groupHeadArmed).toBe('Steam');
+		// Unpressed for 60 s: the prompt ends, quietly.
+		await vi.advanceTimersByTimeAsync(51_000);
+		expect(app.state.current.groupHeadArmed).toBeNull();
+		expect(action).not.toHaveBeenCalled();
+		expect(error).not.toHaveBeenCalled();
+	});
+
+	it('a cancel, or the flow beginning, takes the prompt down', async () => {
+		const { app, core, internals, requests } = await setup();
+		internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(3), performance.now()));
+		await app.requestMachineState('HotWaterRinse' as never);
+		expect(app.state.current.groupHeadArmed).toBe('HotWaterRinse');
+		requests.length = 0;
+		await app.requestMachineState('Idle' as never);
+		expect(requests).toEqual([STOP]);
+		expect(app.state.current.groupHeadArmed).toBeNull();
+		await app.requestMachineState('Steam' as never);
+		expect(app.state.current.groupHeadArmed).toBe('Steam');
+		internals.applyCoreOutput(
+			await core.onNotification('De1State', new Uint8Array([STEAM_STATE, 0]), performance.now())
+		);
+		expect(app.state.current.groupHeadArmed).toBeNull();
 	});
 
 	for (const [name, late] of [

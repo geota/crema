@@ -15,10 +15,12 @@
 	 * again to cancel" — the same click handler fires from any state, the
 	 * orchestrator decides whether to request the mode or return to Idle.
 	 *
-	 * With a `prompt` (#653: the machine starts this mode only from its group
-	 * head) a resting chip draws "Press **Steam** on the group head" instead
-	 * and a tap sends nothing; it pulses only when a press would work, else
-	 * shows why not. A running mode still cancels: the app may always stop.
+	 * On a machine that starts flows only from its group head (`groupHead`)
+	 * the chip reads Ready, as de1app's buttons do. After a tap lit the
+	 * group-head button, the caller passes the core's `prompt` and a resting
+	 * chip draws "Press **Steam** on the group head" instead (#808); it pulses
+	 * only when a press would work, else shows why not. A tap then goes to
+	 * the caller, which cancels.
 	 */
 	import Icon from '#lib/icons/Icon.svelte';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -35,6 +37,7 @@
 		label,
 		sub,
 		prompt = null,
+		groupHead = false,
 		onTap
 	}: {
 		/** Which mode this chip represents. Drives the active-state colour. */
@@ -62,6 +65,8 @@
 		 * (`de1_domain::press_prompt`); `null` when it may.
 		 */
 		prompt?: PressPrompt | null;
+		/** The machine starts flows only from its group head: read Ready. */
+		groupHead?: boolean;
 		/** Click handler. Caller decides start-vs-cancel from `active`. */
 		onTap?: () => void;
 	} = $props();
@@ -90,11 +95,12 @@
 	class:is-prompt={prompting}
 	class:is-live={prompting && prompt?.live}
 	disabled={!ready}
-	aria-label={active ? `Cancel ${label}` : prompting && prompt ? prompt.message : `Start ${label}`}
-	onclick={() => {
-		// A prompt sends nothing: the machine starts it from the group head.
-		if (!prompting) onTap?.();
-	}}
+	aria-label={active
+		? `Cancel ${label}`
+		: prompting && prompt
+			? `${prompt.message}. Tap to cancel.`
+			: `${groupHead ? 'Ready' : 'Start'} ${label}`}
+	onclick={() => onTap?.()}
 >
 	<Icon name={icon} weight="duotone" aria-hidden="true" />
 	<span class="mc-chip-text">
@@ -105,7 +111,9 @@
 			{/if}
 		{:else}
 			<span>{label}</span>
-			{#if sub}
+			{#if groupHead && !active}
+				<span class="mc-chip-sub">{sub ? `Ready · ${sub}` : 'Ready'}</span>
+			{:else if sub}
 				<span class="mc-chip-sub">{sub}</span>
 			{/if}
 		{/if}
