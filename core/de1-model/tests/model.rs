@@ -6211,6 +6211,63 @@ fn a_tare_not_seen_landing_never_lets_a_load_count_as_coffee() {
     }
 }
 
+/// review-750's #802 grid shape: a slow scale (tares land 2.5 s after they're
+/// sent) reading 1.5 g in preheat, which re-tares every 1.6 s at 0.3 g, then a
+/// 4.4 s stall from 5 s with a load set down in it. The last re-tare's wait was
+/// open when the stall began, and it ends only on a reading: kept open
+/// through the stall, it hid the gap, and the stall's return, coffee and the
+/// load, landed as the tare. The wait now hides a gap only for as long as it
+/// can last, so the shot is blind: late, never early.
+#[test]
+fn a_stall_over_an_open_tare_wait_is_still_a_gap() {
+    for every_ms in [100, 200] {
+        for grams in [7.0, 9.5, 12.0] {
+            let mut world = World::new(
+                De1Params {
+                    preinfusion: false,
+                    ending: Ending::None,
+                    idle_ignored: 0,
+                    two_tap_steam: false,
+                    unknown_pour: false,
+                    heating_ms: 6_000,
+                },
+                0.0,
+                5_000,
+                false,
+                false,
+            );
+            world.set_tare_latency(2_500);
+            world.set_untared_cup(1.5);
+            world.set_scale_pace(
+                ScalePace {
+                    every_ms,
+                    burst_ms: 0,
+                    jitter_ms: 0,
+                },
+                0,
+            );
+            for op in [
+                Op::GroupHead(MachineState::Espresso),
+                Op::Advance { ms: 4_000 },
+                Op::Scale(ScaleMode::Stall),
+                Op::Advance { ms: 2_000 },
+                Op::Load { grams, ms: None },
+                Op::Advance { ms: 2_400 },
+                Op::Scale(ScaleMode::Healthy),
+                Op::Advance { ms: 90_000 },
+            ] {
+                world.apply(&op);
+            }
+            let early: Vec<_> = world
+                .violations
+                .iter()
+                .filter(|v| v.invariant == Invariant::I13)
+                .collect();
+            assert!(early.is_empty(), "{every_ms} ms, {grams} g: {early:?}");
+        }
+    }
+}
+
 /// The whole preheat grid: early stops (none expected), and the tares each
 /// shot sent, by auto-tare and scale (X31's measurement). Run with
 /// `--ignored --nocapture`.
