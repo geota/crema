@@ -135,11 +135,14 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      # ci.yml's wasm32 cache (web (unit) saves it on main); a tag's own
+      # cache would serve no later run, so this only reads.
       - name: Cache cargo + target (shared with ci.yml)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core -> target
-          shared-key: rust-core
+          shared-key: rust-web
+          save-if: false
 
       - name: Install wasm-pack
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11

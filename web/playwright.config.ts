@@ -5,7 +5,9 @@
  * Projects:
  * - `chromium`: desktop Chrome, headless (Playwright's Chromium).
  * - `webkit`: Playwright's WebKit, standing in for Safari.
- * - `bench`: `bench.spec.ts` in Chromium, after the other two.
+ * - `bench`: `bench.spec.ts` in Chromium, after the other two (or after only
+ *   the ones `W0_BENCH_AFTER` lists, comma-separated: CI runs Chromium on one
+ *   runner and WebKit then the bench on another).
  * - `android-chrome`: Chrome on an Android device or emulator, over CDP.
  *   Only with `W0_ANDROID=1`; `tests/browser/README.md` says how to set it up.
  *
@@ -19,6 +21,7 @@
 import { defineConfig } from '@playwright/test';
 
 const android = process.env.W0_ANDROID === '1';
+const benchAfter = process.env.W0_BENCH_AFTER ? process.env.W0_BENCH_AFTER.split(',') : ['chromium', 'webkit'];
 
 export default defineConfig({
 	testDir: 'tests/browser',
@@ -55,7 +58,7 @@ export default defineConfig({
 					use: { browserName: 'chromium' },
 					testMatch: ['bench.spec.ts', 'w2.spec.ts'],
 					fullyParallel: false,
-					dependencies: ['chromium', 'webkit']
+					dependencies: benchAfter
 				}
 			]
 });

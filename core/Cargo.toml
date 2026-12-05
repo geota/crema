@@ -68,6 +68,25 @@ codegen-units = 1
 # metadata found"). AGP already strips the packaged .so's debug symbols at
 # APK-build time (stripReleaseDebugSymbols) — that's the right layer for it.
 
+# Dev and test builds (the test profile inherits dev): the dependencies whose
+# unoptimised code made the suites slow, optimised; our own crates stay at
+# opt-level 0 with their debug assertions. curve25519-dalek's x86_64 SIMD
+# backend at opt-level 0 took de1-relay's pake.rs (2,000 SPAKE2 runs) 85 s in
+# CI; SQLite's C, which `cc` builds at the package's level, is most of
+# de1-history's 100,000-row store_scale.rs and the history wasm test builds
+# (the store suite on wasm32, `pnpm wasm:history:test` for vitest).
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.sqlite-wasm-rs]
+opt-level = 3
+
 # The history store's wasm (`de1-history-wasm`, PLAN C4), and nothing else:
 # `pnpm wasm:history` builds with `--profile history-wasm`. Size first, since
 # it is a store and not the per-frame path; dependencies too, SQLite's C
