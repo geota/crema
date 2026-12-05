@@ -38,6 +38,9 @@ import type {
 	ProfileSyncOutput,
 	ProfileSyncStatus,
 	ResolvedCup,
+	CupView,
+	CupViewRequest,
+	YieldMode,
 	StartShotResult
 } from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
@@ -609,6 +612,17 @@ export interface CremaCore {
 	/** Restore the set the last `CupEnded` cleared. */
 	undoCupEnd(nowMs: number): Promise<CoreOutput>;
 	/**
+	 * The `g | 1:x` toggle (#662): this cup's yield in `mode`, keeping the
+	 * number (grams → ratio stores yield ÷ dose; ratio → grams the resolved
+	 * grams).
+	 */
+	setCupYieldMode(
+		mode: YieldMode,
+		defaults: BrewDefaults,
+		nowMs: number,
+		wallMs: number
+	): Promise<CoreOutput>;
+	/**
 	 * Save wrote this cup's changes: end the cup (`CupEnded`, reason `saved`)
 	 * and make `saved` (the profile as written; `null` = the desired one) the
 	 * desired profile, in one step. Call after the write.
@@ -623,6 +637,8 @@ export interface CremaCore {
 	 * this cup and the app `defaults` (Settings › Brew defaults).
 	 */
 	resolvedCup(defaults: BrewDefaults): Promise<ResolvedCup>;
+	/** The "This cup" chip, its list and Brew's ready-card lines (#662). */
+	cupView(request: CupViewRequest): Promise<CupView>;
 	/** Latch the start settings: pre-shot flush, require-scale, post-steam purge. */
 	setStartSettings(preFlush: boolean, requireScale: boolean, steamPurge: boolean): Promise<void>;
 	/** The profile sync's state: desired / last-pushed fingerprints, uploading, retrying. */
@@ -1478,6 +1494,11 @@ async function createCore(): Promise<CremaCore> {
 		async resetCup(nowMs) {
 			return JSON.parse(bridge.reset_cup(nowMs)) as CoreOutput;
 		},
+		async setCupYieldMode(mode, defaults, nowMs, wallMs) {
+			return JSON.parse(
+				bridge.set_cup_yield_mode(mode, JSON.stringify(defaults), nowMs, wallMs)
+			) as CoreOutput;
+		},
 		async undoCupEnd(nowMs) {
 			return JSON.parse(bridge.undo_cup_end(nowMs)) as CoreOutput;
 		},
@@ -1494,6 +1515,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async resolvedCup(defaults) {
 			return JSON.parse(bridge.resolved_cup_json(JSON.stringify(defaults))) as ResolvedCup;
+		},
+		async cupView(request) {
+			return JSON.parse(bridge.cup_view(JSON.stringify(request))) as CupView;
 		},
 		async setStartSettings(preFlush, requireScale, steamPurge) {
 			bridge.set_start_settings(preFlush, requireScale, steamPurge);

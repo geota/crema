@@ -31,8 +31,12 @@ import type {
 	BrewDefaults,
 	BrewRecipe,
 	ButtonMapEntry,
+	CupChanges,
 	CupField,
+	CupGrindInput,
+	CupView,
 	ResolvedCup,
+	YieldMode,
 	GrindSession,
 	MachineSchedule,
 	MaintenanceFailure,
@@ -83,6 +87,7 @@ import {
 	seedFlowCalibration
 } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
+import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
@@ -2046,13 +2051,66 @@ export class CremaApp {
 		await this.refreshCup();
 	}
 
-	/** Read the next cup from the core again. */
+	/** The profile last made the desired one, for a pick's Undo. */
+	#desiredProfileId: string | null = null;
+
+	/**
+	 * A pick that cleared this cup's changes says so, with Undo (#662): the
+	 * core's line ("Blooming · this cup's 40 g, 94 °C cleared"). Undo puts
+	 * the cleared set back and picks the profile before it again, where the
+	 * set applies. With nothing cleared the core gives no line.
+	 */
+	#offerPickUndo(before: string | null, picked: CremaProfile | null, ended: CupChanges): void {
+		const s = getSettingsStore().current;
+		const { line } = JSON.parse(
+			cupClearedLineJson(
+				JSON.stringify({
+					profileName: picked?.name ?? '',
+					ended,
+					tempUnit: s.tempUnit,
+					weightUnit: s.weightUnit
+				})
+			)
+		) as { line: string | null };
+		if (line === null) return;
+		toast.action(line, 'Undo', () => {
+			void (async () => {
+				// The profile before comes back only with its cup: past the
+				// window, or after a change since, Undo brings nothing back
+				// and the pick stays (#806 review).
+				if (await this.undoCupEnd()) getProfileStore().setActive(before);
+			})();
+		});
+	}
+
+	/** Read the next cup from the core again, with its chip and ready-card lines. */
 	async refreshCup(): Promise<void> {
 		try {
 			this.resolvedCup = await this.core.resolvedCup(this.brewDefaults());
+			const s = getSettingsStore().current;
+			this.cupView = await this.core.cupView({
+				defaults: this.brewDefaults(),
+				grind: this.#cupGrind ?? undefined,
+				nowMs: Date.now(),
+				tzOffsetMin: -new Date().getTimezoneOffset(),
+				tempUnit: s.tempUnit,
+				weightUnit: s.weightUnit
+			});
 		} catch {
 			// A core that can't answer keeps the last read.
 		}
+	}
+
+	/** The "This cup" chip, its list and Brew's ready-card lines (#662), from the core. */
+	cupView = $state.raw<CupView | null>(null);
+	/** Brew's grind for the cup view, as the dashboard shows it. */
+	#cupGrind: CupGrindInput | null = null;
+
+	/** Brew's grind changed (or its bag): the cup view's grind line follows. */
+	setCupGrind(grind: CupGrindInput | null): void {
+		if (JSON.stringify(grind) === JSON.stringify(this.#cupGrind)) return;
+		this.#cupGrind = grind;
+		void this.refreshCup();
 	}
 
 	/**
@@ -2068,6 +2126,15 @@ export class CremaApp {
 		await this.refreshStopTargets();
 	}
 
+	/** The `g | 1:x` toggle (#662): this cup's yield in `mode`, keeping the number. */
+	async setCupYieldMode(mode: YieldMode): Promise<void> {
+		this.applyCoreOutput(
+			await this.core.setCupYieldMode(mode, this.brewDefaults(), performance.now(), Date.now())
+		);
+		await this.refreshCup();
+		await this.refreshStopTargets();
+	}
+
 	/** Reset all of this cup's changes (with Undo through {@link undoCupEnd}). */
 	async resetCup(): Promise<void> {
 		this.applyCoreOutput(await this.core.resetCup(performance.now()));
@@ -2075,16 +2142,19 @@ export class CremaApp {
 		await this.refreshStopTargets();
 	}
 
-	/** Restore what the last cup end cleared. */
-	async undoCupEnd(restored?: CremaProfile | null): Promise<void> {
+	/** Restore what the last cup end cleared. Whether anything came back:
+	 *  past the 30 s window (X20), or after a change since, nothing does. */
+	async undoCupEnd(restored?: CremaProfile | null): Promise<boolean> {
 		// A Save's Undo puts the profile body back first, so the restored cup
 		// isn't judged against the body the Save wrote.
 		if (restored !== undefined) {
 			this.applyCoreOutput((await this.core.setDesiredProfile(restored, performance.now())).output);
 		}
-		this.applyCoreOutput(await this.core.undoCupEnd(performance.now()));
+		const out = await this.core.undoCupEnd(performance.now());
+		this.applyCoreOutput(out);
 		await this.refreshCup();
 		await this.refreshStopTargets();
+		return out.events.some((e) => e.type === 'CupChanged');
 	}
 
 	/**
@@ -2109,8 +2179,15 @@ export class CremaApp {
 	 * status.
 	 */
 	async setDesiredProfile(profile: CremaProfile | null): Promise<ProfileSyncStatus> {
+		const before = this.#desiredProfileId;
 		const { output, status } = await this.core.setDesiredProfile(profile, performance.now());
+		this.#desiredProfileId = profile?.id ?? null;
 		this.applyCoreOutput(output);
+		for (const e of output.events) {
+			if (e.type === 'CupEnded' && e.content.reason === 'profileChanged') {
+				this.#offerPickUndo(before, profile, e.content.ended);
+			}
+		}
 		await this.refreshCup();
 		// The stop targets and the dot come from the desired profile (§3.10).
 		await this.refreshStopTargets();

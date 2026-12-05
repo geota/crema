@@ -198,6 +198,8 @@ fun BrewScreen(
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
     val active = ui.activeProfile()
+    // This cup's chip and ready-card lines (#662), from the core.
+    val cupView = remember(ui.resolvedCup, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
     val activeBean = ui.beans.firstOrNull { it.id == ui.activeBeanId }
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
@@ -288,6 +290,7 @@ fun BrewScreen(
                 },
                 grinderBlock = { GrinderBlock(vm, ui, onNav) },
             )
+            if (manualRecipe == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
@@ -424,6 +427,7 @@ fun BrewScreen(
                             volumeUnit = ui.volumeUnit,
                         )
                     }
+                    if (!running) coffee.crema.ui.components.CupLines(cupView, ui, vm)
                     if (status != null) {
                         // Dismissing it brings Last shot / Dial-in back.
                         BrewStatusCard(
@@ -611,6 +615,7 @@ fun BrewScreen(
                     profileLock = pickLock?.note,
                     onSetCup = vm::setCupValue,
                     onResetCup = vm::resetCup,
+                    onYieldMode = vm::setCupYieldMode,
                     quickSave = ui.quickSavePlan(),
                     onQuickSave = vm::quickSave,
                     onAutoTare = vm::setAutoTare,

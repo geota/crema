@@ -3986,6 +3986,26 @@ data class CupChanges (
 	val ratio: Float? = null
 )
 
+/// What [`cup_cleared_line`] reads.
+@Serializable
+data class CupClearedInput (
+	/// The profile picked (empty for none, or an unnamed one).
+	val profileName: String,
+	/// The changes the pick cleared (`CupEnded::ended`).
+	val ended: CupChanges,
+	/// `"C"` or `"F"` (anything else reads as `"C"`).
+	val tempUnit: String,
+	/// `"g"` or `"oz"` (anything else reads as `"g"`).
+	val weightUnit: String
+)
+
+/// The line, or none when nothing was cleared (the usual pick message).
+@Serializable
+data class CupClearedLine (
+	/// "Blooming · this cup's 40 g, 94 °C cleared".
+	val line: String? = null
+)
+
 /// Why this cup's changes ended.
 @Serializable
 enum class CupEndReason(val string: String) {
@@ -4010,6 +4030,20 @@ data class CupEnded (
 	val reason: CupEndReason,
 	/// The changes it cleared.
 	val ended: CupChanges
+)
+
+/// Brew's grind for the ready card and the chip's list: the shell formats
+/// the grind with the grinder's scale.
+@Serializable
+data class CupGrindInput (
+	/// Brew's grind, as the dial shows it.
+	val grind: String,
+	/// The bag on Brew.
+	val bagName: String,
+	/// The grind saved to the bag for this grinder, as shown; `None` = none.
+	val saved: String? = null,
+	/// The last kept shot saved it to the bag (Settings' auto-save).
+	val autoSaved: Boolean
 )
 
 /// A dose scale's reading for this cup (#664 fills it).
@@ -4043,6 +4077,70 @@ data class CupInputs (
 	val defaults: BrewDefaults
 )
 
+/// One value of this cup.
+@Serializable
+enum class CupField(val string: String) {
+	/// Dose, grams.
+	@SerialName("dose")
+	Dose("dose"),
+	/// Yield, grams (clears a ratio).
+	@SerialName("yield")
+	Yield("yield"),
+	/// Yield as a ratio (clears a grams yield).
+	@SerialName("ratio")
+	Ratio("ratio"),
+	/// Brew temperature, °C.
+	@SerialName("brewTemp")
+	BrewTemp("brewTemp"),
+	/// Pre-infusion, seconds.
+	@SerialName("preinf")
+	Preinf("preinf"),
+}
+
+/// One of this cup's changed values, for the chip's list (each with ↺).
+@Serializable
+data class CupItem (
+	/// The value's field (↺ clears it).
+	val field: CupField,
+	/// "Dose", "Yield", "Ratio", "Brew temp", "Pre-infusion".
+	val label: String,
+	/// "40 g", "1:2.2", "94 °C", "8 s".
+	val value: String
+)
+
+/// What a ready-card line is about.
+@Serializable
+enum class CupLineKind(val string: String) {
+	/// The values the next cup goes back to after a kept shot.
+	@SerialName("backTo")
+	BackTo("backTo"),
+	/// Brew's grind.
+	@SerialName("grind")
+	Grind("grind"),
+}
+
+/// What a ready-card line's button does.
+@Serializable
+enum class CupLineAction(val string: String) {
+	/// Save: the ended values to the profile, or the grind to the bag.
+	@SerialName("save")
+	Save("save"),
+	/// Undo the grind's auto-save.
+	@SerialName("undo")
+	Undo("undo"),
+}
+
+/// A line on Brew's ready card for the next cup.
+@Serializable
+data class CupLine (
+	/// What it is about.
+	val kind: CupLineKind,
+	/// "Back to 36 g · 93 °C for next cup".
+	val text: String,
+	/// Its button.
+	val action: CupLineAction
+)
+
 /// An ended set, kept for Undo.
 @Serializable
 data class EndedCup (
@@ -4055,7 +4153,10 @@ data class EndedCup (
 	/// The typed dose's place in the dose order.
 	val doseTypedSeq: Long? = null,
 	/// When a value last changed, Unix ms.
-	val changedAtMs: Long? = null
+	val changedAtMs: Long? = null,
+	/// Why it ended (#662: the reset line follows a kept shot only). `None`
+	/// on a set saved before #662.
+	val reason: CupEndReason? = null
 )
 
 /// This cup: its one-off changes, the profile they were set on, the dose
@@ -4088,6 +4189,141 @@ data class CupState (
 	val changedAtMs: Long? = null,
 	/// The last ended set, for Undo, until the next end or shot start.
 	val lastEnded: EndedCup? = null
+)
+
+/// The chip, its list and the ready card's lines.
+@Serializable
+data class CupView (
+	/// "This cup · 40 g · 94 °C" ("Set yesterday · …" when the changes are
+	/// from an earlier day); `None` = no chip (no changes).
+	val chip: String? = null,
+	/// One line per changed value.
+	val items: List<CupItem>,
+	/// The unsaved grind, for the list ("Reset leaves it"); `None` = saved.
+	val grindItem: String? = null,
+	/// The ready card's lines.
+	val lines: List<CupLine>
+)
+
+/// Where a resolved value came from (settings-layering §2.1). `Recipe`,
+/// `Bag` and `Machine` are named for the levels the later work adds;
+/// [`resolve_cup`] returns `Cup`, `Profile` or `Default` today.
+@Serializable
+enum class Level(val string: String) {
+	/// This cup's one-off change or reading.
+	@SerialName("cup")
+	Cup("cup"),
+	/// The armed recipe's step.
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// The bag (grind and grinder settings only).
+	@SerialName("bag")
+	Bag("bag"),
+	/// The active profile.
+	@SerialName("profile")
+	Profile("profile"),
+	/// The machine settings (steam, water, flush).
+	@SerialName("machine")
+	Machine("machine"),
+	/// The app defaults (Settings › Brew defaults).
+	@SerialName("default")
+	Default("default"),
+}
+
+/// What a value's source line adds (settings-layering §4.1).
+@Serializable
+enum class SourceNote(val string: String) {
+	/// A scale reading ("weighed on Lunar").
+	@SerialName("weighed")
+	Weighed("weighed"),
+	/// Computed from other values ("= 1:2 × 18.3").
+	@SerialName("derived")
+	Derived("derived"),
+	/// A reading spent by a finished cup ("last weighed 18.2 g"): it no
+	/// longer wins.
+	@SerialName("used")
+	Used("used"),
+	/// A reading too old to use (the readings window, #664).
+	@SerialName("stale")
+	Stale("stale"),
+}
+
+/// A resolved value with its level and note.
+@Serializable
+data class Sourced<T> (
+	/// The value.
+	val value: T,
+	/// The level it came from.
+	val from: Level,
+	/// What its source line adds, if anything.
+	val note: SourceNote? = null
+)
+
+/// The yield one level holds: grams, or a ratio (the `x` of 1:x).
+@Serializable
+sealed class YieldTarget {
+	@Serializable
+	@SerialName("grams")
+	data class Grams(val value: Float): YieldTarget()
+	@Serializable
+	@SerialName("ratio")
+	data class Ratio(val value: Float): YieldTarget()
+}
+
+/// Every shot value of the next cup, each with its source.
+@Serializable
+data class ResolvedCup (
+	/// Dose, grams.
+	val dose: Sourced<Float>,
+	/// Yield target, grams: what the shot stops at.
+	val yieldG: Sourced<Float>,
+	/// The yield as the winning level stores it, grams or ratio (the
+	/// `g | 1:x` toggle's state).
+	val yieldTarget: YieldTarget,
+	/// Brew temperature, °C (the profile's anchor, or this cup's).
+	val brewTemp: Sourced<Float>,
+	/// Pre-infusion, seconds.
+	val preinf: Sourced<Float>,
+	/// A spent reading's grams, for "last weighed 18.2 g".
+	val lastWeighedG: Float? = null
+)
+
+/// What [`cup_view`] reads.
+@Serializable
+data class CupViewInput (
+	/// The next cup, as the core resolves it.
+	val cup: ResolvedCup,
+	/// When a value of this cup last changed, Unix ms.
+	val changedAtMs: Long? = null,
+	/// The last ended set, while its Undo window is open.
+	val ended: EndedCup? = null,
+	/// Brew's grind, when there is a bag; `None` = no grind line.
+	val grind: CupGrindInput? = null,
+	/// Now, Unix ms.
+	val nowMs: Long,
+	/// The device's offset from UTC, minutes (for "Set yesterday").
+	val tzOffsetMin: Int? = null,
+	/// `"C"` or `"F"`.
+	val tempUnit: String? = null,
+	/// `"g"` or `"oz"`.
+	val weightUnit: String? = null
+)
+
+/// What a shell asks the app core's `cup_view` for: what the core doesn't hold.
+@Serializable
+data class CupViewRequest (
+	/// Settings › Brew defaults, the level under a profile.
+	val defaults: BrewDefaults,
+	/// Brew's grind, when there is a bag.
+	val grind: CupGrindInput? = null,
+	/// Now, Unix ms.
+	val nowMs: Long,
+	/// The device's offset from UTC, minutes.
+	val tzOffsetMin: Int? = null,
+	/// `"C"` or `"F"`.
+	val tempUnit: String? = null,
+	/// `"g"` or `"oz"`.
+	val weightUnit: String? = null
 )
 
 /// Why a custom-method label was refused. camelCase wire spelling; the
@@ -6915,6 +7151,11 @@ data class ProfileEditorBounds (
 	val doseG: StepRange,
 	/// The profile's yield, g.
 	val yieldG: StepRange,
+	/// The profile's yield as a ratio of its dose (`g | 1:x`, #662): wider
+	/// than Quick Controls' espresso range, up to a filter's 1:17 and a
+	/// little more. With no clamp on a resolved ratio (X15), a mistyped 1:170
+	/// would ask for a 3,060 g cup; the editor holds it here.
+	val ratio: StepRange,
 	/// The profile's total-volume cap, ml (`0` = off).
 	val maxTotalVolumeMl: StepRange,
 	/// The tank-temperature override, °C (`0` = keep the machine's).
@@ -7326,7 +7567,12 @@ data class QuickSavePlan (
 	/// brew here): the copy is saved, and the message offers "Load now".
 	val activateCopy: Boolean,
 	/// The lock's note when it holds the copy back, for the message.
-	val copyLoadNote: String? = null
+	val copyLoadNote: String? = null,
+	/// The Save button's label, naming where it writes (#662): "Save to
+	/// ‹profile›" for a custom profile updated in place, "Save copy…" for a
+	/// built-in (it asks for a name), else "Save" (the grind alone, or
+	/// nothing to write).
+	val label: String
 )
 
 /// What an in-place Save wrote, for its Undo.
@@ -7573,89 +7819,6 @@ data class ReplayMeta (
 	/// `grind` key; a capture from before it carries the grind only in the
 	/// bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	val grind: String? = null
-)
-
-/// Where a resolved value came from (settings-layering §2.1). `Recipe`,
-/// `Bag` and `Machine` are named for the levels the later work adds;
-/// [`resolve_cup`] returns `Cup`, `Profile` or `Default` today.
-@Serializable
-enum class Level(val string: String) {
-	/// This cup's one-off change or reading.
-	@SerialName("cup")
-	Cup("cup"),
-	/// The armed recipe's step.
-	@SerialName("recipe")
-	Recipe("recipe"),
-	/// The bag (grind and grinder settings only).
-	@SerialName("bag")
-	Bag("bag"),
-	/// The active profile.
-	@SerialName("profile")
-	Profile("profile"),
-	/// The machine settings (steam, water, flush).
-	@SerialName("machine")
-	Machine("machine"),
-	/// The app defaults (Settings › Brew defaults).
-	@SerialName("default")
-	Default("default"),
-}
-
-/// What a value's source line adds (settings-layering §4.1).
-@Serializable
-enum class SourceNote(val string: String) {
-	/// A scale reading ("weighed on Lunar").
-	@SerialName("weighed")
-	Weighed("weighed"),
-	/// Computed from other values ("= 1:2 × 18.3").
-	@SerialName("derived")
-	Derived("derived"),
-	/// A reading spent by a finished cup ("last weighed 18.2 g"): it no
-	/// longer wins.
-	@SerialName("used")
-	Used("used"),
-	/// A reading too old to use (the readings window, #664).
-	@SerialName("stale")
-	Stale("stale"),
-}
-
-/// A resolved value with its level and note.
-@Serializable
-data class Sourced<T> (
-	/// The value.
-	val value: T,
-	/// The level it came from.
-	val from: Level,
-	/// What its source line adds, if anything.
-	val note: SourceNote? = null
-)
-
-/// The yield one level holds: grams, or a ratio (the `x` of 1:x).
-@Serializable
-sealed class YieldTarget {
-	@Serializable
-	@SerialName("grams")
-	data class Grams(val value: Float): YieldTarget()
-	@Serializable
-	@SerialName("ratio")
-	data class Ratio(val value: Float): YieldTarget()
-}
-
-/// Every shot value of the next cup, each with its source.
-@Serializable
-data class ResolvedCup (
-	/// Dose, grams.
-	val dose: Sourced<Float>,
-	/// Yield target, grams: what the shot stops at.
-	val yieldG: Sourced<Float>,
-	/// The yield as the winning level stores it, grams or ratio (the
-	/// `g | 1:x` toggle's state).
-	val yieldTarget: YieldTarget,
-	/// Brew temperature, °C (the profile's anchor, or this cup's).
-	val brewTemp: Sourced<Float>,
-	/// Pre-infusion, seconds.
-	val preinf: Sourced<Float>,
-	/// A spent reading's grams, for "last weighed 18.2 g".
-	val lastWeighedG: Float? = null
 )
 
 /// What the user chose in the report.
@@ -9832,26 +9995,6 @@ enum class Compare(val string: String) {
 	/// Exit when the metric falls below the threshold.
 	@SerialName("under")
 	Under("under"),
-}
-
-/// One value of this cup.
-@Serializable
-enum class CupField(val string: String) {
-	/// Dose, grams.
-	@SerialName("dose")
-	Dose("dose"),
-	/// Yield, grams (clears a ratio).
-	@SerialName("yield")
-	Yield("yield"),
-	/// Yield as a ratio (clears a grams yield).
-	@SerialName("ratio")
-	Ratio("ratio"),
-	/// Brew temperature, °C.
-	@SerialName("brewTemp")
-	BrewTemp("brewTemp"),
-	/// Pre-infusion, seconds.
-	@SerialName("preinf")
-	Preinf("preinf"),
 }
 
 /// Generated type representing the anonymous struct variant `Rejected` of the `DecentAppLogReply` Rust enum

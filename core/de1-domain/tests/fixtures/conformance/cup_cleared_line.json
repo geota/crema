@@ -1,0 +1,78 @@
+{
+  "fn": "cup_cleared_line",
+  "cases": [
+    {
+      "name": "a pick that cleared a yield and a temperature",
+      "input": {
+        "profileName": "Blooming",
+        "ended": {
+          "yield": 40.0,
+          "brewTemp": 94.0
+        },
+        "tempUnit": "C",
+        "weightUnit": "g"
+      },
+      "expected": {
+        "line": "Blooming · this cup’s 40 g, 94 °C cleared"
+      }
+    },
+    {
+      "name": "nothing cleared: the usual pick message",
+      "input": {
+        "profileName": "Blooming",
+        "ended": {},
+        "tempUnit": "C",
+        "weightUnit": "g"
+      },
+      "expected": {
+        "line": null
+      }
+    },
+    {
+      "name": "a ratio is named as 1:x",
+      "input": {
+        "profileName": "Adaptive v2",
+        "ended": {
+          "ratio": 2.2
+        },
+        "tempUnit": "C",
+        "weightUnit": "g"
+      },
+      "expected": {
+        "line": "Adaptive v2 · this cup’s 1:2.2 cleared"
+      }
+    },
+    {
+      "name": "four values: three, then and 1 more",
+      "input": {
+        "profileName": "",
+        "ended": {
+          "dose": 18.5,
+          "yield": 40.0,
+          "brewTemp": 93.5,
+          "preinf": 8.0
+        },
+        "tempUnit": "C",
+        "weightUnit": "g"
+      },
+      "expected": {
+        "line": "This cup’s 18.5 g dose, 40 g, 93.5 °C and 1 more cleared"
+      }
+    },
+    {
+      "name": "the user's units: oz and °F",
+      "input": {
+        "profileName": "A",
+        "ended": {
+          "yield": 36.0,
+          "brewTemp": 100.0
+        },
+        "tempUnit": "F",
+        "weightUnit": "oz"
+      },
+      "expected": {
+        "line": "A · this cup’s 1.27 oz, 212 °F cleared"
+      }
+    }
+  ]
+}

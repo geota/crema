@@ -57,6 +57,7 @@ describe('Brew under the start policy (#653, #808, #811)', () => {
 		const app = {
 			setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
+		setCupGrind: vi.fn(),
 			state: getCremaUiState(),
 			requestMachineState,
 			setBrewParamsSnapshot: vi.fn(),
