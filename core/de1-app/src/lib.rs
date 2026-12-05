@@ -138,9 +138,7 @@ use de1_domain::scale_trust::{
     ScaleLink, WeightAuthority, prospective_authority, weight_authority,
 };
 use de1_domain::session::SessionChange;
-use de1_domain::session::{
-    ActiveMode, Baseline, Blocked, GATE_WEIGHT_G, Observed, Session, is_pre_flow,
-};
+use de1_domain::session::{ActiveMode, Baseline, Blocked, Observed, Session, is_pre_flow};
 use de1_domain::stop::{LegContext, ResolvedLegs, StopIntent, resolve_legs};
 use de1_domain::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_THRESHOLD_G, AsRunShot, AutoStop, BeverageType, BrewRecipe,
@@ -1253,9 +1251,9 @@ struct UntaredSettle {
     band_min: f32,
     band_max: f32,
     band_count: u32,
-    /// A disturbance mid-flow, not an untared cup: the net weight before the
-    /// step. Settled, the zero moves by the step alone; never settled, the
-    /// scale is refused as disturbed (`DESIGN.md` §3.5).
+    /// A disturbance in preheat, not an untared cup: the net weight before
+    /// the step. Settled, the zero moves by the step alone; still moving at
+    /// first flow, the shot is blind (#753 step 2).
     disturbed_from: Option<f32>,
 }
 
@@ -1293,21 +1291,12 @@ impl UntaredSettle {
         }
     }
 
-    /// When the settle's [`UNTARED_SETTLE_WINDOW`] counts from: the settle's
-    /// start for an untared cup; for a disturbance, the later of the start
-    /// and the first flow (`flowing`), so a hand in preheat has until 2 s into
-    /// the flow (#389), and no time at all runs before flow (`None`).
-    fn window_from(&self, flowing: Option<Duration>) -> Option<Duration> {
-        match self.disturbed_from {
-            None => Some(self.started),
-            Some(_) => flowing.map(|fs| fs.max(self.started)),
-        }
-    }
-
-    /// The window ran out at `now` without the reading holding still.
-    fn window_closed(&self, now: Duration, flowing: Option<Duration>) -> bool {
-        self.window_from(flowing)
-            .is_some_and(|at| now.saturating_sub(at) >= UNTARED_SETTLE_WINDOW)
+    /// An untared cup's [`UNTARED_SETTLE_WINDOW`] ran out at `now` without
+    /// the reading holding still. A disturbance's settle has no window: it
+    /// only happens in preheat, and one still moving at first flow makes the
+    /// shot blind (#753 step 2, `CremaCore::check_at_first_flow`).
+    fn window_closed(&self, now: Duration) -> bool {
+        self.disturbed_from.is_none() && now.saturating_sub(self.started) >= UNTARED_SETTLE_WINDOW
     }
 }
 
@@ -1660,6 +1649,11 @@ impl CremaCore {
         self.scale
             .connect(advertised_name, discovered_services, self.clock);
         self.scale_buttons.scale_changed();
+        // A scale arriving in a flowing shot before its gate reads from a
+        // zero nothing checked: the shot is blind (#753 step 2).
+        if self.scale.codec.is_some() {
+            self.blind_before_gate(Blocked::ScaleDisturbed);
+        }
         // A tare's watch and the timer check were for the last link.
         self.tare_watch = None;
         self.timer_check = None;
@@ -1703,6 +1697,10 @@ impl CremaCore {
     /// [`reset`](Self::reset); this is the narrower scale-only equivalent —
     /// AND4 — and benefits every shell.)
     pub fn disconnect_scale(&mut self) {
+        // A scale leaving a flowing shot before its gate, however soon it's
+        // back, ends the weight stop for the session (#753 step 2): a quick
+        // reconnect may read from another zero (#705).
+        self.blind_before_gate(Blocked::ScaleLost);
         self.scale.disconnect();
         self.scale_buttons.scale_changed();
         self.tare_watch = None;
@@ -2046,6 +2044,12 @@ impl CremaCore {
             return;
         }
         let events = self.scale.watch.poll(now, self.scale_dormant());
+        // A scale gone quiet in a flowing shot before its gate ends the
+        // weight stop for the session, now rather than at its return
+        // (#753 step 2): the backstop and the water leg are live at once.
+        if events.stale || events.dead {
+            self.blind_before_gate(Blocked::ScaleLost);
+        }
         if events.stale {
             out.events.push(Event::ScaleStale);
         }
@@ -4806,6 +4810,7 @@ impl CremaCore {
             if self.flow_started.is_none() && self.auto_tare_pending {
                 self.fire_auto_tare(now, out);
             }
+            self.check_at_first_flow(now);
         }
         // A link's first espresso state waits for this sample's frame: a lower
         // one is a new shot, begun unseen during the outage. On a link that's
@@ -5082,22 +5087,6 @@ impl CremaCore {
         // the spike gate passes, so a corrupt frame can't stand in for it.
         let link = self.scale.watch.link(now, self.scale_dormant());
         self.scale_returning |= !link.is_fresh();
-        // A scale's first reading since it connected, in a shot with no
-        // `last`, is sanity-checked as one arriving mid-shot is (review #29):
-        // connected before the shot but silent through it, the shot-start
-        // tare never reached it, and a wait that timed out with no readings
-        // says nothing about its zero (#711 (e): a 31 g load read as coffee
-        // once the flow's 3 s window had closed).
-        let first_since_connect = matches!(
-            link,
-            ScaleLink::Silent { .. } | ScaleLink::Dead { last_reading: None }
-        );
-        if first_since_connect
-            && self.shot_started.is_some()
-            && self.session.and_then(|s| s.baseline.last()).is_none()
-        {
-            self.untared_window_reopened = true;
-        }
         // A fresh reading re-arms the lost-scale watchdog.
         self.scale.watch.reading(now);
         // A manual tare's landing, and the shot's scale-timer check (#654).
@@ -5150,6 +5139,11 @@ impl CremaCore {
             }
             if landed {
                 self.tare_gate = None;
+                // A gap inside the wait that ends on the landing is the scale
+                // taring, not an anomaly (#753 step 2): some pause their
+                // notifications while they do. A load set down in it is
+                // bounded by the landing's allowance (#756's limit).
+                self.scale_returning = false;
                 self.tare_landed(now);
             } else if timed_out {
                 self.tare_gate = None;
@@ -5186,6 +5180,13 @@ impl CremaCore {
             // The tare landed late: the zero is known again.
             self.tare_landed(now);
         }
+        // A reading back from a gap, in a flowing shot before its gate, ends
+        // the weight stop for the session (#753 step 2): what the scale read
+        // meanwhile can't be told from coffee. Usually the stale poll got
+        // there first; this catches a gap no poll saw.
+        if self.scale_returning {
+            self.blind_before_gate(Blocked::ScaleLost);
+        }
         // The pre-shot zero correction (Decenza `da2e5495`): `0.0` except
         // during a shot whose post-tare zero had crept by ≤ 2 g at first flow.
         let raw_g = reading.weight_g - self.pre_shot_zero_offset_g;
@@ -5210,21 +5211,11 @@ impl CremaCore {
         // (#389): nothing pours yet, so the band is 3 g at any gap, and a
         // returning reading is judged too.
         let from_net = self.weight_gate.last_accepted();
-        // A return the returning check can't judge, with no `last`, gets the
-        // step band across the gap instead (#711): a step no pour makes in
-        // that gap is a disturbance, whatever the scale read before it. One
-        // that read low and comes back with the truth can't be told from one
-        // that comes back with a load on the cup, so it goes the late way
-        // (#748).
+        // A return before the gate already made the session blind (#753
+        // step 2); after it, the returning check judges it.
         let weighing = self.weighing_mode().is_some();
-        let unchecked_return = weighing
-            && self.scale_returning
-            && !self
-                .session
-                .is_some_and(|s| matches!(s.baseline, Baseline::Trusted(_)));
         let rate_g_s = if weighing {
-            (!self.scale_returning || unchecked_return)
-                .then_some(de1_domain::weight_gate::DISTURB_RATE_G_S)
+            (!self.scale_returning).then_some(de1_domain::weight_gate::DISTURB_RATE_G_S)
         } else {
             self.watching_preheat().then_some(0.0)
         };
@@ -5534,21 +5525,7 @@ impl CremaCore {
                 // A cup at rest: latch the software zero and carry on. After a
                 // disturbance the zero moves by the step alone.
                 let at_rest = (settle.band_min + settle.band_max) / 2.0;
-                let mut offset = settle.disturbed_from.map_or(at_rest, |from| at_rest - from);
-                // A disturbance settling back into what an empty cup reads
-                // before the gate is a load leaving: the zero stays. Moving
-                // it would carry the load into every later reading. Only a
-                // level no higher than before the step, give or take the
-                // at-rest band: a light load set down on the empty cup (5 g
-                // is inside the empty cup's range too) is a load arriving, and
-                // keeping the zero would count it as coffee. With the lead,
-                // that stops the shot more than 6 g early.
-                if let Some(from) = settle.disturbed_from
-                    && (-1.0..=GATE_WEIGHT_G).contains(&(at_rest - self.saw_zero_offset_g))
-                    && at_rest - self.saw_zero_offset_g <= from + UNTARED_STABLE_BAND_G
-                {
-                    offset = self.saw_zero_offset_g;
-                }
+                let offset = settle.disturbed_from.map_or(at_rest, |from| at_rest - from);
                 let moved = offset - self.saw_zero_offset_g;
                 self.saw_zero_offset_g = offset;
                 self.untared_settle = None;
@@ -5567,23 +5544,7 @@ impl CremaCore {
                 }
                 return Some(raw_g - offset);
             }
-            // The first flow, whichever of the state and the samples showed
-            // it first: a disturbance's window counts from it.
-            let flowing = [self.flow_started, self.sample_flow_at]
-                .into_iter()
-                .flatten()
-                .min();
-            if settle.window_closed(now, flowing) && settle.disturbed_from.is_some() {
-                // Still moving: a hand, not a cup at rest. Weight is off for
-                // the session and the backstop bounds it. Before flow there's
-                // no coffee to lose.
-                self.untared_settle = None;
-                if let Some(session) = self.session.as_mut() {
-                    session.refuse(Blocked::ScaleDisturbed);
-                }
-                self.refresh_auto_stop_targets();
-                return Some(raw_g - self.saw_zero_offset_g);
-            } else if settle.window_closed(now, flowing) {
+            if settle.window_closed(now) {
                 // Never settled: the conservative fallback — SAW off for the
                 // shot, everything else (volume / max-time) still bounds it.
                 self.untared_settle = None;
@@ -5625,32 +5586,22 @@ impl CremaCore {
             weight_target.map_or(UNTARED_CUP_THRESHOLD_G, |t| t.min(UNTARED_CUP_THRESHOLD_G))
         };
         let window_open = in_flow_window || reconnected;
-        // A scale connected mid-flow while a software zero is in force
-        // (#705): that zero was judged on the old link's readings, and the new
-        // link may read from another zero (a scale that re-zeroed or powered
-        // on meanwhile). Nothing tells which: before the gate there's no
-        // check, and after it the returning check's band widens with the gap
-        // enough to let the old zero's load through. Kept, a zero that carried
-        // a load since lifted counts the load as coffee, so weight is off for
-        // the session. After the gate it re-zeroed, as far as the session
-        // knows, and the estimate finishes from `last`. Before it there's no
-        // `last`, and `ScaleRezeroed` with none would leave the shot no
-        // backstop: it's a disturbance before the gate (`Blind`, the
-        // backstop). Before flow, by the state or the samples, the step
-        // detector judges this reading instead. A flowing shot always has a
-        // session; with none, nothing reads this net for a stop.
+        // A scale connected mid-flow, after the gate, while a software zero
+        // is in force (#705): that zero was judged on the old link's
+        // readings, and the new link may read from another zero (a scale
+        // that re-zeroed or powered on meanwhile). The returning check's band
+        // widens with the gap enough to let the old zero's load through, so
+        // weight is off for the session and the estimate finishes from
+        // `last`. Before the gate the connect itself made the shot blind
+        // (#753 step 2); before flow the step detector judges this reading.
         let flowing = self.flow_started.is_some() || self.sample_flow_at.is_some();
         if reconnected
             && flowing
             && self.saw_zero_offset_g != 0.0
             && let Some(session) = self.session.as_mut()
+            && session.baseline.last().is_some()
         {
-            let why = if session.baseline.last().is_some() {
-                Blocked::ScaleRezeroed
-            } else {
-                Blocked::ScaleDisturbed
-            };
-            session.refuse(why);
+            session.refuse(Blocked::ScaleRezeroed);
             self.refresh_auto_stop_targets();
             return Some(raw_g - self.saw_zero_offset_g);
         }
@@ -7372,6 +7323,7 @@ impl CremaCore {
         if self.auto_tare_pending {
             self.fire_auto_tare(now, out);
         }
+        self.check_at_first_flow(now);
         self.auto_tare_window.reset();
         // Pump on: start the scale's built-in timer from the same
         // anchor the inbuilt clock uses (fires once per shot —
@@ -7763,6 +7715,38 @@ mod tests {
         ]);
         packet[19] = packet[..19].iter().fold(0, |a, &b| a ^ b);
         packet
+    }
+
+    /// A live scale's readings over a pour, every 200 ms from `from_ms` to
+    /// `to_ms`, rising evenly from `from_cg` to `to_cg` centigrams, until a
+    /// stop triggers, and every reading's output, merged. Before the gate a jump across a gap is
+    /// an anomaly that makes the shot blind (#753 step 2), so a test that
+    /// wants the weight stop pours as a scale reports.
+    pub(crate) fn bookoo_pour(
+        core: &mut CremaCore,
+        from_ms: u64,
+        to_ms: u64,
+        from_cg: u32,
+        to_cg: u32,
+    ) -> CoreOutput {
+        let mut merged = CoreOutput::default();
+        let steps = (to_ms - from_ms) / 200;
+        for i in 0..=steps {
+            let t = from_ms + i * 200;
+            #[allow(clippy::cast_possible_truncation)]
+            let cg = from_cg + ((u64::from(to_cg - from_cg) * i) / steps.max(1)) as u32;
+            let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), t);
+            let stopped = out
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::StopTriggered { .. }));
+            merged.events.extend(out.events);
+            merged.commands.extend(out.commands);
+            if stopped {
+                break;
+            }
+        }
+        merged
     }
 
     /// A minimal V60 recipe JSON for the guided-brew wiring tests:
@@ -11021,7 +11005,7 @@ mod tests {
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // A 35 g reading well past the 5 s arming delay crosses the 30 g target.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);
+        let out = bookoo_pour(&mut core, 300, 6_000, 0, 3_500);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
@@ -11136,7 +11120,7 @@ mod tests {
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // Crosses the target — the app's own SAW fires the stop.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);
+        let out = bookoo_pour(&mut core, 300, 6_000, 0, 3_500);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
@@ -11194,14 +11178,14 @@ mod tests {
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // Cross the target — the first stop command goes out and the
         // enforcer arms.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);
+        let out = bookoo_pour(&mut core, 300, 6_000, 0, 3_500);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
         // The machine "ignores" it (a lost BLE write): the shot keeps
         // flowing. Inside the re-enforce window, no retry yet — a healthy
         // link stops within a beat and must not be double-commanded.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_600), 6_500);
+        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_600), 5_500);
         assert!(
             !out.events
                 .iter()
@@ -11209,7 +11193,7 @@ mod tests {
         );
         assert!(!out.commands.iter().any(|c| matches!(c, Command::Stop)));
         // Past the window the stop is re-commanded, with the retry visible.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_700), 7_100);
+        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_700), 6_100);
         assert!(out.events.iter().any(|e| matches!(
             e,
             Event::StopRetried {
@@ -11430,6 +11414,9 @@ mod tests {
         core.on_notification(Source::De1State, &[4, 5], 0);
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
+        // The scale reports on, as a live one does: a gap before the gate is
+        // an anomaly (#753 step 2).
+        bookoo_pour(&mut core, 300, 1_500, 0, 0);
         // A ~300 g cup lands after the tare and HOLDS STILL: the guard
         // watches it settle, then latches the software zero instead of
         // writing SAW off (user-confirmed virtual-zero design).
@@ -11450,14 +11437,14 @@ mod tests {
         );
         // 335.0 g raw = ~34.9 g NET — crosses the 30 g target past the
         // arming delay: SAW still works on the netted weight.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(33_500), 6_000);
+        let out = bookoo_pour(&mut core, 2_900, 6_000, 30_010, 33_500);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
     }
 
-    /// The untared trip's reading is the settle band's first: readings a
-    /// second apart latch on the third (pins `SettleEntry::UntaredTrip`).
+    /// The untared trip's reading is the settle band's first: readings about
+    /// a second apart latch on the third (pins `SettleEntry::UntaredTrip`).
     #[test]
     fn an_untared_trip_counts_its_first_reading() {
         let mut core = CremaCore::new();
@@ -11467,6 +11454,9 @@ mod tests {
         core.on_notification(Source::De1State, &[4, 5], 0);
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
+        // The scale reports on, as a live one does: a gap before the gate is
+        // an anomaly (#753 step 2).
+        bookoo_pour(&mut core, 300, 1_500, 0, 0);
         let zeroed = |out: &CoreOutput| {
             out.events
                 .iter()
@@ -11474,7 +11464,7 @@ mod tests {
         };
         let trip = core.on_notification(Source::ScaleWeight, &bookoo_packet(30_000), 1_600);
         assert!(!zeroed(&trip));
-        let second = core.on_notification(Source::ScaleWeight, &bookoo_packet(30_010), 2_700);
+        let second = core.on_notification(Source::ScaleWeight, &bookoo_packet(30_010), 2_500);
         assert!(!zeroed(&second), "two readings: not yet");
         let third = core.on_notification(Source::ScaleWeight, &bookoo_packet(29_995), 3_000);
         assert!(zeroed(&third), "the third reading, the trip's counted");
@@ -11489,6 +11479,9 @@ mod tests {
         core.on_notification(Source::De1State, &[4, 5], 0);
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
+        // The scale reports on, as a live one does: a gap before the gate is
+        // an anomaly (#753 step 2).
+        bookoo_pour(&mut core, 300, 1_500, 0, 0);
         // The heavy reading keeps moving (a hand, a bump, a cup still being
         // lowered) — no stable band ever forms, so after the settle window
         // the guard gives up and suppresses SAW for the shot.
@@ -11542,7 +11535,7 @@ mod tests {
             );
         }
         // SAW still works: past the arming delay the target crossing stops.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(6_000), 6_000);
+        let out = bookoo_pour(&mut core, 4_200, 6_000, 6_000, 6_000);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
@@ -11560,6 +11553,9 @@ mod tests {
         core.on_notification(Source::De1State, &[4, 5], 0);
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
+        // The scale reports on, as a live one does: a gap before the gate is
+        // an anomaly (#753 step 2).
+        bookoo_pour(&mut core, 300, 1_500, 0, 0);
         // Settle a ~300 g cup → the guard latches the virtual zero.
         for (cg, at) in [(30_000, 1_600u64), (30_030, 2_000), (29_990, 2_400)] {
             core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
@@ -11599,6 +11595,9 @@ mod tests {
         core.on_notification(Source::De1State, &[4, 5], 0);
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
+        // The scale reports on, as a live one does: a gap before the gate is
+        // an anomaly (#753 step 2).
+        bookoo_pour(&mut core, 300, 1_500, 0, 0);
         for (cg, at) in [(30_000, 1_600u64), (30_030, 2_000), (29_990, 2_400)] {
             core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
         }
@@ -11640,7 +11639,7 @@ mod tests {
         core.on_notification(Source::De1State, &[4, 5], 10_000);
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 10100);
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 16_000);
+        let out = bookoo_pour(&mut core, 10_300, 16_000, 0, 3_500);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
@@ -11661,7 +11660,12 @@ mod tests {
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // A sane pour ramp, past the untared-cup window, under target.
-        for (cg, at) in [(200u32, 1_000u64), (600, 2_000), (1_100, 3_200)] {
+        for (cg, at) in [
+            (200u32, 900u64),
+            (600, 1_800),
+            (900, 2_700),
+            (1_100, 3_600),
+        ] {
             core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
         }
         // One corrupt frame far past the 36 g target.
@@ -11697,41 +11701,44 @@ mod tests {
         );
     }
 
+    /// The issue #15 shape, a scale registering a beat after first flow, is a
+    /// scale arriving before the gate (#753 step 2): it reads from a zero
+    /// nothing checked, so the shot is blind, and late, never early. Before
+    /// flow it still arms the weight stop.
     #[test]
-    fn a_scale_connecting_mid_shot_arms_saw() {
+    fn a_scale_connecting_mid_flow_leaves_the_shot_blind() {
         let mut core = CremaCore::new();
-        // Target + max-time set, but NO scale yet: the AutoStop arms at first
-        // flow with `weight: None` (max-time keeps the targets Some) — the
-        // issue #15 shape, where the scale registers a beat after first flow.
         core.set_test_profile_yield(Some(30.0));
         core.set_max_shot_duration(Some(45.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
         core.connect_scale("BOOKOO_SC", &[]);
-        // The reconnect reopened the untared window (review #29): the first
-        // reading is the sanity check. A plausible 10 g consumes it and arms.
-        core.on_notification(Source::ScaleWeight, &bookoo_packet(1_000), 5_500);
-        // The pour climbing at 4 g/s, past the arming delay, must trip SAW. (A
-        // jump straight to 35 g would be a disturbance, `DESIGN.md` §3.5.)
-        let mut stopped = false;
-        for i in 1..=60u32 {
-            let out = core.on_notification(
-                Source::ScaleWeight,
-                &bookoo_packet(1_000 + i * 40),
-                5_500 + u64::from(i) * 100,
-            );
-            stopped |= out.events.contains(&Event::StopTriggered {
-                reason: StopReason::Weight,
-            });
-        }
-        assert!(stopped);
+        assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+        // A pour climbing at 4 g/s past the target stops nothing on weight.
+        let out = bookoo_pour(&mut core, 5_500, 11_500, 1_000, 3_400);
+        assert!(!out.events.contains(&Event::StopTriggered {
+            reason: StopReason::Weight,
+        }));
+        // Connected in preheat, with its readings in, the weight stop arms.
+        let mut core = CremaCore::new();
+        core.set_test_profile_yield(Some(30.0));
+        core.on_notification(Source::De1State, &[2, 0], 0);
+        core.on_notification(Source::De1State, &[4, 2], 0);
+        core.connect_scale("BOOKOO_SC", &[]);
+        bookoo_pour(&mut core, 100, 900, 0, 0);
+        core.on_notification(Source::De1State, &[4, 5], 1_000);
+        let out = bookoo_pour(&mut core, 1_100, 9_000, 0, 3_400);
+        assert!(out.events.contains(&Event::StopTriggered {
+            reason: StopReason::Weight,
+        }));
     }
 
     #[test]
     fn a_mid_shot_reconnect_with_the_cup_at_target_does_not_instant_stop() {
         // Review #29: a scale reconnecting 10 s into the shot with the
         // (untared) cup+coffee already reading over the target must not
-        // stop the shot on its first frame — the settle machine decides.
+        // stop the shot on its first frame. Before the gate it's blind for
+        // the shot (#753 step 2): no weight stop at all.
         let mut core = CremaCore::new();
         core.set_test_profile_yield(Some(30.0));
         core.set_max_shot_duration(Some(45.0));
@@ -11746,15 +11753,12 @@ mod tests {
                 .any(|e| matches!(e, Event::StopTriggered { .. })),
             "first untrusted reading must not stop the shot"
         );
-        // It holds still → the guard latches it as the software zero…
-        for (cg, at) in [(3_510, 10_300u64), (3_490, 10_700), (3_500, 11_400)] {
-            core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
-        }
-        // …and SAW works on the NET weight: +30 g of coffee later, stop.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(6_600), 14_000);
-        assert!(out.events.contains(&Event::StopTriggered {
+        // It holds still, then +30 g of coffee: still no weight stop.
+        let out = bookoo_pour(&mut core, 10_300, 14_000, 3_500, 6_600);
+        assert!(!out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
+        assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
     }
 
     #[test]
@@ -11774,7 +11778,7 @@ mod tests {
         core.on_notification(Source::De1State, &[4, 5], 0);
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);
+        let out = bookoo_pour(&mut core, 300, 6_000, 0, 3_500);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
         }));
@@ -16536,8 +16540,11 @@ mod tests {
                 .count()
         }
 
-        /// Start a pouring shot and put the DE1 on `frame`.
+        /// Start a pouring shot and put the DE1 on `frame`. A connected
+        /// scale reports just before, as a live one does: one silent at first
+        /// flow makes the shot blind (#753 step 2).
         fn pour_on_frame(core: &mut CremaCore, frame: u8) {
+            core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 990);
             core.on_notification(Source::De1State, &[4, 5], 1_000);
             core.on_notification(Source::De1ShotSample, &sample_packet(0, 2.0, frame), 1_050);
         }
@@ -16657,6 +16664,8 @@ mod tests {
         fn no_first_skip_on_a_stale_sample() {
             let mut core = scale_core(&[None, Some(3.6), None]);
             pour_on_frame(&mut core, 1);
+            // The scale reports on, under the weight, as the sample ages.
+            assert!(feed_weights(&mut core, 0.0, 0.0, 1_100, 10).is_empty());
             assert!(feed_weights(&mut core, 4.0, 0.0, 2_100, 5).is_empty());
             core.on_notification(Source::De1ShotSample, &sample_packet(0, 2.0, 1), 2_600);
             assert_eq!(feed_weights(&mut core, 4.0, 0.0, 2_700, 1).len(), 1);
@@ -16678,7 +16687,10 @@ mod tests {
             // decaid does.
             let mut core = scale_core(&[None, Some(5.0)]);
             pour_on_frame(&mut core, 1);
-            assert_eq!(feed_weights(&mut core, 6.0, 0.0, 1_100, 1).len(), 1);
+            // A pour reaching it, as a scale reports one: a 6 g jump before
+            // the gate is a disturbance (#753 step 2).
+            assert!(feed_weights(&mut core, 3.0, 0.0, 1_100, 1).is_empty());
+            assert_eq!(feed_weights(&mut core, 6.0, 0.0, 1_200, 1).len(), 1);
         }
 
         #[test]
@@ -16773,6 +16785,8 @@ mod tests {
             // The shot ends (its drip settle runs), and the next shot runs on
             // the new weights: no exit on step 1, one at 8 g on step 2.
             core.on_notification(Source::De1State, &[2, 0], 5_000);
+            // The scale reporting as the next shot starts.
+            core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 9_990);
             core.on_notification(Source::De1State, &[4, 5], 10_000);
             assert_eq!(core.active_step_weights(), &[None, None, Some(8.0), None]);
             core.on_notification(Source::De1ShotSample, &sample_packet(0, 2.0, 1), 10_050);

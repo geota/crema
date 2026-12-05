@@ -93,8 +93,10 @@ pub fn weight_authority(baseline: Baseline, link: ScaleLink, flowing: bool) -> W
         Baseline::Refused {
             last: Some(last), ..
         } => WeightAuthority::Lost(last),
+        // Disturbed, or quiet or gone, before the cup had weight (#753 step
+        // 2 for the latter): blind for the session.
         Baseline::Refused {
-            why: Blocked::ScaleDisturbed,
+            why: Blocked::ScaleDisturbed | Blocked::ScaleLost,
             last: None,
         } => WeightAuthority::Blind,
         Baseline::Refused { why, last: None } => WeightAuthority::Refused(why),

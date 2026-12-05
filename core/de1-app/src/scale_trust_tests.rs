@@ -102,32 +102,32 @@ fn a_scale_lost_before_the_cup_had_weight_stops_at_the_backstop() {
     assert!((114.0..117.0).contains(&ml), "stopped at {ml} ml");
 }
 
-/// I19: the backstop never fires while the link is only stale. A scale that
-/// stops reporting is `Blind`, silently, until it's dead at 6 s.
+/// #753 step 2: a scale that stops reporting in the pour before the gate
+/// makes the shot blind as it goes stale, not when it's dead at 6 s: the
+/// backstop is armed at once and the row says why.
 #[test]
-fn a_stale_scale_arms_no_backstop_and_shows_nothing() {
+fn a_stale_scale_before_the_gate_arms_the_backstop_at_once() {
     let mut core = tared_shot();
-    let stops = pour(&mut core, 400, 6_000, |_| None);
+    let stops = pour(&mut core, 400, 1_400, |_| None);
     assert!(stops.is_empty(), "{stops:?}");
-    assert_eq!(core.stop_targets_projection().1.volume, None);
-    assert_eq!(core.weight_stop_blocked_by(), None, "a blip shows nothing");
-    // Dead: the backstop is armed and the user is asked for a hand.
-    core.on_tick(6_400);
     assert_eq!(core.stop_targets_projection().1.volume, Some(114.0));
     assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
 }
 
-/// A blip mid-shot costs nothing: the reading that returns restores weight.
+/// #753 step 2: a gap before the gate ends the weight stop for the shot,
+/// though the scale comes back: what it read meanwhile can't be told from
+/// coffee. The backstop stands, and the 36 ml limit stays off (an empty cup
+/// at 36 ml of a preinfusion-free shot).
 #[test]
-fn a_scale_gap_returns_to_trusted_on_the_next_reading() {
+fn a_scale_gap_before_the_gate_leaves_the_shot_blind() {
     let mut core = tared_shot();
     core.set_test_volume_limit(Some(36.0));
     let stops = pour(&mut core, 400, 1_600, |_| None);
     assert!(stops.is_empty());
     assert_eq!(core.stop_targets_projection().1.weight, None);
     core.on_notification(Source::ScaleWeight, &bookoo(2.0), 1_700);
-    assert_eq!(core.stop_targets_projection().1.weight, Some(36.0));
-    assert_eq!(core.stop_targets_projection().1.volume, None);
+    assert_eq!(core.stop_targets_projection().1.weight, None);
+    assert_eq!(core.stop_targets_projection().1.volume, Some(114.0));
 }
 
 /// An unseen shot with a weight target and no limit or max time gets the same
@@ -166,6 +166,9 @@ fn an_untared_cup_skips_no_step() {
     p.steps[2].weight = None;
     core.set_active_profile(Some(&p));
     core.on_notification(Source::De1State, &[2, 0], 0);
+    // Reporting before the shot: one silent at first flow is blind (#753
+    // step 2), and the guard would never see it.
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 50);
     core.on_notification(Source::De1State, &[4, 5], 100);
     let mut skips = 0;
     let mut suppressed = false;
@@ -389,16 +392,17 @@ fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
     assert_eq!(core.weight_stop_blocked_by(), Some("no-scale"));
     core.on_tick(20_300);
     core.connect_scale("BOOKOO_SC", &[]);
-    assert_eq!(core.weight_stop_blocked_by(), None, "a blip shows nothing");
+    // A scale arriving before the gate makes the shot blind at once (#753
+    // step 2): the backstop doesn't wait for the dead timeout.
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+    assert_eq!(core.stop_targets_projection().1.volume, Some(114.0));
     let wake = core.on_tick(21_000).events.iter().find_map(|e| match e {
         Event::WakeAt { at_ms } => Some(*at_ms),
         _ => None,
     });
     assert_eq!(wake, Some(26_300.0), "the dead timeout from the connect");
-    core.on_tick(26_299);
-    assert_eq!(core.weight_stop_blocked_by(), None);
     core.on_tick(26_300);
-    assert_eq!(core.weight_stop_blocked_by(), Some("scale-silent"));
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
     // Dead: nothing more to wait for.
     let o = core.on_tick(27_000);
     assert!(!o.events.iter().any(|e| matches!(e, Event::WakeAt { .. })));
