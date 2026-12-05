@@ -1411,7 +1411,10 @@ mod tests {
         );
         assert_eq!(l.volume, Some(114.0));
         assert_eq!(l.blocked, Some(Blocked::ScaleDisturbed));
-        assert_eq!(l.note(), Some("Scale disturbed. Stop this shot by hand."));
+        assert_eq!(
+            l.note(),
+            Some("Scale disturbed. Crema will stop by water volume.")
+        );
     }
 
     /// The estimate fires at `last.pour + (target − lead − last.weight)`,

@@ -8251,6 +8251,23 @@ data class SeriesPoint (
 	val v: Double
 )
 
+/// A setting row's title and the line under it.
+@Serializable
+data class SettingCopy (
+	/// The row's title.
+	val title: String,
+	/// The line under it.
+	val sub: String
+)
+
+/// [`setting_copy`]'s input: which setting.
+@Serializable
+data class SettingCopyInput (
+	/// The setting's key, as `CommonSettings` names it in JSON
+	/// (`flowEstimateStop`).
+	val setting: String
+)
+
 /// One setting the import changes.
 @Serializable
 data class SettingsImportChange (
