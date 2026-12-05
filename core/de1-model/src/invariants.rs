@@ -92,6 +92,11 @@ pub enum Invariant {
     /// oracle's own record: `scale` only for a weigh no earlier shot started
     /// on, else `typed` or `profile` (#664).
     I28,
+    /// A completed shot that started on the cup's dose reading spends it if
+    /// and only if the core kept the shot (its `ShotCompleted` disposition),
+    /// while the cup is on that shot's profile (settings-layering §2.4,
+    /// #664, #773).
+    I29,
 }
 
 /// Whether a test failure on this invariant means a regression.
@@ -106,7 +111,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -129,6 +134,7 @@ impl Invariant {
         Self::I26,
         Self::I27,
         Self::I28,
+        Self::I29,
     ];
 
     /// Where this invariant stands. I8, I12, I14 to I16, I18 and I19 need
@@ -157,7 +163,8 @@ impl Invariant {
             | Self::I25
             | Self::I26
             | Self::I27
-            | Self::I28 => Status::Enforced,
+            | Self::I28
+            | Self::I29 => Status::Enforced,
         }
     }
 }

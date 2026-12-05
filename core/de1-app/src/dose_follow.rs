@@ -565,6 +565,13 @@ impl CremaCore {
     }
 
     pub(crate) fn note_wall_clock(&mut self, now: Duration, wall_ms: u64) {
+        // 0 is "unknown" (a capture before the shell said, `wall_ms_at`):
+        // taken as a time, it set an offset of minus the core time, so every
+        // later capture got a made-up wall time that a relaunch, once the
+        // real clock was known, read as half a century old and turned typed.
+        if wall_ms == 0 {
+            return;
+        }
         let now_ms = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
         self.wall_offset_ms = Some(i64::try_from(wall_ms).unwrap_or(i64::MAX) - now_ms);
     }
