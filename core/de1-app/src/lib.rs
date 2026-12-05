@@ -10718,13 +10718,17 @@ mod tests {
                     .is_empty()
             );
             core.on_notification(Source::De1State, &[2, 0], 30_000); // still Idle
-            assert!(
-                core.write_calibration(CalTarget::Pressure, 9.0, 9.1)
-                    .commands
-                    .is_empty(),
-                "{ghc:?}: held at 30 s"
+            let busy = core.write_calibration(CalTarget::Pressure, 9.0, 9.1);
+            assert!(busy.commands.is_empty(), "{ghc:?}: held at 30 s");
+            assert_eq!(
+                busy.events,
+                vec![Event::CalibrationRefused {
+                    target: Some(CalTarget::Pressure),
+                    reason: CalibrationRefusal::MachineBusy,
+                }],
+                "{ghc:?}"
             );
-            core.on_notification(Source::De1State, &[2, 0], 60_500);
+            core.on_notification(Source::De1State, &[2, 0], 61_000);
             assert!(
                 !core
                     .write_calibration(CalTarget::Pressure, 9.0, 9.1)

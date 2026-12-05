@@ -768,7 +768,8 @@ impl CremaCore {
         }
         // The requested flow began, or another one did, or the machine went to
         // sleep: nothing to report.
-        let asleep = matches!(state, MachineState::Sleep | MachineState::GoingToSleep);
+        let asleep = matches!(state, MachineState::Sleep | MachineState::GoingToSleep)
+            && prev != Some(state);
         if self.starter.flow_entry.is_some_and(|entry| {
             entry.state == state || (state.is_flow_state() && prev != Some(state)) || asleep
         }) {
@@ -777,7 +778,6 @@ impl CremaCore {
         // A start waiting for its group-head press ends quietly when the
         // machine goes to sleep: the lit button went out with it.
         if asleep
-            && prev != Some(state)
             && self
                 .starter
                 .start

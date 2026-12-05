@@ -450,6 +450,9 @@ impl CremaCore {
         else {
             return Err(ButtonRefusal::NoProfile);
         };
+        // Sends like any tap, on every machine (#808). decaid's device notes
+        // suggest checking the GHC before a scale-button start; the owner
+        // chose one behaviour for every start (2026-12-05).
         let result = self.start_shot(&profile, &qc, self.clock);
         out.events.extend(result.output.events);
         out.commands.extend(result.output.commands);
