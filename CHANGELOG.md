@@ -9,22 +9,6 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **The "This cup" chip** — Brew's header names this cup's one-off changes
-  ("This cup · 40 g · 94 °C"; "Set yesterday · …" when they're from an
-  earlier day). Tap it for a list with ↺ on each value, Reset all and Save,
-  each with Undo; an unsaved grind is listed too ("Reset leaves it").
-- **What the next cup goes back to** — after a kept shot, Brew's ready card
-  says "Back to 36 g · 93 °C for next cup" with Save, and an unsaved grind
-  says so with Save.
-- **Yield in grams or as a ratio** — the Yield card in Quick Controls (every
-  layout) and the profile editor get a `g | 1:x` toggle. In ratio mode the
-  yield follows the dose (1:2 at 20 g stops at 40 g) and the card shows the
-  grams it works out to. Switching keeps the number. In Quick Controls it
-  sets this cup; in the editor, the profile's own mode.
-- **Save says where it writes** — "Save to Adaptive v2" for your own profile,
-  "Save copy…" for a built-in.
-- **Picking another profile says what it cleared** — "Blooming · this cup's
-  40 g, 94 °C cleared", with Undo to go back to the profile and the changes.
 - **Backup reminder on Android** — once your last backup (a file or a Drive
   copy) is two weeks old and there are newer shots, or you've never backed up
   and your oldest shot is two weeks old, a notice asks for one, with Back up
