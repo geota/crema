@@ -65,9 +65,12 @@ fn the_estimate_stops_the_shot_only_on_the_opt_in() {
     let (stop, est) = pour(&mut core, 200, 60_000);
     let (reason, _) = stop.expect("a stop on the estimate");
     assert_eq!(reason, StopReason::FlowEstimate);
+    // #778: with no ledger the stop takes the top of the range a machine
+    // keeps out (0.95 × 18 + 15 g), never before the cup; the estimate shown
+    // stays the best guess (Decenza's 6 g), so it reads 9 g over at the stop.
     let est = est.unwrap_or_default();
     assert!(
-        (32.0..36.5).contains(&est),
+        (44.5..45.5).contains(&est),
         "stopped at an estimated {est} g"
     );
 }
@@ -287,21 +290,28 @@ fn the_live_estimate_uses_the_adopted_model() {
 }
 
 #[test]
-fn a_learned_estimate_stops_no_earlier_than_the_default() {
-    // A machine whose shots say it keeps almost nothing: the fit can't go
-    // under Decenza's 6 g, so the estimate and its stop stay the default's.
+fn a_ledger_bounds_the_no_scale_stop_never_under_decenzas() {
+    // #778: a machine whose shots say it keeps almost nothing stops on its
+    // ledger's bound, which never goes under Decenza's 0.95 × dose + 6 g: the
+    // estimate (Decenza's, the fit not adopted) reads the target there.
     let blob = ledger(0.5);
     let mut learned = learned_shot(Some(&blob), true);
     let mut default = scale_less_shot(true);
-    let (a, _) = pour(&mut learned, 200, 60_000);
+    let (a, est) = pour(&mut learned, 200, 60_000);
     let (b, _) = pour(&mut default, 200, 60_000);
-    assert_eq!(a.map(|s| s.1), b.map(|s| s.1), "same stop time");
     assert!(!learned.retention_view().fit.adopted);
-    // A machine that keeps more stops later.
+    let est = est.unwrap_or_default();
+    assert!(
+        (35.8..36.6).contains(&est),
+        "the floor: an estimated {est} g"
+    );
+    // With no ledger, the conservative default stops later.
+    assert!(a.unwrap().1 < b.unwrap().1, "{a:?} vs {b:?}");
+    // A machine that keeps more stops later than one that keeps less.
     let blob = ledger(12.0);
     let mut more = learned_shot(Some(&blob), true);
     let (c, _) = pour(&mut more, 200, 60_000);
-    assert!(c.unwrap().1 > b.unwrap().1, "later: {c:?} vs {b:?}");
+    assert!(c.unwrap().1 > a.unwrap().1, "later: {c:?} vs {a:?}");
 }
 
 #[test]

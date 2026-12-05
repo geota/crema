@@ -119,10 +119,9 @@ impl CremaCore {
         {
             return;
         }
-        let (targets, estimate, flow_weight) = self.leg_targets(StopLegs::Espresso);
+        let (targets, estimate) = self.leg_targets(StopLegs::Espresso);
         let mut stop = AutoStop::new(targets, self.stop_config(), flow_started);
         stop.set_estimate(estimate);
-        stop.set_flow_weight(flow_weight);
         self.attach_drip_model(&mut stop, targets.weight.is_some());
         self.auto_stop = Some(FlowStop {
             legs: StopLegs::Espresso,
@@ -147,10 +146,9 @@ impl CremaCore {
             .codec
             .as_ref()
             .map_or(DEFAULT_SCALE_LAG, Scale::sensor_lag);
-        let (targets, estimate, flow_weight) = self.leg_targets(legs);
+        let (targets, estimate) = self.leg_targets(legs);
         let mut stop = AutoStop::new(targets, StopConfig::hot_water(lag), opened);
         stop.set_estimate(estimate);
-        stop.set_flow_weight(flow_weight);
         self.auto_stop = Some(FlowStop { legs, stop });
     }
 
@@ -177,15 +175,11 @@ impl CremaCore {
     ///   volume leg when weight isn't trusted and there's no `last` to
     ///   estimate from, but only behind the 250 ml packet: if the packet holds
     ///   `V`, the DE1 owns the stop and an app leg would race it.
-    fn leg_targets(&self, legs: StopLegs) -> (StopTargets, Option<EstimatedLeg>, Option<f32>) {
+    fn leg_targets(&self, legs: StopLegs) -> (StopTargets, Option<EstimatedLeg>) {
         match legs {
             StopLegs::Espresso => {
                 let resolved = self.resolved_legs();
-                (
-                    resolved.targets().unwrap_or(NO_LEGS),
-                    resolved.estimated,
-                    resolved.flow_weight,
-                )
+                (resolved.targets().unwrap_or(NO_LEGS), resolved.estimated)
             }
             StopLegs::HotWater { weight_g, v_ml } => {
                 let authority = self.hot_water_authority();
@@ -206,7 +200,7 @@ impl CremaCore {
                         .filter(|_| packet_is_backstop && weight.is_none() && estimate.is_none()),
                     max_time: None,
                 };
-                (targets, estimate, None)
+                (targets, estimate)
             }
         }
     }
@@ -238,18 +232,17 @@ impl CremaCore {
         let Some(legs) = self.auto_stop.as_ref().map(|f| f.legs) else {
             return;
         };
-        let (targets, estimate, flow_weight) = self.leg_targets(legs);
-        if self.auto_stop.as_ref().is_some_and(|f| {
-            f.stop.targets() == targets
-                && f.stop.estimate() == estimate
-                && f.stop.flow_weight() == flow_weight
-        }) {
+        let (targets, estimate) = self.leg_targets(legs);
+        if self
+            .auto_stop
+            .as_ref()
+            .is_some_and(|f| f.stop.targets() == targets && f.stop.estimate() == estimate)
+        {
             return;
         }
         if let Some(mut flow_stop) = self.auto_stop.take() {
             flow_stop.stop.set_targets(targets);
             flow_stop.stop.set_estimate(estimate);
-            flow_stop.stop.set_flow_weight(flow_weight);
             // A weight leg arriving mid-shot (scale registered late) also
             // needs the learned-drip snapshot it missed at arm time.
             if legs == StopLegs::Espresso {

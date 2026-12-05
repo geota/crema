@@ -1270,12 +1270,6 @@ enum Cause {
     De1LinkFaults,
     /// Lost state reports anywhere before it (#769): without them, it holds.
     LostStates,
-    /// A no-scale flow-estimate stop on a machine whose puck holds more than
-    /// the estimate takes it to (0.95 × the dose it knows, typed or the
-    /// profile's 18 g, + 6 g): the estimate reads high by the difference.
-    /// With the puck at what the estimate takes it to, it holds, and the
-    /// stop was no earlier than that difference explains.
-    PuckOverEstimate,
 }
 
 const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known {
@@ -1335,18 +1329,6 @@ const KNOWN_FAILURES: &[Known] = &[
     // 9 g at 2 Hz.
     known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
     known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
-    // Early, with no scale: the flow estimate on a machine whose puck holds
-    // more than the estimate takes it to, a base over its 6 g floor (2 to
-    // 10 g in the realistic model) or a dose over the one it knows, reads
-    // high by the difference (folded into #753's one late-only bound). The
-    // ledger draws (#753 step 1) moved the committed sample's cases: 4 of
-    // them here, though over 5,000 cases clean early stops fell from 29 to 8.
-    Known {
-        invariant: Invariant::I13,
-        shape: "clean @ any",
-        cause: Cause::PuckOverEstimate,
-        ceiling: 4,
-    },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
     // blind water leg (#753), which lands past the target by its margin, or
@@ -1421,40 +1403,6 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
     };
     let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
         Cause::Disturbance => return true,
-        Cause::PuckOverEstimate => {
-            // The dose the core knows: the last one typed (none, or 0, puts
-            // it back on the profile's 18 g).
-            let mut known_dose = 18.0;
-            for (between, shot) in &case.shots {
-                let mut during: Vec<_> = shot.during.iter().collect();
-                during.sort_by_key(|(at, _)| *at);
-                for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
-                    if let Op::SetDose(dose) = op {
-                        known_dose = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
-                    }
-                }
-            }
-            let over = 0.95 * (case.dose_g - known_dose) + case.retention_g - 6.0;
-            // "FlowEstimate stop at a true {grams} g of {target} g": the
-            // early excess must fit what the puck reads high by.
-            let fits = blame
-                .violation
-                .detail
-                .strip_prefix("FlowEstimate stop at a true ")
-                .and_then(|rest| rest.split_once(" g of "))
-                .and_then(|(grams, target)| {
-                    let grams: f32 = grams.parse().ok()?;
-                    let target: f32 = target.strip_suffix(" g")?.parse().ok()?;
-                    Some(target - 6.0 - grams <= over + 0.5)
-                })
-                .unwrap_or(false);
-            if !fits || over <= 0.0 {
-                return false;
-            }
-            quiet.dose_g = known_dose;
-            quiet.retention_g = 6.0;
-            return cleared(&quiet);
-        }
         Cause::De1LinkFaults => {
             let Some((j, k)) = blame.shots else {
                 return false;
@@ -1687,13 +1635,14 @@ fn report_realistic_failures() {
     }
 }
 
-/// Where blind espresso shots stop (#753): every judged blind volume stop's
-/// pour into the cup less its target, as median, 95th percentile and
-/// buckets, over `REAL_CASES` cases (5,000 if unset), apart for pours the
-/// core heard whole and the rest (a DE1 reset or outage mid-pour, or a shot
-/// that began unseen, where it counts from a full puck and lands late by
-/// what the puck holds). `REAL_LEDGER=machine` gives every case a qualifying
-/// ledger. Run with `--ignored --nocapture`.
+/// Where blind espresso shots stop (#753), and no-scale ones (#778): every
+/// judged blind volume stop's and no-scale stop's pour into the cup since
+/// its session opened, less its target, as median, 95th percentile and buckets,
+/// over `REAL_CASES` cases (5,000 if unset), apart for pours the core heard
+/// whole and the rest (a DE1 reset or outage mid-pour, or a shot that began
+/// unseen, where it counts from a full puck and lands late by what the puck
+/// holds). `REAL_LEDGER=machine` gives every case a qualifying ledger. Run
+/// with `--ignored --nocapture`.
 #[test]
 #[ignore = "a report, not a gate"]
 fn report_blind_stops() {
@@ -1701,18 +1650,23 @@ fn report_blind_stops() {
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(5_000);
-    let (mut whole, mut part): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+    let mut groups: [(&str, Vec<f32>); 4] = [
+        ("blind, whole pour heard", Vec::new()),
+        ("blind, part of the pour heard", Vec::new()),
+        ("no scale, whole pour heard", Vec::new()),
+        ("no scale, part of the pour heard", Vec::new()),
+    ];
     for tree in sample_real_trees(count) {
         let (world, _) = run_realistic(&tree.current());
         for (over, heard_whole) in world.blind_overs {
-            if heard_whole { &mut whole } else { &mut part }.push(over);
+            groups[usize::from(!heard_whole)].1.push(over);
+        }
+        for (over, heard_whole) in world.no_scale_overs {
+            groups[2 + usize::from(!heard_whole)].1.push(over);
         }
     }
     println!("{count} cases");
-    for (what, mut over) in [
-        ("whole pour heard", whole),
-        ("part of the pour heard", part),
-    ] {
+    for (what, mut over) in groups {
         over.sort_by(f32::total_cmp);
         #[allow(
             clippy::cast_possible_truncation,
@@ -1726,7 +1680,7 @@ fn report_blind_stops() {
         };
         let bucket = |lo: f32, hi: f32| over.iter().filter(|g| **g >= lo && **g < hi).count();
         println!(
-            "{what}: {} blind volume stops, grams over target median {:.1}, p95 {:.1}; \
+            "{what}: {} stops, grams over target median {:.1}, p95 {:.1}; \
              under -6: {}, -6..6: {}, 6..12: {}, 12..30: {}, 30..: {}",
             over.len(),
             q(0.5),
@@ -4338,17 +4292,19 @@ fn estimate_stop_g(world: &World) -> f32 {
         .expect("a flow-estimate stop")
 }
 
-/// #675: the refit fed bad weighings never stops a no-scale shot earlier
-/// than Decenza's default would. I13 judges the stop on the sim's true cup,
-/// not on the estimate or its refit.
+/// #675, #778: bad weighings never stop a no-scale shot early. With no
+/// ledger that can say, the water leg takes the top of the range (0.95 ×
+/// dose + 15 g); a ledger that disagrees with itself bounds nothing, and one
+/// that agrees bounds what its shots kept, never under Decenza's. I13 judges
+/// the stop on the sim's true cup.
 #[test]
 fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
     let default = no_scale_shot_after(&[]);
     let default_g = estimate_stop_g(&default);
     assert!(default.violations.is_empty(), "{:?}", default.violations);
     assert!(
-        (34.0..42.0).contains(&default_g),
-        "the default stops near 36 g: {default_g}"
+        (36.0..50.0).contains(&default_g),
+        "the default stops past 36 g, not before: {default_g}"
     );
     // Outliers: a scale that read the cup and its saucer, settling far above
     // what poured (each says the group keeps under nothing), and a few
@@ -4378,9 +4334,16 @@ fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
             "{name}: {:?}",
             world.violations
         );
+        // #675's guarantee, kept: never earlier than Decenza's default would
+        // have stopped. That one stopped once the water less 0.95 × 18 + 6 g
+        // reached 36 g, less its look-ahead (under 1 g at the sim's flow);
+        // on this 22 ml machine, a true 37.1 g less that. The bound's floor
+        // and the estimate's own keep (the max guard) are both at least
+        // Decenza's, so no ledger path skips it.
+        let decenza_g = 36.0 + 0.95 * 18.0 + 6.0 - 22.0 - 1.0;
         assert!(
-            grams >= default_g - 0.5,
-            "{name}: stopped at a true {grams} g, the default at {default_g} g ({:?})",
+            grams >= decenza_g,
+            "{name}: stopped at a true {grams} g, Decenza's default at {decenza_g} g ({:?})",
             world.retention_view()
         );
         let view = world.retention_view();
@@ -4388,9 +4351,11 @@ fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
     }
 }
 
-/// #675: honest weighings of a machine that keeps more than Decenza's
-/// default (28 g at 18 g: a 10.9 g base) teach the refit, and the stop moves
-/// later, to the sim's true target.
+/// #675, #778: honest weighings of a machine that keeps more than Decenza's
+/// default (28 g at 18 g: a 10.9 g base) teach the refit, and the water leg
+/// stops on what they kept plus the margin: past the target by about the
+/// margin, never before it. The default (0.95 × 18 + 15 = 32.1 g) covers
+/// the 28 g too.
 #[test]
 fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     let honest: Vec<_> = (0..20)
@@ -4406,11 +4371,15 @@ fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     assert!(view.fit.adopted, "{view:?}");
     assert!((view.base_in_use_g - 10.9).abs() < 0.3, "{view:?}");
     assert!(
-        learned_g > default_g + 3.0,
+        (36.0..43.0).contains(&learned_g),
         "learned {learned_g} g, default {default_g} g"
     );
-    assert!((34.0..38.0).contains(&learned_g), "learned {learned_g} g");
+    assert!((36.0..43.0).contains(&default_g), "default {default_g} g");
+    // Decenza's 6 g default stopped this 28 g machine early, at a true
+    // 36 + 23.1 - 28 = 31.1 g: the bug #778 fixes. Both stops are past it,
+    // and past the target.
     assert!(learned.violations.is_empty(), "{:?}", learned.violations);
+    assert!(default.violations.is_empty(), "{:?}", default.violations);
 }
 
 /// #743: a profile switch mid-shot holds that shot's target; when the shot
