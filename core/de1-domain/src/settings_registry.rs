@@ -632,8 +632,8 @@ pub const SETTINGS: &[SettingSpec] = &[
         Session,
         ReadOnly,
         AppPrefs,
-        NoneAvailable,
-        None,
+        Snapshot,
+        Some("machineSchedule"),
         &[],
     )
     .common("machineSchedule")

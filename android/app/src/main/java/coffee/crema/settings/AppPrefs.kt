@@ -781,6 +781,10 @@ data class ConfigSnapshot(
      *  shows it, never connects it. Absent when the hub has no grinder
      *  connected or linked, and from a hub before G3b. */
     val grinder: GrinderSnapshot? = null,
+    /** The hub's machine schedule (#678): a paired remote shows it read-only,
+     *  "Set on ‹hub›", and never arms one of its own. Absent from a hub before
+     *  #678, and then unknown on the remote, never "Off". */
+    val machineSchedule: coffee.crema.core.MachineSchedule? = null,
 )
 
 /**
