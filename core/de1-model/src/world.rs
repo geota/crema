@@ -669,7 +669,8 @@ pub struct World {
     /// The other library profile is the active one.
     profile_b: bool,
     /// A flow (or maintenance) request the core wrote, not yet answered by a
-    /// report of the machine leaving Idle or Sleep: when.
+    /// report of the machine leaving Idle or Sleep: when its hold lapses, set
+    /// at the write from the policy then (the core's `request_hold`).
     flow_request_at: Option<u64>,
     /// The weight target the open session keeps after the user activated
     /// another profile mid-session: the core holds the running shot's
@@ -3500,19 +3501,7 @@ impl World {
     /// the machine heard Idle or Sleep, and no flow request outstanding.
     fn check_flow_write(&mut self, raw: u32) {
         self.coverage.flow_writes += 1;
-        // The core's hold lapses 10 s after its clock on a machine known to
-        // take the app's start, else after the whole 60 s group-head wait
-        // (review-739, `request_hold`); its clock may trail the world's:
-        // lapse a second sooner here.
-        let hold_ms = if self.core.start_policy() == de1_domain::StartPolicy::AppStart {
-            9_000
-        } else {
-            59_000
-        };
-        if self
-            .flow_request_at
-            .is_some_and(|at| self.now >= at + hold_ms)
-        {
+        if self.flow_request_at.is_some_and(|until| self.now >= until) {
             self.flow_request_at = None;
         }
         let quiet = matches!(self.heard, Some(MachineState::Idle | MachineState::Sleep));
@@ -3611,7 +3600,18 @@ impl World {
                                     || *b == requested_state(MachineState::Sleep)
                             }) && !self.read_only =>
                         {
-                            self.flow_request_at = Some(self.now);
+                            // The core's hold lapses 10 s after its clock on
+                            // a machine known to take the app's start, else
+                            // after the whole 60 s group-head wait
+                            // (review-739); its clock may trail the world's:
+                            // lapse a second sooner here.
+                            let hold_ms =
+                                if self.core.start_policy() == de1_domain::StartPolicy::AppStart {
+                                    9_000
+                                } else {
+                                    59_000
+                                };
+                            self.flow_request_at = Some(self.now + hold_ms);
                             Some(Write {
                                 requested: data.first().copied(),
                                 settings: None,

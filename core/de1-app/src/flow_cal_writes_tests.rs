@@ -1214,6 +1214,18 @@ fn a_requested_flow_holds_the_write_until_the_machine_returns_to_idle() {
         }
         assert_eq!(writes(&core.on_tick(at + 60_000)), vec![1120], "{ghc:?}");
     }
+    // The hold's length is the policy at the request: a read landing as
+    // AppStart mid-wait doesn't cut it to 10 s (review-739).
+    let mut core = auto_hub(1352, 1000);
+    core.set_ghc_info_for_test(None);
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    core.request_machine_state(MachineState::Steam);
+    let at = u64::try_from(core.clock.as_millis()).unwrap();
+    core.set_ghc_info_for_test(Some(0));
+    for t in (at + 1_000..at + 60_000).step_by(1_000) {
+        assert!(writes(&core.on_tick(t)).is_empty(), "@ {}", t - at);
+    }
+    assert_eq!(writes(&core.on_tick(at + 60_000)), vec![1120]);
     // Answered at once: the write goes at the next Idle, well inside 10 s.
     let mut core = auto_hub(1352, 1000);
     core.set_ghc_info_for_test(Some(0));

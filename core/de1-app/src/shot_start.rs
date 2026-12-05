@@ -333,8 +333,13 @@ enum Phase {
         enter_by: Duration,
         until: Duration,
     },
-    /// Espresso requested at `since`; `hinted` once the quiet hint went out.
-    Requested { since: Duration, hinted: bool },
+    /// Espresso requested at `since`; `waits` and `hinted` as a
+    /// [`FlowEntry`]'s.
+    Requested {
+        since: Duration,
+        waits: bool,
+        hinted: bool,
+    },
 }
 
 /// What a start's deadline does.
@@ -346,12 +351,14 @@ enum Due {
 }
 
 /// An app steam, hot water or flush request that went out at `since`,
-/// waiting for the machine to report it; `hinted` once the quiet hint went
-/// out.
+/// waiting for the machine to report it; `waits` if it may be waiting for a
+/// group-head press (the policy at the request, so a read landing mid-wait
+/// changes nothing); `hinted` once the quiet hint went out.
 #[derive(Debug, Clone, Copy)]
 struct FlowEntry {
     state: MachineState,
     since: Duration,
+    waits: bool,
     hinted: bool,
 }
 
@@ -550,6 +557,7 @@ impl CremaCore {
         self.set_start_phase(
             Phase::Requested {
                 since: self.clock,
+                waits: self.start_policy().may_wait_for_press(),
                 hinted: false,
             },
             out,
@@ -596,16 +604,17 @@ impl CremaCore {
             self.starter.flow_entry = Some(FlowEntry {
                 state,
                 since: self.clock,
+                waits: self.start_policy().may_wait_for_press(),
                 hinted: false,
             });
         }
     }
 
     /// How long a flow request waits for its flow to begin: the machine's
-    /// answer ([`FLOW_ENTRY_TIMEOUT`]) on a known `AppStart`, else the walk to
-    /// the group head ([`GROUP_HEAD_PRESS_WAIT`], #808, #811).
-    fn flow_entry_wait(&self) -> Duration {
-        if self.start_policy().may_wait_for_press() {
+    /// answer ([`FLOW_ENTRY_TIMEOUT`]) on a known `AppStart`, else (`waits`)
+    /// the walk to the group head ([`GROUP_HEAD_PRESS_WAIT`], #808, #811).
+    const fn flow_entry_wait(waits: bool) -> Duration {
+        if waits {
             GROUP_HEAD_PRESS_WAIT
         } else {
             FLOW_ENTRY_TIMEOUT
@@ -628,18 +637,24 @@ impl CremaCore {
 
     /// The next deadline of a wait that began at `since`: the quiet hint's,
     /// then the wait's end.
-    fn wait_deadline(&self, since: Duration, hinted: bool) -> Duration {
-        if self.start_policy().may_wait_for_press() && !hinted {
-            since + FLOW_ENTRY_TIMEOUT
+    const fn wait_deadline(since: Duration, waits: bool, hinted: bool) -> Duration {
+        if waits && !hinted {
+            since.saturating_add(FLOW_ENTRY_TIMEOUT)
         } else {
-            since + self.flow_entry_wait()
+            since.saturating_add(Self::flow_entry_wait(waits))
         }
     }
 
     /// The quiet hint for `state`, not begun after [`FLOW_ENTRY_TIMEOUT`] on a
-    /// machine that may be waiting for its group-head press (#808, #811).
+    /// machine that may be waiting for its group-head press (#808, #811):
+    /// worded for the policy at the request (a read that landed as
+    /// `AppStart` since words it as unread).
     fn start_hint(&self, state: MachineState, out: &mut CoreOutput) {
-        if let Some(message) = de1_domain::start_hint(state, self.start_policy()) {
+        let policy = match self.start_policy() {
+            de1_domain::StartPolicy::AppStart => de1_domain::StartPolicy::Unknown,
+            other => other,
+        };
+        if let Some(message) = de1_domain::start_hint(state, policy) {
             out.events.push(Event::StartHint { state, message });
         }
     }
@@ -767,8 +782,7 @@ impl CremaCore {
                 .starter
                 .start
                 .as_ref()
-                .is_some_and(|s| matches!(s.phase, Phase::Requested { .. }))
-            && self.start_policy().may_wait_for_press()
+                .is_some_and(|s| matches!(s.phase, Phase::Requested { waits: true, .. }))
         {
             self.end_start(StartEnd::NotPressed, out);
             return;
@@ -865,8 +879,10 @@ impl CremaCore {
                 until,
                 ..
             } if now >= until => Some(self.flush_ceiling_due()),
-            Phase::Requested { since, .. } if now >= since + self.flow_entry_wait() => {
-                Some(Due::End(if self.start_policy().may_wait_for_press() {
+            Phase::Requested { since, waits, .. }
+                if now >= since + Self::flow_entry_wait(waits) =>
+            {
+                Some(Due::End(if waits {
                     StartEnd::NotPressed
                 } else {
                     StartEnd::NotEntered
@@ -874,10 +890,9 @@ impl CremaCore {
             }
             Phase::Requested {
                 since,
+                waits: true,
                 hinted: false,
-            } if self.start_policy().may_wait_for_press() && now >= since + FLOW_ENTRY_TIMEOUT => {
-                Some(Due::Hint)
-            }
+            } if now >= since + FLOW_ENTRY_TIMEOUT => Some(Due::Hint),
             _ => None,
         });
         match due {
@@ -906,8 +921,8 @@ impl CremaCore {
         if let Some(entry) = self.starter.flow_entry {
             // Missed the entry report but there now: it started.
             let entered = self.last_state.map(|info| info.state) == Some(entry.state);
-            let waits = self.start_policy().may_wait_for_press();
-            if now >= entry.since + self.flow_entry_wait() {
+            let waits = entry.waits;
+            if now >= entry.since + Self::flow_entry_wait(waits) {
                 self.starter.flow_entry = None;
                 if !entered {
                     if waits {
@@ -953,12 +968,16 @@ impl CremaCore {
                 ..
             } => enter_by,
             Phase::Syncing { until, .. } | Phase::Flushing { until, .. } => until,
-            Phase::Requested { since, hinted } => self.wait_deadline(since, hinted),
+            Phase::Requested {
+                since,
+                waits,
+                hinted,
+            } => Self::wait_deadline(since, waits, hinted),
         });
         let flow_entry = self
             .starter
             .flow_entry
-            .map(|entry| self.wait_deadline(entry.since, entry.hinted));
+            .map(|entry| Self::wait_deadline(entry.since, entry.waits, entry.hinted));
         [start, self.starter.purge_at, flow_entry]
             .into_iter()
             .flatten()
@@ -1191,6 +1210,68 @@ mod tests {
                 "{ghc:?}: {done:?}"
             );
         }
+    }
+
+    /// review-739: an app-start machine whose GhcInfo read is slow loses
+    /// the pre-flush on the shot started before it lands, and has it back
+    /// on the next start once the read says `AppStart`.
+    #[test]
+    fn the_pre_flush_returns_once_a_slow_read_lands_as_app_start() {
+        let mut core = connected(true);
+        core.set_ghc_info_for_test(None);
+        let r = start(&mut core, &profile(36.0), 2_000);
+        let done = ack(&mut core, &r.output, 2_200);
+        assert_eq!(
+            phases(&done),
+            vec![StartPhase::Requested],
+            "unread: no flush"
+        );
+        let _ = core.on_notification(
+            Source::De1MmrRead,
+            &crate::mmr_reply(de1_protocol::MmrRegister::GhcInfo, 0),
+            3_000,
+        );
+        let _ = report(&mut core, ESPRESSO, 4_000);
+        let _ = report(&mut core, IDLE, 40_000);
+        let r = start(&mut core, &profile(38.0), 50_000);
+        assert!(r.accepted);
+        let done = ack(&mut core, &r.output, 50_200);
+        assert_eq!(
+            phases(&done),
+            vec![StartPhase::Flushing],
+            "read as AppStart: the flush"
+        );
+    }
+
+    /// review-739: Coffee's wait mode is the policy at its request: a read
+    /// landing as `AppStart` mid-wait neither ends it at 5 s as "not
+    /// entered" nor hints twice.
+    #[test]
+    fn coffees_wait_keeps_its_mode_when_the_read_lands() {
+        let mut core = connected(false);
+        core.set_ghc_info_for_test(None);
+        let r = start(&mut core, &profile(36.0), 2_000);
+        let _ = ack(&mut core, &r.output, 2_200);
+        let _ = core.on_tick(2_700);
+        let _ = core.on_notification(
+            Source::De1MmrRead,
+            &crate::mmr_reply(de1_protocol::MmrRegister::GhcInfo, 0),
+            4_000,
+        );
+        let mut all = vec![];
+        let mut hints = 0;
+        for t in (5_000..=60_000).step_by(1_000) {
+            let out = core.on_tick(t);
+            all.extend(ends(&out));
+            hints += out
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::StartHint { .. }))
+                .count();
+        }
+        assert!(all.is_empty(), "{all:?}");
+        assert_eq!(hints, 1);
+        assert_eq!(ends(&core.on_tick(63_000)), vec![StartEnd::NotPressed]);
     }
 
     /// review-739 (2): a start waiting for its press keeps the profile sync

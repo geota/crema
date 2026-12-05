@@ -479,7 +479,7 @@ impl CremaCore {
         if self
             .flow_cal
             .requested
-            .is_some_and(|(_, _, at)| self.clock >= at + self.request_hold())
+            .is_some_and(|(_, _, until)| self.clock >= until)
         {
             self.flow_cal.requested = None;
         }

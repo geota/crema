@@ -231,6 +231,10 @@ fn a_mirror_emits_none_of_it() {
             "{state:?}: {out:?}"
         );
     }
+    assert!(
+        hints(&core.on_tick(6_000)).is_empty(),
+        "no hint on a mirror"
+    );
     assert!(not_entered(&core.on_tick(20_000)).is_empty());
     assert!(not_pressed(&core.on_tick(90_000)).is_empty());
 }
@@ -512,6 +516,63 @@ fn a_tap_that_may_wait_for_the_press_hints_then_ends_quietly() {
     let out = core.on_tick(6_000);
     assert!(hints(&out).is_empty());
     assert_eq!(not_entered(&out).len(), 1);
+}
+
+/// review-739: the wait's mode is the policy at the request. A GhcInfo that
+/// lands as `AppStart` mid-wait changes nothing: no "didn't start" at 5 s,
+/// one hint, the quiet end at 60 s.
+#[test]
+fn a_read_landing_mid_wait_keeps_the_waits_mode() {
+    let mut core = connected(None);
+    let _ = core.request_machine_state(MachineState::Steam);
+    let landed = read_ghc(&mut core, 0, 3_000);
+    assert_eq!(policies(&landed), vec![StartPolicy::AppStart]);
+    let five = core.on_tick(6_000);
+    assert!(not_entered(&five).is_empty(), "{five:?}");
+    assert_eq!(hints(&five).len(), 1, "{five:?}");
+    let mut rest = vec![];
+    for t in (7_000..=60_000).step_by(1_000) {
+        rest.push(core.on_tick(t));
+    }
+    assert!(
+        rest.iter()
+            .all(|o| hints(o).is_empty() && not_entered(o).is_empty() && not_pressed(o).is_empty())
+    );
+    assert_eq!(
+        not_pressed(&core.on_tick(61_000)),
+        vec![MachineState::Steam]
+    );
+}
+
+/// review-739: the hint goes out at most once, and none when the request
+/// was cancelled, the link dropped or the core reset before 5 s.
+#[test]
+fn no_hint_after_a_cancel_a_link_drop_or_a_reset() {
+    type Undo = fn(&mut CremaCore);
+    let undos: [(&str, Undo); 3] = [
+        ("cancel", |c| {
+            let _ = c.request_machine_state(MachineState::Idle);
+        }),
+        ("link drop", |c| {
+            let _ = c.de1_link_lost();
+        }),
+        ("reset", |c| {
+            let _ = c.reset();
+        }),
+    ];
+    for (name, undo) in undos {
+        for ghc in [Some(3), None] {
+            let mut core = connected(ghc);
+            let _ = core.request_machine_state(MachineState::HotWater);
+            let _ = core.on_tick(3_000);
+            undo(&mut core);
+            for t in (4_000..=70_000).step_by(1_000) {
+                let out = core.on_tick(t);
+                assert!(hints(&out).is_empty(), "{name} {ghc:?} @ {t}");
+                assert!(not_pressed(&out).is_empty(), "{name} {ghc:?} @ {t}");
+            }
+        }
+    }
 }
 
 /// Espresso keeps its own `StartEnd::NotEntered`: no `FlowNotEntered`.

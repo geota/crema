@@ -191,7 +191,7 @@ impl CremaCore {
         // until a report shows the machine took it (#674).
         if !matches!(state, MachineState::Idle | MachineState::Sleep) {
             let from = self.last_state.map(|s| s.state);
-            self.flow_cal.requested = Some((state, from, self.clock));
+            self.flow_cal.requested = Some((state, from, self.clock + self.request_hold()));
         }
         self.request_guard.steam_rinse = match (state, self.request_guard.steam_rinse) {
             (MachineState::SteamRinse, _) => Some(SteamRinseIntent::Requested(self.clock)),
