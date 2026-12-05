@@ -25,56 +25,15 @@
 //!   only in Sleep or Idle, and refused before any state is known.
 
 use de1_protocol::{CalTarget, MachineState};
-use serde::{Deserialize, Serialize};
-use typeshare::typeshare;
 
-/// Allowed flow calibration values, ml/s (de1app clamps entry to 0–8).
-pub const FLOW_RANGE: (f32, f32) = (0.1, 8.0);
-/// Allowed pressure calibration values, bar (de1app clamps entry to 0–12).
-pub const PRESSURE_RANGE: (f32, f32) = (2.0, 10.0);
-/// Allowed temperature calibration values, °C (de1app clamps entry to 0–105).
-pub const TEMPERATURE_RANGE: (f32, f32) = (80.0, 100.0);
+pub use de1_domain::calibration_copy::{
+    FLOW_RANGE, PRESSURE_RANGE, TEMPERATURE_RANGE, calibration_range,
+};
 
-/// The `(min, max)` band both calibration values must lie in for `target`.
-#[must_use]
-pub const fn calibration_range(target: CalTarget) -> (f32, f32) {
-    match target {
-        CalTarget::Flow => FLOW_RANGE,
-        CalTarget::Pressure => PRESSURE_RANGE,
-        CalTarget::Temperature => TEMPERATURE_RANGE,
-    }
-}
-
-/// Why a calibration write or reset was refused.
-#[typeshare]
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "details")]
-#[non_exhaustive]
-pub enum CalibrationRefusal {
-    /// A value was NaN or infinite.
-    NonFinite,
-    /// The reported value encodes as zero on a ratio sensor (flow, pressure).
-    ZeroReported,
-    /// A value fell outside the sensor's band.
-    OutOfRange {
-        /// The rejected value.
-        value: f32,
-        /// Band minimum.
-        min: f32,
-        /// Band maximum.
-        max: f32,
-    },
-    /// The machine is not in Sleep or Idle.
-    MachineNotIdle {
-        /// The state the machine last reported.
-        state: MachineState,
-    },
-    /// No machine state has been reported yet (fail closed).
-    MachineStateUnknown,
-    /// The DE1 answered the request with its calibration error reply
-    /// (target byte 255).
-    FirmwareRejected,
-}
+/// Why a calibration write or reset was refused: the domain's
+/// [`de1_domain::calibration_copy::CalibrationRefusal`], with its sentence
+/// beside it so both shells say the same thing.
+pub use de1_domain::calibration_copy::CalibrationRefusal;
 
 /// The Sleep / Idle gate shared by writes and factory resets.
 ///

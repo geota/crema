@@ -418,11 +418,35 @@ pub const SETTINGS: &[SettingSpec] = &[
         &[],
     )
     .web(Real),
+    // Temperature and pressure calibration (#631): written to the DE1 on
+    // both shells, read from it; a remote shows "Change on <hub>".
+    row(
+        "TEMP_CALIBRATION",
+        Machine,
+        ReadOnly,
+        SettingStore::Machine,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .web(Real),
+    row(
+        "PRESSURE_CALIBRATION",
+        Machine,
+        ReadOnly,
+        SettingStore::Machine,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .web(Real),
+    // A per-device platform setting on both shells (#651), kept by Restore
+    // defaults, carried in each shell's own backup blob.
     row(
         "LINE_FREQUENCY",
         Machine,
         ReadOnly,
-        Memory,
+        AppPrefs,
         Snapshot,
         Some("lineFrequencyOverride"),
         &["lineFrequencyHz"],
@@ -1439,26 +1463,6 @@ pub const SETTINGS: &[SettingSpec] = &[
     )
     .android(Placeholder)
     .web(Placeholder),
-    row(
-        "TEMP_OFFSET",
-        Personal,
-        Local,
-        Unstored,
-        NotMirrored,
-        None,
-        &[],
-    )
-    .android(Placeholder),
-    row(
-        "PRESSURE_ZERO",
-        Personal,
-        Local,
-        Unstored,
-        NotMirrored,
-        None,
-        &[],
-    )
-    .android(Placeholder),
     // Webhooks move into the shared settings with #661 (X19).
     row(
         "WEBHOOK_ENABLED",

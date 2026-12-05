@@ -325,9 +325,25 @@ impl CremaCore {
                 || self.parked_upload.is_some()
                 || self.profile_sync_upload_owed(),
             starting: self.start_running() || self.maintenance.is_some(),
-            // The pump lapses a request ignored for `request_hold`.
-            requesting: self.flow_cal.requested.is_some(),
+            // The one helper the calibration guard reads too: a request
+            // ignored for `request_hold` lapses.
+            requesting: self.state_request_outstanding(),
         }
+    }
+
+    /// A state request Crema wrote that the machine hasn't answered (within
+    /// [`request_hold`](Self::request_hold) of it: 10 s on a known `AppStart`,
+    /// else the 60 s group-head wait), a shot start running, or a maintenance cycle: a
+    /// machine write now would land as that flow starts. The flow-calibration
+    /// gate ([`Self::flow_cal_gate`]'s `starting` and `requesting`) and the
+    /// calibration guard both read it.
+    pub(crate) fn state_request_outstanding(&self) -> bool {
+        self.start_running()
+            || self.maintenance.is_some()
+            || self
+                .flow_cal
+                .requested
+                .is_some_and(|(_, _, until)| self.clock < until)
     }
 
     /// The profile the DE1 is meant to hold: the shell's desired profile.

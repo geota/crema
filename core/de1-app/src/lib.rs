@@ -2383,7 +2383,8 @@ impl CremaCore {
             return out;
         }
         let mut out = CoreOutput::default();
-        let verdict = calibration_guard::check_state(self.last_state.map(|s| s.state))
+        let verdict = self
+            .calibration_state_check()
             .and_then(|()| calibration_guard::check_values(target, reported, measured));
         if let Err(reason) = verdict {
             out.events.push(Event::CalibrationRefused {
@@ -2420,7 +2421,7 @@ impl CremaCore {
             return out;
         }
         let mut out = CoreOutput::default();
-        if let Err(reason) = calibration_guard::check_state(self.last_state.map(|s| s.state)) {
+        if let Err(reason) = self.calibration_state_check() {
             out.events.push(Event::CalibrationRefused {
                 target: Some(target),
                 reason,
@@ -2432,6 +2433,23 @@ impl CremaCore {
             data: Calibration::reset_to_factory(target).encode().to_vec(),
         });
         out
+    }
+
+    /// The machine-quiet check a calibration write or reset needs (#631,
+    /// review of S11): Sleep or Idle as heard on this link (after a drop the
+    /// last state is the old link's, and a write could land on a new link
+    /// that is pouring), and no state request, shot start or maintenance
+    /// cycle outstanding (a write behind it would land as that flow starts).
+    fn calibration_state_check(&self) -> Result<(), CalibrationRefusal> {
+        calibration_guard::check_state(
+            self.last_state
+                .filter(|_| self.link.state_seen)
+                .map(|s| s.state),
+        )?;
+        if self.state_request_outstanding() {
+            return Err(CalibrationRefusal::MachineBusy);
+        }
+        Ok(())
     }
 
     /// Apply the documented range clamps to a [`ShotSettings`] before it
@@ -10586,6 +10604,133 @@ mod tests {
                         state: MachineState::Espresso
                     },
                 }]
+            );
+        }
+    }
+
+    #[test]
+    fn a_calibration_write_after_a_drop_waits_for_this_links_state() {
+        // S11 review (#739 MF1): the old link's Idle doesn't pass.
+        let mut core = CremaCore::new();
+        core.on_notification(Source::De1State, &[2, 0], 0); // Idle
+        assert!(
+            !core
+                .write_calibration(CalTarget::Pressure, 9.0, 9.1)
+                .commands
+                .is_empty()
+        );
+        let _ = core.de1_link_lost();
+        for out in [
+            core.write_calibration(CalTarget::Pressure, 9.0, 9.1),
+            core.reset_calibration_to_factory(CalTarget::Pressure),
+        ] {
+            assert!(out.commands.is_empty());
+            assert_eq!(
+                out.events,
+                vec![Event::CalibrationRefused {
+                    target: Some(CalTarget::Pressure),
+                    reason: CalibrationRefusal::MachineStateUnknown,
+                }]
+            );
+        }
+        core.on_notification(Source::De1State, &[2, 0], 1_000); // Idle, this link
+        assert!(
+            !core
+                .write_calibration(CalTarget::Pressure, 9.0, 9.1)
+                .commands
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_calibration_write_waits_out_an_outstanding_state_request() {
+        // S11 review (#739 MF2): a write behind a Steam request would land
+        // as the flow starts.
+        let mut core = CremaCore::new();
+        core.set_ghc_info_for_test(Some(0)); // the app may start flows
+        core.on_notification(Source::De1State, &[2, 0], 0); // Idle
+        assert!(
+            !core
+                .request_machine_state(MachineState::Steam)
+                .commands
+                .is_empty()
+        );
+        let busy = core.write_calibration(CalTarget::Temperature, 92.0, 93.0);
+        assert!(busy.commands.is_empty());
+        assert_eq!(
+            busy.events,
+            vec![Event::CalibrationRefused {
+                target: Some(CalTarget::Temperature),
+                reason: CalibrationRefusal::MachineBusy,
+            }]
+        );
+        // The machine takes the request, then goes back to Idle: writes again.
+        core.on_notification(Source::De1State, &[5, 0], 500); // Steam
+        core.on_notification(Source::De1State, &[2, 0], 1_000); // Idle
+        assert!(
+            !core
+                .write_calibration(CalTarget::Temperature, 92.0, 93.0)
+                .commands
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_ignored_state_request_stops_holding_calibration_after_its_lapse() {
+        let mut core = CremaCore::new();
+        core.set_ghc_info_for_test(Some(0)); // the app may start flows
+        core.on_notification(Source::De1State, &[2, 0], 0); // Idle
+        assert!(
+            !core
+                .request_machine_state(MachineState::Steam)
+                .commands
+                .is_empty()
+        );
+        core.on_notification(Source::De1State, &[2, 0], 5_000); // still Idle
+        assert!(
+            core.write_calibration(CalTarget::Pressure, 9.0, 9.1)
+                .commands
+                .is_empty()
+        );
+        // REQUEST_HOLD (10 s) after the request, it no longer holds.
+        core.on_notification(Source::De1State, &[2, 0], 10_500);
+        assert!(
+            !core
+                .write_calibration(CalTarget::Pressure, 9.0, 9.1)
+                .commands
+                .is_empty()
+        );
+    }
+
+    /// review-739: on a machine that may be waiting for its group-head press
+    /// (group-head only, or the word unread) the hold lasts the whole 60 s
+    /// wait, for calibration as for flow calibration.
+    #[test]
+    fn a_request_that_may_wait_for_the_press_holds_calibration_for_its_wait() {
+        for ghc in [Some(3), None] {
+            let mut core = CremaCore::new();
+            core.set_ghc_info_for_test(ghc);
+            core.on_notification(Source::De1State, &[2, 0], 0); // Idle
+            assert!(
+                !core
+                    .request_machine_state(MachineState::Steam)
+                    .commands
+                    .is_empty()
+            );
+            core.on_notification(Source::De1State, &[2, 0], 30_000); // still Idle
+            assert!(
+                core.write_calibration(CalTarget::Pressure, 9.0, 9.1)
+                    .commands
+                    .is_empty(),
+                "{ghc:?}: held at 30 s"
+            );
+            core.on_notification(Source::De1State, &[2, 0], 60_500);
+            assert!(
+                !core
+                    .write_calibration(CalTarget::Pressure, 9.0, 9.1)
+                    .commands
+                    .is_empty(),
+                "{ghc:?}: released after the wait"
             );
         }
     }
