@@ -663,6 +663,9 @@ impl Disturbance {
         match self {
             Self::LoadLeftOn { grams, .. } if *grams <= load_band_g => "load left on (in-band)",
             Self::Touch { grams, .. } if *grams <= band_g => "touch mid-pour (in-band)",
+            // Drawn through the tare but landing on a pour already running
+            // (an app start before the group head), it is the same touch.
+            Self::TouchThroughTare { grams, .. } if *grams <= band_g => "touch mid-pour (in-band)",
             _ => self.kind(),
         }
     }
@@ -1108,12 +1111,22 @@ fn machine_ledger(dose_g: f32, shift_ml: f32) -> Vec<LedgerSpec> {
 fn realistic_ledger(case: &RealCase) -> Option<de1_domain::flow_calibration::FlowCalibrationState> {
     let setup = &case.setup;
     let machine;
-    let rows = if std::env::var("REAL_LEDGER").as_deref() == Ok("machine") {
+    // A case already given a machine ledger (the no-water-leg rerun's, at
+    // the dose it tries) keeps it.
+    let given = setup.ledger.len() == 20
+        && setup
+            .ledger
+            .iter()
+            .all(|r| r.machine && !r.profile_b && r.c_shot == 1.0);
+    let rows = if std::env::var("REAL_LEDGER").as_deref() == Ok("machine") && !given {
         let shift = std::env::var("REAL_LEDGER_SHIFT")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(0.0);
-        machine = machine_ledger(18.0, shift);
+        // At the dose the case's shots lock, or the dose guard turns the bound
+        // off: the last one typed, or weighed inside the dose range, else the
+        // profile's 18 g.
+        machine = machine_ledger(last_dose(case), shift);
         &machine
     } else {
         &setup.ledger
@@ -1438,6 +1451,21 @@ fn known_failure(blame: &Blame, case: &RealCase) -> Option<&'static Known> {
             && shape
             && (p == "any" || p == pace)
             && caused_by(entry.cause, blame, case)
+    })
+}
+
+/// The last dose the case types, or weighs inside the model's dose range
+/// (12 to 30 g), else the profile's 18 g.
+fn last_dose(case: &RealCase) -> f32 {
+    let ops = case.setup.ops.iter().chain(
+        case.shots
+            .iter()
+            .flat_map(|(between, run)| between.iter().chain(run.during.iter().map(|(_, op)| op))),
+    );
+    ops.fold(18.0, |dose, op| match op {
+        Op::SetDose(Some(g)) if *g > 0.0 => *g,
+        Op::DoseWeigh { grams } if (12.0..=30.0).contains(grams) => *grams,
+        _ => dose,
     })
 }
 
@@ -6311,4 +6339,416 @@ fn report_preheat_grid() {
     for ((auto_tare, noisy), counts) in &tares {
         println!("auto-tare {auto_tare}, noisy {noisy}: tares per shot {counts:?}");
     }
+}
+
+/// Seed 20261203 at 5,000 cases on main after #792, shrunk: a 5 g touch on
+/// a 5 Hz scale, drawn "through the tare" but landing on a shot an app start
+/// had already poured into (the group head starts nothing), so no tare goes
+/// through it. Inside the step band it reads as coffee: §3.5's in-band limit,
+/// the same touch as "touch mid-pour (in-band)" and excused as that. On main
+/// before #792 too.
+#[test]
+fn an_in_band_touch_on_a_pour_already_running_is_the_known_limit() {
+    let case = RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::Prompt,
+                idle_ignored: 0,
+                two_tap_steam: true,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 10000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 100,
+            ghc_info: Some(0),
+            ledger: vec![
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 38.060257,
+                    settled_g: 38.29625,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 34.596992,
+                    settled_g: 60.334656,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 31.448683,
+                    settled_g: 31.66892,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 40.639038,
+                    settled_g: 41.913963,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 34.753563,
+                    settled_g: 33.450077,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 35.370983,
+                    settled_g: 35.946613,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 40.55705,
+                    settled_g: 41.532482,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 33.76563,
+                    settled_g: 49.673073,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 30.860563,
+                    settled_g: 31.029245,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 30.438065,
+                    settled_g: 31.123783,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 30.779236,
+                    settled_g: 32.120216,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 31.118053,
+                    settled_g: 30.095621,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 44.97254,
+                    settled_g: 44.457165,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 32.02412,
+                    settled_g: 32.243725,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 43.98022,
+                    settled_g: 44.43768,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 44.352894,
+                    settled_g: 44.564087,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+            ],
+            ops: vec![Op::DoseScaleConnect, Op::FlowEstimateStop(true)],
+        },
+        pace: ScalePace {
+            every_ms: 200,
+            burst_ms: 0,
+            jitter_ms: 40,
+        },
+        jitter_seed: 17749268278310140778,
+        retention_g: 4.0,
+        dose_g: 17.0,
+        shots: vec![(
+            vec![
+                Op::AppStart { yield_g: 18.0 },
+                Op::DoseWeigh { grams: 0.0 },
+                Op::DoseScaleConnect,
+                Op::Advance { ms: 18200 },
+            ],
+            RealShot {
+                start: Op::GroupHead(MachineState::Espresso),
+                disturbance: Some(Disturbance::TouchThroughTare {
+                    at_ms: 0,
+                    grams: 5.0,
+                    ms: 1500,
+                }),
+                during: vec![],
+            },
+        )],
+    };
+    let blames = blamed(&case);
+    assert!(!blames.is_empty(), "the limit still shows");
+    for blame in &blames {
+        assert_eq!(blame.shape, "touch mid-pour (in-band) @ 5 Hz");
+        assert!(known_failure(blame, &case).is_some(), "{}", blame.violation);
+    }
+}
+
+/// The same seed's case unshrunk: three shots, the last with its target moved
+/// to 60 g and a ratio dialled before it. I13-late's outer bound took the
+/// oracle's 18 g for the backstop and failed a shot the core had bounded. It
+/// now reads the core's own legs.
+#[test]
+fn the_outer_bound_reads_the_cores_own_legs() {
+    let case = RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::Prompt,
+                idle_ignored: 0,
+                two_tap_steam: true,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 10000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 100,
+            ghc_info: Some(0),
+            ledger: vec![
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 38.060257,
+                    settled_g: 38.29625,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 34.596992,
+                    settled_g: 60.334656,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 31.448683,
+                    settled_g: 31.66892,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 40.639038,
+                    settled_g: 41.913963,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 34.753563,
+                    settled_g: 33.450077,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 35.370983,
+                    settled_g: 35.946613,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 40.55705,
+                    settled_g: 41.532482,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 33.76563,
+                    settled_g: 49.673073,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 30.860563,
+                    settled_g: 31.029245,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 30.438065,
+                    settled_g: 31.123783,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 30.779236,
+                    settled_g: 32.120216,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 31.118053,
+                    settled_g: 30.095621,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 44.97254,
+                    settled_g: 44.457165,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 32.02412,
+                    settled_g: 32.243725,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 43.98022,
+                    settled_g: 44.43768,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: true,
+                    c_shot: 1.4,
+                    v_ml: 44.352894,
+                    settled_g: 44.564087,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+            ],
+            ops: vec![Op::DoseScaleConnect, Op::FlowEstimateStop(true)],
+        },
+        pace: ScalePace {
+            every_ms: 200,
+            burst_ms: 0,
+            jitter_ms: 40,
+        },
+        jitter_seed: 17749268278310140778,
+        retention_g: 10.0,
+        dose_g: 17.5,
+        shots: vec![
+            (
+                vec![
+                    Op::Advance { ms: 16800 },
+                    Op::DoseWeigh { grams: 0.0 },
+                    Op::DuplicateWrites(1),
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: None,
+                    during: vec![],
+                },
+            ),
+            (
+                vec![],
+                RealShot {
+                    start: Op::AppStart { yield_g: 18.0 },
+                    disturbance: Some(Disturbance::LoadLeftOn {
+                        at_ms: 33700,
+                        grams: 249.0,
+                    }),
+                    during: vec![
+                        (32200, Op::SetVolumeLimit(None)),
+                        (59600, Op::DialRatio(None)),
+                        (12100, Op::DialRatio(Some(16.0))),
+                    ],
+                },
+            ),
+            (
+                vec![
+                    Op::LinkDown { ms: 9700 },
+                    Op::Advance { ms: 23500 },
+                    Op::Advance { ms: 16900 },
+                    Op::DoseScaleConnect,
+                    Op::MuteSamples { ms: 200 },
+                    Op::Advance { ms: 24400 },
+                    Op::LinkDown { ms: 27500 },
+                    Op::GroupHead(MachineState::Espresso),
+                    Op::SetProfileTarget(Some(60.0)),
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::ShortStall {
+                        at_ms: 33000,
+                        ms: 500,
+                        backlog: Some((50, 14)),
+                    }),
+                    during: vec![],
+                },
+            ),
+        ],
+    };
+    let broken = unlisted(&case);
+    assert!(broken.is_empty(), "{broken:#?}");
 }
