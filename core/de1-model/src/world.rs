@@ -1348,6 +1348,11 @@ impl World {
         })
     }
 
+    /// A ratio target while a reading's spend waits for the core's verdict.
+    fn ratio_spend_doubted(&self) -> bool {
+        self.spend_doubt.is_some() && self.ratio_target()
+    }
+
     /// Whether the target is a ratio of the dose (#658).
     fn ratio_target(&self) -> bool {
         self.held_target.is_none()
@@ -2752,7 +2757,7 @@ impl World {
             && !self.dose_uncertain
             // A ratio target with the reading's spend in doubt (#773): I13
             // judges it at the lower candidate, I22 and I26 wait.
-            && !(self.spend_doubt.is_some() && self.ratio_target())
+            && !self.ratio_spend_doubted()
             && (!self.held_uncertain || self.held_target.is_none())
             && !self.unseen_load
             && self.opened_near_zero
