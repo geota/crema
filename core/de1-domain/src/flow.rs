@@ -32,6 +32,15 @@ const SAMPLES_FOR_MEDIAN_ENDS: usize = 5;
 /// The sliding window both algorithms keep — the legacy shift-register size.
 const WINDOW: usize = SAMPLES_FOR_ESTIMATE + SAMPLES_FOR_MEDIAN_ENDS - 1;
 
+/// Readings that arrive closer together than this are one reading: the newer
+/// weight at the earlier one's time. A scale's backlog after a stall, a
+/// burst-delivery pace, or two readings in one notification land a few ms
+/// apart though they were weighed up to seconds apart, and slopes over those
+/// spans read as a flow far past the pour's (de1app and Decenza don't trust
+/// such intervals either). A healthy 10 Hz scale never comes this close;
+/// merging can only lose time resolution, never add flow.
+const SAME_READING_WITHIN_MS: u64 = 50;
+
 /// A robust weight and mass-flow estimate from the scale stream.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Estimate {
@@ -99,7 +108,12 @@ impl FlowEstimator {
     /// raw `u64` ms — the boundary converts once and the loops stay tight.
     pub fn update(&mut self, weight: f32, now: Duration) -> Estimate {
         let now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
-        self.samples.push_back((now_ms, weight));
+        match self.samples.back_mut() {
+            Some(newest) if now_ms.saturating_sub(newest.0) < SAME_READING_WITHIN_MS => {
+                newest.1 = weight;
+            }
+            _ => self.samples.push_back((now_ms, weight)),
+        }
         while self.samples.len() > WINDOW {
             self.samples.pop_front();
         }
@@ -247,6 +261,107 @@ mod tests {
         }
         assert_eq!(estimator.median_interval(), Some(ms(100)));
         assert_eq!(estimator.newest(), Some((ms(2_400), 0.0)));
+    }
+
+    /// A 2 g/s pour on a 10 Hz scale up to 4.6 s, a stall of `stall_ms`
+    /// whose readings were queued, delivered 2 ms apart when it ends, then
+    /// 1 s of live readings. Returns the highest flow the estimator reported
+    /// from the backlog on.
+    fn worst_flow_after_backlog(algorithm: FlowAlgorithm, stall_ms: u64) -> f32 {
+        let mut estimator = FlowEstimator::new(algorithm);
+        let grams = |t: u64| 2.0 * t as f32 / 1000.0;
+        for t in (0..=4_600).step_by(100) {
+            estimator.update(grams(t), ms(t));
+        }
+        let end = 4_600 + stall_ms;
+        let mut worst = 0.0_f32;
+        for k in 1..=stall_ms / 100 {
+            worst = worst.max(
+                estimator
+                    .update(grams(4_600 + k * 100), ms(end + k * 2))
+                    .flow,
+            );
+        }
+        for t in (end + 100..=end + 1_000).step_by(100) {
+            worst = worst.max(estimator.update(grams(t), ms(t)).flow);
+        }
+        worst
+    }
+
+    /// A stall's backlog, delivered in a few ms, reads as the pour's flow,
+    /// not a burst of it (#763: it stopped shots at a true 2.6–10 g of 36).
+    #[test]
+    fn a_stalls_backlog_reads_as_the_pours_flow() {
+        // The legacy offset-median's two windows straddle the backlog for a
+        // reading or two: a little over the pour, nowhere near a burst.
+        for (algorithm, bound) in [
+            (FlowAlgorithm::TheilSen, 2.3),
+            (FlowAlgorithm::OffsetMedian, 3.0),
+        ] {
+            for stall_ms in [400, 800, 1_400] {
+                let worst = worst_flow_after_backlog(algorithm, stall_ms);
+                assert!(
+                    worst < bound,
+                    "{algorithm:?}, a {stall_ms} ms stall: {worst} g/s"
+                );
+            }
+        }
+    }
+
+    /// A burst-delivery pace (a 10 Hz feed delivered 5 readings at a time,
+    /// every 500 ms) reads as its pour, one current reading per burst.
+    #[test]
+    fn a_burst_pace_reads_as_its_pour() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+        let mut flow = 0.0;
+        for burst in 0..20_u64 {
+            for k in 0..5_u64 {
+                let weighed = burst * 500 + k * 100;
+                let arrives = burst * 500 + 400 + k * 2;
+                flow = estimator
+                    .update(2.0 * weighed as f32 / 1000.0, ms(arrives))
+                    .flow;
+                assert!(flow < 2.3, "{flow} g/s at {arrives} ms");
+            }
+        }
+        assert!((flow - 2.0).abs() < 0.05, "{flow}");
+        assert_eq!(
+            estimator.median_interval(),
+            Some(ms(500)),
+            "one reading per burst"
+        );
+    }
+
+    /// A healthy 10 Hz scale that sends two readings per notification (pairs
+    /// ~5 ms apart, every 200 ms) keeps its flow right.
+    #[test]
+    fn two_readings_per_notification_keep_the_flow() {
+        for algorithm in [FlowAlgorithm::TheilSen, FlowAlgorithm::OffsetMedian] {
+            let mut estimator = FlowEstimator::new(algorithm);
+            let mut flow = 0.0;
+            for pair in 0..30_u64 {
+                for k in 0..2_u64 {
+                    let weighed = pair * 200 + k * 100;
+                    let arrives = pair * 200 + 100 + k * 5;
+                    flow = estimator
+                        .update(3.0 * weighed as f32 / 1000.0, ms(arrives))
+                        .flow;
+                }
+            }
+            assert!((flow - 3.0).abs() < 0.05, "{algorithm:?}: {flow} g/s");
+        }
+    }
+
+    /// Readings closer than 50 ms are one: the newer weight, the earlier time.
+    #[test]
+    fn readings_closer_than_50_ms_are_one() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+        estimator.update(1.0, ms(1_000));
+        estimator.update(1.4, ms(1_049));
+        assert_eq!(estimator.newest(), Some((ms(1_000), 1.4)));
+        estimator.update(1.6, ms(1_050));
+        assert_eq!(estimator.newest(), Some((ms(1_050), 1.6)));
+        assert_eq!(estimator.median_interval(), Some(ms(50)));
     }
 
     /// Feed `count` samples of a clean ramp — `k` grams at `t = k·100 ms`, a

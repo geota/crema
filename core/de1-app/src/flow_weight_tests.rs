@@ -474,3 +474,88 @@ fn the_shot_suffix_names_the_weighed_shots() {
     assert_eq!(retention_shot_suffix(Some(0)), "");
     assert_eq!(retention_shot_suffix(None), "");
 }
+
+// ---- The blind water leg (#753) ---------------------------------------------
+
+/// A tared shot with a scale on an identified DE1 whose ledger is `blob`,
+/// the scale then lost before the cup had weight: `Blind`, with a weight
+/// target and no estimate leg.
+fn blind_shot(blob: Option<&str>) -> CremaCore {
+    blind_shot_with(blob, false)
+}
+
+/// [`blind_shot`], with "use standard values" on before the shot.
+fn blind_shot_with(blob: Option<&str>, use_defaults: bool) -> CremaCore {
+    let mut core = CremaCore::new();
+    core.load_flow_calibration_json(blob);
+    mmr(&mut core, de1_protocol::MmrRegister::FirmwareVersion, 1352);
+    mmr(&mut core, de1_protocol::MmrRegister::MachineModel, 2);
+    mmr(&mut core, de1_protocol::MmrRegister::SerialNumber, SERIAL);
+    if use_defaults {
+        core.retention_use_defaults();
+    }
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 200);
+    core.disconnect_scale();
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
+    core
+}
+
+/// A blind shot on a machine whose weighed shots agree stops once the
+/// water less what the machine keeps out of the cup reaches the target:
+/// `36 + 0.95 × 18 + 10.25 + 5` ≈ 68.4 g of water (the residuals' 90th
+/// percentile is 10.25). With no ledger, the backstop, 114 ml of pour.
+#[test]
+fn a_blind_shot_stops_on_the_machines_water_bound() {
+    let blob = ledger(10.0);
+    let mut core = blind_shot(Some(&blob));
+    let (bound, estimate) = pour(&mut core, 200, 90_000);
+    let (backstop, _) = pour(&mut blind_shot(None), 200, 90_000);
+    let (reason, _) = bound.expect("a stop");
+    assert_eq!(reason, StopReason::Volume);
+    // The estimate is the same water less the adopted retention: the water at
+    // the stop is the estimate plus it, within one 100 ms sample (0.25 ml).
+    let base = core.retention_view().base_in_use_g;
+    let water = estimate.expect("an estimate") + 0.95 * 18.0 + base;
+    assert!(
+        (68.0..68.9).contains(&water),
+        "stopped at {water} g of water"
+    );
+    let (reason, at) = backstop.expect("the backstop");
+    assert_eq!(reason, StopReason::Volume);
+    let first = bound.map_or(0, |(_, t)| t);
+    // 114 ml of pour against about 68: some 18 s later at 2.5 ml/s.
+    assert!(
+        at > first + 15_000,
+        "the backstop at {at} ms, the bound at {first} ms"
+    );
+}
+
+/// Shots that disagree by more than 10 g, too few shots, or "use standard
+/// values" bound nothing: the backstop alone.
+#[test]
+fn a_ledger_that_cant_say_leaves_the_backstop() {
+    let (fallback, _) = pour(&mut blind_shot(None), 200, 90_000);
+    let few = ledger_of(10.0, 7);
+    let (a, _) = pour(&mut blind_shot(Some(&few)), 200, 90_000);
+    assert_eq!(a, fallback, "7 shots");
+    let mut split: de1_domain::flow_calibration::FlowCalibrationState =
+        serde_json::from_str(&ledger_of(5.0, 10)).expect("a ledger");
+    let more: de1_domain::flow_calibration::FlowCalibrationState =
+        serde_json::from_str(&ledger_of(20.0, 10)).expect("a ledger");
+    for row in more.rows(SERIAL) {
+        let mut row = row.clone();
+        row.shot_id = format!("more-{}", row.shot_id);
+        split.append(SERIAL, row);
+    }
+    assert_eq!(split.rows(SERIAL).len(), 20);
+    let (b, _) = pour(&mut blind_shot(Some(&split.to_json())), 200, 90_000);
+    assert_eq!(b, fallback, "a 15 g spread");
+    let blob = ledger(10.0);
+    let (c, _) = pour(&mut blind_shot_with(Some(&blob), true), 200, 90_000);
+    assert_eq!(c, fallback, "use standard values");
+}
