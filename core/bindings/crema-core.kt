@@ -7199,6 +7199,11 @@ data class ProfileEditorBounds (
 	val doseG: StepRange,
 	/// The profile's yield, g.
 	val yieldG: StepRange,
+	/// The profile's yield as a ratio of its dose (`g | 1:x`, #662): wider
+	/// than Quick Controls' espresso range, up to a filter's 1:17 and a
+	/// little more. With no clamp on a resolved ratio (X15), a mistyped 1:170
+	/// would ask for a 3,060 g cup; the editor holds it here.
+	val ratio: StepRange,
 	/// The profile's total-volume cap, ml (`0` = off).
 	val maxTotalVolumeMl: StepRange,
 	/// The tank-temperature override, °C (`0` = keep the machine's).

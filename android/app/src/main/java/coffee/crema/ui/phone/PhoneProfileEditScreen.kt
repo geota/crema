@@ -201,7 +201,7 @@ fun PhoneProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                 }
                 val ratio = targetRatio
                 if (ratio != null) {
-                    EdRow("Ratio") { CremaStepper(value = ratio, unit = null, step = 0.1, min = coffee.crema.ui.QcBounds.RATIO_MIN, max = coffee.crema.ui.QcBounds.RATIO_MAX, fmt = { "1:" + fmt("%.1f", it) }, onChange = { targetRatio = it }, style = CremaStepperStyle.BareCompact) }
+                    EdRow("Ratio") { CremaStepper(value = ratio, unit = null, step = 0.1, min = CoreBounds.editor.ratio.min.toDouble(), max = CoreBounds.editor.ratio.max.toDouble(), fmt = { "1:" + fmt("%.1f", it) }, onChange = { targetRatio = it }, style = CremaStepperStyle.BareCompact) }
                 } else {
                     EdRow("Yield") { CremaStepper(value = yieldG, unit = "g", step = 0.5, min = CoreBounds.editor.yieldG.min.toDouble(), max = CoreBounds.editor.yieldG.max.toDouble(), fmt = { fmt("%.1f", it) }, onChange = { yieldG = it }, style = CremaStepperStyle.BareCompact) }
                 }

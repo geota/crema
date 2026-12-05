@@ -159,7 +159,7 @@ describe('Quick Controls Save on the dashboard', () => {
 		root.querySelector<HTMLButtonElement>('.qchip[aria-label^="20"]')!.click();
 		flushSync();
 		await tick();
-		click(root, 'Save');
+		click(root, 'Save to Mine');
 		for (let i = 0; i < 20 && fake!.cupSaved.mock.calls.length === 0; i++) await tick();
 		expect(fake!.cupSaved).toHaveBeenCalledTimes(1);
 		const written = (fake!.cupSaved.mock.calls[0] as unknown[])[0] as CremaProfile;

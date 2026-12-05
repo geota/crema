@@ -138,6 +138,11 @@ pub struct ProfileEditorBounds {
     pub dose_g: StepRange,
     /// The profile's yield, g.
     pub yield_g: StepRange,
+    /// The profile's yield as a ratio of its dose (`g | 1:x`, #662): wider
+    /// than Quick Controls' espresso range, up to a filter's 1:17 and a
+    /// little more. With no clamp on a resolved ratio (X15), a mistyped 1:170
+    /// would ask for a 3,060 g cup; the editor holds it here.
+    pub ratio: StepRange,
     /// The profile's total-volume cap, ml (`0` = off).
     pub max_total_volume_ml: StepRange,
     /// The tank-temperature override, °C (`0` = keep the machine's).
@@ -204,6 +209,7 @@ pub fn profile_editor_bounds() -> ProfileEditorBounds {
         limiter_range: range(0.0, 6.0, 0.1),
         dose_g: range(5.0, 30.0, 0.1),
         yield_g: range(0.0, 2000.0, 0.5),
+        ratio: range(1.0, 20.0, 0.1),
         max_total_volume_ml: range(0.0, f32::from(MAX_TOTAL_VOLUME_ML), 5.0),
         tank_temp_c: range(0.0, 45.0, 1.0),
     }
@@ -357,6 +363,16 @@ mod tests {
         let e = profile_editor_bounds();
         assert!(!e.yield_g.contains(p.yield_out) && !e.tank_temp_c.contains(p.tank_temperature_c));
         assert!(!e.pressure_bar.contains(p.segments[0].target));
+    }
+
+    /// #662 (from #771's review): the editor's `1:x` reaches a filter's 1:17
+    /// and stops short of a mistyped 1:170, and the dose stays at 30 g.
+    #[test]
+    fn the_editor_bounds_a_profile_ratio_and_dose() {
+        let e = profile_editor_bounds();
+        assert_eq!((e.ratio.min, e.ratio.max), (1.0, 20.0));
+        assert!(e.ratio.contains(17.0) && !e.ratio.contains(170.0));
+        assert_eq!((e.dose_g.min, e.dose_g.max), (5.0, 30.0));
     }
 
     #[test]

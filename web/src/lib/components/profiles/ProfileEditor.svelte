@@ -60,7 +60,7 @@
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
 	import PhoneOverflowSheet, { type OverflowItem } from '#lib/shell/PhoneOverflowSheet.svelte';
-	import { profileEditorBounds, quickControlBounds } from '#lib/core/bounds.js';
+	import { profileEditorBounds } from '#lib/core/bounds.js';
 	import { YieldMode, type YieldTarget } from '#lib/core/crema-core.js';
 	import { resolveYieldGJson, switchYieldModeJson } from '#lib/wasm/de1_wasm.js';
 	import { ProfileBounds } from '#lib/profiles/bounds.js';
@@ -460,8 +460,9 @@
 	/** The editor's ranges, from the core's table (F8): they apply when a
 	 *  field is edited; a stored value outside them shows as it is. */
 	const eb = profileEditorBounds();
-	/** The ratio stepper's range: the core's Quick Controls ratio (#662). */
-	const ratioBounds = quickControlBounds().ratio;
+	/** The ratio stepper's range: the core's profile-editor ratio (#662), up
+	 *  to a filter's 1:17, so a mistyped ratio can't ask for a huge cup. */
+	const ratioBounds = profileEditorBounds().ratio;
 	/** The profile holds its yield as dose × ratio. */
 	const draftRatio = $derived(draft.yieldMode === YieldMode.Ratio);
 	/** The profile's own yield target, as the core reads it. */
