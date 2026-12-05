@@ -96,9 +96,11 @@ import coffee.crema.ui.brewlog.LogBrewSheet
 import coffee.crema.ui.brewlog.RowMethodMark
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.historyListKey
+import coffee.crema.beans.controlKeys
 import coffee.crema.ui.rememberListBool
 import coffee.crema.ui.rememberListOptString
 import coffee.crema.ui.rememberListString
+import coffee.crema.ui.rememberListStrings
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -121,6 +123,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import coffee.crema.ui.components.CremaFilterChip
 import coffee.crema.ui.components.CremaFilterDropdown
+import coffee.crema.ui.components.CremaMultiFilterDropdown
 import coffee.crema.ui.components.CremaSortControl
 import coffee.crema.ui.components.SortKey
 import coffee.crema.ui.components.CremaNavigationRail
@@ -158,16 +161,9 @@ import coffee.crema.ui.shareUploadedLink
  * static chart (ShotChart with live=false) over its stored telemetry slice.
  */
 @OptIn(ExperimentalLayoutApi::class)
-// Shot-log sort fields — icons match the web history SortPill; shared by the
-// tablet sort control here and the phone history screen.
-val historySortKeys = listOf(
-    SortKey("date", "Date", "calendar"),
-    SortKey("rating", "Rating", "star"),
-    SortKey("profile", "Profile", "list-bullets"),
-    SortKey("bean", "Bean", "coffee-bean"),
-    SortKey("yield", "Yield", "scales"),
-    SortKey("time", "Time", "timer"),
-)
+// Shot-log sort fields, labels and icons from the core (#641), the same six
+// web draws; shared by the tablet sort control here and the phone history screen.
+val historySortKeys: List<SortKey> by lazy { coffee.crema.history.historySortKeyList.controlKeys() }
 
 @Composable
 fun HistoryScreen(
@@ -193,8 +189,9 @@ fun HistoryScreen(
     // Brew Log method filter (issue #10) — rendered only once a second
     // method exists in history, so espresso-only users never see it.
     var methodFilter by rememberListOptString("history/method")
-    // Tag filter (#310 A2, owner question 2): the shot's own tags, else its bag's.
-    var tagFilter by rememberListOptString("history/tag")
+    // Tag filters (#310 A2, owner question 2; several since #627): a shot
+    // carries every one, its own tags, else its bag's.
+    var tagFilters by rememberListStrings("history/tags", legacyKey = "history/tag")
     // A row to scroll to once (a deep link), through the list's index_of.
     var reveal by remember { mutableStateOf<String?>(null) }
     // The Log-brew sheet — the Brew Log's manual-entry door. Its draft is
@@ -207,19 +204,6 @@ fun HistoryScreen(
     // Shots missing from at least one enabled destination — the "Upload N" catch-up.
     val missingUploads = ui.sharing.missingUploadTotal
     var compareOpen by remember { mutableStateOf(false) }
-    // Tapping Brew's "Last shot" card requests that shot here — select it + clear
-    // any active range filter so it's guaranteed visible, then consume the request.
-    LaunchedEffect(ui.pendingHistoryShotId) {
-        ui.pendingHistoryShotId?.let {
-            selectedId = it
-            range = "all"
-            profileFilter = null // an active profile pill must not hide the deep-linked shot
-            beanFilter = null
-            tagFilter = null
-            reveal = it
-            vm.consumePendingHistoryShot()
-        }
-    }
     // The bean detail's "See all N shots" deep-links here: scope to that bag.
     LaunchedEffect(ui.pendingHistoryBeanId) {
         ui.pendingHistoryBeanId?.let {
@@ -254,12 +238,25 @@ fun HistoryScreen(
     val nowBucket = coffee.crema.ui.rememberMinuteBucket()
     // The list, its stats and its facets: from the history index, a page at a
     // time, or from the in-memory rows while it can't answer (#310 A2).
-    val filters = coffee.crema.history.HistoryFilters(query, range, profileFilter, beanFilter, methodFilter, tagFilter, pinnedOnly, sort, sortDesc, nowBucket)
+    val filters = coffee.crema.history.HistoryFilters(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly, sort, sortDesc, nowBucket)
     val history = coffee.crema.ui.rememberHistoryList(vm, ui, filters, dayEdges = null)
     val shots = history.list
-    // A brew re-dated out of the filtered list, held open until a filter changes.
+    // A shot held open though the list doesn't show it, until a filter
+    // changes: a brew re-dated out of the filtered list, or a shot opened from
+    // elsewhere (X6, #629).
     var heldShotId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(query, range, profileFilter, beanFilter, methodFilter, tagFilter, pinnedOnly) { heldShotId = null }
+    LaunchedEffect(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly) { heldShotId = null }
+    // Brew's "Last shot" card (or a deep link) opens one shot here (X6, #629):
+    // the filters stay as they are and the shot is held in the detail; the
+    // list notes when the filters hide it. After the reset above, so it holds.
+    LaunchedEffect(ui.pendingHistoryShotId) {
+        ui.pendingHistoryShotId?.let {
+            selectedId = it
+            heldShotId = it
+            reveal = it
+            vm.consumePendingHistoryShot()
+        }
+    }
     // Default the detail to the top shot until the user picks one. The picked
     // shot shows from the rows in memory (an edit shows at once) while the
     // list lists it, or while it's held.
@@ -452,12 +449,26 @@ fun HistoryScreen(
                                 onClick = { pinnedOnly = !pinnedOnly },
                             )
                         }
-                        byProfile.take(6).forEach { (name, count) ->
+                        // The six most used, the selected one, then "More…" (X10, #643).
+                        val split = coffee.crema.history.profilePills(byProfile, profileFilter)
+                        split.pills.forEach { (name, count) ->
                             CremaFilterChip(
                                 label = name,
                                 selected = profileFilter == name,
                                 count = count,
                                 onClick = { profileFilter = if (profileFilter == name) null else name },
+                            )
+                        }
+                        if (split.more.isNotEmpty()) {
+                            CremaFilterDropdown(
+                                icon = "list-bullets",
+                                keys = buildList {
+                                    add(SortKey("", "More…"))
+                                    split.more.forEach { (name, count) -> add(SortKey("p:$name", "$name · $count")) }
+                                },
+                                selectedKey = "",
+                                onKeyChange = { k -> if (k.startsWith("p:")) profileFilter = k.removePrefix("p:") },
+                                modifier = Modifier.testTag("history-profile-more"),
                             )
                         }
                     }
@@ -503,16 +514,13 @@ fun HistoryScreen(
                     // Tags (#310 A2): the shot's own, else its bag's; once any shot has one.
                     run {
                         val tags = history.facets.tags
-                        if (tags.isNotEmpty() || tagFilter != null) {
-                            CremaFilterDropdown(
+                        if (tags.isNotEmpty() || tagFilters.isNotEmpty()) {
+                            CremaMultiFilterDropdown(
                                 icon = "tag",
-                                keys = buildList {
-                                    add(SortKey("all", "All tags"))
-                                    tags.forEach { (t, _) -> add(SortKey("t:$t", t)) }
-                                    tagFilter?.takeIf { t -> tags.none { it.first == t } }?.let { add(SortKey("t:$it", it)) }
-                                },
-                                selectedKey = tagFilter?.let { "t:$it" } ?: "all",
-                                onKeyChange = { tagFilter = if (it == "all") null else it.removePrefix("t:") },
+                                allLabel = "All tags",
+                                options = tags.map { it.first },
+                                selected = tagFilters,
+                                onChange = { tagFilters = it },
                             )
                         }
                     }
@@ -559,6 +567,17 @@ fun HistoryScreen(
                         }
                     }
                 }
+                // The shot opened from elsewhere is in the detail, but the
+                // filters hide it from the list (X6, #629).
+                if (heldShotId != null && selected?.id == heldShotId && pickedListed == false) {
+                    HiddenByFiltersNote(
+                        onClear = {
+                            query = ""; range = "all"; profileFilter = null; beanFilter = null
+                            methodFilter = null; tagFilters = emptyList(); pinnedOnly = false
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+                    )
+                }
                 if (sel.selecting) {
                     TabletCompareBar(
                         sel,
@@ -575,7 +594,7 @@ fun HistoryScreen(
                     // A row's place comes from the list (index_of on the index, SPEC §7).
                     val count = shots.count ?: 0
                     val listState = coffee.crema.ui.rememberPagedListMemoryState(
-                        historyListKey(range, profileFilter, beanFilter, methodFilter, sort, sortDesc, tagFilter),
+                        historyListKey(range, profileFilter, beanFilter, methodFilter, sort, sortDesc, tagFilters),
                         count,
                     ) { k -> shots.indexOf(k)?.plus(lead) }
                     coffee.crema.ui.TrackVisibleRows(shots, listState) { (it - lead).coerceAtLeast(0) }
@@ -1600,4 +1619,27 @@ internal fun SearchTooShortHint(query: String, modifier: Modifier = Modifier) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.padding(start = 12.dp, top = 2.dp),
     )
+}
+
+/**
+ * "Hidden by your filters · Clear" (X6, #629): a shot opened from elsewhere
+ * shows in the detail while the filters keep it out of the list. Clear resets
+ * every filter, so the list shows it. Web shows the same note.
+ */
+@Composable
+fun HiddenByFiltersNote(onClear: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.testTag("history-hidden-note"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PhIcon("funnel", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            "Hidden by your filters",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        CremaButton(onClick = onClear, variant = CremaButtonVariant.Text, label = "Clear")
+    }
 }

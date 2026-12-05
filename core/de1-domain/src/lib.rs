@@ -178,7 +178,7 @@ pub use archive_plan::{
     library_archive_import_json, library_archive_plan, library_archive_plan_json,
 };
 pub use auto_tare::{
-    AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES, AUTO_TARE_THRESHOLD_G,
+    AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES,
     MAX_PRE_SHOT_ZERO_OFFSET_G, TareSettleWindow, pre_shot_zero_offset,
 };
 pub use backup_due::{
@@ -420,9 +420,10 @@ pub use library_edit::{
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
 };
 pub use library_view::{
-    BeanListQuery, BeanSort, ListKind, RoasterListQuery, RoasterListRow, RoasterListView,
-    RoasterSort, ScoredId, SortKeyList, SortKeyOption, SortKeysInput, bean_list_view,
-    bean_list_view_json, list_sort_keys, list_sort_keys_json, roaster_list_view,
+    BeanListQuery, BeanSort, FILTER_PILL_CAP, FilterPills, FilterPillsInput, ListKind,
+    RoasterListQuery, RoasterListRow, RoasterListView, RoasterSort, ScoredId, SortKeyList,
+    SortKeyOption, SortKeysInput, bean_list_view, bean_list_view_json, filter_pills,
+    filter_pills_json, list_sort_keys, list_sort_keys_json, roaster_list_view,
     roaster_list_view_json,
 };
 pub use load_verdict::{

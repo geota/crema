@@ -94,7 +94,6 @@
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
 	import ArrowSquareOutIcon from 'phosphor-svelte/lib/ArrowSquareOutIcon';
 	import ArrowsOutIcon from 'phosphor-svelte/lib/ArrowsOutIcon';
-	import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimpleIcon';
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
 	import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircleIcon';
 	import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUpIcon';
@@ -818,11 +817,6 @@
 		void goto(resolve('/'));
 	}
 
-	// Save-as-profile needs a curve-to-profile deriver (not the same as the
-	// v2 profile importer); deferred.
-	function saveAsProfile(): void {
-		toast.info('Save-as-profile is coming in a later step.');
-	}
 	/**
 	 * Share = hand someone the link to an uploaded copy. Copies it and offers
 	 * Open; falls back to opening when the clipboard is unavailable.
@@ -949,13 +943,8 @@
 				sub: "Reload this shot's profile, nothing else.",
 				onclick: loadOnBrew
 			},
-			{
-				id: 'save-profile',
-				icon: BookmarkSimpleIcon,
-				label: 'Save as profile',
-				sub: 'Derive a reusable profile from this shot.',
-				onclick: saveAsProfile
-			},
+			// No "Save as profile" until a core deriver exists; it then ships on
+			// both shells together, maybe as "Save as recipe" (#642).
 			{
 				id: 'download',
 				icon: DownloadSimpleIcon,
@@ -1594,12 +1583,6 @@
 						title: 'Load profile only',
 						sub: "Reload this shot's profile, nothing else.",
 						onclick: loadOnBrew
-					},
-					{
-						icon: 'ph-duotone ph-bookmark-simple',
-						title: 'Save as profile',
-						sub: 'Derive a reusable profile from this shot.',
-						onclick: saveAsProfile
 					},
 					// One "Upload" row for every cloud destination (Visualizer, Decent),
 					// naming the ones still missing the shot; a "View on X" per

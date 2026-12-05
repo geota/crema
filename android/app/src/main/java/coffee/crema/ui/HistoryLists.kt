@@ -119,7 +119,7 @@ fun rememberHistoryList(vm: MainViewModel, ui: MainUiState, filters: HistoryFilt
             vm.historyRows(), q, settled.range, settled.profile, settled.sort, settled.sortDesc, settled.nowMs, settled.bean, settled.method,
             coffeeOf = { shotCoffee(it, liveCoffee)?.key },
             pinnedOnly = settled.pinnedOnly,
-            tagsAll = listOfNotNull(settled.tag),
+            tagsAll = settled.tags,
             liveTags = liveTags,
             live = live,
         )

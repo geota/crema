@@ -4,10 +4,10 @@
  * can be tested, and the predicate spied on.
  */
 
-import { methodOf, type AnyShot } from './model';
+import { methodOf, peaksOf, type AnyShot } from './model';
 import { COFFEE_FILTER_PREFIX } from './search';
 
-export type SortField = 'completedAt' | 'rating' | 'profileName' | 'beanName';
+export type SortField = 'completedAt' | 'rating' | 'profileName' | 'beanName' | 'yield' | 'time';
 export type SortDir = 'asc' | 'desc';
 
 /** The filters, as the predicate reads them. */
@@ -65,6 +65,17 @@ export function shotPasses(s: AnyShot, f: ListFilters, lookups: FilterLookups): 
 	return f.textMatches === null || f.textMatches.has(s.id);
 }
 
+/** A non-finite or missing number sorts as 0, as the core's derive does. */
+function finiteOr0(n: number | null | undefined): number {
+	return n != null && Number.isFinite(n) ? n : 0;
+}
+
+/** The core's `sort_yield`: the settled yield, else the final weight, else 0 (#641). */
+function yieldKey(s: AnyShot): number {
+	const settled = s.metadata?.yieldOut;
+	return finiteOr0(settled ?? peaksOf(s).finalWeight);
+}
+
 /**
  * `rows` in the chosen order: the key, then `completedAt`, then the id, all in
  * the chosen direction (#310 SPEC §6, the core's total order). Ties follow the
@@ -94,6 +105,12 @@ export function sortShots<T extends AnyShot>(rows: readonly T[], field: SortFiel
 				break;
 			case 'beanName':
 				k = cmpStr(a.bean?.name ?? null, b.bean?.name ?? null);
+				break;
+			case 'yield':
+				k = yieldKey(a) - yieldKey(b);
+				break;
+			case 'time':
+				k = finiteOr0(a.record.duration) - finiteOr0(b.record.duration);
 				break;
 		}
 		return (k || a.completedAt - b.completedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) * dir;

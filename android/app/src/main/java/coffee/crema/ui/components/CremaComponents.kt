@@ -1862,6 +1862,52 @@ fun CremaFilterDropdown(
 }
 
 /**
+ * [CremaFilterDropdown] for a filter that takes several values at once (the
+ * History tags, #627): each row toggles, the menu stays open, and the first
+ * row ([allLabel]) clears them all. The pill reads [allLabel], the one value,
+ * or the first value and "+n".
+ */
+@Composable
+fun CremaMultiFilterDropdown(
+    icon: String,
+    allLabel: String,
+    options: List<String>,
+    selected: List<String>,
+    onChange: (List<String>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val label = when (selected.size) {
+        0 -> allLabel
+        1 -> selected.first()
+        else -> "${selected.first()} +${selected.size - 1}"
+    }
+    // A selected value no shot carries any more stays listed, so it can be cleared.
+    val rows = options + selected.filter { it !in options }
+    CremaSplitPill(icon = icon, label = label, onClick = { menuOpen = true }, modifier = modifier) {
+        CremaAnchoredPopup(expanded = menuOpen, onDismiss = { menuOpen = false }) {
+            CremaMenuSurface(Modifier.widthIn(min = 172.dp, max = 240.dp)) {
+                CremaMenuItem(
+                    label = allLabel,
+                    onClick = { menuOpen = false; onChange(emptyList()) },
+                    active = selected.isEmpty(),
+                    showCheck = true,
+                )
+                rows.forEach { value ->
+                    val on = value in selected
+                    CremaMenuItem(
+                        label = value,
+                        onClick = { onChange(if (on) selected - value else selected + value) },
+                        active = on,
+                        showCheck = true,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * The split pill's anatomy: a glyph naming the dimension, a hairline, then the
  * current value and caret, tapping which calls [onClick]. [menu] is composed
  * next to the value, for a dropdown anchored there.

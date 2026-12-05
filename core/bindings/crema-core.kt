@@ -4571,6 +4571,22 @@ data class FieldHit (
 	val snippet: List<SearchSegment>
 )
 
+/// Which options show as pills and which go in "More…".
+@Serializable
+data class FilterPills (
+	val pills: List<String>,
+	/// The rest, in the given order; empty means no "More…" menu.
+	val more: List<String>
+)
+
+/// [`filter_pills`]'s input: a filter's options in display order (most used
+/// first, as the facets give them) and the one selected, if any.
+@Serializable
+data class FilterPillsInput (
+	val options: List<String>,
+	val selected: String? = null
+)
+
 /// One of Decent's de1app update channels.
 @Serializable
 enum class DecentFirmwareChannel(val string: String) {
@@ -8988,6 +9004,10 @@ enum class ListKind(val string: String) {
 	/// The profile library ([`crate::profile_view::profile_library_view`]).
 	@SerialName("profiles")
 	Profiles("profiles"),
+	/// History's shot log (#641): the six keys of `de1_history::SortKey`,
+	/// in its `ALL` order, so both shells offer the same ones.
+	@SerialName("shots")
+	Shots("shots"),
 }
 
 /// [`list_sort_keys`]'s input.

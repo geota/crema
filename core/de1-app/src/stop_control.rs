@@ -274,6 +274,16 @@ impl CremaCore {
         })
     }
 
+    /// The espresso session's weight is [`WeightAuthority::Blind`]: the scale
+    /// went quiet or gone, or was disturbed, before the cup had weight (#753
+    /// step 2), so the volume backstop must bound the shot. A scale lost
+    /// after the cup had weight is not blind: the estimate finishes from its
+    /// last trusted weight. For the model crate and diagnostics.
+    #[must_use]
+    pub fn espresso_weight_blind(&self) -> bool {
+        matches!(self.espresso_authority(), WeightAuthority::Blind)
+    }
+
     /// The running pour volume, ml: what the volume legs compare. Zero at
     /// every session's start.
     #[must_use]

@@ -2654,6 +2654,15 @@ pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
 pub fn duplicate_roaster_json(input_json: &str) -> Result<String, String> {
     de1_domain::duplicate_roaster_json(input_json)
 }
+/// A filter row's pills and its "More…" menu (X10, #643): a
+/// `FilterPillsInput` in, a `FilterPills` out. See `de1_domain::filter_pills`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = filterPillsJson)]
+pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
+    de1_domain::filter_pills_json(input_json)
+}
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,

@@ -41,12 +41,14 @@ interface FixtureQuery {
 	sort: { key: 'date' | 'rating' | 'profile' | 'bean' | 'yield' | 'time'; dir: 'asc' | 'desc' };
 }
 
-/** The web's sorts; yield and time it doesn't offer. */
-const SORT_FIELDS: Partial<Record<FixtureQuery['sort']['key'], SortField>> = {
+/** The web's sorts: all six of the core's keys (#641). */
+const SORT_FIELDS: Record<FixtureQuery['sort']['key'], SortField> = {
 	date: 'completedAt',
 	rating: 'rating',
 	profile: 'profileName',
-	bean: 'beanName'
+	bean: 'beanName',
+	yield: 'yield',
+	time: 'time'
 };
 
 const rows: ShotRow[] = read('rows.web.jsonl')
