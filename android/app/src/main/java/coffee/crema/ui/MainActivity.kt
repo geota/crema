@@ -471,28 +471,6 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                // A profile pick that cleared this cup's changes (#662), with Undo.
-                LaunchedEffect(ui.cupPickUndo) {
-                    val notice = ui.cupPickUndo ?: return@LaunchedEffect
-                    snackbarScope.launch {
-                        snackbarHostState.showCupUndoMessage(
-                            notice.message,
-                            onUndo = { viewModel.undoCupPick(notice.seq) },
-                            onDrop = { viewModel.consumeCupPickUndo(notice.seq) },
-                        )
-                    }
-                }
-                // A ↺ or Reset all from the "This cup" chip (#662), with Undo.
-                LaunchedEffect(ui.cupResetUndo) {
-                    val notice = ui.cupResetUndo ?: return@LaunchedEffect
-                    snackbarScope.launch {
-                        snackbarHostState.showCupUndoMessage(
-                            notice.message,
-                            onUndo = { viewModel.undoCupReset(notice.seq) },
-                            onDrop = { viewModel.consumeCupResetUndo(notice.seq) },
-                        )
-                    }
-                }
                 // A built-in profile hidden from the library (#632): no confirm, one Undo.
                 LaunchedEffect(ui.profileHideUndo) {
                     val notice = ui.profileHideUndo ?: return@LaunchedEffect
