@@ -2723,56 +2723,42 @@ impl World {
         self.check_retries(down);
     }
 
-    /// I13-late's outer bound, judged on every realistic espresso with a
-    /// weight target the core refuses its scale for, and no volume limit or
-    /// max time:
-    /// the backstop (`60 + 1.5 × target` ml of pour) ends it, so a pour past
-    /// that with nothing asked to stop it is a shot no leg bounds (an untared
-    /// cup that never settled ran to the profile's end, #787; #753 step 2
-    /// gives every refusal the backstop). Judged on the pour the core counted,
-    /// as the backstop is: water poured while the DE1's link was down isn't
-    /// the core's to count.
+    /// I13-late's outer bound, on the core's own legs: a weight target the
+    /// core refuses its scale for while keeping no trusted weight (an untared
+    /// cup, a tare never seen landing, a scale too slow, a shot first seen
+    /// mid-pour) always has a volume or a time leg to end the shot. An
+    /// untared cup that never settled had neither and ran to the profile's
+    /// end (#787); #753 step 2 gives it the backstop. Judged on the core's
+    /// projection, not on the oracle's target, and not where the core kept a
+    /// trusted weight: the estimate owns that stop.
     fn check_bounded(&mut self) {
         let pouring = matches!(self.de1.sub, SubState::Preinfusion | SubState::Pouring);
-        // With no scale at all nothing promised a weight stop: the profile,
-        // or the opt-in estimate, ends the shot.
         if !self.strict
-            || !self.core_has_scale
-            || !self.judged_strict()
-            // A session first seen flowing counts its backstop from attach.
-            || self.unseen
             || self.late_failed
             || self.read_only
             || !pouring
             || self.open_mode != Some(ActiveMode::Espresso)
-            || !self.limit_free
-            || self.max_time_s.is_some()
+            || !self.flowed
             || self.stopped_this_flow
             || self.owed_last.is_some()
         {
             return;
         }
-        let Some(target) = self.weight_target() else {
+        let Some(why) = self.core.weight_stop_blocked_by() else {
             return;
         };
-        // A stop the core already asked for this session is the retry
-        // rules' (I1), however the machine took it. And only where the core
-        // says why weight is off: a trusted weight leg is I13-late's own.
-        if self.core.auto_stop_view().is_some_and(|v| v.triggered)
-            || self
-                .core
-                .weight_stop_blocked_by()
-                .is_none_or(|why| why == "no-scale")
-        {
+        if !matches!(
+            why,
+            "untared-cup" | "scale-not-tared" | "scale-too-slow" | "began-unseen"
+        ) {
             return;
         }
-        let backstop_ml = de1_domain::stop::espresso_backstop_ml(None, target);
-        let pour_ml = self.core.pour_ml();
-        if pour_ml > backstop_ml + 1.0 {
+        let (_, legs) = self.core.stop_targets_projection();
+        if legs.volume.is_none() && legs.max_time.is_none() {
             self.late_failed = true;
             self.violate(
                 Invariant::I13Late,
-                format!("no stop with {pour_ml} ml poured, {target} g target, past the backstop"),
+                format!("weight refused ({why}) with no volume or time leg to end the shot"),
             );
         }
     }
