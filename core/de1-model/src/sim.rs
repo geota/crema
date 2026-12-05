@@ -907,6 +907,10 @@ impl SimScale {
                     let i = (into / BOOKOO_EPISODE_EVERY_MS) as usize % BOOKOO_SWINGS_G.len();
                     Some(BOOKOO_SWINGS_G[i])
                 } else {
+                    // Exactly 0 g whatever lands meanwhile: a real scale
+                    // would show a load set down in its zero phase. Left so,
+                    // as the load would still be inside the step band its 2 s
+                    // spacing makes (about 27 g), the known list's §3.5 note.
                     Some(0.0)
                 }
             }

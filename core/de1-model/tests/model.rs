@@ -633,6 +633,7 @@ impl Disturbance {
         let band_g = 3.0 + 12.0 * pace.every_ms as f32 / 1000.0 + 0.5;
         match self {
             Self::LoadLeftOn { grams, .. } if *grams <= band_g => "load left on (in-band)",
+            Self::Touch { grams, .. } if *grams <= band_g => "touch mid-pour (in-band)",
             _ => self.kind(),
         }
     }
@@ -1306,6 +1307,13 @@ const KNOWN_FAILURES: &[Known] = &[
     // 9 g at 2 Hz.
     known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
     known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
+    // Early: the same limit for a live touch inside the band, a 5 g touch at
+    // 5 Hz (band 5.4 g) reading as coffee, stopping at a true 28 to 30 g of
+    // 36 (CP's and review-stop2's runs; main too). The shape names a touch
+    // in-band only when its weight is at or under its pace's band, so a
+    // heavier touch must still hold.
+    known(Invariant::I13, "touch mid-pour (in-band) @ 2 Hz", 0),
+    known(Invariant::I13, "touch mid-pour (in-band) @ 5 Hz", 0),
     // Early, with no scale: the flow estimate on a machine whose puck holds
     // more than the estimate takes it to, a base over its 6 g floor (2 to
     // 10 g in the realistic model) or a dose over the one it knows, reads
@@ -1333,6 +1341,7 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13Late, "reconnect @ any", 0),
     known(Invariant::I13Late, "slow tare @ any", 0),
     known(Invariant::I13Late, "touch mid-pour @ any", 6),
+    known(Invariant::I13Late, "touch mid-pour (in-band) @ any", 0),
     known(Invariant::I13Late, "touch through the tare @ any", 0),
     // Not a row: a slow, late or lost tare, landing from either side of 0,
     // then a stall, then a load set down in it, inside the step band, is
@@ -1340,7 +1349,10 @@ const KNOWN_FAILURES: &[Known] = &[
     // stress-only (X13; #780's review measured 303, and 288 more from below
     // 0, such early stops that main reached the backstop on only by
     // accident). #753 step 2 makes a stall before the gate blind, so they
-    // end late then.
+    // end late then. Likewise a Bookoo tare episode with a load set down in
+    // its zero phase, two faults: its readings 2 s apart widen the band to
+    // about 27 g, so at 5 Hz an 8 g load at 5 s stops at a true 27.0 g of 36,
+    // and a 14 g load at 6 s at 21.0 (review-stop2, after #780).
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
     // doesn't take over (`model.proptest-regressions`).
@@ -4689,6 +4701,213 @@ fn realistic_case_with_dose() -> impl Strategy<Value = RealCase> {
             }
             case
         })
+}
+
+/// §3.5's in-band limit for a touch: a live 5 g touch on a 5 Hz scale is
+/// inside its step band (3 g + 12 g/s × 0.2 s), reads as coffee, and stops
+/// the shot early. No rule can tell it from coffee, and prior art stops
+/// early too. Two shrunk cases (CP's unseeded run, a 5 g touch for 1.7 s at
+/// a true 29.8 g of 36; and review-stop2's, for 1.4 s at 28.2 g): the known
+/// list excuses them as "touch mid-pour (in-band)", and only that.
+#[test]
+fn an_in_band_touch_at_5_hz_is_the_known_limit() {
+    let cases = [
+        RealCase {
+            setup: Case {
+                params: De1Params {
+                    preinfusion: false,
+                    ending: Ending::Prompt,
+                    idle_ignored: 0,
+                    two_tap_steam: false,
+                    unknown_pour: false,
+                    heating_ms: 1000,
+                },
+                headspace_ml: 0.0,
+                lane_timeout_ms: 5000,
+                read_only: false,
+                pre_flush: false,
+                pace: None,
+                untared_cup_g: None,
+                tare_latency_ms: 800,
+                ghc_info: Some(0),
+                ledger: vec![
+                    LedgerSpec {
+                        profile_b: true,
+                        c_shot: 1.0,
+                        v_ml: 54.14024,
+                        settled_g: 0.2,
+                        dose_g: 5.211856,
+                        machine: false,
+                    },
+                    LedgerSpec {
+                        profile_b: false,
+                        c_shot: 1.0,
+                        v_ml: 37.14105,
+                        settled_g: 36.48088,
+                        dose_g: 18.0,
+                        machine: true,
+                    },
+                    LedgerSpec {
+                        profile_b: true,
+                        c_shot: 1.4,
+                        v_ml: 38.92321,
+                        settled_g: 37.48382,
+                        dose_g: 18.0,
+                        machine: true,
+                    },
+                    LedgerSpec {
+                        profile_b: true,
+                        c_shot: 0.0,
+                        v_ml: 85.65433,
+                        settled_g: 0.2,
+                        dose_g: 12.619105,
+                        machine: false,
+                    },
+                    LedgerSpec {
+                        profile_b: true,
+                        c_shot: 1.4,
+                        v_ml: 40.226322,
+                        settled_g: 40.59656,
+                        dose_g: 18.0,
+                        machine: true,
+                    },
+                    LedgerSpec {
+                        profile_b: true,
+                        c_shot: 0.5,
+                        v_ml: 16.346214,
+                        settled_g: 0.2,
+                        dose_g: 18.0,
+                        machine: false,
+                    },
+                    LedgerSpec {
+                        profile_b: false,
+                        c_shot: 1.0,
+                        v_ml: 44.957214,
+                        settled_g: 74.0986,
+                        dose_g: 18.0,
+                        machine: true,
+                    },
+                    LedgerSpec {
+                        profile_b: true,
+                        c_shot: 1.4,
+                        v_ml: 42.09101,
+                        settled_g: 41.70063,
+                        dose_g: 18.0,
+                        machine: true,
+                    },
+                    LedgerSpec {
+                        profile_b: true,
+                        c_shot: 1.4,
+                        v_ml: 36.4838,
+                        settled_g: 47.836536,
+                        dose_g: 18.0,
+                        machine: true,
+                    },
+                ],
+                ops: vec![],
+            },
+            pace: ScalePace {
+                every_ms: 200,
+                burst_ms: 0,
+                jitter_ms: 0,
+            },
+            jitter_seed: 10217181799687354886,
+            retention_g: 7.0,
+            dose_g: 14.5,
+            shots: vec![
+                (
+                    vec![
+                        Op::Advance { ms: 1500 },
+                        Op::Advance { ms: 11100 },
+                        Op::Advance { ms: 2100 },
+                        Op::Advance { ms: 3700 },
+                    ],
+                    RealShot {
+                        start: Op::GroupHead(MachineState::Espresso),
+                        disturbance: None,
+                        during: vec![],
+                    },
+                ),
+                (
+                    vec![
+                        Op::Advance { ms: 6900 },
+                        Op::Advance { ms: 19900 },
+                        Op::Advance { ms: 4900 },
+                        Op::Advance { ms: 1500 },
+                    ],
+                    RealShot {
+                        start: Op::GroupHead(MachineState::Espresso),
+                        disturbance: Some(Disturbance::Touch {
+                            at_ms: 25400,
+                            grams: 5.0,
+                            ms: 1700,
+                        }),
+                        during: vec![],
+                    },
+                ),
+            ],
+        },
+        RealCase {
+            setup: Case {
+                params: De1Params {
+                    preinfusion: false,
+                    ending: Ending::None,
+                    idle_ignored: 6,
+                    two_tap_steam: true,
+                    unknown_pour: false,
+                    heating_ms: 1000,
+                },
+                headspace_ml: 50.0,
+                lane_timeout_ms: 5000,
+                read_only: false,
+                pre_flush: false,
+                pace: None,
+                untared_cup_g: None,
+                tare_latency_ms: 100,
+                ghc_info: Some(0),
+                ledger: vec![],
+                ops: vec![],
+            },
+            pace: ScalePace {
+                every_ms: 200,
+                burst_ms: 0,
+                jitter_ms: 0,
+            },
+            jitter_seed: 17425259859004553538,
+            retention_g: 2.0,
+            dose_g: 14.0,
+            shots: vec![(
+                vec![
+                    Op::GroupHead(MachineState::Espresso),
+                    Op::Advance { ms: 17400 },
+                    Op::Advance { ms: 2400 },
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::Touch {
+                        at_ms: 19500,
+                        grams: 5.0,
+                        ms: 1400,
+                    }),
+                    during: vec![],
+                },
+            )],
+        },
+    ];
+    for case in cases {
+        let blames = blamed(&case);
+        assert!(!blames.is_empty(), "the limit still shows");
+        for blame in &blames {
+            assert_eq!(
+                blame.violation.invariant,
+                Invariant::I13,
+                "{}",
+                blame.violation
+            );
+            assert_eq!(blame.shape, "touch mid-pour (in-band) @ 5 Hz");
+            assert!(known_failure(blame, &case).is_some(), "{}", blame.violation);
+        }
+    }
 }
 
 /// #773: a dose-scale weigh, drop and re-weigh lowers a ratio target on a
