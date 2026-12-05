@@ -369,6 +369,13 @@ pub fn blind_bound(samples: &[RetentionSample], dose_g: f32) -> Option<BlindBoun
 /// (#753, #778): `0.95 × dose + `[`BASE_MAX_G`], the top of the range a
 /// machine keeps out of the cup, with no margin past it. Decenza's 6 g
 /// base, which the estimate shows, stopped a puck that keeps more early.
+///
+/// **Known limit of the opt-in.** With no ledger that can say, a machine
+/// that keeps less than this runs long by the difference (about 9 g on
+/// Decenza's 6 g base), and one that keeps more than this, past the range
+/// the refit takes, still stops early by the excess. Weighed shots close
+/// both: once the ledger can say, the leg is this machine's
+/// ([`blind_bound`]).
 #[must_use]
 pub fn no_scale_default_bound(dose_g: f32) -> Option<BlindBound> {
     if !(dose_g.is_finite() && dose_g > 0.0) {
