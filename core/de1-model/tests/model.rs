@@ -227,7 +227,10 @@ struct Case {
 }
 
 /// One weighed ledger row: profile B or not, `C_shot`, the water that
-/// reached the puck, the settled weight and the dose.
+/// reached the puck, the settled weight and the dose. The water is relative
+/// to the machine (#753): `v_ml` is what the row adds on top of the sim's
+/// headspace when [`LedgerSpec::machine`] is set, as a weighed shot on this
+/// machine records it; an adversarial row's is absolute.
 #[derive(Debug, Clone, Copy)]
 struct LedgerSpec {
     profile_b: bool,
@@ -235,6 +238,18 @@ struct LedgerSpec {
     v_ml: f32,
     settled_g: f32,
     dose_g: f32,
+    machine: bool,
+}
+
+impl LedgerSpec {
+    /// The water the row records, ml, on a machine with `headspace_ml`.
+    fn water_ml(&self, headspace_ml: f32) -> f32 {
+        if self.machine {
+            self.v_ml + headspace_ml
+        } else {
+            self.v_ml
+        }
+    }
 }
 
 /// A dose-scale op (#664): a weigh in, under or over the dose range, a lift
@@ -257,14 +272,17 @@ fn dose_op() -> impl Strategy<Value = Op> {
 }
 
 fn ledger_spec() -> impl Strategy<Value = LedgerSpec> {
+    // A weighed shot on this machine: the cup, plus the headspace the sim
+    // keeps out of it, with up to ±1.5 ml of meter and scale noise.
     let honest =
-        (any::<bool>(), 30.0f32..45.0, 0.0f32..20.0).prop_map(|(profile_b, settled_g, base)| {
+        (any::<bool>(), 30.0f32..45.0, -1.5f32..1.5).prop_map(|(profile_b, settled_g, noise)| {
             LedgerSpec {
                 profile_b,
                 c_shot: if profile_b { 1.4 } else { 1.0 },
-                v_ml: settled_g + 0.95 * 18.0 + base,
+                v_ml: settled_g + noise,
                 settled_g,
                 dose_g: 18.0,
+                machine: true,
             }
         });
     let adversarial = (
@@ -280,28 +298,72 @@ fn ledger_spec() -> impl Strategy<Value = LedgerSpec> {
             v_ml,
             settled_g,
             dose_g,
+            machine: false,
         });
-    // A scale that read high (a saucer, a hand): rows that say the group
-    // keeps less than the default, or nothing, the direction that would
-    // stop a shot early if the refit followed it.
+    // A scale that read high on this machine (a saucer, a hand): rows that
+    // say it keeps less out of the cup than it does, the direction that
+    // would stop a shot early if a bound or the refit followed them.
     let reads_high =
-        (any::<bool>(), 30.0f32..45.0, -30.0f32..6.0).prop_map(|(profile_b, settled_g, base)| {
+        (any::<bool>(), 30.0f32..45.0, 0.0f32..30.0).prop_map(|(profile_b, settled_g, high)| {
             LedgerSpec {
                 profile_b,
                 c_shot: if profile_b { 1.4 } else { 1.0 },
-                v_ml: settled_g + 0.95 * 18.0 + base,
-                settled_g,
+                v_ml: settled_g,
+                settled_g: settled_g + high,
                 dose_g: 18.0,
+                machine: true,
             }
         });
-    prop_oneof![1 => honest, 1 => adversarial, 1 => reads_high]
+    prop_oneof![3 => honest, 1 => adversarial, 1 => reads_high]
 }
 
-/// `rows` as a persisted ledger for the sim machine.
-fn ledger_json(rows: &[LedgerSpec]) -> String {
+/// A seeded ledger: none (a first launch); this machine's weighed shots
+/// alone, which bound a blind shot (#753); or a mix of them with adversarial
+/// and read-high rows, which the bound must refuse rather than trust.
+fn ledger_strategy() -> impl Strategy<Value = Vec<LedgerSpec>> {
+    // One profile at the multiplier the sim pours at, so each row reads as
+    // poured.
+    let honest = (30.0f32..45.0, -1.5f32..1.5).prop_map(|(settled_g, noise)| LedgerSpec {
+        profile_b: false,
+        c_shot: 1.0,
+        v_ml: settled_g + noise,
+        settled_g,
+        dose_g: 18.0,
+        machine: true,
+    });
+    // The same dose in a basket that keeps up to 10 ml more than the
+    // weighed shots' did (#753): the margin covers it. More than that, and
+    // before a weighed shot shows it, no ledger can see (`DESIGN.md` §3.5;
+    // the stress report draws it).
+    let shifted = (
+        prop_oneof![1 => Just(0.0f32), 1 => 0.0f32..LEDGER_SHIFT_MAX_ML],
+        prop::collection::vec(honest, 8..30),
+    )
+        .prop_map(|(shift, rows)| {
+            rows.into_iter()
+                .map(|r| LedgerSpec {
+                    v_ml: r.v_ml - shift,
+                    ..r
+                })
+                .collect()
+        });
+    prop_oneof![
+        1 => Just(vec![]),
+        1 => shifted,
+        1 => prop::collection::vec(ledger_spec(), 1..30),
+    ]
+}
+
+/// The most headspace a shot keeps past its ledger's in the enforced
+/// property, ml (#753).
+const LEDGER_SHIFT_MAX_ML: f32 = 10.0;
+
+/// `rows` as a persisted ledger for the sim machine, whose headspace is
+/// `headspace_ml`.
+fn ledger_json(rows: &[LedgerSpec], headspace_ml: f32) -> String {
     let mut ledger = de1_domain::flow_calibration::FlowCalibrationState::default();
     for (i, r) in rows.iter().enumerate() {
-        let mut row = weighed_row(i, r.v_ml, r.settled_g);
+        let mut row = weighed_row(i, r.water_ml(headspace_ml), r.settled_g);
         row.c_shot = Some(r.c_shot);
         row.dose_g = Some(r.dose_g);
         if r.profile_b {
@@ -352,7 +414,7 @@ fn case() -> impl Strategy<Value = Case> {
         // Drawn last as well (#675): a seeded ledger, and the flow-estimate
         // stop turned on at a point in the ops, mostly with the scale gone.
         (
-            prop_oneof![1 => Just(vec![]), 2 => prop::collection::vec(ledger_spec(), 1..30)],
+            ledger_strategy(),
             prop_oneof![
                 2 => Just(None),
                 1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
@@ -480,7 +542,7 @@ fn without_slow_scale_disturbances(paced: bool, ops: Vec<Op>) -> Vec<Op> {
 }
 
 fn run(case: &Case) -> World {
-    let ledger = (!case.ledger.is_empty()).then(|| ledger_json(&case.ledger));
+    let ledger = (!case.ledger.is_empty()).then(|| ledger_json(&case.ledger, case.headspace_ml));
     let mut world = World::new_seeded(
         case.params,
         case.headspace_ml,
@@ -842,7 +904,7 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
         ),
         ghc_info(),
         (
-            prop_oneof![1 => Just(vec![]), 2 => prop::collection::vec(ledger_spec(), 1..30)],
+            ledger_strategy(),
             prop_oneof![
                 3 => Just(None),
                 1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
@@ -993,7 +1055,40 @@ struct Window {
 
 fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     let setup = &case.setup;
-    let ledger = (!setup.ledger.is_empty()).then(|| ledger_json(&setup.ledger));
+    // `REAL_LEDGER=machine` (the reports only): every case a qualifying
+    // ledger of 20 of this machine's weighed shots, as a user with a scale
+    // has, to measure what the blind water leg (#753) does with one.
+    let machine_ledger: Vec<LedgerSpec>;
+    let rows = if std::env::var("REAL_LEDGER").as_deref() == Ok("machine") {
+        machine_ledger = (0..20_u16)
+            .map(|i| {
+                let settled_g = 30.0 + f32::from(i % 16);
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    // `REAL_LEDGER_SHIFT`: the shot keeps that much more
+                    // than these weighed shots did (the stress report).
+                    v_ml: settled_g + [0.4_f32, -0.6, 1.1, -1.3, 0.0][usize::from(i % 5)]
+                        - std::env::var("REAL_LEDGER_SHIFT")
+                            .ok()
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .unwrap_or(0.0),
+                    settled_g,
+                    dose_g: 18.0,
+                    machine: true,
+                }
+            })
+            .collect();
+        &machine_ledger
+    } else {
+        &setup.ledger
+    };
+    // A weighed espresso on this machine kept its puck's water out of the
+    // cup, or the headspace where that held more ([`World::set_puck_retention`]).
+    let kept_ml = setup
+        .headspace_ml
+        .max(0.95 * case.dose_g + case.retention_g);
+    let ledger = (!rows.is_empty()).then(|| ledger_json(rows, kept_ml));
     let mut world = World::new_seeded(
         setup.params,
         setup.headspace_ml,
@@ -1244,12 +1339,14 @@ const KNOWN_FAILURES: &[Known] = &[
     // Early, with no scale: the flow estimate on a machine whose puck holds
     // more than the estimate takes it to, a base over its 6 g floor (2 to
     // 10 g in the realistic model) or a dose over the one it knows, reads
-    // high by the difference (folded into #753's one late-only bound).
+    // high by the difference (folded into #753's one late-only bound). The
+    // ledger draws (#753 step 1) moved the committed sample's cases: 4 of
+    // them here, though over 5,000 cases clean early stops fell from 29 to 8.
     Known {
         invariant: Invariant::I13,
         shape: "clean @ any",
         cause: Cause::PuckOverEstimate,
-        ceiling: 2,
+        ceiling: 4,
     },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
@@ -1585,6 +1682,59 @@ fn report_realistic_failures() {
                 .unwrap_or_default();
             println!("    e.g. {v}\n    {}", brief(&case));
         }
+    }
+}
+
+/// Where blind espresso shots stop (#753): every judged blind volume stop's
+/// pour into the cup less its target, as median, 95th percentile and
+/// buckets, over `REAL_CASES` cases (5,000 if unset), apart for pours the
+/// core heard whole and the rest (a DE1 reset or outage mid-pour, or a shot
+/// that began unseen, where it counts from a full puck and lands late by
+/// what the puck holds). `REAL_LEDGER=machine` gives every case a qualifying
+/// ledger. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "a report, not a gate"]
+fn report_blind_stops() {
+    let count = std::env::var("REAL_CASES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(5_000);
+    let (mut whole, mut part): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+    for tree in sample_real_trees(count) {
+        let (world, _) = run_realistic(&tree.current());
+        for (over, heard_whole) in world.blind_overs {
+            if heard_whole { &mut whole } else { &mut part }.push(over);
+        }
+    }
+    println!("{count} cases");
+    for (what, mut over) in [
+        ("whole pour heard", whole),
+        ("part of the pour heard", part),
+    ] {
+        over.sort_by(f32::total_cmp);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let q = |p: f32| {
+            over.get(((over.len().max(1) - 1) as f32 * p).round() as usize)
+                .copied()
+                .unwrap_or(f32::NAN)
+        };
+        let bucket = |lo: f32, hi: f32| over.iter().filter(|g| **g >= lo && **g < hi).count();
+        println!(
+            "{what}: {} blind volume stops, grams over target median {:.1}, p95 {:.1}; \
+             under -6: {}, -6..6: {}, 6..12: {}, 12..30: {}, 30..: {}",
+            over.len(),
+            q(0.5),
+            q(0.95),
+            bucket(f32::NEG_INFINITY, -6.0),
+            bucket(-6.0, 6.0),
+            bucket(6.0, 12.0),
+            bucket(12.0, 30.0),
+            bucket(30.0, f32::INFINITY),
+        );
     }
 }
 

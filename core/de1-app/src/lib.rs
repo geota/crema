@@ -802,6 +802,9 @@ pub struct CremaCore {
     /// shots and for a shot with no dose. Shown and recorded only while no
     /// scale speaks for the cup, always marked as an estimate.
     flow_weight: Option<FlowWeightEstimator>,
+    /// This shot's blind bound, grams (#753): the most water the machine
+    /// keeps out of the cup, from its weighed shots, when they can say.
+    blind_bound: Option<de1_domain::retention_fit::BlindBound>,
     /// The weighed shots behind the learned retention the running shot's
     /// estimate took (#675), `None` with the default.
     flow_weight_model_shots: Option<u32>,
@@ -1465,6 +1468,7 @@ impl CremaCore {
             volume_stop_with_scale: false,
             flow_estimate_stop: false,
             flow_weight: None,
+            blind_bound: None,
             flow_weight_model_shots: None,
             flow_leg_latched: false,
             max_shot_duration: None,
@@ -1936,6 +1940,7 @@ impl CremaCore {
             limit_from_ml: self.limit_from_ml,
             flow_estimate: self.flow_estimate_stop && self.flow_estimate_producible(),
             flow_estimate_latched: self.flow_leg_latched,
+            blind_bound: self.blind_bound,
         };
         let refused = self
             .session
@@ -4879,9 +4884,21 @@ impl CremaCore {
         let estimate_for_stop = self.flow_estimate_for_stop_g();
         self.poll_scale_watch(now, out);
         self.refresh_auto_stop_targets();
+        // A blind espresso's water leg (#753): the water that reached the
+        // puck, as the estimate counts it, against `target + bound`.
+        let blind_water = self.resolved_legs().blind_water.zip(
+            self.flow_weight
+                .map(|e| e.poured_ml() * de1_domain::flow_calibration::CUP_DENSITY),
+        );
         let reason = self.auto_stop.as_mut().and_then(|f| {
             f.stop.on_sample(&sample, now, pour_ml).or_else(|| {
-                estimate_for_stop.and_then(|g| f.stop.on_flow_estimate(g, sample.group_flow, now))
+                estimate_for_stop
+                    .and_then(|g| f.stop.on_flow_estimate(g, sample.group_flow, now))
+                    .or_else(|| {
+                        blind_water
+                            .filter(|_| f.legs == StopLegs::Espresso)
+                            .and_then(|(leg, water)| f.stop.on_blind_water(water, leg, now))
+                    })
             })
         });
         // Once the leg has stood in, it stays for the shot while a scale that
@@ -6887,6 +6904,9 @@ impl CremaCore {
         self.pre_shot_zero_offset_g = 0.0;
         // The flow estimate, only for a shot no scale weighed and seen from
         // its start.
+        // The blind bound is this shot's too: a session no `Started` opens
+        // has neither, so the water leg can't count another shot's water.
+        self.blind_bound = None;
         let estimated_weight = self
             .flow_weight
             .take()
@@ -7115,6 +7135,11 @@ impl CremaCore {
                 self.flow_weight = estimates_cup_weight(self.active_beverage_type)
                     .then(|| FlowWeightEstimator::new(self.shot_dose_g(), retention))
                     .flatten();
+                // The blind water leg counts the same water as the estimate:
+                // with no estimate (no dose, not espresso), the backstop alone.
+                self.blind_bound = self
+                    .flow_weight
+                    .and_then(|_| self.blind_bound_in_use(self.shot_dose_g()));
                 self.flow_weight_model_shots = model_shots.filter(|_| self.flow_weight.is_some());
                 // Wipe the previous shot's running peaks so this one starts
                 // from a clean slate. (`Completed` already drains, but the
