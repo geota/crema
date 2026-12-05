@@ -1669,6 +1669,36 @@ pub fn with_ratio_yield_json(profile_json: &str) -> Result<String, String> {
     de1_domain::with_ratio_yield_json(profile_json)
 }
 
+/// The profile editors' `g | 1:x` toggle (#662, `switch_yield_mode`):
+/// `{ target, doseG?, fallbackG }` in, `{ target }` out.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = switchYieldModeJson)]
+pub fn switch_yield_mode_json(input_json: &str) -> Result<String, String> {
+    de1_domain::switch_yield_mode_json(input_json)
+}
+
+/// The "This cup" chip, its list and the ready card's lines (#662,
+/// `cup_view`): a `CupViewInput` JSON in, a `CupView` out.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = cupViewJson)]
+pub fn cup_view_json(input_json: &str) -> Result<String, String> {
+    de1_domain::cup_view_json(input_json)
+}
+
+/// The line a profile pick shows when it cleared this cup's changes (#662,
+/// `cup_cleared_line`): a `CupClearedInput` JSON in, `{ line }` out.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = cupClearedLineJson)]
+pub fn cup_cleared_line_json(input_json: &str) -> Result<String, String> {
+    de1_domain::cup_cleared_line_json(input_json)
+}
+
 /// The next cup's shot values with their sources (#659, `resolve_cup`): a
 /// `CupInputs` JSON in, a `ResolvedCup` JSON out.
 ///
@@ -2636,6 +2666,48 @@ pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
     de1_domain::list_sort_keys_json(input_json)
 }
 
+/// "Smooth pressure curve" (X8, #630): the core's trailing mean over the
+/// live chart's pressure series. `NaN` marks a missing sample, in and out.
+/// See `de1_domain::smooth_pressure`.
+#[wasm_bindgen(js_name = smoothPressure)]
+#[must_use]
+pub fn smooth_pressure(values: &[f64]) -> Vec<f64> {
+    let input: Vec<Option<f64>> = values.iter().map(|v| v.is_finite().then_some(*v)).collect();
+    de1_domain::smooth_pressure(&input)
+        .into_iter()
+        .map(|v| v.unwrap_or(f64::NAN))
+        .collect()
+}
+
+/// [`smooth_pressure`] over JSON, for the conformance runner.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = smoothPressureJson)]
+pub fn smooth_pressure_json(input_json: &str) -> Result<String, String> {
+    de1_domain::smooth_pressure_json(input_json)
+}
+
+/// Which profiles "Export all profiles" writes, in order (#634): a
+/// `ProfilesToExportInput` in, the ids out. See `de1_domain::profiles_to_export`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = profilesToExportJson)]
+pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
+    de1_domain::profiles_to_export_json(input_json)
+}
+
+/// "Duplicate roaster" (#635): a `DuplicateRoasterInput` in, the copy's
+/// `Roaster` out. See `de1_domain::duplicate_roaster`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = duplicateRoasterJson)]
+pub fn duplicate_roaster_json(input_json: &str) -> Result<String, String> {
+    de1_domain::duplicate_roaster_json(input_json)
+}
+
 /// A filter row's pills and its "More…" menu (X10, #643): a
 /// `FilterPillsInput` in, a `FilterPills` out. See `de1_domain::filter_pills`.
 ///
@@ -2644,6 +2716,25 @@ pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = filterPillsJson)]
 pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
     de1_domain::filter_pills_json(input_json)
+}
+
+/// The Forget dialog's words (#618). See `de1_domain::forget_device_text`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = forgetDeviceTextJson)]
+pub fn forget_device_text_json(input_json: &str) -> Result<String, String> {
+    de1_domain::forget_device_text_json(input_json)
+}
+
+/// The recovery and sentence for a "Require scale to start" refusal
+/// (#637). See `de1_domain::scale_required_notice`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = scaleRequiredNoticeJson)]
+pub fn scale_required_notice_json(input_json: &str) -> Result<String, String> {
+    de1_domain::scale_required_notice_json(input_json)
 }
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
@@ -3905,6 +3996,13 @@ pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
 }
 
+/// The settings registry (`SettingSpec` rows as JSON), for the web's
+/// registry test (#663).
+#[wasm_bindgen(js_name = settingsRegistryJson)]
+pub fn settings_registry_json() -> String {
+    de1_domain::settings_registry::settings_registry_json()
+}
+
 /// The Crema core, exposed to the web shell.
 ///
 /// Methods that produce a [`CoreOutput`] return it as a JSON string; the shell
@@ -4681,6 +4779,24 @@ impl CremaBridge {
         )
     }
 
+    /// The `g | 1:x` toggle (#662): this cup's yield in `mode` (`"grams"`
+    /// or `"ratio"`), keeping the number. `defaults_json` is a
+    /// `BrewDefaults`. Returns a `CoreOutput` JSON string.
+    pub fn set_cup_yield_mode(
+        &self,
+        mode: String,
+        defaults_json: String,
+        now_ms: f64,
+        wall_ms: f64,
+    ) -> String {
+        json(self.state().core.set_cup_yield_mode_json(
+            &mode,
+            &defaults_json,
+            now_ms as u64,
+            wall_ms as u64,
+        ))
+    }
+
     /// The dose scale weighed `g` grams for this cup (#664 calls it).
     /// Returns a `CoreOutput` JSON string.
     /// `wall_ms` is the wall clock (Unix ms), persisted with the reading.
@@ -4739,6 +4855,15 @@ impl CremaBridge {
     /// Throws on malformed defaults.
     pub fn resolved_cup_json(&self, defaults_json: &str) -> Result<String, String> {
         self.state().core.resolved_cup_json(defaults_json)
+    }
+
+    /// The "This cup" chip, its list and Brew's ready-card lines for the
+    /// next cup (#662): a `CupViewRequest` JSON in, a `CupView` out.
+    ///
+    /// # Errors
+    /// Throws on a malformed request.
+    pub fn cup_view(&self, request_json: &str) -> Result<String, String> {
+        self.state().core.cup_view_json(request_json)
     }
 
     /// Seed this cup from its persisted blob (`undefined` when nothing is

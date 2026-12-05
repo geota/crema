@@ -490,7 +490,11 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
             }
             let q = &BOUNDS.0;
             let in_range = dose.is_none_or(|d| within_step(d, &q.dose_g))
-                && yield_out.is_none_or(|y| y == 0.0 || within_step(y, &q.override_yield_g))
+                // The hub keeps the user's grams up to the editor's top (X15),
+                // so a remote's step from a filter's 255 g is accepted too.
+                && yield_out.is_none_or(|y| {
+                    y == 0.0 || within(y, f64::from(q.override_yield_g.min), f64::from(de1_domain::cup_yield_max_g()))
+                })
                 && brew_temp.is_none_or(|t| within(t, 0.0, f64::from(MAX_TEMPERATURE_C)))
                 && preinf.is_none_or(|p| within(p, 0.0, MAX_PREINF_S));
             (!in_range).then(|| "brew override out of range".to_owned())

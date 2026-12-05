@@ -69,7 +69,6 @@ import coffee.crema.ui.components.QuickSavePrompt
 import coffee.crema.ui.components.title
 import coffee.crema.core.QuickSavePlan
 import coffee.crema.ui.NO_QUICK_SAVE
-import coffee.crema.ui.label
 import coffee.crema.ui.components.CremaSearchPill
 import coffee.crema.ui.components.CremaStepper
 import coffee.crema.ui.stepperBlank
@@ -141,6 +140,8 @@ fun QuickControlsSheet(
     onSetCup: (coffee.crema.core.CupField, Double?) -> Unit,
     /** Reset all of this cup's changes. */
     onResetCup: () -> Unit,
+    /** The Yield card's `g | 1:x` toggle (#662): this cup's mode, in the core. */
+    onYieldMode: (coffee.crema.core.YieldMode) -> Unit = {},
     /** What Quick Controls' Save would write ([quickSavePlan]). */
     quickSave: QuickSavePlan = NO_QUICK_SAVE,
     /** Run the Save: a copy's name (null: none needed), and "Save as new…". */
@@ -343,20 +344,47 @@ fun QuickControlsSheet(
                 // (stop-on-weight); the value resolves Quick Controls override →
                 // profile (whichever is set). Greys out when the target is off.
                 { m ->
+                    // g | 1:x (#662): in ratio the stepper is the ratio and the
+                    // superscript the core's grams.
+                    val ratioTarget = (cup?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble()
                     CremaStepper(
                         modifier = m,
-                        value = yieldOut, unit = "g", min = QcBounds.YIELD_MIN_G, max = QcBounds.YIELD_MAX_G, step = 0.5,
-                        fmt = niceFmt,
-                        chips = listOf(28.0, 32.0, 36.0, 40.0, 45.0),
+                        value = ratioTarget ?: yieldOut,
+                        unit = if (ratioTarget != null) "" else "g",
+                        // Widened to hold the cup's own value: one step from a
+                        // filter's 255 g or 1:17 is a step, never the top (X15).
+                        min = minOf(if (ratioTarget != null) QcBounds.RATIO_MIN else QcBounds.YIELD_MIN_G, ratioTarget ?: yieldOut),
+                        max = maxOf(if (ratioTarget != null) QcBounds.RATIO_MAX else QcBounds.YIELD_MAX_G, ratioTarget ?: yieldOut),
+                        step = if (ratioTarget != null) 0.1 else 0.5,
+                        fmt = if (ratioTarget != null) ({ "1:" + fmt("%.1f", it) }) else niceFmt,
+                        chips = if (ratioTarget != null) listOf(1.5, 2.0, 2.5, 3.0) else listOf(28.0, 32.0, 36.0, 40.0, 45.0),
                         enabled = stopOnWeight,
-                        onChange = { onSetCup(coffee.crema.core.CupField.Yield, it) },
+                        onChange = {
+                            if (ratioTarget != null) onSetCup(coffee.crema.core.CupField.Ratio, it)
+                            else onSetCup(coffee.crema.core.CupField.Yield, it)
+                        },
                         style = CremaStepperStyle.Boxed,
                         gate = brewGate,
                         header = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 CremaDotToggle(stopOnWeight, { onStopOnWeight(!stopOnWeight) }, Modifier.gated(gate(Setting.STOP_ON_WEIGHT)))
-                                Eyebrow("Yield", Modifier.weight(1f))
-                                Text(if (brewGate.unknown) UNKNOWN_VALUE else formatRatio(dose, yieldOut), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono), color = MaterialTheme.colorScheme.primary)
+                                Row(Modifier.weight(1f)) {
+                                    CremaSplitLabel(
+                                        prefix = "Yield",
+                                        options = listOf(SplitOption("grams", "g"), SplitOption("ratio", "1:x")),
+                                        value = if (ratioTarget != null) "ratio" else "grams",
+                                        onChange = { onYieldMode(if (it == "ratio") coffee.crema.core.YieldMode.Ratio else coffee.crema.core.YieldMode.Grams) },
+                                    )
+                                }
+                                Text(
+                                    when {
+                                        brewGate.unknown -> UNKNOWN_VALUE
+                                        ratioTarget != null -> "= ${niceFmt(yieldOut)} g"
+                                        else -> formatRatio(dose, yieldOut)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         },
                     )

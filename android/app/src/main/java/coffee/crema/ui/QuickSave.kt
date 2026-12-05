@@ -44,10 +44,8 @@ val NO_QUICK_SAVE = QuickSavePlan(
     includesGrind = false,
     copyNameSeed = "",
     activateCopy = false,
+    label = "Save",
 )
-
-/** The Save button's label. */
-val QuickSavePlan.label: String get() = "Save"
 
 /** The plan's input for the state on screen (on a remote, the hub's). */
 internal fun MainUiState.quickSaveInput(): QuickSaveInput {

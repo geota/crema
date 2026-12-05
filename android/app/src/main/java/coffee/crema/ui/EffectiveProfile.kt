@@ -6,12 +6,11 @@ import coffee.crema.core.PreinfusionDial
 import kotlinx.serialization.json.Json
 
 /**
- * The Quick-Controls override as the core's `CupChanges` JSON
- * (`{dose, yield, brewTemp, preinf}`): the absolute values the core applies to
- * the active profile — brew temp shifts every step, pre-infusion rescales the
- * leading pre-infusion segments, dose / yield replace — and clamps
- * (`de1_domain::effective_profile`). Values equal to the profile's own are
- * dropped by the core, so passing every field is safe. `null` = no override.
+ * A remote's view of the hub's cup, from the snapshot's brew values, as the
+ * core's `CupChanges` JSON (`{dose, yield, brewTemp, preinf}`), until the
+ * relay carries the cup (#663). Display only: the remote's mirror never
+ * stops a shot, and the device holding the machine sets its cup one changed
+ * value at a time (#735's review), never through this. `null` = none.
  */
 internal fun BrewParams?.overridesJson(json: Json): String? = this?.let {
     json.encodeToString(

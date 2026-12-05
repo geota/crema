@@ -188,6 +188,9 @@ data class AppPrefs(
     /** "Show what a press did" (the pill). Null = never set, read as on.
      *  Shared ([CommonSettings.showButtonFeedback]). */
     val showButtonFeedback: Boolean? = null,
+    /** "Smooth pressure curve" on the live chart (X8, #630). Null = never
+     *  set, read as on. Shared ([CommonSettings.smoothPressure]). */
+    val smoothPressure: Boolean? = null,
     /** The scale models whose first unmapped press already showed "Set up"
      *  (once per model). Platform extra: per device, never backed up. */
     val scaleButtonsNudged: List<String> = emptyList(),
@@ -416,6 +419,8 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     grinderInDevices = grinderInDevices.takeIf { it },
     scaleButtons = scaleButtons,
     showButtonFeedback = showButtonFeedback,
+    // Unset when on, like a setting never chosen.
+    smoothPressure = smoothPressure?.takeIf { !it },
     showDebugPanel = showDebugPanel,
     defaultDoseG = defaultDoseG,
     defaultRatio = defaultRatio,
@@ -471,6 +476,7 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     grinderInDevices = c.grinderInDevices == true,
     scaleButtons = c.scaleButtons,
     showButtonFeedback = c.showButtonFeedback,
+    smoothPressure = c.smoothPressure,
     showDebugPanel = c.showDebugPanel,
     defaultDoseG = c.defaultDoseG,
     defaultRatio = c.defaultRatio,

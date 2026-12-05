@@ -547,6 +547,7 @@ fun BeansScreen(
                                 remoteDeleteAvailable = { cascade -> vm.canDeleteRoasterOnVisualizer(roaster, cascade) },
                                 onOpen = { beansState.openShelf(roaster.id) },
                                 onEdit = { roasterEditing = roaster; roasterDialogOpen = true },
+                                onDuplicate = { vm.duplicateRoaster(roaster.id) },
                                 onVisit = { vm.visitRoasterWebsite(roaster.website) },
                                 onDelete = { remote, cascade -> vm.deleteRoaster(roaster.id, remote, cascade) },
                             )
@@ -840,6 +841,7 @@ private fun RoasterCard(
     remoteDeleteAvailable: (cascade: Boolean) -> Boolean,
     onOpen: () -> Unit,
     onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
     onVisit: () -> Unit,
     onDelete: (alsoOnVisualizer: Boolean, cascade: Boolean) -> Unit,
 ) {
@@ -898,6 +900,7 @@ private fun RoasterCard(
                 }
                 CremaOverflowMenu(items = buildList {
                     add(OverflowItem("pencil-simple", "Edit roaster", onEdit))
+                    add(OverflowItem("copy", "Duplicate roaster", onDuplicate))
                     if (!roaster.website.isNullOrBlank()) add(OverflowItem("arrow-square-out", "Visit website", onVisit))
                     add(OverflowItem("trash", "Delete roaster", { confirmDelete = true }, danger = true))
                 })

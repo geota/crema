@@ -2424,6 +2424,12 @@ export interface CommonSettings {
 	 * chart mark stay either way.
 	 */
 	showButtonFeedback?: boolean;
+	/**
+	 * "Smooth pressure curve" on the live chart (X8, #630): a trailing mean
+	 * ([`crate::chart_transform::smooth_pressure`]). `None` = never set,
+	 * read as on. Was a web platform key; web migrates its stored value.
+	 */
+	smoothPressure?: boolean;
 }
 
 /**
@@ -3847,6 +3853,24 @@ export interface CupChanges {
 	ratio?: number;
 }
 
+/** What [`cup_cleared_line`] reads. */
+export interface CupClearedInput {
+	/** The profile picked (empty for none, or an unnamed one). */
+	profileName: string;
+	/** The changes the pick cleared (`CupEnded::ended`). */
+	ended: CupChanges;
+	/** `"C"` or `"F"` (anything else reads as `"C"`). */
+	tempUnit: string;
+	/** `"g"` or `"oz"` (anything else reads as `"g"`). */
+	weightUnit: string;
+}
+
+/** The line, or none when nothing was cleared (the usual pick message). */
+export interface CupClearedLine {
+	/** "Blooming · this cup's 40 g, 94 °C cleared". */
+	line?: string;
+}
+
 /** Why this cup's changes ended. */
 export enum CupEndReason {
 	/** A kept shot completed. */
@@ -3865,6 +3889,21 @@ export interface CupEnded {
 	reason: CupEndReason;
 	/** The changes it cleared. */
 	ended: CupChanges;
+}
+
+/**
+ * Brew's grind for the ready card and the chip's list: the shell formats
+ * the grind with the grinder's scale.
+ */
+export interface CupGrindInput {
+	/** Brew's grind, as the dial shows it. */
+	grind: string;
+	/** The bag on Brew. */
+	bagName: string;
+	/** The grind saved to the bag for this grinder, as shown; `None` = none. */
+	saved?: string;
+	/** The last kept shot saved it to the bag (Settings' auto-save). */
+	autoSaved: boolean;
 }
 
 /** A dose scale's reading for this cup (#664 fills it). */
@@ -3902,6 +3941,56 @@ export interface CupInputs {
 	defaults: BrewDefaults;
 }
 
+/** One value of this cup. */
+export enum CupField {
+	/** Dose, grams. */
+	Dose = "dose",
+	/** Yield, grams (clears a ratio). */
+	Yield = "yield",
+	/** Yield as a ratio (clears a grams yield). */
+	Ratio = "ratio",
+	/** Brew temperature, °C. */
+	BrewTemp = "brewTemp",
+	/** Pre-infusion, seconds. */
+	Preinf = "preinf",
+}
+
+/** One of this cup's changed values, for the chip's list (each with ↺). */
+export interface CupItem {
+	/** The value's field (↺ clears it). */
+	field: CupField;
+	/** "Dose", "Yield", "Ratio", "Brew temp", "Pre-infusion". */
+	label: string;
+	/** "40 g", "1:2.2", "94 °C", "8 s". */
+	value: string;
+}
+
+/** What a ready-card line is about. */
+export enum CupLineKind {
+	/** The values the next cup goes back to after a kept shot. */
+	BackTo = "backTo",
+	/** Brew's grind. */
+	Grind = "grind",
+}
+
+/** What a ready-card line's button does. */
+export enum CupLineAction {
+	/** Save: the ended values to the profile, or the grind to the bag. */
+	Save = "save",
+	/** Undo the grind's auto-save. */
+	Undo = "undo",
+}
+
+/** A line on Brew's ready card for the next cup. */
+export interface CupLine {
+	/** What it is about. */
+	kind: CupLineKind;
+	/** "Back to 36 g · 93 °C for next cup". */
+	text: string;
+	/** Its button. */
+	action: CupLineAction;
+}
+
 /** An ended set, kept for Undo. */
 export interface EndedCup {
 	/** The changes. */
@@ -3914,6 +4003,11 @@ export interface EndedCup {
 	doseTypedSeq?: number;
 	/** When a value last changed, Unix ms. */
 	changedAtMs?: number;
+	/**
+	 * Why it ended (#662: the reset line follows a kept shot only). `None`
+	 * on a set saved before #662.
+	 */
+	reason?: CupEndReason;
 }
 
 /**
@@ -3955,6 +4049,126 @@ export interface CupState {
 	changedAtMs?: number;
 	/** The last ended set, for Undo, until the next end or shot start. */
 	lastEnded?: EndedCup;
+}
+
+/** The chip, its list and the ready card's lines. */
+export interface CupView {
+	/**
+	 * "This cup · 40 g · 94 °C" ("Set yesterday · …" when the changes are
+	 * from an earlier day); `None` = no chip (no changes).
+	 */
+	chip?: string;
+	/** One line per changed value. */
+	items: CupItem[];
+	/** The unsaved grind, for the list ("Reset leaves it"); `None` = saved. */
+	grindItem?: string;
+	/** The ready card's lines. */
+	lines: CupLine[];
+}
+
+/**
+ * Where a resolved value came from (settings-layering §2.1). `Recipe`,
+ * `Bag` and `Machine` are named for the levels the later work adds;
+ * [`resolve_cup`] returns `Cup`, `Profile` or `Default` today.
+ */
+export enum Level {
+	/** This cup's one-off change or reading. */
+	Cup = "cup",
+	/** The armed recipe's step. */
+	Recipe = "recipe",
+	/** The bag (grind and grinder settings only). */
+	Bag = "bag",
+	/** The active profile. */
+	Profile = "profile",
+	/** The machine settings (steam, water, flush). */
+	Machine = "machine",
+	/** The app defaults (Settings › Brew defaults). */
+	Default = "default",
+}
+
+/** What a value's source line adds (settings-layering §4.1). */
+export enum SourceNote {
+	/** A scale reading ("weighed on Lunar"). */
+	Weighed = "weighed",
+	/** Computed from other values ("= 1:2 × 18.3"). */
+	Derived = "derived",
+	/**
+	 * A reading spent by a finished cup ("last weighed 18.2 g"): it no
+	 * longer wins.
+	 */
+	Used = "used",
+	/** A reading too old to use (the readings window, #664). */
+	Stale = "stale",
+}
+
+/** A resolved value with its level and note. */
+export interface Sourced<T> {
+	/** The value. */
+	value: T;
+	/** The level it came from. */
+	from: Level;
+	/** What its source line adds, if anything. */
+	note?: SourceNote;
+}
+
+/** The yield one level holds: grams, or a ratio (the `x` of 1:x). */
+export type YieldTarget = 
+	| { mode: "grams", value: number }
+	| { mode: "ratio", value: number };
+
+/** Every shot value of the next cup, each with its source. */
+export interface ResolvedCup {
+	/** Dose, grams. */
+	dose: Sourced<number>;
+	/** Yield target, grams: what the shot stops at. */
+	yieldG: Sourced<number>;
+	/**
+	 * The yield as the winning level stores it, grams or ratio (the
+	 * `g | 1:x` toggle's state).
+	 */
+	yieldTarget: YieldTarget;
+	/** Brew temperature, °C (the profile's anchor, or this cup's). */
+	brewTemp: Sourced<number>;
+	/** Pre-infusion, seconds. */
+	preinf: Sourced<number>;
+	/** A spent reading's grams, for "last weighed 18.2 g". */
+	lastWeighedG?: number;
+}
+
+/** What [`cup_view`] reads. */
+export interface CupViewInput {
+	/** The next cup, as the core resolves it. */
+	cup: ResolvedCup;
+	/** When a value of this cup last changed, Unix ms. */
+	changedAtMs?: number;
+	/** The last ended set, while its Undo window is open. */
+	ended?: EndedCup;
+	/** Brew's grind, when there is a bag; `None` = no grind line. */
+	grind?: CupGrindInput;
+	/** Now, Unix ms. */
+	nowMs: number;
+	/** The device's offset from UTC, minutes (for "Set yesterday"). */
+	tzOffsetMin?: number;
+	/** `"C"` or `"F"`. */
+	tempUnit?: string;
+	/** `"g"` or `"oz"`. */
+	weightUnit?: string;
+}
+
+/** What a shell asks the app core's `cup_view` for: what the core doesn't hold. */
+export interface CupViewRequest {
+	/** Settings › Brew defaults, the level under a profile. */
+	defaults: BrewDefaults;
+	/** Brew's grind, when there is a bag. */
+	grind?: CupGrindInput;
+	/** Now, Unix ms. */
+	nowMs: number;
+	/** The device's offset from UTC, minutes. */
+	tzOffsetMin?: number;
+	/** `"C"` or `"F"`. */
+	tempUnit?: string;
+	/** `"g"` or `"oz"`. */
+	weightUnit?: string;
 }
 
 /**
@@ -4388,6 +4602,15 @@ export interface DoseWeighed {
 	atMs: number;
 	/** The dose scale's model ("Lunar"), when known. */
 	scale?: string;
+}
+
+/** [`duplicate_roaster`]'s input over JSON. */
+export interface DuplicateRoasterInput {
+	source: Roaster;
+	/** The live roasters' names (the original's among them). */
+	existingNames: string[];
+	newId: string;
+	nowMs: number;
 }
 
 /** A row that failed this run and may hold the cursor. */
@@ -5218,6 +5441,43 @@ export interface FlowCalView {
 	profiles: FlowCalProfileView[];
 	/** The machine's words (the core fills it). */
 	copy?: FlowCalCopy;
+}
+
+/** Which remembered device a Forget is for. */
+export enum ForgetKind {
+	De1 = "de1",
+	Scale = "scale",
+}
+
+/** [`forget_device_text`]'s input over JSON. */
+export interface ForgetDeviceInput {
+	kind: ForgetKind;
+}
+
+/** The gate an action needs before it runs. */
+export type ConfirmLevel = 
+	/** Runs at once. */
+	| { type: "none", content?: undefined }
+	/** A yes in a dialog. */
+	| { type: "ask", content?: undefined }
+	/**
+	 * A danger dialog whose confirm stays disabled until the user types this
+	 * word.
+	 */
+	| { type: "typed", content: string };
+
+/**
+ * The Forget dialog both shells show (#618): one source for its words.
+ * Each shell does its own platform step (web revokes the site's Bluetooth
+ * permission, Android drops the "nearby" association) and may add a
+ * sentence saying so.
+ */
+export interface ForgetDeviceText {
+	title: string;
+	body: string;
+	confirmLabel: string;
+	/** The gate: Forget always asks (it disconnects a live device). */
+	level: ConfirmLevel;
 }
 
 /**
@@ -6695,6 +6955,13 @@ export interface ProfileEditorBounds {
 	doseG: StepRange;
 	/** The profile's yield, g. */
 	yieldG: StepRange;
+	/**
+	 * The profile's yield as a ratio of its dose (`g | 1:x`, #662): wider
+	 * than Quick Controls' espresso range, up to a filter's 1:17 and a
+	 * little more. With no clamp on a resolved ratio (X15), a mistyped 1:170
+	 * would ask for a 3,060 g cup; the editor holds it here.
+	 */
+	ratio: StepRange;
 	/** The profile's total-volume cap, ml (`0` = off). */
 	maxTotalVolumeMl: StepRange;
 	/** The tank-temperature override, °C (`0` = keep the machine's). */
@@ -6840,6 +7107,16 @@ export interface ProfileSyncOutput {
 	output: CoreOutput;
 	/** The sync's status after the call. */
 	status: ProfileSyncStatus;
+}
+
+/** [`profiles_to_export`]'s input: the library's ids as each shell holds them. */
+export interface ProfilesToExportInput {
+	/** Every built-in, in the library's order, hidden ones included. */
+	builtinIds: string[];
+	/** The custom profiles, in the store's order. */
+	customIds: string[];
+	/** The built-ins the user has hidden. */
+	hiddenIds?: string[];
 }
 
 /** Why a walk stopped early. */
@@ -7093,6 +7370,13 @@ export interface QuickSavePlan {
 	activateCopy: boolean;
 	/** The lock's note when it holds the copy back, for the message. */
 	copyLoadNote?: string;
+	/**
+	 * The Save button's label, naming where it writes (#662): "Save to
+	 * ‹profile›" for a custom profile updated in place, "Save copy…" for a
+	 * built-in (it asks for a name), else "Save" (the grind alone, or
+	 * nothing to write).
+	 */
+	label: string;
 }
 
 /** What an in-place Save wrote, for its Undo. */
@@ -7348,75 +7632,6 @@ export interface ReplayMeta {
 	grind?: string;
 }
 
-/**
- * Where a resolved value came from (settings-layering §2.1). `Recipe`,
- * `Bag` and `Machine` are named for the levels the later work adds;
- * [`resolve_cup`] returns `Cup`, `Profile` or `Default` today.
- */
-export enum Level {
-	/** This cup's one-off change or reading. */
-	Cup = "cup",
-	/** The armed recipe's step. */
-	Recipe = "recipe",
-	/** The bag (grind and grinder settings only). */
-	Bag = "bag",
-	/** The active profile. */
-	Profile = "profile",
-	/** The machine settings (steam, water, flush). */
-	Machine = "machine",
-	/** The app defaults (Settings › Brew defaults). */
-	Default = "default",
-}
-
-/** What a value's source line adds (settings-layering §4.1). */
-export enum SourceNote {
-	/** A scale reading ("weighed on Lunar"). */
-	Weighed = "weighed",
-	/** Computed from other values ("= 1:2 × 18.3"). */
-	Derived = "derived",
-	/**
-	 * A reading spent by a finished cup ("last weighed 18.2 g"): it no
-	 * longer wins.
-	 */
-	Used = "used",
-	/** A reading too old to use (the readings window, #664). */
-	Stale = "stale",
-}
-
-/** A resolved value with its level and note. */
-export interface Sourced<T> {
-	/** The value. */
-	value: T;
-	/** The level it came from. */
-	from: Level;
-	/** What its source line adds, if anything. */
-	note?: SourceNote;
-}
-
-/** The yield one level holds: grams, or a ratio (the `x` of 1:x). */
-export type YieldTarget = 
-	| { mode: "grams", value: number }
-	| { mode: "ratio", value: number };
-
-/** Every shot value of the next cup, each with its source. */
-export interface ResolvedCup {
-	/** Dose, grams. */
-	dose: Sourced<number>;
-	/** Yield target, grams: what the shot stops at. */
-	yieldG: Sourced<number>;
-	/**
-	 * The yield as the winning level stores it, grams or ratio (the
-	 * `g | 1:x` toggle's state).
-	 */
-	yieldTarget: YieldTarget;
-	/** Brew temperature, °C (the profile's anchor, or this cup's). */
-	brewTemp: Sourced<number>;
-	/** Pre-infusion, seconds. */
-	preinf: Sourced<number>;
-	/** A spent reading's grams, for "last weighed 18.2 g". */
-	lastWeighedG?: number;
-}
-
 /** What the user chose in the report. */
 export interface RestoreOpts {
 	/** Bring back shots deleted here that the backup has. */
@@ -7438,18 +7653,6 @@ export enum Verdict {
 	/** Change nothing. */
 	Refused = "refused",
 }
-
-/** The gate an action needs before it runs. */
-export type ConfirmLevel = 
-	/** Runs at once. */
-	| { type: "none", content?: undefined }
-	/** A yes in a dialog. */
-	| { type: "ask", content?: undefined }
-	/**
-	 * A danger dialog whose confirm stays disabled until the user types this
-	 * word.
-	 */
-	| { type: "typed", content: string };
 
 /** One row store's part of a plan. */
 export interface StorePlan {
@@ -7895,6 +8098,41 @@ export interface ScaleCapabilities {
 	 * `ScaleButtonPressed`.
 	 */
 	buttons?: ButtonLayout;
+}
+
+/** [`scale_required_notice`]'s input. */
+export interface ScaleRequiredInput {
+	/**
+	 * A scale is remembered and this shell can reconnect it without a
+	 * chooser (web only where `getDevices()` exists).
+	 */
+	reconnectable: boolean;
+}
+
+/**
+ * How a shell recovers from "Require scale to start" refusing a start
+ * (#637, CP5).
+ */
+export enum ScaleRecovery {
+	/**
+	 * A remembered scale this shell can reconnect on its own: it kicks
+	 * that reconnect, and the user tries again in a moment.
+	 */
+	ReconnectRemembered = "reconnectRemembered",
+	/**
+	 * Nothing to reconnect: the shell offers Connect (the device chooser
+	 * or scan).
+	 */
+	OfferConnect = "offerConnect",
+}
+
+/**
+ * What both shells show and do when "Require scale to start" refuses a
+ * start (`StartRefusal::ScaleRequired`): one recovery and its sentence.
+ */
+export interface ScaleRequiredNotice {
+	recovery: ScaleRecovery;
+	message: string;
 }
 
 /**
@@ -8811,6 +9049,11 @@ export interface ShotSummary {
 	spark?: string;
 }
 
+/** [`smooth_pressure`]'s input over JSON. */
+export interface SmoothPressureInput {
+	values: number[];
+}
+
 /** One pill in a sort control. */
 export interface SortKeyOption {
 	/** The wire key ([`BeanSort`] / [`RoasterSort`]). */
@@ -9591,20 +9834,6 @@ export enum Compare {
 	Over = "over",
 	/** Exit when the metric falls below the threshold. */
 	Under = "under",
-}
-
-/** One value of this cup. */
-export enum CupField {
-	/** Dose, grams. */
-	Dose = "dose",
-	/** Yield, grams (clears a ratio). */
-	Yield = "yield",
-	/** Yield as a ratio (clears a grams yield). */
-	Ratio = "ratio",
-	/** Brew temperature, °C. */
-	BrewTemp = "brewTemp",
-	/** Pre-infusion, seconds. */
-	Preinf = "preinf",
 }
 
 /** The `applog_upload` reply, classified as the plugin does (`:291-307`). */

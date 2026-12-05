@@ -217,7 +217,7 @@ class RelayCommandCoreParityTest {
             }
             is MachineCommand.AdjustBrew -> {
                 val q = CoreBounds.qc
-                val yieldRange = q.overrideYieldG.min.toDouble()..q.overrideYieldG.max.toDouble()
+                val yieldRange = q.overrideYieldG.min.toDouble()..CoreBounds.editor.yieldG.max.toDouble()
                 val inRange = (cmd.dose == null || cmd.dose.within(q.doseG.min.toDouble()..q.doseG.max.toDouble())) &&
                     (cmd.yieldOut == null || cmd.yieldOut == 0.0 || cmd.yieldOut.within(yieldRange)) &&
                     (cmd.brewTemp == null || cmd.brewTemp.within(0.0..ProfileBounds.INSTANCE.maxTemperatureC.toDouble())) &&

@@ -119,7 +119,10 @@ describe('this cup lives in the core (F7, #662)', () => {
 					changes: () =>
 						cup.value.profileId === active.value.id && cup.value.brewTemp !== undefined
 							? { brewTemp: cup.value.brewTemp }
-							: {}
+							: {},
+					yieldTarget: () => null,
+					setYieldMode: () => {},
+					writeRatio: () => {}
 				}
 			);
 

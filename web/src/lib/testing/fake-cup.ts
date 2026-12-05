@@ -54,6 +54,7 @@ export function fakeCupApp<T extends object>(extra: T) {
 			return resolve(changes.value);
 		},
 		refreshCup: vi.fn(async () => {}),
+		setCupGrind: vi.fn(),
 		setCupValue: vi.fn(async (field: CupField, value: number | null) => {
 			const next = { ...changes.value };
 			if (value === null) delete next[field];

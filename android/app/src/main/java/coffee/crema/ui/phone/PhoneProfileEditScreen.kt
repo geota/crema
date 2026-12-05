@@ -47,6 +47,9 @@ import coffee.crema.ui.phone.components.CremaEdge
 import coffee.crema.ui.phone.components.CremaPhoneBackBar
 import coffee.crema.ui.screens.ProfileCurveChart
 import coffee.crema.ui.screens.ProfileEditDraft
+import coffee.crema.ui.screens.editorYieldG
+import coffee.crema.ui.screens.ratioOrNull
+import coffee.crema.ui.screens.switchEditorYield
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
 import kotlin.math.roundToInt
@@ -101,6 +104,8 @@ fun PhoneProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
     var beverage by remember(profile.id) { mutableStateOf(profile.beverageType) }
     var dose by remember(profile.id) { mutableStateOf(profile.dose.toDouble()) }
     var yieldG by remember(profile.id) { mutableStateOf(profile.yieldOut.toDouble()) }
+    // g | 1:x (#662): the profile's own mode; null = grams.
+    var targetRatio by remember(profile.id) { mutableStateOf(profile.ratioOrNull) }
     var maxVol by remember(profile.id) { mutableStateOf(profile.maxTotalVolumeMl.toDouble()) }
     var preinfuse by remember(profile.id) { mutableStateOf(profile.preinfuseStepCount.toDouble()) }
     var tankTemp by remember(profile.id) { mutableStateOf(profile.tankTemperatureC.toDouble()) }
@@ -120,6 +125,7 @@ fun PhoneProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
             pinned = pinned, notes = notes, author = author, beverageType = beverage,
             dose = dose, yieldG = yieldG, maxTotalVolumeMl = maxVol, preinfuseStepCount = preinfuse,
             tankTemperatureC = tankTemp, brewTemp = brewTemp, segments = segs.toList(),
+            targetRatio = targetRatio,
         )
     }
     // Back, the back arrow and Cancel ask first when there are edits (#609).
@@ -180,10 +186,28 @@ fun PhoneProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
             // ── Targets ─────────────────────────────────────────────────────
             EdGroup("Targets") {
                 EdRow("Dose") { CremaStepper(value = dose, unit = "g", step = 0.1, min = CoreBounds.editor.doseG.min.toDouble(), max = CoreBounds.editor.doseG.max.toDouble(), fmt = { fmt("%.1f", it) }, onChange = { dose = it }, style = CremaStepperStyle.BareCompact) }
-                EdRow("Yield") { CremaStepper(value = yieldG, unit = "g", step = 0.5, min = CoreBounds.editor.yieldG.min.toDouble(), max = CoreBounds.editor.yieldG.max.toDouble(), fmt = { fmt("%.1f", it) }, onChange = { yieldG = it }, style = CremaStepperStyle.BareCompact) }
-                EdRow("Ratio", sub = "Computed") {
+                EdRow("Yield in") {
+                    coffee.crema.ui.components.CremaSplitLabel(
+                        prefix = "",
+                        options = listOf(coffee.crema.ui.components.SplitOption("grams", "g"), coffee.crema.ui.components.SplitOption("ratio", "1:x")),
+                        value = if (targetRatio != null) "ratio" else "grams",
+                        onChange = { m ->
+                            if ((m == "ratio") != (targetRatio != null)) {
+                                val (r, g) = switchEditorYield(targetRatio, dose, yieldG)
+                                targetRatio = r; yieldG = g
+                            }
+                        },
+                    )
+                }
+                val ratio = targetRatio
+                if (ratio != null) {
+                    EdRow("Ratio") { CremaStepper(value = ratio, unit = null, step = 0.1, min = CoreBounds.editor.ratio.min.toDouble(), max = CoreBounds.editor.ratio.max.toDouble(), fmt = { "1:" + fmt("%.1f", it) }, onChange = { targetRatio = it }, style = CremaStepperStyle.BareCompact) }
+                } else {
+                    EdRow("Yield") { CremaStepper(value = yieldG, unit = "g", step = 0.5, min = CoreBounds.editor.yieldG.min.toDouble(), max = CoreBounds.editor.yieldG.max.toDouble(), fmt = { fmt("%.1f", it) }, onChange = { yieldG = it }, style = CremaStepperStyle.BareCompact) }
+                }
+                EdRow(if (ratio != null) "Yield" else "Ratio", sub = "Computed") {
                     Text(
-                        formatRatio(dose, yieldG),
+                        if (ratio != null) "= " + fmt("%.1f", editorYieldG(ratio, dose, yieldG)) + " g" else formatRatio(dose, yieldG),
                         style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 18.sp, fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.primary,
                     )

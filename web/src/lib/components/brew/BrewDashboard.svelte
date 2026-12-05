@@ -61,6 +61,9 @@
 	} from '#lib/state/index.js';
 	import {
 		CupField,
+		CupLineKind,
+		type CupItem,
+		type CupLine,
 		HotWaterMode,
 		Level,
 		MachineState,
@@ -163,6 +166,8 @@
 	import LiveChart from './LiveChart.svelte';
 	import ChartModal from '#lib/components/shared/ChartModal.svelte';
 	import QuickSheet from './QuickSheet.svelte';
+	import CupChip from './CupChip.svelte';
+	import CupLines from './CupLines.svelte';
 	import LastShotCard from './LastShotCard.svelte';
 	import DialInCard from './DialInCard.svelte';
 	import { takePendingDialIn } from './dial-in.svelte';
@@ -588,6 +593,8 @@
 	// resolves the next cup again when they change.
 	$effect(() => {
 		void [prefs.defaultDoseG, prefs.defaultRatio, prefs.defaultBrewTempC, prefs.defaultPreinfusionS];
+		// The cup view's words follow the units.
+		void [prefs.tempUnit, prefs.weightUnit];
 		untrack(() => void app?.refreshCup());
 	});
 	const paramSeed = $derived.by<BrewParamSeed>(() =>
@@ -705,7 +712,10 @@
 				if (c.brewTemp !== undefined) out.brewTemp = c.brewTemp;
 				if (c.preinf !== undefined) out.preinf = c.preinf;
 				return out;
-			}
+			},
+			yieldTarget: () => resolved?.yieldTarget ?? null,
+			setYieldMode: (mode) => void app?.setCupYieldMode(mode),
+			writeRatio: (x) => void app?.setCupValue(CupField.Ratio, x)
 		}
 	);
 	/**
@@ -799,6 +809,83 @@
 		} else {
 			toast.success(result.message);
 		}
+	}
+
+	// ── The "This cup" chip and the ready card's lines (#662) ────────────────
+	// Brew's grind, unsaved, for the core's grind line and the chip's list.
+	$effect(() => {
+		const bag = beanLibrary.activeBean;
+		const g = grindInfo;
+		const input =
+			bag && g.saveGrind !== null
+				? { grind: g.value, bagName: bag.name, saved: g.saved ?? undefined, autoSaved: false }
+				: null;
+		untrack(() => app?.setCupGrind(input));
+	});
+	/** The value a cup field holds now, for ↺'s Undo. */
+	function cupValue(field: CupField): number | null {
+		if (!resolved) return null;
+		switch (field) {
+			case CupField.Dose:
+				return resolved.dose.value;
+			case CupField.Yield:
+				return resolved.yieldG.value;
+			case CupField.Ratio:
+				return resolved.yieldTarget.value;
+			case CupField.BrewTemp:
+				return resolved.brewTemp.value;
+			case CupField.Preinf:
+				return resolved.preinf.value;
+		}
+	}
+	/** Whether `field` is this cup's own value now (the yield and ratio as one). */
+	function cupOwns(field: CupField): boolean {
+		if (!resolved) return false;
+		const v =
+			field === CupField.Dose
+				? resolved.dose
+				: field === CupField.BrewTemp
+					? resolved.brewTemp
+					: field === CupField.Preinf
+						? resolved.preinf
+						: resolved.yieldG;
+		return v.from === Level.Cup && v.note !== SourceNote.Weighed;
+	}
+	/** ↺ on one of this cup's values, with Undo (sets it back, unless the
+	 *  value was changed again since: a newer edit wins, #806 review). */
+	function resetCupItem(item: CupItem): void {
+		const before = cupValue(item.field);
+		void app?.setCupValue(item.field, null);
+		if (before === null) return;
+		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => {
+			if (!cupOwns(item.field)) void app?.setCupValue(item.field, before);
+		});
+	}
+	/** Reset all of this cup's changes, with Undo (the core's). */
+	function resetAllCup(): void {
+		void app?.resetCup();
+		toast.action('This cup\u2019s changes reset', 'Undo', () => void app?.undoCupEnd());
+	}
+	/** Save Brew's grind to the bag (the grind line's Save). */
+	function saveBrewGrind(): void {
+		const bag = beanLibrary.activeBean;
+		const grind = grindInfo.saveGrind;
+		if (!bag || grind === null) return;
+		beanLibrary.saveBagGrind(bag.id, beanLibrary.activeGrinder, grind);
+		toast.success(`Grind ${grindInfo.value} saved to ${bag.name}`);
+	}
+	/** A ready-card line's button: Save the ended values (they come back as
+	 *  this cup, then Save writes them), or Save the grind. */
+	async function cupLineAction(line: CupLine): Promise<void> {
+		if (line.kind === CupLineKind.Grind) {
+			saveBrewGrind();
+			return;
+		}
+		// The line's values come back as this cup, then Save writes them;
+		// when nothing came back (the window passed), nothing is saved.
+		if (!(await app?.undoCupEnd())) return;
+		await tick();
+		await runSave(false);
 	}
 
 	/** Undo an in-place Save: the profile (if unchanged since) and this cup it ended. */
@@ -2213,6 +2300,20 @@
 
 <svelte:window onkeydown={onKeydown} onclick={onDocClick}></svelte:window>
 
+{#snippet cupChip()}
+	<CupChip
+		view={app?.cupView ?? null}
+		saveLabel={quickSave.label}
+		saveEnabled={quickSave.enabled}
+		onReset={resetCupItem}
+		onResetAll={resetAllCup}
+		onSave={() => void runSave(false)}
+		onSaveGrind={saveBrewGrind}
+	/>
+{/snippet}
+{#snippet cupLines()}
+	<CupLines lines={app?.cupView?.lines ?? []} onAction={(line) => void cupLineAction(line)} />
+{/snippet}
 {#snippet liveChart()}
 	<LiveChart
 		compact={phoneLayout.current}
@@ -2227,7 +2328,6 @@
 		showWeight={prefs.showWeight}
 		showWeightFlow={prefs.showWeightFlow}
 		smoothPressure={prefs.smoothPressure}
-		telemetryRateHz={prefs.telemetryRateHz}
 		pinnedTimeSec={pinnedTimeSec}
 		stopMarkSec={getScaleButtonFeedback().stopMarkSec}
 		onPin={(t) => pinnedTimeSec = t}
@@ -2416,6 +2516,7 @@
 				onAllProfiles={() => void goto(resolve('profiles'))}
 				onAllBeans={() => void goto(resolve('beans'))}
 			/>
+			{@render cupChip()}
 			{#if manual}
 				<div class="pbrew-body">
 					<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
@@ -2500,6 +2601,7 @@
 						pressure={readyPressure}
 						estTime={estimatedShotSeconds(activeProfile?.segments)}
 					/>
+					{@render cupLines()}
 					{#if showLastShot && lastShot}
 						<LastShotCard
 							shot={lastShot}
@@ -2552,6 +2654,7 @@
 			onSave={() => void runSave(false)}
 			saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
+				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
 			onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
 		/>
@@ -2619,6 +2722,7 @@
 				onBeanLibrary={() => void goto(resolve('beans'))}
 				onOpenQuick={() => quickSheetOpen = true}
 			/>
+			{@render cupChip()}
 
 			{#if manual}
 				<!-- Manual (brew modes §3): the guided brew in the dashboard's frame. -->
@@ -2674,6 +2778,7 @@
 							{/if}
 							<!-- The status card takes the Last shot / Dial-in slot while it
 							     shows; dismissing it brings that card back. -->
+							{@render cupLines()}
 							{#if showStatusCard && brewStatus}
 								<BrewStatusCard {...brewStatus} />
 							{:else if showLastShot && lastShot}
@@ -2837,6 +2942,7 @@
 				onSave={() => void runSave(false)}
 				saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
+				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
 				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
 				onToggleSteamEco={toggleSteamEco}

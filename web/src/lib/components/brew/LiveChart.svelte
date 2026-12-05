@@ -25,6 +25,7 @@
 	 */
 	import { untrack } from 'svelte';
 	import uPlot from 'uplot';
+	import { smoothPressure as wasmSmoothPressure } from '#lib/wasm/de1_wasm.js';
 	import 'uplot/dist/uPlot.min.css';
 	import type { TelemetrySample } from '#lib/state/index.js';
 	import { sampleCurve, type ProfileSegment } from '#lib/profiles/index.js';
@@ -44,7 +45,6 @@
 		showWeight = true,
 		showWeightFlow = false,
 		smoothPressure = true,
-		telemetryRateHz = 0,
 		pinnedTimeSec = null,
 		stopMarkSec = null,
 		onPin
@@ -75,14 +75,8 @@
 		showWeight?: boolean;
 		/** Plot the scale-flow secondary line in g/s (paired with weight). */
 		showWeightFlow?: boolean;
-		/** Smooth the pressure curve (the rolling-mean window). */
+		/** Smooth the pressure curve (the core's rolling mean, X8). */
 		smoothPressure?: boolean;
-		/**
-		 * The chart's display sample rate, Hz — the `telemetryRateHz` setting
-		 * (D3). The buffered series is decimated to at most this many samples
-		 * per second before plotting; `0`/unset plots every sample.
-		 */
-		telemetryRateHz?: number;
 		/**
 		 * Elapsed-time (seconds) of a pinned moment, drawn as a copper
 		 * vertical marker over the live curves. `null` = no pin. The
@@ -103,31 +97,6 @@
 		 */
 		onPin?: (timeSec: number) => void;
 	} = $props();
-
-	/** The rolling-mean window (sample count) the `smoothPressure` setting uses. */
-	const PRESSURE_SMOOTH_WINDOW = 5;
-
-	/**
-	 * Decimate the buffered series to the `telemetryRateHz` display rate —
-	 * keep a sample only when at least `1000 / rate` ms have passed since the
-	 * last kept one. The final sample is always kept so the now-marker and
-	 * end-dots sit on the live value. A `0`/non-finite rate keeps everything.
-	 */
-	function decimate(samples: readonly TelemetrySample[]): readonly TelemetrySample[] {
-		const rate = telemetryRateHz ?? 0;
-		if (!Number.isFinite(rate) || rate <= 0 || samples.length < 3) return samples;
-		const minGapMs = 1000 / rate;
-		const out: TelemetrySample[] = [];
-		let lastMs = -Infinity;
-		for (let i = 0; i < samples.length; i++) {
-			const s = samples[i];
-			if (i === samples.length - 1 || s.elapsed - lastMs >= minGapMs) {
-				out.push(s);
-				lastMs = s.elapsed;
-			}
-		}
-		return out;
-	}
 
 	/** The default x-window, seconds, before any telemetry has arrived. */
 	const BASE_WINDOW_SEC = 60;
@@ -177,24 +146,15 @@
 	}
 
 	/**
-	 * The pressure value at `i`, optionally smoothed (D3 — `smoothPressure`).
-	 * Smoothing is a trailing rolling mean over {@link PRESSURE_SMOOTH_WINDOW}
-	 * samples — calmer than the raw ~25 Hz trace, no lookahead.
+	 * The pressure column, smoothed by the core when `smoothPressure` is on
+	 * (X8, #630: `de1_domain::smooth_pressure`, a trailing mean over five
+	 * samples, the line Android's chart draws too). `NaN` marks a gap.
 	 */
-	function pressureAt(samples: readonly TelemetrySample[], i: number): number | null {
-		const raw = samples[i].pressure;
-		if (raw == null) return null;
+	function pressureColumn(samples: readonly TelemetrySample[]): (number | null)[] {
+		const raw = samples.map((s) => (s.pressure == null ? null : s.pressure));
 		if (!smoothPressure) return raw;
-		let sum = 0;
-		let n = 0;
-		for (let j = Math.max(0, i - PRESSURE_SMOOTH_WINDOW + 1); j <= i; j++) {
-			const v = samples[j].pressure;
-			if (v != null) {
-				sum += v;
-				n++;
-			}
-		}
-		return n > 0 ? sum / n : raw;
+		const out = wasmSmoothPressure(Float64Array.from(raw, (v) => (v == null ? NaN : v)));
+		return Array.from(out, (v) => (Number.isFinite(v) ? v : null));
 	}
 
 	/**
@@ -203,10 +163,9 @@
 	 * divided by 10 so they ride the shared scale (and read back ×10 on the
 	 * right axis). Pressure is smoothed when `smoothPressure` is on; the flow
 	 * column is fed all-`null` when `showFlow` is off, hiding the channel.
-	 * The input is first decimated to the `telemetryRateHz` display rate.
 	 */
-	function toData(input: readonly TelemetrySample[]): uPlot.AlignedData {
-		const samples = decimate(input);
+	function toData(samples: readonly TelemetrySample[]): uPlot.AlignedData {
+		const smoothed = showPressure ? pressureColumn(samples) : null;
 		const xs: number[] = [];
 		const pressure: (number | null)[] = [];
 		const flow: (number | null)[] = [];
@@ -228,7 +187,7 @@
 			const s = samples[i];
 			const t = s.elapsed / 1000;
 			xs.push(t);
-			pressure.push(showPressure ? pressureAt(samples, i) : null);
+			pressure.push(smoothed ? smoothed[i] : null);
 			flow.push(showFlow ? (s.flow ?? null) : null);
 			temp.push(showHeadTemp ? (s.temp == null ? null : s.temp / 10) : null);
 			weight.push(showWeight ? (s.weight == null ? null : s.weight / 10) : null);
@@ -605,7 +564,7 @@
 	}
 
 	// Create the chart once on mount. The whole opts + initial-data construction
-	// is `untrack`ed: `toData` transitively reads `series`, `telemetryRateHz`,
+	// is `untrack`ed: `toData` transitively reads `series`,
 	// `showFlow` and `smoothPressure`, so without `untrack` toggling any of
 	// those settings (or switching profile) would tear down and rebuild the
 	// entire uPlot instance. Creation must depend on nothing reactive — the
@@ -723,7 +682,7 @@
 
 	/**
 	 * The plotted column data — re-derives whenever the buffered series or any
-	 * telemetry-display setting (`telemetryRateHz`, `showFlow`,
+	 * telemetry-display setting (`showFlow`,
 	 * `smoothPressure`) changes. Kept as a `$derived` so the `setData` effect
 	 * below depends only on this value, never on the chart-creation path.
 	 */

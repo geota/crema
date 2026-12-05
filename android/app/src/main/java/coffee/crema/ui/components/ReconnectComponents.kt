@@ -132,11 +132,37 @@ const val KEEP_CONNECTED_HINT =
     "Keeps the DE1 connected with the screen off while this device is charging, and reconnects after a power cut. Default on for tablets."
 
 /**
+ * The Forget dialog's words for [kind], from the core (`forget_device_text`,
+ * #618): web shows the same title, body and button. A failed call keeps
+ * the same words.
+ */
+fun forgetDeviceText(
+    kind: coffee.crema.core.ForgetKind,
+    core: (String) -> String = { coffee.crema.core.forgetDeviceTextJson(it) },
+): coffee.crema.core.ForgetDeviceText {
+    val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    return runCatching {
+        json.decodeFromString(
+            coffee.crema.core.ForgetDeviceText.serializer(),
+            core(json.encodeToString(coffee.crema.core.ForgetDeviceInput.serializer(), coffee.crema.core.ForgetDeviceInput(kind))),
+        )
+    }.getOrElse {
+        val what = if (kind == coffee.crema.core.ForgetKind.De1) "DE1" else "scale"
+        coffee.crema.core.ForgetDeviceText(
+            "Forget this $what?",
+            "Crema disconnects it and stops reconnecting it. To use it again, connect it from the device list.",
+            "Forget $what",
+            coffee.crema.core.ConfirmLevel.Ask,
+        )
+    }
+}
+
+/**
  * The remembered device and a way to forget it — the one reconnect control
  * (de1app / Decenza keep a saved address and always reconnect; Decenza has a
  * per-device Forget). A remembered device reconnects after a dropout and when
- * Crema starts; Forget clears it (and any Android "nearby" association), so
- * the next connect searches again. Forgetting doesn't drop a live session.
+ * Crema starts; Forget asks, then clears it (and any Android "nearby"
+ * association) and disconnects, so the next connect searches again (#618).
  */
 @Composable
 fun RememberedDeviceRow(

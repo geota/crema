@@ -135,7 +135,6 @@ fun PhoneSettingsScreen(
 
     // Local design-faithful prefs (pilled rows keep local state only).
     var density by rememberSaveable { mutableStateOf("comfortable") }
-    var smoothPressure by rememberSaveable { mutableStateOf(true) }
     var tempOffset by rememberSaveable { mutableStateOf(0.0) }
     var waterSource by rememberSaveable { mutableStateOf("filtered") }
     var hardnessPpm by rememberSaveable { mutableStateOf(68) }
@@ -198,7 +197,6 @@ fun PhoneSettingsScreen(
                         )
                         "advanced" -> AdvancedSection(
                             vm, ui.let { it }, connected, onNav,
-                            smoothPressure, { smoothPressure = it },
                             onStageLineFreq = { confirm.pendingLineFreq = it },
                             onStageHeaterVoltage = { confirm.pendingHeaterVoltage = it },
                             onResetPrefs = { confirm.confirmResetPrefs = true },
@@ -368,7 +366,6 @@ private fun MachineSection(
         CremaSettingsRow("Keep connected in the background", KEEP_CONNECTED_HINT) {
             CremaSwitch(ui.keepConnectedScreenOff, vm::setKeepConnectedScreenOff)
         }
-        CremaSettingsRow("Telemetry rate", "How often the chart samples live data.", notImplemented = true) { CremaSettingsSelect("50 Hz") }
         // Tablet charging from the DE1's USB port (Decenza BatteryManager modes; default Always on, as decaid):
         // core decides from the tablet battery on connect and every minute after;
         // an explicit disconnect always leaves it on.
@@ -790,7 +787,7 @@ private fun WaterSection(
         }
     }
     SettingsGroup("Water chemistry") {
-        CremaSettingsRow("Water source", "Tunes descale intervals.", notImplemented = true, stacked = true) {
+        CremaSettingsRow("Water source", "Tunes descale intervals.", soon = "WATER_SOURCE", stacked = true) {
             CremaSegmentedButton(
                 options = listOf(SegOption("tap", "Tap"), SegOption("filtered", "Filtered"), SegOption("bottled", "Bottled"), SegOption("rpavlis", "RPavlis")),
                 value = waterSource,
@@ -798,10 +795,10 @@ private fun WaterSection(
                 fillWidth = true,
             )
         }
-        CremaSettingsRow("Hardness", "General hardness (GH).", notImplemented = true) {
+        CremaSettingsRow("Hardness", "General hardness (GH).", soon = "WATER_HARDNESS") {
             CremaStepper(value = hardnessPpm.toDouble(), unit = "ppm", step = 1.0, min = 0.0, max = 500.0, fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { onHardness(it.toInt()) })
         }
-        CremaSettingsRow("Total dissolved solids", "Measured TDS of your water.", last = true, notImplemented = true) {
+        CremaSettingsRow("Total dissolved solids", "Measured TDS of your water.", last = true, soon = "WATER_TDS") {
             CremaStepper(value = tdsPpm.toDouble(), unit = "ppm", step = 1.0, min = 0.0, max = 1000.0, fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { onTds(it.toInt()) })
         }
     }
@@ -830,7 +827,7 @@ private fun DisplaySection(
                 fillWidth = true,
             )
         }
-        CremaSettingsRow("Density", "Card padding and control sizing.", notImplemented = true, stacked = true) {
+        CremaSettingsRow("Density", "Card padding and control sizing.", soon = "DENSITY", stacked = true) {
             CremaSegmentedButton(
                 options = listOf(SegOption("compact", "Compact"), SegOption("comfortable", "Cozy")),
                 value = density,
@@ -1168,10 +1165,10 @@ private fun CalibrationSection(
 ) {
     val flowGate = ui.gate(Setting.FLOW_MULTIPLIER)
     SettingsGroup("Sensor calibration") {
-        CremaSettingsRow("Temperature", "Shift every temperature reading.", notImplemented = true) {
+        CremaSettingsRow("Temperature", "Shift every temperature reading.", soon = "TEMP_OFFSET") {
             CremaStepper(value = tempOffset, unit = "°C", step = 0.1, min = -5.0, max = 5.0, fmt = { fmt("%+.1f", it) }, style = CremaStepperStyle.BareCompact, onChange = onTempOffset)
         }
-        CremaSettingsRow("Pressure", "Re-zero the pressure sensor at idle.", notImplemented = true, last = true) { CremaMonoReadout("0.0 bar", strong = true) }
+        CremaSettingsRow("Pressure", "Re-zero the pressure sensor at idle.", soon = "PRESSURE_ZERO", last = true) { CremaMonoReadout("0.0 bar", strong = true) }
     }
     // Flow calibration (#674, spec §9.4): the switch, the Machine default
     // (staged draft + type-to-confirm), the machine's value, the profiles.
@@ -1221,7 +1218,6 @@ private fun AdvancedSection(
     ui: coffee.crema.ui.MainUiState,
     connected: Boolean,
     onNav: (String) -> Unit,
-    smoothPressure: Boolean, onSmoothPressure: (Boolean) -> Unit,
     onStageLineFreq: (String) -> Unit,
     onStageHeaterVoltage: (String) -> Unit,
     onResetPrefs: () -> Unit,
@@ -1256,7 +1252,8 @@ private fun AdvancedSection(
                 fillWidth = true,
             )
         }
-        CremaSettingsRow("Smooth pressure curve", "Filter chart noise on the live readout.", last = true, notImplemented = true) { CremaSwitch(smoothPressure, onSmoothPressure) }
+        // The core's trailing mean on the live chart, shared with web (X8, #630).
+        CremaSettingsRow("Smooth pressure curve", "Filter chart noise on the live readout.", last = true) { CremaSwitch(ui.smoothPressure != false, vm::setSmoothPressure) }
     }
     SettingsGroup("Diagnostics") {
         CremaSettingsRow("Show debug / event-log panel", "Surfaces the raw BLE event log below.") {

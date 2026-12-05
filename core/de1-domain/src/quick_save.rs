@@ -148,6 +148,11 @@ pub struct QuickSavePlan {
     pub activate_copy: bool,
     /// The lock's note when it holds the copy back, for the message.
     pub copy_load_note: Option<String>,
+    /// The Save button's label, naming where it writes (#662): "Save to
+    /// ‹profile›" for a custom profile updated in place, "Save copy…" for a
+    /// built-in (it asks for a name), else "Save" (the grind alone, or
+    /// nothing to write).
+    pub label: String,
 }
 
 /// The Quick Controls Save plan (REVIEW-CORE M2): see the module docs.
@@ -199,6 +204,17 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
             .unwrap_or_default(),
         activate_copy: copy_load.load,
         copy_load_note: copy_load.note,
+        label: save_label(profile_write, profile.map(|p| p.name.trim())),
+    }
+}
+
+/// [`QuickSavePlan::label`]: where Save writes.
+fn save_label(write: QuickSaveProfileWrite, name: Option<&str>) -> String {
+    match (write, name.filter(|n| !n.is_empty())) {
+        (QuickSaveProfileWrite::InPlace, Some(name)) => format!("Save to {name}"),
+        (QuickSaveProfileWrite::InPlace, None) => "Save to profile".to_owned(),
+        (QuickSaveProfileWrite::Copy, _) => "Save copy\u{2026}".to_owned(),
+        (QuickSaveProfileWrite::None, _) => "Save".to_owned(),
     }
 }
 
@@ -484,6 +500,44 @@ mod tests {
             },
             unlocked
         );
+    }
+
+    /// #662 `save_label_names_destination`: the label names where Save writes.
+    #[test]
+    fn save_label_names_destination() {
+        let label =
+            |grind: Option<&str>, kind, qc| quick_save_plan(&input(grind, profile(kind), qc)).label;
+        assert_eq!(
+            label(None, QuickSaveProfileKind::Custom, dialled()),
+            "Save to Blooming"
+        );
+        assert_eq!(
+            label(None, QuickSaveProfileKind::Builtin, dialled()),
+            "Save copy\u{2026}"
+        );
+        // The grind alone writes no profile, so it names none.
+        assert_eq!(
+            label(
+                Some("9"),
+                QuickSaveProfileKind::Custom,
+                CupChanges::default()
+            ),
+            "Save"
+        );
+        assert_eq!(
+            label(None, QuickSaveProfileKind::Custom, CupChanges::default()),
+            "Save"
+        );
+        let unnamed = quick_save_plan(&input(
+            None,
+            Some(QuickSaveProfile {
+                id: "p".into(),
+                name: "  ".into(),
+                kind: QuickSaveProfileKind::Custom,
+            }),
+            dialled(),
+        ));
+        assert_eq!(unnamed.label, "Save to profile");
     }
 
     #[test]

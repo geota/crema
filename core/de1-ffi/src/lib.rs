@@ -493,6 +493,39 @@ pub fn with_ratio_yield_json(profile_json: String) -> Result<String, CremaError>
     de1_domain::with_ratio_yield_json(&profile_json).map_err(CremaError::from)
 }
 
+/// The profile editors' `g | 1:x` toggle (#662, `switch_yield_mode`):
+/// `{ target, doseG?, fallbackG }` in, `{ target }` out.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn switch_yield_mode_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::switch_yield_mode_json(&input_json).map_err(CremaError::from)
+}
+
+/// The "This cup" chip, its list and the ready card's lines (#662,
+/// `cup_view`): a `CupViewInput` JSON in, a `CupView` out.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn cup_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::cup_view_json(&input_json).map_err(CremaError::from)
+}
+
+/// The line a profile pick shows when it cleared this cup's changes (#662,
+/// `cup_cleared_line`): a `CupClearedInput` JSON in, `{ line }` out.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn cup_cleared_line_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::cup_cleared_line_json(&input_json).map_err(CremaError::from)
+}
+
 /// The next cup's shot values with their sources (#659, `resolve_cup`): a
 /// `CupInputs` JSON in, a `ResolvedCup` JSON out.
 ///
@@ -2171,6 +2204,46 @@ pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::list_sort_keys_json(&input_json).map_err(crema_err)
 }
 
+/// "Smooth pressure curve" (X8, #630): the core's trailing mean over the
+/// live chart's pressure series; `None` stays missing. See
+/// [`de1_domain::smooth_pressure`].
+#[uniffi::export]
+pub fn smooth_pressure(values: Vec<Option<f64>>) -> Vec<Option<f64>> {
+    de1_domain::smooth_pressure(&values)
+}
+
+/// [`smooth_pressure`] over JSON, for the conformance runner: a
+/// `SmoothPressureInput` JSON in, the values out.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn smooth_pressure_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::smooth_pressure_json(&input_json).map_err(crema_err)
+}
+
+/// Which profiles "Export all profiles" writes, in order (#634): a
+/// `ProfilesToExportInput` JSON in, the ids JSON out. Mirrors the wasm
+/// `profilesToExportJson`; see [`de1_domain::profiles_to_export`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn profiles_to_export_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::profiles_to_export_json(&input_json).map_err(crema_err)
+}
+
+/// "Duplicate roaster" (#635): a `DuplicateRoasterInput` JSON in, the copy's
+/// `Roaster` JSON out. Mirrors the wasm `duplicateRoasterJson`; see
+/// [`de1_domain::duplicate_roaster`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn duplicate_roaster_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::duplicate_roaster_json(&input_json).map_err(crema_err)
+}
+
 /// A filter row's pills and its "More…" menu (X10, #643): a
 /// `FilterPillsInput` JSON in, a `FilterPills` JSON out. Mirrors the wasm
 /// `filterPillsJson`; see [`de1_domain::filter_pills`].
@@ -2180,6 +2253,27 @@ pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
 #[uniffi::export]
 pub fn filter_pills_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::filter_pills_json(&input_json).map_err(crema_err)
+}
+
+/// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
+/// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn forget_device_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::forget_device_text_json(&input_json).map_err(crema_err)
+}
+
+/// The recovery and sentence for a "Require scale to start" refusal
+/// (#637): a `ScaleRequiredInput` JSON in, a `ScaleRequiredNotice` JSON
+/// out. See [`de1_domain::scale_required_notice`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn scale_required_notice_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::scale_required_notice_json(&input_json).map_err(crema_err)
 }
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
@@ -3040,6 +3134,22 @@ pub fn brew_defaults_bounds_json() -> String {
 #[must_use]
 pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
+}
+
+/// How long a cup end's Undo lasts, ms (X20): a shell's Undo message for it
+/// goes after this at most ([`de1_domain::CUP_UNDO_WINDOW`]).
+#[uniffi::export]
+#[must_use]
+pub fn cup_undo_window_ms() -> u64 {
+    u64::try_from(de1_domain::CUP_UNDO_WINDOW.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The settings registry (`SettingSpec` rows as JSON), for the shell's
+/// registry test (#663): [`de1_domain::settings_registry`].
+#[uniffi::export]
+#[must_use]
+pub fn settings_registry_json() -> String {
+    de1_domain::settings_registry::settings_registry_json()
 }
 
 /// djb2 base-36 fingerprint of the effective profile — the library
@@ -4912,6 +5022,22 @@ impl CremaBridge {
         self.emit(out)
     }
 
+    /// The `g | 1:x` toggle (#662): this cup's yield in `mode` (`"grams"`
+    /// or `"ratio"`), keeping the number. `defaults_json` is a
+    /// `BrewDefaults`. Returns a `CoreOutput` JSON.
+    pub fn set_cup_yield_mode(
+        &self,
+        mode: String,
+        defaults_json: String,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> String {
+        let out = self
+            .core()
+            .set_cup_yield_mode_json(&mode, &defaults_json, now_ms, wall_ms);
+        self.emit(out)
+    }
+
     /// A paired remote's relayed all-fields dial (`AdjustBrew`, until #663):
     /// set only the values that differ from the next cup as resolved here.
     /// `dial_json` is a `CupChanges`, `defaults_json` a `BrewDefaults`.
@@ -4985,6 +5111,18 @@ impl CremaBridge {
     pub fn resolved_cup_json(&self, defaults_json: String) -> Result<String, CremaError> {
         self.core()
             .resolved_cup_json(&defaults_json)
+            .map_err(CremaError::from)
+    }
+
+    /// The "This cup" chip, its list and Brew's ready-card lines for the
+    /// next cup (#662): a `CupViewRequest` JSON in, a `CupView` out.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CremaError`] on a malformed request.
+    pub fn cup_view(&self, request_json: String) -> Result<String, CremaError> {
+        self.core()
+            .cup_view_json(&request_json)
             .map_err(CremaError::from)
     }
 

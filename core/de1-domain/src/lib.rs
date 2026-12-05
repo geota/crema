@@ -80,6 +80,7 @@ pub mod brew_selection;
 pub mod brew_session;
 pub mod builtin;
 pub mod capture_retention;
+pub mod chart_transform;
 /// Lenient number-or-string deserialization shared by the JSON importers.
 mod coerce;
 pub mod cold_maintenance;
@@ -88,6 +89,7 @@ pub mod connect_sweep;
 pub mod crema_jsonl;
 pub mod crema_profile;
 pub mod cup_end;
+pub mod cup_lines;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
@@ -138,6 +140,7 @@ pub mod session;
 pub mod setting_copy;
 pub mod settings_import;
 pub mod settings_import_plan;
+pub mod settings_registry;
 pub mod shot;
 pub mod shot_capture;
 pub mod shot_dose;
@@ -214,12 +217,13 @@ pub use bag_grind::{
 pub use bag_prompt::{BagPromptInput, PROMPT_ARM_MS, bag_prompt_shows, bag_prompt_shows_json};
 pub use bean::{
     BREWS_REMAINING_WINDOW, BagStock, Bean, BeanMix, BeanOrigin, BeanRoastType,
-    DEFAULT_DOSE_PER_BREW_G, LOW_STOCK_BREWS, RoastBand, RoastFreshness, Roaster, ShotBean,
-    bag_stock, bag_stock_json, bean_tombstone, bean_tombstone_json, brews_remaining_estimate,
-    credit_shot_debit, days_off_roast, debit_remaining, debit_taken, duplicate_bean,
-    duplicate_bean_json, resettle_remaining, resettled_bag_debit, roast_band, roast_band5,
-    roast_freshness, roaster_tombstone, roaster_tombstone_json, set_bean_frozen,
-    set_bean_frozen_json, shot_bean_snapshot_json,
+    DEFAULT_DOSE_PER_BREW_G, DuplicateRoasterInput, LOW_STOCK_BREWS, RoastBand, RoastFreshness,
+    Roaster, ShotBean, bag_stock, bag_stock_json, bean_tombstone, bean_tombstone_json,
+    brews_remaining_estimate, credit_shot_debit, days_off_roast, debit_remaining, debit_taken,
+    duplicate_bean, duplicate_bean_json, duplicate_roaster, duplicate_roaster_json,
+    resettle_remaining, resettled_bag_debit, roast_band, roast_band5, roast_freshness,
+    roaster_tombstone, roaster_tombstone_json, set_bean_frozen, set_bean_frozen_json,
+    shot_bean_snapshot_json,
 };
 pub use bean_coerce::{
     coerce_bean, coerce_bean_json, coerce_grinder, coerce_grinder_json, coerce_roaster,
@@ -307,13 +311,19 @@ pub use capture_retention::{
     CaptureKeep, CaptureSession, CapturedShot, captures_to_drop, captures_to_drop_json,
     sessions_to_drop, sessions_to_drop_json,
 };
+pub use chart_transform::{
+    PRESSURE_SMOOTH_WINDOW, SmoothPressureInput, smooth_pressure, smooth_pressure_json,
+};
 pub use cold_maintenance::{
     COLD_MAINTENANCE_MIN_FIRMWARE_BUILD, DESCALE_SCHEDULE, DESCALE_TOTAL_SECONDS, DescaleProgress,
     DescaleTracker, MaintenanceFailure, MaintenancePhase, cold_maintenance_profile,
     firmware_drops_cold_requests, is_machine_heating, is_maintenance_state, is_run_now_state,
     maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
 };
-pub use confirm::{ConfirmLevel, REPLACE_TYPED_WORD};
+pub use confirm::{
+    ConfirmLevel, ForgetDeviceInput, ForgetDeviceText, ForgetKind, REPLACE_TYPED_WORD,
+    forget_device_text, forget_device_text_json,
+};
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,
 };
@@ -330,8 +340,13 @@ pub use crema_profile::{
     default_segments_json, from_wire, to_wire, with_ratio_yield_json,
 };
 pub use cup_end::{
-    CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField, CupState, EndedCup,
-    cup_end_json,
+    CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField,
+    CupState, EndedCup, cup_end_json,
+};
+pub use cup_lines::{
+    CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupClearedInput, CupClearedLine, CupGrindInput,
+    CupItem, CupLine, CupLineAction, CupLineKind, CupView, CupViewInput, CupViewRequest,
+    cup_cleared_line, cup_cleared_line_json, cup_values, cup_values_text, cup_view, cup_view_json,
 };
 pub use decent_applog::{
     APPLOG_UPLOAD_PATH, DecentAppLogBody, DecentAppLogInput, DecentAppLogReply, decent_applog_body,
@@ -356,8 +371,8 @@ pub use dial_in::{
 };
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
-    brew_temp_anchor, brew_temp_range, brew_temp_range_json, effective_crema_profile,
-    effective_crema_profile_json, effective_profile_fingerprint,
+    brew_temp_anchor, brew_temp_range, brew_temp_range_json, cup_yield_max_g,
+    effective_crema_profile, effective_crema_profile_json, effective_profile_fingerprint,
     effective_profile_fingerprint_json, normalize_cup_changes, normalize_cup_changes_json,
     parse_cup_changes, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
     preinfusion_seconds_json, resolved_yield_g, set_ratio_override, set_yield_override,
@@ -445,8 +460,9 @@ pub use profile::{
 };
 pub use profile_file::{
     MAX_PROFILES_PER_FILE, MAX_REPORTED_ERRORS, ProfileFileError, ProfileFileImport,
-    export_profile_file, export_profile_file_json, import_profile_file, import_profile_file_into,
-    import_profile_file_json,
+    ProfilesToExportInput, export_profile_file, export_profile_file_json, import_profile_file,
+    import_profile_file_into, import_profile_file_json, profiles_to_export,
+    profiles_to_export_json,
 };
 pub use profile_fingerprint::profile_fingerprint;
 pub use profile_import::{
@@ -508,9 +524,10 @@ pub use shot_merge::{
 };
 pub use shot_summary::{ShotSummary, Spark, decode_spark, shot_summary, shot_summary_json};
 pub use start_policy::{
-    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, StartPolicy,
-    StartPolicyInput, ghc_byte, group_head_button, press_blocker, press_message, press_prompt,
-    press_prompt_json, start_policy, start_policy_json,
+    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, ScaleRecovery,
+    ScaleRequiredInput, ScaleRequiredNotice, StartPolicy, StartPolicyInput, ghc_byte,
+    group_head_button, press_blocker, press_message, press_prompt, press_prompt_json,
+    scale_required_notice, scale_required_notice_json, start_policy, start_policy_json,
 };
 pub use steam::{
     MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,
@@ -589,5 +606,5 @@ pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,
-    switch_yield_mode,
+    switch_yield_mode, switch_yield_mode_json,
 };
