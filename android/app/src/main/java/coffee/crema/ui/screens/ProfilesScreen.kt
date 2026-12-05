@@ -136,6 +136,12 @@ fun ProfilesScreen(
         val t = pendingExport; pendingExport = null
         if (uri != null && t != null) vm.writeTextToUri(uri, t)
     }
+    // One profile downloads as `<name>.json` (#634), as web's card menu does.
+    val saveJsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val t = pendingExport; pendingExport = null
+        if (uri != null && t != null) vm.writeTextToUri(uri, t)
+    }
+    val saveProfile: (String) -> Unit = { id -> vm.profileFile(id)?.let { (name, text) -> pendingExport = text; saveJsonLauncher.launch(name) } }
     val launchSave: (String, String?) -> Unit = { name, content -> if (content != null) { pendingExport = content; saveLauncher.launch(name) } }
     // The library as the core draws it (#623): the rows in display order, the
     // status in effect (Hidden falls back to All once nothing is hidden) and
@@ -307,7 +313,7 @@ fun ProfilesScreen(
                             onNav("profile-edit")
                         },
                         onDuplicate = { vm.duplicateProfile(profile.id, coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") },
-                        onExport = { vm.exportProfile(profile.id) },
+                        onExport = { saveProfile(profile.id) },
                         onDelete = { vm.deleteProfile(profile.id) },
                         linkedBags = ui.beans.preferringProfileCount(profile.id),
                         isHidden = profile.id in ui.hiddenProfileIds,
@@ -535,10 +541,10 @@ private fun ProfileCard(
                     when {
                         // Already archived (Hidden view) → restore.
                         isHidden -> add(OverflowItem("arrow-counter-clockwise", "Restore profile", onUnarchive))
-                        // Custom → real delete. Built-in → archive (it can't be deleted),
-                        // styled red so it reads as the delete affordance.
+                        // Custom → real delete. Built-in → hide (it can't be deleted):
+                        // reversible, so not styled as destructive, and Undo follows (#632).
                         isCustom -> add(OverflowItem("trash", "Delete profile", { confirmDelete = true }, danger = true))
-                        else -> add(OverflowItem("archive", "Archive profile", onArchive, danger = true))
+                        else -> add(OverflowItem("archive", "Hide from library", onArchive))
                     }
                 })
             }

@@ -43,6 +43,7 @@ import {
 	type CremaProfile
 } from './model';
 import { withDerivedBrewTemp, withRatioYield } from './fingerprint';
+import { profilesToExport } from './profile-file';
 
 /** localStorage key for the user's custom profiles (a `CremaProfile[]`). */
 const CUSTOM_KEY = 'crema.profiles.custom.v1';
@@ -179,6 +180,21 @@ export class ProfileStore {
 		return this.builtins
 			.filter((b) => this.hiddenBuiltins.has(b.id))
 			.map((b) => this.applyOverrides(b));
+	}
+
+	/**
+	 * What "Export all profiles" writes, in order (#634): the core's
+	 * `profiles_to_export` over the library, overrides folded in. Hidden
+	 * built-ins are left out; Android exports the same set.
+	 */
+	get exportable(): CremaProfile[] {
+		const byId = new Map([...this.builtins.map((b) => this.applyOverrides(b)), ...this.custom].map((p) => [p.id, p]));
+		const ids = profilesToExport(
+			this.builtins.map((b) => b.id),
+			this.custom.map((p) => p.id),
+			[...this.hiddenBuiltins]
+		);
+		return ids.flatMap((id) => byId.get(id) ?? []);
 	}
 
 	/** How many built-ins the user has hidden — gates the filter pill. */

@@ -159,6 +159,13 @@ fun PhoneRoasterEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.weight(1f))
+                    // A copy through the core (#635), as web's roaster menu offers.
+                    CremaButton(
+                        onClick = { vm.duplicateRoaster(editing.id) },
+                        variant = CremaButtonVariant.Text,
+                        icon = "copy",
+                        label = "Duplicate",
+                    )
                     CremaButton(
                         onClick = { confirmDelete = true },
                         variant = CremaButtonVariant.Text,

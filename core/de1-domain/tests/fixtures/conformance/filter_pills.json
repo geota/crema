@@ -1,0 +1,115 @@
+{
+  "fn": "filter_pills",
+  "cases": [
+    {
+      "name": "six or fewer: all pills, no More",
+      "input": {
+        "options": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f"
+        ]
+      },
+      "expected": {
+        "pills": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f"
+        ],
+        "more": []
+      }
+    },
+    {
+      "name": "past the cap: the rest in More, in order",
+      "input": {
+        "options": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f",
+          "g",
+          "h"
+        ],
+        "selected": "b"
+      },
+      "expected": {
+        "pills": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f"
+        ],
+        "more": [
+          "g",
+          "h"
+        ]
+      }
+    },
+    {
+      "name": "a selected option past the cap stays a pill",
+      "input": {
+        "options": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f",
+          "g",
+          "h"
+        ],
+        "selected": "h"
+      },
+      "expected": {
+        "pills": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f",
+          "h"
+        ],
+        "more": [
+          "g"
+        ]
+      }
+    },
+    {
+      "name": "a selected option no shot has any more stays a pill",
+      "input": {
+        "options": [
+          "a"
+        ],
+        "selected": "gone"
+      },
+      "expected": {
+        "pills": [
+          "a",
+          "gone"
+        ],
+        "more": []
+      }
+    },
+    {
+      "name": "nothing to pick",
+      "input": {
+        "options": []
+      },
+      "expected": {
+        "pills": [],
+        "more": []
+      }
+    }
+  ]
+}

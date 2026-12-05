@@ -2029,7 +2029,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun unarchiveBuiltinProfile(id: String) = library.unarchiveBuiltinProfile(id)
 
     /** Share a profile as the core's community-v2 `.json` profile file. */
-    fun exportProfile(id: String) = library.exportProfile(id)
+    fun profileFile(id: String): Pair<String, String>? = library.profileFile(id)
+    fun undoHideProfile(seq: Long) = library.undoHideProfile(seq)
+    fun consumeHideUndo(seq: Long) = library.consumeHideUndo(seq)
 
     /** Export a stored shot as JSON via the system share sheet. */
     fun exportShot(id: String) = library.exportShot(id)
@@ -2610,6 +2612,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Duplicate a bag into a fresh row. Persisted. */
     fun duplicateBean(id: String) = library.duplicateBean(id)
+    fun duplicateRoaster(id: String) = library.duplicateRoaster(id)
 
     /** Freeze a bag (stamps `frozenOn`, pausing freshness). Persisted. */
     fun freezeBean(id: String) = library.freezeBean(id)

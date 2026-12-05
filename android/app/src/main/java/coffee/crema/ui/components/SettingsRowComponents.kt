@@ -40,7 +40,8 @@ val LocalSettingsRowDense = staticCompositionLocalOf { false }
 /**
  * One settings row for both shells: title + optional [sub] + a status pill on
  * the left, a [trailing] control, and a bottom hairline unless [last].
- * [notImplemented] shows a neutral "Soon" pill and dims the control;
+ * [soon] (the settings registry's key of a placeholder, #663) shows a
+ * neutral "Soon" pill and dims the control;
  * [needsConnection] shows a copper "Connect DE1" pill. Paddings/gap follow
  * [LocalSettingsRowDense]. Set [dot] for a 0-sentinel setting: a leading enable
  * dot ([dotOn]/[onDot]) toggles the feature and greys the [trailing] control
@@ -53,7 +54,7 @@ fun CremaSettingsRow(
     title: String,
     sub: String? = null,
     last: Boolean = false,
-    notImplemented: Boolean = false,
+    soon: String? = null,
     needsConnection: Boolean = false,
     stacked: Boolean = false,
     dot: Boolean = false,
@@ -62,6 +63,7 @@ fun CremaSettingsRow(
     gate: RowGate = RowGate.Open,
     trailing: @Composable () -> Unit = {},
 ) {
+    val notImplemented = soon != null
     val dense = LocalSettingsRowDense.current
     // FlowRow so a too-narrow row drops the pill to its own line WHOLE
     // (a plain Row squeezed it into letter-per-line wrapping on the phone);

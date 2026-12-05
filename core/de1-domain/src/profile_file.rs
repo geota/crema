@@ -235,6 +235,49 @@ pub fn export_profile_file_json(profiles_json: &str) -> Result<String, String> {
     export_profile_file(&profiles).map_err(|e| e.to_string())
 }
 
+/// [`profiles_to_export`]'s input: the library's ids as each shell holds them.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilesToExportInput {
+    /// Every built-in, in the library's order, hidden ones included.
+    pub builtin_ids: Vec<String>,
+    /// The custom profiles, in the store's order.
+    pub custom_ids: Vec<String>,
+    /// The built-ins the user has hidden.
+    #[serde(default)]
+    pub hidden_ids: Vec<String>,
+}
+
+/// Which profiles "Export all profiles" writes, in order (#634): what the
+/// library shows. Built-ins first in library order, hidden ones left out,
+/// then the customs; each id once. Both shells pass the ids to
+/// [`export_profile_file`], so their files list the same profiles.
+#[must_use]
+pub fn profiles_to_export(input: &ProfilesToExportInput) -> Vec<String> {
+    let hidden: std::collections::HashSet<&str> =
+        input.hidden_ids.iter().map(String::as_str).collect();
+    let mut seen = std::collections::HashSet::new();
+    input
+        .builtin_ids
+        .iter()
+        .filter(|id| !hidden.contains(id.as_str()))
+        .chain(input.custom_ids.iter())
+        .filter(|id| seen.insert(id.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// [`profiles_to_export`] over JSON: a [`ProfilesToExportInput`] in, the ids out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
+    let input: ProfilesToExportInput =
+        serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&profiles_to_export(&input)).map_err(|e| e.to_string())
+}
+
 /// Crema's extension object for `p`: the library metadata v2 has no field for.
 fn extension(p: &CremaProfile) -> Value {
     serde_json::json!({
@@ -417,6 +460,34 @@ impl Importer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn export_all_writes_the_library_built_ins_first_without_hidden_ones() {
+        let input = ProfilesToExportInput {
+            builtin_ids: ids(&["b1", "b2", "b3"]),
+            custom_ids: ids(&["c1", "c2"]),
+            hidden_ids: ids(&["b2"]),
+        };
+        assert_eq!(profiles_to_export(&input), ["b1", "b3", "c1", "c2"]);
+    }
+
+    #[test]
+    fn export_all_lists_each_id_once_and_ignores_unknown_hidden_ids() {
+        let input = ProfilesToExportInput {
+            builtin_ids: ids(&["b1", "b1"]),
+            custom_ids: ids(&["c1", "b1"]),
+            hidden_ids: ids(&["gone"]),
+        };
+        assert_eq!(profiles_to_export(&input), ["b1", "c1"]);
+        assert_eq!(
+            profiles_to_export(&ProfilesToExportInput::default()),
+            Vec::<String>::new()
+        );
+    }
     use crate::builtin_crema_profiles_json;
 
     const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");

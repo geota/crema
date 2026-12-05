@@ -106,7 +106,8 @@ data class HistoryFilters(
     val profile: String?,
     val bean: String?,
     val method: String?,
-    val tag: String?,
+    /** Every tag a shot must carry (#627): its own, else its live bag's. */
+    val tags: List<String>,
     val pinnedOnly: Boolean,
     val sort: String,
     val sortDesc: Boolean,
@@ -129,7 +130,7 @@ data class HistoryFilters(
         profile = profile,
         bean = bean?.let { if (it.startsWith(COFFEE_FILTER_PREFIX)) HistoryBeanScope.Coffee(it.removePrefix(COFFEE_FILTER_PREFIX)) else HistoryBeanScope.Bag(it) },
         method = method,
-        tagsAll = listOfNotNull(tag),
+        tagsAll = tags,
         pinnedOnly = pinnedOnly,
         sort = HistorySort(sortKeyOf(sort), if (sortDesc) HistoryDir.DESC else HistoryDir.ASC),
     )
