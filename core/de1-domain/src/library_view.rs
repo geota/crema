@@ -311,8 +311,16 @@ pub struct FilterPills {
 pub fn filter_pills(input: &FilterPillsInput) -> FilterPills {
     let mut seen = std::collections::HashSet::new();
     let options: Vec<&String> = input.options.iter().filter(|o| seen.insert(*o)).collect();
-    let mut pills: Vec<String> = options.iter().take(FILTER_PILL_CAP).map(|o| (*o).clone()).collect();
-    let mut more: Vec<String> = options.iter().skip(FILTER_PILL_CAP).map(|o| (*o).clone()).collect();
+    let mut pills: Vec<String> = options
+        .iter()
+        .take(FILTER_PILL_CAP)
+        .map(|o| (*o).clone())
+        .collect();
+    let mut more: Vec<String> = options
+        .iter()
+        .skip(FILTER_PILL_CAP)
+        .map(|o| (*o).clone())
+        .collect();
     if let Some(sel) = &input.selected
         && !pills.contains(sel)
     {

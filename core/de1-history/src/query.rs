@@ -271,11 +271,20 @@ mod tests {
         });
         let wire: Vec<String> = SortKey::ALL
             .iter()
-            .map(|k| serde_json::to_value(k).unwrap().as_str().unwrap().to_owned())
+            .map(|k| {
+                serde_json::to_value(k)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
             .collect();
         let offered: Vec<&str> = list.keys.iter().map(|k| k.key.as_str()).collect();
         assert_eq!(offered, wire);
-        assert_eq!(list.default_key, serde_json::to_value(SortKey::default()).unwrap());
+        assert_eq!(
+            list.default_key,
+            serde_json::to_value(SortKey::default()).unwrap()
+        );
     }
 
     #[test]
