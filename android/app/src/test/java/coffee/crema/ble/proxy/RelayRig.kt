@@ -9,7 +9,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -117,8 +116,12 @@ internal class RelayRig(
     pingTimeoutMs: Long = 10_000L,
     requestedPort: Int = 0,
     val trust: TestHubTrust = TestHubTrust(hubKeys),
+    pakeAWaitMs: Long = SecureRelayAcceptor.PAKE_A_WAIT_MS,
 ) {
-    val acceptor = SecureRelayAcceptor(hub, trust, maxSessions = maxSessions, maxUnauth = maxUnauth, maxUnauthPerAddress = maxUnauthPerAddress)
+    val acceptor = SecureRelayAcceptor(
+        hub, trust, maxSessions = maxSessions, maxUnauth = maxUnauth, maxUnauthPerAddress = maxUnauthPerAddress,
+        pakeAWaitMs = pakeAWaitMs,
+    )
     val server = LanRelayServer(
         handler = { ws, address -> acceptor.accept(ws, address) },
         requestedPort = requestedPort,
@@ -144,10 +147,15 @@ internal class RelayRig(
         client: io.ktor.client.HttpClient = coffee.crema.net.HttpClients.webSocketClient(),
     ): ReconnectingClientLink = ReconnectingClientLink(at, scope, remote, hubKey, client)
 
-    /** Stop hosting the way the mode switch does: the bounded close, then the server stop. */
+    /**
+     * Stop hosting the way the mode switch does: the bounded close, then the
+     * server stop. Then cancel the rig's scope (the dialers and links a test
+     * ran in it) and wait for its coroutines to end, so none outlives the
+     * test (#732, as `VmHarness.end` does for ViewModels).
+     */
     fun stop() {
         runBlocking { stopHosting(acceptor, server) }
-        scope.cancel()
+        scope.cancelAndAwait("RelayRig")
     }
 
     companion object {
@@ -169,6 +177,19 @@ internal class RelayRig(
         /** The device id of a public key. */
         fun idOf(key: ByteArray): String = relayDeviceId(key)
     }
+}
+
+/**
+ * Cancel this scope and wait up to [timeoutMs] for its coroutines to end
+ * (#732): a test's sockets, dialers and handshakes stop with the test instead
+ * of running on into the next one in the same JVM. One that doesn't end in
+ * time is named on stderr, not failed: it is stuck where nothing resumes it.
+ */
+internal fun CoroutineScope.cancelAndAwait(owner: String, timeoutMs: Long = 10_000) {
+    val job = coroutineContext[kotlinx.coroutines.Job] ?: return
+    job.cancel()
+    val ended = runBlocking { withTimeoutOrNull(timeoutMs) { job.join() } }
+    if (ended == null) System.err.println("$owner: ${job.children.toList()} still running ${timeoutMs}ms after the test; left behind")
 }
 
 /** Poll [done] for up to [ms] (real time). */

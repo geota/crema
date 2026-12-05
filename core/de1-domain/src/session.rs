@@ -456,6 +456,15 @@ impl Session {
         }
     }
 
+    /// A refusal for `why` that kept no `last` ends: the zero is known again
+    /// (a shot-start tare seen landing late), so back to `Tared`. Any other
+    /// baseline stays as it is.
+    pub fn recover(&mut self, why: Blocked) {
+        if self.baseline == (Baseline::Refused { why, last: None }) {
+            self.baseline = Baseline::Tared;
+        }
+    }
+
     /// The scale can't speak for the cup for the rest of the session: it
     /// re-zeroed on return, or was disturbed. A trusted session keeps its
     /// `last`, so the estimate finishes; a tared one keeps nothing.
@@ -571,6 +580,32 @@ mod tests {
         assert_eq!(session.weight_refused(), Some(Blocked::BeganUnseen));
         let session = Session::open(ActiveMode::Espresso, Observed::FromStart);
         assert_eq!(session.weight_refused(), None);
+    }
+
+    #[test]
+    fn only_the_refusal_named_and_with_no_last_recovers() {
+        let mut session = Session::open(ActiveMode::Espresso, Observed::FromStart);
+        session.refuse(Blocked::ScaleNotTared);
+        session.recover(Blocked::ScaleDisturbed);
+        assert_eq!(session.weight_refused(), Some(Blocked::ScaleNotTared));
+        session.recover(Blocked::ScaleNotTared);
+        assert_eq!(session.baseline, Baseline::Tared);
+        // A refusal that kept `last` is the estimate's: it stays.
+        let last = LastTrusted {
+            weight_g: 10.0,
+            pour_ml: 20.0,
+            at: std::time::Duration::ZERO,
+        };
+        session.trusted(last);
+        session.refuse(Blocked::ScaleNotTared);
+        session.recover(Blocked::ScaleNotTared);
+        assert_eq!(
+            session.baseline,
+            Baseline::Refused {
+                why: Blocked::ScaleNotTared,
+                last: Some(last)
+            }
+        );
     }
 
     #[test]

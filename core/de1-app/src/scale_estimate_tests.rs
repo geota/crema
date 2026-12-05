@@ -1443,9 +1443,10 @@ fn a_scale_connected_after_an_auto_tare_off_open_is_checked() {
 
 /// #711 (e): a scale connected before the shot but silent through its start,
 /// so the shot-start tare never reaches it. Its first reading comes 3.5 s into
-/// the flow, past the untared guard's 3 s window, with 31 g on the cup: over
-/// the target, so the guard judges it as for a scale arriving mid-shot. It
-/// never settles on a filling cup, and the weight stop is off for the shot.
+/// the flow with 31 g on the cup. The tare's wait has given up without seeing
+/// it land, so the zero is unknown and weight is refused until a reading near
+/// 0 shows the tare: a filling cup never reads 0, and the weight stop is off
+/// for the shot (Decenza #1900).
 #[test]
 fn a_scales_first_reading_mid_shot_meets_the_untared_guard() {
     let mut core = CremaCore::new();
@@ -1465,7 +1466,7 @@ fn a_scales_first_reading_mid_shot_meets_the_untared_guard() {
         ),
         "{stop:?}"
     );
-    assert_eq!(core.weight_stop_blocked_by(), Some("untared-cup"));
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-not-tared"));
 }
 
 /// #717: in preheat a 12 g bump opens a settle, and the scale disconnects
@@ -1628,10 +1629,10 @@ fn a_load_lifted_after_the_gate_comes_out_of_last() {
 /// scale when the next shot's tare goes out, and the scale drops out while it
 /// lands. It comes back reading 12 g: zeroed, with a 12 g load set down since.
 /// The wait times out short of 0.3 g, and the 12 g read as coffee: an 18 g
-/// shot stopped by weight at a true 10 g. A wait whose readings fell past the
-/// band onto more than the water dispensed could put in the cup now leaves
-/// the zero to the untared settle: a filling cup never settles, and the
-/// weight stop is off for the shot.
+/// shot stopped by weight at a true 10 g. A first tare not seen landing now
+/// leaves the zero unknown and weight refused until a reading near 0: a
+/// filling cup with 12 g on it never reads 0, and the weight stop is off for
+/// the shot.
 #[test]
 fn a_load_set_down_while_the_tare_lands_unseen_is_never_coffee() {
     let mut core = CremaCore::new();
@@ -1664,7 +1665,7 @@ fn a_load_set_down_while_the_tare_lands_unseen_is_never_coffee() {
         ),
         "{stop:?}"
     );
-    assert_eq!(core.weight_stop_blocked_by(), Some("untared-cup"));
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-not-tared"));
 }
 
 /// An espresso with a 36 g target, auto-tare off, entering `substate` at

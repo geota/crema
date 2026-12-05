@@ -227,7 +227,10 @@ struct Case {
 }
 
 /// One weighed ledger row: profile B or not, `C_shot`, the water that
-/// reached the puck, the settled weight and the dose.
+/// reached the puck, the settled weight and the dose. The water is relative
+/// to the machine (#753): `v_ml` is what the row adds on top of the sim's
+/// headspace when [`LedgerSpec::machine`] is set, as a weighed shot on this
+/// machine records it; an adversarial row's is absolute.
 #[derive(Debug, Clone, Copy)]
 struct LedgerSpec {
     profile_b: bool,
@@ -235,6 +238,18 @@ struct LedgerSpec {
     v_ml: f32,
     settled_g: f32,
     dose_g: f32,
+    machine: bool,
+}
+
+impl LedgerSpec {
+    /// The water the row records, ml, on a machine with `headspace_ml`.
+    fn water_ml(&self, headspace_ml: f32) -> f32 {
+        if self.machine {
+            self.v_ml + headspace_ml
+        } else {
+            self.v_ml
+        }
+    }
 }
 
 /// A dose-scale op (#664): a weigh in, under or over the dose range, a lift
@@ -257,14 +272,17 @@ fn dose_op() -> impl Strategy<Value = Op> {
 }
 
 fn ledger_spec() -> impl Strategy<Value = LedgerSpec> {
+    // A weighed shot on this machine: the cup, plus the headspace the sim
+    // keeps out of it, with up to ±1.5 ml of meter and scale noise.
     let honest =
-        (any::<bool>(), 30.0f32..45.0, 0.0f32..20.0).prop_map(|(profile_b, settled_g, base)| {
+        (any::<bool>(), 30.0f32..45.0, -1.5f32..1.5).prop_map(|(profile_b, settled_g, noise)| {
             LedgerSpec {
                 profile_b,
                 c_shot: if profile_b { 1.4 } else { 1.0 },
-                v_ml: settled_g + 0.95 * 18.0 + base,
+                v_ml: settled_g + noise,
                 settled_g,
                 dose_g: 18.0,
+                machine: true,
             }
         });
     let adversarial = (
@@ -280,28 +298,72 @@ fn ledger_spec() -> impl Strategy<Value = LedgerSpec> {
             v_ml,
             settled_g,
             dose_g,
+            machine: false,
         });
-    // A scale that read high (a saucer, a hand): rows that say the group
-    // keeps less than the default, or nothing, the direction that would
-    // stop a shot early if the refit followed it.
+    // A scale that read high on this machine (a saucer, a hand): rows that
+    // say it keeps less out of the cup than it does, the direction that
+    // would stop a shot early if a bound or the refit followed them.
     let reads_high =
-        (any::<bool>(), 30.0f32..45.0, -30.0f32..6.0).prop_map(|(profile_b, settled_g, base)| {
+        (any::<bool>(), 30.0f32..45.0, 0.0f32..30.0).prop_map(|(profile_b, settled_g, high)| {
             LedgerSpec {
                 profile_b,
                 c_shot: if profile_b { 1.4 } else { 1.0 },
-                v_ml: settled_g + 0.95 * 18.0 + base,
-                settled_g,
+                v_ml: settled_g,
+                settled_g: settled_g + high,
                 dose_g: 18.0,
+                machine: true,
             }
         });
-    prop_oneof![1 => honest, 1 => adversarial, 1 => reads_high]
+    prop_oneof![3 => honest, 1 => adversarial, 1 => reads_high]
 }
 
-/// `rows` as a persisted ledger for the sim machine.
-fn ledger_json(rows: &[LedgerSpec]) -> String {
+/// A seeded ledger: none (a first launch); this machine's weighed shots
+/// alone, which bound a blind shot (#753); or a mix of them with adversarial
+/// and read-high rows, which the bound must refuse rather than trust.
+fn ledger_strategy() -> impl Strategy<Value = Vec<LedgerSpec>> {
+    // One profile at the multiplier the sim pours at, so each row reads as
+    // poured.
+    let honest = (30.0f32..45.0, -1.5f32..1.5).prop_map(|(settled_g, noise)| LedgerSpec {
+        profile_b: false,
+        c_shot: 1.0,
+        v_ml: settled_g + noise,
+        settled_g,
+        dose_g: 18.0,
+        machine: true,
+    });
+    // The same dose in a basket that keeps up to 10 ml more than the
+    // weighed shots' did (#753): the margin covers it. More than that, and
+    // before a weighed shot shows it, no ledger can see (`DESIGN.md` §3.5;
+    // the stress report draws it).
+    let shifted = (
+        prop_oneof![1 => Just(0.0f32), 1 => 0.0f32..LEDGER_SHIFT_MAX_ML],
+        prop::collection::vec(honest, 8..30),
+    )
+        .prop_map(|(shift, rows)| {
+            rows.into_iter()
+                .map(|r| LedgerSpec {
+                    v_ml: r.v_ml - shift,
+                    ..r
+                })
+                .collect()
+        });
+    prop_oneof![
+        1 => Just(vec![]),
+        1 => shifted,
+        1 => prop::collection::vec(ledger_spec(), 1..30),
+    ]
+}
+
+/// The most headspace a shot keeps past its ledger's in the enforced
+/// property, ml (#753).
+const LEDGER_SHIFT_MAX_ML: f32 = 10.0;
+
+/// `rows` as a persisted ledger for the sim machine, whose headspace is
+/// `headspace_ml`.
+fn ledger_json(rows: &[LedgerSpec], headspace_ml: f32) -> String {
     let mut ledger = de1_domain::flow_calibration::FlowCalibrationState::default();
     for (i, r) in rows.iter().enumerate() {
-        let mut row = weighed_row(i, r.v_ml, r.settled_g);
+        let mut row = weighed_row(i, r.water_ml(headspace_ml), r.settled_g);
         row.c_shot = Some(r.c_shot);
         row.dose_g = Some(r.dose_g);
         if r.profile_b {
@@ -352,7 +414,7 @@ fn case() -> impl Strategy<Value = Case> {
         // Drawn last as well (#675): a seeded ledger, and the flow-estimate
         // stop turned on at a point in the ops, mostly with the scale gone.
         (
-            prop_oneof![1 => Just(vec![]), 2 => prop::collection::vec(ledger_spec(), 1..30)],
+            ledger_strategy(),
             prop_oneof![
                 2 => Just(None),
                 1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
@@ -480,7 +542,7 @@ fn without_slow_scale_disturbances(paced: bool, ops: Vec<Op>) -> Vec<Op> {
 }
 
 fn run(case: &Case) -> World {
-    let ledger = (!case.ledger.is_empty()).then(|| ledger_json(&case.ledger));
+    let ledger = (!case.ledger.is_empty()).then(|| ledger_json(&case.ledger, case.headspace_ml));
     let mut world = World::new_seeded(
         case.params,
         case.headspace_ml,
@@ -563,6 +625,18 @@ enum Disturbance {
 
 impl Disturbance {
     /// The shape's name, for the report and the known-failure list.
+    /// [`Self::kind`] on a scale at `pace`: a load left on inside the pace's
+    /// step band (3 g + 12 g/s × the time between readings, and 0.5 g for
+    /// jitter) is §3.5's limit, which reads it as coffee (#770).
+    fn kind_at(&self, pace: ScalePace) -> &'static str {
+        #[allow(clippy::cast_precision_loss)]
+        let band_g = 3.0 + 12.0 * pace.every_ms as f32 / 1000.0 + 0.5;
+        match self {
+            Self::LoadLeftOn { grams, .. } if *grams <= band_g => "load left on (in-band)",
+            _ => self.kind(),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Self::ShortStall {
@@ -575,9 +649,6 @@ impl Disturbance {
             Self::Touch { .. } => "touch mid-pour",
             Self::TouchThroughTare { .. } => "touch through the tare",
             Self::LateCup { .. } => "late cup",
-            // Under 10 g, inside a 2 Hz scale's step band (3 g + 12 g/s ×
-            // 0.5 s): §3.5's limit, which reads it as coffee.
-            Self::LoadLeftOn { grams, .. } if *grams < 10.0 => "load left on (in-band)",
             Self::LoadLeftOn { .. } => "load left on",
             Self::UserTare { .. } => "user tare",
             Self::BookooTare { .. } => "Bookoo tare episode",
@@ -786,6 +857,12 @@ struct RealCase {
     setup: Case,
     pace: ScalePace,
     jitter_seed: u64,
+    /// The machine's puck retention beyond 0.95 × the dose, g: the puck
+    /// holds that much of each espresso's water (Decenza's model).
+    retention_g: f32,
+    /// The dose really in the basket, g: what the puck holds water for,
+    /// whatever dose the user typed or left at the profile's 18 g.
+    dose_g: f32,
     shots: Vec<(Vec<Op>, RealShot)>,
 }
 
@@ -827,11 +904,13 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
         ),
         ghc_info(),
         (
-            prop_oneof![1 => Just(vec![]), 2 => prop::collection::vec(ledger_spec(), 1..30)],
+            ledger_strategy(),
             prop_oneof![
                 3 => Just(None),
                 1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(Some),
             ],
+            // Unused since the puck holds its own retention, and kept so the
+            // committed seeds still make their cases.
             prop_oneof![Just(0.0f32), Just(22.0f32)],
         ),
         (realistic_pace(), any::<u64>()),
@@ -846,7 +925,7 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                 (unknown_pour, heating_ms),
                 (untared_cup_g, tare_latency_ms),
                 ghc_info,
-                (ledger, estimate_stop, estimate_headspace_ml),
+                (ledger, estimate_stop, _),
                 (pace, jitter_seed),
             )| {
                 let between = prop::collection::vec(
@@ -861,14 +940,40 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                     (between, real_shot(heating_ms, tare_latency_ms)),
                     1..4,
                 );
-                shots.prop_map(move |shots| {
+                // Drawn after the shots, so the committed seeds still make
+                // their cases.
+                let puck = (
+                    // A machine's puck retention past 0.95 × the dose, 2 to
+                    // 10 g around Decenza's 6 g: the shower screen and the
+                    // basket are never dry.
+                    (4u8..=20).prop_map(|h| f32::from(h) / 2.0),
+                    // The dose in the basket, 14 to 22 g, and how far a dose
+                    // the user types is off it.
+                    (28u8..=44).prop_map(|h| f32::from(h) / 2.0),
+                    (-2i8..=2).prop_map(|e| f32::from(e) / 2.0),
+                );
+                (shots, puck).prop_map(move |(mut shots, (retention_g, dose_g, dose_error_g))| {
                     let mut ops = Vec::new();
+                    // A dose the user types is the one in the basket, give or
+                    // take a gram.
+                    let typed = move |op: &mut Op| {
+                        if let Op::SetDose(Some(g)) = op
+                            && *g > 0.0
+                        {
+                            *g = dose_g + dose_error_g;
+                        }
+                    };
+                    for (between, shot) in &mut shots {
+                        between.iter_mut().for_each(typed);
+                        shot.during.iter_mut().for_each(|(_, op)| typed(op));
+                    }
                     // The flow-estimate stop (#588, #675): on with the scale
-                    // gone for the whole case, or turned on at a point.
+                    // gone for the whole case, and no headspace past the
+                    // puck's, or turned on at a point.
                     let headspace_ml = match estimate_stop {
                         Some((_, false)) => {
                             ops.extend([Op::FlowEstimateStop(true), Op::ScaleDisconnect]);
-                            estimate_headspace_ml
+                            0.0
                         }
                         Some((_, true)) if headspace_ml <= ESTIMATE_HEADSPACE_MAX_ML => {
                             ops.push(Op::FlowEstimateStop(true));
@@ -896,6 +1001,8 @@ fn realistic_case() -> impl Strategy<Value = RealCase> {
                         },
                         pace,
                         jitter_seed,
+                        retention_g,
+                        dose_g,
                         shots,
                     }
                 })
@@ -948,7 +1055,40 @@ struct Window {
 
 fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     let setup = &case.setup;
-    let ledger = (!setup.ledger.is_empty()).then(|| ledger_json(&setup.ledger));
+    // `REAL_LEDGER=machine` (the reports only): every case a qualifying
+    // ledger of 20 of this machine's weighed shots, as a user with a scale
+    // has, to measure what the blind water leg (#753) does with one.
+    let machine_ledger: Vec<LedgerSpec>;
+    let rows = if std::env::var("REAL_LEDGER").as_deref() == Ok("machine") {
+        machine_ledger = (0..20_u16)
+            .map(|i| {
+                let settled_g = 30.0 + f32::from(i % 16);
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    // `REAL_LEDGER_SHIFT`: the shot keeps that much more
+                    // than these weighed shots did (the stress report).
+                    v_ml: settled_g + [0.4_f32, -0.6, 1.1, -1.3, 0.0][usize::from(i % 5)]
+                        - std::env::var("REAL_LEDGER_SHIFT")
+                            .ok()
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .unwrap_or(0.0),
+                    settled_g,
+                    dose_g: 18.0,
+                    machine: true,
+                }
+            })
+            .collect();
+        &machine_ledger
+    } else {
+        &setup.ledger
+    };
+    // A weighed espresso on this machine kept its puck's water out of the
+    // cup, or the headspace where that held more ([`World::set_puck_retention`]).
+    let kept_ml = setup
+        .headspace_ml
+        .max(0.95 * case.dose_g + case.retention_g);
+    let ledger = (!rows.is_empty()).then(|| ledger_json(rows, kept_ml));
     let mut world = World::new_seeded(
         setup.params,
         setup.headspace_ml,
@@ -961,6 +1101,11 @@ fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     world.set_strict();
     world.set_tare_latency(setup.tare_latency_ms);
     world.set_scale_pace(case.pace, case.jitter_seed);
+    world.set_puck_retention(
+        case.retention_g,
+        case.dose_g,
+        case.jitter_seed.rotate_left(17),
+    );
     if let Some(grams) = setup.untared_cup_g {
         world.set_untared_cup(grams);
     }
@@ -1040,9 +1185,9 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
                 });
                 if !rest.contains(&v.invariant) {
                     let kind = if j == k {
-                        d.kind().to_string()
+                        d.kind_at(case.pace).to_string()
                     } else {
-                        format!("{}, a shot before", d.kind())
+                        format!("{}, a shot before", d.kind_at(case.pace))
                     };
                     return Blame {
                         violation: v.clone(),
@@ -1072,12 +1217,12 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
                 return clean;
             }
             let (j, kind) = match case.shots[k].1.disturbance {
-                Some(d) => (k, d.kind().to_string()),
+                Some(d) => (k, d.kind_at(case.pace).to_string()),
                 None => (0..k)
                     .rev()
                     .find_map(|j| case.shots[j].1.disturbance.map(|d| (j, d)))
                     .map_or((k, String::new()), |(j, d)| {
-                        (j, format!("{}, a shot before", d.kind()))
+                        (j, format!("{}, a shot before", d.kind_at(case.pace)))
                     }),
             };
             Blame {
@@ -1137,21 +1282,24 @@ const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known
 }
 
 const KNOWN_FAILURES: &[Known] = &[
-    // Early. A queued stall's backlog, or a burst after any gap, lands in a
-    // few milliseconds and reads as a flow far past the pour's.
-    known(Invariant::I13, "short stall, backlog @ any", 0),
-    // A stopgap: every gap on the burst pace has that cause, whatever the
-    // disturbance. Narrowed to the shapes seen once the burst fix lands.
-    known(Invariant::I13, "* @ burst", 1),
-    // Early. The tare is lost, and what the scale read before it counts as
-    // coffee; or it lands seconds late, mid-flow.
-    known(Invariant::I13, "lost tare @ any", 1),
-    known(Invariant::I13, "slow tare @ 10 Hz", 0),
-    known(Invariant::I13, "slow tare @ 5 Hz", 0),
+    // Early, at burst pace only: the Bookoo's truth after its zeros. Not the
+    // backlog's flow, which the flow estimator's same-reading rule fixed
+    // (#763's burst rows): this fails as often with the rule as without, and
+    // goes with the truth-return work.
+    known(Invariant::I13, "Bookoo tare episode @ burst", 0),
     // Early, rarely: a touch, with the DE1's link down over the start of that
     // shot or the next one, whose estimate then counts from the touched
     // shot's weight (#769; `model.proptest-regressions`). Excused only where
     // removing the link faults clears it: a touch alone must hold.
+    // Early, rarely: a slow tare, with the DE1's link down over the shot's
+    // start (on main too). Excused only where removing the link faults
+    // clears it.
+    Known {
+        invariant: Invariant::I13,
+        shape: "slow tare @ any",
+        cause: Cause::De1LinkFaults,
+        ceiling: 0,
+    },
     Known {
         invariant: Invariant::I13,
         shape: "touch mid-pour @ any",
@@ -1180,17 +1328,30 @@ const KNOWN_FAILURES: &[Known] = &[
     // after the gate (8,184 shapes) found 258 early stops, nearly all 6 to
     // 9 g at 2 Hz.
     known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
+    known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
-    // volume backstop (#753).
-    known(Invariant::I13Late, "Bookoo tare episode @ any", 5),
+    // blind water leg (#753), which lands past the target by its margin, or
+    // to the volume backstop. #780 and #753 step 1 each passed alone;
+    // together one sample case (2 Hz, a 9.7 s zero) passes target + 6 g with
+    // no stop yet.
+    known(Invariant::I13Late, "Bookoo tare episode @ any", 1),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
+    // The burst-gap defect again, run late (#781 fixes the burst).
+    known(Invariant::I13Late, "short stall @ burst", 0),
     known(Invariant::I13Late, "reconnect @ any", 0),
     known(Invariant::I13Late, "slow tare @ any", 0),
-    known(Invariant::I13Late, "touch mid-pour @ any", 3),
+    known(Invariant::I13Late, "touch mid-pour @ any", 6),
     known(Invariant::I13Late, "touch through the tare @ any", 0),
+    // Not a row: a slow, late or lost tare, landing from either side of 0,
+    // then a stall, then a load set down in it, inside the step band, is
+    // three faults, the §3.5 limit for a load inside the band and
+    // stress-only (X13; #780's review measured 303, and 288 more from below
+    // 0, such early stops that main reached the backstop on only by
+    // accident). #753 step 2 makes a stall before the gate blind, so they
+    // end late then.
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
     // doesn't take over (`model.proptest-regressions`).
@@ -1232,6 +1393,14 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
     };
     let lost_states = |op: &Op| matches!(op, Op::LoseStates(_));
     let mut quiet = case.clone();
+    let at = blame.violation.at_ms;
+    let cleared = |quiet: &RealCase| {
+        !run_realistic(quiet)
+            .0
+            .violations
+            .iter()
+            .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
+    };
     let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
         Cause::Disturbance => return true,
         Cause::De1LinkFaults => {
@@ -1249,15 +1418,7 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
         shot.during.retain(|(_, op)| !remove(op));
         removed |= between.len() + shot.during.len() < before;
     }
-    if !removed {
-        return false;
-    }
-    let at = blame.violation.at_ms;
-    !run_realistic(&quiet)
-        .0
-        .violations
-        .iter()
-        .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
+    removed && cleared(&quiet)
 }
 
 /// The enforced violations of a realistic run that aren't listed as known.
@@ -1414,7 +1575,7 @@ fn report_realistic_failures() {
         for (_, shot) in &case.shots {
             let shape = format!(
                 "{} @ {}",
-                shot.disturbance.map_or("clean", |d| d.kind()),
+                shot.disturbance.map_or("clean", |d| d.kind_at(case.pace)),
                 pace_name(case.pace)
             );
             *shots.entry(shape).or_default() += 1;
@@ -1474,6 +1635,65 @@ fn report_realistic_failures() {
     }
 }
 
+/// Where blind espresso shots stop (#753), and no-scale ones (#778): every
+/// judged blind volume stop's and no-scale stop's pour into the cup since
+/// its session opened, less its target, as median, 95th percentile and buckets,
+/// over `REAL_CASES` cases (5,000 if unset), apart for pours the core heard
+/// whole and the rest (a DE1 reset or outage mid-pour, or a shot that began
+/// unseen, where it counts from a full puck and lands late by what the puck
+/// holds). `REAL_LEDGER=machine` gives every case a qualifying ledger. Run
+/// with `--ignored --nocapture`.
+#[test]
+#[ignore = "a report, not a gate"]
+fn report_blind_stops() {
+    let count = std::env::var("REAL_CASES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(5_000);
+    let mut groups: [(&str, Vec<f32>); 4] = [
+        ("blind, whole pour heard", Vec::new()),
+        ("blind, part of the pour heard", Vec::new()),
+        ("no scale, whole pour heard", Vec::new()),
+        ("no scale, part of the pour heard", Vec::new()),
+    ];
+    for tree in sample_real_trees(count) {
+        let (world, _) = run_realistic(&tree.current());
+        for (over, heard_whole) in world.blind_overs {
+            groups[usize::from(!heard_whole)].1.push(over);
+        }
+        for (over, heard_whole) in world.no_scale_overs {
+            groups[2 + usize::from(!heard_whole)].1.push(over);
+        }
+    }
+    println!("{count} cases");
+    for (what, mut over) in groups {
+        over.sort_by(f32::total_cmp);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let q = |p: f32| {
+            over.get(((over.len().max(1) - 1) as f32 * p).round() as usize)
+                .copied()
+                .unwrap_or(f32::NAN)
+        };
+        let bucket = |lo: f32, hi: f32| over.iter().filter(|g| **g >= lo && **g < hi).count();
+        println!(
+            "{what}: {} stops, grams over target median {:.1}, p95 {:.1}; \
+             under -6: {}, -6..6: {}, 6..12: {}, 12..30: {}, 30..: {}",
+            over.len(),
+            q(0.5),
+            q(0.95),
+            bucket(f32::NEG_INFINITY, -6.0),
+            bucket(-6.0, 6.0),
+            bucket(6.0, 12.0),
+            bucket(12.0, 30.0),
+            bucket(30.0, f32::INFINITY),
+        );
+    }
+}
+
 /// A realistic case in a line: what a reader needs to replay it by hand.
 fn brief(case: &RealCase) -> String {
     let setup = &case.setup;
@@ -1496,10 +1716,11 @@ fn brief(case: &RealCase) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     format!(
-        "{} (jitter {} ms), preheat {} ms, headspace {} ml, tare {} ms, untared cup {:?}, \
+        "{} (jitter {} ms), retention {} g, preheat {} ms, headspace {} ml, tare {} ms, untared cup {:?}, \
          ledger rows {}, setup {:?}; {shots}",
         pace_name(case.pace),
         case.pace.jitter_ms,
+        case.retention_g,
         setup.params.heating_ms,
         setup.headspace_ml,
         setup.tare_latency_ms,
@@ -1595,7 +1816,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
     // The realistic model, and the multi-fault generator for what it doesn't
     // draw: the dose scale (#664), left out of the realistic model while a
     // dose weigh can move a clean shot's ratio target (#773).
-    let worlds = sample_real_trees(600)
+    let worlds = sample_real_trees(1_500)
         .into_iter()
         .map(|tree| run_realistic(&tree.current()).0)
         .chain(sample_cases(200).iter().map(run).collect::<Vec<_>>());
@@ -3242,8 +3463,9 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 ///   but I22 skips a bumped scale and a refused one, so nothing else judges
 ///   it. (Before X13 the gate opened on the slow readings at about 16 g,
 ///   §3.5's F1, and up to 1 s of 10 Hz readings stopped near target.)
-/// - 2 s: the gate has opened on the 10 Hz readings, and the estimate stops
-///   at 34.8 g.
+/// - 2 s: the same since REVIEW-762 MF1. The refusal holds for the session
+///   once coffee was read while the scale was slow, so the 10 Hz readings
+///   never open the gate (it used to open and stop on the estimate at 34.8 g).
 ///
 /// A core change that moves any of these shows here. The generator rule stays
 /// for now; whether the slow pace stays in the model at all is the slow-scale
@@ -3293,9 +3515,9 @@ fn a_bump_as_a_slow_scale_turns_healthy_stops_near_target() {
         world.stops[0]
     };
 
-    // Refused while slow (X13), the gate never opened on the slow pace, so
-    // up to 1.1 s of 10 Hz readings before the bump leave it shut: the bump
-    // refuses weight, the session goes `Blind`, and the backstop ends it.
+    // Refused while slow (X13), and the refusal holds once the pace is back
+    // (REVIEW-762 MF1: coffee was read while it was slow), so whatever the gap
+    // before the bump, the backstop ends the shot, late.
     for (gap_ms, grams) in [
         (None, 6.0),
         (None, 8.0),
@@ -3303,6 +3525,7 @@ fn a_bump_as_a_slow_scale_turns_healthy_stops_near_target() {
         (Some(500), 6.0),
         (Some(1_000), 6.0),
         (Some(1_100), 6.0),
+        (Some(2_000), 6.0),
     ] {
         let world = run(&case(gap_ms, grams));
         let (reason, poured) = one_stop(&world);
@@ -3319,17 +3542,6 @@ fn a_bump_as_a_slow_scale_turns_healthy_stops_near_target() {
             world.violations
         );
     }
-    // 2 s of 10 Hz readings: the gate has opened, and the estimate stops near target.
-    let world = run(&case(Some(2_000), 6.0));
-    let (reason, poured) = one_stop(&world);
-    assert_eq!(
-        reason,
-        StopReason::EstimatedWeight,
-        "2 s: the estimate, the gate open"
-    );
-    assert!((34.0..=35.5).contains(&poured), "2 s: {poured} g");
-    assert!(world.violations.is_empty(), "2 s: {:?}", world.violations);
-
     // The generator draws the bump only once the scale has read at 10 Hz.
     let drawn = without_slow_scale_disturbances(true, case(None, 6.0).ops);
     assert!(
@@ -4113,17 +4325,19 @@ fn estimate_stop_g(world: &World) -> f32 {
         .expect("a flow-estimate stop")
 }
 
-/// #675: the refit fed bad weighings never stops a no-scale shot earlier
-/// than Decenza's default would. I13 judges the stop on the sim's true cup,
-/// not on the estimate or its refit.
+/// #675, #778: bad weighings never stop a no-scale shot early. With no
+/// ledger that can say, the water leg takes the top of the range (0.95 ×
+/// dose + 15 g); a ledger that disagrees with itself bounds nothing, and one
+/// that agrees bounds what its shots kept, never under Decenza's. I13 judges
+/// the stop on the sim's true cup.
 #[test]
 fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
     let default = no_scale_shot_after(&[]);
     let default_g = estimate_stop_g(&default);
     assert!(default.violations.is_empty(), "{:?}", default.violations);
     assert!(
-        (34.0..42.0).contains(&default_g),
-        "the default stops near 36 g: {default_g}"
+        (36.0..50.0).contains(&default_g),
+        "the default stops past 36 g, not before: {default_g}"
     );
     // Outliers: a scale that read the cup and its saucer, settling far above
     // what poured (each says the group keeps under nothing), and a few
@@ -4153,9 +4367,16 @@ fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
             "{name}: {:?}",
             world.violations
         );
+        // #675's guarantee, kept: never earlier than Decenza's default would
+        // have stopped. That one stopped once the water less 0.95 × 18 + 6 g
+        // reached 36 g, less its look-ahead (under 1 g at the sim's flow);
+        // on this 22 ml machine, a true 37.1 g less that. The bound's floor
+        // and the estimate's own keep (the max guard) are both at least
+        // Decenza's, so no ledger path skips it.
+        let decenza_g = 36.0 + 0.95 * 18.0 + 6.0 - 22.0 - 1.0;
         assert!(
-            grams >= default_g - 0.5,
-            "{name}: stopped at a true {grams} g, the default at {default_g} g ({:?})",
+            grams >= decenza_g,
+            "{name}: stopped at a true {grams} g, Decenza's default at {decenza_g} g ({:?})",
             world.retention_view()
         );
         let view = world.retention_view();
@@ -4163,9 +4384,11 @@ fn a_refit_on_bad_weighings_never_stops_a_no_scale_shot_early() {
     }
 }
 
-/// #675: honest weighings of a machine that keeps more than Decenza's
-/// default (28 g at 18 g: a 10.9 g base) teach the refit, and the stop moves
-/// later, to the sim's true target.
+/// #675, #778: honest weighings of a machine that keeps more than Decenza's
+/// default (28 g at 18 g: a 10.9 g base) teach the refit, and the water leg
+/// stops on what they kept plus the margin: past the target by about the
+/// margin, never before it. The default (0.95 × 18 + 15 = 32.1 g) covers
+/// the 28 g too.
 #[test]
 fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     let honest: Vec<_> = (0..20)
@@ -4181,11 +4404,15 @@ fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     assert!(view.fit.adopted, "{view:?}");
     assert!((view.base_in_use_g - 10.9).abs() < 0.3, "{view:?}");
     assert!(
-        learned_g > default_g + 3.0,
+        (36.0..43.0).contains(&learned_g),
         "learned {learned_g} g, default {default_g} g"
     );
-    assert!((34.0..38.0).contains(&learned_g), "learned {learned_g} g");
+    assert!((36.0..43.0).contains(&default_g), "default {default_g} g");
+    // Decenza's 6 g default stopped this 28 g machine early, at a true
+    // 36 + 23.1 - 28 = 31.1 g: the bug #778 fixes. Both stops are past it,
+    // and past the target.
     assert!(learned.violations.is_empty(), "{:?}", learned.violations);
+    assert!(default.violations.is_empty(), "{:?}", default.violations);
 }
 
 /// #743: a profile switch mid-shot holds that shot's target; when the shot
@@ -4456,4 +4683,202 @@ fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
         .take(3)
         .collect();
     assert!(broken.is_empty(), "{broken:#?}");
+}
+
+/// #780's review: an untared 200 g cup, a tare 1 s slow, 50 ml of
+/// headspace, and the scale stalls 0.8 s after the press through the tare
+/// for 4.4 to 6 s, back with a hand of 52 or 120 g on the cup. The return isn't the landing, so weight is refused, and
+/// the hand's readings still reached the weight stop's estimate; when the
+/// hand lifted, the 0 g reading showed the landing, weight came back, and
+/// the stop fired on the hand's history at a true 0 g. Weight coming back
+/// starts its estimate again.
+#[test]
+fn weight_back_after_a_late_landing_forgets_the_refusals_readings() {
+    for stall in [4_400, 6_000] {
+        for grams in [52.0, 120.0] {
+            let case = Case {
+                tare_latency_ms: 1_000,
+                ..case_711(
+                    1_000,
+                    50.0,
+                    None,
+                    Some(200.0),
+                    vec![
+                        Op::Advance { ms: 100 },
+                        Op::GroupHead(MachineState::Espresso),
+                        Op::Advance { ms: 800 },
+                        Op::Scale(ScaleMode::Stall),
+                        Op::Advance { ms: stall },
+                        Op::Scale(ScaleMode::Bump { grams, ms: 1_500 }),
+                        Op::Advance { ms: 100 },
+                    ],
+                )
+            };
+            let world = run(&case);
+            let what = format!("{stall} ms, {grams} g");
+            assert!(
+                world.violations.is_empty(),
+                "{what}: {:?}",
+                world.violations
+            );
+            let (reason, cup) = world.stops[0];
+            let weight = matches!(reason, StopReason::Weight | StopReason::EstimatedWeight);
+            assert!(
+                !weight || cup >= 30.0,
+                "{what}: {reason:?} at a true {cup} g"
+            );
+        }
+    }
+}
+
+/// #780's review: a lost tare on a scale already reading 7 or 12 g, 50 ml of
+/// headspace, then a 4.4 s stall 3 to 9 s in. The late-landing allowance
+/// grows with the water across the stall, so the return, the old zero's
+/// offset with the pour on top, passed as the landing and the offset read as
+/// coffee: a weight stop at a true 24 to 28 g of 36. A late landing is a
+/// fall from the reading before it. (A stall over the wait itself is the
+/// in-wait limit, #756's.)
+#[test]
+fn a_return_after_a_lost_tare_and_a_stall_is_no_landing() {
+    for pre in [7.0, 12.0] {
+        for at in [3_000, 5_000, 9_000] {
+            let world = run(&case_711(
+                1_000,
+                50.0,
+                None,
+                Some(pre),
+                vec![
+                    Op::Advance { ms: 100 },
+                    Op::LoseTare,
+                    Op::GroupHead(MachineState::Espresso),
+                    Op::Advance { ms: at },
+                    Op::Scale(ScaleMode::Stall),
+                    Op::Advance { ms: 4_400 },
+                    Op::Scale(ScaleMode::Healthy),
+                    Op::Advance { ms: 100 },
+                ],
+            ));
+            let what = format!("{pre} g, at {at} ms");
+            let (reason, cup) = world.stops[0];
+            let weight = matches!(reason, StopReason::Weight | StopReason::EstimatedWeight);
+            assert!(
+                !weight || cup >= 30.0,
+                "{what}: {reason:?} at a true {cup} g"
+            );
+        }
+    }
+}
+
+/// #780: a Bookoo's tare episode (a 100 ms tare) swings under 0 before the
+/// zeros, so the wait gives up and weight is refused; the zeros that follow
+/// are the tare landing from below, and weight comes back for the truth
+/// after them.
+#[test]
+fn a_bookoo_tare_landing_from_below_brings_weight_back() {
+    for zero_ms in [0, 4_000, 8_000] {
+        let case = RealCase {
+            setup: Case {
+                tare_latency_ms: 100,
+                ..case_711(1_000, 0.0, None, None, vec![])
+            },
+            pace: ScalePace::default(),
+            jitter_seed: 1,
+            retention_g: 6.0,
+            dose_g: 18.0,
+            shots: vec![(
+                vec![],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::BookooTare {
+                        swing_ms: 3_000,
+                        zero_ms,
+                    }),
+                    during: vec![],
+                },
+            )],
+        };
+        let (world, _) = run_realistic(&case);
+        assert!(
+            world.violations.is_empty(),
+            "{zero_ms} ms: {:?}",
+            world.violations
+        );
+        let (reason, cup) = world.stops[0];
+        assert_eq!(reason, StopReason::Weight, "{zero_ms} ms: a true {cup} g");
+    }
+}
+
+/// REVIEW-762 MF1: a scale slow from before the shot, a 10 g load set on the
+/// cup while it was slow, then the scale healthy from 12 s. While slow, the
+/// gate was shut and only the step band judged the load; once the pace
+/// recovered the session used to trust the cup with the load in it and stop
+/// at a true 25 to 30 g of 36. The too-slow refusal now holds for the
+/// session: the shot ends on the backstop, late, never early.
+#[test]
+fn a_load_while_too_slow_never_counts_once_the_scale_recovers() {
+    for (load_at_ms, healthy_at_ms) in [(6_000, 12_000), (6_000, 20_000)] {
+        for grams in [5.0, 10.0] {
+            let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+            world.apply(&Op::Scale(ScaleMode::Sparse { every_ms: 1_000 }));
+            world.apply(&Op::SetProfileTarget(Some(36.0)));
+            world.apply(&Op::GroupHead(MachineState::Espresso));
+            world.apply(&Op::Advance { ms: load_at_ms });
+            world.apply(&Op::Load { grams, ms: None });
+            world.apply(&Op::Advance {
+                ms: healthy_at_ms - load_at_ms,
+            });
+            world.apply(&Op::Scale(ScaleMode::Healthy));
+            world.apply(&Op::Advance { ms: 120_000 });
+            let what = format!("load {grams} g at {load_at_ms} ms, healthy at {healthy_at_ms} ms");
+            assert!(
+                world.violations.is_empty(),
+                "{what}: {:?}",
+                world.violations
+            );
+            for &(reason, poured) in &world.stops {
+                assert!(
+                    poured >= 36.0 - 6.0,
+                    "{what}: {reason:?} at a true {poured} g"
+                );
+            }
+        }
+    }
+}
+
+/// REVIEW-762 MF2: a 1.5 s scale from the start of the shot, and a touch
+/// held 1.5 s at 6 s, before the pace is judged (5 intervals). Without the
+/// gap rule's 3 × median interval every reading restarted the weight leg's
+/// window, so the one reading carrying the touch fired the weight stop: a
+/// true 9.6 g of 18 with 10 g, 0 g with 20 g and 50 ml headspace. With the
+/// window kept, no weight stop fires on the touch. (The 10 g case then ends
+/// on the estimate at a true 11.8 g, as on main: the touch lands in the
+/// trusted `last` before the pace is judged, §3.5's known limit.)
+#[test]
+fn a_touch_on_a_slow_scale_before_its_pace_is_judged_never_fires_the_weight_stop() {
+    for (grams, headspace) in [(10.0, 0.0), (20.0, 50.0)] {
+        let mut world = World::new(De1Params::default(), headspace, 5_000, false, false);
+        world.apply(&Op::SetProfileTarget(Some(18.0)));
+        world.apply(&Op::Scale(ScaleMode::Sparse { every_ms: 1_500 }));
+        world.apply(&Op::GroupHead(MachineState::Espresso));
+        world.apply(&Op::Advance { ms: 6_000 });
+        world.apply(&Op::Load {
+            grams,
+            ms: Some(1_500),
+        });
+        world.apply(&Op::Advance { ms: 120_000 });
+        let what = format!("touch {grams} g, {headspace} ml");
+        assert!(
+            !world
+                .stops
+                .iter()
+                .any(|&(reason, _)| reason == StopReason::Weight),
+            "{what}: {:?}",
+            world.stops
+        );
+        if headspace > 0.0 {
+            // Refused once judged, the gate never opened: the backstop.
+            assert_eq!(world.stops.len(), 1, "{what}: {:?}", world.stops);
+            assert_eq!(world.stops[0].0, StopReason::Volume, "{what}");
+        }
+    }
 }

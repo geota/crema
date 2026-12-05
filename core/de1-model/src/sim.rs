@@ -129,6 +129,12 @@ impl SimDe1 {
         self.state.is_flow_state()
     }
 
+    /// The water this flow has delivered so far, ml.
+    #[must_use]
+    pub fn poured_ml(&self) -> f32 {
+        self.poured_ml
+    }
+
     /// The water really leaving the group now, ml/s.
     #[must_use]
     pub fn flow_ml_s(&self) -> f32 {
