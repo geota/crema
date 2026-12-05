@@ -75,19 +75,22 @@ pub enum RelayCommand {
         /// The grind.
         grind: String,
     },
-    /// This cup's values a remote sets on the hub; `None` = left as it is.
-    AdjustBrew {
+    /// This cup's values a remote sets on the hub, only what changed
+    /// (`None` = left as it is): the core's `CupChanges`.
+    AdjustCup {
         /// Dose, g.
-        dose: Option<f64>,
-        /// Yield, g.
-        yield_out: Option<f64>,
+        dose: Option<f32>,
+        /// Yield, g (`0` = no weight target). Never with `ratio`.
+        yield_g: Option<f32>,
+        /// Yield as a ratio of the dose, the `x` of 1:x.
+        ratio: Option<f32>,
         /// Brew temperature, °C.
-        brew_temp: Option<f64>,
+        brew_temp: Option<f32>,
         /// Pre-infusion, s.
-        preinf: Option<f64>,
+        preinf: Option<f32>,
     },
-    /// Clear one of this cup's values, or all of them with none.
-    ResetBrew {
+    /// Clear one of this cup's values, or end them all with none.
+    ResetCup {
         /// The value to clear; `None` = all.
         field: Option<RelayCupField>,
     },
@@ -237,18 +240,22 @@ impl From<RelayCommand> for app::RelayCommand {
                 value,
             },
             F::SetGrind { grind } => Self::SetGrind { grind },
-            F::AdjustBrew {
+            F::AdjustCup {
                 dose,
-                yield_out,
+                yield_g,
+                ratio,
                 brew_temp,
                 preinf,
-            } => Self::AdjustBrew {
-                dose,
-                yield_out,
-                brew_temp,
-                preinf,
+            } => Self::AdjustCup {
+                changes: de1_domain::CupChanges {
+                    dose,
+                    yield_g,
+                    ratio,
+                    brew_temp,
+                    preinf,
+                },
             },
-            F::ResetBrew { field } => Self::ResetBrew {
+            F::ResetCup { field } => Self::ResetCup {
                 field: field.map(Into::into),
             },
             F::QuickSave { copy_name, as_new } => Self::QuickSave { copy_name, as_new },
@@ -282,18 +289,14 @@ impl From<app::RelayCommand> for RelayCommand {
                 value,
             },
             A::SetGrind { grind } => Self::SetGrind { grind },
-            A::AdjustBrew {
-                dose,
-                yield_out,
-                brew_temp,
-                preinf,
-            } => Self::AdjustBrew {
-                dose,
-                yield_out,
-                brew_temp,
-                preinf,
+            A::AdjustCup { changes } => Self::AdjustCup {
+                dose: changes.dose,
+                yield_g: changes.yield_g,
+                ratio: changes.ratio,
+                brew_temp: changes.brew_temp,
+                preinf: changes.preinf,
             },
-            A::ResetBrew { field } => Self::ResetBrew {
+            A::ResetCup { field } => Self::ResetCup {
                 field: field.map(Into::into),
             },
             A::QuickSave { copy_name, as_new } => Self::QuickSave { copy_name, as_new },

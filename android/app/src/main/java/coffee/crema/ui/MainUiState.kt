@@ -204,6 +204,9 @@ data class MainUiState(
      *  from the resolved [lineFreqHz] so the toggle reads "Auto" even after the
      *  detector locks a value. */
     val lineFreqOverride: Float = 0f,
+    /** The DE1's temperature and pressure calibration as last read (#631):
+     *  the stored `measured` value, in use and factory, per sensor. */
+    val de1Calibration: Map<coffee.crema.core.CalTarget, CalibrationValues> = emptyMap(),
     /** Summary of the last completed shot (Last-shot card), or null. */
     val lastShot: LastShot? = null,
     /** Which auto-stop condition ended the last shot (weight / volume /
@@ -302,10 +305,10 @@ data class MainUiState(
      *  Manual. Per device, never relayed; persisted beside [activeProfileId]
      *  (AppPrefs.activeRecipeId). Read it through [brewView]. */
     val activeRecipeId: String? = null,
-    /** A paired remote's view of the hub's cup changes, from its snapshot
-     *  (until the relay carries the cup, #663). Always null on the device
-     *  holding the machine: its cup is the core's ([resolvedCup]). */
-    val brewParams: BrewParams? = null,
+    /** A paired remote's view of the hub's cup changes, from its snapshot's
+     *  `cup` (#663), with its unanswered edits laid over them. Always null on
+     *  the device holding the machine: its cup is the core's ([resolvedCup]). */
+    val brewParams: coffee.crema.core.CupChanges? = null,
     /** The next cup as the core resolves it (#659, #662): dose, yield, brew
      *  temperature and pre-infusion, each with its source. What Brew, Quick
      *  Controls and the Scale target show; null until the first read. */

@@ -194,6 +194,11 @@ data class AppPrefs(
     /** The scale models whose first unmapped press already showed "Set up"
      *  (once per model). Platform extra: per device, never backed up. */
     val scaleButtonsNudged: List<String> = emptyList(),
+    /** The AC mains frequency pin (#651): 0 = Auto, else 50 / 60. A
+     *  per-device platform setting, outside the shared settings; handed to
+     *  the core at start before any telemetry, so a pin survives a relaunch.
+     *  It rides in the backup's Android `_shell` blob, as web's does. */
+    val lineFrequencyOverride: Float = 0f,
     // ── Machine sleep ────────────────────────────────────────────────────────
     /** "Sleep after": idle minutes before Crema puts the DE1 to sleep — one
      *  of the core's `idleSleepChoices()`, 0 = Never (de1app
@@ -593,6 +598,8 @@ private data class PersistedPrefs(
     val scaleCompanionId: Int? = null,
     val companionDeclined: List<String> = emptyList(),
     val scaleButtonsNudged: List<String> = emptyList(),
+    /** The mains pin (#651): 0 = Auto. Per device. */
+    val lineFrequencyOverride: Float = 0f,
 )
 
 private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
@@ -629,6 +636,7 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     scaleCompanionId = scaleCompanionId,
     companionDeclined = companionDeclined,
     scaleButtonsNudged = scaleButtonsNudged,
+    lineFrequencyOverride = lineFrequencyOverride,
 )
 
 private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSettings(common).copy(
@@ -664,6 +672,7 @@ private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSetting
     scaleCompanionId = scaleCompanionId,
     companionDeclined = companionDeclined,
     scaleButtonsNudged = scaleButtonsNudged,
+    lineFrequencyOverride = lineFrequencyOverride,
 )
 
 /**
@@ -731,14 +740,11 @@ data class ConfigSnapshot(
      *  the hub's estimate (its own read-only core never runs the tracker).
      *  Null until the hub has one, and from an older hub. Display only. */
     val timeToReady: coffee.crema.core.TimeToReadyView? = null,
-    /** The live Quick-Controls **brew override** (issue 06) — the transient
-     *  dose/yield/brew-temp/preinfuse the primary dialled for the next shot, so a
-     *  mirror's Brew targets track it. All-null ⟺ no override (use the profile
-     *  recipe). dose/yield/temp travel together; preinfuse is optional. */
-    val brewDoseG: Double? = null,
-    val brewYieldG: Double? = null,
-    val brewTempC: Double? = null,
-    val brewPreinfuseS: Double? = null,
+    /** The hub's cup (#663): this cup's changes and the next cup they
+     *  resolve to, with each value's source. A remote shows the resolved cup
+     *  and lays its unanswered edits over the changes. Null from a hub that
+     *  hasn't resolved a cup yet. */
+    val cup: coffee.crema.core.HubCup? = null,
     /** The primary's display name (its device label), so a mirror's authority cue
      *  can read "Mirroring <primary>" instead of a bare "Mirroring" (issue 10). */
     val primaryName: String = "",

@@ -182,7 +182,6 @@ fun SettingsScreen(
     // Pilled placeholder rows keep local state only (their pills mark them
     // not-implemented); everything functional reads ui.* / AppPrefs.
     var density by rememberSaveable { mutableStateOf("comfortable") }
-    var tempOffset by rememberSaveable { mutableStateOf(0.0) }
     var waterSource by rememberSaveable { mutableStateOf("filtered") }
     var hardnessPpm by rememberSaveable { mutableStateOf(68) }
     var tdsPpm by rememberSaveable { mutableStateOf(110) }
@@ -1082,10 +1081,8 @@ fun SettingsScreen(
                     "calibration" -> {
                         SetHead("Accuracy", "Calibration", "Advanced — only adjust against a known reference.")
                         SetGroup("Sensor calibration") {
-                            // Temperature offset / pressure zero have no core setter
-                            // (calibration writes are read-only over FFI) — placeholders.
-                            CremaSettingsRow("Temperature", "Shift every temperature reading.", soon = "TEMP_OFFSET") { CremaStepper(value = tempOffset, unit = "°C", step = 0.1, min = -5.0, max = 5.0, fmt = { fmt("%+.1f", it) }, style = CremaStepperStyle.Bare, onChange = { tempOffset = it }) }
-                            CremaSettingsRow("Pressure", "Re-zero the pressure sensor at idle.", soon = "PRESSURE_ZERO", last = true) { CremaMonoReadout("0.0 bar", color = MaterialTheme.colorScheme.onSurface) }
+                            // Temperature and pressure calibration (#631), web's rows.
+                            coffee.crema.ui.components.CalibrationSensorRows(vm, ui, connected)
                         }
                         // Flow calibration (#674, spec §9.4). The Machine default
                         // keeps its STAGED draft and type-to-confirm (stray taps

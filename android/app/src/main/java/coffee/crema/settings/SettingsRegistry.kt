@@ -98,8 +98,12 @@ enum class Setting(
     WATER_REFILL_POINT(A, RO, AP, "waterRefillPointMm", SNAP, "waterRefillPointMm", true, listOf("$VM.setWaterRefillPointMm(Float)")),
     HEATER_VOLTAGE(A, RO, SettingStore.MACHINE, null, SNAP, "heaterVoltage", false, listOf("$VM.setHeaterVoltage(Int)"), uiField = "de1MachineInfo"),
     FLOW_MULTIPLIER(A, RO, SettingStore.MACHINE, null, SNAP, "flowMultiplier", false, listOf("$VM.setFlowMultiplier(Float)"), uiField = "de1MachineInfo"),
+    /** Temperature and pressure calibration (#631): on the DE1; a remote shows
+     *  "Change on <hub>" (nothing relays it). */
+    TEMP_CALIBRATION(A, RO, SettingStore.MACHINE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.writeCalibration(CalTarget, Float, Float)"), uiField = "de1Calibration"),
+    PRESSURE_CALIBRATION(A, RO, SettingStore.MACHINE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.writeCalibration(CalTarget, Float, Float)"), uiField = "de1Calibration"),
     LINE_FREQUENCY(
-        A, RO, SettingStore.MEMORY, null, SNAP, "lineFrequencyOverride", false, listOf("$VM.setLineFrequency(Float)"),
+        A, RO, SettingStore.APP_PREFS, "lineFrequencyOverride", SNAP, "lineFrequencyOverride", false, listOf("$VM.setLineFrequency(Float)"),
         uiField = "lineFreqOverride", snapshotExtras = listOf("lineFrequencyHz"),
     ),
     CUP_WARMER_TEMP(A, RO, SettingStore.MACHINE, null, SNAP, "cupWarmerTempC", false, listOf("$VM.setCupWarmerTemp(Int)"), uiField = "de1MachineInfo"),
@@ -134,13 +138,12 @@ enum class Setting(
         B, REL, SettingStore.LIBRARY, null, SNAP, "activeGrinderId", false, listOf("$VM.setActiveGrinder(String?)"),
         uiField = "activeGrinderId", snapshotExtras = listOf("activeGrinderName", "activeGrinderScale"),
     ),
+    /** This cup (#663): the hub's changes and resolved cup in the snapshot's
+     *  `cup`; a remote's edits relay as `AdjustCup` / `ResetCup`. */
     BREW_PARAMS(
-        B, REL, SettingStore.MEMORY, null, SNAP, "brewDoseG", true,
-        listOf(
-            "$VM.setCupValue(CupField, Double?)", "$VM.setCupYieldMode(YieldMode)",
-            "$VM.relayBrewDial(Double?, Double?, Double?, Double?)", "$VM.resetCup()",
-        ),
-        uiField = "brewParams", snapshotExtras = listOf("brewYieldG", "brewTempC", "brewPreinfuseS"),
+        B, REL, SettingStore.MEMORY, null, SNAP, "cup", true,
+        listOf("$VM.setCupValue(CupField, Double?)", "$VM.setCupYieldMode(YieldMode)", "$VM.resetCup()"),
+        uiField = "brewParams",
     ),
 
     // ── C: personal (59) ─────────────────────────────────────────────────────
@@ -359,7 +362,7 @@ fun MachineCommand.Config.setting(): Setting = when (this) {
     is MachineCommand.SetAutoTare -> Setting.AUTO_TARE
     is MachineCommand.SetQc -> field.setting()
     is MachineCommand.SetGrind -> Setting.QC_GRIND
-    is MachineCommand.AdjustBrew, is MachineCommand.ResetBrew -> Setting.BREW_PARAMS
+    is MachineCommand.AdjustCup, is MachineCommand.ResetCup -> Setting.BREW_PARAMS
 }
 
 /** The setting a Quick-Controls field edits. */

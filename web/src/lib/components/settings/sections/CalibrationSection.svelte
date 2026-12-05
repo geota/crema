@@ -1,19 +1,3 @@
-<script lang="ts" module>
-	/**
-	 * Gate for the temperature / pressure "Reset to factory" buttons, which
-	 * send DE1 calibration command 2 (`ResetToFactory`). Hidden because the
-	 * command is unverified: Decent does not document it and no reference
-	 * app sends it (Decenza asserts it never does, decaid has no reset,
-	 * de1app's reset buttons are commented out). The core command, encoder,
-	 * bridge function and modal path below are kept intact — flip this to
-	 * `true` once Decent documents cmd 2 or it has been verified on hardware.
-	 *
-	 * The Flow row's reset is unaffected: it writes 1.000 to the MMR flow
-	 * multiplier, not command 2.
-	 */
-	export const SHOW_CALIBRATION_FACTORY_RESET = false;
-</script>
-
 <script lang="ts">
 	import WarningOctagonIcon from 'phosphor-svelte/lib/WarningOctagonIcon';
 	/**
@@ -52,7 +36,7 @@
 	import { onMount } from 'svelte';
 	import { getMachineReadout, type CremaApp } from '#lib/state/index.js';
 	import { CalTarget, MmrRegister } from '#lib/core/index.js';
-	import { CALIBRATION_BANDS, CalibrationRefusedError } from '#lib/calibration/refusal.js';
+	import { CALIBRATION_BANDS, CalibrationRefusedError, calibrationRowText } from '#lib/calibration/refusal.js';
 	import { INITIAL_SNAPSHOT } from '#lib/state/index.js';
 
 	const machine = getMachineReadout();
@@ -141,11 +125,17 @@
 	}
 
 	/** Per-target friendly name for confirm copy. */
+	/** The sensor's name, also the word the dialog asks for: the core's (#631). */
 	function nameOf(target: CalTarget): string {
-		if (target === CalTarget.Temperature) return 'temperature';
-		if (target === CalTarget.Pressure) return 'pressure';
-		return 'flow';
+		return calibrationRowText(target).confirmWord;
 	}
+	/**
+	 * Gate for the temperature / pressure "Reset to factory" buttons (DE1
+	 * calibration command 2, unverified: hidden), from the core
+	 * (`CALIBRATION_SHOW_FACTORY_RESET`) so Android shows the same rows. The
+	 * Flow row's reset is unaffected: it writes 1.000 to the MMR multiplier.
+	 */
+	const SHOW_CALIBRATION_FACTORY_RESET = calibrationRowText(CalTarget.Temperature).showFactoryReset;
 
 	/** Convert a canonical reading to the user's display unit. */
 	function toDisplay(target: CalTarget, canonical: number | null | undefined): number | null {

@@ -198,7 +198,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pushStartSettings = { session.pushStartSettings() },
         configureIdleSleep = { presence.configureIdleSleep(it) },
         pushSchedule = { presence.pushSchedule() },
-        applyRelayedDial = { dial -> session.applyRelayedDial(dial) },
+        adjustCup = { changes -> session.adjustCup(changes) },
         resetCup = { session.resetCup() },
         clearCupValue = { field -> session.setCupValue(field, null) },
     )
@@ -2766,11 +2766,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // A remote sends the shot's own values in one dial, after
                     // the plan's pick: one the shot didn't record is left out,
                     // so the hub's new profile keeps its own (#751 review).
-                    val dose = overrides.dose?.toDouble()
-                    val yieldG = overrides.yield?.toDouble()
-                        ?: overrides.ratio?.let { r -> dose?.let { ratioGrams(r.toDouble(), it) } }
-                    val cmd = MachineCommand.AdjustBrew(dose, yieldG, overrides.brewTemp?.toDouble(), overrides.preinf?.toDouble())
-                    if (cmd != MachineCommand.AdjustBrew()) machine.execute(cmd)
+                    if (!overrides.isEmpty) machine.execute(MachineCommand.AdjustCup(overrides))
                     session.refreshCupNow()
                     return
                 }
@@ -2792,9 +2788,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Set ([value]) or clear (null, ↺) one of this cup's values (#659, #662).
      * On the device holding the machine it goes to the core's cup, one value
-     * at a time. A remote relays just this value (`AdjustBrew` with the rest
+     * at a time. A remote relays just this value (`AdjustCup` with the rest
      * left out, until the relay carries the cup, #663), or its ↺ as a clear
-     * of that value (`ResetBrew`), never a value worked out here; the edit
+     * of that value (`ResetCup`), never a value worked out here; the edit
      * shows at once, laid over the hub's cup until its snapshot shows it.
      */
     fun setCupValue(field: coffee.crema.core.CupField, value: Double?) {
@@ -2803,40 +2799,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (value == null) {
-            machine.execute(MachineCommand.ResetBrew(field))
+            machine.execute(MachineCommand.ResetCup(field))
         } else {
+            val v = value.toFloat()
             machine.execute(
-                when (field) {
-                    coffee.crema.core.CupField.Dose -> MachineCommand.AdjustBrew(dose = value)
-                    coffee.crema.core.CupField.Yield -> MachineCommand.AdjustBrew(yieldOut = value)
-                    // No ratio on the relay until #663: its grams at the dose on screen.
-                    coffee.crema.core.CupField.Ratio -> MachineCommand.AdjustBrew(
-                        yieldOut = ratioGrams(value, effectiveState().effectiveBrew().dose),
-                    )
-                    coffee.crema.core.CupField.BrewTemp -> MachineCommand.AdjustBrew(brewTemp = value)
-                    coffee.crema.core.CupField.Preinf -> MachineCommand.AdjustBrew(preinf = value)
-                },
+                MachineCommand.AdjustCup(
+                    when (field) {
+                        coffee.crema.core.CupField.Dose -> coffee.crema.core.CupChanges(dose = v)
+                        coffee.crema.core.CupField.Yield -> coffee.crema.core.CupChanges(yield = v)
+                        // The ratio itself (#663): the hub works out the grams.
+                        coffee.crema.core.CupField.Ratio -> coffee.crema.core.CupChanges(ratio = v)
+                        coffee.crema.core.CupField.BrewTemp -> coffee.crema.core.CupChanges(brewTemp = v)
+                        coffee.crema.core.CupField.Preinf -> coffee.crema.core.CupChanges(preinf = v)
+                    },
+                ),
             )
         }
         session.refreshCupNow()
     }
 
-    /** dose × [ratio] as the core rounds it (up to the tenth). */
-    private fun ratioGrams(ratio: Double, dose: Double): Double = runCatching {
-        val out = coffee.crema.core.resolveYieldGJson(
-            """{"target":{"mode":"ratio","value":$ratio},"doseG":$dose,"fallbackG":${ratio * dose}}""",
-        )
-        json.parseToJsonElement(out).jsonObject["yieldG"]!!.jsonPrimitive.double
-    }.getOrDefault(ratio * dose)
-
-    /** A remote's relayed brew values, as the relay carries them until #663
-     *  (`AdjustBrew`; a value left out stays as the hub has it). */
-    fun relayBrewDial(dose: Double? = null, yieldOut: Double? = null, brewTemp: Double? = null, preinf: Double? = null) =
-        machine.execute(MachineCommand.AdjustBrew(dose, yieldOut, brewTemp, preinf))
-
     /** Reset all of this cup's changes (with Undo on the device holding the machine). */
     fun resetCup() {
-        if (_ui.value.mirror == null) session.resetCup() else machine.execute(MachineCommand.ResetBrew())
+        if (_ui.value.mirror == null) session.resetCup() else machine.execute(MachineCommand.ResetCup())
     }
 
     /** The `g | 1:x` toggle (#662): this cup's yield in [mode] (the device
@@ -3345,6 +3329,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * through the shared command path and re-reads the register so the row
      * reflects the machine's confirmed value.
      */
+    /** Settings › Calibration opened: read temperature and pressure calibration (#631). */
+    fun readCalibrations() = machineConfig.readCalibrations()
+
+    /** Apply a temperature or pressure calibration (#631): null when it went
+     *  out, else the core's sentence for why not. */
+    fun writeCalibration(target: coffee.crema.core.CalTarget, reported: Float, measured: Float): String? =
+        machineConfig.writeCalibration(target, reported, measured)
+
     fun setFlowMultiplier(multiplier: Float) {
         editOwnSetting(Setting.FLOW_MULTIPLIER) {
             // The machine default (#674): on a managed machine it reaches the

@@ -60,7 +60,8 @@ class OwnStateReadsTest {
         ),
         "MachineSessionController.kt" to mapOf(
             // Holder logic, already gated by `authoritative`.
-            "init" to setOf("preFlush", "steamPurge", "de1MachineInfo"),
+            // The calibration reply folds into this device's own readout (#631).
+            "init" to setOf("preFlush", "steamPurge", "de1MachineInfo", "de1Calibration"),
             // The machine's identity (its serial register), not a setting.
             "checkStolenSerial" to setOf("de1MachineInfo"),
             // Holder writes: on a remote they never reach the machine.

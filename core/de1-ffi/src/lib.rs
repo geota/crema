@@ -2266,6 +2266,24 @@ pub fn firmware_wake_window_plan_json(input_json: String) -> Result<String, Crem
     de1_domain::firmware_wake_window_plan_json(&input_json).map_err(crema_err)
 }
 
+/// A calibration refusal's sentence (#631). See `de1_domain::calibration_refusal_message`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn calibration_refusal_message_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::calibration_refusal_message_json(&input_json).map_err(crema_err)
+}
+
+/// A calibration row's confirm word and reset flag (#631). See `de1_domain::calibration_confirm_word`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn calibration_row_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::calibration_row_text_json(&input_json).map_err(crema_err)
+}
+
 /// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
 /// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
 ///
@@ -5049,20 +5067,11 @@ impl CremaBridge {
         self.emit(out)
     }
 
-    /// A paired remote's relayed all-fields dial (`AdjustBrew`, until #663):
-    /// set only the values that differ from the next cup as resolved here.
-    /// `dial_json` is a `CupChanges`, `defaults_json` a `BrewDefaults`.
-    /// Returns a `CoreOutput` JSON.
-    pub fn set_cup_from_dial(
-        &self,
-        dial_json: String,
-        defaults_json: String,
-        now_ms: u64,
-        wall_ms: u64,
-    ) -> String {
-        let out = self
-            .core()
-            .set_cup_from_dial_json(&dial_json, &defaults_json, now_ms, wall_ms);
+    /// A paired remote's relayed cup change (`AdjustCup`, #663): each value
+    /// it carries is set as the hub's own Brew screen sets it.
+    /// `changes_json` is a `CupChanges`. Returns a `CoreOutput` JSON.
+    pub fn adjust_cup(&self, changes_json: String, now_ms: u64, wall_ms: u64) -> String {
+        let out = self.core().adjust_cup_json(&changes_json, now_ms, wall_ms);
         self.emit(out)
     }
 

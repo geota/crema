@@ -67,9 +67,7 @@ internal fun MainUiState.quickSaveInput(): QuickSaveInput {
         recipeOverrides = if (mirror == null) {
             cupChanges()
         } else {
-            brewParams?.let {
-                CupChanges(dose = it.dose?.toFloat(), yield = it.yieldOut?.toFloat(), brewTemp = it.brewTemp?.toFloat(), preinf = it.preinf?.toFloat())
-            } ?: CupChanges()
+            brewParams ?: CupChanges()
         },
         // Whether a copy may be made active (#611): the core decides.
         lock = brewPickLockInput(),
