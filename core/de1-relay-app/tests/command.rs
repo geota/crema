@@ -260,12 +260,16 @@ fn cup_change() {
         r#"{"dose":4.9}"#,
         r#"{"yield":4.9}"#,
         r#"{"ratio":0.5}"#,
-        r#"{"ratio":20}"#,
+        r#"{"ratio":20.5}"#,
+        r#"{"yield":2000.5}"#,
     ] {
         assert_eq!(refused("adjustCup", bad), range, "{bad}");
     }
-    // No yield target at all is a choice.
+    // No yield target at all is a choice; a filter's 1:17 and its grams
+    // (X15) travel too.
     ok("adjustCup", r#"{"yield":0}"#);
+    ok("adjustCup", r#"{"ratio":17}"#);
+    ok("adjustCup", r#"{"yield":254.5}"#);
 }
 
 #[test]
