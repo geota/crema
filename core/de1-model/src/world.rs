@@ -3121,14 +3121,19 @@ impl World {
                 // past the target by design: their bound is the high side of
                 // what this machine keeps out of the cup plus a margin, so
                 // they can't stop early. They get that margin on top of
-                // I13-late's 6 g; weight stops don't. A no-scale stop is
-                // judged here when a scale connected since reads the truth.
-                let late_tolerance =
-                    if matches!(*reason, StopReason::Volume | StopReason::FlowEstimate) {
-                        WEIGHT_TOLERANCE_G + de1_domain::retention_fit::BLIND_MARGIN_G
-                    } else {
-                        WEIGHT_TOLERANCE_G
-                    };
+                // I13-late's 6 g; weight stops, and a volume limit the user
+                // set, don't. A no-scale stop is judged here when a scale
+                // connected since reads the truth.
+                let water_leg = match *reason {
+                    StopReason::FlowEstimate => true,
+                    StopReason::Volume => self.limit_free,
+                    _ => false,
+                };
+                let late_tolerance = if water_leg {
+                    WEIGHT_TOLERANCE_G + de1_domain::retention_fit::BLIND_MARGIN_G
+                } else {
+                    WEIGHT_TOLERANCE_G
+                };
                 if self.judged_late()
                     && let Some(target) = self.weight_target()
                     && grams > target + late_tolerance
