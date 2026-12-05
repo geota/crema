@@ -447,6 +447,17 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // A built-in profile hidden from the library (#632): no confirm, one Undo.
+                LaunchedEffect(ui.profileHideUndo) {
+                    val notice = ui.profileHideUndo ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showUndoMessage(
+                            notice.message,
+                            onUndo = { viewModel.undoHideProfile(notice.seq) },
+                            onDrop = { viewModel.consumeHideUndo(notice.seq) },
+                        )
+                    }
+                }
                 // An unreadable store file was kept aside at load: say so once, with
                 // a "Share" action for the kept-aside copies.
                 LaunchedEffect(ui.keptAsideNotice) {

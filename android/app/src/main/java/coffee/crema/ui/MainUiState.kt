@@ -223,6 +223,9 @@ data class MainUiState(
     /** Non-null while a bag selection's one change (profile, grinder, grind;
      *  review F6) can be undone — MainActivity shows it with "Undo". */
     val bagSelectUndo: UndoNotice? = null,
+    /** Non-null while hiding a built-in profile can be undone (#632):
+     *  MainActivity shows it with "Undo". */
+    val profileHideUndo: UndoNotice? = null,
     /** Non-null while a saved profile that wasn't loaded can be loaded from
      *  its message (#646, #611): MainActivity offers "Load now". */
     val loadNowOffer: LoadNowOffer? = null,

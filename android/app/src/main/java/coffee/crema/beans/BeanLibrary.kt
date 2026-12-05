@@ -7,7 +7,9 @@ import coffee.crema.core.Grinder
 import coffee.crema.core.Roaster
 import coffee.crema.core.beanTombstoneJson
 import coffee.crema.core.blankBeanJson
+import coffee.crema.core.DuplicateRoasterInput
 import coffee.crema.core.duplicateBeanJson
+import coffee.crema.core.duplicateRoasterJson
 import coffee.crema.core.roasterTombstoneJson
 import coffee.crema.core.setBeanFrozenJson
 import coffee.crema.persist.eraseStore
@@ -126,6 +128,23 @@ fun duplicateBean(
 ): Bean = coreBeanJson.decodeFromString(
     Bean.serializer(),
     core(coreBeanJson.encodeToString(Bean.serializer(), source), newId, nowMs),
+)
+
+/**
+ * "Duplicate roaster" (#635): the core's copy (`de1_domain::duplicate_roaster`),
+ * as web makes it — the first free "X (copy)" / "X (copy n)" name among
+ * [existingNames], a new id, no merge link, no Visualizer id. Bags stay on
+ * the original.
+ */
+fun duplicateRoaster(
+    source: Roaster,
+    existingNames: List<String>,
+    nowMs: Long,
+    newId: String = "roaster:" + UUID.randomUUID(),
+    core: (String) -> String = ::duplicateRoasterJson,
+): Roaster = coreBeanJson.decodeFromString(
+    Roaster.serializer(),
+    core(coreBeanJson.encodeToString(DuplicateRoasterInput.serializer(), DuplicateRoasterInput(source, existingNames, newId, nowMs))),
 )
 
 /**

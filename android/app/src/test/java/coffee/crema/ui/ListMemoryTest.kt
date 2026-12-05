@@ -148,4 +148,25 @@ class ListMemoryTest {
         )
         assertTrue(profilesListKey("hidden", "light", "name", false, false) != profilesListKey("hidden", null, "name", false, false))
     }
+
+    @Test fun tagFiltersKeepSeveralAndTakeInTheOldSingleTag() {
+        // #627: the old single tag moves into the list once; the list keeps several.
+        val m = ListMemory()
+        m.optString("history/tag").value = "dial-in"
+        val tags = m.strings("history/tags", legacyKey = "history/tag")
+        assertEquals(listOf("dial-in"), tags.value)
+        assertNull(m.optString("history/tag").value)
+        tags.value = listOf("dial-in", "guest")
+        assertEquals(listOf("dial-in", "guest"), m.strings("history/tags", legacyKey = "history/tag").value)
+        tags.value = emptyList()
+        assertEquals(emptyList<String>(), m.strings("history/tags").value)
+    }
+
+    @Test fun theHistoryListKeyIgnoresTagOrder() {
+        assertEquals(
+            historyListKey("all", null, null, null, "date", true, listOf("b", "a")),
+            historyListKey("all", null, null, null, "date", true, listOf("a", "b")),
+        )
+        assertEquals(historyListKey("all", null, null, null, "date", true), historyListKey("all", null, null, null, "date", true, emptyList()))
+    }
 }

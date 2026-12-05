@@ -182,6 +182,9 @@ pub enum ListKind {
     Roasters,
     /// The profile library ([`crate::profile_view::profile_library_view`]).
     Profiles,
+    /// History's shot log (#641): the six keys of `de1_history::SortKey`,
+    /// in its `ALL` order, so both shells offer the same ones.
+    Shots,
 }
 
 /// [`list_sort_keys`]'s input.
@@ -260,7 +263,80 @@ pub fn list_sort_keys(input: SortKeysInput) -> SortKeyList {
             default_key: "recent".to_owned(),
             default_descending: true,
         },
+        ListKind::Shots => SortKeyList {
+            keys: vec![
+                option("date", "Date", "calendar"),
+                option("rating", "Rating", "star"),
+                option("profile", "Profile", "list-bullets"),
+                option("bean", "Bean", "coffee-bean"),
+                option("yield", "Yield", "scales"),
+                option("time", "Time", "timer"),
+            ],
+            default_key: "date".to_owned(),
+            default_descending: true,
+        },
     }
+}
+
+/// How many options a filter row shows as pills before the rest go in a
+/// "More…" menu (X10, #643). Both shells' History profile pills use it.
+pub const FILTER_PILL_CAP: usize = 6;
+
+/// [`filter_pills`]'s input: a filter's options in display order (most used
+/// first, as the facets give them) and the one selected, if any.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterPillsInput {
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub selected: Option<String>,
+}
+
+/// Which options show as pills and which go in "More…".
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterPills {
+    pub pills: Vec<String>,
+    /// The rest, in the given order; empty means no "More…" menu.
+    pub more: Vec<String>,
+}
+
+/// Split a filter's options into pills and a "More…" menu (X10, #643): the
+/// first [`FILTER_PILL_CAP`] are pills. A selected option outside them is
+/// shown as one more pill, even when no shot has it any more, so what
+/// filters the list is always on screen and can be cleared.
+#[must_use]
+pub fn filter_pills(input: &FilterPillsInput) -> FilterPills {
+    let mut seen = std::collections::HashSet::new();
+    let options: Vec<&String> = input.options.iter().filter(|o| seen.insert(*o)).collect();
+    let mut pills: Vec<String> = options
+        .iter()
+        .take(FILTER_PILL_CAP)
+        .map(|o| (*o).clone())
+        .collect();
+    let mut more: Vec<String> = options
+        .iter()
+        .skip(FILTER_PILL_CAP)
+        .map(|o| (*o).clone())
+        .collect();
+    if let Some(sel) = &input.selected
+        && !pills.contains(sel)
+    {
+        more.retain(|o| o != sel);
+        pills.push(sel.clone());
+    }
+    FilterPills { pills, more }
+}
+
+/// [`filter_pills`] over JSON: a [`FilterPillsInput`] in, a [`FilterPills`] out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
+    let input: FilterPillsInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&filter_pills(&input)).map_err(|e| e.to_string())
 }
 
 /// [`list_sort_keys`] over JSON: a [`SortKeysInput`] in, a [`SortKeyList`] out.
@@ -806,5 +882,51 @@ mod tests {
             );
         }
         assert!(list_sort_keys_json(r#"{"list":"grinders"}"#).is_err());
+        let shots = list_sort_keys(SortKeysInput {
+            list: ListKind::Shots,
+        });
+        assert_eq!(shots.default_key, "date");
+        assert!(shots.default_descending);
+        assert_eq!(shots.keys.len(), 6);
+    }
+
+    fn pills(options: &[&str], selected: Option<&str>) -> FilterPills {
+        filter_pills(&FilterPillsInput {
+            options: options.iter().map(|s| (*s).to_owned()).collect(),
+            selected: selected.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn six_or_fewer_options_are_all_pills() {
+        let p = pills(&["a", "b", "c", "d", "e", "f"], None);
+        assert_eq!(p.pills, ["a", "b", "c", "d", "e", "f"]);
+        assert!(p.more.is_empty());
+        assert_eq!(pills(&[], None), FilterPills::default());
+    }
+
+    #[test]
+    fn options_past_the_cap_go_in_more_in_order() {
+        let p = pills(&["a", "b", "c", "d", "e", "f", "g", "h"], Some("b"));
+        assert_eq!(p.pills, ["a", "b", "c", "d", "e", "f"]);
+        assert_eq!(p.more, ["g", "h"]);
+    }
+
+    #[test]
+    fn a_selected_option_past_the_cap_stays_a_pill() {
+        let p = pills(&["a", "b", "c", "d", "e", "f", "g", "h"], Some("h"));
+        assert_eq!(p.pills, ["a", "b", "c", "d", "e", "f", "h"]);
+        assert_eq!(p.more, ["g"]);
+        // Selected but no longer among the options (its shots were deleted).
+        let p = pills(&["a"], Some("gone"));
+        assert_eq!(p.pills, ["a", "gone"]);
+        assert!(p.more.is_empty());
+    }
+
+    #[test]
+    fn duplicate_options_count_once() {
+        let p = pills(&["a", "a", "b", "c", "d", "e", "f", "g"], None);
+        assert_eq!(p.pills, ["a", "b", "c", "d", "e", "f"]);
+        assert_eq!(p.more, ["g"]);
     }
 }
