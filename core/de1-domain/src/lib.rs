@@ -331,8 +331,8 @@ pub use crema_profile::{
     default_segments_json, from_wire, to_wire, with_ratio_yield_json,
 };
 pub use cup_end::{
-    CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField, CupState, EndedCup,
-    cup_end_json,
+    CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField,
+    CupState, EndedCup, cup_end_json,
 };
 pub use cup_lines::{
     CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupClearedInput, CupClearedLine, CupGrindInput,

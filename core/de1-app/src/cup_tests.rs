@@ -730,3 +730,33 @@ fn the_reset_line_stays_with_its_profile() {
     pick(&mut core, &grams("b", 30.0), 12_100);
     assert!(core.cup_view(&view_request()).lines.is_empty());
 }
+
+/// X20: a cup end's Undo lasts 30 s at most. Up to the 30th second it brings
+/// the cup back; after it, it does nothing, for a Reset and for a kept shot.
+#[test]
+fn this_cup_undo_expires_after_30_s() {
+    let mut core = dialled();
+    assert!(ended(&core.reset_cup(ms(1_000))).is_some());
+    core.undo_cup_end(ms(31_000));
+    assert_eq!(
+        core.effective_target_weight(),
+        Some(40.0),
+        "at 30 s it still undoes"
+    );
+
+    let mut core = dialled();
+    core.reset_cup(ms(1_000));
+    let out = core.undo_cup_end(ms(31_001));
+    assert!(!changed(&out), "past 30 s nothing comes back");
+    assert!(core.cup().changes.is_empty());
+    assert_eq!(core.effective_target_weight(), Some(36.0));
+
+    let mut core = dialled();
+    assert!(ended(&shot(&mut core, 1_000, 12_000)).is_some());
+    core.undo_cup_end(ms(42_001));
+    assert_eq!(
+        core.effective_target_weight(),
+        Some(36.0),
+        "a kept shot's too"
+    );
+}

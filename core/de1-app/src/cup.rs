@@ -33,9 +33,10 @@
 use std::time::Duration;
 
 use de1_domain::{
-    BeverageType, BrewDefaults, CremaProfile, CupChanges, CupEvent, CupField, CupInputs, CupState,
-    CupView, CupViewInput, CupViewRequest, EndedCup, ResolvedCup, ShotDisposition, YieldMode,
-    YieldTarget, cup_dose, cup_view, normalize_cup_changes, resolve_cup, switch_yield_mode,
+    BeverageType, BrewDefaults, CUP_UNDO_WINDOW, CremaProfile, CupChanges, CupEvent, CupField,
+    CupInputs, CupState, CupView, CupViewInput, CupViewRequest, EndedCup, ResolvedCup,
+    ShotDisposition, YieldMode, YieldTarget, cup_dose, cup_view, normalize_cup_changes,
+    resolve_cup, switch_yield_mode,
 };
 
 use crate::{CoreOutput, CremaCore, Event};
@@ -378,6 +379,7 @@ impl CremaCore {
         };
         if let Some((ended, undo)) = report {
             self.cup.last_ended = undo;
+            self.cup_ended_at = Some(self.clock);
             out.events.push(Event::CupEnded {
                 reason: de1_domain::CupEndReason::Saved,
                 ended,
@@ -418,11 +420,17 @@ impl CremaCore {
     }
 
     /// Restore the set the last end cleared (kept until the next change, end
-    /// or shot start). After a profile change, the shell picks the old
-    /// profile back as well, before or after this: the restored cup waits,
-    /// set aside, while another profile is desired, and applies once its own
-    /// is picked again.
+    /// or shot start, and for [`CUP_UNDO_WINDOW`] at most, X20). After a
+    /// profile change, the shell picks the old profile back as well, before
+    /// or after this: the restored cup waits, set aside, while another
+    /// profile is desired, and applies once its own is picked again.
     pub fn undo_cup_end(&mut self, now: Duration) -> CoreOutput {
+        if self
+            .cup_ended_at
+            .is_some_and(|at| now.saturating_sub(at) > CUP_UNDO_WINDOW)
+        {
+            self.cup.last_ended = None;
+        }
         self.cup_event(&CupEvent::Undo, now)
     }
 
@@ -532,6 +540,7 @@ impl CremaCore {
         let mut out = CoreOutput::default();
         let before = persisted(&self.cup);
         if let Some(ended) = self.cup.apply(event) {
+            self.cup_ended_at = Some(self.clock);
             out.events.push(Event::CupEnded {
                 reason: ended.reason,
                 ended: ended.ended,
@@ -612,6 +621,7 @@ impl CremaCore {
             profile_id: profile.map(|p| p.id.clone()),
             maintenance: profile.is_some_and(is_maintenance),
         }) {
+            self.cup_ended_at = Some(self.clock);
             out.events.push(Event::CupEnded {
                 reason: ended.reason,
                 ended: ended.ended,

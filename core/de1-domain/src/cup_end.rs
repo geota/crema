@@ -22,7 +22,9 @@
 //! shot, so the pick's end never clears the dial-in values.
 //!
 //! The last ended set is kept for [`CupEvent::Undo`] until the next end or the
-//! next shot start.
+//! next shot start, and for at most [`CUP_UNDO_WINDOW`] (X20).
+
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -30,6 +32,10 @@ use typeshare::typeshare;
 use crate::brew_layers::DoseReading;
 use crate::effective_profile::{CupChanges, set_ratio_override, set_yield_override};
 use crate::shot::ShotDisposition;
+
+/// How long a cup end's Undo lasts, at most (X20, owner 2026-12-04): the
+/// next change, end or shot start closes it sooner.
+pub const CUP_UNDO_WINDOW: Duration = Duration::from_secs(30);
 
 /// One value of this cup.
 #[typeshare]
