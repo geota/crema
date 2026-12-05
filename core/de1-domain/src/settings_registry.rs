@@ -662,8 +662,8 @@ pub const SETTINGS: &[SettingSpec] = &[
         Relayed,
         Memory,
         Snapshot,
-        Some("brewDoseG"),
-        &["brewYieldG", "brewTempC", "brewPreinfuseS"],
+        Some("cup"),
+        &[],
     )
     .adoptable()
     .per_session()
