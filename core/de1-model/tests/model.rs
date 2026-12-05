@@ -5835,4 +5835,3 @@ fn a_load_in_the_last_slow_interval_never_counts_as_coffee() {
         }
     }
 }
-
