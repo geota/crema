@@ -40,6 +40,7 @@ class CommonSettingsMappingTest {
             ),
         ),
         showButtonFeedback = false,
+        smoothPressure = false,
         machineSchedule = coffee.crema.core.MachineSchedule(
             enabled = true,
             wakes = listOf(
