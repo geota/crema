@@ -104,6 +104,18 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         hubConfig = coreJson.encodeToString(ConfigSnapshot.serializer(), numbered)
         hub.pushConfig(hubConfig)
         VmHarness.idleUntil("the snapshot") { VmHarness.ownState(vm).mirror?.snapshot == numbered }
+        // The remote resolves the hub's cup from the snapshot on its core
+        // lane, after the snapshot lands ([MachineSessionController]'s
+        // desired push): until then the screens show the cup from before it.
+        // With no edit pending over it, wait for that cup (#732: a dose read
+        // right after the push saw the profile's 18 g, not the hub's 20 g).
+        snapshot.brewDoseG?.let { dose ->
+            if (VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty()) {
+                VmHarness.idleUntil("the hub's cup") {
+                    vm.ui.value.resolvedCup?.dose?.value?.let { kotlin.math.abs(it - dose) < 0.001 } == true
+                }
+            }
+        }
     }
 
     /** The hub pushes [grinder] on its own (a `Frame.Grinder`) with its next

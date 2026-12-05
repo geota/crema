@@ -91,9 +91,15 @@ class ReplayMirrorTest {
 
             // The secondary mirrors every telemetry sample, in order.
             // The state line rides its own characteristic channel, so it can land
-            // after the last sample: wait for both.
+            // after the last sample: wait for both. The primary's own collector
+            // runs apart from the hub's tee, so it can trail the mirror: wait
+            // for it too before comparing the two (#732: compared at 169 of 300).
             withTimeout(8_000) {
-                while (mirrored.count { it.characteristic == sampleChar } < nSamples || mirrored.none { it.characteristic == stateChar }) delay(5)
+                while (
+                    mirrored.count { it.characteristic == sampleChar } < nSamples ||
+                    mirrored.none { it.characteristic == stateChar } ||
+                    primarySeen.count { it.characteristic == sampleChar } < nSamples
+                ) delay(5)
             }
             val mirroredSamples = mirrored.filter { it.characteristic == sampleChar }
             assertEquals(nSamples, mirroredSamples.size, "secondary sees every replayed telemetry sample")
