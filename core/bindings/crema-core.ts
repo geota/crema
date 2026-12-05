@@ -5235,6 +5235,43 @@ export interface FlowCalView {
 	copy?: FlowCalCopy;
 }
 
+/** Which remembered device a Forget is for. */
+export enum ForgetKind {
+	De1 = "de1",
+	Scale = "scale",
+}
+
+/** [`forget_device_text`]'s input over JSON. */
+export interface ForgetDeviceInput {
+	kind: ForgetKind;
+}
+
+/** The gate an action needs before it runs. */
+export type ConfirmLevel = 
+	/** Runs at once. */
+	| { type: "none", content?: undefined }
+	/** A yes in a dialog. */
+	| { type: "ask", content?: undefined }
+	/**
+	 * A danger dialog whose confirm stays disabled until the user types this
+	 * word.
+	 */
+	| { type: "typed", content: string };
+
+/**
+ * The Forget dialog both shells show (#618): one source for its words.
+ * Each shell does its own platform step (web revokes the site's Bluetooth
+ * permission, Android drops the "nearby" association) and may add a
+ * sentence saying so.
+ */
+export interface ForgetDeviceText {
+	title: string;
+	body: string;
+	confirmLabel: string;
+	/** The gate: Forget always asks (it disconnects a live device). */
+	level: ConfirmLevel;
+}
+
 /**
  * One profile frame's configured exit, used to infer
  * [`PhaseMarker::transition_reason`] for reconstructed markers (indexed by
@@ -7464,18 +7501,6 @@ export enum Verdict {
 	Refused = "refused",
 }
 
-/** The gate an action needs before it runs. */
-export type ConfirmLevel = 
-	/** Runs at once. */
-	| { type: "none", content?: undefined }
-	/** A yes in a dialog. */
-	| { type: "ask", content?: undefined }
-	/**
-	 * A danger dialog whose confirm stays disabled until the user types this
-	 * word.
-	 */
-	| { type: "typed", content: string };
-
 /** One row store's part of a plan. */
 export interface StorePlan {
 	/** Ids in the backup and not here. */
@@ -7920,6 +7945,41 @@ export interface ScaleCapabilities {
 	 * `ScaleButtonPressed`.
 	 */
 	buttons?: ButtonLayout;
+}
+
+/** [`scale_required_notice`]'s input. */
+export interface ScaleRequiredInput {
+	/**
+	 * A scale is remembered and this shell can reconnect it without a
+	 * chooser (web only where `getDevices()` exists).
+	 */
+	reconnectable: boolean;
+}
+
+/**
+ * How a shell recovers from "Require scale to start" refusing a start
+ * (#637, CP5).
+ */
+export enum ScaleRecovery {
+	/**
+	 * A remembered scale this shell can reconnect on its own: it kicks
+	 * that reconnect, and the user tries again in a moment.
+	 */
+	ReconnectRemembered = "reconnectRemembered",
+	/**
+	 * Nothing to reconnect: the shell offers Connect (the device chooser
+	 * or scan).
+	 */
+	OfferConnect = "offerConnect",
+}
+
+/**
+ * What both shells show and do when "Require scale to start" refuses a
+ * start (`StartRefusal::ScaleRequired`): one recovery and its sentence.
+ */
+export interface ScaleRequiredNotice {
+	recovery: ScaleRecovery;
+	message: string;
 }
 
 /**

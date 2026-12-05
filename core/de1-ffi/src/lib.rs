@@ -2222,6 +2222,27 @@ pub fn filter_pills_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::filter_pills_json(&input_json).map_err(crema_err)
 }
 
+/// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
+/// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn forget_device_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::forget_device_text_json(&input_json).map_err(crema_err)
+}
+
+/// The recovery and sentence for a "Require scale to start" refusal
+/// (#637): a `ScaleRequiredInput` JSON in, a `ScaleRequiredNotice` JSON
+/// out. See [`de1_domain::scale_required_notice`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn scale_required_notice_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::scale_required_notice_json(&input_json).map_err(crema_err)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult` JSON object.

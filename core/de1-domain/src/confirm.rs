@@ -35,6 +35,65 @@ impl ConfirmLevel {
     }
 }
 
+/// Which remembered device a Forget is for.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ForgetKind {
+    De1,
+    Scale,
+}
+
+/// The Forget dialog both shells show (#618): one source for its words.
+/// Each shell does its own platform step (web revokes the site's Bluetooth
+/// permission, Android drops the "nearby" association) and may add a
+/// sentence saying so.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetDeviceText {
+    pub title: String,
+    pub body: String,
+    pub confirm_label: String,
+    /// The gate: Forget always asks (it disconnects a live device).
+    pub level: ConfirmLevel,
+}
+
+/// The Forget dialog for `kind`: it asks, then Crema disconnects the device
+/// and stops reconnecting it.
+#[must_use]
+pub fn forget_device_text(kind: ForgetKind) -> ForgetDeviceText {
+    let what = match kind {
+        ForgetKind::De1 => "DE1",
+        ForgetKind::Scale => "scale",
+    };
+    ForgetDeviceText {
+        title: format!("Forget this {what}?"),
+        body: "Crema disconnects it and stops reconnecting it. To use it again, connect it from the device list."
+            .to_owned(),
+        confirm_label: format!("Forget {what}"),
+        level: ConfirmLevel::Ask,
+    }
+}
+
+/// [`forget_device_text`]'s input over JSON.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetDeviceInput {
+    pub kind: ForgetKind,
+}
+
+/// [`forget_device_text`] over JSON: a [`ForgetDeviceInput`] in, a
+/// [`ForgetDeviceText`] out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn forget_device_text_json(input_json: &str) -> Result<String, String> {
+    let input: ForgetDeviceInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&forget_device_text(input.kind)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

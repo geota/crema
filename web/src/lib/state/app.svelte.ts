@@ -26,7 +26,7 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import { FollowStatus, MachineState, MmrRegister, WriteTarget } from '#lib/core/crema-core.js';
+import { FollowStatus, MachineState, MmrRegister, ScaleRecovery, WriteTarget } from '#lib/core/crema-core.js';
 import type {
 	BrewDefaults,
 	BrewRecipe,
@@ -150,9 +150,12 @@ import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	LaunchReconnect,
 	forgetDevice,
+	hasRememberedDevice,
 	rememberDevice,
+	supportsLaunchReconnect,
 	type DeviceKind
 } from '#lib/ble/launch-reconnect.js';
+import { scaleRequiredNotice } from '#lib/ble/device-copy.js';
 import { installIosBridge, isBridgedBluetooth } from '#lib/ble/ios-bridge.js';
 import { watchBluetoothAvailability } from '#lib/ble/availability.js';
 import { connectBlocker } from '#lib/ble/connect-blocker.js';
@@ -2965,9 +2968,22 @@ export class CremaApp {
 				case 'ShotRunning':
 					this.state.log(`${message} — Start ignored.`);
 					return;
-				case 'ScaleRequired':
-					toast.action('Connect the scale to start the shot', 'Connect', () => void this.connectScale());
-					throw new ScaleRequiredError();
+				case 'ScaleRequired': {
+					// One recovery and its words, from the core (#637), as Android:
+					// reconnect the remembered scale where this browser can, else
+					// offer Connect.
+					const bluetooth = currentBluetooth();
+					const notice = scaleRequiredNotice(
+						hasRememberedDevice('scale') && supportsLaunchReconnect(bluetooth)
+					);
+					if (notice.recovery === ScaleRecovery.ReconnectRemembered) {
+						toast.info(notice.message);
+						void this.reconnectLastOnLaunch(bluetooth, 'scale');
+					} else {
+						toast.action(notice.message, 'Connect', () => void this.connectScale());
+					}
+					throw new ScaleRequiredError(notice.message);
+				}
 				case 'PressOnGroupHead':
 					// #653: Brew draws the prompt instead of Start; a tap that
 					// raced the policy hears the same words.

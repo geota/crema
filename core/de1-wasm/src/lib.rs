@@ -2688,6 +2688,25 @@ pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
     de1_domain::filter_pills_json(input_json)
 }
 
+/// The Forget dialog's words (#618). See `de1_domain::forget_device_text`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = forgetDeviceTextJson)]
+pub fn forget_device_text_json(input_json: &str) -> Result<String, String> {
+    de1_domain::forget_device_text_json(input_json)
+}
+
+/// The recovery and sentence for a "Require scale to start" refusal
+/// (#637). See `de1_domain::scale_required_notice`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = scaleRequiredNoticeJson)]
+pub fn scale_required_notice_json(input_json: &str) -> Result<String, String> {
+    de1_domain::scale_required_notice_json(input_json)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult`. See
