@@ -598,6 +598,8 @@ private data class PersistedPrefs(
     val scaleCompanionId: Int? = null,
     val companionDeclined: List<String> = emptyList(),
     val scaleButtonsNudged: List<String> = emptyList(),
+    /** The mains pin (#651): 0 = Auto. Per device. */
+    val lineFrequencyOverride: Float = 0f,
 )
 
 private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
@@ -634,6 +636,7 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     scaleCompanionId = scaleCompanionId,
     companionDeclined = companionDeclined,
     scaleButtonsNudged = scaleButtonsNudged,
+    lineFrequencyOverride = lineFrequencyOverride,
 )
 
 private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSettings(common).copy(
@@ -669,6 +672,7 @@ private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSetting
     scaleCompanionId = scaleCompanionId,
     companionDeclined = companionDeclined,
     scaleButtonsNudged = scaleButtonsNudged,
+    lineFrequencyOverride = lineFrequencyOverride,
 )
 
 /**

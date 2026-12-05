@@ -1927,6 +1927,13 @@ export interface CalibrationRowInput {
 export interface CalibrationRowText {
 	confirmWord: string;
 	showFactoryReset: boolean;
+	/**
+	 * The band both values must lie in, canonical units: a shell clamps
+	 * its stepper to it (converted to display units), so the guard never
+	 * refuses a value the stepper offered.
+	 */
+	min: number;
+	max: number;
 }
 
 /** A recorded BLE session file, as the Android shell lists it. */

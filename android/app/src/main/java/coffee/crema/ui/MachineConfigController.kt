@@ -16,6 +16,7 @@ import kotlin.math.roundToInt
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 
 /**
  * The machine's configuration on the device that owns it (MainViewModel
@@ -201,7 +202,7 @@ internal class MachineConfigController(
         // Every settings-driven core input in one call (auto-tare,
         // stop-on-weight, volume stop, max shot, weight unit, low-water
         // threshold, and the start settings: pre-flush, require-scale,
-        // steam purge) — the core's apply_common_settings, as web does.
+        // steam purge) — the core's apply_common_settings, on both shells.
         runCatching { bridge.applyCommonSettings(json.encodeToString(CommonSettings.serializer(), state.commonSettings())) }
             .onFailure { appendLog("Apply settings to the core failed: ${it.message}") }
         // The steam / hot-water packet's targets and the hot-water dose: a
@@ -323,7 +324,7 @@ internal class MachineConfigController(
     // ── Temperature and pressure calibration (#631) ────────────────────────
 
     /** Settings › Calibration opened: read the in-use and factory
-     *  temperature and pressure calibration, as web does on mount. Not on a
+     *  temperature and pressure calibration on opening, on both shells. Not on a
      *  remote, whose rows show "Change on <hub>". */
     fun readCalibrations() {
         if (uiState().mirror != null) return
@@ -490,18 +491,20 @@ private fun calSensor(target: coffee.crema.core.CalTarget): coffee.crema.core.Ca
 private fun calibrationSetting(target: coffee.crema.core.CalTarget): Setting =
     if (target == coffee.crema.core.CalTarget.Pressure) Setting.PRESSURE_CALIBRATION else Setting.TEMP_CALIBRATION
 
-private val calibrationJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+/** The app's core JSON: it knows the core's kind-tagged enums. */
+private val calibrationJson get() = coreJson
 
 /** A calibration refusal's sentence, the core's (`calibration_refusal_message`),
- *  as web shows it. */
+ *  the same words on both shells. The refusal goes back as the core tags it
+ *  (`kind` / `details`). */
 internal fun calibrationRefusalMessage(
     reason: coffee.crema.core.CalibrationRefusal,
     core: (String) -> String = { coffee.crema.core.calibrationRefusalMessageJson(it) },
 ): String = runCatching {
-    calibrationJson.decodeFromString(
-        String.serializer(),
-        core(calibrationJson.encodeToString(coffee.crema.core.CalibrationRefusalInput.serializer(), coffee.crema.core.CalibrationRefusalInput(reason))),
-    )
+    val tagged = calibrationJson.encodeToJsonElement(coffee.crema.core.CalibrationRefusal.serializer(), reason).jsonObject
+    val asCore = kotlinx.serialization.json.JsonObject(tagged.mapKeys { (k, _) -> if (k == "type") "kind" else k })
+    val input = kotlinx.serialization.json.buildJsonObject { put("reason", asCore) }
+    calibrationJson.decodeFromString(String.serializer(), core(input.toString()))
 }.getOrDefault("The calibration request was refused.")
 
 /** A calibration row's confirm word, reset flag and band, the core's (#631). */

@@ -39,7 +39,7 @@ import kotlin.math.floor
  */
 @Composable
 fun CalibrationSensorRows(vm: MainViewModel, ui: MainUiState, connected: Boolean) {
-    // Read on opening, as web does on mount; never on a remote.
+    // Read on opening, on both shells; never on a remote.
     LaunchedEffect(connected, ui.mirror == null) { if (connected && ui.mirror == null) vm.readCalibrations() }
     var editing by remember { mutableStateOf<CalTarget?>(null) }
     for (target in listOf(CalTarget.Temperature, CalTarget.Pressure)) {

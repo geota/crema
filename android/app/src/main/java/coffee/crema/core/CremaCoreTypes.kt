@@ -1836,7 +1836,12 @@ data class CalibrationRowInput (
 @Serializable
 data class CalibrationRowText (
 	val confirmWord: String,
-	val showFactoryReset: Boolean
+	val showFactoryReset: Boolean,
+	/// The band both values must lie in, canonical units: a shell clamps
+	/// its stepper to it (converted to display units), so the guard never
+	/// refuses a value the stepper offered.
+	val min: Float,
+	val max: Float
 )
 
 /// A recorded BLE session file, as the Android shell lists it.
