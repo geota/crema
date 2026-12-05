@@ -5274,7 +5274,7 @@ impl CremaCore {
                 // after the zero is known (a late cup's) that doesn't land
                 // leaves that zero, and the step detector's, standing (#389).
                 if let Some(session) = self.session.as_mut()
-                    && session.baseline == Baseline::Unknown
+                    && matches!(session.baseline, Baseline::Unknown | Baseline::Tared)
                 {
                     session.refuse(Blocked::ScaleNotTared);
                     self.tare_unlanded = true;
