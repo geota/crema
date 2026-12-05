@@ -32,7 +32,9 @@ pub const PRE_GATE_GAP: Duration = STALE_AFTER;
 #[must_use]
 pub fn shows_pre_gate_gap(link: ScaleLink, now: Duration) -> bool {
     match link {
-        ScaleLink::Fresh { .. } | ScaleLink::Dormant => false,
+        // A scale too slow to stop on weight is refused for that, with the
+        // backstop and the water leg, whatever its gaps.
+        ScaleLink::Fresh { .. } | ScaleLink::Dormant | ScaleLink::TooSlow { .. } => false,
         ScaleLink::Stale { last_reading } => now.saturating_sub(last_reading) >= PRE_GATE_GAP,
         ScaleLink::Silent { .. } | ScaleLink::Dead { .. } | ScaleLink::Absent => true,
     }
@@ -46,6 +48,22 @@ pub const DEAD_AFTER: Duration = Duration::from_secs(6);
 /// Consecutive failed scale writes, with no reading in between, that presume
 /// the link dead.
 pub const MAX_WRITE_FAILURES: u32 = 3;
+
+/// A scale whose median report interval is over this is too slow for a
+/// weight stop (DECISIONS X13, stop-logic audit §3d): weight authority needs
+/// about 2 Hz. Between 2 Hz (500 ms) and this, jitter is allowed for; at
+/// 1 Hz or slower every reading is a return, and the stop's bands were
+/// stretched to fit it, so such a scale is refused outright and the shot
+/// ends late on purpose (the volume limit, or the backstop).
+pub const SLOW_INTERVAL: Duration = Duration::from_millis(600);
+
+/// How many report intervals the pace is judged on, newest last.
+const PACE_WINDOW: usize = 8;
+
+/// The fewest intervals a pace is judged on: before then, a scale is judged
+/// by its link alone. Enough that a dropout or two right after a connect
+/// can't make a live scale look slow.
+const PACE_MIN_INTERVALS: usize = 5;
 
 /// What the scale link is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +82,12 @@ pub enum ScaleLink {
     },
     /// No valid weight for over [`STALE_AFTER`].
     Stale {
+        /// The last valid weight.
+        last_reading: Duration,
+    },
+    /// Reporting, but its median interval is over [`SLOW_INTERVAL`]: too
+    /// slow to stop on weight.
+    TooSlow {
         /// The last valid weight.
         last_reading: Duration,
     },
@@ -131,6 +155,7 @@ pub fn weight_authority(baseline: Baseline, link: ScaleLink, flowing: bool) -> W
             ScaleLink::Fresh { .. } | ScaleLink::Silent { .. } | ScaleLink::Dormant => {
                 WeightAuthority::Pending
             }
+            ScaleLink::TooSlow { .. } => WeightAuthority::Refused(Blocked::ScaleTooSlow),
             ScaleLink::Absent => WeightAuthority::Refused(Blocked::NoScale),
             ScaleLink::Stale { .. } | ScaleLink::Dead { .. } => {
                 WeightAuthority::Refused(Blocked::ScaleSilent)
@@ -138,6 +163,7 @@ pub fn weight_authority(baseline: Baseline, link: ScaleLink, flowing: bool) -> W
         },
         Baseline::Tared => match link {
             ScaleLink::Fresh { .. } => WeightAuthority::Trusted,
+            ScaleLink::TooSlow { .. } => WeightAuthority::Refused(Blocked::ScaleTooSlow),
             ScaleLink::Silent { .. } | ScaleLink::Dormant if !flowing => WeightAuthority::Pending,
             _ => WeightAuthority::Blind,
         },
@@ -166,6 +192,10 @@ pub struct WatchEvents {
 /// The facts behind [`ScaleLink`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScaleWatch {
+    /// The last [`PACE_WINDOW`] report intervals, ms, oldest first.
+    intervals: [u32; PACE_WINDOW],
+    /// How many of [`intervals`](Self::intervals) are filled.
+    interval_count: usize,
     /// When the scale connected or woke, if it's connected.
     silent_since: Option<Duration>,
     /// The last valid weight since then.
@@ -224,6 +254,16 @@ impl ScaleWatch {
         if self.silent_since.is_none() {
             return;
         }
+        if let Some(prev) = self.last_reading {
+            let ms = u32::try_from(now.saturating_sub(prev).as_millis()).unwrap_or(u32::MAX);
+            if self.interval_count == PACE_WINDOW {
+                self.intervals.copy_within(1.., 0);
+                self.intervals[PACE_WINDOW - 1] = ms;
+            } else {
+                self.intervals[self.interval_count] = ms;
+                self.interval_count += 1;
+            }
+        }
         self.last_reading = Some(now);
         self.last_alive = Some(now);
         self.write_failures = 0;
@@ -260,6 +300,28 @@ impl ScaleWatch {
         true
     }
 
+    /// The scale's median report interval over its last few readings, once
+    /// there are enough to judge.
+    #[must_use]
+    pub fn median_interval(&self) -> Option<Duration> {
+        if self.interval_count < PACE_MIN_INTERVALS {
+            return None;
+        }
+        let mut sorted = self.intervals;
+        let filled = &mut sorted[..self.interval_count];
+        filled.sort_unstable();
+        // The lower middle: a gap can't tip an even count over.
+        Some(Duration::from_millis(u64::from(
+            filled[(filled.len() - 1) / 2],
+        )))
+    }
+
+    /// The scale reports too slowly for a weight stop.
+    #[must_use]
+    pub fn too_slow(&self) -> bool {
+        self.median_interval().is_some_and(|i| i > SLOW_INTERVAL)
+    }
+
     /// The link at `now`. `dormant`: the scale sleeps by design.
     #[must_use]
     pub fn link(&self, now: Duration, dormant: bool) -> ScaleLink {
@@ -278,6 +340,8 @@ impl ScaleWatch {
         let alive = self.last_alive.unwrap_or(since);
         let dead = now.saturating_sub(alive) >= DEAD_AFTER;
         match self.last_reading {
+            // Alive, and too slow for a weight stop whatever the gap now.
+            Some(at) if !dead && self.too_slow() => ScaleLink::TooSlow { last_reading: at },
             Some(at) if now.saturating_sub(at) < STALE_AFTER => {
                 ScaleLink::Fresh { last_reading: at }
             }
@@ -568,5 +632,56 @@ mod tests {
             prospective_authority(ScaleLink::Absent),
             WeightAuthority::Refused(Blocked::NoScale)
         );
+    }
+
+    /// DECISIONS X13: a scale whose median interval is over 600 ms is too
+    /// slow for a weight stop; about 2 Hz is enough, and a live scale's
+    /// dropouts don't tip it.
+    #[test]
+    fn a_scale_slower_than_about_2_hz_is_too_slow() {
+        let paced = |interval: u64, n: u64| {
+            let mut watch = ScaleWatch::new();
+            watch.connect(ms(0));
+            for k in 0..n {
+                watch.reading(ms(k * interval));
+            }
+            watch
+        };
+        // Judged on five intervals or more.
+        assert!(!paced(1_000, 5).too_slow());
+        let slow = paced(1_000, 6);
+        assert!(slow.too_slow());
+        assert_eq!(
+            slow.link(ms(5_000), false),
+            ScaleLink::TooSlow {
+                last_reading: ms(5_000)
+            }
+        );
+        assert_eq!(
+            weight_authority(Baseline::Unknown, slow.link(ms(5_000), false), false),
+            WeightAuthority::Refused(Blocked::ScaleTooSlow)
+        );
+        assert_eq!(
+            weight_authority(Baseline::Tared, slow.link(ms(5_000), false), true),
+            WeightAuthority::Refused(Blocked::ScaleTooSlow)
+        );
+        assert!(paced(700, 8).too_slow());
+        assert!(!paced(500, 8).too_slow(), "2 Hz keeps its authority");
+        // A live scale with a dropout or two isn't slow.
+        let mut watch = ScaleWatch::new();
+        watch.connect(ms(0));
+        for t in [0, 100, 200, 1_400, 1_500, 1_600, 2_900, 3_000, 3_100] {
+            watch.reading(ms(t));
+        }
+        assert!(!watch.too_slow());
+        // Silent long enough, a slow scale's link is dead, not slow.
+        assert!(matches!(
+            slow.link(ms(5_000) + DEAD_AFTER, false),
+            ScaleLink::Dead { .. }
+        ));
+        // A reconnect judges the pace afresh.
+        let mut again = slow;
+        again.connect(ms(9_000));
+        assert!(!again.too_slow());
     }
 }

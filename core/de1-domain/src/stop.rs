@@ -311,11 +311,14 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
         WeightAuthority::Blind if ctx.scale_gone || blind_refused => {
             Some(espresso_backstop_ml(intent.volume_limit, target))
         }
-        // A cup the app can't weigh, first seen mid-pour, never tared, or
-        // heavy at first flow and never settled (#753 step 2), with nothing
-        // else to end it.
+        // A cup the app can't weigh, first seen mid-pour, never tared, heavy
+        // at first flow and never settled (#753 step 2), or on a scale too
+        // slow to stop on weight, with nothing else to end it.
         WeightAuthority::Refused(
-            Blocked::BeganUnseen | Blocked::ScaleNotTared | Blocked::UntaredCup,
+            Blocked::BeganUnseen
+            | Blocked::ScaleNotTared
+            | Blocked::UntaredCup
+            | Blocked::ScaleTooSlow,
         ) if intent.volume_limit.is_none() && intent.max_time.is_none() => {
             Some(espresso_backstop_ml(None, target))
         }
@@ -539,7 +542,10 @@ pub struct AutoStop {
 /// A return restarts the weight leg's flow window only past this gap
 /// ([`AutoStop::on_return`]): the stale window.
 const RESTART_GAP_MIN: Duration = Duration::from_secs(1);
-/// ... and past this many of the scale's own median report intervals.
+/// ... and past this many of the scale's own median report intervals. Kept
+/// with slow scales refused (X13): before its pace is judged (5 intervals) a
+/// 1.5 s scale still feeds the weight leg, and resetting its window on each
+/// reading let a single touched reading fire the stop (REVIEW-762 MF2).
 const RESTART_GAP_INTERVALS: u32 = 3;
 /// How far a long gap's step may stray from the flow before it, grams,
 /// before the slope across it stops counting as flow.

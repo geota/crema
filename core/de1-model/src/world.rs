@@ -2750,7 +2750,11 @@ impl World {
     /// that hasn't landed yet leaves at the cup before.
     fn check_overshoot(&mut self) {
         let pouring = matches!(self.de1.sub, SubState::Preinfusion | SubState::Pouring);
+        // A session that may be blind before its gate (#753 step 2) is
+        // I13-late's to judge, with its exemption: the estimate I22 asks for
+        // after the gate never stood.
         if self.overshot
+            || self.blind_due
             || !self.judged_honest()
             || !pouring
             || self.stopped_this_flow
@@ -3499,6 +3503,7 @@ impl World {
                         // (#753), late by its margin by design, as I13-late
                         // allows it.
                         if judged_honest
+                            && !self.blind_due
                             && self.limit_free
                             && let Some(target) = self.weight_target()
                             && grams

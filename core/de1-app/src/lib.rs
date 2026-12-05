@@ -732,6 +732,11 @@ pub struct CremaCore {
     /// The shot-start tare's wait timed out without a reading showing it
     /// land: weight is refused as `ScaleNotTared` until one does.
     tare_unlanded: bool,
+    /// A reading off the zero arrived while the session was refused as too
+    /// slow (#762): something may have been set down unjudged, so the
+    /// refusal holds when the pace recovers. While every such reading stays
+    /// at the zero (a Bookoo's slow tare episode), it lifts.
+    off_zero_while_too_slow: bool,
     /// The water dispensed when the tare went out or at the last reading
     /// since, ml: what the pour could have put in the cup between the tare
     /// landing and the reading that shows it.
@@ -1225,6 +1230,9 @@ pub struct CremaCore {
 /// arrives (de1app uses 0.04 g; loosened for scale noise so the wait ends
 /// promptly once the tare lands).
 const TARE_SETTLE_G: f32 = 0.3;
+/// A reading this near 0 while the scale is too slow is still the zero
+/// (#762): a scale's noise, never a load or coffee.
+const SLOW_ZERO_BAND_G: f32 = 1.0;
 /// How long a tare may take to land before the wait gives up (de1app's
 /// confirmation window is 1 s; a touch more so a failed tare never zeroes
 /// forever), and the length of the one extra window after a fallback tare.
@@ -1470,6 +1478,7 @@ impl CremaCore {
             timer_check: None,
             last_device_timer_ms: None,
             tare_unlanded: false,
+            off_zero_while_too_slow: false,
             tare_ref_ml: 0.0,
             tare_last_g: None,
             accepted_dispensed_ml: None,
@@ -2097,7 +2106,7 @@ impl CremaCore {
         self.session?;
         let dormant = self.scale_dormant();
         match self.scale.watch.link(self.clock, dormant) {
-            ScaleLink::Silent { .. } | ScaleLink::Stale { .. } => self
+            ScaleLink::Silent { .. } | ScaleLink::Stale { .. } | ScaleLink::TooSlow { .. } => self
                 .scale
                 .watch
                 .dead_at(dormant)
@@ -5307,8 +5316,9 @@ impl CremaCore {
             // weight leg's estimate starts again from this reading, or a
             // scale that read 0 meanwhile makes the drip lead stop the shot
             // early (#412). The core's own estimate carries on: it feeds the
-            // trust gate, which a restart on every reading of a slow scale
-            // would keep shut.
+            // trust gate, which a restart on every return of a scale flapping
+            // 1 s on and 1 s off would keep shut (a scale too slow to stop on
+            // weight never reaches the gate, DECISIONS X13).
             if let Some(flow_stop) = self.auto_stop.as_mut() {
                 flow_stop.stop.on_return(net_weight, now);
             }
@@ -5328,8 +5338,43 @@ impl CremaCore {
             WeightVerdict::Disturbed | WeightVerdict::Accept => {}
         }
         let estimate = self.flow.update(net_weight, now);
-        if verdict == WeightVerdict::Accept {
+        // A scale too slow to stop on weight never opens the gate (DECISIONS
+        // X13): its link refuses the weight leg, and no band stretched for
+        // its pace trusts the cup meanwhile.
+        if verdict == WeightVerdict::Accept && !self.scale.watch.too_slow() {
             self.update_trust(net_weight, estimate.flow, now);
+        }
+        // Judged too slow, the refusal holds for the session (REVIEW-762
+        // MF1): a load set down while the gate was shut was judged by the
+        // step band alone, so a scale that speeds up again must not trust
+        // the cup with it. A trusted session keeps `last` for the estimate;
+        // a tared one gets the backstop.
+        // A tared session whose readings all stayed at the zero meanwhile (a
+        // Bookoo's slow tare episode reads 0 g at 0.5 Hz) has nothing unjudged
+        // on the cup: it is tared again once the pace is back.
+        let refused_bare = |s: &Session| {
+            s.baseline
+                == Baseline::Refused {
+                    why: Blocked::ScaleTooSlow,
+                    last: None,
+                }
+        };
+        if self.scale.watch.too_slow() {
+            if let Some(session) = self.session.as_mut() {
+                session.refuse(Blocked::ScaleTooSlow);
+            }
+            if net_weight.abs() > SLOW_ZERO_BAND_G {
+                self.off_zero_while_too_slow = true;
+            }
+        } else if let Some(session) = self.session.as_mut()
+            && refused_bare(session)
+            && !self.off_zero_while_too_slow
+        {
+            session.recover(Blocked::ScaleTooSlow);
+            if let Some(flow_stop) = self.auto_stop.as_mut() {
+                flow_stop.stop.restart_weight();
+            }
+            self.refresh_auto_stop_targets();
         }
         // Cache the latest smoothed weight + flow so the DE1 telemetry
         // handler can fold them onto the next `Event::Telemetry` —
@@ -7248,6 +7293,7 @@ impl CremaCore {
                 self.last_auto_tare = None;
                 self.tare_observed = false;
                 self.tare_unlanded = false;
+                self.off_zero_while_too_slow = false;
                 self.last_raw_weight = None;
                 self.pre_shot_zero_offset_g = 0.0;
                 self.sample_flow_at = None;
@@ -11752,8 +11798,12 @@ mod tests {
         core.on_notification(Source::De1State, &[4, 5], 0);
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
-        // A sane pour ramp, past the untared-cup window, under target.
-        for (cg, at) in [(200u32, 900u64), (600, 1_800), (900, 2_700), (1_100, 3_600)] {
+        // A sane pour ramp, past the untared-cup window, under target, at a
+        // 5 Hz scale's pace (one reading a second would be refused as too
+        // slow to stop on weight, DECISIONS X13), up to the spike: a gap
+        // before the gate would make the shot blind (#753 step 2).
+        for i in 0..=16u32 {
+            let (cg, at) = (200 + i * 80, 1_000 + u64::from(i) * 200);
             core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
         }
         // One corrupt frame far past the 36 g target.
@@ -12084,35 +12134,35 @@ mod tests {
         );
     }
 
-    /// REVIEW-414 S2: a scale that reports every second, so each reading is a
-    /// return, at 6 g/s. A 6 g step is a pour's, so the weight leg keeps its
-    /// flow history, and the lead stops the pour on the 148 g reading rather
-    /// than the 154 g one after it.
+    /// DECISIONS X13: a scale that reports every second is too slow to stop
+    /// hot water by weight. Once its pace is known the machine holds the
+    /// user's 150 ml again (not the 250 ml backstop a weighing scale gets),
+    /// and no reading stops it by weight. It used to keep its lead through
+    /// bands stretched for it (REVIEW-414 S2).
     #[test]
-    fn hot_water_by_weight_keeps_its_lead_on_a_1_hz_scale() {
+    fn hot_water_by_weight_refuses_a_1_hz_scale() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
-        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         set_packet(&mut core, hotwater_settings(150.0));
-        let _ = core.on_notification(Source::De1State, &[6, 5], 0);
-        // The tare lands, then a 1 Hz scale on a 6 g/s pour.
-        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
-        let mut stop = None;
-        for k in 0..30 {
-            let centigrams = 400 + k * 600;
+        for k in 0..6u64 {
+            core.on_notification(Source::ScaleWeight, &bookoo_packet(0), k * 1_000);
+        }
+        let target = core.hot_water_target().expect("a target");
+        assert_eq!(target.wire_volume_ml, 150.0, "the machine stops it");
+        assert_eq!(target.stop_weight_g, None);
+        let _ = core.on_notification(Source::De1State, &[6, 5], 6_000);
+        // The tare lands (#780), then the 1 Hz scale on a 6 g/s pour.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 6_100);
+        for k in 0..30u32 {
             let out = core.on_notification(
                 Source::ScaleWeight,
-                &bookoo_packet(centigrams),
-                1_100 + u64::from(k) * 1_000,
+                &bookoo_packet(400 + k * 600),
+                7_100 + u64::from(k) * 1_000,
             );
-            if out.events.contains(&Event::StopTriggered {
+            assert!(!out.events.contains(&Event::StopTriggered {
                 reason: StopReason::Weight,
-            }) {
-                stop = Some(centigrams);
-                break;
-            }
+            }));
         }
-        assert_eq!(stop, Some(14_800));
     }
 
     #[test]
