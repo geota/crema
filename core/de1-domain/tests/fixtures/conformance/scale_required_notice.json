@@ -1,0 +1,25 @@
+{
+  "fn": "scale_required_notice",
+  "cases": [
+    {
+      "name": "a remembered scale this shell can reconnect: reconnect it",
+      "input": {
+        "reconnectable": true
+      },
+      "expected": {
+        "recovery": "reconnectRemembered",
+        "message": "Shot not started — reconnecting the scale… try again in a moment"
+      }
+    },
+    {
+      "name": "nothing to reconnect: offer Connect",
+      "input": {
+        "reconnectable": false
+      },
+      "expected": {
+        "recovery": "offerConnect",
+        "message": "Shot not started — connect a scale, or turn off “Require scale to start”"
+      }
+    }
+  ]
+}

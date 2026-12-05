@@ -16,6 +16,7 @@ export {
 	applyCommonToSettings,
 	sanitizeFlat,
 	settingsPlatformExtras,
+	withLegacySmoothPressure,
 	brewCueSoundOn,
 	brewCueHapticsOn,
 	resolveTheme,

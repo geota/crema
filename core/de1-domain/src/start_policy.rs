@@ -222,6 +222,70 @@ pub fn press_prompt_json(input_json: &str) -> Result<String, String> {
 /// next to a Try again.
 pub const FLOW_NOT_ENTERED_MESSAGE: &str = "Didn’t start · press it on the machine";
 
+/// How a shell recovers from "Require scale to start" refusing a start
+/// (#637, CP5).
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScaleRecovery {
+    /// A remembered scale this shell can reconnect on its own: it kicks
+    /// that reconnect, and the user tries again in a moment.
+    ReconnectRemembered,
+    /// Nothing to reconnect: the shell offers Connect (the device chooser
+    /// or scan).
+    OfferConnect,
+}
+
+/// [`scale_required_notice`]'s input.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaleRequiredInput {
+    /// A scale is remembered and this shell can reconnect it without a
+    /// chooser (web only where `getDevices()` exists).
+    pub reconnectable: bool,
+}
+
+/// What both shells show and do when "Require scale to start" refuses a
+/// start (`StartRefusal::ScaleRequired`): one recovery and its sentence.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaleRequiredNotice {
+    pub recovery: ScaleRecovery,
+    pub message: String,
+}
+
+/// The recovery for a refused start: reconnect a remembered scale when the
+/// shell can, else offer Connect.
+#[must_use]
+pub fn scale_required_notice(input: ScaleRequiredInput) -> ScaleRequiredNotice {
+    if input.reconnectable {
+        ScaleRequiredNotice {
+            recovery: ScaleRecovery::ReconnectRemembered,
+            message:
+                "Shot not started \u{2014} reconnecting the scale\u{2026} try again in a moment"
+                    .to_owned(),
+        }
+    } else {
+        ScaleRequiredNotice {
+            recovery: ScaleRecovery::OfferConnect,
+            message: "Shot not started \u{2014} connect a scale, or turn off \u{201c}Require scale to start\u{201d}"
+                .to_owned(),
+        }
+    }
+}
+
+/// [`scale_required_notice`] over JSON: a [`ScaleRequiredInput`] in, a
+/// [`ScaleRequiredNotice`] out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn scale_required_notice_json(input_json: &str) -> Result<String, String> {
+    let input: ScaleRequiredInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&scale_required_notice(input)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

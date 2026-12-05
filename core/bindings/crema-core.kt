@@ -2263,7 +2263,11 @@ data class CommonSettings (
 	/// "Show what a press did": the pill a scale-button press drops from
 	/// the top. `None` = never set, read as on. The activity log and the
 	/// chart mark stay either way.
-	val showButtonFeedback: Boolean? = null
+	val showButtonFeedback: Boolean? = null,
+	/// "Smooth pressure curve" on the live chart (X8, #630): a trailing mean
+	/// ([`crate::chart_transform::smooth_pressure`]). `None` = never set,
+	/// read as on. Was a web platform key; web migrates its stored value.
+	val smoothPressure: Boolean? = null
 )
 
 /// What the user set: the mode plus every mode's value, so switching modes
@@ -5485,6 +5489,52 @@ data class FlowCalView (
 	val copy: FlowCalCopy? = null
 )
 
+/// Which remembered device a Forget is for.
+@Serializable
+enum class ForgetKind(val string: String) {
+	@SerialName("de1")
+	De1("de1"),
+	@SerialName("scale")
+	Scale("scale"),
+}
+
+/// [`forget_device_text`]'s input over JSON.
+@Serializable
+data class ForgetDeviceInput (
+	val kind: ForgetKind
+)
+
+/// The gate an action needs before it runs.
+@Serializable
+sealed class ConfirmLevel {
+	/// Runs at once.
+	@Serializable
+	@SerialName("none")
+	object None: ConfirmLevel()
+	/// A yes in a dialog.
+	@Serializable
+	@SerialName("ask")
+	object Ask: ConfirmLevel()
+	/// A danger dialog whose confirm stays disabled until the user types this
+	/// word.
+	@Serializable
+	@SerialName("typed")
+	data class Typed(val content: String): ConfirmLevel()
+}
+
+/// The Forget dialog both shells show (#618): one source for its words.
+/// Each shell does its own platform step (web revokes the site's Bluetooth
+/// permission, Android drops the "nearby" association) and may add a
+/// sentence saying so.
+@Serializable
+data class ForgetDeviceText (
+	val title: String,
+	val body: String,
+	val confirmLabel: String,
+	/// The gate: Forget always asks (it disconnects a live device).
+	val level: ConfirmLevel
+)
+
 /// One profile frame's configured exit, used to infer
 /// [`PhaseMarker::transition_reason`] for reconstructed markers (indexed by
 /// frame number in [`ShotQualityInput::frame_exits`]).
@@ -7779,24 +7829,6 @@ enum class Verdict(val string: String) {
 	Refused("refused"),
 }
 
-/// The gate an action needs before it runs.
-@Serializable
-sealed class ConfirmLevel {
-	/// Runs at once.
-	@Serializable
-	@SerialName("none")
-	object None: ConfirmLevel()
-	/// A yes in a dialog.
-	@Serializable
-	@SerialName("ask")
-	object Ask: ConfirmLevel()
-	/// A danger dialog whose confirm stays disabled until the user types this
-	/// word.
-	@Serializable
-	@SerialName("typed")
-	data class Typed(val content: String): ConfirmLevel()
-}
-
 /// One row store's part of a plan.
 @Serializable
 data class StorePlan (
@@ -8193,6 +8225,36 @@ data class ScaleCapabilities (
 	/// may never send one), so the shell re-reads the capabilities on
 	/// `ScaleButtonPressed`.
 	val buttons: ButtonLayout? = null
+)
+
+/// [`scale_required_notice`]'s input.
+@Serializable
+data class ScaleRequiredInput (
+	/// A scale is remembered and this shell can reconnect it without a
+	/// chooser (web only where `getDevices()` exists).
+	val reconnectable: Boolean
+)
+
+/// How a shell recovers from "Require scale to start" refusing a start
+/// (#637, CP5).
+@Serializable
+enum class ScaleRecovery(val string: String) {
+	/// A remembered scale this shell can reconnect on its own: it kicks
+	/// that reconnect, and the user tries again in a moment.
+	@SerialName("reconnectRemembered")
+	ReconnectRemembered("reconnectRemembered"),
+	/// Nothing to reconnect: the shell offers Connect (the device chooser
+	/// or scan).
+	@SerialName("offerConnect")
+	OfferConnect("offerConnect"),
+}
+
+/// What both shells show and do when "Require scale to start" refuses a
+/// start (`StartRefusal::ScaleRequired`): one recovery and its sentence.
+@Serializable
+data class ScaleRequiredNotice (
+	val recovery: ScaleRecovery,
+	val message: String
 )
 
 /// The BLE UUIDs a scale's transport layer needs.
@@ -8991,6 +9053,12 @@ data class ShotSummary (
 	val peakTemp: Float,
 	/// The row chart, as described in the module docs; `None` with no series.
 	val spark: String? = null
+)
+
+/// [`smooth_pressure`]'s input over JSON.
+@Serializable
+data class SmoothPressureInput (
+	val values: List<Double?>
 )
 
 /// One pill in a sort control.
