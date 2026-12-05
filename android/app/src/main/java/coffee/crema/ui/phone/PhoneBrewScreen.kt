@@ -1,5 +1,6 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.ui.groupHeadOnly
 import coffee.crema.ui.startPrompts
 import coffee.crema.ui.components.EmptyBagBanner
 import coffee.crema.ui.LiveReadouts
@@ -137,7 +138,7 @@ fun PhoneBrewScreen(
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
     // #653: the group-head prompts, where the app may not start.
-    val prompts = androidx.compose.runtime.remember(ui.startPolicy, ui.proxyRole, ui.groupHeadArmed, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
+    val prompts = androidx.compose.runtime.remember(ui.groupHeadOnly, ui.startPolicy, ui.groupHeadArmed, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.manualRecipe()
 

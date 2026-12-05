@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.ui.groupHeadOnly
 import coffee.crema.ui.startPrompts
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.LiveReadouts
@@ -524,7 +525,7 @@ fun BrewScreen(
                 }
             }
             // #808: Ready on a group-head machine, and the prompt for a lit button.
-            val prompts = remember(ui.startPolicy, ui.proxyRole, ui.groupHeadArmed, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
+            val prompts = remember(ui.groupHeadOnly, ui.startPolicy, ui.groupHeadArmed, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
             LiveReadouts(vm.live) { live ->
                 BrewFoot(
                     // #671: "Heating · ~3 min" while the DE1 heats after a wake.
