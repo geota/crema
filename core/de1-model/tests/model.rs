@@ -628,14 +628,30 @@ impl Disturbance {
     /// [`Self::kind`] on a scale at `pace`: a load left on inside the pace's
     /// step band (3 g + 12 g/s × the time between readings, and 0.5 g for
     /// jitter) is §3.5's limit, which reads it as coffee (#770).
-    fn kind_at(&self, pace: ScalePace) -> &'static str {
+    /// Its shape's kind on `pace`, for a shot whose window opened at
+    /// `from_ms` (`None` where the run isn't known).
+    fn kind_at(&self, pace: ScalePace, from_ms: Option<u64>) -> &'static str {
         #[allow(clippy::cast_precision_loss)]
         let band_g = 3.0 + 12.0 * pace.every_ms as f32 / 1000.0 + 0.5;
-        // A load stays on, so at burst pace the step it makes is judged over
-        // the burst's 500 ms gap. A touch's band stays the pace's own: its
-        // burst cases are the lost-reports row's.
-        #[allow(clippy::cast_precision_loss)]
-        let load_band_g = 3.0 + 12.0 * pace.every_ms.max(pace.burst_ms) as f32 / 1000.0 + 0.5;
+        // At burst pace a load is judged across the gap between bursts only
+        // when its first loaded weighing opens a burst, the readings before
+        // it all delivered in the last one: its band is then the burst's.
+        // Landing mid-burst, its step is 1 ms from an empty reading, and the
+        // pace's own band holds (audit-model-realism, #789).
+        let load_band_g = match (self, from_ms) {
+            (Self::LoadLeftOn { at_ms, .. }, Some(from)) if pace.burst_ms > 0 => {
+                let every = pace.every_ms.max(1);
+                let weighed = (from + at_ms) / every * every + every;
+                if (weighed - every).is_multiple_of(pace.burst_ms) {
+                    #[allow(clippy::cast_precision_loss)]
+                    let gap_g = 3.0 + 12.0 * pace.burst_ms as f32 / 1000.0 + 0.5;
+                    gap_g
+                } else {
+                    band_g
+                }
+            }
+            _ => band_g,
+        };
         match self {
             Self::LoadLeftOn { grams, .. } if *grams <= load_band_g => "load left on (in-band)",
             Self::Touch { grams, .. } if *grams <= band_g => "touch mid-pour (in-band)",
@@ -1187,9 +1203,12 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
                 });
                 if !rest.contains(&v.invariant) {
                     let kind = if j == k {
-                        d.kind_at(case.pace).to_string()
+                        d.kind_at(case.pace, Some(windows[j].from_ms)).to_string()
                     } else {
-                        format!("{}, a shot before", d.kind_at(case.pace))
+                        format!(
+                            "{}, a shot before",
+                            d.kind_at(case.pace, Some(windows[j].from_ms))
+                        )
                     };
                     return Blame {
                         violation: v.clone(),
@@ -1218,12 +1237,15 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
                 return clean;
             }
             let kind = match case.shots[k].1.disturbance {
-                Some(d) => d.kind_at(case.pace).to_string(),
+                Some(d) => d.kind_at(case.pace, Some(windows[k].from_ms)).to_string(),
                 None => (0..k)
                     .rev()
-                    .find_map(|j| case.shots[j].1.disturbance)
-                    .map_or(String::new(), |d| {
-                        format!("{}, a shot before", d.kind_at(case.pace))
+                    .find_map(|j| case.shots[j].1.disturbance.map(|d| (j, d)))
+                    .map_or(String::new(), |(j, d)| {
+                        format!(
+                            "{}, a shot before",
+                            d.kind_at(case.pace, Some(windows[j].from_ms))
+                        )
                     }),
             };
             Blame {
@@ -1347,7 +1369,9 @@ const KNOWN_FAILURES: &[Known] = &[
     // and a 14 g load at 6 s at 21.0 (review-stop2, after #780).
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
-    // doesn't take over (`a_2_hz_scale_lost_for_good_is_the_known_i22_limit`).
+    // doesn't take over (`a_2_hz_scale_lost_for_good_is_the_known_i22_limit`,
+    // with puck retention off as when it was found; with a puck the generator
+    // draws today, that case no longer shows).
     known(Invariant::I22, "slow tare @ any", 0),
     known(Invariant::I22, "stall for good @ 2 Hz", 0),
 ];
@@ -1552,10 +1576,12 @@ fn report_realistic_failures() {
     let mut trees: Vec<_> = sample_real_trees(count).into_iter().map(Some).collect();
     for (i, tree) in trees.iter().enumerate() {
         let case = tree.as_ref().expect("a tree").current();
-        for (_, shot) in &case.shots {
+        let (_, windows) = run_realistic(&case);
+        for (j, (_, shot)) in case.shots.iter().enumerate() {
             let shape = format!(
                 "{} @ {}",
-                shot.disturbance.map_or("clean", |d| d.kind_at(case.pace)),
+                shot.disturbance
+                    .map_or("clean", |d| d.kind_at(case.pace, Some(windows[j].from_ms))),
                 pace_name(case.pace)
             );
             *shots.entry(shape).or_default() += 1;
@@ -4685,14 +4711,17 @@ fn realistic_case_with_dose() -> impl Strategy<Value = RealCase> {
         })
 }
 
-/// §3.5's in-band limit at burst pace: readings 500 ms apart give the step
-/// band 2 Hz's 9.5 g, and an 8 g load left on mid-pour reads as coffee,
-/// stopping at a true 26.9 g of 36. The known list excuses it as "load left
-/// on (in-band)", and only that: a heavier load is caught (shrunk by hand
-/// from the committed sample's 7,299th case).
+/// §3.5's in-band limit at burst pace. A load whose first loaded weighing
+/// opens a burst is judged across the 500 ms between bursts, where the step
+/// band is 2 Hz's 9.5 g: an 8 g load there reads as coffee, stopping at a
+/// true 26.9 g of 36 (shrunk by hand from the committed sample's 7,299th
+/// case). Landing mid-burst, its step is 1 ms from an empty reading, and the
+/// core catches it. The known list excuses only the first, as "load left on
+/// (in-band)": swept over the burst cycle, each landing is either that or
+/// caught, and a 10 g load is caught anywhere.
 #[test]
 fn a_load_in_the_burst_band_is_the_known_limit() {
-    let case = |grams: f32| RealCase {
+    let case = |at_ms: u64, grams: f32| RealCase {
         setup: Case {
             params: De1Params::default(),
             headspace_ml: 0.0,
@@ -4718,23 +4747,24 @@ fn a_load_in_the_burst_band_is_the_known_limit() {
             vec![Op::Advance { ms: 28_300 }],
             RealShot {
                 start: Op::GroupHead(MachineState::Espresso),
-                disturbance: Some(Disturbance::LoadLeftOn {
-                    at_ms: 7_200,
-                    grams,
-                }),
+                disturbance: Some(Disturbance::LoadLeftOn { at_ms, grams }),
                 during: vec![],
             },
         )],
     };
-    let in_band = case(8.0);
-    let blames = blamed(&in_band);
-    assert_eq!(blames.len(), 1, "the limit still shows");
-    assert_eq!(blames[0].shape, "load left on (in-band) @ burst");
-    assert!(known_failure(&blames[0], &in_band).is_some());
-    assert!(
-        blamed(&case(10.0)).is_empty(),
-        "a load over the band is caught"
-    );
+    let mut excused = 0;
+    for at_ms in (7_200..=7_700).step_by(100) {
+        let in_band = case(at_ms, 8.0);
+        let blames = blamed(&in_band);
+        for blame in &blames {
+            assert_eq!(blame.shape, "load left on (in-band) @ burst", "at {at_ms}");
+            assert!(known_failure(blame, &in_band).is_some(), "at {at_ms}");
+        }
+        excused += usize::from(!blames.is_empty());
+        assert!(blamed(&case(at_ms, 10.0)).is_empty(), "10 g at {at_ms}");
+    }
+    assert_eq!(excused, 2, "the two landings that open a burst");
+    assert!(blamed(&case(7_400, 8.0)).is_empty(), "mid-burst is caught");
 }
 
 /// I22's known 2 Hz limit: a 2 Hz scale lost for good after the gate, where
@@ -4809,6 +4839,22 @@ fn a_2_hz_scale_lost_for_good_is_the_known_i22_limit() {
     for blame in &blames {
         assert_eq!(blame.shape, "stall for good @ 2 Hz");
         assert!(known_failure(blame, &case).is_some(), "{}", blame.violation);
+    }
+    // With a puck the generator draws today (18 g, a 6 g base) it doesn't
+    // show. Should it show again, it's the same limit.
+    let today = RealCase {
+        retention_g: 6.0,
+        dose_g: 18.0,
+        ..case
+    };
+    let blames = blamed(&today);
+    for blame in &blames {
+        assert_eq!(blame.shape, "stall for good @ 2 Hz");
+        assert!(
+            known_failure(blame, &today).is_some(),
+            "{}",
+            blame.violation
+        );
     }
 }
 
