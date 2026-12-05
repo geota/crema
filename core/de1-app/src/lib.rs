@@ -731,18 +731,16 @@ pub struct CremaCore {
     /// The scale timer the last reading showed, ms — the start check's
     /// baseline.
     last_device_timer_ms: Option<u32>,
-    /// The last reading the tare's wait held back, raw, and when. A wait that
-    /// times out with a load on judges its reading against it, less the
-    /// load, so the load is a step for the disturbance check (REVIEW-451 S1).
-    tare_held: Option<(f32, Duration)>,
-    /// The load the held readings show landing during the tare's wait, g:
-    /// rises past the band less falls past it, never under 0, and the time
-    /// between the readings of the last rise.
-    tare_load: Option<(f32, Duration)>,
-    /// The held readings fell past the band during the tare's wait to a
-    /// level over the landing's 0.3 g: the tare may have landed between
-    /// readings with something on the cup since (model seed bc333960).
-    tare_fell: bool,
+    /// The shot-start tare's wait timed out without a reading showing it
+    /// land: weight is refused as `ScaleNotTared` until one does.
+    tare_unlanded: bool,
+    /// The water dispensed when the tare went out or at the last reading
+    /// since, ml: what the pour could have put in the cup between the tare
+    /// landing and the reading that shows it.
+    tare_ref_ml: f32,
+    /// The last reading the tare's wait, or the refusal after it, saw, raw:
+    /// a late landing falls from it.
+    tare_last_g: Option<f32>,
     /// The water dispensed at the last reading the spike gate passed, ml:
     /// how far a pour could have moved the cup since.
     accepted_dispensed_ml: Option<f32>,
@@ -804,6 +802,9 @@ pub struct CremaCore {
     /// shots and for a shot with no dose. Shown and recorded only while no
     /// scale speaks for the cup, always marked as an estimate.
     flow_weight: Option<FlowWeightEstimator>,
+    /// This shot's blind bound, grams (#753): the most water the machine
+    /// keeps out of the cup, from its weighed shots, when they can say.
+    blind_bound: Option<de1_domain::retention_fit::BlindBound>,
     /// The weighed shots behind the learned retention the running shot's
     /// estimate took (#675), `None` with the default.
     flow_weight_model_shots: Option<u32>,
@@ -1261,9 +1262,6 @@ enum SettleEntry {
     /// A heavy reading right after first flow ([`CremaCore::untared_guard`]'s
     /// trip): the reading is the band's first.
     UntaredTrip,
-    /// A load on the cup in the tare wait (#750): the reading opens the band
-    /// without counting in it.
-    TareWaitLoad,
     /// A step off a tared baseline (`cup_trust`'s step detector), from the
     /// net weight `from` before it: the reading is the band's first.
     Disturbance {
@@ -1277,7 +1275,6 @@ impl UntaredSettle {
     fn start(entry: SettleEntry, raw_g: f32, now: Duration) -> Self {
         let (band_count, disturbed_from) = match entry {
             SettleEntry::UntaredTrip => (1, None),
-            SettleEntry::TareWaitLoad => (0, None),
             SettleEntry::Disturbance { from } => (1, Some(from)),
         };
         Self {
@@ -1455,9 +1452,9 @@ impl CremaCore {
             tare_watch: None,
             timer_check: None,
             last_device_timer_ms: None,
-            tare_held: None,
-            tare_load: None,
-            tare_fell: false,
+            tare_unlanded: false,
+            tare_ref_ml: 0.0,
+            tare_last_g: None,
             accepted_dispensed_ml: None,
             stop_on_weight: true,
             outage_check: None,
@@ -1471,6 +1468,7 @@ impl CremaCore {
             volume_stop_with_scale: false,
             flow_estimate_stop: false,
             flow_weight: None,
+            blind_bound: None,
             flow_weight_model_shots: None,
             flow_leg_latched: false,
             max_shot_duration: None,
@@ -1942,6 +1940,7 @@ impl CremaCore {
             limit_from_ml: self.limit_from_ml,
             flow_estimate: self.flow_estimate_stop && self.flow_estimate_producible(),
             flow_estimate_latched: self.flow_leg_latched,
+            blind_bound: self.blind_bound,
         };
         let refused = self
             .session
@@ -3221,21 +3220,23 @@ impl CremaCore {
     /// Append a tare-scale [`Command`] to `out`, if a scale is connected and
     /// supports tare. Shared by [`tare_scale`](Self::tare_scale) and the
     /// automatic tare at shot start.
-    fn push_tare_command(&mut self, out: &mut CoreOutput) {
+    fn push_tare_command(&mut self, out: &mut CoreOutput) -> bool {
         // Any tare moves the zero — a captured pre-shot offset no longer applies.
         self.pre_shot_zero_offset_g = 0.0;
         // And supersedes a manual tare's watch.
         self.tare_watch = None;
-        if let Some(scale) = &mut self.scale.codec {
-            // A Decent Scale that may drop commands gets the frame twice
-            // (scales appendix F-03); its counter is carried across reconnects.
-            for data in scale.tare_writes() {
-                out.commands.push(Command::WriteScale { data });
-            }
-            if let Some(counter) = scale.decent_tare_counter() {
-                self.scale.decent_tare_counter = counter;
-            }
+        let Some(scale) = &mut self.scale.codec else {
+            return false;
+        };
+        // A Decent Scale that may drop commands gets the frame twice (scales
+        // appendix F-03); its counter is carried across reconnects.
+        for data in scale.tare_writes() {
+            out.commands.push(Command::WriteScale { data });
         }
+        if let Some(counter) = scale.decent_tare_counter() {
+            self.scale.decent_tare_counter = counter;
+        }
+        true
     }
 
     /// Append the connected scale's fallback tare to `out`, for a tare that
@@ -4883,9 +4884,21 @@ impl CremaCore {
         let estimate_for_stop = self.flow_estimate_for_stop_g();
         self.poll_scale_watch(now, out);
         self.refresh_auto_stop_targets();
+        // A blind espresso's water leg (#753): the water that reached the
+        // puck, as the estimate counts it, against `target + bound`.
+        let blind_water = self.resolved_legs().blind_water.zip(
+            self.flow_weight
+                .map(|e| e.poured_ml() * de1_domain::flow_calibration::CUP_DENSITY),
+        );
         let reason = self.auto_stop.as_mut().and_then(|f| {
             f.stop.on_sample(&sample, now, pour_ml).or_else(|| {
-                estimate_for_stop.and_then(|g| f.stop.on_flow_estimate(g, sample.group_flow, now))
+                estimate_for_stop
+                    .and_then(|g| f.stop.on_flow_estimate(g, sample.group_flow, now))
+                    .or_else(|| {
+                        blind_water
+                            .filter(|_| f.legs == StopLegs::Espresso)
+                            .and_then(|(leg, water)| f.stop.on_blind_water(water, leg, now))
+                    })
             })
         });
         // Once the leg has stood in, it stays for the shot while a scale that
@@ -5103,12 +5116,16 @@ impl CremaCore {
         // until the hardware tare physically lands; recording that would
         // persist a weight spike at the very start of the shot. Hold the
         // reported weight at zero until a near-zero reading confirms the tare
-        // settled, with a timeout fallback so weight is never lost if the tare
-        // fails or the scale is noisy. Mirrors de1app's `on_tare_seen`, which
-        // zeroes its weight shift-registers when a sub-0.04 g reading arrives
-        // within 1 s of the tare request (`device_scale.tcl`).
+        // settled. Mirrors de1app's `on_tare_seen`, which zeroes its weight
+        // shift-registers when a sub-0.04 g reading arrives within 1 s of the
+        // tare request (`device_scale.tcl`).
         if let Some(tare_sent) = self.tare_gate {
-            let landed = reading.weight_g.abs() <= TARE_SETTLE_G;
+            // A tare that lands reading a little over 0.3 g still zeroed a
+            // load the step detector latched in preheat: nearer 0 than the
+            // offset, the scale zeroed it (REVIEW-404 M1).
+            let zeroed = self.saw_zero_offset_g != 0.0
+                && reading.weight_g.abs() < (reading.weight_g - self.saw_zero_offset_g).abs();
+            let landed = self.shows_tare_landed(reading.weight_g, false) || zeroed;
             let mut timed_out = now.saturating_sub(tare_sent) >= TARE_SETTLE_TIMEOUT;
             // A tare that didn't land gets the scale's fallback once, and the
             // wait one more window (#654): a Bookoo Mini in Auto *done*
@@ -5118,131 +5135,43 @@ impl CremaCore {
                 self.tare_gate = Some(now);
                 timed_out = false;
             }
-            // The disturbance band from the last reading held, while a session
-            // weighs: what a step to this reading may be before it's a load.
-            let edge = self.tare_held.and_then(|(_, at)| {
-                self.weighing_mode().is_some().then(|| {
-                    de1_domain::weight_gate::DISTURB_STEP_G
-                        + de1_domain::weight_gate::DISTURB_RATE_G_S
-                            * now.saturating_sub(at).as_secs_f32()
-                })
-            });
-            if landed || timed_out {
-                // Tare landed (or we gave up): start the post-tare series clean
-                // and let this reading flow through normally below.
-                // Only an OBSERVED landing qualifies the pre-shot zero capture.
+            if landed {
                 self.tare_gate = None;
-                self.tare_observed = landed;
+                self.tare_landed(now);
+            } else if timed_out {
+                self.tare_gate = None;
+                self.tare_observed = false;
                 if self.tare_fallback_sent {
                     self.tare_fallback_wait_ended = Some(now);
                 }
-                // A tare that landed zeroed whatever the step detector saw
-                // set down in preheat, so a virtual zero it latched would
-                // count the load twice. One that never landed leaves the
-                // detector's zero, and a settle in flight, standing (#389).
-                // A tare that lands reading a little over 0.3 g times out
-                // the wait instead, with the drop of the load inside it, so
-                // the reading decides: nearer 0 than the offset, the scale
-                // zeroed the load (REVIEW-404 M1).
-                let zeroed = self.saw_zero_offset_g != 0.0
-                    && reading.weight_g.abs() < (reading.weight_g - self.saw_zero_offset_g).abs();
-                if landed || zeroed {
-                    self.saw_zero_offset_g = 0.0;
-                }
-                // A tare that landed zeroed whatever a settle in flight was
-                // weighing too: settled later, it would move the zero by a step
-                // measured from before the tare (#717).
-                if landed {
-                    self.untared_settle = None;
-                }
-                // The session's zero is known.
-                if let Some(session) = self.session.as_mut() {
-                    session.tared();
-                }
-                self.flow.reset();
-                // The baseline legitimately stepped to ~0 — don't let the
-                // spike gate read the drop as a corrupt jump.
-                self.weight_gate.reset();
-                // A wait that gave up with a load still on, one that rose onto
-                // the held readings or arrives on this one, judges this
-                // reading against the last held one less that load, so the
-                // load is a step for the disturbance check, as at any rate
-                // (REVIEW-451 S1). A tare that landed zeroed any load with the
-                // cup, and a fall at the end is a landing: those reset.
-                // The comparison is as old as the rise was, so the band is the
-                // rise's, however long the wait held readings since.
-                let held = self.tare_held.take();
-                let seed = match (held, self.tare_load.take(), edge) {
-                    (Some((g, _)), Some((load, rise_dt)), _) => {
-                        Some((g - load, now.saturating_sub(rise_dt)))
-                    }
-                    (Some((g, at)), None, Some(edge)) if reading.weight_g - g > edge => {
-                        Some((g, at))
-                    }
-                    _ => None,
-                };
-                if let Some((g, at)) = seed.filter(|_| !landed) {
-                    let net = g - self.pre_shot_zero_offset_g - self.saw_zero_offset_g;
-                    let _ = self.weight_gate.check_at_rate(net, at, true, None);
-                }
-                // A wait that gave up after its readings fell past the band,
-                // the one that ends it included, but not to the landing's
-                // 0.3 g, onto more than the water dispensed could put in the
-                // cup: the tare may have landed between readings with
-                // something set on the cup since, so the zero isn't known. The
-                // untared settle decides, as for an untared cup: at rest it's
-                // a virtual zero, still moving the weight stop is off (model
-                // seed bc333960: on a flapping link, a 12 g load set down
-                // while the tare landed unseen read as coffee). Coffee already
-                // landing when the tare does stays inside that bound.
-                let raw_g = reading.weight_g - self.pre_shot_zero_offset_g;
-                let fell = std::mem::take(&mut self.tare_fell)
-                    || held
-                        .zip(edge)
-                        .is_some_and(|((g, _), edge)| reading.weight_g - g < -edge);
-                let pour_bound_g = cup_trust::RETURN_POUR_FACTOR
-                    * self.volume_integrator.dispensed_ml()
-                    + cup_trust::RETURN_ABOVE_G;
-                if !landed
-                    && fell
-                    && raw_g > pour_bound_g.max(TARE_SETTLE_G)
-                    && self.saw_zero_offset_g == 0.0
-                    && self.untared_settle.is_none()
-                    && self.weight_intent().is_some()
+                // A session's first tare not seen landing leaves its zero
+                // unknown: what the scale reads may be a cup or a load it
+                // never zeroed, which the weight stop would count as coffee
+                // (a lost tare stopped a shot at a true 10 g of 36). Weight
+                // is refused until a reading shows the tare land, however
+                // late; one that never lands leaves the shot to its volume or
+                // backstop, late, never early. Decenza holds stop-on-weight
+                // until a confirmed zero (#1900) the same way. A re-tare
+                // after the zero is known (a late cup's) that doesn't land
+                // leaves that zero, and the step detector's, standing (#389).
+                if let Some(session) = self.session.as_mut()
+                    && session.baseline == Baseline::Unknown
                 {
-                    self.untared_settle =
-                        Some(UntaredSettle::start(SettleEntry::TareWaitLoad, raw_g, now));
+                    session.refuse(Blocked::ScaleNotTared);
+                    self.tare_unlanded = true;
+                    self.refresh_auto_stop_targets();
                 }
             } else {
-                // Still pre-tare — report zero so neither the live chart nor the
-                // recorded shot shows the pan/cup weight. A scale back from a
-                // gap is back now, not when the wait ends: the reading that
-                // ends it is judged as a live one, with the band on.
+                // Still pre-tare — report zero so neither the live chart nor
+                // the recorded shot shows the pan/cup weight. A scale back
+                // from a gap is back now, not when the wait ends.
                 self.scale_returning = false;
-                // A rise past the band, from a held reading not under 0, is a
-                // load on the cup: the tare landing brings the reading to
-                // about 0, so it only raises one under 0. A fall past it takes
-                // a load off. Nothing is decided until the wait ends, since a
-                // tare still in flight zeroes a load on the cup too (REVIEW-454
-                // B1).
-                if let (Some((g, at)), Some(edge)) = (self.tare_held, edge) {
-                    let step = reading.weight_g - g;
-                    let load = self.tare_load.map_or(0.0, |(load, _)| load);
-                    if g >= -TARE_SETTLE_G && step > edge {
-                        self.tare_load = Some((load + step, now.saturating_sub(at)));
-                    } else if step < -edge {
-                        self.tare_fell |= reading.weight_g > TARE_SETTLE_G;
-                        let left = load + step;
-                        self.tare_load = self
-                            .tare_load
-                            .filter(|_| left > 0.0)
-                            .map(|(_, dt)| (left, dt));
-                    }
-                }
-                self.tare_held = Some((reading.weight_g, now));
                 self.push_suppressed_reading(&reading, now, out);
                 return;
             }
+        } else if self.tare_unlanded && self.shows_tare_landed(reading.weight_g, true) {
+            // The tare landed late: the zero is known again.
+            self.tare_landed(now);
         }
         // The pre-shot zero correction (Decenza `da2e5495`): `0.0` except
         // during a shot whose post-tare zero had crept by ≤ 2 g at first flow.
@@ -5473,8 +5402,74 @@ impl CremaCore {
         self.auto_tare_window.reset();
         self.last_auto_tare = Some(now);
         self.tare_observed = false;
-        self.push_tare_command(out);
-        self.open_tare_gate(now);
+        // No scale to send it to: nothing to wait for.
+        if self.push_tare_command(out) {
+            self.open_tare_gate(now);
+        }
+    }
+
+    /// Whether a reading of `weight_g` shows a tare landed since the last
+    /// reading (or since it went out): about 0, give or take what the pour
+    /// could have put in the cup meanwhile. A scale reporting at 2 Hz on a
+    /// pour already under way reads a gram or so by its first reading after
+    /// the landing. Each reading moves the reference on, so a reading that
+    /// only creeps up with the pour never counts.
+    ///
+    /// Inside the wait, the first reading after a stall over the tare passes
+    /// with up to 1.5 × the water dispensed since the tare on it: a load set
+    /// down in the stall, or a lost tare's reading under that, is coffee.
+    /// That's #756's limit for a load inside the bound (7 g at worst), and
+    /// about 1 g at 5 Hz, 2 g at 2 Hz without a stall.
+    ///
+    /// After the wait gave up (`late`), a landing is a fall too: nearer 0
+    /// than the last reading by more than 0.3 g, from either side (a Bookoo
+    /// swinging under 0 lands from below). The allowance grows with the water
+    /// across a stall, and a return carrying the old zero's offset could
+    /// pass it with the pour on top, which only ever rises.
+    fn shows_tare_landed(&mut self, weight_g: f32, late: bool) -> bool {
+        let dispensed = self.volume_integrator.dispensed_ml();
+        let since_ml = (dispensed - std::mem::replace(&mut self.tare_ref_ml, dispensed)).max(0.0);
+        let before = self.tare_last_g.replace(weight_g);
+        weight_g.abs() <= TARE_SETTLE_G + cup_trust::RETURN_POUR_FACTOR * since_ml
+            && (!late || before.is_some_and(|g| weight_g.abs() < g.abs() - TARE_SETTLE_G))
+    }
+
+    /// The shot-start tare was seen landing at `now`: start the post-tare
+    /// series clean from this reading.
+    fn tare_landed(&mut self, now: Duration) {
+        // Weight refused while the tare went unseen comes back, its stop's
+        // estimate started again: the readings it took through the refusal
+        // (a bump on a return that wasn't the landing) aren't the cup, and
+        // the leg would fire on them at once.
+        if std::mem::take(&mut self.tare_unlanded) {
+            if let Some(session) = self.session.as_mut() {
+                session.recover(Blocked::ScaleNotTared);
+            }
+            if let Some(flow_stop) = self.auto_stop.as_mut() {
+                flow_stop.stop.restart_weight();
+            }
+            self.refresh_auto_stop_targets();
+        }
+        // Only an observed landing qualifies the pre-shot zero capture.
+        self.tare_observed = true;
+        if self.tare_fallback_sent {
+            self.tare_fallback_wait_ended = Some(now);
+        }
+        // The tare zeroed whatever the step detector saw set down in
+        // preheat, so a virtual zero it latched would count the load twice
+        // (#389), and whatever a settle in flight was weighing: settled
+        // later, it would move the zero by a step measured from before the
+        // tare (#717).
+        self.saw_zero_offset_g = 0.0;
+        self.untared_settle = None;
+        // The session's zero is known.
+        if let Some(session) = self.session.as_mut() {
+            session.tared();
+        }
+        self.flow.reset();
+        // The baseline legitimately stepped to ~0 — don't let the spike gate
+        // read the drop as a corrupt jump.
+        self.weight_gate.reset();
     }
 
     /// Open the tare-settling gate for a tare just sent at `now` (see
@@ -5482,9 +5477,8 @@ impl CremaCore {
     fn open_tare_gate(&mut self, now: Duration) {
         self.tare_gate = Some(now);
         self.tare_fallback_sent = false;
-        self.tare_held = None;
-        self.tare_load = None;
-        self.tare_fell = false;
+        self.tare_ref_ml = self.volume_integrator.dispensed_ml();
+        self.tare_last_g = None;
     }
 
     /// The untared-cup guard (Decenza `weightprocessor.cpp:242-253`, evolved
@@ -5598,6 +5592,13 @@ impl CremaCore {
         // the threshold tightens to the weight target: a first reading
         // already at/over the target cannot be trusted — a genuine pour
         // crosses it gradually.
+        let reconnected = std::mem::take(&mut self.untared_window_reopened);
+        // A scale that arrived mid-shot with no tare sent to it reads from its
+        // own zero, which this first reading's check decides on: the session's
+        // zero until then.
+        if reconnected && let Some(session) = self.session.as_mut() {
+            session.tared();
+        }
         let weight_target = self.effective_stop_targets().and_then(|t| t.weight);
         // From first flow, or from the end of a fallback tare's wait that
         // held readings past it (#654).
@@ -5610,7 +5611,6 @@ impl CremaCore {
         } else {
             weight_target.map_or(UNTARED_CUP_THRESHOLD_G, |t| t.min(UNTARED_CUP_THRESHOLD_G))
         };
-        let reconnected = std::mem::take(&mut self.untared_window_reopened);
         let window_open = in_flow_window || reconnected;
         // A scale connected mid-flow while a software zero is in force
         // (#705): that zero was judged on the old link's readings, and the new
@@ -5641,8 +5641,12 @@ impl CremaCore {
             self.refresh_auto_stop_targets();
             return Some(raw_g - self.saw_zero_offset_g);
         }
+        // Weight refused for a tare not seen landing waits for the landing,
+        // not for this guard: a cup set down late meanwhile never settles,
+        // and a shot whose tare never lands ends on its backstop.
         if self.saw_zero_offset_g == 0.0
             && !self.untared_cup_tripped
+            && !self.tare_unlanded
             && window_open
             && raw_g > threshold
             && weight_target.is_some()
@@ -6900,6 +6904,9 @@ impl CremaCore {
         self.pre_shot_zero_offset_g = 0.0;
         // The flow estimate, only for a shot no scale weighed and seen from
         // its start.
+        // The blind bound is this shot's too: a session no `Started` opens
+        // has neither, so the water leg can't count another shot's water.
+        self.blind_bound = None;
         let estimated_weight = self
             .flow_weight
             .take()
@@ -7128,6 +7135,11 @@ impl CremaCore {
                 self.flow_weight = estimates_cup_weight(self.active_beverage_type)
                     .then(|| FlowWeightEstimator::new(self.shot_dose_g(), retention))
                     .flatten();
+                // The blind water leg counts the same water as the estimate:
+                // with no estimate (no dose, not espresso), the backstop alone.
+                self.blind_bound = self
+                    .flow_weight
+                    .and_then(|_| self.blind_bound_in_use(self.shot_dose_g()));
                 self.flow_weight_model_shots = model_shots.filter(|_| self.flow_weight.is_some());
                 // Wipe the previous shot's running peaks so this one starts
                 // from a clean slate. (`Completed` already drains, but the
@@ -7173,6 +7185,7 @@ impl CremaCore {
                 self.auto_tare_window.reset();
                 self.last_auto_tare = None;
                 self.tare_observed = false;
+                self.tare_unlanded = false;
                 self.last_raw_weight = None;
                 self.pre_shot_zero_offset_g = 0.0;
                 self.sample_flow_at = None;
@@ -7401,8 +7414,11 @@ impl CremaCore {
                     // The pour's stop exists from its start (`DESIGN.md`
                     // §3.3), with its weight target and its V.
                     self.arm_hot_water_stop(now);
-                    if self.auto_tare && self.hot_water_stop_target_g().is_some() {
-                        self.push_tare_command(out);
+                    self.tare_unlanded = false;
+                    if self.auto_tare
+                        && self.hot_water_stop_target_g().is_some()
+                        && self.push_tare_command(out)
+                    {
                         self.open_tare_gate(now);
                     }
                 }
@@ -8446,24 +8462,23 @@ mod tests {
         );
     }
 
-    /// A load that lands inside the tare's wait and is still on when the wait
-    /// gives up is a step for the disturbance check, not part of the cup's
-    /// zero: the reading that ends the wait is judged against the last held
-    /// one, less the load (REVIEW-451 S1). A tare landing brings the reading
-    /// to about 0, so a rise is a load, and a fall takes it off.
+    /// A tare's wait that gives up without a reading near 0 leaves the zero
+    /// unknown: coffee already on the scale, then a hand, as before
+    /// REVIEW-451 S1. Weight is refused (`scale-not-tared`) and the readings
+    /// show again; the tare landing late, a reading near 0, brings weight
+    /// back (Decenza #1900).
     #[test]
-    fn a_load_still_on_when_the_tare_wait_gives_up_is_a_disturbance() {
+    fn a_tare_wait_that_gives_up_unseen_refuses_weight_until_it_lands() {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
+        core.set_test_profile_yield(Some(36.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 1_000); // gate opens at t=1000
-        // Coffee is already on the scale, so no reading is near 0; then a hand.
         for (g, t) in [(1.6, 1_100), (1.8, 1_200), (8.0, 1_300), (8.2, 1_400)] {
             let out = core.on_notification(Source::ScaleWeight, &bookoo_grams(g), t);
             assert_eq!(scale_reading_weight(&out), Some(0.0), "{g} g held");
         }
         assert!(core.tare_gate.is_some(), "a rise doesn't end the wait");
-        // The hand stays while the coffee rises, to the wait's timeout.
         let mut g = 8.2;
         for t in (1_500..2_500).step_by(100) {
             g += 0.2;
@@ -8472,34 +8487,12 @@ mod tests {
         let out = core.on_notification(Source::ScaleWeight, &bookoo_grams(g + 0.2), 2_500);
         assert!(core.tare_gate.is_none(), "it gave up");
         assert_ne!(scale_reading_weight(&out), Some(0.0));
-        // From the last held reading less the hand's 6.2 g.
-        let from = core.untared_settle.and_then(|s| s.disturbed_from);
-        assert!(
-            from.is_some_and(|f| (f - (g - 6.2)).abs() < 0.01),
-            "{from:?}"
-        );
-    }
-
-    /// The same hand lifted before the wait gave up: the fall takes it off,
-    /// and the reading that ends the wait is coffee.
-    #[test]
-    fn a_load_lifted_inside_the_tare_wait_is_no_disturbance() {
-        let mut core = CremaCore::new();
-        core.connect_scale("BOOKOO_SC", &[]);
-        core.on_notification(Source::De1State, &[2, 0], 0);
-        core.on_notification(Source::De1State, &[4, 5], 1_000);
-        for (g, t) in [(1.6, 1_100), (1.8, 1_200), (8.0, 1_300), (2.2, 1_400)] {
-            core.on_notification(Source::ScaleWeight, &bookoo_grams(g), t);
-        }
-        let mut g = 2.2;
-        for t in (1_500..2_500).step_by(100) {
-            g += 0.2;
-            core.on_notification(Source::ScaleWeight, &bookoo_grams(g), t);
-        }
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_grams(g + 0.2), 2_500);
-        assert!(core.tare_gate.is_none());
-        assert_ne!(scale_reading_weight(&out), Some(0.0));
-        assert!(core.untared_settle.is_none(), "no disturbance");
+        assert_eq!(core.weight_stop_blocked_by(), Some("scale-not-tared"));
+        assert!(core.untared_settle.is_none());
+        // The tare lands late: the zero is known again.
+        core.on_notification(Source::ScaleWeight, &bookoo_grams(0.0), 2_600);
+        assert_eq!(core.weight_stop_blocked_by(), None);
+        assert_eq!(core.session.map(|s| s.baseline), Some(Baseline::Tared));
     }
 
     /// REVIEW-454 B1: the first-flow tare is still in flight on an untared
@@ -8828,7 +8821,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tare_and_start_that_does_not_zero_leaves_the_weight_stop_guard_as_before() {
+    fn a_tare_and_start_that_does_not_zero_never_stops_on_the_scales_weight() {
         // A 40 g glass and a 300 g cup the tare never zeroes. What is
         // compared is what the guard and the weight stop did.
         let acted = |steps: Vec<Vec<Event>>| -> Vec<Event> {
@@ -8845,31 +8838,18 @@ mod tests {
                 })
                 .collect()
         };
-        let weight_stop = Event::StopTriggered {
-            reason: StopReason::Weight,
-        };
-        // With 01 alone, as before: the glass is under the guard's 50 g
-        // threshold, so the weight stop runs on the un-zeroed weight; the cup
-        // is latched as a virtual zero.
-        assert_eq!(
-            acted(untared_shot_events(1, 4_000)),
-            vec![weight_stop.clone()]
-        );
-        assert_eq!(
-            acted(untared_shot_events(1, 30_000)),
-            vec![Event::SawAutoZeroed { offset_g: 300.0 }, weight_stop]
-        );
-        // In Auto the 07 and its extra wait (#654) hold the readings at zero
-        // until the pour is under way. The guard's window counts from the
-        // end of that wait, so it still sees the un-zeroed weight, now
-        // moving, and keeps the weight stop off for the shot: never a stop
-        // on the glass's or the cup's weight.
-        for cup_cg in [4_000, 30_000] {
-            let auto = acted(untared_shot_events(2, cup_cg));
-            assert!(
-                matches!(auto.as_slice(), [Event::SawSuppressedUntaredCup { .. }]),
-                "cup {cup_cg} cg: {auto:?}"
-            );
+        // With 01 alone, or in Auto with the 07 and its extra wait (#654):
+        // the tare is never seen landing, so the zero is unknown and weight
+        // is refused for the shot. Before, the glass, under the guard's
+        // 50 g threshold, read as coffee and the weight stop fired on it.
+        for mode in [1, 2] {
+            for cup_cg in [4_000, 30_000] {
+                assert_eq!(
+                    acted(untared_shot_events(mode, cup_cg)),
+                    vec![],
+                    "mode {mode}, cup {cup_cg} cg"
+                );
+            }
         }
     }
 
@@ -11015,6 +10995,8 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // A 35 g reading well past the 5 s arming delay crosses the 30 g target.
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);
         assert!(out.events.contains(&Event::StopTriggered {
@@ -11128,6 +11110,8 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // Crosses the target — the app's own SAW fires the stop.
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);
         assert!(out.events.contains(&Event::StopTriggered {
@@ -11183,6 +11167,8 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // Cross the target — the first stop command goes out and the
         // enforcer arms.
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);
@@ -11228,11 +11214,11 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
-        // The first reading that clears the tare/settle gates reports what
-        // SAW is armed with — the visibility issue #15's silent failures
-        // lacked. (Earlier readings are consumed by the auto-tare gate and
-        // never reach the reporter.)
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(2_000), 6_000);
+        // The first reading that clears the tare/settle gates, the one that
+        // shows the shot-start tare land, reports what SAW is armed with —
+        // the visibility issue #15's silent failures lacked. (Earlier readings
+        // are consumed by the auto-tare gate and never reach the reporter.)
+        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         assert!(out.events.iter().any(|e| matches!(
             e,
             Event::StopTargetsArmed {
@@ -11241,7 +11227,7 @@ mod tests {
             } if (*w - 30.0).abs() < f32::EPSILON
         )));
         // Unchanged targets don't re-announce on the next beat.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(2_100), 6_200);
+        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(10), 200);
         assert!(
             !out.events
                 .iter()
@@ -11419,6 +11405,8 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // A ~300 g cup lands after the tare and HOLDS STILL: the guard
         // watches it settle, then latches the software zero instead of
         // writing SAW off (user-confirmed virtual-zero design).
@@ -11454,6 +11442,8 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         let zeroed = |out: &CoreOutput| {
             out.events
                 .iter()
@@ -11474,6 +11464,8 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // The heavy reading keeps moving (a hand, a bump, a cup still being
         // lowered) — no stable band ever forms, so after the settle window
         // the guard gives up and suppresses SAW for the shot.
@@ -11512,14 +11504,20 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
-        // 60 g at 4 s — outside the 3 s window: a legitimately heavy pour,
-        // not an untared cup.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(6_000), 4_000);
-        assert!(
-            !out.events
-                .iter()
-                .any(|e| matches!(e, Event::SawSuppressedUntaredCup { .. }))
-        );
+        // The shot-start tare lands, and a heavy pour climbs at 15 g/s to
+        // 60 g at 4 s — outside the 3 s window: not an untared cup.
+        for t in (100..=4_000u32).step_by(100) {
+            let out = core.on_notification(
+                Source::ScaleWeight,
+                &bookoo_packet((t - 100) * 6_000 / 3_900),
+                u64::from(t),
+            );
+            assert!(
+                !out.events
+                    .iter()
+                    .any(|e| matches!(e, Event::SawSuppressedUntaredCup { .. }))
+            );
+        }
         // SAW still works: past the arming delay the target crossing stops.
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(6_000), 6_000);
         assert!(out.events.contains(&Event::StopTriggered {
@@ -11537,6 +11535,8 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // Settle a ~300 g cup → the guard latches the virtual zero.
         for (cg, at) in [(30_000, 1_600u64), (30_030, 2_000), (29_990, 2_400)] {
             core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
@@ -11574,6 +11574,8 @@ mod tests {
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         for (cg, at) in [(30_000, 1_600u64), (30_030, 2_000), (29_990, 2_400)] {
             core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
         }
@@ -11606,11 +11608,15 @@ mod tests {
         core.connect_scale("BOOKOO_SC", &[]);
         core.set_test_profile_yield(Some(30.0));
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         core.on_notification(Source::ScaleWeight, &bookoo_packet(6_000), 2_000);
         // Shot ends…
         core.on_notification(Source::De1State, &[2, 0], 8_000);
         // …and the next shot's SAW works again.
         core.on_notification(Source::De1State, &[4, 5], 10_000);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 10100);
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 16_000);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
@@ -11629,6 +11635,8 @@ mod tests {
         core.set_test_profile_yield(Some(36.0));
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // A sane pour ramp, past the untared-cup window, under target.
         for (cg, at) in [(200u32, 1_000u64), (600, 2_000), (1_100, 3_200)] {
             core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
@@ -11741,6 +11749,8 @@ mod tests {
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         core.on_notification(Source::De1State, &[2, 0], 0);
         core.on_notification(Source::De1State, &[4, 5], 0);
+        // The shot-start tare lands.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(3_500), 6_000);
         assert!(out.events.contains(&Event::StopTriggered {
             reason: StopReason::Weight,
@@ -11928,20 +11938,11 @@ mod tests {
                 .any(|c| matches!(c, Command::WriteScale { .. })),
             "hot-water entry must tare the scale"
         );
-        // 100 g mid-pour (past the tare-settle gate): nowhere near target.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(10_000), 2_000);
-        assert!(
-            !out.events
-                .iter()
-                .any(|e| matches!(e, Event::StopTriggered { .. }))
-        );
-        // Then 10 Hz at a brisk 24.5 g/s, up to 149 g: the lag projection
-        // crosses 150 → stop, about 0.5 s × 24.5 g/s early. Live readings:
-        // 49 g in one return 2 s on is over the step band, so the weight
-        // leg's flow estimate would start again from it (#412).
+        // The tare lands, then 10 Hz at a brisk 24.5 g/s, up to 149 g: the lag
+        // projection crosses 150 → stop, about 0.5 s × 24.5 g/s early.
         let mut stop = None;
-        for t in (2_100..=4_000).step_by(100) {
-            let centigrams = 10_000 + (t - 2_000) * 49 / 20;
+        for t in (100..=7_000).step_by(100) {
+            let centigrams = (t - 100) * 49 / 20;
             let out = core.on_notification(
                 Source::ScaleWeight,
                 &bookoo_packet(centigrams),
@@ -11955,9 +11956,12 @@ mod tests {
                 break;
             }
         }
-        assert!(stop.is_some_and(|cg| cg < 14_100), "stopped at {stop:?} cg");
+        assert!(
+            stop.is_some_and(|cg| (10_000..14_100).contains(&cg)),
+            "stopped at {stop:?} cg"
+        );
         // Fired once — later readings must not re-stop.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(15_200), 4_500);
+        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(15_200), 7_500);
         assert!(
             !out.events
                 .iter()
@@ -11976,13 +11980,15 @@ mod tests {
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 0);
         set_packet(&mut core, hotwater_settings(150.0));
         let _ = core.on_notification(Source::De1State, &[6, 5], 0);
+        // The tare lands, then a 1 Hz scale on a 6 g/s pour.
+        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         let mut stop = None;
-        for k in 0..10 {
-            let centigrams = 10_000 + k * 600;
+        for k in 0..30 {
+            let centigrams = 400 + k * 600;
             let out = core.on_notification(
                 Source::ScaleWeight,
                 &bookoo_packet(centigrams),
-                2_000 + u64::from(k) * 1_000,
+                1_100 + u64::from(k) * 1_000,
             );
             if out.events.contains(&Event::StopTriggered {
                 reason: StopReason::Weight,
@@ -12007,13 +12013,26 @@ mod tests {
         core.on_notification(Source::De1ShotSettings, &echo, 500);
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 900);
         core.on_notification(Source::De1State, &[6, 5], 1_000);
-        // 155 g raw (≥ the user's 150 g target, far under 250): must stop.
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(15_500), 3_000);
-        assert!(
-            out.events.contains(&Event::StopTriggered {
+        // The tare lands, then the pour climbs at 24.5 g/s: it must stop by
+        // the user's 150 g, far under 250.
+        let mut stop = None;
+        for t in (1_100..=9_000).step_by(100) {
+            let centigrams = (t - 1_100) * 49 / 20;
+            let out = core.on_notification(
+                Source::ScaleWeight,
+                &bookoo_packet(centigrams),
+                u64::from(t),
+            );
+            if out.events.contains(&Event::StopTriggered {
                 reason: StopReason::Weight,
-            }),
-            "the pour must stop at the USER's 150 g, not the echoed 250"
+            }) {
+                stop = Some(centigrams);
+                break;
+            }
+        }
+        assert!(
+            stop.is_some_and(|cg| cg <= 15_500),
+            "the pour must stop at the USER's 150 g, not the echoed 250: {stop:?}"
         );
     }
 
