@@ -137,6 +137,7 @@ internal class RemoteConfigController(
                 steamPurge = ui.steamPurge,
                 idleSleepMin = ui.idleSleepMin,
                 grinder = grinderSnapshot(ui, grinderReading()),
+                machineSchedule = ui.machineSchedule,
             ),
         )
     }.getOrDefault("")
