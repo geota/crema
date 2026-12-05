@@ -2232,11 +2232,11 @@ impl CremaCore {
     /// A flow start (Espresso / Steam / HotWater / HotWaterRinse) goes out
     /// under every [`start_policy`](Self::start_policy), as de1app's do
     /// (#808): on a machine that starts flows only from its group head it
-    /// lights the matching button, and the shells show
-    /// [`de1_domain::press_prompt`]. On a sleeping machine it wakes it (#811).
-    /// A steam, hot water or flush that goes out but that the machine doesn't
-    /// report within [`FLOW_ENTRY_TIMEOUT`] ends in one
-    /// [`Event::FlowNotEntered`]; on a group-head machine the wait is
+    /// lights the matching button, and the machine waits for the press. On a
+    /// sleeping machine it wakes it (#811). A steam, hot water or flush that
+    /// goes out but that a known `AppStart` machine doesn't report within
+    /// [`FLOW_ENTRY_TIMEOUT`] ends in one [`Event::FlowNotEntered`]; on any
+    /// other machine it gets one quiet [`Event::StartHint`] then, and the wait is
     /// [`GROUP_HEAD_PRESS_WAIT`] and ends quietly in
     /// [`Event::GroupHeadNotPressed`].
     ///

@@ -1199,6 +1199,21 @@ fn a_requested_flow_holds_the_write_until_the_machine_returns_to_idle() {
     let at = u64::try_from(core.clock.as_millis()).unwrap();
     assert!(writes(&core.on_tick(at + 9_999)).is_empty());
     assert_eq!(writes(&core.on_tick(at + 10_000)), vec![1120]);
+    // review-739: on a machine that may be waiting for its group-head press
+    // (group-head only, or the word unread) the hold lasts the whole press
+    // wait, 60 s, so no write lands as the user presses. The same rule as the
+    // wait (`request_hold`).
+    for ghc in [Some(3), None] {
+        let mut core = auto_hub(1352, 1000);
+        core.set_ghc_info_for_test(ghc);
+        batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+        core.request_machine_state(MachineState::Steam);
+        let at = u64::try_from(core.clock.as_millis()).unwrap();
+        for t in (at + 1_000..at + 60_000).step_by(1_000) {
+            assert!(writes(&core.on_tick(t)).is_empty(), "{ghc:?} @ {}", t - at);
+        }
+        assert_eq!(writes(&core.on_tick(at + 60_000)), vec![1120], "{ghc:?}");
+    }
     // Answered at once: the write goes at the next Idle, well inside 10 s.
     let mut core = auto_hub(1352, 1000);
     core.set_ghc_info_for_test(Some(0));

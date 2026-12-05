@@ -20,19 +20,28 @@
 //!   MMR read returns — and forever if that read is ever slow or dropped";
 //!   restored on every disconnect) (#811).
 //!
-//! The policy decides what the app shows, not what it sends (#808): a user's
-//! flow tap always sends its request, as de1app's `start_espresso`,
+//! The policy changes no screen and holds back no tap (#808): a user's flow
+//! tap always sends its request, as de1app's `start_espresso`,
 //! `start_steam`, `start_water` and `start_flush` do on every machine
 //! (`de1plus/machine.tcl:800-816, 867-883, 1073-1097, 1140-1156`): the go-idle
-//! bounce, then the flow state, then the group-head message on a machine that
-//! needs it. The firmware enforces the press (UL compliance); the request
-//! lights the matching button. So under `GroupHeadOnly` the shells keep the
-//! buttons and draw [`press_prompt`] after a tap. Only what isn't a user's tap
-//! (the post-steam purge) waits for [`StartPolicy::app_may_start`].
+//! bounce, then the flow state. The firmware enforces the group-head press
+//! (UL compliance); on a machine that needs it the request lights the
+//! matching button and the machine waits for the press. The policy decides
+//! only:
+//!
+//! - what the core starts by itself (the post-steam purge, the pre-shot
+//!   flush): only a known [`StartPolicy::AppStart`]
+//!   ([`StartPolicy::core_may_start`]). Neither de1app nor Decenza starts a
+//!   flow by itself on a group-head machine;
+//! - how long a request waits for the flow to begin, holding machine writes,
+//!   and how a slow start is worded: under a known `AppStart` 5 s and
+//!   [`FLOW_NOT_ENTERED_MESSAGE`] with Try again; otherwise the walk to the
+//!   group head, with the quiet [`start_hint`] ([`StartPolicy::may_wait_for_press`]).
+//!
 //! Maintenance cycles keep their own "GHC fitted" rule
 //! ([`crate::cold_maintenance`]).
 
-use de1_protocol::state::{MachineState, SubState};
+use de1_protocol::state::MachineState;
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
@@ -43,7 +52,7 @@ pub enum StartPolicy {
     /// The app may start flows.
     AppStart,
     /// The machine starts flows only from its group head: an app request
-    /// lights the matching button, and the app shows the press prompt.
+    /// lights the matching button, and the machine waits for the press.
     GroupHeadOnly,
     /// `GhcInfo` hasn't been read yet. Behaves as `AppStart` (de1app,
     /// Decenza).
@@ -52,13 +61,22 @@ pub enum StartPolicy {
 }
 
 impl StartPolicy {
-    /// Whether a flow the app starts by itself (not a user's tap: the
-    /// post-steam purge) starts on this machine: not under
-    /// [`StartPolicy::GroupHeadOnly`], where it would light a button nobody
-    /// asked for. `Unknown` behaves as `AppStart`.
+    /// Whether the core may start a flow by itself (not a user's tap: the
+    /// post-steam purge, the pre-shot flush): only a known `AppStart`. On a
+    /// group-head machine it would light a button nobody asked for, and an
+    /// unread word may be one (#811's machine never answers the read).
     #[must_use]
-    pub const fn app_may_start(self) -> bool {
-        !matches!(self, Self::GroupHeadOnly)
+    pub const fn core_may_start(self) -> bool {
+        matches!(self, Self::AppStart)
+    }
+
+    /// Whether a flow request may be waiting for a group-head press: anything
+    /// but a known `AppStart`. The request then waits the walk to the machine
+    /// and holds machine writes meanwhile, and a slow start gets the quiet
+    /// [`start_hint`] instead of "didn't start".
+    #[must_use]
+    pub const fn may_wait_for_press(self) -> bool {
+        !matches!(self, Self::AppStart)
     }
 }
 
@@ -102,26 +120,8 @@ pub fn start_policy_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&start_policy(input.ghc_info)).map_err(|e| e.to_string())
 }
 
-/// What the app shows instead of Start on a machine that starts `state` only
-/// from its group head: the button to press, the sentence, and whether a
-/// press would work now.
-#[typeshare]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PressPrompt {
-    /// The group-head button's name, as printed on the machine: "Espresso",
-    /// "Steam", "Water" or "Flush". A shell may set it in bold.
-    pub button: String,
-    /// The whole sentence: "Press Espresso on the group head".
-    pub message: String,
-    /// A press would work now (the machine reports Idle and ready): the
-    /// prompt pulses. Otherwise it is static and shows [`Self::reason`].
-    pub live: bool,
-    /// Why a press won't work yet ("Heating", "Asleep", …), when not `live`.
-    pub reason: Option<String>,
-}
-
-/// The group-head button that starts `state`, or `None` for a state the app
-/// doesn't start (Idle, Sleep, maintenance).
+/// The group-head button that starts `state`, as printed on the machine, or
+/// `None` for a state the app doesn't start (Idle, Sleep, maintenance).
 #[must_use]
 pub const fn group_head_button(state: MachineState) -> Option<&'static str> {
     match state {
@@ -133,93 +133,48 @@ pub const fn group_head_button(state: MachineState) -> Option<&'static str> {
     }
 }
 
-/// "Press Steam on the group head" for an app-started flow, else `None`.
+/// The quiet hint a shell shows when a flow the user asked for hasn't begun
+/// after 5 s on a machine that may be waiting for its group-head press
+/// ([`StartPolicy::may_wait_for_press`]): no Try again, nothing failed. `None`
+/// under a known `AppStart` (which gets [`FLOW_NOT_ENTERED_MESSAGE`]) or for
+/// a state the app doesn't start.
 #[must_use]
-pub fn press_message(state: MachineState) -> Option<String> {
-    group_head_button(state).map(|button| format!("Press {button} on the group head"))
-}
-
-/// Why a group-head press won't start a flow now, or `None` when it will:
-/// the machine must report Idle and ready.
-#[must_use]
-pub const fn press_blocker(
-    machine_state: Option<MachineState>,
-    substate: Option<SubState>,
-) -> Option<&'static str> {
-    match (machine_state, substate) {
-        (None, _) => Some("Not connected"),
-        (Some(MachineState::Idle), Some(SubState::Ready)) => None,
-        (
-            Some(MachineState::Idle),
-            Some(SubState::Heating | SubState::FinalHeating | SubState::Stabilising),
-        ) => Some("Heating"),
-        (Some(MachineState::Idle), _) => Some("Not ready"),
-        (Some(MachineState::Sleep | MachineState::GoingToSleep), _) => Some("Asleep"),
-        (Some(MachineState::Refill), _) => Some("Refilling"),
-        (Some(_), _) => Some("Busy"),
-    }
-}
-
-/// What the app shows after a tap on `state`'s button under `policy`, with
-/// the machine as it reports now (the request went out and lit the button,
-/// #808): "Press … on the group head", live when a press would work. `None`
-/// when the machine takes the app's start (`AppStart`, or `Unknown`, which
-/// behaves as it) or `state` isn't an app-started flow. de1app shows its
-/// `ghc_message` page at the same point (`de1plus/machine.tcl:1044`).
-#[must_use]
-pub fn press_prompt(
-    state: MachineState,
-    policy: StartPolicy,
-    machine_state: Option<MachineState>,
-    substate: Option<SubState>,
-) -> Option<PressPrompt> {
+pub fn start_hint(state: MachineState, policy: StartPolicy) -> Option<String> {
     let button = group_head_button(state)?;
-    if policy != StartPolicy::GroupHeadOnly {
-        return None;
+    match policy {
+        StartPolicy::AppStart => None,
+        StartPolicy::GroupHeadOnly => Some(format!("Confirm {button} on the group head")),
+        StartPolicy::Unknown => Some(format!(
+            "Not started yet · if your DE1 has a group head controller, confirm {button} there"
+        )),
     }
-    let reason = press_blocker(machine_state, substate);
-    Some(PressPrompt {
-        button: button.to_owned(),
-        message: format!("Press {button} on the group head"),
-        live: reason.is_none(),
-        reason: reason.map(str::to_owned),
-    })
 }
 
-/// [`press_prompt`]'s input.
+/// [`start_hint`]'s input.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PressPromptInput {
-    /// The flow the app would start.
+pub struct StartHintInput {
+    /// The flow the user asked for.
     pub state: MachineState,
-    /// The start policy the shell shows (`StartPolicyChanged`).
+    /// The start policy (`StartPolicyChanged`).
     pub policy: StartPolicy,
-    /// The machine's state, `null` before it first reports.
-    pub machine_state: Option<MachineState>,
-    /// The machine's substate, `null` before it first reports.
-    pub substate: Option<SubState>,
 }
 
-/// JSON-bridged [`press_prompt`]: a [`PressPromptInput`] JSON in, a JSON
-/// [`PressPrompt`] (or `null`) out.
+/// JSON-bridged [`start_hint`]: a [`StartHintInput`] JSON in, a JSON string
+/// (or `null`) out.
 ///
 /// # Errors
 /// The JSON parse error string on a malformed `input_json`.
-pub fn press_prompt_json(input_json: &str) -> Result<String, String> {
-    let input: PressPromptInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
-    serde_json::to_string(&press_prompt(
-        input.state,
-        input.policy,
-        input.machine_state,
-        input.substate,
-    ))
-    .map_err(|e| e.to_string())
+pub fn start_hint_json(input_json: &str) -> Result<String, String> {
+    let input: StartHintInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&start_hint(input.state, input.policy)).map_err(|e| e.to_string())
 }
 
-/// What a shell shows when the app asked for steam, hot water or a flush and
-/// the machine didn't report it in time (`FLOW_ENTRY_TIMEOUT` in `de1-app`),
-/// next to a Try again.
+/// What a shell shows when the app asked for steam, hot water or a flush on a
+/// machine that takes the app's start (a known `AppStart`) and the machine
+/// didn't report it in time (`FLOW_ENTRY_TIMEOUT` in `de1-app`), next to a
+/// Try again.
 pub const FLOW_NOT_ENTERED_MESSAGE: &str = "Didn’t start · press it on the machine";
 
 /// How a shell recovers from "Require scale to start" refusing a start
@@ -313,116 +268,60 @@ mod tests {
         for (ghc, want) in cases {
             assert_eq!(start_policy(ghc), want, "{ghc:?}");
             assert_eq!(
-                start_policy(ghc).app_may_start(),
-                want != StartPolicy::GroupHeadOnly
+                start_policy(ghc).core_may_start(),
+                want == StartPolicy::AppStart
             );
         }
         // Every value below 64 outside {0, 1, 2, 4} is group-head only.
         for v in 0..64_u32 {
             let app = matches!(v, 0 | 1 | 2 | 4);
-            assert_eq!(start_policy(Some(v)).app_may_start(), app, "{v}");
+            assert_eq!(start_policy(Some(v)).core_may_start(), app, "{v}");
         }
     }
 
-    /// #811: unread behaves as AppStart (de1app, Decenza); only a read that
-    /// says the GHC is required holds back what the app starts by itself.
+    /// #811: an unread word holds back nothing a user asks for, but the core
+    /// starts nothing by itself until the read says the app may (review-739:
+    /// #811's machine may be group-head only and never answer).
     #[test]
-    fn unknown_behaves_as_app_start() {
-        assert!(StartPolicy::Unknown.app_may_start());
-        assert!(!StartPolicy::GroupHeadOnly.app_may_start());
+    fn the_core_starts_flows_only_on_a_known_app_start() {
+        assert!(StartPolicy::AppStart.core_may_start());
+        assert!(!StartPolicy::Unknown.core_may_start());
+        assert!(!StartPolicy::GroupHeadOnly.core_may_start());
+        assert!(!StartPolicy::AppStart.may_wait_for_press());
+        assert!(StartPolicy::Unknown.may_wait_for_press());
+        assert!(StartPolicy::GroupHeadOnly.may_wait_for_press());
         assert_eq!(StartPolicy::default(), StartPolicy::Unknown);
     }
 
     #[test]
-    fn press_prompts_name_the_group_head_button() {
-        let ready = |s| {
-            press_prompt(
-                s,
-                StartPolicy::GroupHeadOnly,
-                Some(MachineState::Idle),
-                Some(SubState::Ready),
-            )
-        };
+    fn the_hint_names_the_group_head_button_and_follows_the_policy() {
         for (state, button) in [
             (MachineState::Espresso, "Espresso"),
             (MachineState::Steam, "Steam"),
             (MachineState::HotWater, "Water"),
             (MachineState::HotWaterRinse, "Flush"),
         ] {
-            let message = format!("Press {button} on the group head");
+            assert_eq!(group_head_button(state), Some(button));
+            assert_eq!(start_hint(state, StartPolicy::AppStart), None);
             assert_eq!(
-                ready(state),
-                Some(PressPrompt {
-                    button: button.to_owned(),
-                    message: message.clone(),
-                    live: true,
-                    reason: None,
-                }),
+                start_hint(state, StartPolicy::GroupHeadOnly).as_deref(),
+                Some(format!("Confirm {button} on the group head").as_str())
+            );
+            assert!(
+                start_hint(state, StartPolicy::Unknown)
+                    .is_some_and(|h| h.contains(&format!("confirm {button} there"))),
                 "{state:?}"
             );
-            assert_eq!(press_message(state), Some(message));
         }
         for s in [
             MachineState::Idle,
             MachineState::Sleep,
             MachineState::Descale,
-            MachineState::Clean,
-            MachineState::SteamRinse,
         ] {
-            assert_eq!(ready(s), None, "{s:?}");
-            assert_eq!(press_message(s), None, "{s:?}");
-        }
-    }
-
-    /// The prompt pulses only when a press will work: Idle and ready.
-    /// Otherwise it says why not.
-    #[test]
-    fn the_prompt_is_live_only_when_idle_and_ready() {
-        use MachineState as M;
-        use SubState as S;
-        let cases = [
-            (Some(M::Idle), Some(S::Ready), None),
-            (Some(M::Idle), Some(S::Heating), Some("Heating")),
-            (Some(M::Idle), Some(S::FinalHeating), Some("Heating")),
-            (Some(M::Idle), Some(S::Stabilising), Some("Heating")),
-            (Some(M::Idle), Some(S::RefillStopped), Some("Not ready")),
-            (Some(M::Idle), None, Some("Not ready")),
-            (Some(M::Sleep), Some(S::Ready), Some("Asleep")),
-            (Some(M::GoingToSleep), Some(S::Ready), Some("Asleep")),
-            (Some(M::Refill), Some(S::Ready), Some("Refilling")),
-            (Some(M::Steam), Some(S::Steaming), Some("Busy")),
-            (Some(M::Espresso), Some(S::Pouring), Some("Busy")),
-            (None, None, Some("Not connected")),
-        ];
-        for (machine, sub, reason) in cases {
-            let p = press_prompt(
-                MachineState::Steam,
-                StartPolicy::GroupHeadOnly,
-                machine,
-                sub,
-            )
-            .unwrap();
-            assert_eq!(p.reason.as_deref(), reason, "{machine:?} {sub:?}");
-            assert_eq!(p.live, reason.is_none(), "{machine:?} {sub:?}");
-            assert_eq!(p.message, "Press Steam on the group head");
-        }
-    }
-
-    /// Only a group-head machine gets the prompt; AppStart and Unknown (which
-    /// behaves as it) draw none.
-    #[test]
-    fn the_prompt_follows_the_policy() {
-        let idle = (Some(MachineState::Idle), Some(SubState::Ready));
-        for state in [MachineState::Espresso, MachineState::Steam] {
-            for policy in [StartPolicy::AppStart, StartPolicy::Unknown] {
-                assert_eq!(press_prompt(state, policy, idle.0, idle.1), None);
+            for policy in [StartPolicy::GroupHeadOnly, StartPolicy::Unknown] {
+                assert_eq!(start_hint(s, policy), None, "{s:?}");
             }
-            assert!(press_prompt(state, StartPolicy::GroupHeadOnly, idle.0, idle.1).is_some());
         }
-        assert_eq!(
-            press_prompt(MachineState::Idle, StartPolicy::Unknown, idle.0, idle.1),
-            None
-        );
     }
 
     #[test]
@@ -443,19 +342,13 @@ mod tests {
         assert!(start_policy_json(r#"{"ghc":0}"#).is_err());
         assert!(start_policy_json(r#"{"ghcInfo":-1}"#).is_err());
         assert_eq!(
-            press_prompt_json(
-                r#"{"state":"HotWater","policy":"GroupHeadOnly","machineState":"Idle","substate":"Ready"}"#
-            )
-                .unwrap(),
-            r#"{"button":"Water","message":"Press Water on the group head","live":true,"reason":null}"#
+            start_hint_json(r#"{"state":"HotWater","policy":"GroupHeadOnly"}"#).unwrap(),
+            r#""Confirm Water on the group head""#
         );
         assert_eq!(
-            press_prompt_json(
-                r#"{"state":"Idle","policy":"GroupHeadOnly","machineState":null,"substate":null}"#
-            )
-            .unwrap(),
+            start_hint_json(r#"{"state":"Steam","policy":"AppStart"}"#).unwrap(),
             "null"
         );
-        assert!(press_prompt_json("{}").is_err());
+        assert!(start_hint_json("{}").is_err());
     }
 }

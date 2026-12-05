@@ -40,13 +40,15 @@
 //! as de1app's `start_*` send theirs (`de1plus/machine.tcl`): on a machine
 //! that starts flows only from its group head it lights the matching button,
 //! and the firmware waits for the press (UL compliance). Only what the core
-//! starts by itself (the post-steam purge) waits for
-//! [`StartPolicy::app_may_start`](de1_domain::StartPolicy::app_may_start). An
-//! app steam, hot water or flush that went out but that the machine didn't
+//! starts by itself (the post-steam purge, the pre-shot flush) waits for a
+//! known `AppStart`
+//! ([`StartPolicy::core_may_start`](de1_domain::StartPolicy::core_may_start)).
+//! An app steam, hot water or flush that a known `AppStart` machine didn't
 //! report within [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT) ends in
-//! [`Event::FlowNotEntered`]; on a group-head machine the wait is
-//! [`GROUP_HEAD_PRESS_WAIT`](crate::GROUP_HEAD_PRESS_WAIT) and ends quietly in
-//! [`Event::GroupHeadNotPressed`].
+//! [`Event::FlowNotEntered`]; on any other machine it gets one quiet
+//! [`Event::StartHint`] then, waits
+//! [`GROUP_HEAD_PRESS_WAIT`](crate::GROUP_HEAD_PRESS_WAIT), holding machine
+//! writes, and ends quietly in [`Event::GroupHeadNotPressed`].
 //!
 //! **Request gate** (`.scratch/machine-control/DESIGN.md` §3.7). Every
 //! machine-state write, the user's and the core's, goes through
@@ -376,8 +378,8 @@ impl CremaCore {
     ///
     /// - A mirror sends nothing, whoever asked.
     /// - A flow state the core starts by itself (the post-steam purge) only
-    ///   where the app's starts work
-    ///   ([`StartPolicy::app_may_start`](de1_domain::StartPolicy::app_may_start));
+    ///   on a known `AppStart`
+    ///   ([`StartPolicy::core_may_start`](de1_domain::StartPolicy::core_may_start));
     ///   the user's and a start's go out under every policy (#808).
     /// - Idle with a flow session open is [`Command::Stop`]; with none, a
     ///   plain write.
@@ -397,12 +399,12 @@ impl CremaCore {
         if self.read_only {
             return false;
         }
-        // What the core starts by itself waits for a machine that takes the
-        // app's starts: on a group-head machine it would light a button
-        // nobody asked for (#808).
+        // What the core starts by itself waits for a machine known to take
+        // the app's start: on a group-head machine it would light a button
+        // nobody asked for (#808), and an unread word may be one (#811).
         if is_flow_state(state)
             && initiator == Initiator::Core
-            && !self.start_policy().app_may_start()
+            && !self.start_policy().core_may_start()
         {
             return false;
         }

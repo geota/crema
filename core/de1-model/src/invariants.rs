@@ -70,14 +70,17 @@ pub enum Invariant {
     /// where the estimate should have), and so does a pour past target plus
     /// 6 g with no stop asked for.
     I22,
-    // Design I23 ("no flow write unless the start policy is `AppStart`",
-    // #653) is gone (#808): the app sends a user's flow request on every
-    // machine, as de1app's `start_espresso`, `start_steam`, `start_water` and
-    // `start_flush` do (`de1plus/machine.tcl`), and a machine that starts
-    // flows only from its group head lights the matching button and waits
-    // for the press (UL compliance, the firmware's, not the app's). The sim
-    // does the same: a requested flow on such a machine arms, and only the
-    // group-head press starts it.
+    /// No flow request (an Espresso, Steam, HotWater or HotWaterRinse
+    /// requested-state write) the core makes on its own (the post-steam
+    /// purge, the pre-shot flush) unless the start policy is known
+    /// `AppStart`. A user's own flow request goes out on every machine
+    /// (#808), as de1app's `start_espresso`, `start_steam`, `start_water` and
+    /// `start_flush` do (`de1plus/machine.tcl`): a machine that starts flows
+    /// only from its group head lights the matching button and waits for the
+    /// press (UL compliance, the firmware's), which the sim models. What the
+    /// core starts by itself would light a button nobody asked for, and an
+    /// unread `GhcInfo` may be such a machine (#811, review-739).
+    I23,
     /// No flow-multiplier (`0x80383C`) write unless the link is up, its
     /// state has been heard, that state is Idle or Sleep, and no flow (or
     /// maintenance) request the core wrote is still unanswered (#674).
@@ -124,7 +127,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -141,6 +144,7 @@ impl Invariant {
         Self::I20,
         Self::I21,
         Self::I22,
+        Self::I23,
         Self::I24,
         Self::I25,
         Self::I26,
@@ -171,6 +175,7 @@ impl Invariant {
             | Self::I20
             | Self::I21
             | Self::I22
+            | Self::I23
             | Self::I24
             | Self::I25
             | Self::I26

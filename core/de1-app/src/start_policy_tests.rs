@@ -105,6 +105,16 @@ fn not_pressed(out: &CoreOutput) -> Vec<MachineState> {
         .collect()
 }
 
+fn hints(out: &CoreOutput) -> Vec<(MachineState, String)> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::StartHint { state, message } => Some((*state, message.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 fn wakes(out: &CoreOutput) -> Vec<f64> {
     out.events
         .iter()
@@ -329,38 +339,40 @@ fn stop_and_sleep_are_never_gated() {
     }
 }
 
-/// The request gate lets the user's and a start's flow requests through on
-/// a group-head machine, and holds back only what the core starts by itself
-/// (the post-steam purge), which would light a button nobody asked for.
+/// The request gate lets the user's and a start's flow requests through
+/// under every policy, and holds back what the core starts by itself (the
+/// post-steam purge) unless the machine is known to take the app's start: on
+/// a group-head machine it would light a button nobody asked for, and an
+/// unread word may be one (review-739, #811).
 #[test]
 fn the_request_gate_holds_back_only_the_cores_own_starts() {
     for initiator in [Initiator::User, Initiator::Start, Initiator::Core] {
         for state in FLOWS {
-            let mut core = connected(Some(3));
-            let mut out = CoreOutput::default();
-            let sent = core.request_state(state, initiator, &mut out);
-            assert_eq!(
-                sent,
-                initiator != Initiator::Core,
-                "{initiator:?} {state:?}"
-            );
-            // Under AppStart, and before the read, the same call writes.
-            for ghc in [Some(0), None] {
+            for ghc in [Some(3), None] {
                 let mut core = connected(ghc);
                 let mut out = CoreOutput::default();
-                assert!(core.request_state(state, initiator, &mut out), "{state:?}");
-                assert_eq!(machine_writes(&out), vec![Some(requested_state(state))]);
+                let sent = core.request_state(state, initiator, &mut out);
+                assert_eq!(
+                    sent,
+                    initiator != Initiator::Core,
+                    "{ghc:?} {initiator:?} {state:?}"
+                );
             }
+            // Under AppStart every initiator's call writes.
+            let mut core = connected(Some(0));
+            let mut out = CoreOutput::default();
+            assert!(core.request_state(state, initiator, &mut out), "{state:?}");
+            assert_eq!(machine_writes(&out), vec![Some(requested_state(state))]);
         }
     }
 }
 
-/// The post-steam auto-purge (an app `HotWaterRinse`) is skipped on a
-/// group-head machine, where it would light Flush unasked; before the read it
-/// runs, as on an app-start machine.
+/// The post-steam auto-purge (an app `HotWaterRinse`) runs only on a machine
+/// known to take the app's start: a group-head machine, or one whose word
+/// never landed (#811's), gets none.
 #[test]
-fn the_auto_purge_skips_a_group_head_machine() {
-    for (ghc, purges) in [(Some(0), true), (Some(3), false), (None, true)] {
+fn the_auto_purge_needs_a_known_app_start() {
+    for (ghc, purges) in [(Some(0), true), (Some(3), false), (None, false)] {
         let mut core = connected(ghc);
         core.set_start_settings(false, false, true);
         let _ = report(&mut core, STEAM, 5_000);
@@ -433,26 +445,73 @@ fn steam_water_flush_time_out_when_not_entered() {
     );
 }
 
-/// On a group-head machine the request lit the button: the wait is the walk
-/// to it (60 s), and it ends quietly in `GroupHeadNotPressed`, with no
-/// `FlowNotEntered` (Espresso: `shot_start`'s own test).
+/// On a machine that may be waiting for its group-head press (a group-head
+/// machine, or one whose word never landed) the wait is the walk to it
+/// (60 s): one quiet `StartHint` at 5 s, worded by `de1_domain::start_hint`,
+/// then a quiet `GroupHeadNotPressed` at 60 s, never `FlowNotEntered` (Espresso:
+/// `shot_start`'s own test).
 #[test]
-fn a_group_head_tap_waits_for_the_press_and_ends_quietly() {
+fn a_tap_that_may_wait_for_the_press_hints_then_ends_quietly() {
     assert_eq!(GROUP_HEAD_PRESS_WAIT, Duration::from_secs(60));
-    for (state, packet) in TIMED_FLOWS {
-        let mut core = connected(Some(3));
-        let _ = core.request_machine_state(state);
-        assert!(not_entered(&core.on_tick(6_000)).is_empty(), "{state:?}");
-        assert!(not_pressed(&core.on_tick(60_999)).is_empty(), "{state:?}");
-        let end = core.on_tick(61_000);
-        assert_eq!(not_pressed(&end), vec![state], "{state:?}");
-        assert!(not_entered(&end).is_empty(), "{state:?}");
-        // Pressed at 30 s: no end at all.
-        let mut core = connected(Some(3));
-        let _ = core.request_machine_state(state);
-        let _ = report(&mut core, packet, 31_000);
-        assert!(not_pressed(&core.on_tick(61_000)).is_empty(), "{state:?}");
+    for ghc in [Some(3), None] {
+        let policy = de1_domain::start_policy(ghc);
+        for (state, packet) in TIMED_FLOWS {
+            let mut core = connected(ghc);
+            let out = core.request_machine_state(state);
+            // Unread, the GhcInfo retry's earlier wake comes first.
+            if ghc.is_some() {
+                assert!(wakes(&out).contains(&6_000.0), "{state:?}: {out:?}");
+            }
+            assert!(hints(&core.on_tick(5_999)).is_empty());
+            let hinted = core.on_tick(6_000);
+            assert_eq!(
+                hints(&hinted),
+                vec![(state, de1_domain::start_hint(state, policy).unwrap())],
+                "{ghc:?} {state:?}"
+            );
+            if ghc.is_some() {
+                assert!(wakes(&hinted).contains(&61_000.0), "{hinted:?}");
+            }
+            assert!(not_entered(&hinted).is_empty());
+            assert!(hints(&core.on_tick(7_000)).is_empty(), "once");
+            assert!(
+                not_pressed(&core.on_tick(60_999)).is_empty(),
+                "{ghc:?} {state:?}"
+            );
+            let end = core.on_tick(61_000);
+            assert_eq!(not_pressed(&end), vec![state], "{ghc:?} {state:?}");
+            assert!(not_entered(&end).is_empty() && hints(&end).is_empty());
+            assert!(machine_writes(&core.on_tick(90_000)).is_empty(), "no retry");
+            // Pressed at 30 s: no end at all.
+            let mut core = connected(ghc);
+            let _ = core.request_machine_state(state);
+            let _ = core.on_tick(6_000);
+            let _ = report(&mut core, packet, 31_000);
+            assert!(
+                not_pressed(&core.on_tick(61_000)).is_empty(),
+                "{ghc:?} {state:?}"
+            );
+            // Asleep at 20 s: the lit button went out, the wait ends silently.
+            let mut core = connected(ghc);
+            let _ = core.request_machine_state(state);
+            let _ = report(&mut core, SLEEP, 20_000);
+            let rest: Vec<_> = (21_000..=70_000)
+                .step_by(1_000)
+                .map(|t| core.on_tick(t))
+                .collect();
+            assert!(
+                rest.iter()
+                    .all(|o| not_pressed(o).is_empty() && hints(o).is_empty()),
+                "{ghc:?} {state:?}"
+            );
+        }
     }
+    // A known AppStart machine gets no hint: its "didn't start" at 5 s.
+    let mut core = connected(Some(0));
+    let _ = core.request_machine_state(MachineState::Steam);
+    let out = core.on_tick(6_000);
+    assert!(hints(&out).is_empty());
+    assert_eq!(not_entered(&out).len(), 1);
 }
 
 /// Espresso keeps its own `StartEnd::NotEntered`: no `FlowNotEntered`.

@@ -842,11 +842,22 @@ pub enum Event {
         /// The sentence to show.
         message: String,
     },
-    /// On a machine that starts flows only from its group head, the app's
-    /// steam, hot water or flush request lit the button and nobody pressed it
-    /// within [`GROUP_HEAD_PRESS_WAIT`](crate::GROUP_HEAD_PRESS_WAIT) (#808).
-    /// A shell takes its press prompt down; nothing failed, so no Try again.
-    /// Espresso reports this as
+    /// On a machine that may be waiting for its group-head press (anything
+    /// but a known `AppStart`), the user's flow request (Espresso included)
+    /// hasn't begun after [`FLOW_ENTRY_TIMEOUT`](crate::FLOW_ENTRY_TIMEOUT):
+    /// a quiet, optional hint to show once (`de1_domain::start_hint`), with no
+    /// Try again (#808, #811). The wait goes on.
+    StartHint {
+        /// The flow that was requested.
+        state: MachineState,
+        /// The sentence to show.
+        message: String,
+    },
+    /// On a machine that may be waiting for its group-head press, the user's
+    /// steam, hot water or flush request didn't begin within
+    /// [`GROUP_HEAD_PRESS_WAIT`](crate::GROUP_HEAD_PRESS_WAIT) (#808): the
+    /// wait ends quietly, and its machine-write hold with it. Nothing failed,
+    /// so nothing to show or try again. Espresso reports this as
     /// [`StartEnd::NotPressed`](crate::StartEnd::NotPressed).
     GroupHeadNotPressed {
         /// The flow that was requested.

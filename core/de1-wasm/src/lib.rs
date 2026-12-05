@@ -1070,17 +1070,16 @@ pub fn start_policy_json(input_json: &str) -> Result<String, String> {
     de1_domain::start_policy_json(input_json)
 }
 
-/// What to show instead of Start on a group-head-only machine (#653): a
-/// `PressPromptInput` JSON (`{"state": "Steam", "machineState", "substate"}`)
-/// in, a JSON `PressPrompt`
-/// (or `null` for a state the app doesn't start) out. See
-/// `de1_domain::press_prompt`.
+/// The quiet hint for a flow that hasn't begun on a machine that may be
+/// waiting for its group-head press (#808, #811): a `StartHintInput` JSON
+/// (`{"state": "Steam", "policy": "Unknown"}`) in, a JSON string (or `null`)
+/// out. See `de1_domain::start_hint`.
 ///
 /// # Errors
 /// Throws on malformed input.
-#[wasm_bindgen(js_name = pressPromptJson)]
-pub fn press_prompt_json(input_json: &str) -> Result<String, String> {
-    de1_domain::press_prompt_json(input_json)
+#[wasm_bindgen(js_name = startHintJson)]
+pub fn start_hint_json(input_json: &str) -> Result<String, String> {
+    de1_domain::start_hint_json(input_json)
 }
 
 /// The words for a time to ready (#671): a `TimeToReadyView` JSON in, a JSON

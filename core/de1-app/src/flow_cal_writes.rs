@@ -97,7 +97,8 @@ pub(crate) struct Owed {
 }
 
 /// How long a state request Crema wrote holds the writes while the machine
-/// still reports Idle or Sleep (a request it ignores lapses).
+/// still reports Idle or Sleep (a request it ignores lapses), on a machine
+/// known to take the app's start; see `CremaCore::request_hold`.
 pub(crate) const REQUEST_HOLD: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Why the machine can't be calibrated.
@@ -324,7 +325,7 @@ impl CremaCore {
                 || self.parked_upload.is_some()
                 || self.profile_sync_upload_owed(),
             starting: self.start_running() || self.maintenance.is_some(),
-            // The pump lapses a request ignored for `REQUEST_HOLD`.
+            // The pump lapses a request ignored for `request_hold`.
             requesting: self.flow_cal.requested.is_some(),
         }
     }
@@ -478,7 +479,7 @@ impl CremaCore {
         if self
             .flow_cal
             .requested
-            .is_some_and(|(_, _, at)| self.clock >= at + REQUEST_HOLD)
+            .is_some_and(|(_, _, at)| self.clock >= at + self.request_hold())
         {
             self.flow_cal.requested = None;
         }
