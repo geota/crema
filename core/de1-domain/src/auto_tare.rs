@@ -39,11 +39,6 @@ pub const AUTO_TARE_SETTLE_SAMPLES: usize = 4;
 /// counts as a still reading — Decenza `kAutoTareSettleBandG`.
 pub const AUTO_TARE_SETTLE_BAND_G: f32 = 1.0;
 
-/// A reading above this, grams, after the shot-start tare has landed means a
-/// cup was put down during preheat and needs its own tare — Decenza
-/// `AUTO_TARE_THRESHOLD` (de1app uses 0.04 g; 2 g avoids noise).
-pub const AUTO_TARE_THRESHOLD_G: f32 = 2.0;
-
 /// Minimum gap between two auto-tares, ms — Decenza `AUTO_TARE_HOLDOFF_MS`
 /// (matches de1app). It is what retries a tare whose BLE write was dropped.
 pub const AUTO_TARE_HOLDOFF_MS: u64 = 1000;

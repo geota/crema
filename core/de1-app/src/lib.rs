@@ -141,12 +141,12 @@ use de1_domain::session::SessionChange;
 use de1_domain::session::{ActiveMode, Baseline, Blocked, Observed, Session, is_pre_flow};
 use de1_domain::stop::{LegContext, ResolvedLegs, StopIntent, resolve_legs};
 use de1_domain::{
-    AUTO_TARE_HOLDOFF_MS, AUTO_TARE_THRESHOLD_G, AsRunShot, AutoStop, BeverageType, BrewRecipe,
-    BrewSessionEvent, BrewSessionMonitor, BrewSessionPhase, CompletedShot, CremaProfile,
-    CupChanges, Estimate, FlowAlgorithm, FlowEstimator, HotWaterDose, LineFreqDetector,
-    LowWaterMonitor, MAX_COUNTED_GAP_S, Profile, STOP_WEIGHT_BEFORE, SampleOverlays, ScaleRole,
-    ShotCaptureContext, ShotEvent, ShotMonitor, ShotPhase, ShotRecord, ShotSelections, SteamEvent,
-    SteamMonitor, StepWeightExit, StopCapture, StopConfig, StopReason, StopTargets, StoredShot,
+    AUTO_TARE_HOLDOFF_MS, AsRunShot, AutoStop, BeverageType, BrewRecipe, BrewSessionEvent,
+    BrewSessionMonitor, BrewSessionPhase, CompletedShot, CremaProfile, CupChanges, Estimate,
+    FlowAlgorithm, FlowEstimator, HotWaterDose, LineFreqDetector, LowWaterMonitor,
+    MAX_COUNTED_GAP_S, Profile, STOP_WEIGHT_BEFORE, SampleOverlays, ScaleRole, ShotCaptureContext,
+    ShotEvent, ShotMonitor, ShotPhase, ShotRecord, ShotSelections, SteamEvent, SteamMonitor,
+    StepWeightExit, StopCapture, StopConfig, StopReason, StopTargets, StoredShot,
     TankLevelSmoother, TareSettleWindow, VolumeIntegrator, WaterEvent, WaterMonitor,
     WeightSpikeGate, WeightUnit, WeightVerdict, clamp_refill_point_mm, counts_toward_water,
     pre_shot_zero_offset, sav_counts_volume, shot_disposition, water_tank_depth_mm,
@@ -1143,6 +1143,15 @@ pub struct CremaCore {
     /// first flow heard either: the cup may hold coffee already (#769, as
     /// de1app tares only in a pre-pour state it heard).
     pre_flow_unwatched: bool,
+    /// When a step past the preheat band last moved the scale, with
+    /// auto-tare on, until a re-tare sent after it is seen landing (X30):
+    /// what was set down or lifted is unweighed. Unresolved at first flow, or
+    /// when the re-tare's wait ends unlanded in flow, the shot is blind.
+    preheat_anomaly_at: Option<Duration>,
+    /// The scale disconnected during this shot's preheat, after its zero was
+    /// known, with auto-tare on (X30): the shot is blind at first flow, a
+    /// re-tare on the new link or not.
+    preheat_link_lost: bool,
     /// The last [`de1_domain::AUTO_TARE_SETTLE_SAMPLES`] raw pre-flow
     /// readings, for the settle test.
     auto_tare_window: TareSettleWindow,
@@ -1231,7 +1240,9 @@ pub struct CremaCore {
 /// notifications arrive.
 /// A tare counts as landed when a reading within this many grams of zero
 /// arrives (de1app uses 0.04 g; loosened for scale noise so the wait ends
-/// promptly once the tare lands).
+/// promptly once the tare lands). The same number decides that a settled
+/// preheat reading isn't at zero and gets Decenza's re-tare (X31): one
+/// meaning of "at zero" everywhere, so a landed tare never asks for another.
 const TARE_SETTLE_G: f32 = 0.3;
 /// A reading this near 0 while the scale is too slow is still the zero
 /// (#762): a scale's noise, never a load or coffee.
@@ -1590,6 +1601,8 @@ impl CremaCore {
             scale_timer_stopped_for_drop: false,
             auto_tare_pending: false,
             pre_flow_unwatched: false,
+            preheat_anomaly_at: None,
+            preheat_link_lost: false,
             auto_tare_window: TareSettleWindow::new(),
             last_auto_tare: None,
             tare_observed: false,
@@ -1759,6 +1772,16 @@ impl CremaCore {
         // back, ends the weight stop for the session (#753 step 2): a quick
         // reconnect may read from another zero (#705).
         self.blind_before_gate(Blocked::ScaleLost);
+        // In preheat, after the zero was known on this link: the new link
+        // may read from another zero, and the shot is blind at first flow
+        // (X30). With auto-tare off the settle path judges it, as before.
+        if self.auto_tare
+            && !self.read_only
+            && self.watching_preheat()
+            && self.scale.codec.is_some()
+        {
+            self.preheat_link_lost = true;
+        }
         self.scale.disconnect();
         self.scale_buttons.scale_changed();
         self.tare_watch = None;
@@ -5223,12 +5246,7 @@ impl CremaCore {
         // shift-registers when a sub-0.04 g reading arrives within 1 s of the
         // tare request (`device_scale.tcl`).
         if let Some(tare_sent) = self.tare_gate {
-            // A tare that lands reading a little over 0.3 g still zeroed a
-            // load the step detector latched in preheat: nearer 0 than the
-            // offset, the scale zeroed it (REVIEW-404 M1).
-            let zeroed = self.saw_zero_offset_g != 0.0
-                && reading.weight_g.abs() < (reading.weight_g - self.saw_zero_offset_g).abs();
-            let landed = self.shows_tare_landed(reading.weight_g, false) || zeroed;
+            let landed = self.shows_tare_landed(reading.weight_g, false);
             let mut timed_out = now.saturating_sub(tare_sent) >= TARE_SETTLE_TIMEOUT;
             // A tare that didn't land gets the scale's fallback once, and the
             // wait one more window (#654): a Bookoo Mini in Auto *done*
@@ -5247,6 +5265,7 @@ impl CremaCore {
                 self.scale_returning = false;
                 self.pre_gate_gap = false;
                 self.tare_landed(now);
+                self.blind_on_preheat_anomaly();
             } else if timed_out {
                 self.tare_gate = None;
                 self.tare_observed = false;
@@ -5261,15 +5280,21 @@ impl CremaCore {
                 // late; one that never lands leaves the shot to its volume or
                 // backstop, late, never early. Decenza holds stop-on-weight
                 // until a confirmed zero (#1900) the same way. A re-tare
-                // after the zero is known (a late cup's) that doesn't land
-                // leaves that zero, and the step detector's, standing (#389).
+                // after the zero was known (a late cup's, X30) that doesn't
+                // land leaves it unknown too: the scale may zero later, on
+                // whatever is on it then, and a slow tare that did once
+                // counted a load as coffee (the preheat grid, 3 s latency).
                 if let Some(session) = self.session.as_mut()
-                    && session.baseline == Baseline::Unknown
+                    && matches!(session.baseline, Baseline::Unknown | Baseline::Tared)
                 {
                     session.refuse(Blocked::ScaleNotTared);
                     self.tare_unlanded = true;
                     self.refresh_auto_stop_targets();
                 }
+                // A preheat re-tare not seen landing leaves what it was for
+                // unweighed: in flow the shot is blind; in preheat it waits
+                // for first flow (X30).
+                self.blind_on_preheat_anomaly();
             } else {
                 // Still pre-tare — report zero so neither the live chart nor
                 // the recorded shot shows the pan/cup weight. A scale back
@@ -5536,7 +5561,18 @@ impl CremaCore {
     ///
     ///  - the shot-start tare, while [`auto_tare_pending`](Self::auto_tare_pending);
     ///  - a re-tare when a cup is put down during preheat — a reading above
-    ///    [`AUTO_TARE_THRESHOLD_G`] after the shot-start tare landed.
+    ///    [`TARE_SETTLE_G`] after the shot-start tare landed: Decenza's rule
+    ///    (`machinestate.cpp` `onScaleWeightSample`, a settled window and the
+    ///    latest reading over its threshold, 1 s apart), at the one number
+    ///    that also says a tare landed (X31), so "not at zero" means the same
+    ///    everywhere. Decenza's 2 g "avoids noise"; crema's 0.3 g is the
+    ///    landing band's. Known limits (X31, accepted with no backoff): a
+    ///    scale whose zero rests at 0.25–0.3 g with jitter across the line
+    ///    re-tares every second through preheat (16 to 18 tares in 20 s); on
+    ///    the model's noisy scale (tares landing 0.05–0.3 g high, ±0.1 g at
+    ///    rest) about a third of shots with nothing set down send 2 to 6; and
+    ///    a slow scale reading over 0.3 g, whose tares don't land within the
+    ///    wait, re-tares every 1.6 s. Each tare zeroes what's on the scale.
     ///
     /// Returns whether a tare fired on this reading.
     fn evaluate_auto_tare(&mut self, raw_g: f32, now: Duration, out: &mut CoreOutput) -> bool {
@@ -5544,10 +5580,20 @@ impl CremaCore {
             return false;
         }
         self.auto_tare_window.push(raw_g);
+        // A preheat anomaly the scale settled back from, at zero by the same
+        // measure (X31): nothing is left to re-tare, as Decenza does nothing
+        // at or under its threshold; the zero stands, and so does weight.
+        if self.preheat_anomaly_at.is_some()
+            && self.tare_gate.is_none()
+            && raw_g.abs() <= TARE_SETTLE_G
+            && self.auto_tare_window.is_settled()
+        {
+            self.preheat_anomaly_at = None;
+        }
         let cup_placed_late = !self.auto_tare_pending
             && self.tare_gate.is_none()
             && self.last_auto_tare.is_some()
-            && raw_g > AUTO_TARE_THRESHOLD_G;
+            && raw_g > TARE_SETTLE_G;
         if !(self.auto_tare_pending || cup_placed_late) || !self.auto_tare_window.is_settled() {
             return false;
         }
@@ -5644,13 +5690,14 @@ impl CremaCore {
         if self.tare_fallback_sent {
             self.tare_fallback_wait_ended = Some(now);
         }
-        // The tare zeroed whatever the step detector saw set down in
-        // preheat, so a virtual zero it latched would count the load twice
-        // (#389), and whatever a settle in flight was weighing: settled
-        // later, it would move the zero by a step measured from before the
-        // tare (#717).
-        self.saw_zero_offset_g = 0.0;
-        self.untared_settle = None;
+        // A re-tare sent after a preheat anomaly, seen landing, zeroed what
+        // the anomaly set down (X30). One sent before it zeroed nothing of it.
+        if self
+            .preheat_anomaly_at
+            .is_some_and(|at| self.last_auto_tare.is_some_and(|sent| sent >= at))
+        {
+            self.preheat_anomaly_at = None;
+        }
         // The session's zero is known.
         if let Some(session) = self.session.as_mut() {
             session.tared();
@@ -7313,6 +7360,8 @@ impl CremaCore {
                 self.untared_settle = None;
                 self.untared_window_reopened = false;
                 self.tare_fallback_wait_ended = None;
+                self.preheat_anomaly_at = None;
+                self.preheat_link_lost = false;
                 self.gate_since = None;
                 // Re-arm the "did the app stop this shot" latch — see the
                 // field doc.

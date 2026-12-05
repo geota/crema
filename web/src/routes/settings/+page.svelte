@@ -19,7 +19,7 @@
 	 *   `lib/settings` (app-side defaults the Brew screen can read later).
 	 * - **Water & maintenance** — UI-only: filter / descale tracking needs DE1
 	 *   water counters the shell does not expose.
-	 * - **Display & units** — real: units, density, screensaver persisted; the
+	 * - **Display & units** — real: units and density persisted (no Screensaver row yet, #616); the
 	 *   theme control is fully end-to-end (sets `data-theme` on `<html>`).
 	 * - **Sharing** — Visualizer upload *preferences* are real & persisted; the
 	 *   Visualizer connection / sign-in / upload need the external service and

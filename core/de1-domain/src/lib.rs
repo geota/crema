@@ -179,7 +179,7 @@ pub use archive_plan::{
     library_archive_import_json, library_archive_plan, library_archive_plan_json,
 };
 pub use auto_tare::{
-    AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES, AUTO_TARE_THRESHOLD_G,
+    AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES,
     MAX_PRE_SHOT_ZERO_OFFSET_G, TareSettleWindow, pre_shot_zero_offset,
 };
 pub use backup_due::{

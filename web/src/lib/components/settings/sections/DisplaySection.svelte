@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
-	 * Display & units section — theme, density, screensaver and the four unit
-	 * choices.
+	 * Display & units section — theme, density, keep-screen-on and the four
+	 * unit choices.
 	 *
 	 * ## Real vs. stubbed
 	 *
@@ -9,8 +9,9 @@
 	 * `lib/settings`. The theme control is fully end-to-end: it sets
 	 * `data-theme` on `<html>` (the design ships `[data-theme="dark"]`; dark
 	 * stays the default) and persists, so a reload paints the chosen theme. The
-	 * units feed the rest of the app's value formatting; density and screensaver
-	 * are persisted app preferences.
+	 * units feed the rest of the app's value formatting; density is a persisted
+	 * app preference. There is no Screensaver row until the web saver ships
+	 * (#616); its stored key is kept.
 	 */
 	import {
 		brewCueHapticsOn,
@@ -89,19 +90,9 @@
 			/>
 		{/snippet}
 	</StRow>
-	<StRow
-		title="Screensaver"
-		sub="After 10 minutes of inactivity, show a calm pour animation."
-		notImplemented
-	>
-		{#snippet control()}
-			<StToggle
-				on={prefs.screensaver}
-				onChange={(v) => settings.set('screensaver', v)}
-				label="Screensaver"
-			/>
-		{/snippet}
-	</StRow>
+	<!-- No Screensaver row until the web saver ships (#616, D3): the old
+	     placeholder promised a 10-minute animation that nothing drew. The
+	     stored `screensaver` key stays, so backups and restores keep it. -->
 	<!-- "Keep screen on" (#615): the core's `holds_screen` reads it, the
 	     layout's effect holds the wake lock (`#lib/shell/wake-lock.js`). Same
 	     label as Android. Disabled with a note on browsers without the API

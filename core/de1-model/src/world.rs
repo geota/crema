@@ -1341,6 +1341,14 @@ impl World {
         }
     }
 
+    /// Weigh like a real scale (X31): see [`SimScale::set_noise`]. For the
+    /// scale connected now.
+    pub fn set_scale_noise(&mut self, landing_g: (f32, f32), rest_g: f32, seed: u64) {
+        if let Some(scale) = self.scale.as_mut() {
+            scale.set_noise(landing_g, rest_g, seed);
+        }
+    }
+
     /// The scale's write-to-effect tare latency, ms, for this scale and any
     /// connected later.
     pub fn set_tare_latency(&mut self, ms: u64) {
@@ -2786,7 +2794,11 @@ impl World {
             why,
             "untared-cup" | "scale-not-tared" | "scale-too-slow" | "began-unseen"
         );
-        if !kept_nothing && !matches!(why, "scale-lost" | "scale-disturbed") {
+        // Lost or disturbed before the cup had weight: the core's own Blind
+        // (the reason alone also names a scale lost after it, which the
+        // estimate finishes).
+        let blind = self.core.espresso_weight_blind();
+        if !kept_nothing && !blind && !matches!(why, "scale-lost" | "scale-disturbed") {
             return;
         }
         let armed = self.core.auto_stop_view();
@@ -2829,6 +2841,14 @@ impl World {
             self.violate(
                 Invariant::I13Late,
                 format!("weight refused ({why}) with no volume or time leg to end the shot"),
+            );
+        } else if blind && legs.volume.is_none() {
+            // A blind shot always keeps the backstop (the limit, if lower),
+            // whatever else could end it.
+            self.late_failed = true;
+            self.violate(
+                Invariant::I13Late,
+                format!("weight blind ({why}) with no volume leg to end the shot"),
             );
         }
     }
