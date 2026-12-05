@@ -3098,20 +3098,18 @@ fn paced_shot(pace: ScaleMode, target_g: f32, headspace_ml: f32, lost_at_g: Opti
     world
 }
 
-/// REVIEW-414 M1: on a slow or pulsing scale, every reading is a return. A
-/// core that restarted its own flow estimate on each one never opened the
-/// gate, so a scale lost later left the session `Blind`, and a 36 g shot ran
-/// to the 114 ml backstop (on 034f33d5). I22 judges that session: an honest
-/// scale lost for good after the gate must be stopped near target by the
-/// estimate, and with no stop at all a 60 g shot runs on to its frames' end,
-/// which I22 judges too.
+/// REVIEW-414 M1: on a pulsing scale, every on-window is a return. A core
+/// that restarted its own flow estimate on each one never opened the gate, so
+/// a scale lost later left the session `Blind`, and a 36 g shot ran to the
+/// 114 ml backstop (on 034f33d5). I22 judges that session: an honest scale
+/// lost for good after the gate must be stopped near target by the estimate,
+/// and with no stop at all a 60 g shot runs on to its frames' end, which I22
+/// judges too. The sparse paces M1 also named are refused since X13
+/// ([`a_too_slow_scale_is_refused_and_ends_late`]).
 #[test]
 fn a_slow_scale_lost_after_the_gate_stops_on_the_estimate() {
     let paces = [
         ScaleMode::Healthy,
-        ScaleMode::Sparse { every_ms: 1_000 },
-        ScaleMode::Sparse { every_ms: 1_100 },
-        ScaleMode::Sparse { every_ms: 1_500 },
         ScaleMode::Flap { period_ms: 2_000 },
         ScaleMode::Pulse {
             on_ms: 500,
@@ -3143,12 +3141,14 @@ fn a_slow_scale_lost_after_the_gate_stops_on_the_estimate() {
     }
 }
 
-/// The same paces, honest to the end: each stops within I22's 6 g.
+/// A pulsing scale, honest to the end: each stops within I22's 6 g.
 #[test]
 fn a_slow_scale_stops_near_target() {
     for pace in [
-        ScaleMode::Sparse { every_ms: 1_000 },
-        ScaleMode::Sparse { every_ms: 1_500 },
+        ScaleMode::Pulse {
+            on_ms: 200,
+            off_ms: 1_100,
+        },
         ScaleMode::Pulse {
             on_ms: 500,
             off_ms: 1_100,
@@ -3164,6 +3164,59 @@ fn a_slow_scale_stops_near_target() {
                     "{what}: {:?}",
                     world.violations
                 );
+            }
+        }
+    }
+}
+
+/// DECISIONS X13: a scale whose readings are mostly over 600 ms apart is
+/// refused for stop-on-weight once the core has judged its pace (5
+/// intervals). At 1 s and 1.1 s that is before the gate can open, so the shot
+/// never stops on weight: the volume backstop ends it, or with a 60 g target
+/// the profile's own end, late either way and never early. At 1.5 s the gate
+/// can open on the first readings, before the pace is judged; the core then
+/// keeps the trusted reading as the estimate's base (`Lost`), and the shot
+/// stops near target on the estimate. Lost for good partway changes nothing.
+/// I22 doesn't judge a refused scale ([`SimScale::too_slow`]).
+#[test]
+fn a_too_slow_scale_is_refused_and_ends_late() {
+    for every_ms in [1_000, 1_100, 1_500] {
+        let pace = ScaleMode::Sparse { every_ms };
+        for (target, lost_at) in [
+            (18.0, None),
+            (36.0, None),
+            (60.0, None),
+            (36.0, Some(25.0)),
+            (60.0, Some(40.0)),
+        ] {
+            for headspace in [0.0, 50.0] {
+                let world = paced_shot(pace, target, headspace, lost_at);
+                let what = format!("{pace:?}, {target} g, {headspace} ml, lost at {lost_at:?}");
+                assert!(
+                    world.violations.is_empty(),
+                    "{what}: {:?}",
+                    world.violations
+                );
+                assert_eq!(world.coverage.lost_judged, 0, "{what}: not judged");
+                for &(reason, poured) in &world.stops {
+                    match reason {
+                        StopReason::Volume => assert!(poured >= target, "{what}: late, {poured} g"),
+                        StopReason::EstimatedWeight => {
+                            assert_eq!(
+                                every_ms, 1_500,
+                                "{what}: only a scale trusted before its pace was judged"
+                            );
+                            assert!(
+                                (target - 2.0..=target).contains(&poured),
+                                "{what}: near target, {poured} g"
+                            );
+                        }
+                        other => panic!("{what}: {other:?} at {poured} g"),
+                    }
+                }
+                if every_ms < 1_500 {
+                    assert_eq!(world.coverage.weight_stops, 0, "{what}: never on weight");
+                }
             }
         }
     }
@@ -3502,22 +3555,21 @@ fn a_shot_whose_start_was_lost_on_a_live_link_is_its_own_session() {
 /// The generator no longer draws that shape
 /// ([`without_slow_scale_disturbances`]). This pins what each gap of 10 Hz
 /// readings before the bump does, since some of it no invariant judges
-/// (REVIEW-553 S1):
-/// - 0 ms: the CI case's 6 g returns on the band's edge, so with
-///   `BAND_AMBIGUITY_G` the oracle counts it unseen; an 8 g bump, past the
-///   band, failed I13 at a true 26.8 g. Since #748 the bump's lift, on a
-///   live reading, comes out of `last`, and both stop near target.
-/// - 100 ms to 1 s: the core's gate is still shut (on a 1.2 s scale it opens
-///   only at about 16 g, §3.5's F1), so the bump refuses weight before the
-///   gate, the session goes `Blind`, and the 114 ml backstop ends the shot at
-///   a true 63.6 g. Not early, so I13 holds; late, but I22 skips a bumped
-///   scale, so nothing else judges it.
-/// - 1.1 s and more: the gate has opened, and the estimate stops at 34.8 g.
+/// (REVIEW-553 S1). Since X13 the core refuses a 1.2 s scale for
+/// stop-on-weight, so the gate never opens on the slow pace:
+/// - 0 ms to 1.1 s: the gate is still shut when the bump lands, so the bump
+///   refuses weight before the gate, the session goes `Blind`, and the 114 ml
+///   backstop ends the shot at a true 63.6 g. Not early, so I13 holds; late,
+///   but I22 skips a bumped scale and a refused one, so nothing else judges
+///   it. (Before X13 the gate opened on the slow readings at about 16 g,
+///   §3.5's F1, and up to 1 s of 10 Hz readings stopped near target.)
+/// - 2 s: the same since REVIEW-762 MF1. The refusal holds for the session
+///   once coffee was read while the scale was slow, so the 10 Hz readings
+///   never open the gate (it used to open and stop on the estimate at 34.8 g).
 ///
 /// A core change that moves any of these shows here. The generator rule stays
-/// for now, though this shape now holds: a bump on a slow scale's own pace is
-/// still the known limit, and whether the slow pace stays in the model at all
-/// is the slow-scale audit's to decide.
+/// for now; whether the slow pace stays in the model at all is the slow-scale
+/// audit's to decide.
 #[test]
 fn a_bump_as_a_slow_scale_turns_healthy_stops_near_target() {
     let case = |gap_ms: Option<u64>, grams: f32| Case {
@@ -3563,52 +3615,33 @@ fn a_bump_as_a_slow_scale_turns_healthy_stops_near_target() {
         world.stops[0]
     };
 
-    // The CI case: on the band's edge, counted unseen. Since #748 the bump's
-    // lift, on a live reading, comes out of `last`, so the estimate stops
-    // near target, here and past the band.
-    let ci = run(&case(None, 6.0));
-    let (reason, grams) = one_stop(&ci);
-    assert_eq!(reason, StopReason::EstimatedWeight);
-    assert!((33.0..=36.0).contains(&grams), "{grams} g");
-    assert_eq!(ci.coverage.unseen_loads, 1);
-    assert!(ci.violations.is_empty(), "{:?}", ci.violations);
-    let past = run(&case(None, 8.0));
-    let (reason, grams) = one_stop(&past);
-    assert_eq!(reason, StopReason::EstimatedWeight);
-    assert!((33.0..=36.0).contains(&grams), "{grams} g");
-    assert!(past.violations.is_empty(), "{:?}", past.violations);
-
-    for gap_ms in [100, 500, 1_000] {
-        let world = run(&case(Some(gap_ms), 6.0));
-        let (reason, grams) = one_stop(&world);
+    // Refused while slow (X13), and the refusal holds once the pace is back
+    // (REVIEW-762 MF1: coffee was read while it was slow), so whatever the gap
+    // before the bump, the backstop ends the shot, late.
+    for (gap_ms, grams) in [
+        (None, 6.0),
+        (None, 8.0),
+        (Some(100), 6.0),
+        (Some(500), 6.0),
+        (Some(1_000), 6.0),
+        (Some(1_100), 6.0),
+        (Some(2_000), 6.0),
+    ] {
+        let world = run(&case(gap_ms, grams));
+        let (reason, poured) = one_stop(&world);
+        let what = format!("{gap_ms:?} ms, {grams} g");
         assert_eq!(
             reason,
             StopReason::Volume,
-            "{gap_ms} ms: the backstop, the gate still shut"
+            "{what}: the backstop, the gate still shut"
         );
-        assert!((63.0..=64.5).contains(&grams), "{gap_ms} ms: {grams} g");
+        assert!((63.0..=64.5).contains(&poured), "{what}: {poured} g");
         assert!(
             world.violations.is_empty(),
-            "{gap_ms} ms: {:?}",
+            "{what}: {:?}",
             world.violations
         );
     }
-    for gap_ms in [1_100, 2_000] {
-        let world = run(&case(Some(gap_ms), 6.0));
-        let (reason, grams) = one_stop(&world);
-        assert_eq!(
-            reason,
-            StopReason::EstimatedWeight,
-            "{gap_ms} ms: the estimate, the gate open"
-        );
-        assert!((34.0..=35.5).contains(&grams), "{gap_ms} ms: {grams} g");
-        assert!(
-            world.violations.is_empty(),
-            "{gap_ms} ms: {:?}",
-            world.violations
-        );
-    }
-
     // The generator draws the bump only once the scale has read at 10 Hz.
     let drawn = without_slow_scale_disturbances(true, case(None, 6.0).ops);
     assert!(
@@ -5226,5 +5259,80 @@ fn a_bookoo_tare_landing_from_below_brings_weight_back() {
         );
         let (reason, cup) = world.stops[0];
         assert_eq!(reason, StopReason::Weight, "{zero_ms} ms: a true {cup} g");
+    }
+}
+
+/// REVIEW-762 MF1: a scale slow from before the shot, a 10 g load set on the
+/// cup while it was slow, then the scale healthy from 12 s. While slow, the
+/// gate was shut and only the step band judged the load; once the pace
+/// recovered the session used to trust the cup with the load in it and stop
+/// at a true 25 to 30 g of 36. The too-slow refusal now holds for the
+/// session: the shot ends on the backstop, late, never early.
+#[test]
+fn a_load_while_too_slow_never_counts_once_the_scale_recovers() {
+    for (load_at_ms, healthy_at_ms) in [(6_000, 12_000), (6_000, 20_000)] {
+        for grams in [5.0, 10.0] {
+            let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+            world.apply(&Op::Scale(ScaleMode::Sparse { every_ms: 1_000 }));
+            world.apply(&Op::SetProfileTarget(Some(36.0)));
+            world.apply(&Op::GroupHead(MachineState::Espresso));
+            world.apply(&Op::Advance { ms: load_at_ms });
+            world.apply(&Op::Load { grams, ms: None });
+            world.apply(&Op::Advance {
+                ms: healthy_at_ms - load_at_ms,
+            });
+            world.apply(&Op::Scale(ScaleMode::Healthy));
+            world.apply(&Op::Advance { ms: 120_000 });
+            let what = format!("load {grams} g at {load_at_ms} ms, healthy at {healthy_at_ms} ms");
+            assert!(
+                world.violations.is_empty(),
+                "{what}: {:?}",
+                world.violations
+            );
+            for &(reason, poured) in &world.stops {
+                assert!(
+                    poured >= 36.0 - 6.0,
+                    "{what}: {reason:?} at a true {poured} g"
+                );
+            }
+        }
+    }
+}
+
+/// REVIEW-762 MF2: a 1.5 s scale from the start of the shot, and a touch
+/// held 1.5 s at 6 s, before the pace is judged (5 intervals). Without the
+/// gap rule's 3 × median interval every reading restarted the weight leg's
+/// window, so the one reading carrying the touch fired the weight stop: a
+/// true 9.6 g of 18 with 10 g, 0 g with 20 g and 50 ml headspace. With the
+/// window kept, no weight stop fires on the touch. (The 10 g case then ends
+/// on the estimate at a true 11.8 g, as on main: the touch lands in the
+/// trusted `last` before the pace is judged, §3.5's known limit.)
+#[test]
+fn a_touch_on_a_slow_scale_before_its_pace_is_judged_never_fires_the_weight_stop() {
+    for (grams, headspace) in [(10.0, 0.0), (20.0, 50.0)] {
+        let mut world = World::new(De1Params::default(), headspace, 5_000, false, false);
+        world.apply(&Op::SetProfileTarget(Some(18.0)));
+        world.apply(&Op::Scale(ScaleMode::Sparse { every_ms: 1_500 }));
+        world.apply(&Op::GroupHead(MachineState::Espresso));
+        world.apply(&Op::Advance { ms: 6_000 });
+        world.apply(&Op::Load {
+            grams,
+            ms: Some(1_500),
+        });
+        world.apply(&Op::Advance { ms: 120_000 });
+        let what = format!("touch {grams} g, {headspace} ml");
+        assert!(
+            !world
+                .stops
+                .iter()
+                .any(|&(reason, _)| reason == StopReason::Weight),
+            "{what}: {:?}",
+            world.stops
+        );
+        if headspace > 0.0 {
+            // Refused once judged, the gate never opened: the backstop.
+            assert_eq!(world.stops.len(), 1, "{what}: {:?}", world.stops);
+            assert_eq!(world.stops[0].0, StopReason::Volume, "{what}");
+        }
     }
 }

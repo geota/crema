@@ -157,7 +157,10 @@ impl ShotTrack {
 /// Why `authority` (on `link`) isn't a trusted scale, or `None` when it is
 /// (or may yet be: a tare still landing).
 fn scale_fault(authority: WeightAuthority, link: ScaleLink) -> Option<FlowCalRejection> {
-    let stale = matches!(link, ScaleLink::Stale { .. } | ScaleLink::Dead { .. });
+    let stale = matches!(
+        link,
+        ScaleLink::Stale { .. } | ScaleLink::Dead { .. } | ScaleLink::TooSlow { .. }
+    );
     match authority {
         WeightAuthority::Trusted | WeightAuthority::Pending => None,
         _ if link == ScaleLink::Absent => Some(FlowCalRejection::NoScale),
@@ -166,7 +169,9 @@ fn scale_fault(authority: WeightAuthority, link: ScaleLink) -> Option<FlowCalRej
         }
         WeightAuthority::Lost(_) | WeightAuthority::Blind => Some(FlowCalRejection::ScaleDisturbed),
         WeightAuthority::Refused(Blocked::NoScale) => Some(FlowCalRejection::NoScale),
-        WeightAuthority::Refused(Blocked::ScaleSilent) => Some(FlowCalRejection::ScaleStale),
+        WeightAuthority::Refused(Blocked::ScaleSilent | Blocked::ScaleTooSlow) => {
+            Some(FlowCalRejection::ScaleStale)
+        }
         WeightAuthority::Refused(Blocked::BeganUnseen) => Some(FlowCalRejection::NotFullyRecorded),
         WeightAuthority::Refused(_) => Some(FlowCalRejection::ScaleDisturbed),
     }

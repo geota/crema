@@ -527,6 +527,11 @@ pub enum ScaleMode {
     },
 }
 
+/// The longest typical time between a scale's readings that the core still
+/// stops on, ms: slower, it is refused for stop-on-weight (DECISIONS X13,
+/// about 2 Hz).
+pub const TOO_SLOW_MS: u64 = 600;
+
 /// A scale's own pace, apart from its mode: how often it weighs, whether its
 /// readings arrive in bursts, and how late each lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -689,13 +694,17 @@ impl SimScale {
         (self.rng >> 33) % (self.pace.jitter_ms + 1)
     }
 
-    /// Whether it reports the truth whenever it reports: healthy, flapping
-    /// or slow.
+    /// Whether it reports the truth whenever it reports, at a pace the core
+    /// stops on: healthy, flapping, or pulsing with more than one reading per
+    /// on-window. A scale [`too_slow`](Self::too_slow) reports the truth too,
+    /// but the core refuses it for stop-on-weight (DECISIONS X13), so I22
+    /// doesn't judge it.
     #[must_use]
     pub fn honest(&self) -> bool {
         self.extra.is_none()
             && !self.lose_next_tare
             && !self.tare_lost
+            && !self.too_slow()
             && matches!(
                 self.mode,
                 ScaleMode::Healthy
@@ -703,6 +712,25 @@ impl SimScale {
                     | ScaleMode::Sparse { .. }
                     | ScaleMode::Pulse { .. }
             )
+    }
+
+    /// Whether most of the time between its readings is over
+    /// [`TOO_SLOW_MS`]: one reading every so often (`Sparse`), or an on-window
+    /// holding at most one reading, so every interval spans a whole period.
+    /// With two or more readings per window, at least half the intervals are
+    /// the pace's own, and the median of a run of them is one of those
+    /// (DECISIONS X13: the core takes the lower median of its last 8).
+    #[must_use]
+    pub fn too_slow(&self) -> bool {
+        let one_per_window = |on_ms: u64, period_ms: u64| {
+            on_ms <= self.pace.every_ms.max(1) && period_ms > TOO_SLOW_MS
+        };
+        match self.mode {
+            ScaleMode::Sparse { every_ms } => every_ms > TOO_SLOW_MS,
+            ScaleMode::Pulse { on_ms, off_ms } => one_per_window(on_ms, on_ms + off_ms),
+            ScaleMode::Flap { period_ms } => one_per_window(period_ms / 2, period_ms),
+            _ => self.pace.every_ms > TOO_SLOW_MS,
+        }
     }
 
     /// Whether it has stopped sending: stalled or silent.
@@ -1422,7 +1450,9 @@ mod tests {
             .filter(|&t| scale.reading(t, 5.0).is_some())
             .collect();
         assert_eq!(sent, [1_100, 2_200, 3_300]);
-        assert!(scale.honest());
+        // Truthful, but too slow for the core to stop on (X13).
+        assert!(scale.too_slow());
+        assert!(!scale.honest());
     }
 
     #[test]
@@ -1438,6 +1468,13 @@ mod tests {
             .collect();
         assert_eq!(sent, [1_100, 1_200, 1_300, 2_500, 2_600, 2_700]);
         assert!(scale.honest());
+        // One reading per window: every interval is a whole period.
+        scale.set_mode(ScaleMode::Pulse {
+            on_ms: 100,
+            off_ms: 1_100,
+        });
+        assert!(scale.too_slow());
+        assert!(!scale.honest());
     }
 
     fn request(byte: u8) -> Write {
