@@ -4477,6 +4477,22 @@ export interface FieldHit {
 	snippet: SearchSegment[];
 }
 
+/** Which options show as pills and which go in "More…". */
+export interface FilterPills {
+	pills: string[];
+	/** The rest, in the given order; empty means no "More…" menu. */
+	more: string[];
+}
+
+/**
+ * [`filter_pills`]'s input: a filter's options in display order (most used
+ * first, as the facets give them) and the one selected, if any.
+ */
+export interface FilterPillsInput {
+	options: string[];
+	selected?: string;
+}
+
 /** One of Decent's de1app update channels. */
 export enum DecentFirmwareChannel {
 	/** `de1plus` — de1app's default (stable) channel. */
@@ -8817,6 +8833,11 @@ export enum ListKind {
 	Roasters = "roasters",
 	/** The profile library ([`crate::profile_view::profile_library_view`]). */
 	Profiles = "profiles",
+	/**
+	 * History's shot log (#641): the six keys of `de1_history::SortKey`,
+	 * in its `ALL` order, so both shells offer the same ones.
+	 */
+	Shots = "shots",
 }
 
 /** [`list_sort_keys`]'s input. */

@@ -2171,6 +2171,17 @@ pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::list_sort_keys_json(&input_json).map_err(crema_err)
 }
 
+/// A filter row's pills and its "More…" menu (X10, #643): a
+/// `FilterPillsInput` JSON in, a `FilterPills` JSON out. Mirrors the wasm
+/// `filterPillsJson`; see [`de1_domain::filter_pills`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn filter_pills_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::filter_pills_json(&input_json).map_err(crema_err)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult` JSON object.

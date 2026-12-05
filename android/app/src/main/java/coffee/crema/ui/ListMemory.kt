@@ -164,6 +164,19 @@ class ListMemory internal constructor(
         set = { v -> if (v == null) values.remove(key) else values[key] = v },
     )
 
+    /**
+     * A list view value (the selected tags, #627), kept as one string; empty
+     * is unset. A value saved under [legacyKey] (the single tag before #627)
+     * moves in once as a one-item list.
+     */
+    fun strings(key: String, legacyKey: String? = null): MutableState<List<String>> {
+        legacyKey?.let { old -> values.remove(old)?.let { v -> if (key !in values) values[key] = v } }
+        return Entry(
+            get = { values[key]?.split(LIST_SEP)?.filter { it.isNotEmpty() } ?: emptyList() },
+            set = { v -> if (v.isEmpty()) values.remove(key) else values[key] = v.joinToString(LIST_SEP) },
+        )
+    }
+
     /** A boolean view value (sort direction, a revealed section). */
     fun bool(key: String, default: Boolean): MutableState<Boolean> = Entry(
         get = { values[key]?.toBooleanStrictOrNull() ?: default },
@@ -185,6 +198,7 @@ class ListMemory internal constructor(
         private const val V = "v"
         private const val S = "s"
         private const val NO_KEY = "\u0000"
+        private const val LIST_SEP = "\u001F"
 
         /**
          * Saves the anchors, view values and plain scroll offsets (process
@@ -333,6 +347,13 @@ fun rememberListSort(key: String, keys: coffee.crema.core.SortKeyList): Pair<Mut
     }
 }
 
+/** [ListMemory.strings] as a remembered state. */
+@Composable
+fun rememberListStrings(key: String, legacyKey: String? = null): MutableState<List<String>> {
+    val memory = LocalListMemory.current
+    return remember(memory, key) { memory.strings(key, legacyKey) }
+}
+
 /** [ListMemory.bool] as a remembered state. */
 @Composable
 fun rememberListBool(key: String, default: Boolean): MutableState<Boolean> {
@@ -401,7 +422,7 @@ fun beansListKey(facets: coffee.crema.beans.BeanFacets, sort: String, desc: Bool
 fun roastersListKey(selections: coffee.crema.beans.RoasterSelections): String =
     "beans/roasters|${selections.showDuplicates}|${selections.region.orEmpty()}|${selections.sort}|${selections.descending}"
 
-/** History: per range, profile, bean, method and tag filter and sort. */
+/** History: per range, profile, bean, method and tag filters (#627: any number, order aside) and sort. */
 fun historyListKey(
     range: String,
     profile: String?,
@@ -409,8 +430,9 @@ fun historyListKey(
     method: String?,
     sort: String,
     desc: Boolean,
-    tag: String? = null,
-): String = "history|$range|${profile.orEmpty()}|${bean.orEmpty()}|${method.orEmpty()}|$sort|$desc" + (tag?.let { "|$it" } ?: "")
+    tags: List<String> = emptyList(),
+): String = "history|$range|${profile.orEmpty()}|${bean.orEmpty()}|${method.orEmpty()}|$sort|$desc" +
+    (if (tags.isEmpty()) "" else "|" + tags.sorted().joinToString(","))
 
 /** Profiles (with the guided-brew recipes below them): per status + roast facet (#124) and sort. */
 fun profilesListKey(status: String, roast: String?, sort: String, desc: Boolean, showHiddenRecipes: Boolean): String =

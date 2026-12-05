@@ -11,8 +11,16 @@ const KEYS: Record<SortField, SortKey> = {
 	completedAt: 'date',
 	rating: 'rating',
 	profileName: 'profile',
-	beanName: 'bean'
+	beanName: 'bean',
+	yield: 'yield',
+	time: 'time'
 };
+
+/** The page's sort field for a core sort key (`list_sort_keys`' shots list), or `null`. */
+export function fieldOfSortKey(key: string): SortField | null {
+	const hit = (Object.entries(KEYS) as [SortField, SortKey][]).find(([, k]) => k === key);
+	return hit ? hit[0] : null;
+}
 
 /** The page's filter state, as `HistoryListModel` takes it, with the search. */
 export interface PageFilters {

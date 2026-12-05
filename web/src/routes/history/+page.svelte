@@ -132,7 +132,10 @@
 	import { maySearch, MIN_SEARCH_CHARS } from '#lib/history-db/window.svelte.js';
 	import { DevOracle, loadReference, ORACLE_ON } from '#lib/history-db/oracle.js';
 	import { IndexList } from '#lib/history/index-list.svelte.js';
-	import { dayEdges, historyLive, historyQuery } from '#lib/history/index-query.js';
+	import { dayEdges, fieldOfSortKey, historyLive, historyQuery } from '#lib/history/index-query.js';
+	import { ListKind, sortKeys } from '#lib/bean/list-view.js';
+	import { splitFilterPills } from '#lib/history/filter-pills.js';
+	import HiddenByFiltersNote from '#lib/components/history/HiddenByFiltersNote.svelte';
 	import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 	import { COFFEE_FILTER_PREFIX as COFFEE_PREFIX } from '#lib/history/search.js';
 
@@ -718,12 +721,13 @@
 		sortField = next.field as SortField;
 		sortDir = next.field !== previousField ? (DEFAULT_DIR[sortField] ?? next.direction) : next.direction;
 	}
-	const sortOptions: { field: SortField; label: string; icon: string }[] = [
-		{ field: 'completedAt', label: 'Date', icon: 'calendar' },
-		{ field: 'rating', label: 'Rating', icon: 'star' },
-		{ field: 'profileName', label: 'Profile', icon: 'circle' },
-		{ field: 'beanName', label: 'Bean', icon: 'coffee' }
-	];
+	/** The core's six sort keys, labels and icons (#641), as Android draws them. */
+	const sortOptions: { field: SortField; label: string; icon: string }[] = sortKeys(ListKind.Shots).keys.flatMap(
+		(k) => {
+			const field = fieldOfSortKey(k.key);
+			return field ? [{ field, label: k.label, icon: k.icon }] : [];
+		}
+	);
 	/**
 	 * Default direction per field so a fresh pick lands on the obvious
 	 * choice — newest-first for date, highest-first for rating, a-z for
@@ -733,7 +737,9 @@
 		completedAt: 'desc',
 		rating: 'desc',
 		profileName: 'asc',
-		beanName: 'asc'
+		beanName: 'asc',
+		yield: 'desc',
+		time: 'desc'
 	};
 
 	// ── Filter / search state ────────────────────────────────────────────
@@ -1116,6 +1122,16 @@
 		custom?: boolean;
 		title?: string;
 	}
+	/** History's profile pills and "More…", split by the core (X10, #643). */
+	const profileSplit = $derived(splitFilterPills(profilesInUse, filterProfile === 'all' ? null : filterProfile));
+	/** The wide layout's "More…" shows the rest inline. */
+	let profilesExpanded = $state(false);
+	/** The phone's "More…" dropdown: the profiles past the pills. */
+	const moreProfileOptions = $derived([
+		{ id: '', label: 'More…' },
+		...profileSplit.more.map((name) => ({ id: name, label: `${name} · ${profileCounts.get(name) ?? 0}` }))
+	]);
+
 	const filterPills = $derived.by(() => {
 		const items: FilterPillItem[] = [
 			{
@@ -1136,12 +1152,25 @@
 				title: 'Only pinned shots'
 			});
 		}
-		for (const name of profilesInUse) {
+		// The six most used, the selected one, then "More…" (X10, #643).
+		for (const name of profileSplit.pills) {
 			items.push({
 				id: `p:${name}`,
 				label: name,
 				count: profileCounts.get(name) ?? 0,
 				selected: filterProfile === name
+			});
+		}
+		if (profileSplit.more.length > 0) {
+			if (profilesExpanded) {
+				for (const name of profileSplit.more) {
+					items.push({ id: `p:${name}`, label: name, count: profileCounts.get(name) ?? 0, selected: false });
+				}
+			}
+			items.push({
+				id: 'more:',
+				label: profilesExpanded ? 'Fewer' : `More… ${profileSplit.more.length}`,
+				title: profilesExpanded ? 'Show the six most used profiles' : 'Show every profile'
 			});
 		}
 		if (methodsInUse.length > 1) {
@@ -1195,7 +1224,9 @@
 	});
 
 	function onFilterPillClick(id: string): void {
-		if (id === 'pin:') {
+		if (id === 'more:') {
+			profilesExpanded = !profilesExpanded;
+		} else if (id === 'pin:') {
 			pinnedOnly = !pinnedOnly;
 		} else if (id.startsWith('p:')) {
 			const v = id.slice(2);
@@ -1348,6 +1379,27 @@
 			{ label: 'Avg rating', value: avgRating != null ? `${avgRating}★` : '—' }
 		];
 	});
+
+	/**
+	 * The shot opened from elsewhere is in the detail, but the filters keep it
+	 * out of the list (X6, #629): the list says so, with a Clear.
+	 */
+	const hiddenByFilters = $derived.by(() => {
+		const p = pin;
+		if (!p || p.scope !== filterScope || selected?.id !== p.id) return false;
+		if (indexList) return indexList.locate(p.id) === null;
+		return !filtered.some((r) => r.id === p.id);
+	});
+	/** Every filter back to its default, so a hidden opened shot lists again. */
+	function clearFilters(): void {
+		q = '';
+		filterProfile = 'all';
+		pinnedOnly = false;
+		filterBean = 'all';
+		filterMethod = 'all';
+		selectedTags = [];
+		range = 'all';
+	}
 
 	/** Select a shot. */
 	function select(id: string): void {
@@ -1767,6 +1819,20 @@
 				<div class="hi-pfilters">
 					<PhoneChipRow label="Filter shots" chips={phoneChips} onselect={onPhoneChip}>
 						{#snippet trailing()}
+							{#if profileSplit.more.length > 0}
+								<PhoneDropdownPill
+									icon="ph ph-list-bullets"
+									label="More profiles"
+									options={moreProfileOptions}
+									value=""
+									onpick={(id) => {
+										if (id) {
+											filterProfile = id;
+											pinnedOnly = false;
+										}
+									}}
+								/>
+							{/if}
 							{#if methodsInUse.length > 1}
 								<PhoneDropdownPill
 									icon="ph ph-coffee"
@@ -1811,6 +1877,9 @@
 						</button>
 					{/if}
 				</div>
+				{#if hiddenByFilters}
+					<HiddenByFiltersNote onclear={clearFilters} />
+				{/if}
 				{#if searchOpen}
 					<div class="hi-psearch">
 						<PhoneSearch bind:value={q} label="Search shots" placeholder="Search profile, bean, notes" />
@@ -1911,6 +1980,9 @@
 				/>
 			</div>
 		</div>
+		{#if hiddenByFilters}
+			<HiddenByFiltersNote onclear={clearFilters} />
+		{/if}
 		{/if}
 
 		<!-- Compare-select hint banner -->
