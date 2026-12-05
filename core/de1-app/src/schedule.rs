@@ -897,7 +897,7 @@ mod tests {
                     .filter(|e| {
                         matches!(
                             e,
-                            Event::IdleSleepBlocked { .. } | Event::IdleSleepUnconfirmed { .. }
+                            Event::IdleSleepBlocked { .. } | Event::IdleSleepUnconfirmed
                         )
                     })
                     .count();
