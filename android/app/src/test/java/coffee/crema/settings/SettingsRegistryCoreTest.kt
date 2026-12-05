@@ -58,6 +58,7 @@ class SettingsRegistryCoreTest {
         SettingStore.MAINTENANCE -> "maintenance"
         SettingStore.VISUALIZER -> "visualizer"
         SettingStore.DECENT -> "decent"
+        SettingStore.DRIVE -> "drive"
     }
 
     @Test
@@ -104,8 +105,6 @@ class SettingsRegistryCoreTest {
         val MEMORY_SETTER_KNOWN = mapOf(
             // Android keeps the override in the UI state only (#651).
             Setting.LINE_FREQUENCY to "#651",
-            // Persisted by DriveSync's own state, which the registry doesn't list.
-            Setting.DRIVE_COPIES_KEEP to "DriveSync state",
         )
     }
 }
