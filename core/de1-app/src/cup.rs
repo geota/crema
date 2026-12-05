@@ -138,31 +138,20 @@ impl CremaCore {
         )
     }
 
-    /// A relayed all-fields dial (a paired remote's `AdjustBrew`, until the
-    /// relay carries one value at a time, #663): set only the values that
-    /// differ from the next cup as resolved here, by at least half a stepper
-    /// step, so a value the remote didn't touch is never pinned (a grams
-    /// yield on a ratio profile, #735). `None` fields are left alone.
-    pub fn set_cup_from_dial(
-        &mut self,
-        dial: &CupChanges,
-        defaults: &BrewDefaults,
-        now: Duration,
-        wall_ms: u64,
-    ) -> CoreOutput {
-        let now_cup = self.resolved_cup(defaults);
-        let moved = |v: Option<f32>, at: f32| v.filter(|v| v.is_finite() && (v - at).abs() >= 0.05);
+    /// A paired remote's relayed cup change (`AdjustCup`, #663): each value
+    /// it carries goes through [`set_cup_value`](Self::set_cup_value), as the
+    /// hub's own Brew screen sets it, so the same normalisation applies. A
+    /// remote sends only what its user changed; `None` is left alone.
+    pub fn adjust_cup(&mut self, changes: &CupChanges, now: Duration, wall_ms: u64) -> CoreOutput {
         let mut out = CoreOutput::default();
         for (field, value) in [
-            (CupField::Dose, moved(dial.dose, now_cup.dose.value)),
-            (CupField::Yield, moved(dial.yield_g, now_cup.yield_g.value)),
-            (
-                CupField::BrewTemp,
-                moved(dial.brew_temp, now_cup.brew_temp.value),
-            ),
-            (CupField::Preinf, moved(dial.preinf, now_cup.preinf.value)),
+            (CupField::Dose, changes.dose),
+            (CupField::Yield, changes.yield_g),
+            (CupField::Ratio, changes.ratio),
+            (CupField::BrewTemp, changes.brew_temp),
+            (CupField::Preinf, changes.preinf),
         ] {
-            if let Some(v) = value {
+            if let Some(v) = value.filter(|v| v.is_finite()) {
                 let o = self.set_cup_value(field, Some(v), now, wall_ms);
                 out.events.extend(o.events);
                 out.commands.extend(o.commands);
@@ -240,25 +229,14 @@ impl CremaCore {
         }
     }
 
-    /// The JSON face of [`set_cup_from_dial`](Self::set_cup_from_dial): a
-    /// `CupChanges` dial and a `BrewDefaults`, as JSON.
-    pub fn set_cup_from_dial_json(
-        &mut self,
-        dial_json: &str,
-        defaults_json: &str,
-        now_ms: u64,
-        wall_ms: u64,
-    ) -> CoreOutput {
-        let parsed = serde_json::from_str::<CupChanges>(dial_json).and_then(|dial| {
-            serde_json::from_str::<BrewDefaults>(defaults_json).map(|d| (dial, d))
-        });
-        match parsed {
-            Ok((dial, defaults)) => {
-                self.set_cup_from_dial(&dial, &defaults, crate::ms_to_duration(now_ms), wall_ms)
-            }
+    /// The JSON face of [`adjust_cup`](Self::adjust_cup): a `CupChanges`.
+    /// A malformed change is one [`Event::DecodeError`] and sets nothing.
+    pub fn adjust_cup_json(&mut self, changes_json: &str, now_ms: u64, wall_ms: u64) -> CoreOutput {
+        match serde_json::from_str::<CupChanges>(changes_json) {
+            Ok(changes) => self.adjust_cup(&changes, crate::ms_to_duration(now_ms), wall_ms),
             Err(e) => CoreOutput {
                 events: vec![Event::DecodeError {
-                    message: format!("relayed dial JSON parse failed: {e}"),
+                    message: format!("relayed cup change parse failed: {e}"),
                 }],
                 commands: Vec::new(),
             },

@@ -6487,6 +6487,18 @@ data class HotWaterTarget (
 	val stopWeightG: Float? = null
 )
 
+/// The hub's cup as its config snapshot carries it to a paired remote
+/// (#663): this cup's changes, and the next cup they resolve to with each
+/// value's source. A remote shows `resolved` and lays its unanswered edits
+/// over `changes`; it has no cup of its own while paired.
+@Serializable
+data class HubCup (
+	/// This cup's changes on the hub.
+	val changes: CupChanges,
+	/// The next cup as the hub resolves it.
+	val resolved: ResolvedCup
+)
+
 /// [`follow_hub_profile`]'s input, for the JSON bridges.
 @Serializable
 data class HubProfileInput (

@@ -109,7 +109,7 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         // desired push): until then the screens show the cup from before it.
         // With no edit pending over it, wait for that cup (#732: a dose read
         // right after the push saw the profile's 18 g, not the hub's 20 g).
-        snapshot.brewDoseG?.let { dose ->
+        snapshot.cup?.resolved?.dose?.value?.let { dose ->
             if (VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty()) {
                 VmHarness.idleUntil("the hub's cup") {
                     vm.ui.value.resolvedCup?.dose?.value?.let { kotlin.math.abs(it - dose) < 0.001 } == true
@@ -184,9 +184,16 @@ internal class RemoteFixture(private val store: ViewModelStore) {
             "setAutoTare" -> current.copy(autoTare = args.toBoolean())
             // As text, as sent (#488 round 2).
             "setQcGrind" -> current.copy(qcGrind = args)
-            "quickAdjustBrew" -> args.split(",").let { p ->
-                current.copy(brewDoseG = p[0].toDouble(), brewYieldG = p[1].toDouble(), brewTempC = p[2].toDouble(), brewPreinfuseS = p.getOrNull(3)?.toDoubleOrNull())
-            }
+            "adjustCup" -> current.copy(cup = hubCupWith(current.cup, coreJson.decodeFromString(coffee.crema.core.CupChanges.serializer(), args)))
+            // Reset ends every change; one value's ↺ clears it (the profile's own shows).
+            "resetCup" -> current.copy(
+                cup = if (args.isEmpty()) {
+                    hubCupWith(null, coffee.crema.core.CupChanges())
+                } else {
+                    val field = coffee.crema.core.CupField.entries.first { it.string == args }
+                    hubCupWith(null, current.cup?.changes?.without(field) ?: coffee.crema.core.CupChanges())
+                },
+            )
             else -> current
         }.let { it.copy(rev = revs.incrementAndGet()) }
         hubConfig = coreJson.encodeToString(ConfigSnapshot.serializer(), current)
@@ -194,6 +201,29 @@ internal class RemoteFixture(private val store: ViewModelStore) {
     }
 
     companion object {
+        /** The hub's cup after [edit] (#663): its changes with the edit laid
+         *  over them, each set value resolved as this cup's own. A fake hub's
+         *  stand-in for its core, enough for a remote's view. */
+        fun hubCupWith(cup: coffee.crema.core.HubCup?, edit: coffee.crema.core.CupChanges): coffee.crema.core.HubCup {
+            val changes = (cup?.changes ?: coffee.crema.core.CupChanges()).with(edit)
+            fun own(v: Float?, fallback: coffee.crema.core.Sourced<Float>?, profile: Float) =
+                v?.let { coffee.crema.core.Sourced(it, coffee.crema.core.Level.Cup) }
+                    ?: fallback ?: coffee.crema.core.Sourced(profile, coffee.crema.core.Level.Profile)
+            val dose = own(edit.dose, cup?.resolved?.dose, 18f)
+            val yieldG = when {
+                edit.ratio != null -> coffee.crema.core.Sourced(kotlin.math.ceil(dose.value * edit.ratio!! * 10f) / 10f, coffee.crema.core.Level.Cup)
+                else -> own(edit.yield, cup?.resolved?.yieldG, 36f)
+            }
+            val resolved = coffee.crema.core.ResolvedCup(
+                dose = dose,
+                yieldG = yieldG,
+                yieldTarget = changes.ratio?.let { coffee.crema.core.YieldTarget.Ratio(it) } ?: coffee.crema.core.YieldTarget.Grams(yieldG.value),
+                brewTemp = own(edit.brewTemp, cup?.resolved?.brewTemp, 93f),
+                preinf = own(edit.preinf, cup?.resolved?.preinf, 0f),
+            )
+            return coffee.crema.core.HubCup(changes, resolved)
+        }
+
         const val PROFILE_P = "019e5fb5-63b5-7333-a2ac-34b9f4f0e604"
         const val PROFILE_S = "019e5fb5-63b5-7333-a2ac-34c516215b2c"
         const val BEAN_P = "bean:p"
@@ -229,7 +259,7 @@ internal class RemoteFixture(private val store: ViewModelStore) {
             qcHotWaterVolumeMl = 200f, qcFlushTimeS = 6f, qcFlushTempC = 93f, qcGrind = "15",
             qcHotWaterMode = coffee.crema.core.HotWaterMode.Time, qcHotWaterTimeS = 45f,
             qcHotWaterTimeNoLimit = true, qcHotWaterRatio = 2.5f,
-            brewDoseG = 20.0, brewYieldG = 40.0, brewTempC = 94.0, brewPreinfuseS = 6.0,
+            cup = hubCupWith(null, coffee.crema.core.CupChanges(dose = 20f, yield = 40f, brewTemp = 94f, preinf = 6f)),
             primaryName = "Kitchen tablet",
             rev = 0,
             steamEco = true, steamTwoTap = true, fanThresholdC = 58f, waterRefillPointMm = 8f,

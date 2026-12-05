@@ -6,25 +6,6 @@ import coffee.crema.core.PreinfusionDial
 import kotlinx.serialization.json.Json
 
 /**
- * A remote's view of the hub's cup, from the snapshot's brew values, as the
- * core's `CupChanges` JSON (`{dose, yield, brewTemp, preinf}`), until the
- * relay carries the cup (#663). Display only: the remote's mirror never
- * stops a shot, and the device holding the machine sets its cup one changed
- * value at a time (#735's review), never through this. `null` = none.
- */
-internal fun BrewParams?.overridesJson(json: Json): String? = this?.let {
-    json.encodeToString(
-        CupChanges.serializer(),
-        CupChanges(
-            dose = it.dose?.toFloat(),
-            yield = it.yieldOut?.toFloat(),
-            brewTemp = it.brewTemp?.toFloat(),
-            preinf = it.preinf?.toFloat(),
-        ),
-    )
-}
-
-/**
  * The brew-temperature dial for the active profile, from the core: its range
  * (no step may leave the core's temperature bounds once every step is
  * shifted), the profile's own brew temperature it is measured from, and the

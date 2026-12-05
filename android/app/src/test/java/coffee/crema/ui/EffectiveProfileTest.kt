@@ -67,7 +67,7 @@ class EffectiveProfileTest {
 
     @Test
     fun `f6_3 the upload carries the brew-temp and pre-infusion overrides, and its fingerprint is theirs`() {
-        val qc = BrewParams(dose = 18.0, yieldOut = 36.0, brewTemp = 94.0, preinf = 12.0).overridesJson(json)
+        val qc = json.encodeToString(coffee.crema.core.CupChanges.serializer(), coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 94f, preinf = 12f))
         val (bare, bareFp) = upload(null)
         val (dialled, fp) = upload(qc)
         // ShotFrame bytes: [3] temperature in half degrees, [4] duration
@@ -85,14 +85,14 @@ class EffectiveProfileTest {
 
     @Test
     fun `f6_5 a profile change clears the override`() {
-        val dialled = MainUiState(activeProfileId = "a", brewParams = BrewParams(18.0, 36.0, 95.0, 6.0))
+        val dialled = MainUiState(activeProfileId = "a", brewParams = coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 95f, preinf = 6f))
         val switched = MachineCommand.SetActiveProfile("b").applyTo(dialled)
         assertNull(switched.brewParams)
     }
 
     /** The dial's range and offset line. Clamping and dropping a value equal
      *  to the profile's own are the core's cup rules now (#662,
-     *  `set_cup_from_dial`, its tests). */
+     *  `adjust_cup`, its tests). */
     @Test
     fun `f6_5 the brew dial is the core's range around the profile's own temp`() {
         val dial = assertNotNull(brewDialOf(crema, json, ::brewTempRange, ::preinfusionDial))
@@ -108,8 +108,8 @@ class EffectiveProfileTest {
     fun `f6_7 the relay's brew-temp bound is the core's`() {
         assertEquals(ProfileBounds.INSTANCE.maxTemperatureC.toDouble(), maxBrewTempC())
         assertEquals(100.0, maxBrewTempC())
-        assertNull(MachineCommand.AdjustBrew(18.0, 36.0, 100.0, null).refusal())
-        assertNotNull(MachineCommand.AdjustBrew(18.0, 36.0, 100.5, null).refusal())
+        assertNull(MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 100f)).refusal())
+        assertNotNull(MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 100.5f)).refusal())
     }
 
     @Test

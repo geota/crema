@@ -731,14 +731,11 @@ data class ConfigSnapshot(
      *  the hub's estimate (its own read-only core never runs the tracker).
      *  Null until the hub has one, and from an older hub. Display only. */
     val timeToReady: coffee.crema.core.TimeToReadyView? = null,
-    /** The live Quick-Controls **brew override** (issue 06) — the transient
-     *  dose/yield/brew-temp/preinfuse the primary dialled for the next shot, so a
-     *  mirror's Brew targets track it. All-null ⟺ no override (use the profile
-     *  recipe). dose/yield/temp travel together; preinfuse is optional. */
-    val brewDoseG: Double? = null,
-    val brewYieldG: Double? = null,
-    val brewTempC: Double? = null,
-    val brewPreinfuseS: Double? = null,
+    /** The hub's cup (#663): this cup's changes and the next cup they
+     *  resolve to, with each value's source. A remote shows the resolved cup
+     *  and lays its unanswered edits over the changes. Null from a hub that
+     *  hasn't resolved a cup yet. */
+    val cup: coffee.crema.core.HubCup? = null,
     /** The primary's display name (its device label), so a mirror's authority cue
      *  can read "Mirroring <primary>" instead of a bare "Mirroring" (issue 10). */
     val primaryName: String = "",

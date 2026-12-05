@@ -61,8 +61,8 @@ internal class MachineConfigController(
     /** Hand the core the schedule ([PresenceController.pushSchedule]). */
     private val pushSchedule: () -> Unit = {},
     /** A paired remote's all-fields dial onto this cup, in the core (#662):
-     *  only the values that moved ([MachineSessionController.applyRelayedDial]). */
-    private val applyRelayedDial: (coffee.crema.core.CupChanges) -> Unit = {},
+     *  each value it carries ([MachineSessionController.adjustCup], #663). */
+    private val adjustCup: (coffee.crema.core.CupChanges) -> Unit = {},
     /** Reset this cup in the core ([MachineSessionController.resetCup]). */
     private val resetCup: () -> Unit = {},
     /** Clear one of this cup's values (a remote's ↺). */
@@ -92,16 +92,9 @@ internal class MachineConfigController(
         when (cmd) {
             // This cup is the core's (#662): a remote's relayed dial sets only
             // the values that moved, one at a time, and Reset ends the cup.
-            is MachineCommand.AdjustBrew -> applyRelayedDial(
-                coffee.crema.core.CupChanges(
-                    dose = cmd.dose?.toFloat(),
-                    yield = cmd.yieldOut?.toFloat(),
-                    brewTemp = cmd.brewTemp?.toFloat(),
-                    preinf = cmd.preinf?.toFloat(),
-                ),
-            )
+            is MachineCommand.AdjustCup -> adjustCup(cmd.changes)
             // A remote's ↺ clears that value; with none, Reset ends the cup.
-            is MachineCommand.ResetBrew -> cmd.field?.let { clearCupValue(it) } ?: resetCup()
+            is MachineCommand.ResetCup -> cmd.field?.let { clearCupValue(it) } ?: resetCup()
             else -> updateUi { cmd.applyTo(it) }
         }
     }
@@ -173,13 +166,13 @@ internal class MachineConfigController(
             }
             // Grind never reaches the machine: it's recorded onto the next shot.
             is MachineCommand.SetGrind -> persistPrefs()
-            is MachineCommand.AdjustBrew -> {
+            is MachineCommand.AdjustCup -> {
                 // The new yield override becomes the live stop-at-weight target
                 // now; the core uploads the dialled profile once the dial rests.
                 pushStopTargets(effectiveState())
                 pushConfig() // mirrors track the primary's live override (issue 06)
             }
-            is MachineCommand.ResetBrew -> {
+            is MachineCommand.ResetCup -> {
                 pushStopTargets(effectiveState()) // drop the per-shot override; the profile recipe target takes over
                 pushConfig() // mirrors drop their override too (issue 06)
             }

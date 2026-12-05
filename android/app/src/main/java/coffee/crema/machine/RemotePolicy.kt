@@ -13,7 +13,7 @@ fun MachineCommand.Relayable.sentByRemotes(): Boolean = when (this) {
     // Save writes the hub's own bag and profile (review F8).
     is MachineCommand.QuickSave -> true
     is MachineCommand.SetActiveProfile, is MachineCommand.SetActiveBean, is MachineCommand.SetActiveGrinder, is MachineCommand.SetStopOnWeight,
-    is MachineCommand.SetAutoTare, is MachineCommand.AdjustBrew, is MachineCommand.ResetBrew -> true
+    is MachineCommand.SetAutoTare, is MachineCommand.AdjustCup, is MachineCommand.ResetCup -> true
     // Grind is a shot dial, sent as text (#488 round 2).
     is MachineCommand.SetGrind -> true
     // The steam, hot-water and flush values are machine settings.
