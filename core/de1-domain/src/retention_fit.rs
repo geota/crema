@@ -52,6 +52,9 @@ pub struct RetentionSample {
     pub dose_g: f32,
     /// The settled cup weight, grams.
     pub settled_g: f32,
+    /// The core saw the whole shot (no unseen start, mirror or estimated
+    /// stop): its water isn't undercounted, so it may bound a blind shot.
+    pub fully_recorded: bool,
 }
 
 impl RetentionSample {
@@ -110,6 +113,7 @@ pub fn retention_samples(
                 rescale,
                 dose_g,
                 settled_g,
+                fully_recorded: r.rejection() != Some(FlowCalRejection::NotFullyRecorded),
             })
         })
         .collect()
@@ -232,6 +236,160 @@ pub fn fit_retention(samples: &[RetentionSample]) -> RetentionFit {
     }
 }
 
+/// The quantile of the residuals the blind bound takes (#753).
+pub const BLIND_QUANTILE: f32 = 0.9;
+/// What the blind bound adds on top, grams: the flow meter reading high,
+/// and a shot keeping back more than the ledger's highest.
+pub const BLIND_MARGIN_G: f32 = 5.0;
+/// The widest spread (90th less 10th percentile of the residuals) a ledger
+/// may show and still bound a blind shot, grams: wider, its shots don't
+/// agree (a basket changed, a scale read wrong), and it bounds nothing.
+pub const BLIND_SPREAD_MAX_G: f32 = 10.0;
+/// The least the bound keeps out of the cup, past `0.95 × dose`: Decenza's
+/// 6 g, the no-scale estimate's own.
+pub const BLIND_FLOOR_G: f32 = DECENZA_RETENTION.base_g;
+
+/// The share of the leg's water the margin grows to past [`BLIND_MARGIN_G`]:
+/// the DE1's flow meter reads within a few percent, and its error grows
+/// with the water.
+pub const BLIND_MARGIN_SHARE: f32 = 0.05;
+/// How far this shot's dose may sit from the median dose of the bound's
+/// shots, grams: a basket change usually comes with a new dose, and the
+/// ledger knows nothing of the new basket.
+pub const BLIND_DOSE_MAX_DIFF_G: f32 = 1.5;
+
+/// What this machine keeps out of the cup on a shot, from its weighed shots
+/// (#753): a blind espresso stops once the water that reached the puck
+/// reaches [`BlindBound::leg_g`]. From the last [`RETENTION_SHOTS`] whole
+/// samples, each grams of water past the cup: `0.95 × dose` plus their
+/// residuals' [`BLIND_QUANTILE`]; plus the residual of the shot that kept
+/// the most; and Decenza's `0.95 × dose + `[`BLIND_FLOOR_G`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlindBound {
+    /// `0.95 × dose + p90`, before the margin.
+    pub high_g: f32,
+    /// `0.95 × dose +` the highest residual.
+    pub most_g: f32,
+    /// `0.95 × dose + 6`.
+    pub floor_g: f32,
+    /// The margin goes on top of `high_g`: a ledger's bound. The no-scale
+    /// default is already the top of the range and takes none.
+    pub margin: bool,
+}
+
+impl BlindBound {
+    /// The water that reached the puck, grams, at which a blind shot with a
+    /// `target_g` target stops: past the 90th percentile by the margin,
+    /// `max(5 g, 5 % of that water)`, and never under the highest row or
+    /// the floor.
+    #[must_use]
+    pub fn leg_g(&self, target_g: f32) -> f32 {
+        let high = target_g + self.high_g;
+        let with_margin = if self.margin {
+            (high + BLIND_MARGIN_G).max(high / (1.0 - BLIND_MARGIN_SHARE))
+        } else {
+            high
+        };
+        with_margin
+            .max(target_g + self.most_g)
+            .max(target_g + self.floor_g)
+    }
+}
+
+/// The blind bound for a `dose_g` shot on this machine ([`BlindBound`]).
+///
+/// `None`, and the backstop alone ends a blind shot: with no dose; under
+/// [`MIN_RETENTION_SHOTS`] whole samples (a shot the core didn't see whole
+/// undercounts its water); a spread (90th less 10th percentile) over
+/// [`BLIND_SPREAD_MAX_G`]; or a dose more than [`BLIND_DOSE_MAX_DIFF_G`]
+/// from the samples' median. The window is the ledger's recency: a machine
+/// whose shots changed shows it as spread until the old ones leave it.
+///
+/// **Known limit: a change no weighed shot shows yet.** The bound is what
+/// this machine's past weighed shots kept out of the cup. A shot that keeps
+/// more than any of them did stops early by the difference past the margin:
+/// the same dose in a basket with more headspace, a flow meter reading high
+/// in a regime never weighed, or a dose typed under the real one. No ledger
+/// can see it, since every row it holds predates the change, and the rows
+/// agree with each other, so the spread check passes. The margin (5 g, or
+/// 5 % of the water) and I13's 6 g tolerance absorb about 10 ml of extra
+/// headspace, which the model draws; more needs a same-dose basket change
+/// and a blind shot before any weighed shot on the new basket. The first
+/// weighed shots after the change close it: they widen the spread past
+/// [`BLIND_SPREAD_MAX_G`], which turns the bound off, and once they fill
+/// the window the bound is the new basket's.
+#[must_use]
+pub fn blind_bound(samples: &[RetentionSample], dose_g: f32) -> Option<BlindBound> {
+    if !(dose_g.is_finite() && dose_g > 0.0) {
+        return None;
+    }
+    let whole: Vec<&RetentionSample> = samples.iter().filter(|s| s.fully_recorded).collect();
+    let recent = &whole[whole.len().saturating_sub(RETENTION_SHOTS)..];
+    if recent.len() < MIN_RETENTION_SHOTS {
+        return None;
+    }
+    let mut doses: Vec<f32> = recent.iter().map(|s| s.dose_g).collect();
+    doses.sort_by(f32::total_cmp);
+    let median_dose = doses[doses.len() / 2];
+    if (dose_g - median_dose).abs() > BLIND_DOSE_MAX_DIFF_G {
+        return None;
+    }
+    let mut residuals: Vec<f32> = recent.iter().map(|s| s.residual()).collect();
+    if residuals.iter().any(|r| !r.is_finite()) {
+        return None;
+    }
+    residuals.sort_by(f32::total_cmp);
+    let last = residuals.len() - 1;
+    // The 90th percentile rounds up and the 10th down: the spread and the
+    // bound both read the wider side.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let at = |q: f32, up: bool| {
+        let i = q * last as f32;
+        (if up { i.ceil() } else { i.floor() } as usize).min(last)
+    };
+    let high = residuals[at(BLIND_QUANTILE, true)];
+    let low = residuals[at(1.0 - BLIND_QUANTILE, false)];
+    if high - low > BLIND_SPREAD_MAX_G {
+        return None;
+    }
+    let kept = DECENZA_RETENTION.per_dose * dose_g;
+    Some(BlindBound {
+        high_g: kept + high,
+        most_g: kept + residuals[last],
+        floor_g: kept + BLIND_FLOOR_G,
+        margin: true,
+    })
+}
+
+/// What a no-scale shot's water leg takes with no ledger that can say
+/// (#753, #778): `0.95 × dose + `[`BASE_MAX_G`], the top of the range a
+/// machine keeps out of the cup, with no margin past it. Decenza's 6 g
+/// base, which the estimate shows, stopped a puck that keeps more early.
+///
+/// **Known limit of the opt-in.** With no ledger that can say, a machine
+/// that keeps less than this runs long by the difference (about 9 g on
+/// Decenza's 6 g base), and one that keeps more than this, past the range
+/// the refit takes, still stops early by the excess. Weighed shots close
+/// both: once the ledger can say, the leg is this machine's
+/// ([`blind_bound`]).
+#[must_use]
+pub fn no_scale_default_bound(dose_g: f32) -> Option<BlindBound> {
+    if !(dose_g.is_finite() && dose_g > 0.0) {
+        return None;
+    }
+    let kept = DECENZA_RETENTION.per_dose * dose_g;
+    Some(BlindBound {
+        high_g: kept + BASE_MAX_G,
+        most_g: kept + BASE_MAX_G,
+        floor_g: kept + BLIND_FLOOR_G,
+        margin: false,
+    })
+}
+
 #[cfg(test)]
 #[allow(
     clippy::cast_precision_loss,
@@ -250,6 +408,7 @@ mod tests {
             rescale: 1.0,
             dose_g: dose,
             settled_g: settled,
+            fully_recorded: true,
         }
     }
 
@@ -420,6 +579,7 @@ mod tests {
                     rescale: 0.5 + next(100) / 100.0,
                     dose_g: next(25),
                     settled_g: next(80),
+                    fully_recorded: true,
                 })
                 .collect();
             let fit = fit_retention(&shots);
@@ -529,5 +689,102 @@ mod tests {
         assert_eq!(kept(0.25), 1);
         assert_eq!(kept(4.01), 0);
         assert_eq!(kept(0.24), 0);
+    }
+
+    fn sample(residual: f32) -> RetentionSample {
+        // 18 g dose, 36 g in the cup: water = 36 + 17.1 + residual.
+        RetentionSample {
+            v_ml: 36.0 + 0.95 * 18.0 + residual,
+            rescale: 1.0,
+            dose_g: 18.0,
+            settled_g: 36.0,
+            fully_recorded: true,
+        }
+    }
+
+    #[test]
+    fn the_blind_bound_takes_the_ledgers_high_residual_and_a_margin() {
+        let samples: Vec<RetentionSample> =
+            (0..20).map(|i| sample(10.0 + 0.2 * i as f32)).collect();
+        // Residuals 10.0 to 13.8: the 90th percentile, rounded up, is the
+        // second highest (13.6).
+        let bound = blind_bound(&samples, 18.0).expect("a bound");
+        let leg = bound.leg_g(36.0);
+        assert!(
+            (leg - (36.0 + 17.1 + 13.6 + BLIND_MARGIN_G)).abs() < 1e-3,
+            "{leg}"
+        );
+        // Only the last 20 count: older shots that kept back more don't.
+        let mut older: Vec<RetentionSample> = (0..5).map(|_| sample(40.0)).collect();
+        older.extend(samples.iter().copied());
+        assert_eq!(blind_bound(&older, 18.0), Some(bound));
+    }
+
+    #[test]
+    fn the_blind_bound_needs_enough_shots_a_dose_and_agreement() {
+        let few: Vec<RetentionSample> = (0..7).map(|_| sample(10.0)).collect();
+        assert_eq!(blind_bound(&few, 18.0), None, "under 8 shots");
+        let eight: Vec<RetentionSample> = (0..8).map(|_| sample(10.0)).collect();
+        assert!(blind_bound(&eight, 18.0).is_some());
+        assert_eq!(blind_bound(&eight, 0.0), None, "no dose");
+        // Shots that disagree by more than 10 g bound nothing: a basket change,
+        // a scale reading high on some.
+        let mut split: Vec<RetentionSample> = (0..10).map(|_| sample(10.0)).collect();
+        split.extend((0..10).map(|_| sample(25.0)));
+        assert_eq!(blind_bound(&split, 18.0), None);
+    }
+
+    #[test]
+    fn the_blind_bound_never_keeps_less_than_decenzas_retention() {
+        // A machine whose shots say it keeps back almost nothing.
+        let samples: Vec<RetentionSample> = (0..10).map(|_| sample(-10.0)).collect();
+        let leg = blind_bound(&samples, 18.0).expect("a bound").leg_g(36.0);
+        assert!((leg - (36.0 + 17.1 + BLIND_FLOOR_G)).abs() < 1e-3, "{leg}");
+    }
+
+    #[test]
+    fn the_blind_bound_covers_the_shot_that_kept_the_most() {
+        // 19 shots at 10 g and one at 14.9 g: the 90th percentile is 10 g,
+        // and the margin alone (15 g) would sit just over the top row; at
+        // 16 g, the top row is the bound.
+        let mut samples: Vec<RetentionSample> = (0..19).map(|_| sample(10.0)).collect();
+        samples.push(sample(16.0));
+        let leg = blind_bound(&samples, 18.0).expect("a bound").leg_g(36.0);
+        assert!((leg - (36.0 + 17.1 + 16.0)).abs() < 1e-3, "{leg}");
+    }
+
+    #[test]
+    fn a_shot_seen_in_part_bounds_nothing() {
+        let mut samples: Vec<RetentionSample> = (0..8).map(|_| sample(10.0)).collect();
+        assert!(blind_bound(&samples, 18.0).is_some());
+        samples[3].fully_recorded = false;
+        assert_eq!(blind_bound(&samples, 18.0), None, "7 whole shots");
+    }
+
+    #[test]
+    fn a_dose_far_from_the_ledgers_bounds_nothing() {
+        let samples: Vec<RetentionSample> = (0..10).map(|_| sample(10.0)).collect();
+        assert!(blind_bound(&samples, 19.5).is_some(), "1.5 g off");
+        assert_eq!(blind_bound(&samples, 19.6), None, "a new basket, likely");
+        assert_eq!(blind_bound(&samples, 16.4), None);
+    }
+
+    #[test]
+    fn the_margin_grows_with_the_water() {
+        let samples: Vec<RetentionSample> = (0..10).map(|_| sample(10.0)).collect();
+        let bound = blind_bound(&samples, 18.0).expect("a bound");
+        // 36 g: 63.1 g of water past the cup, 5 % of it under 5 g.
+        assert!((bound.leg_g(36.0) - (36.0 + 27.1 + 5.0)).abs() < 1e-3);
+        // 100 g: 127.1 g, the margin 5 % of the leg (6.7 g).
+        let leg = bound.leg_g(100.0);
+        assert!((leg - 127.1 / 0.95).abs() < 1e-2, "{leg}");
+        assert!((leg - 127.1 - 0.05 * leg).abs() < 1e-2);
+    }
+
+    #[test]
+    fn the_no_scale_default_keeps_the_top_of_the_range_out() {
+        let bound = no_scale_default_bound(18.0).expect("a default");
+        assert!((bound.leg_g(36.0) - (36.0 + 17.1 + BASE_MAX_G)).abs() < 1e-3);
+        assert_eq!(no_scale_default_bound(0.0), None);
     }
 }

@@ -552,6 +552,9 @@ pub struct World {
     /// The cup when this espresso opened, grams: what it has gained since is
     /// the pour, whether or not the session's tare has landed yet.
     open_cup_g: f32,
+    /// No water had left the group when this espresso opened: the core counts
+    /// the whole pour, from a dry puck.
+    opened_dry: bool,
     /// The load on the scale at the last reading, grams.
     last_load: f32,
     /// What the run reached.
@@ -562,6 +565,18 @@ pub struct World {
     /// then, grams (what a pinned case asserts about a stop no invariant
     /// judges, such as a backstop).
     pub stops: Vec<(StopReason, f32)>,
+    /// Every blind espresso volume stop (a weight target, no volume limit,
+    /// judged by I13): the pour into the cup since the session opened, less
+    /// the target, grams, and whether the core heard the whole pour (opened
+    /// before any water left the group, the DE1's link up with its states
+    /// heard since). What the reports measure the water leg (#753) by: on a
+    /// pour it heard only part of, the core counts from a puck already full,
+    /// and the leg lands late by what the puck holds.
+    pub blind_overs: Vec<(f32, bool)>,
+    /// As [`Self::blind_overs`], for every judged no-scale (`FlowEstimate`)
+    /// stop (#778): the pour into the cup since the session opened (a cup
+    /// no scale tares may hold earlier shots), less the target, grams.
+    pub no_scale_overs: Vec<(f32, bool)>,
     /// Every requested-state write the core sent, in order, with a
     /// `Command::Stop` as its Idle byte and `true` for a stop.
     pub requests: Vec<(u8, bool)>,
@@ -790,10 +805,13 @@ impl World {
             last_reading_g: None,
             stall_at_g: None,
             open_cup_g: 0.0,
+            opened_dry: false,
             last_load: 0.0,
             coverage: Coverage::default(),
             violations: Vec::new(),
             stops: Vec::new(),
+            blind_overs: Vec::new(),
+            no_scale_overs: Vec::new(),
             requests: Vec::new(),
             flow_register: 1000,
             profile_b: false,
@@ -2288,6 +2306,7 @@ impl World {
         self.limit_free = self.volume_limit_ml.is_none();
         self.overshot = false;
         self.open_cup_g = self.cup.grams;
+        self.opened_dry = self.de1.poured_ml() == 0.0;
     }
 
     /// The dose the open espresso started with, and where it comes from:
@@ -3381,9 +3400,26 @@ impl World {
                 } else {
                     judged
                 };
+                // The water legs, blind (#753) and no-scale (#778), stop
+                // past the target by design: their bound is the high side of
+                // what this machine keeps out of the cup plus a margin, so
+                // they can't stop early. They get that margin on top of
+                // I13-late's 6 g; weight stops, and a volume limit the user
+                // set, don't. A no-scale stop is judged here when a scale
+                // connected since reads the truth.
+                let water_leg = match *reason {
+                    StopReason::FlowEstimate => true,
+                    StopReason::Volume => self.limit_free,
+                    _ => false,
+                };
+                let late_tolerance = if water_leg {
+                    WEIGHT_TOLERANCE_G + de1_domain::retention_fit::BLIND_MARGIN_G
+                } else {
+                    WEIGHT_TOLERANCE_G
+                };
                 if self.judged_late()
                     && let Some((_, target, _)) = self.weight_targets()
-                    && grams > target + WEIGHT_TOLERANCE_G
+                    && grams > target + late_tolerance
                 {
                     self.late_failed = true;
                     self.violate(
@@ -3430,12 +3466,41 @@ impl World {
                     // what the estimate or its refit believed.
                     StopReason::FlowEstimate => {
                         self.coverage.flow_estimate_stops += 1;
+                        if judged_i13 && let Some(target) = self.weight_target() {
+                            let poured = self.cup.grams - self.open_cup_g;
+                            self.no_scale_overs
+                                .push((poured - target, self.opened_dry && self.de1_honest));
+                        }
                         if judged_i13 {
                             self.check_early(StopReason::FlowEstimate, grams);
                         }
                     }
                     StopReason::Volume => {
                         self.coverage.volume_stops += 1;
+                        // With no limit set and a weight target, a volume
+                        // stop is a blind shot's: the water leg (#753) or the
+                        // backstop. Late is fine; before the cup, never. It
+                        // counts no scale, so it's judged on what poured into
+                        // the cup since the session opened, not since a tare
+                        // that may have landed mid-shot.
+                        let poured = self.cup.grams - self.open_cup_g;
+                        if judged_i13
+                            && self.limit_free
+                            && let Some(target) = self.weight_target()
+                        {
+                            self.blind_overs
+                                .push((poured - target, self.opened_dry && self.de1_honest));
+                        }
+                        if judged_i13
+                            && self.limit_free
+                            && let Some(target) = self.weight_target()
+                            && poured < target - WEIGHT_TOLERANCE_G
+                        {
+                            self.violate(
+                                Invariant::I13,
+                                format!("blind Volume stop with {poured} g poured of {target} g"),
+                            );
+                        }
                         // With no limit set, a volume stop is the backstop,
                         // which an honest session never needs: the weight leg
                         // or, with the scale lost after the gate, the

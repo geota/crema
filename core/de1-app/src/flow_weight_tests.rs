@@ -65,9 +65,12 @@ fn the_estimate_stops_the_shot_only_on_the_opt_in() {
     let (stop, est) = pour(&mut core, 200, 60_000);
     let (reason, _) = stop.expect("a stop on the estimate");
     assert_eq!(reason, StopReason::FlowEstimate);
+    // #778: with no ledger the stop takes the top of the range a machine
+    // keeps out (0.95 × 18 + 15 g), never before the cup; the estimate shown
+    // stays the best guess (Decenza's 6 g), so it reads 9 g over at the stop.
     let est = est.unwrap_or_default();
     assert!(
-        (32.0..36.5).contains(&est),
+        (44.5..45.5).contains(&est),
         "stopped at an estimated {est} g"
     );
 }
@@ -287,21 +290,28 @@ fn the_live_estimate_uses_the_adopted_model() {
 }
 
 #[test]
-fn a_learned_estimate_stops_no_earlier_than_the_default() {
-    // A machine whose shots say it keeps almost nothing: the fit can't go
-    // under Decenza's 6 g, so the estimate and its stop stay the default's.
+fn a_ledger_bounds_the_no_scale_stop_never_under_decenzas() {
+    // #778: a machine whose shots say it keeps almost nothing stops on its
+    // ledger's bound, which never goes under Decenza's 0.95 × dose + 6 g: the
+    // estimate (Decenza's, the fit not adopted) reads the target there.
     let blob = ledger(0.5);
     let mut learned = learned_shot(Some(&blob), true);
     let mut default = scale_less_shot(true);
-    let (a, _) = pour(&mut learned, 200, 60_000);
+    let (a, est) = pour(&mut learned, 200, 60_000);
     let (b, _) = pour(&mut default, 200, 60_000);
-    assert_eq!(a.map(|s| s.1), b.map(|s| s.1), "same stop time");
     assert!(!learned.retention_view().fit.adopted);
-    // A machine that keeps more stops later.
+    let est = est.unwrap_or_default();
+    assert!(
+        (35.8..36.6).contains(&est),
+        "the floor: an estimated {est} g"
+    );
+    // With no ledger, the conservative default stops later.
+    assert!(a.unwrap().1 < b.unwrap().1, "{a:?} vs {b:?}");
+    // A machine that keeps more stops later than one that keeps less.
     let blob = ledger(12.0);
     let mut more = learned_shot(Some(&blob), true);
     let (c, _) = pour(&mut more, 200, 60_000);
-    assert!(c.unwrap().1 > b.unwrap().1, "later: {c:?} vs {b:?}");
+    assert!(c.unwrap().1 > a.unwrap().1, "later: {c:?} vs {a:?}");
 }
 
 #[test]
@@ -473,4 +483,89 @@ fn the_shot_suffix_names_the_weighed_shots() {
     );
     assert_eq!(retention_shot_suffix(Some(0)), "");
     assert_eq!(retention_shot_suffix(None), "");
+}
+
+// ---- The blind water leg (#753) ---------------------------------------------
+
+/// A tared shot with a scale on an identified DE1 whose ledger is `blob`,
+/// the scale then lost before the cup had weight: `Blind`, with a weight
+/// target and no estimate leg.
+fn blind_shot(blob: Option<&str>) -> CremaCore {
+    blind_shot_with(blob, false)
+}
+
+/// [`blind_shot`], with "use standard values" on before the shot.
+fn blind_shot_with(blob: Option<&str>, use_defaults: bool) -> CremaCore {
+    let mut core = CremaCore::new();
+    core.load_flow_calibration_json(blob);
+    mmr(&mut core, de1_protocol::MmrRegister::FirmwareVersion, 1352);
+    mmr(&mut core, de1_protocol::MmrRegister::MachineModel, 2);
+    mmr(&mut core, de1_protocol::MmrRegister::SerialNumber, SERIAL);
+    if use_defaults {
+        core.retention_use_defaults();
+    }
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 200);
+    core.disconnect_scale();
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
+    core
+}
+
+/// A blind shot on a machine whose weighed shots agree stops once the
+/// water less what the machine keeps out of the cup reaches the target:
+/// `36 + 0.95 × 18 + 10.25 + 5` ≈ 68.4 g of water (the residuals' 90th
+/// percentile is 10.25). With no ledger, the backstop, 114 ml of pour.
+#[test]
+fn a_blind_shot_stops_on_the_machines_water_bound() {
+    let blob = ledger(10.0);
+    let mut core = blind_shot(Some(&blob));
+    let (bound, estimate) = pour(&mut core, 200, 90_000);
+    let (backstop, _) = pour(&mut blind_shot(None), 200, 90_000);
+    let (reason, _) = bound.expect("a stop");
+    assert_eq!(reason, StopReason::Volume);
+    // The estimate is the same water less the adopted retention: the water at
+    // the stop is the estimate plus it, within one 100 ms sample (0.25 ml).
+    let base = core.retention_view().base_in_use_g;
+    let water = estimate.expect("an estimate") + 0.95 * 18.0 + base;
+    assert!(
+        (68.0..68.9).contains(&water),
+        "stopped at {water} g of water"
+    );
+    let (reason, at) = backstop.expect("the backstop");
+    assert_eq!(reason, StopReason::Volume);
+    let first = bound.map_or(0, |(_, t)| t);
+    // 114 ml of pour against about 68: some 18 s later at 2.5 ml/s.
+    assert!(
+        at > first + 15_000,
+        "the backstop at {at} ms, the bound at {first} ms"
+    );
+}
+
+/// Shots that disagree by more than 10 g, too few shots, or "use standard
+/// values" bound nothing: the backstop alone.
+#[test]
+fn a_ledger_that_cant_say_leaves_the_backstop() {
+    let (fallback, _) = pour(&mut blind_shot(None), 200, 90_000);
+    let few = ledger_of(10.0, 7);
+    let (a, _) = pour(&mut blind_shot(Some(&few)), 200, 90_000);
+    assert_eq!(a, fallback, "7 shots");
+    let mut split: de1_domain::flow_calibration::FlowCalibrationState =
+        serde_json::from_str(&ledger_of(5.0, 10)).expect("a ledger");
+    let more: de1_domain::flow_calibration::FlowCalibrationState =
+        serde_json::from_str(&ledger_of(20.0, 10)).expect("a ledger");
+    for row in more.rows(SERIAL) {
+        let mut row = row.clone();
+        row.shot_id = format!("more-{}", row.shot_id);
+        split.append(SERIAL, row);
+    }
+    assert_eq!(split.rows(SERIAL).len(), 20);
+    let (b, _) = pour(&mut blind_shot(Some(&split.to_json())), 200, 90_000);
+    assert_eq!(b, fallback, "a 15 g spread");
+    let blob = ledger(10.0);
+    let (c, _) = pour(&mut blind_shot_with(Some(&blob), true), 200, 90_000);
+    assert_eq!(c, fallback, "use standard values");
 }
