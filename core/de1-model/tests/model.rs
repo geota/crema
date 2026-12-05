@@ -5812,3 +5812,50 @@ fn weighs_before_the_wall_clock_and_a_relaunch_keep_the_scale_source() {
         "the shot opened on the weigh"
     );
 }
+
+/// REVIEW-793 nit (review-stop2): a live 10 Hz pace before the shot, the
+/// scale slow from a point in it, judged too slow, then a load 50 ms before
+/// it turns healthy again: the first slow reading off the zero, so the
+/// Bookoo-return allowance is what is tested. The load must not count as
+/// coffee: the shot ends on the backstop or near target, never early.
+#[test]
+fn a_load_after_a_live_pace_turns_slow_never_passes_as_a_return() {
+    // (every_ms, slow from, load at, healthy at, grams), shot offsets in ms.
+    for (every_ms, slow_at, load_at, healthy_at, grams) in [
+        (1_000, 0, 8_950, 9_000, 12.0),
+        (1_000, 2_000, 8_950, 9_000, 12.0),
+        (700, 1_000, 7_950, 8_000, 15.0),
+        (1_500, 0, 11_950, 12_000, 20.0),
+        (1_000, 0, 14_950, 15_000, 12.0),
+    ] {
+        let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+        world.apply(&Op::SetProfileTarget(Some(36.0)));
+        world.apply(&Op::Advance { ms: 5_000 });
+        world.apply(&Op::GroupHead(MachineState::Espresso));
+        let mut at = 0;
+        for (when, op) in [
+            (slow_at, Op::Scale(ScaleMode::Sparse { every_ms })),
+            (load_at, Op::Load { grams, ms: None }),
+            (healthy_at, Op::Scale(ScaleMode::Healthy)),
+        ] {
+            if when > at {
+                world.apply(&Op::Advance { ms: when - at });
+                at = when;
+            }
+            world.apply(&op);
+        }
+        world.apply(&Op::Advance { ms: 120_000 });
+        let what = format!("{every_ms} ms from {slow_at} ms, {grams} g at {load_at} ms");
+        assert!(
+            world.violations.is_empty(),
+            "{what}: {:?}",
+            world.violations
+        );
+        for &(reason, poured) in &world.stops {
+            assert!(
+                poured >= 36.0 - 6.0,
+                "{what}: {reason:?} at a true {poured} g"
+            );
+        }
+    }
+}
