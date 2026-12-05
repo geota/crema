@@ -320,6 +320,9 @@ describe('the core runs the start (F16b, web)', () => {
 		await expect(h.app.startShot()).rejects.toBeInstanceOf(ScaleRequiredError);
 		expect(h.requested).toEqual([]);
 		expect(action.mock.calls.some(([, label]) => label === 'Connect')).toBe(true);
+		// The core's words for this recovery (#637), the ones Android shows.
+		const { scaleRequiredNotice } = await import('#lib/ble/device-copy.js');
+		expect(action.mock.calls.some(([m]) => m === scaleRequiredNotice(false).message)).toBe(true);
 		expect(h.app.state.current.shotStarting).toBe(false);
 	});
 

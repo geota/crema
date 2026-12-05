@@ -55,6 +55,8 @@ pub enum SettingStore {
     Visualizer,
     /// The Decent sync settings.
     Decent,
+    /// The Google Drive backup state.
+    Drive,
     /// Nowhere yet: a "Soon" row.
     Unstored,
 }
@@ -990,7 +992,7 @@ pub const SETTINGS: &[SettingSpec] = &[
         "DRIVE_COPIES_KEEP",
         Personal,
         Local,
-        Memory,
+        SettingStore::Drive,
         NotMirrored,
         None,
         &[],

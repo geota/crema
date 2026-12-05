@@ -33,6 +33,7 @@
  */
 
 import { quickControlBounds } from '#lib/core/bounds.js';
+import type { YieldMode, YieldTarget } from '#lib/core/crema-core.js';
 
 /** The full mode-aware Quick Sheet parameter set — mirrors `DEFAULT_PARAMS_V2`. */
 export interface BrewParams {
@@ -128,6 +129,12 @@ export interface CupAccess {
 	below(): BrewParamSeed;
 	/** This cup's changes, as values (absent = the level below's). */
 	changes(): Partial<BrewParamSeed>;
+	/** How the next cup holds its yield: grams, or dose × ratio (the core's). */
+	yieldTarget(): YieldTarget | null;
+	/** The `g | 1:x` toggle: this cup's yield in `mode`, keeping the number. */
+	setYieldMode(mode: YieldMode): void;
+	/** Set (`x`) or clear (`null`, ↺) this cup's ratio, the `x` of 1:x. */
+	writeRatio(x: number | null): void;
 }
 
 /**
@@ -230,6 +237,24 @@ export class BrewParamState {
 	 */
 	brewTempOffset(): number {
 		return this.current.brewTemp - this.below().brewTemp;
+	}
+
+	/**
+	 * How the next cup holds its yield (#662): the core's target, else grams
+	 * at the current yield (no cup in the core, as in tests).
+	 */
+	yieldTarget(): YieldTarget {
+		return this.cup?.yieldTarget() ?? { mode: 'grams', value: this.current.yield };
+	}
+
+	/** The `g | 1:x` toggle: this cup's yield in `mode`, keeping the number. */
+	setYieldMode(mode: YieldMode): void {
+		this.cup?.setYieldMode(mode);
+	}
+
+	/** Set this cup's ratio (the `x` of 1:x): the yield follows the dose. */
+	setRatio(x: number): void {
+		this.cup?.writeRatio(x);
 	}
 
 	/** Put one seed-tracking field back to the profile's value — a dial's Reset (↺). */

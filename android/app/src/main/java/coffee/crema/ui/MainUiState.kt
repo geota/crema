@@ -69,6 +69,9 @@ data class MainUiState(
      *  picked, or the next start or shot begins. A remote's refusals stay
      *  messages. */
     val shotStartError: String? = null,
+    /** The refused start was "Require scale to start" with no scale to
+     *  reconnect (#637): the status card offers Connect. */
+    val shotStartConnect: Boolean = false,
     /** Maintenance categories ("filter", "descale", "clean") whose Brew card
      *  was dismissed this session; a relaunch shows them again. */
     val maintenanceDismissed: Set<String> = emptySet(),
@@ -226,11 +229,15 @@ data class MainUiState(
     /** Non-null while a bag selection's one change (profile, grinder, grind;
      *  review F6) can be undone — MainActivity shows it with "Undo". */
     val bagSelectUndo: UndoNotice? = null,
+    /** A profile pick that cleared this cup's changes (#662): its message, with Undo. */
+    val cupPickUndo: UndoNotice? = null,
+    /** A ↺ or Reset all from the "This cup" chip (#662), with Undo. */
+    val cupResetUndo: UndoNotice? = null,
     /** Non-null while hiding a built-in profile can be undone (#632):
      *  MainActivity shows it with "Undo". */
     val profileHideUndo: UndoNotice? = null,
     /** Non-null while a saved profile that wasn't loaded can be loaded from
-     *  its message (#646, #611): MainActivity offers "Load now". */
+ *  its message (#646, #611): MainActivity offers "Load now". */
     val loadNowOffer: LoadNowOffer? = null,
     /** Non-null when an Add grinder named one already owned (#488 follow-up
      *  18): MainActivity offers "Add another" (a second record of the model). */
@@ -705,6 +712,9 @@ data class MainUiState(
     val bagEmptyPrompt: coffee.crema.beans.BagEmptyPrompt? = null,
     /** A user Disconnect while the machine pours waits on this question (#320). */
     val disconnectConfirm: Boolean = false,
+    /** Forget asks first (#618): the device whose Forget is being asked
+     *  about, or null. The words come from the core's `forget_device_text`. */
+    val forgetConfirm: coffee.crema.core.ForgetKind? = null,
     /** Crema instances discovered on the LAN (NSD) — the device picker's list. */
     val peers: List<Peer> = emptyList(),
     /** Local network access (API 37+) for the hub and remotes; the picker

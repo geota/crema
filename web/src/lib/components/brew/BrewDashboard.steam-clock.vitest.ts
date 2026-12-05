@@ -56,6 +56,7 @@ describe('the Brew steam clock', () => {
 		const app = {
 			setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
+		setCupGrind: vi.fn(),
 			setBrewParamsSnapshot: vi.fn(),
 			state: getCremaUiState(),
 			steamSteamingElapsedMs: (nowMs: number) => core.steamSteamingElapsedMs(nowMs)

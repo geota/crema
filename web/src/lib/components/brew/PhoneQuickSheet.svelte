@@ -35,6 +35,7 @@
 		onSave,
 		saveEnabled = false,
 		saveIncludesGrind = false,
+		saveLabel = 'Save',
 		grindInfo = null,
 		onSaveAsNew
 	}: {
@@ -52,6 +53,8 @@
 		saveEnabled?: boolean;
 		/** Save would include the grind (#488): a copper dot on the button. */
 		saveIncludesGrind?: boolean;
+		/** Save's label, naming where it writes (the core's `QuickSavePlan.label`). */
+		saveLabel?: string;
 		/** The active grinder's scale and the unsaved-grind marker (#488). */
 		grindInfo?: GrindView | null;
 		/** "Save as new…": set when Save would update a custom profile in place. */
@@ -159,7 +162,7 @@
 			{/if}
 			{#if onSave}
 				<button type="button" class="pqs-btn is-primary" onclick={onSave} disabled={!saveEnabled}>
-					<BookmarkSimpleIcon aria-hidden="true" /> Save{#if saveIncludesGrind}<span class="qsave-dot" aria-hidden="true"></span><span class="qsave-sr">, includes the grind</span>{/if}
+					<BookmarkSimpleIcon aria-hidden="true" /> {saveLabel}{#if saveIncludesGrind}<span class="qsave-dot" aria-hidden="true"></span><span class="qsave-sr">, includes the grind</span>{/if}
 				</button>
 			{/if}
 		</div>

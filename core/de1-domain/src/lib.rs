@@ -90,6 +90,7 @@ pub mod connect_sweep;
 pub mod crema_jsonl;
 pub mod crema_profile;
 pub mod cup_end;
+pub mod cup_lines;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
@@ -325,7 +326,10 @@ pub use cold_maintenance::{
     firmware_drops_cold_requests, is_machine_heating, is_maintenance_state, is_run_now_state,
     maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
 };
-pub use confirm::{ConfirmLevel, REPLACE_TYPED_WORD};
+pub use confirm::{
+    ConfirmLevel, ForgetDeviceInput, ForgetDeviceText, ForgetKind, REPLACE_TYPED_WORD,
+    forget_device_text, forget_device_text_json,
+};
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,
 };
@@ -342,8 +346,13 @@ pub use crema_profile::{
     default_segments_json, from_wire, to_wire, with_ratio_yield_json,
 };
 pub use cup_end::{
-    CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField, CupState, EndedCup,
-    cup_end_json,
+    CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField,
+    CupState, EndedCup, cup_end_json,
+};
+pub use cup_lines::{
+    CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupClearedInput, CupClearedLine, CupGrindInput,
+    CupItem, CupLine, CupLineAction, CupLineKind, CupView, CupViewInput, CupViewRequest,
+    cup_cleared_line, cup_cleared_line_json, cup_values, cup_values_text, cup_view, cup_view_json,
 };
 pub use decent_applog::{
     APPLOG_UPLOAD_PATH, DecentAppLogBody, DecentAppLogInput, DecentAppLogReply, decent_applog_body,
@@ -368,8 +377,8 @@ pub use dial_in::{
 };
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
-    brew_temp_anchor, brew_temp_range, brew_temp_range_json, effective_crema_profile,
-    effective_crema_profile_json, effective_profile_fingerprint,
+    brew_temp_anchor, brew_temp_range, brew_temp_range_json, cup_yield_max_g,
+    effective_crema_profile, effective_crema_profile_json, effective_profile_fingerprint,
     effective_profile_fingerprint_json, normalize_cup_changes, normalize_cup_changes_json,
     parse_cup_changes, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
     preinfusion_seconds_json, resolved_yield_g, set_ratio_override, set_yield_override,
@@ -521,9 +530,10 @@ pub use shot_merge::{
 };
 pub use shot_summary::{ShotSummary, Spark, decode_spark, shot_summary, shot_summary_json};
 pub use start_policy::{
-    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, StartPolicy,
-    StartPolicyInput, ghc_byte, group_head_button, press_blocker, press_message, press_prompt,
-    press_prompt_json, start_policy, start_policy_json,
+    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, ScaleRecovery,
+    ScaleRequiredInput, ScaleRequiredNotice, StartPolicy, StartPolicyInput, ghc_byte,
+    group_head_button, press_blocker, press_message, press_prompt, press_prompt_json,
+    scale_required_notice, scale_required_notice_json, start_policy, start_policy_json,
 };
 pub use steam::{
     MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,
@@ -602,5 +612,5 @@ pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,
-    switch_yield_mode,
+    switch_yield_mode, switch_yield_mode_json,
 };

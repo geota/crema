@@ -58,6 +58,7 @@ class SettingsRegistryCoreTest {
         SettingStore.MAINTENANCE -> "maintenance"
         SettingStore.VISUALIZER -> "visualizer"
         SettingStore.DECENT -> "decent"
+        SettingStore.DRIVE -> "drive"
     }
 
     @Test
@@ -101,9 +102,8 @@ class SettingsRegistryCoreTest {
 
     private companion object {
         /** Known findings, each with its fix. */
-        val MEMORY_SETTER_KNOWN = mapOf(
-            // Persisted by DriveSync's own state, which the registry doesn't list.
-            Setting.DRIVE_COPIES_KEEP to "DriveSync state",
+        val MEMORY_SETTER_KNOWN = mapOf<Setting, String>(
+            // None left: #651 stores the line frequency in AppPrefs.
         )
     }
 }

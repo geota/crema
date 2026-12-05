@@ -40,6 +40,7 @@ describe('BrewDashboard at phone width', () => {
 			? ({
 					setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
+		setCupGrind: vi.fn(),
 					state: getCremaUiState(),
 					requestMachineState,
 					setBrewParamsSnapshot: vi.fn(),
