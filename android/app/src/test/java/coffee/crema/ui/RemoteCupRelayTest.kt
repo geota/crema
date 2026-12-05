@@ -76,4 +76,24 @@ class RemoteCupRelayTest {
         vm.setCupValue(CupField.Yield, null)
         assertEquals(listOf("resetBrew" to "yield"), brewSends(1))
     }
+
+    /** #751's re-review: a refused edit's cup goes back to the hub's at
+     *  once, not at the next snapshot, so the remote never shows a target the
+     *  hub won't stop at. The same re-read runs on an ack and on a drop. */
+    @Test
+    fun `a refused dose edit puts the hub's cup back without a snapshot`() {
+        fixture.refused += "quickAdjustBrew"
+        fixture.holdReplies = true
+        val vm = fixture.start()
+        fixture.push()
+        vm.setCupValue(CupField.Dose, 20.5)
+        VmHarness.idleUntil("the edit shows over the hub's cup") {
+            vm.ui.value.resolvedCup?.dose?.value?.let { kotlin.math.abs(it - 20.5) < 0.001 } == true
+        }
+        fixture.holdReplies = false
+        assertEquals(listOf("quickAdjustBrew" to "20.5,,,"), brewSends(1))
+        VmHarness.idleUntil("the hub's cup again") {
+            vm.ui.value.resolvedCup?.dose?.value?.let { kotlin.math.abs(it - 20.0) < 0.001 } == true
+        }
+    }
 }

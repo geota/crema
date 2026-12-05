@@ -883,6 +883,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         adoptCustomProfile = { library.adoptCustomProfile(it) },
         persistLibraryNow = { library.persistLibraryNow() },
         grinderReading = { _live.value.grinderReading },
+        onPendingSettled = { session.refreshCupNow() },
     )
 
     /**
