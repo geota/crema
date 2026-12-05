@@ -858,6 +858,10 @@ pub struct CremaCore {
     /// until the next cup change: a Save whose shell re-sent the saved
     /// profile first still reports what it saved.
     cup_normalized_away: Option<de1_domain::EndedCup>,
+    /// When the cup last ended, on the core's clock: its Undo lasts
+    /// [`de1_domain::CUP_UNDO_WINDOW`] at most (X20). Not persisted, as the
+    /// Undo set isn't.
+    cup_ended_at: Option<Duration>,
     /// Latched when the untared-cup guard gives up on a virtual zero (see
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
@@ -1539,6 +1543,7 @@ impl CremaCore {
             shot_cup: None,
             cup_reading_at: None,
             cup_normalized_away: None,
+            cup_ended_at: None,
             untared_cup_tripped: false,
             pre_gate_gap: false,
             saw_zero_offset_g: 0.0,

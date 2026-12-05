@@ -22,7 +22,9 @@
 //! shot, so the pick's end never clears the dial-in values.
 //!
 //! The last ended set is kept for [`CupEvent::Undo`] until the next end or the
-//! next shot start.
+//! next shot start, and for at most [`CUP_UNDO_WINDOW`] (X20).
+
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -30,6 +32,10 @@ use typeshare::typeshare;
 use crate::brew_layers::DoseReading;
 use crate::effective_profile::{CupChanges, set_ratio_override, set_yield_override};
 use crate::shot::ShotDisposition;
+
+/// How long a cup end's Undo lasts, at most (X20, owner 2026-12-04): the
+/// next change, end or shot start closes it sooner.
+pub const CUP_UNDO_WINDOW: Duration = Duration::from_secs(30);
 
 /// One value of this cup.
 #[typeshare]
@@ -96,6 +102,10 @@ pub struct EndedCup {
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_at_ms: Option<u64>,
+    /// Why it ended (#662: the reset line follows a kept shot only). `None`
+    /// on a set saved before #662.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<CupEndReason>,
 }
 
 /// This cup: its one-off changes, the profile they were set on, the dose
@@ -248,6 +258,7 @@ impl CupState {
             dose_typed_at_ms: self.dose_typed_at_ms.take(),
             dose_typed_seq: self.dose_typed_seq.take(),
             changed_at_ms: self.changed_at_ms.take(),
+            reason: Some(reason),
         });
         self.changes = CupChanges::default();
         Some(CupEnded { reason, ended })
@@ -291,6 +302,7 @@ impl CupState {
             dose_typed_at_ms: self.dose_typed_at_ms,
             dose_typed_seq: self.dose_typed_seq,
             changed_at_ms: self.changed_at_ms,
+            reason: Some(CupEndReason::Done),
         });
         self.changes = next;
         if next.dose.is_none() {

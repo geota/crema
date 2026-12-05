@@ -1010,13 +1010,21 @@ class LibraryController(
      * older Save's Undo message (follow-up 3). Runs on the device that owns
      * the session: a remote sends it here (review F8).
      */
-    fun quickSave(copyName: String? = null, asNew: Boolean = false, now: Long = System.currentTimeMillis()): CommandOutcome {
+    fun quickSave(
+        copyName: String? = null,
+        asNew: Boolean = false,
+        now: Long = System.currentTimeMillis(),
+        grindOnly: Boolean = false,
+    ): CommandOutcome {
         // The selections and dials on screen: on the hub (where a remote's Save
         // lands too, review F8) they are its own; a remote sends Save there.
         // This cup as the core holds it now, so a Save right after a tap
         // writes the tap (#751 review).
         val s = effectiveState().let { st -> resolvedCupNow()?.let { st.copy(resolvedCup = it) } ?: st }
-        val plan = s.quickSavePlan()
+        val plan = s.quickSavePlan().let { p ->
+            // The ready card's grind line saves the grind alone (#662).
+            if (grindOnly) p.copy(writesRecipe = false, enabled = p.grind != null) else p
+        }
         if (!plan.enabled) return CommandOutcome.Refused("Nothing to save")
         val copying = plan.writesRecipe && (asNew || plan.profileWrite == coffee.crema.core.QuickSaveProfileWrite.Copy)
         val name = copyName?.trim()?.takeIf { it.isNotEmpty() }
@@ -1315,6 +1323,8 @@ class LibraryController(
         preinfuseStepCount: Int,
         tankTemperatureC: Float,
         segments: List<SegmentEdit>,
+        targetRatio: Float? = null,
+        yieldModeEdited: Boolean = false,
     ) {
         val current = customProfilesJson.firstOrNull { profileIdOf(it, json) == id }
         val isExisting = current != null
@@ -1352,6 +1362,8 @@ class LibraryController(
                 tankTemperatureC = tankTemperatureC,
                 segments = segments,
                 json = json,
+                targetRatio = targetRatio,
+                yieldModeEdited = yieldModeEdited,
             )
         }.getOrElse {
             appendLog("Save profile failed: ${it.message}")
@@ -3511,6 +3523,9 @@ class LibraryController(
         }
         change.grind?.let { to -> setGrindDial(to.value) }
     }
+
+    /** Save Brew's grind to the bag alone: the ready card's grind line (#662). */
+    fun saveBrewGrindOnly() = quickSave(grindOnly = true)
 
     /** Undo the bag selection [seq] (core `bag_selection_undo`, REVIEW-CORE H4):
      *  each part goes back only while it's still what the selection set, so a

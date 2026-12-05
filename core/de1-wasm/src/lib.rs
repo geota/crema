@@ -1669,6 +1669,36 @@ pub fn with_ratio_yield_json(profile_json: &str) -> Result<String, String> {
     de1_domain::with_ratio_yield_json(profile_json)
 }
 
+/// The profile editors' `g | 1:x` toggle (#662, `switch_yield_mode`):
+/// `{ target, doseG?, fallbackG }` in, `{ target }` out.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = switchYieldModeJson)]
+pub fn switch_yield_mode_json(input_json: &str) -> Result<String, String> {
+    de1_domain::switch_yield_mode_json(input_json)
+}
+
+/// The "This cup" chip, its list and the ready card's lines (#662,
+/// `cup_view`): a `CupViewInput` JSON in, a `CupView` out.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = cupViewJson)]
+pub fn cup_view_json(input_json: &str) -> Result<String, String> {
+    de1_domain::cup_view_json(input_json)
+}
+
+/// The line a profile pick shows when it cleared this cup's changes (#662,
+/// `cup_cleared_line`): a `CupClearedInput` JSON in, `{ line }` out.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = cupClearedLineJson)]
+pub fn cup_cleared_line_json(input_json: &str) -> Result<String, String> {
+    de1_domain::cup_cleared_line_json(input_json)
+}
+
 /// The next cup's shot values with their sources (#659, `resolve_cup`): a
 /// `CupInputs` JSON in, a `ResolvedCup` JSON out.
 ///
@@ -4749,6 +4779,24 @@ impl CremaBridge {
         )
     }
 
+    /// The `g | 1:x` toggle (#662): this cup's yield in `mode` (`"grams"`
+    /// or `"ratio"`), keeping the number. `defaults_json` is a
+    /// `BrewDefaults`. Returns a `CoreOutput` JSON string.
+    pub fn set_cup_yield_mode(
+        &self,
+        mode: String,
+        defaults_json: String,
+        now_ms: f64,
+        wall_ms: f64,
+    ) -> String {
+        json(self.state().core.set_cup_yield_mode_json(
+            &mode,
+            &defaults_json,
+            now_ms as u64,
+            wall_ms as u64,
+        ))
+    }
+
     /// The dose scale weighed `g` grams for this cup (#664 calls it).
     /// Returns a `CoreOutput` JSON string.
     /// `wall_ms` is the wall clock (Unix ms), persisted with the reading.
@@ -4807,6 +4855,15 @@ impl CremaBridge {
     /// Throws on malformed defaults.
     pub fn resolved_cup_json(&self, defaults_json: &str) -> Result<String, String> {
         self.state().core.resolved_cup_json(defaults_json)
+    }
+
+    /// The "This cup" chip, its list and Brew's ready-card lines for the
+    /// next cup (#662): a `CupViewRequest` JSON in, a `CupView` out.
+    ///
+    /// # Errors
+    /// Throws on a malformed request.
+    pub fn cup_view(&self, request_json: &str) -> Result<String, String> {
+        self.state().core.cup_view_json(request_json)
     }
 
     /// Seed this cup from its persisted blob (`undefined` when nothing is

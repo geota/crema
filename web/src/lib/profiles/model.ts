@@ -156,8 +156,15 @@ export interface CremaProfile {
 	lastUsed: string | null;
 	/** Dose target, grams. */
 	dose: number;
-	/** Yield target, grams. */
+	/** Yield target, grams. In ratio mode the core keeps it at dose × ratio. */
 	yieldOut: number;
+	/**
+	 * How the profile holds its yield (#658): grams (absent, the default for
+	 * every built-in and new custom profile) or dose × {@link targetRatio}.
+	 */
+	yieldMode?: 'grams' | 'ratio';
+	/** The ratio (the `x` of 1:x) in ratio mode; absent or 0 = none. */
+	targetRatio?: number;
 	/** Brew temperature, °C. */
 	brewTemp: number;
 	/** End the shot when the scale reaches the yield target. */

@@ -578,7 +578,7 @@ impl CremaCore {
 
     /// The wall clock at core time `now`, or 0 ("unknown") before the shell
     /// said: a capture's time then can't later be read as wall time.
-    fn wall_ms_at(&self, now: Duration) -> u64 {
+    pub(crate) fn wall_ms_at(&self, now: Duration) -> u64 {
         let Some(offset) = self.wall_offset_ms else {
             return 0;
         };

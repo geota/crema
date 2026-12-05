@@ -141,6 +141,21 @@ suspend fun SnackbarHostState.showUndoMessage(
     onDrop: () -> Unit,
 ) = showActionMessage(message, "Undo", onAction = onUndo, onDrop = onDrop)
 
+/** An Undo of a cup end (X20): as [showUndoMessage], taken down when the
+ *  core's Undo window closes, so an Undo that would bring nothing back (or
+ *  only half of a Save) is never offered (#806 review). */
+suspend fun SnackbarHostState.showCupUndoMessage(
+    message: String,
+    onUndo: () -> Unit,
+    onDrop: () -> Unit,
+) {
+    val shown = kotlinx.coroutines.withTimeoutOrNull(coffee.crema.core.cupUndoWindowMs().toLong()) {
+        showUndoMessage(message, onUndo = onUndo, onDrop = onDrop)
+        true
+    }
+    if (shown == null) onDrop()
+}
+
 /** A message with one action ([actionLabel]): [onAction] on the tap, else [onDrop]. */
 suspend fun SnackbarHostState.showActionMessage(
     message: String,
@@ -161,7 +176,12 @@ suspend fun SnackbarHostState.showActionMessage(
  * do nothing never stays on screen. [follow] is fed the notice as the state
  * holds it; `onUndo` / `onDrop` get the notice's seq.
  */
-class UndoMessageSlot(private val scope: kotlinx.coroutines.CoroutineScope, private val host: SnackbarHostState) {
+class UndoMessageSlot(
+    private val scope: kotlinx.coroutines.CoroutineScope,
+    private val host: SnackbarHostState,
+    /** The Undo also ends a cup's: shown for the core's window at most. */
+    private val cupUndo: Boolean = false,
+) {
     private var shownSeq: Long? = null
     private var shown: kotlinx.coroutines.Job? = null
 
@@ -174,7 +194,13 @@ class UndoMessageSlot(private val scope: kotlinx.coroutines.CoroutineScope, priv
         }
         if (notice == null || shownSeq == notice.seq) return
         val seq = notice.seq
-        val job = scope.launch { host.showUndoMessage(notice.message, onUndo = { onUndo(seq) }, onDrop = { onDrop(seq) }) }
+        val job = scope.launch {
+            if (cupUndo) {
+                host.showCupUndoMessage(notice.message, onUndo = { onUndo(seq) }, onDrop = { onDrop(seq) })
+            } else {
+                host.showUndoMessage(notice.message, onUndo = { onUndo(seq) }, onDrop = { onDrop(seq) })
+            }
+        }
         shown = job
         shownSeq = seq
         job.invokeOnCompletion {

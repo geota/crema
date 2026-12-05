@@ -159,7 +159,7 @@ describe('Quick Controls Save on the dashboard', () => {
 		root.querySelector<HTMLButtonElement>('.qchip[aria-label^="20"]')!.click();
 		flushSync();
 		await tick();
-		click(root, 'Save');
+		click(root, 'Save to Mine');
 		for (let i = 0; i < 20 && fake!.cupSaved.mock.calls.length === 0; i++) await tick();
 		expect(fake!.cupSaved).toHaveBeenCalledTimes(1);
 		const written = (fake!.cupSaved.mock.calls[0] as unknown[])[0] as CremaProfile;
@@ -207,7 +207,9 @@ describe('Quick Controls Save on the dashboard', () => {
 		flushSync();
 		click(root, 'Grind');
 		click(root, '4.4');
-		click(root, 'Save');
+		// The label names where Save writes (#662): a built-in makes a copy.
+		expect(buttonIn(root, 'Save')).toBeUndefined();
+		click(root, 'Save copy\u2026');
 		await tick();
 		const prompt = getActiveDialog();
 		expect(prompt?.kind).toBe('prompt');

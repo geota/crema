@@ -3,7 +3,9 @@
  * fallback of the shell's own, and the cup is saved until it ends.
  */
 import { describe, expect, it } from 'vitest';
-import { CupField } from '#lib/core/crema-core.js';
+import { CupField, YieldMode } from '#lib/core/crema-core.js';
+import { getToasts } from '#lib/components/shared/toast.svelte.js';
+import { getProfileStore } from '#lib/profiles/index.js';
 import { blankProfile } from '#lib/profiles/model.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { CUP_KEY } from './cup-store';
@@ -20,6 +22,12 @@ async function makeApp() {
 
 /** Let the saves the events queued settle. */
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+/** Wait (bounded) for `done`, letting queued work run. */
+async function until(what: string, done: () => boolean): Promise<void> {
+	for (let i = 0; i < 200 && !done(); i++) await settle();
+	expect(done(), what).toBe(true);
+}
 
 describe('this cup in the web shell', () => {
 	it('no_profile_seeds_from_brew_defaults', async () => {
@@ -64,5 +72,66 @@ describe('this cup in the web shell', () => {
 		await app.seedCup();
 		expect(app.resolvedCup?.yieldG.value).toBe(40);
 		expect(app.resolvedCup?.yieldG.from).toBe('cup');
+	});
+
+	it('ratio_toggle_writes_ratio_and_keeps_the_number', async () => {
+		localStorage.removeItem(CUP_KEY);
+		const { app } = await makeApp();
+		await app.setDesiredProfile({ ...blankProfile(), id: 'g', dose: 18, yieldOut: 36 });
+		await app.setCupValue(CupField.Yield, 37);
+		await app.setCupYieldMode(YieldMode.Ratio);
+		expect(app.resolvedCup?.yieldTarget.mode).toBe('ratio');
+		expect(app.resolvedCup?.yieldG.value, 'the same 37 g').toBe(37);
+		await app.setCupValue(CupField.Dose, 20);
+		expect(app.resolvedCup?.yieldG.value, '37/18 × 20, up to the tenth').toBe(41.2);
+		await app.setCupYieldMode(YieldMode.Grams);
+		expect(app.resolvedCup?.yieldTarget).toEqual({ mode: 'grams', value: 41.2 });
+	});
+
+	it('profile_pick_message_offers_undo_and_restores', async () => {
+		localStorage.removeItem(CUP_KEY);
+		const { app } = await makeApp();
+		const profiles = getProfileStore();
+		await profiles.ensureLoaded();
+		const a = { ...blankProfile(), id: 'pick-a', name: 'A', source: 'custom' as const, yieldOut: 36 };
+		const b = { ...blankProfile(), id: 'pick-b', name: 'Blooming', source: 'custom' as const, yieldOut: 36 };
+		profiles.save(a);
+		profiles.save(b);
+		profiles.onActivate = (p) => void app.setDesiredProfile(p);
+		profiles.setActive(a.id);
+		await until('A is desired', () => app.resolvedCup?.yieldG.value === 36);
+		await app.setCupValue(CupField.Yield, 40);
+		await app.setCupValue(CupField.BrewTemp, 94);
+		const before = getToasts().length;
+		profiles.setActive(b.id);
+		await until('the pick message', () => getToasts().length > before);
+		const t = getToasts()[getToasts().length - 1];
+		expect(t.message).toBe('Blooming \u00b7 this cup\u2019s 40 g, 94 \u00b0C cleared');
+		expect(t.action?.label).toBe('Undo');
+		expect(app.resolvedCup?.yieldG.value).toBe(36);
+		t.action!.run();
+		await until('A again, with this cup back', () => app.resolvedCup?.yieldG.from === 'cup');
+		expect(profiles.activeId).toBe(a.id);
+		expect(app.resolvedCup?.yieldG.value).toBe(40);
+		expect(app.resolvedCup?.brewTemp.value).toBe(94);
+		profiles.onActivate = undefined;
+		profiles.setActive(null);
+	});
+
+	it('kept_shot_shows_reset_line_and_clears_italics', async () => {
+		localStorage.removeItem(CUP_KEY);
+		const { app, core } = await makeApp();
+		await app.setDesiredProfile({ ...blankProfile(), id: 'kept', yieldOut: 36 });
+		await app.setCupValue(CupField.Yield, 40);
+		await app.setCupValue(CupField.BrewTemp, 94);
+		expect(app.cupView?.chip).toBe('This cup \u00b7 40 g \u00b7 94 \u00b0C');
+		expect(app.cupView?.items.map((i) => i.value)).toEqual(['40 g', '94 \u00b0C']);
+		// A kept shot: Espresso, then Idle 11 s later.
+		await core.onNotification('De1State', new Uint8Array([4, 5]), 1_000);
+		await core.onNotification('De1State', new Uint8Array([2, 0]), 12_000);
+		await app.refreshCup();
+		expect(app.cupView?.chip, 'the italics clear').toBeNull();
+		expect(app.cupView?.lines[0]?.text).toMatch(/^Back to 36 g \u00b7 /);
+		expect(app.cupView?.lines[0]?.action).toBe('save');
 	});
 });

@@ -148,6 +148,33 @@ pub fn resolve_yield_g_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&ResolveYieldOutput { yield_g }).map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SwitchYieldInput {
+    target: YieldTarget,
+    #[serde(default)]
+    dose_g: Option<f32>,
+    fallback_g: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SwitchYieldOutput {
+    target: YieldTarget,
+}
+
+/// [`switch_yield_mode`] over JSON, for the profile editors' `g | 1:x`
+/// toggle (#662): `{ target: { mode, value }, doseG?, fallbackG }` in,
+/// `{ target }` (the same yield in the other mode) out.
+///
+/// # Errors
+/// On malformed input.
+pub fn switch_yield_mode_json(input_json: &str) -> Result<String, String> {
+    let input: SwitchYieldInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let target = switch_yield_mode(input.target, input.dose_g, input.fallback_g);
+    serde_json::to_string(&SwitchYieldOutput { target }).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
