@@ -218,7 +218,7 @@ fun PhoneHistoryScreen(
             onDeleted = { detailId = null },
             onLoadOnBrew = { vm.loadProfileOnBrew(detail.profileName); onNav("brew") },
             onStartFromShot = { vm.startFromShot(detail.id); onNav("brew") },
-            onExport = { exportScope.launch { launchSave("crema-shot.crema.jsonl", vm.shotsJson(listOf(detail.id))) } },
+            onExport = { exportScope.launch { vm.shotFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             onLogAgain = { openLogBrew(detail) },
         )
         return
@@ -557,11 +557,14 @@ fun PhoneHistoryScreen(
         CremaOverflowSheet(
             title = "Export as",
             items = listOf(
-                SheetItem("file-text", "All shots", sub = "Every shot as one Crema file. Re-importable in Crema on web and Android.") {
+                SheetItem("download-simple", "All shots (.crema.jsonl)", sub = "Every shot, in Crema’s format. Web and Android import it.") {
                     exportScope.launch { launchSave("crema-history.crema.jsonl", vm.shotsJson(null)) }
                 },
-                SheetItem("file-code", "Current filter", sub = "Only the ${filtered.count ?: "…"} shot(s) matching your search and filters.") {
+                SheetItem("funnel", "Current filter (.crema.jsonl)", sub = "Only the ${filtered.count ?: "…"} shot(s) the list shows now, in Crema’s format.") {
                     exportScope.launch { launchSave("crema-history-filtered.crema.jsonl", vm.shotsJson(filtered.ids())) }
+                },
+                SheetItem("file-text", "Community v2 (.jsonl)", sub = "Every shot, one JSON per line, portable across reaprime / Visualizer / de1app.") {
+                    exportScope.launch { launchSave("crema-history.jsonl", vm.shotsJson(null, community = true)) }
                 },
             ),
             onDismiss = { exportSheet = false },
@@ -1195,14 +1198,14 @@ private fun PhoneShotDetail(
                 if (isBrew) {
                     // Brew rows (issue #10): the machine + Visualizer actions
                     // don't apply — logged brews are local-only.
-                    add(SheetItem("download-simple", "Download brew", sub = "Crema JSON") { onExport() })
+                    add(SheetItem("download-simple", "Download brew", sub = "Community v2 (.shot.json)") { onExport() })
                     add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                     add(SheetItem(divider = true))
                     add(SheetItem("trash", "Delete brew", danger = true) { confirmDelete = true })
                     return@buildList
                 }
                 add(SheetItem("arrow-counter-clockwise", "Load profile only", sub = "Just this shot’s recipe, nothing else") { onLoadOnBrew() })
-                add(SheetItem("download-simple", "Download shot", sub = "Crema JSON") { onExport() })
+                add(SheetItem("download-simple", "Download shot", sub = "Community v2 (.shot.json)") { onExport() })
                 // One "Upload" row over every cloud destination (Visualizer,
                 // Decent), naming the ones still missing the shot — a re-upload
                 // once it is everywhere (Visualizer de-dupes by telemetry SHA;

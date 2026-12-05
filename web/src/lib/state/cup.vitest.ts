@@ -134,4 +134,27 @@ describe('this cup in the web shell', () => {
 		expect(app.cupView?.lines[0]?.text).toMatch(/^Back to 36 g \u00b7 /);
 		expect(app.cupView?.lines[0]?.action).toBe('save');
 	});
+
+	it('aborted_shot_keeps_changes', async () => {
+		localStorage.removeItem(CUP_KEY);
+		const { app, core } = await makeApp();
+		await app.setDesiredProfile({ ...blankProfile(), id: 'aborted', yieldOut: 36 });
+		await app.setCupValue(CupField.Yield, 40);
+		// 4 s in Espresso: discarded as aborted, so this cup stays.
+		await core.onNotification('De1State', new Uint8Array([4, 5]), 1_000);
+		await core.onNotification('De1State', new Uint8Array([2, 0]), 5_000);
+		await app.refreshCup();
+		expect(app.cupView?.chip).toBe('This cup \u00b7 40 g');
+		expect(app.resolvedCup?.yieldG.value).toBe(40);
+	});
+
+	it('scale_target_equals_resolved_dose', async () => {
+		localStorage.removeItem(CUP_KEY);
+		const { app } = await makeApp();
+		await app.setDesiredProfile({ ...blankProfile(), id: 'scale', dose: 18, yieldOut: 36 });
+		await app.setCupValue(CupField.Dose, 19.5);
+		// The /scale page's target (#639) is the resolved dose Brew shows.
+		expect(app.resolvedCup?.dose.value).toBe(19.5);
+		expect(app.resolvedCup?.dose.from).toBe('cup');
+	});
 });

@@ -266,6 +266,33 @@ class CupVmTest {
         assertEquals(coffee.crema.core.CupLineAction.Save, line.action)
     }
 
+    @Test
+    fun `aborted_shot_keeps_changes`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Yield, 40.0)
+        VmHarness.settleCup(vm)
+        // 4 s in Espresso: discarded as aborted, so this cup stays.
+        VmHarness.drainCoreLane(vm)
+        val bridge = bridgeOf(vm)
+        bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(4, 5), 1_000uL)
+        bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(2, 0), 5_000uL)
+        VmHarness.settleCup(vm)
+        assertEquals("This cup \u00b7 40 g", assertNotNull(vm.cupView()).chip)
+        assertEquals(40f, vm.ui.value.resolvedCup?.yieldG?.value)
+    }
+
+    /** #639: the Scale screen's dose target is the resolved dose Brew shows. */
+    @Test
+    fun `scale_target_equals_resolved_dose`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Dose, 19.5)
+        VmHarness.settleCup(vm)
+        assertEquals(19.5f, vm.ui.value.resolvedCup?.dose?.value)
+        assertEquals(19.5, vm.ui.value.effectiveBrew().dose, 0.001, "ScaleScreen's target")
+    }
+
     /** #806 review: a pick's Undo goes back to the profile before only when
      *  its cup came back; after a change on the new profile (which closes the
      *  core's Undo) the pick stays. */

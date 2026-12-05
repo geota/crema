@@ -140,6 +140,20 @@ const rowIdsDiffer = (a: readonly ShotRow[], b: readonly ShotRow[]) =>
 	);
 
 /**
+ * The rows History's list shows for `q`, in its order (#625: "Current
+ * filter" exports exactly these): by the index, or from the in-memory list
+ * the page filtered with the same rules while the index can't answer.
+ */
+export function rowsListed(q: HistoryQuery, listed: () => readonly ShotRow[]): Query<ShotRow[]> {
+	return {
+		key: `rowsListed:${JSON.stringify(q)}`,
+		p3: () => [...listed()],
+		index: (read) => walkRows(read, q),
+		differ: rowIdsDiffer
+	};
+}
+
+/**
  * A bag's live rows, newest first, matched by the frozen bean snapshot's id:
  * the bean drawer's shots and stock, the context card's doses, the
  * dashboard's dial-in card.

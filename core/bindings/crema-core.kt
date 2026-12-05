@@ -4319,6 +4319,11 @@ data class Sourced<T> (
 )
 
 /// The yield one level holds: grams, or a ratio (the `x` of 1:x).
+/// 
+/// Written `{"mode":"ratio","value":2}`. Read from that or from the Kotlin
+/// shell's own spelling, `{"type":"ratio","value":2}` (kotlinx tags a sealed
+/// class `type`): Android hands a resolved cup back to the core (a remote's
+/// cup view), and that read failed whole.
 @Serializable
 sealed class YieldTarget {
 	@Serializable
