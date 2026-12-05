@@ -4390,6 +4390,15 @@ export interface DoseWeighed {
 	scale?: string;
 }
 
+/** [`duplicate_roaster`]'s input over JSON. */
+export interface DuplicateRoasterInput {
+	source: Roaster;
+	/** The live roasters' names (the original's among them). */
+	existingNames: string[];
+	newId: string;
+	nowMs: number;
+}
+
 /** A row that failed this run and may hold the cursor. */
 export interface FailedRow {
 	id: string;

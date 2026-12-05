@@ -2181,6 +2181,16 @@ pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
 pub fn profiles_to_export_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::profiles_to_export_json(&input_json).map_err(crema_err)
 }
+/// "Duplicate roaster" (#635): a `DuplicateRoasterInput` JSON in, the copy's
+/// `Roaster` JSON out. Mirrors the wasm `duplicateRoasterJson`; see
+/// [`de1_domain::duplicate_roaster`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn duplicate_roaster_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::duplicate_roaster_json(&input_json).map_err(crema_err)
+}
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,

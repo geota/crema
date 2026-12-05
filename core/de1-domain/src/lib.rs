@@ -214,12 +214,13 @@ pub use bag_grind::{
 pub use bag_prompt::{BagPromptInput, PROMPT_ARM_MS, bag_prompt_shows, bag_prompt_shows_json};
 pub use bean::{
     BREWS_REMAINING_WINDOW, BagStock, Bean, BeanMix, BeanOrigin, BeanRoastType,
-    DEFAULT_DOSE_PER_BREW_G, LOW_STOCK_BREWS, RoastBand, RoastFreshness, Roaster, ShotBean,
-    bag_stock, bag_stock_json, bean_tombstone, bean_tombstone_json, brews_remaining_estimate,
-    credit_shot_debit, days_off_roast, debit_remaining, debit_taken, duplicate_bean,
-    duplicate_bean_json, resettle_remaining, resettled_bag_debit, roast_band, roast_band5,
-    roast_freshness, roaster_tombstone, roaster_tombstone_json, set_bean_frozen,
-    set_bean_frozen_json, shot_bean_snapshot_json,
+    DEFAULT_DOSE_PER_BREW_G, DuplicateRoasterInput, LOW_STOCK_BREWS, RoastBand, RoastFreshness,
+    Roaster, ShotBean, bag_stock, bag_stock_json, bean_tombstone, bean_tombstone_json,
+    brews_remaining_estimate, credit_shot_debit, days_off_roast, debit_remaining, debit_taken,
+    duplicate_bean, duplicate_bean_json, duplicate_roaster, duplicate_roaster_json,
+    resettle_remaining, resettled_bag_debit, roast_band, roast_band5, roast_freshness,
+    roaster_tombstone, roaster_tombstone_json, set_bean_frozen, set_bean_frozen_json,
+    shot_bean_snapshot_json,
 };
 pub use bean_coerce::{
     coerce_bean, coerce_bean_json, coerce_grinder, coerce_grinder_json, coerce_roaster,

@@ -4457,6 +4457,16 @@ data class DoseWeighed (
 	val scale: String? = null
 )
 
+/// [`duplicate_roaster`]'s input over JSON.
+@Serializable
+data class DuplicateRoasterInput (
+	val source: Roaster,
+	/// The live roasters' names (the original's among them).
+	val existingNames: List<String>,
+	val newId: String,
+	val nowMs: Long
+)
+
 /// A row that failed this run and may hold the cursor.
 @Serializable
 data class FailedRow (

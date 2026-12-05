@@ -1,0 +1,100 @@
+{
+  "fn": "duplicate_roaster",
+  "cases": [
+    {
+      "name": "links cleared, details kept, first free name",
+      "input": {
+        "source": {
+          "id": "roaster:a",
+          "name": "Sey",
+          "website": "https://sey.coffee",
+          "imageUrl": "https://img/sey.png",
+          "city": "Brooklyn",
+          "country": "USA",
+          "notes": "Light roasts",
+          "canonicalRoasterId": "roaster:merged-into",
+          "catalogueRoasterId": "cat-1",
+          "visualizerId": "vis-1",
+          "deletedAt": null,
+          "metadata": {
+            "k": 1
+          },
+          "createdAt": 1000,
+          "updatedAt": 2000
+        },
+        "existingNames": [
+          "Sey",
+          "Other"
+        ],
+        "newId": "roaster:copy",
+        "nowMs": 5000
+      },
+      "expected": {
+        "id": "roaster:copy",
+        "name": "Sey (copy)",
+        "website": "https://sey.coffee",
+        "imageUrl": "https://img/sey.png",
+        "city": "Brooklyn",
+        "country": "USA",
+        "notes": "Light roasts",
+        "canonicalRoasterId": null,
+        "catalogueRoasterId": "cat-1",
+        "visualizerId": null,
+        "deletedAt": null,
+        "metadata": {
+          "k": 1
+        },
+        "createdAt": 5000,
+        "updatedAt": 5000
+      }
+    },
+    {
+      "name": "names taken, case and spaces aside: the next number",
+      "input": {
+        "source": {
+          "id": "roaster:a",
+          "name": "Sey",
+          "website": "https://sey.coffee",
+          "imageUrl": "https://img/sey.png",
+          "city": "Brooklyn",
+          "country": "USA",
+          "notes": "Light roasts",
+          "canonicalRoasterId": "roaster:merged-into",
+          "catalogueRoasterId": "cat-1",
+          "visualizerId": "vis-1",
+          "deletedAt": null,
+          "metadata": {
+            "k": 1
+          },
+          "createdAt": 1000,
+          "updatedAt": 2000
+        },
+        "existingNames": [
+          "Sey",
+          " sey (COPY) ",
+          "Sey (copy 2)"
+        ],
+        "newId": "roaster:copy",
+        "nowMs": 5000
+      },
+      "expected": {
+        "id": "roaster:copy",
+        "name": "Sey (copy 3)",
+        "website": "https://sey.coffee",
+        "imageUrl": "https://img/sey.png",
+        "city": "Brooklyn",
+        "country": "USA",
+        "notes": "Light roasts",
+        "canonicalRoasterId": null,
+        "catalogueRoasterId": "cat-1",
+        "visualizerId": null,
+        "deletedAt": null,
+        "metadata": {
+          "k": 1
+        },
+        "createdAt": 5000,
+        "updatedAt": 5000
+      }
+    }
+  ]
+}

@@ -2645,6 +2645,15 @@ pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
 pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
     de1_domain::profiles_to_export_json(input_json)
 }
+/// "Duplicate roaster" (#635): a `DuplicateRoasterInput` in, the copy's
+/// `Roaster` out. See `de1_domain::duplicate_roaster`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = duplicateRoasterJson)]
+pub fn duplicate_roaster_json(input_json: &str) -> Result<String, String> {
+    de1_domain::duplicate_roaster_json(input_json)
+}
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,

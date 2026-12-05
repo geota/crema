@@ -3698,6 +3698,17 @@ class LibraryController(
     }
 
     /** Add a roaster to the directory. Persisted. */
+    /** Duplicate a roaster through the core copy ([coffee.crema.beans.duplicateRoaster], #635). Persisted. */
+    fun duplicateRoaster(id: String) {
+        val live = uiState().roasters.filter { it.deletedAt == null }
+        val base = live.firstOrNull { it.id == id } ?: return
+        val copy = runCatching { coffee.crema.beans.duplicateRoaster(base, live.map { it.name }, System.currentTimeMillis()) }
+            .getOrElse { appendLog("Duplicate roaster failed: ${it.message}"); return }
+        editRoasters { rows -> rows.with(rows + copy) }
+        persistLibrary()
+        notify("Added \"${copy.name}\"")
+    }
+
     fun addRoaster(name: String, website: String?, city: String?, country: String?, notes: String, catalogueRoasterId: String? = null) {
         if (name.isBlank()) return
         val now = System.currentTimeMillis()

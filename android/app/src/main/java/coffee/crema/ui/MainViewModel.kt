@@ -2608,6 +2608,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Duplicate a bag into a fresh row. Persisted. */
     fun duplicateBean(id: String) = library.duplicateBean(id)
+    fun duplicateRoaster(id: String) = library.duplicateRoaster(id)
 
     /** Freeze a bag (stamps `frozenOn`, pausing freshness). Persisted. */
     fun freezeBean(id: String) = library.freezeBean(id)
