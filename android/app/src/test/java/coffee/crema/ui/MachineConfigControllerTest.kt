@@ -195,6 +195,7 @@ class MachineConfigControllerTest {
         assertEquals(emptyList(), calls)
         controller.setLineFrequency(50f)
         assertEquals(50f, state.value.lineFreqOverride)
-        assertEquals(listOf("pushConfig"), calls)
+        // Saved (#651), then sent to mirrors.
+        assertEquals(listOf("persistPrefs", "pushConfig"), calls)
     }
 }

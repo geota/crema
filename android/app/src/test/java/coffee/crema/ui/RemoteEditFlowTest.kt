@@ -68,7 +68,7 @@ class RemoteEditFlowTest {
     private val samples: Map<String, List<Any?>> = mapOf(
         "setSteamEco" to listOf(true), "setSteamTwoTap" to listOf(true), "setFanThreshold" to listOf(58f),
         "setWaterRefillPointMm" to listOf(8f), "setHeaterVoltage" to listOf(230), "setFlowMultiplier" to listOf(1.1f),
-        "setLineFrequency" to listOf(50f), "setCupWarmerTemp" to listOf(60), "setScaleVolume" to listOf(3),
+        "setLineFrequency" to listOf(50f), "writeCalibration" to listOf(coffee.crema.core.CalTarget.Pressure, 9.0f, 9.1f), "setCupWarmerTemp" to listOf(60), "setScaleVolume" to listOf(3),
         "setScaleStandbyMinutes" to listOf(10), "setScaleFlowSmoothing" to listOf(true), "setScaleAntiMistouch" to listOf(true),
         "setScaleMode" to listOf(1), "setScaleAutoStop" to listOf(1), "setScaleAutoStopFor" to listOf(1, 1), "setMaxShotDuration" to listOf(41f),
         "setVolumeStopWithScale" to listOf(true), "setFlowEstimateStop" to listOf(true), "setMachineSchedule" to listOf(coffee.crema.core.MachineSchedule(enabled = true)), "setRequireScale" to listOf(true), "setPreFlush" to listOf(true),

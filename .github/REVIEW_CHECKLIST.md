@@ -25,7 +25,7 @@ Run this yourself before asking for review. Each item comes from a must-fix that
 
 - **Writes go out only when the machine is quiet:** Idle or Sleep, this link's state already heard, no outstanding state request, no flash or upload in progress.
 - **Stops:** never early. Late is acceptable but has a cost, so check de1-model's I13 and I13-late. A blind shot uses the late-only volume stop (#753).
-- **Device protocol follows prior art:** de1app, Decenza, decaid. Cite the file and line.
+- **Device protocol follows prior art:** Decenza and decaid first; de1app only as the legacy fallback. Cite the file and line.
 
 ## Numbers and input
 
