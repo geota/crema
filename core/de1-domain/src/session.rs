@@ -465,6 +465,29 @@ impl Session {
         }
     }
 
+    /// An anomaly before the gate (#753 step 2), for `why`:
+    /// [`Blocked::ScaleLost`] for a gap or a scale leaving,
+    /// [`Blocked::ScaleDisturbed`] for a step past the band, a scale
+    /// arriving, or a preheat settle still moving at first flow. The session
+    /// is blind for the rest of it, so the water leg and the backstop end it,
+    /// late, never early. It replaces a refusal for a tare not seen landing,
+    /// which a late landing would otherwise recover, though the anomaly has
+    /// already passed. Once the cup is trusted, or after any other refusal,
+    /// nothing changes.
+    pub fn blind(&mut self, why: Blocked) {
+        if matches!(
+            self.baseline,
+            Baseline::Tared
+                | Baseline::Unknown
+                | Baseline::Refused {
+                    why: Blocked::ScaleNotTared,
+                    last: None,
+                }
+        ) {
+            self.baseline = Baseline::Refused { why, last: None };
+        }
+    }
+
     /// The scale can't speak for the cup for the rest of the session: it
     /// re-zeroed on return, or was disturbed. A trusted session keeps its
     /// `last`, so the estimate finishes; a tared one keeps nothing.
@@ -606,6 +629,35 @@ mod tests {
                 last: Some(last)
             }
         );
+    }
+
+    #[test]
+    fn an_anomaly_before_the_gate_is_blind_for_good() {
+        // A tared session, or one whose tare went unseen: blind, and a late
+        // landing doesn't bring weight back.
+        let mut session = Session::open(ActiveMode::Espresso, Observed::FromStart);
+        session.tared();
+        session.blind(Blocked::ScaleDisturbed);
+        assert_eq!(session.weight_refused(), Some(Blocked::ScaleDisturbed));
+        let mut unlanded = Session::open(ActiveMode::Espresso, Observed::FromStart);
+        unlanded.refuse(Blocked::ScaleNotTared);
+        unlanded.blind(Blocked::ScaleLost);
+        unlanded.recover(Blocked::ScaleNotTared);
+        assert_eq!(unlanded.weight_refused(), Some(Blocked::ScaleLost));
+        // A trusted cup, or another refusal, stays as it is.
+        let last = LastTrusted {
+            weight_g: 10.0,
+            pour_ml: 20.0,
+            at: std::time::Duration::ZERO,
+        };
+        let mut trusted = Session::open(ActiveMode::Espresso, Observed::FromStart);
+        trusted.tared();
+        trusted.trusted(last);
+        trusted.blind(Blocked::ScaleLost);
+        assert_eq!(trusted.baseline, Baseline::Trusted(last));
+        let mut unseen = Session::open(ActiveMode::Espresso, Observed::Unseen);
+        unseen.blind(Blocked::ScaleDisturbed);
+        assert_eq!(unseen.weight_refused(), Some(Blocked::BeganUnseen));
     }
 
     #[test]

@@ -123,10 +123,12 @@ impl CremaCore {
     ///
     /// - After the gate: weight is refused for the session and the estimate
     ///   finishes from `last`.
-    /// - Before it, in espresso, preheat included: the untared-cup settle
-    ///   tells a load at rest from a hand. Returns `true`: the reading is held
-    ///   while it settles.
-    /// - Before it, in hot water: `Blind`, so the `V` leg takes over.
+    /// - Before it, flowing (espresso or hot water): blind for the session
+    ///   (#753 step 2), so the water leg and the backstop, or hot water's `V`
+    ///   leg, take over.
+    /// - In an espresso's preheat: the untared-cup settle tells a load at
+    ///   rest from a hand. Returns `true`: the reading is held while it
+    ///   settles.
     pub(crate) fn on_disturbed(
         &mut self,
         from_net: Option<f32>,
@@ -140,6 +142,17 @@ impl CremaCore {
             self.weighing_mode()
         };
         let net_g = raw_g - self.saw_zero_offset_g;
+        // A step in a flowing espresso or hot water before the gate: blind
+        // for the session (#753 step 2). An espresso's settle used to guess
+        // whether it was a load at rest or a hand; hot water was blind already.
+        if self.weighing_mode().is_some()
+            && self
+                .session
+                .is_some_and(|s| !matches!(s.baseline, Baseline::Trusted(_)))
+        {
+            self.blind_before_gate(Blocked::ScaleDisturbed);
+            return false;
+        }
         let Some(session) = self.session.as_mut() else {
             return false;
         };
@@ -166,6 +179,8 @@ impl CremaCore {
                 session.refuse(Blocked::ScaleDisturbed);
                 false
             }
+            // In preheat, the untared-cup settle tells a load at rest from a
+            // hand (#389).
             Baseline::Tared if mode == Some(ActiveMode::Espresso) => {
                 let Some(from) = from_net else {
                     return false;
@@ -177,11 +192,78 @@ impl CremaCore {
                 ));
                 true
             }
-            Baseline::Tared => {
-                session.refuse(Blocked::ScaleDisturbed);
-                false
-            }
             _ => false,
+        }
+    }
+}
+
+impl CremaCore {
+    /// A flowing espresso, or hot water, before its gate (#753 step 2): its
+    /// zero known or not, or refused only for a tare not seen landing. Not
+    /// while the shot-start tare's wait is open: a gap inside it that ends on
+    /// the landing is the scale taring (some pause their notifications).
+    pub(crate) fn before_gate_flowing(&self) -> bool {
+        if self.tare_gate.is_some() {
+            return false;
+        }
+        let Some(session) = self.session else {
+            return false;
+        };
+        let flowing = match session.mode {
+            ActiveMode::Espresso => self.flow_started.is_some() || self.sample_flow_at.is_some(),
+            ActiveMode::HotWater => self.flow_running(),
+            _ => false,
+        };
+        flowing
+            && matches!(
+                session.baseline,
+                Baseline::Tared
+                    | Baseline::Unknown
+                    | Baseline::Refused {
+                        why: Blocked::ScaleNotTared,
+                        last: None,
+                    }
+            )
+    }
+
+    /// An anomaly before the gate (#753 step 2), for `why`
+    /// ([`de1_domain::session::Session::blind`]). The session is blind for the
+    /// rest of it, and the water leg and the backstop end it, late, never
+    /// early. Anywhere else, nothing.
+    pub(crate) fn blind_before_gate(&mut self, why: Blocked) {
+        if !self.before_gate_flowing() {
+            return;
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.blind(why);
+        }
+        // A late landing can't bring weight back now.
+        self.tare_unlanded = false;
+        self.refresh_auto_stop_targets();
+    }
+
+    /// First flow (#753 step 2): a scale that isn't fresh then (stale, or
+    /// silent since it connected), or a preheat settle still weighing a load,
+    /// makes the shot blind. A scale asleep by design isn't an anomaly, and
+    /// with no scale there's nothing to judge.
+    pub(crate) fn check_at_first_flow(&mut self, now: Duration) {
+        if self.scale.codec.is_none() || !self.before_gate_flowing() {
+            return;
+        }
+        let link = self.scale.watch.link(now, self.scale_dormant());
+        let quiet = de1_domain::scale_trust::shows_pre_gate_gap(link, now);
+        let settling = self
+            .untared_settle
+            .is_some_and(|s| s.disturbed_from.is_some());
+        if settling {
+            // Its readings were held back from the step detector.
+            self.untared_settle = None;
+            self.weight_gate.reset();
+        }
+        if settling {
+            self.blind_before_gate(Blocked::ScaleDisturbed);
+        } else if quiet {
+            self.blind_before_gate(Blocked::ScaleLost);
         }
     }
 }

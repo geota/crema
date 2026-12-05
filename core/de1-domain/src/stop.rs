@@ -301,15 +301,24 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
         .volume_limit
         .filter(|_| limit_live)
         .map(|l| l + intent.limit_from_ml);
-    let disturbed = ctx.refused == Some(Blocked::ScaleDisturbed);
+    // Blind for the session: disturbed, or quiet or gone, before the cup had
+    // weight (#753 step 2).
+    let blind_refused = matches!(
+        ctx.refused,
+        Some(Blocked::ScaleDisturbed | Blocked::ScaleLost)
+    );
     let backstop = intent.weight.and_then(|target| match ctx.authority {
-        WeightAuthority::Blind if ctx.scale_gone || disturbed => {
+        WeightAuthority::Blind if ctx.scale_gone || blind_refused => {
             Some(espresso_backstop_ml(intent.volume_limit, target))
         }
-        // A cup the app can't weigh, first seen mid-pour, never tared or on
-        // a scale too slow to stop on weight, with nothing else to end it.
+        // A cup the app can't weigh, first seen mid-pour, never tared, heavy
+        // at first flow and never settled (#753 step 2), or on a scale too
+        // slow to stop on weight, with nothing else to end it.
         WeightAuthority::Refused(
-            Blocked::BeganUnseen | Blocked::ScaleNotTared | Blocked::ScaleTooSlow,
+            Blocked::BeganUnseen
+            | Blocked::ScaleNotTared
+            | Blocked::UntaredCup
+            | Blocked::ScaleTooSlow,
         ) if intent.volume_limit.is_none() && intent.max_time.is_none() => {
             Some(espresso_backstop_ml(None, target))
         }
@@ -317,7 +326,7 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
     });
     let blocked = match (intent.weight, ctx.authority) {
         (Some(_), WeightAuthority::Refused(why)) => Some(why),
-        (Some(_), WeightAuthority::Blind) if disturbed => Some(Blocked::ScaleDisturbed),
+        (Some(_), WeightAuthority::Blind) if blind_refused => ctx.refused,
         // A blip shows nothing (`DESIGN.md` §6); a lost link asks for a hand.
         (Some(_), WeightAuthority::Blind) if ctx.scale_gone => Some(Blocked::ScaleLost),
         (Some(_), WeightAuthority::Lost(_)) => Some(ctx.refused.unwrap_or(Blocked::ScaleLost)),
@@ -326,12 +335,20 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
     // The flow estimate never takes every volume bound away: a stalled or
     // missing estimate still meets the backstop (114 ml at 36 g).
     let flow_backstop = flow_weight.map(|target| espresso_backstop_ml(intent.volume_limit, target));
-    // Wherever the backstop stands for a blind weight target, the machine's
-    // bound stops it far nearer the target, still never before the cup. A
-    // no-scale shot on the opt-in stops on the same water, its ledger's bound
-    // or the conservative default.
-    let blind = backstop
-        .and(intent.weight)
+    // A weight target the scale can't speak for, blind or refused for any
+    // reason but having no scale, stops on the machine's bound: far nearer
+    // the target than the backstop, still never before the cup (#753). Late
+    // only, so it stands beside a volume limit or a max time, which may end
+    // the shot first. A no-scale shot on the opt-in stops on the same water,
+    // its ledger's bound or the conservative default.
+    let scale_cant_say = match ctx.authority {
+        WeightAuthority::Blind => true,
+        WeightAuthority::Refused(why) => why != Blocked::NoScale,
+        _ => false,
+    };
+    let blind = intent
+        .weight
+        .filter(|_| scale_cant_say)
         .zip(intent.blind_bound)
         .map(|(target, bound)| WaterLeg {
             at_g: bound.leg_g(target),
@@ -1524,8 +1541,32 @@ mod tests {
         assert_eq!(disturbed.water.map(|w| w.at_g), Some(68.0));
         let unseen = legs(i, WeightAuthority::Refused(Blocked::BeganUnseen), false);
         assert_eq!(unseen.water.map(|w| w.at_g), Some(68.0));
-        // A blip, trusted weight, the estimate, or no bound: no water leg.
-        assert_eq!(legs(i, WeightAuthority::Blind, false).water, None);
+        // #753 step 2: every refusal but no scale, and a blip, gets it, with a
+        // max time or a limit set too: the leg is late-only.
+        for why in [
+            Blocked::UntaredCup,
+            Blocked::ScaleNotTared,
+            Blocked::ScaleRezeroed,
+            Blocked::ScaleSilent,
+        ] {
+            let timed = StopIntent {
+                max_time: Some(60.0),
+                volume_limit: Some(40.0),
+                ..i
+            };
+            let l = legs(timed, WeightAuthority::Refused(why), false);
+            assert_eq!(l.water.map(|w| w.at_g), Some(68.0), "{why:?}");
+        }
+        assert_eq!(
+            legs(i, WeightAuthority::Blind, false).water.map(|w| w.at_g),
+            Some(68.0)
+        );
+        // No scale is the flow estimate's; trusted weight, the estimate, or no
+        // bound: no water leg.
+        assert_eq!(
+            legs(i, WeightAuthority::Refused(Blocked::NoScale), false).water,
+            None
+        );
         assert_eq!(legs(i, WeightAuthority::Trusted, false).water, None);
         let lost = WeightAuthority::Lost(LastTrusted {
             weight_g: 20.0,
@@ -1573,6 +1614,37 @@ mod tests {
         // A limit over the backstop stands.
         let high = intent(Some(36.0), Some(150.0), None);
         assert_eq!(legs(high, WeightAuthority::Blind, true).volume, Some(150.0));
+        // Quiet before the gate, the session refused for good (#753 step 2):
+        // the backstop at once, with the reason, though the link is back.
+        let lost = resolve_legs(
+            i,
+            LegContext {
+                authority: WeightAuthority::Blind,
+                scale_gone: false,
+                refused: Some(Blocked::ScaleLost),
+            },
+        );
+        assert_eq!(lost.volume, Some(114.0));
+        assert_eq!(lost.blocked, Some(Blocked::ScaleLost));
+    }
+
+    /// #753 step 2: an untared cup that never settled gets the backstop when
+    /// nothing else bounds the shot (an outage over first flow left one to run
+    /// to the profile's end, #787), and the limit or the max time when set.
+    #[test]
+    fn an_untared_cup_with_no_limits_gets_the_backstop() {
+        let untared = WeightAuthority::Refused(Blocked::UntaredCup);
+        assert_eq!(
+            legs(intent(Some(36.0), None, None), untared, false).volume,
+            Some(114.0)
+        );
+        assert_eq!(
+            legs(intent(Some(36.0), Some(40.0), None), untared, false).volume,
+            Some(40.0)
+        );
+        let timed = intent(Some(36.0), None, Some(60.0));
+        assert_eq!(legs(timed, untared, false).volume, None);
+        assert_eq!(legs(timed, untared, false).max_time, Some(60.0));
     }
 
     #[test]
@@ -1601,6 +1673,7 @@ mod tests {
             false,
         );
         assert_eq!(l.blocked, Some(Blocked::UntaredCup));
-        assert_eq!(l.targets(), None);
+        // The backstop bounds it (#753 step 2).
+        assert_eq!(l.targets().map(|t| t.volume), Some(Some(114.0)));
     }
 }

@@ -318,6 +318,12 @@ pub struct Coverage {
     /// Espresso shots I13-late judges: the scale read the truth for 3 s
     /// before the true cup reached the target (the realistic model).
     pub late_judged: u32,
+    /// Espresso shots I30 judges at first flow: no scale anomaly the core
+    /// could see by then.
+    pub unblind_judged: u32,
+    /// Blind volume stops (#753 step 2) I13-late judges: the water leg with
+    /// a ledger, within its margin.
+    pub blind_late_judged: u32,
     /// Bookoo tare episodes begun.
     pub bookoo_episodes: u32,
     /// Garbage readings the scale sent.
@@ -516,10 +522,37 @@ pub struct World {
     late_due: Option<bool>,
     /// I13-late already fired on this session.
     late_failed: bool,
+    /// When a scale op last took effect, or will end (a load with a
+    /// duration), ms: I30 counts any from 3 s before first flow as an anomaly.
+    scale_changed_ms: Option<u64>,
+    /// When this espresso first flowed, by the oracle, ms.
+    flow_at_ms: Option<u64>,
+    /// I30: an anomaly the core could have seen, by the oracle's over-count.
+    anomaly_seen: bool,
+    /// I30 already fired on this session.
+    blind_failed: bool,
+    /// The core reported a flow estimate this session: it counts the water
+    /// the blind leg (#753) stops on. With none (no dose, or a profile that
+    /// isn't an espresso's), no water leg can stand.
+    estimate_seen: bool,
+    /// I30: when the last scale delivery gap the core could see ended, ms.
+    delivery_gap_ms: Option<u64>,
+    /// I30: a scale connected or its link came up since the session opened.
+    connected_in_session: bool,
+    /// I30: a tare was still in flight (or lost) at first flow.
+    tare_at_flow: bool,
     /// The oracle's gate: since when the true cup has held 5 g with the
     /// scale reporting, and whether that held 1 s.
     gate_since: Option<u64>,
     gate_seen: bool,
+    /// When the oracle's gate opened, ms.
+    gate_at_ms: Option<u64>,
+    /// An anomaly the core could see came before the gate, or within 2 s of
+    /// the oracle's (the core's gate needs a fresh sample and scale flow, so
+    /// it can open later): the core may be blind (#753 step 2), and its water
+    /// leg stops past the target by its margin. I13-late's no-stop check then
+    /// waits for that margin too.
+    blind_due: bool,
     /// I22's gate, by the design's rule (§3.4): net 5 g and the scale's flow
     /// 0.5 g/s on every reading, held 1 s, with the flow estimated from every
     /// reading since the session's tare and never restarted on a return. It
@@ -580,6 +613,14 @@ pub struct World {
     /// heard since). What the reports measure the water leg (#753) by: on a
     /// pour it heard only part of, the core counts from a puck already full,
     /// and the leg lands late by what the puck holds.
+    /// When each I13-late violation fired in a session with no flow
+    /// estimate, ms: no water leg could end that shot (#753), only the
+    /// backstop.
+    pub late_without_water: Vec<u64>,
+    /// When each I13-late violation fired after an anomaly the core could see
+    /// before the gate (or within 2 s of the oracle's): the core may be blind
+    /// (#753 step 2), ms.
+    pub late_blind_due: Vec<u64>,
     pub blind_overs: Vec<(f32, bool)>,
     /// As [`Self::blind_overs`], for every judged no-scale (`FlowEstimate`)
     /// stop (#778): the pour into the cup since the session opened (a cup
@@ -798,8 +839,20 @@ impl World {
             last_weighed_ms: None,
             late_due: None,
             late_failed: false,
+            scale_changed_ms: None,
+            flow_at_ms: None,
+            anomaly_seen: false,
+            blind_failed: false,
+            estimate_seen: false,
+            delivery_gap_ms: None,
+            connected_in_session: false,
+            tare_at_flow: false,
+            late_without_water: Vec::new(),
+            late_blind_due: Vec::new(),
             gate_since: None,
             gate_seen: false,
+            gate_at_ms: None,
+            blind_due: false,
             trust_flow: FlowEstimator::new(FlowAlgorithm::default()),
             trust_since: None,
             trusted: false,
@@ -1681,6 +1734,22 @@ impl World {
 
     /// Run one op.
     pub fn apply(&mut self, op: &Op) {
+        // I30's over-count of what the core could see (modes are counted in
+        // `set_scale_mode`).
+        if matches!(*op, Op::ScaleConnect | Op::ScaleLinkUp) && self.open_mode.is_some() {
+            // The core judges a new link's first reading in preheat too.
+            self.connected_in_session = true;
+        }
+        match *op {
+            Op::Load { ms, .. } => self.scale_changed(self.now + ms.unwrap_or(0)),
+            Op::ScaleDisconnect
+            | Op::ScaleConnect
+            | Op::ScaleLinkDown
+            | Op::ScaleLinkUp
+            | Op::ScaleHeal
+            | Op::LoseTare => self.scale_changed(self.now),
+            _ => {}
+        }
         match *op {
             Op::Advance { ms } => {
                 for _ in 0..ms / STEP_MS {
@@ -2022,6 +2091,14 @@ impl World {
     /// `Blind`, and the backstop is the design's. Once lost, any other mode
     /// (a return included) ends the session's honesty.
     fn set_scale_mode(&mut self, mode: ScaleMode) {
+        // I30: a Bookoo episode plays out at the next tare, whenever that is:
+        // the whole session counts. Any other mode from now, a bump to its end.
+        let until = match mode {
+            ScaleMode::Bookoo { .. } => u64::MAX,
+            ScaleMode::Bump { ms, .. } => self.now + ms,
+            _ => self.now,
+        };
+        self.scale_changed(until);
         let pouring = self.open_mode == Some(ActiveMode::Espresso) && self.flowed;
         let Some(scale) = &mut self.scale else {
             return;
@@ -2275,7 +2352,10 @@ impl World {
         }
         if cup >= 5.0 {
             let since = *self.gate_since.get_or_insert(self.now);
-            self.gate_seen |= self.now.saturating_sub(since) >= 1_000;
+            if !self.gate_seen && self.now.saturating_sub(since) >= 1_000 {
+                self.gate_seen = true;
+                self.gate_at_ms = Some(self.now);
+            }
         } else {
             self.gate_since = None;
         }
@@ -2292,6 +2372,8 @@ impl World {
         self.unseen_load = false;
         self.gate_since = None;
         self.gate_seen = false;
+        self.gate_at_ms = None;
+        self.blind_due = false;
         self.restart_trust();
         self.last_cup_g = self.true_cup_g();
         self.last_load = self.scale.as_ref().map_or(0.0, |s| s.load_now(self.now));
@@ -2322,6 +2404,12 @@ impl World {
             && self.now >= self.link.samples_muted_until;
         self.late_due = None;
         self.late_failed = false;
+        self.flow_at_ms = None;
+        self.anomaly_seen = false;
+        self.blind_failed = false;
+        self.estimate_seen = false;
+        self.connected_in_session = false;
+        self.tare_at_flow = false;
         self.scale_lost = false;
         self.limit_free = self.volume_limit_ml.is_none();
         self.overshot = false;
@@ -2567,6 +2655,10 @@ impl World {
         }
         if self.scale.as_mut().is_some_and(SimScale::take_tare_landed) {
             self.restart_trust();
+            // I30: a tare landing after first flow can read as a step.
+            if self.flowed {
+                self.tare_at_flow = true;
+            }
         }
         let cup = self.cup.grams;
         let rezero = self.scale.as_mut().and_then(SimScale::take_rezero);
@@ -2624,10 +2716,135 @@ impl World {
         }
         self.check_session();
         self.check_overshoot();
+        self.check_never_blind();
         self.check_late();
         self.check_legs();
         self.check_auto_stop();
         self.check_retries(down);
+    }
+
+    /// I13-late's outer bound, judged on every realistic espresso with a
+    /// weight target the core refuses its scale for, and no volume limit or
+    /// max time:
+    /// the backstop (`60 + 1.5 × target` ml of pour) ends it, so a pour past
+    /// that with nothing asked to stop it is a shot no leg bounds (an untared
+    /// cup that never settled ran to the profile's end, #787; #753 step 2
+    /// gives every refusal the backstop). Judged on the pour the core counted,
+    /// as the backstop is: water poured while the DE1's link was down isn't
+    /// the core's to count.
+    fn check_bounded(&mut self) {
+        let pouring = matches!(self.de1.sub, SubState::Preinfusion | SubState::Pouring);
+        // With no scale at all nothing promised a weight stop: the profile,
+        // or the opt-in estimate, ends the shot.
+        if !self.strict
+            || !self.core_has_scale
+            || !self.judged_strict()
+            // A session first seen flowing counts its backstop from attach.
+            || self.unseen
+            || self.late_failed
+            || self.read_only
+            || !pouring
+            || self.open_mode != Some(ActiveMode::Espresso)
+            || !self.limit_free
+            || self.max_time_s.is_some()
+            || self.stopped_this_flow
+            || self.owed_last.is_some()
+        {
+            return;
+        }
+        let Some(target) = self.weight_target() else {
+            return;
+        };
+        // A stop the core already asked for this session is the retry
+        // rules' (I1), however the machine took it. And only where the core
+        // says why weight is off: a trusted weight leg is I13-late's own.
+        if self.core.auto_stop_view().is_some_and(|v| v.triggered)
+            || self
+                .core
+                .weight_stop_blocked_by()
+                .is_none_or(|why| why == "no-scale")
+        {
+            return;
+        }
+        let backstop_ml = de1_domain::stop::espresso_backstop_ml(None, target);
+        let pour_ml = self.core.pour_ml();
+        if pour_ml > backstop_ml + 1.0 {
+            self.late_failed = true;
+            self.violate(
+                Invariant::I13Late,
+                format!("no stop with {pour_ml} ml poured, {target} g target, past the backstop"),
+            );
+        }
+    }
+
+    /// The delivery gap I30 counts as one the core could see, ms: one step
+    /// under the core's [`PRE_GATE_GAP`](de1_domain::scale_trust::PRE_GATE_GAP),
+    /// so a gap the core judges is never missed.
+    fn gap_seen_ms() -> u64 {
+        u64::try_from(de1_domain::scale_trust::PRE_GATE_GAP.as_millis()).unwrap_or(u64::MAX)
+            - STEP_MS
+    }
+
+    /// A scale op took effect now, lasting until `until`, ms (I30).
+    fn scale_changed(&mut self, until: u64) {
+        self.scale_changed_ms = Some(self.scale_changed_ms.map_or(until, |at| at.max(until)));
+    }
+
+    /// I30: an espresso the realistic model judges, with no scale anomaly the
+    /// core could see, is never refused as blind. The anomalies are
+    /// over-counted (see [`Invariant::I30`]), from first flow on.
+    fn check_never_blind(&mut self) {
+        if self.open_mode != Some(ActiveMode::Espresso) || !self.flowed {
+            return;
+        }
+        let first = self.flow_at_ms.is_none();
+        let flow_at = *self.flow_at_ms.get_or_insert(self.now);
+        let gap = self
+            .last_weight_ms
+            .is_none_or(|at| self.now.saturating_sub(at) >= Self::gap_seen_ms())
+            || self
+                .delivery_gap_ms
+                .is_some_and(|at| at.saturating_add(1_000) >= flow_at);
+        // A preheat settle needs its readings at rest: 3 s, or longer on a
+        // slow scale.
+        let window = self
+            .scale
+            .as_ref()
+            .map_or(3_000, |s| (3 * s.every_ms() + 1_000).max(3_000));
+        let changed = self
+            .scale_changed_ms
+            .is_some_and(|at| at.saturating_add(window) >= flow_at);
+        let tare = first && self.scale.as_ref().is_some_and(SimScale::tare_in_flight);
+        self.tare_at_flow |= tare;
+        let anomaly = gap
+            || changed
+            || self.tare_at_flow
+            || self.connected_in_session
+            || self.scale.is_none();
+        self.anomaly_seen |= anomaly;
+        self.blind_due |= anomaly
+            && self
+                .gate_at_ms
+                .is_none_or(|at| self.now <= at.saturating_add(2_000));
+        let judged = self.strict
+            && !self.anomaly_seen
+            && !self.blind_failed
+            && self.de1_honest
+            && !self.unseen
+            && self.judged_strict();
+        if first && judged {
+            self.coverage.unblind_judged += 1;
+        }
+        if judged
+            && let Some(why @ ("scale-lost" | "scale-disturbed")) =
+                self.core.weight_stop_blocked_by()
+        {
+            self.blind_failed = true;
+            self.violate(
+                Invariant::I30,
+                format!("blind ({why}) with no scale anomaly the core could see"),
+            );
+        }
     }
 
     /// One scale reading reaches the core, landing at `at`.
@@ -2648,6 +2865,20 @@ impl World {
             self.truth_since.get_or_insert(reading.weighed_ms);
         } else {
             self.truth_since = None;
+        }
+        // I30: a reading that isn't the truth (a re-zero, a swing, garbage, a
+        // load) is something the core may see. Not one the tare gate holds
+        // while a tare is on its way: the tare's landing is judged instead.
+        let taring = self.scale.as_ref().is_some_and(SimScale::tare_in_flight);
+        if !taring && (grams - reading.truth_g).abs() > 0.5 {
+            self.scale_changed(self.now);
+        }
+        // I30: a delivery gap the core's pre-gate rule can see.
+        if self
+            .last_weight_ms
+            .is_some_and(|last| at.saturating_sub(last) >= Self::gap_seen_ms())
+        {
+            self.delivery_gap_ms = Some(at);
         }
         self.stale_open = false;
         self.dead_open = false;
@@ -2702,6 +2933,7 @@ impl World {
     /// I13-late with no stop at all: the pour passes target plus 6 g with
     /// nothing asked to stop it, as I22's check.
     fn check_late(&mut self) {
+        self.check_bounded();
         let pouring = matches!(self.de1.sub, SubState::Preinfusion | SubState::Pouring);
         if !self.judged_late() || !pouring || self.stopped_this_flow || self.owed_last.is_some() {
             return;
@@ -2710,7 +2942,13 @@ impl World {
             return;
         };
         let grams = self.cup.grams - self.open_cup_g;
-        if grams > target + WEIGHT_TOLERANCE_G {
+        // A shot that may be blind (#753 step 2) waits for its water leg.
+        let margin = if self.blind_due {
+            de1_domain::retention_fit::BLIND_MARGIN_G
+        } else {
+            0.0
+        };
+        if grams > target + WEIGHT_TOLERANCE_G + margin {
             self.late_failed = true;
             self.violate(
                 Invariant::I13Late,
@@ -2799,7 +3037,11 @@ impl World {
     /// that hasn't landed yet leaves at the cup before.
     fn check_overshoot(&mut self) {
         let pouring = matches!(self.de1.sub, SubState::Preinfusion | SubState::Pouring);
+        // A session that may be blind before its gate (#753 step 2) is
+        // I13-late's to judge, with its exemption: the estimate I22 asks for
+        // after the gate never stood.
         if self.overshot
+            || self.blind_due
             || !self.judged_honest()
             || !pouring
             || self.stopped_this_flow
@@ -2811,7 +3053,13 @@ impl World {
             return;
         };
         let grams = self.cup.grams - self.open_cup_g;
-        if grams > target + WEIGHT_TOLERANCE_G {
+        // A shot that may be blind (#753 step 2) waits for its water leg.
+        let margin = if self.blind_due {
+            de1_domain::retention_fit::BLIND_MARGIN_G
+        } else {
+            0.0
+        };
+        if grams > target + WEIGHT_TOLERANCE_G + margin {
             self.overshot = true;
             let lost = if self.scale_lost {
                 ", lost after the gate"
@@ -3122,6 +3370,12 @@ impl World {
     }
 
     fn violate(&mut self, invariant: Invariant, detail: String) {
+        if invariant == Invariant::I13Late && !self.estimate_seen {
+            self.late_without_water.push(self.now);
+        }
+        if invariant == Invariant::I13Late && self.blind_due {
+            self.late_blind_due.push(self.now);
+        }
         self.violations.push(Violation {
             invariant,
             at_ms: self.now,
@@ -3282,6 +3536,13 @@ impl World {
     }
 
     fn watch_event(&mut self, event: &Event) {
+        if let Event::Telemetry {
+            estimated_weight: Some(_),
+            ..
+        } = event
+        {
+            self.estimate_seen = true;
+        }
         match event {
             // The core's own kept-or-not, before the arms below decide the
             // shot (#773): I29 on its spend, then what the oracle takes.
@@ -3439,6 +3700,11 @@ impl World {
                 } else {
                     WEIGHT_TOLERANCE_G
                 };
+                // The blind water leg I13-late judges with its margin, so that
+                // margin stays tested while the no-ledger path is excused.
+                if self.judged_late() && *reason == StopReason::Volume && self.blind_due {
+                    self.coverage.blind_late_judged += 1;
+                }
                 if self.judged_late()
                     && let Some((_, target, _)) = self.weight_targets()
                     && grams > target + late_tolerance
@@ -3526,11 +3792,17 @@ impl World {
                         // With no limit set, a volume stop is the backstop,
                         // which an honest session never needs: the weight leg
                         // or, with the scale lost after the gate, the
-                        // estimate owns the stop.
+                        // estimate owns the stop. Or it's the blind water leg
+                        // (#753), late by its margin by design, as I13-late
+                        // allows it.
                         if judged_honest
+                            && !self.blind_due
                             && self.limit_free
                             && let Some(target) = self.weight_target()
-                            && grams > target + WEIGHT_TOLERANCE_G
+                            && grams
+                                > target
+                                    + WEIGHT_TOLERANCE_G
+                                    + de1_domain::retention_fit::BLIND_MARGIN_G
                         {
                             self.violate(
                                 Invariant::I22,
