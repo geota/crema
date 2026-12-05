@@ -61,8 +61,14 @@ data class CremaProfile(
     val pinned: Boolean = false,
     /** Dose target, grams. */
     val dose: Float = 18f,
-    /** Yield target, grams (round-trips as the wire `target_weight`). */
+    /** Yield target, grams (round-trips as the wire `target_weight`). In
+     *  ratio mode the core keeps it at dose × [targetRatio]. */
     val yieldOut: Float = 36f,
+    /** How the profile holds its yield (#658): `"grams"` (every built-in and
+     *  new custom profile) or `"ratio"` (dose × [targetRatio]). */
+    val yieldMode: String = "grams",
+    /** The ratio (the x of 1:x) in ratio mode; 0 = none. */
+    val targetRatio: Float = 0f,
     /** Brew temperature, °C — the first step's, kept derived by the core. */
     val brewTemp: Float = 93f,
     /** How many leading segments count as preinfusion. */

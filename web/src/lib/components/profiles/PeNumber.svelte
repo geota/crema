@@ -18,6 +18,7 @@
 		type Dimension
 	} from '#lib/settings/format.js';
 	import { getSettingsStore } from '#lib/settings/store.svelte.js';
+	import QuickSplitLabel, { type SplitOption } from '#lib/components/brew/QuickSplitLabel.svelte';
 
 	let {
 		label,
@@ -31,7 +32,10 @@
 		dimension,
 		dot = false,
 		dotOn = true,
-		onDot
+		onDot,
+		toggle,
+		valuePrefix = '',
+		note
 	}: {
 		/** The field label (eyebrow). */
 		label: string;
@@ -67,6 +71,12 @@
 		dotOn?: boolean;
 		/** Called when the user clicks the dot. The parent flips state. */
 		onDot?: () => void;
+		/** A split toggle in the label row (the Yield's `g | 1:x`, #662). */
+		toggle?: { options: SplitOption[]; value: string; onChange: (id: string) => void };
+		/** Text before the value (`1:` for a ratio). */
+		valuePrefix?: string;
+		/** A dim note at the label row's end ("= 37.2 g"). */
+		note?: string;
 	} = $props();
 
 	const settings = getSettingsStore();
@@ -145,7 +155,14 @@
 				aria-label={dotOn ? `${label}: on (click to disable)` : `${label}: off (click to enable)`}
 			></button>
 		{/if}
-		<div class="t-eyebrow">{label}</div>
+		{#if toggle}
+			<QuickSplitLabel prefix={label} options={toggle.options} value={toggle.value} onChange={toggle.onChange} />
+		{:else}
+			<div class="t-eyebrow">{label}</div>
+		{/if}
+		{#if note}
+			<span class="pe-num-note">{note}</span>
+		{/if}
 	</div>
 	<div class="pe-num-row" class:is-off={dot && !dotOn}>
 		<button class="pe-num-btn" aria-label="Decrease {label}" onclick={() => inc(-1)}>
@@ -166,7 +183,7 @@
 					type="button"
 					class="pe-num-num pe-num-numbtn"
 					aria-label={`Edit ${label}`}
-					onclick={beginEdit}>{toDisplay(value).toFixed(effectiveDigits)}</button
+					onclick={beginEdit}>{valuePrefix}{toDisplay(value).toFixed(effectiveDigits)}</button
 				>
 			{/if}
 			<span class="pe-num-unit">{effectiveUnit}</span>
@@ -178,6 +195,11 @@
 </div>
 
 <style>
+	.pe-num-note {
+		margin-left: auto;
+		font-size: 12px;
+		color: var(--fg-muted);
+	}
 	.pe-num {
 		display: flex;
 		flex-direction: column;

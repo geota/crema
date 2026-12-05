@@ -6,6 +6,7 @@ import coffee.crema.core.CupField
 import coffee.crema.core.Level
 import coffee.crema.core.YieldTarget
 import coffee.crema.profiles.CremaProfile
+import coffee.crema.profiles.toEdit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -20,6 +21,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * This cup on Android (#662), through the real view model and the host build
@@ -137,6 +139,157 @@ class CupVmTest {
         VmHarness.awaitStartupLoaded(second)
         VmHarness.idleUntil("this cup seeded") { second.ui.value.resolvedCup?.yieldG?.from == Level.Cup }
         assertEquals(p.yieldOut + 4f, second.ui.value.resolvedCup?.yieldG?.value)
+    }
+
+    /** A custom grams profile at 18 g / 36 g, made active. */
+    private fun activeGrams(vm: MainViewModel, id: String = "grams-1", name: String = "Mine"): CremaProfile {
+        val full = Json(coreJson) { encodeDefaults = true }
+        val base = vm.ui.value.profiles.first()
+        val raw = full.encodeToString(CremaProfile.serializer(), base.copy(id = id, name = name, source = "custom", dose = 18f, yieldOut = 36f))
+        runBlocking { VmHarness.library(vm).adoptCustomProfile(raw) }
+        vm.setActiveProfile(id)
+        VmHarness.settleCup(vm)
+        return vm.ui.value.profiles.first { it.id == id }
+    }
+
+    @Test
+    fun `ratio_toggle_writes_ratio_and_keeps_the_number`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Yield, 37.0)
+        VmHarness.settleCup(vm)
+        vm.setCupYieldMode(coffee.crema.core.YieldMode.Ratio)
+        VmHarness.settleCup(vm)
+        val cup = assertNotNull(vm.ui.value.resolvedCup)
+        assertIs<YieldTarget.Ratio>(cup.yieldTarget)
+        assertEquals(37f, cup.yieldG.value, "the same 37 g")
+        vm.setCupValue(CupField.Dose, 20.0)
+        assertEquals(41.2f, vm.stopAt(), "37/18 × 20, up to the tenth: the ratio follows the dose")
+        vm.setCupYieldMode(coffee.crema.core.YieldMode.Grams)
+        VmHarness.settleCup(vm)
+        assertEquals(YieldTarget.Grams(41.2f), vm.ui.value.resolvedCup?.yieldTarget)
+    }
+
+    @Test
+    fun `save_label_names_destination`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Dose, 19.0)
+        VmHarness.settleCup(vm)
+        assertEquals("Save to Mine", vm.ui.value.quickSavePlan().label)
+        val builtin = vm.ui.value.profiles.first { it.source != "custom" }
+        vm.setActiveProfile(builtin.id)
+        VmHarness.settleCup(vm)
+        vm.setCupValue(CupField.Dose, builtin.dose + 1.0)
+        VmHarness.settleCup(vm)
+        assertEquals("Save copy\u2026", vm.ui.value.quickSavePlan().label)
+    }
+
+    @Test
+    fun `profile_pick_message_offers_undo_and_restores`() {
+        val vm = vm()
+        val a = activeGrams(vm, "pick-a", "A")
+        activeGrams(vm, "pick-b", "Blooming")
+        vm.setActiveProfile(a.id)
+        VmHarness.settleCup(vm)
+        vm.setCupValue(CupField.Yield, 40.0)
+        vm.setCupValue(CupField.BrewTemp, 94.0)
+        VmHarness.settleCup(vm)
+        vm.setActiveProfile("pick-b")
+        VmHarness.settleCup(vm)
+        val notice = assertNotNull(vm.ui.value.cupPickUndo, "the pick says what it cleared")
+        assertEquals("Blooming \u00b7 this cup\u2019s 40 g, 94 \u00b0C cleared", notice.message)
+        assertEquals(36f, vm.ui.value.resolvedCup?.yieldG?.value)
+        vm.undoCupPick(notice.seq)
+        VmHarness.settleCup(vm)
+        assertEquals(a.id, vm.ui.value.activeProfileId, "the profile before the pick")
+        assertEquals(40f, vm.ui.value.resolvedCup?.yieldG?.value, "and this cup on it")
+        assertEquals(94f, vm.ui.value.resolvedCup?.brewTemp?.value)
+        assertNull(vm.ui.value.cupPickUndo)
+    }
+
+    @Test
+    fun `a pick that cleared nothing has no message`() {
+        val vm = vm()
+        activeGrams(vm, "pick-a", "A")
+        activeGrams(vm, "pick-b", "Blooming")
+        assertNull(vm.ui.value.cupPickUndo)
+    }
+
+    @Test
+    fun `the editor's toggle saves a ratio profile`() {
+        val vm = vm()
+        val p = activeGrams(vm)
+        vm.startEditProfile(p.id, coffee.crema.core.SaveOrigin.Library)
+        VmHarness.idle()
+        val (ratio, grams) = coffee.crema.ui.screens.switchEditorYield(null, 18.0, 36.0)
+        assertEquals(2.0, ratio)
+        assertEquals(36.0, grams)
+        vm.saveProfile(
+            id = p.id, name = p.name, roast = p.roast, tags = p.tags, pinned = p.pinned, notes = p.notes,
+            author = p.author, beverageType = p.beverageType, dose = 18f, yieldOut = 36f, brewTemp = p.brewTemp,
+            maxTotalVolumeMl = p.maxTotalVolumeMl, preinfuseStepCount = p.preinfuseStepCount,
+            tankTemperatureC = p.tankTemperatureC, segments = p.segments.map { it.toEdit(p.brewTemp) },
+            targetRatio = ratio?.toFloat(), yieldModeEdited = true,
+        )
+        VmHarness.settleCup(vm)
+        val saved = vm.ui.value.profiles.first { it.id == p.id }
+        assertEquals("ratio", saved.yieldMode)
+        vm.setCupValue(CupField.Dose, 20.0)
+        assertEquals(40f, vm.stopAt(), "a ratio profile: the yield follows the dose")
+    }
+
+    private fun bridgeOf(vm: MainViewModel): coffee.crema.core.CremaBridge {
+        val field = MainViewModel::class.java.declaredFields.single { it.type == coffee.crema.core.CremaBridge::class.java }
+        field.isAccessible = true
+        return field.get(vm) as coffee.crema.core.CremaBridge
+    }
+
+    @Test
+    fun `kept_shot_shows_reset_line_and_clears_italics`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Yield, 40.0)
+        vm.setCupValue(CupField.BrewTemp, 94.0)
+        VmHarness.settleCup(vm)
+        val before = assertNotNull(vm.cupView())
+        assertEquals("This cup \u00b7 40 g \u00b7 94 \u00b0C", before.chip)
+        // A kept shot: Espresso, then Idle 11 s later.
+        VmHarness.drainCoreLane(vm)
+        val bridge = bridgeOf(vm)
+        bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(4, 5), 1_000uL)
+        bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(2, 0), 12_000uL)
+        val after = assertNotNull(vm.cupView())
+        assertNull(after.chip, "the italics clear")
+        val line = after.lines.single()
+        assertTrue(line.text.startsWith("Back to 36 g \u00b7 "), line.text)
+        assertEquals(coffee.crema.core.CupLineAction.Save, line.action)
+    }
+
+    @Test
+    fun `the chip's reset of one value has an Undo that sets it back`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Yield, 40.0)
+        vm.setCupValue(CupField.BrewTemp, 94.0)
+        VmHarness.settleCup(vm)
+        val item = assertNotNull(vm.cupView()).items.first { it.field == CupField.Yield }
+        vm.resetCupItem(item)
+        VmHarness.settleCup(vm)
+        assertEquals(36f, vm.ui.value.resolvedCup?.yieldG?.value)
+        val notice = assertNotNull(vm.ui.value.cupResetUndo)
+        assertEquals("Yield 40 g reset", notice.message)
+        vm.undoCupReset(notice.seq)
+        VmHarness.settleCup(vm)
+        assertEquals(40f, vm.ui.value.resolvedCup?.yieldG?.value)
+        // Reset all, and its Undo (the core's).
+        vm.resetAllCup()
+        VmHarness.settleCup(vm)
+        assertEquals(false, vm.ui.value.hasCupChanges())
+        vm.undoCupReset(assertNotNull(vm.ui.value.cupResetUndo).seq)
+        VmHarness.settleCup(vm)
+        assertEquals(40f, vm.ui.value.resolvedCup?.yieldG?.value)
+        assertEquals(94f, vm.ui.value.resolvedCup?.brewTemp?.value)
     }
 
     private var reopened: ViewModelStore? = null

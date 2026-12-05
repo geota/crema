@@ -100,6 +100,13 @@ describe('Quick Controls Save', () => {
 		expect(r.message).toBe(`Grind 480 μm saved to Guji · ${niche.name}`);
 	});
 
+	it('save_label_names_destination: the core names where Save writes (#662)', () => {
+		const mine = custom();
+		expect(dialled(mine, 0, mine.dose + 1).plan.label).toBe('Save to Mine');
+		expect(dialled(builtin, 0, builtin.dose + 1).plan.label).toBe('Save copy\u2026');
+		expect(dialled(mine, 0).plan.label, 'nothing for the profile').toBe('Save');
+	});
+
 	it('nothing changed: Save is off', () => {
 		bag('12');
 		beans.setActiveBean('bean:a');

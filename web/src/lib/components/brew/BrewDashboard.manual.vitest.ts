@@ -45,6 +45,7 @@ describe('Brew in Manual mode (wide)', () => {
 		app = {
 			setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
+		setCupGrind: vi.fn(),
 			state: getCremaUiState(),
 			brewSessionArm: vi.fn(async () => {}),
 			brewSessionBegin: vi.fn(async () => {})

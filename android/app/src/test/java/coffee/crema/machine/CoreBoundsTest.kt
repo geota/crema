@@ -33,7 +33,9 @@ class CoreBoundsTest {
         assertNull(brew(30.0, 36.0))
         assertNotNull(brew(31.0, 36.0), "dose above the stepper")
         assertNull(brew(30.0, 150.0), "the ratio stepper reaches 30 g × 5")
-        assertNotNull(brew(30.0, 151.0))
+        assertNull(brew(15.0, 254.5), "a step from a filter's 255 g (X15)")
+        assertNull(brew(15.0, 2000.0))
+        assertNotNull(brew(15.0, 2000.5), "past the editor's top")
         assertNull(brew(18.0, 0.0), "a yield of 0 means no weight target")
     }
 

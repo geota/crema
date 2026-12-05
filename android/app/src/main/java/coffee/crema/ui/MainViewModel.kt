@@ -883,6 +883,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         adoptCustomProfile = { library.adoptCustomProfile(it) },
         persistLibraryNow = { library.persistLibraryNow() },
         grinderReading = { _live.value.grinderReading },
+        onPendingSettled = { session.refreshCupNow() },
     )
 
     /**
@@ -1998,9 +1999,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         preinfuseStepCount: Int,
         tankTemperatureC: Float,
         segments: List<SegmentEdit>,
+        targetRatio: Float? = null,
+        yieldModeEdited: Boolean = false,
     ) = library.saveProfile(
         id, name, roast, tags, pinned, notes, author, beverageType, dose, yieldOut,
         brewTemp, maxTotalVolumeMl, preinfuseStepCount, tankTemperatureC, segments,
+        targetRatio, yieldModeEdited,
     )
 
     /** The editor's segments after its Brew temp field moved to [target]: every
@@ -2835,9 +2839,80 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.mirror == null) session.resetCup() else machine.execute(MachineCommand.ResetBrew())
     }
 
-    /** Restore what the last cup end cleared (the device holding the machine). */
-    fun undoCupEnd() {
-        if (_ui.value.mirror == null) session.undoCupEnd()
+    /** The `g | 1:x` toggle (#662): this cup's yield in [mode] (the device
+     *  holding the machine; the relay carries no ratio until #663). */
+    fun setCupYieldMode(mode: coffee.crema.core.YieldMode) {
+        if (_ui.value.mirror == null) session.setCupYieldMode(mode)
+    }
+
+    /** The "This cup" chip, its list and Brew's ready-card lines (#662). */
+    fun cupView(): coffee.crema.core.CupView? = session.cupView()
+
+    /** ↺ on one of this cup's values, with Undo (sets it back). */
+    fun resetCupItem(item: coffee.crema.core.CupItem) {
+        val c = effectiveState().resolvedCup
+        val before = when (item.field) {
+            coffee.crema.core.CupField.Dose -> c?.dose?.value
+            coffee.crema.core.CupField.Yield -> c?.yieldG?.value
+            coffee.crema.core.CupField.Ratio -> (c?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value
+            coffee.crema.core.CupField.BrewTemp -> c?.brewTemp?.value
+            coffee.crema.core.CupField.Preinf -> c?.preinf?.value
+        }?.toDouble()
+            // A remote can't relay a ratio until #663 (it would pin grams): no Undo.
+            ?.takeUnless { item.field == coffee.crema.core.CupField.Ratio && _ui.value.mirror != null }
+        setCupValue(item.field, null)
+        if (before != null) {
+            cupResetUndo = item.field to before
+            _ui.update { it.copy(cupResetUndo = UndoNotice("${item.label} ${item.value} reset", ++cupResetSeq)) }
+        }
+    }
+
+    /** Reset all of this cup's changes, with Undo (the core's, on the device holding the machine). */
+    fun resetAllCup() {
+        resetCup()
+        if (_ui.value.mirror == null) {
+            cupResetUndo = null
+            _ui.update { it.copy(cupResetUndo = UndoNotice("This cup\u2019s changes reset", ++cupResetSeq)) }
+        }
+    }
+
+    private var cupResetUndo: Pair<coffee.crema.core.CupField, Double>? = null
+    private var cupResetSeq = 0L
+
+    /** Undo the reset [seq]: one value set back, or the whole cup (the core's Undo). */
+    fun undoCupReset(seq: Long) {
+        if (_ui.value.cupResetUndo?.seq != seq) return
+        _ui.update { it.copy(cupResetUndo = null) }
+        val one = cupResetUndo
+        cupResetUndo = null
+        when {
+            one == null -> undoCupEnd()
+            // A newer edit to the value since wins (#806 review).
+            effectiveState().fromCup(one.first) -> Unit
+            else -> setCupValue(one.first, one.second)
+        }
+    }
+
+    /** The reset [seq]'s message went without Undo. */
+    fun consumeCupResetUndo(seq: Long) = _ui.update { if (it.cupResetUndo?.seq == seq) it.copy(cupResetUndo = null) else it }
+
+    /** Save Brew's grind to the bag (the grind line's Save). */
+    fun saveBrewGrind() {
+        // The relay has no grind-only Save, and a full Save would write this
+        // cup to the hub's profile: a remote offers none (#806 review).
+        if (_ui.value.mirror == null) library.saveBrewGrindOnly()
+    }
+
+    /** Undo the pick [seq] that cleared this cup's changes. */
+    fun undoCupPick(seq: Long) = session.undoPick(seq) { setActiveProfile(it) }
+
+    /** The pick [seq]'s message went without Undo. */
+    fun consumeCupPickUndo(seq: Long) = session.consumePickUndo(seq)
+
+    /** Restore what the last cup end cleared (the device holding the
+     *  machine); [onDone] hears whether anything came back. */
+    fun undoCupEnd(onDone: (restored: Boolean) -> Unit = {}) {
+        if (_ui.value.mirror == null) session.undoCupEnd(onDone = onDone) else onDone(false)
     }
 
     // ── Full-app backup & restore (crema-backup/v1) ──────────────────────────
@@ -2967,7 +3042,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The ✕ on Brew's "Can't start shot" card. */
-    fun dismissShotStartError() = _ui.update { it.copy(shotStartError = null) }
+    fun dismissShotStartError() = _ui.update { it.copy(shotStartError = null, shotStartConnect = false) }
 
     /** A remote's "Tell me when ready" (#671): one notification on the
      *  firmware's Ready, then the request clears (MachineSessionController). */
@@ -3003,7 +3078,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The answer to [requestDisconnect]'s question, [DISCONNECT_WHILE_POURING]. */
     fun answerDisconnect(disconnect: Boolean) {
         _ui.update { it.copy(disconnectConfirm = false) }
-        if (disconnect) disconnect()
+        val forgetting = forgetAfterDisconnect
+        forgetAfterDisconnect = false
+        if (!disconnect) return
+        if (forgetting) forgetDe1Now() else disconnect()
     }
 
     /** Disconnect the DE1 — delegate of [ConnectionController.disconnect]. */
@@ -3332,12 +3410,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Auto-connect (per device) ─────────────────────────────────────────────
 
-    /** "Forget" the remembered DE1: no more reconnects (after a dropout or on
-     *  launch) and its "nearby" association goes; a live session stays. */
-    fun forgetDe1() = setDe1AutoConnect(false)
+    /** "Forget" the remembered DE1: asks first (#618), on both shells. */
+    fun forgetDe1() = _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.De1) }
 
-    /** "Forget" the remembered scale (the scale-side twin of [forgetDe1]). */
-    fun forgetScale() = setScaleAutoConnect(false)
+    /** "Forget" the remembered scale: asks first (#618). */
+    fun forgetScale() = _ui.update { it.copy(forgetConfirm = coffee.crema.core.ForgetKind.Scale) }
+
+    /**
+     * The answer to Forget's question (#618). Yes: no more reconnects (after
+     * a dropout or on launch), the "nearby" association goes, and the device
+     * disconnects, a deliberate disconnect, not a dropout. A DE1 that is
+     * pouring asks [DISCONNECT_WHILE_POURING] first, and is forgotten only
+     * when that is confirmed too.
+     */
+    fun answerForget(forget: Boolean) {
+        val kind = _ui.value.forgetConfirm ?: return
+        _ui.update { it.copy(forgetConfirm = null) }
+        if (!forget) return
+        when (kind) {
+            coffee.crema.core.ForgetKind.Scale -> {
+                setScaleAutoConnect(false)
+                connection.disconnectScale()
+            }
+            coffee.crema.core.ForgetKind.De1 -> {
+                if (runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false)) {
+                    forgetAfterDisconnect = true
+                    _ui.update { it.copy(disconnectConfirm = true) }
+                } else {
+                    forgetDe1Now()
+                }
+            }
+        }
+    }
+
+    /** A Forget waiting on the pouring question ([answerDisconnect]). */
+    private var forgetAfterDisconnect = false
+
+    private fun forgetDe1Now() {
+        setDe1AutoConnect(false)
+        disconnect()
+    }
 
     /** Per-device "Auto-connect" toggle for the DE1 — delegate of
      *  [ConnectionController.setDe1AutoConnect]. */

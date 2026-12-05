@@ -51,7 +51,7 @@ enum class MirrorSource {
 }
 
 /** Where a setting lives on the device that owns it. */
-enum class SettingStore { APP_PREFS, LIBRARY, MEMORY, MACHINE, SCALE, MAINTENANCE, VISUALIZER, DECENT }
+enum class SettingStore { APP_PREFS, LIBRARY, MEMORY, MACHINE, SCALE, MAINTENANCE, VISUALIZER, DECENT, DRIVE }
 
 private const val VM = "MainViewModel"
 
@@ -136,7 +136,10 @@ enum class Setting(
     ),
     BREW_PARAMS(
         B, REL, SettingStore.MEMORY, null, SNAP, "brewDoseG", true,
-        listOf("$VM.setCupValue(CupField, Double?)", "$VM.relayBrewDial(Double?, Double?, Double?, Double?)", "$VM.resetCup()"),
+        listOf(
+            "$VM.setCupValue(CupField, Double?)", "$VM.setCupYieldMode(YieldMode)",
+            "$VM.relayBrewDial(Double?, Double?, Double?, Double?)", "$VM.resetCup()",
+        ),
         uiField = "brewParams", snapshotExtras = listOf("brewYieldG", "brewTempC", "brewPreinfuseS"),
     ),
 
@@ -180,7 +183,8 @@ enum class Setting(
     AUTO_DRIVE_BACKUP(C, LOC, AP, "autoDriveBackup", NONE, null, false, listOf("$VM.setAutoDriveBackup(Boolean)")),
     DRIVE_BACKUP_WEEKLY(C, LOC, AP, "driveBackupWeekly", NONE, null, false, listOf("$VM.setDriveBackupWeekly(Boolean)")),
     DRIVE_BACKUP_WIFI_ONLY(C, LOC, AP, "driveBackupWifiOnly", NONE, null, false, listOf("$VM.setDriveBackupWifiOnly(Boolean)")),
-    DRIVE_COPIES_KEEP(C, LOC, SettingStore.MEMORY, null, NONE, null, false, listOf("$VM.setDriveCopiesKeep(Int)"), uiField = "drive"),
+    /** Kept in DriveSync's own state, so it survives a relaunch. */
+    DRIVE_COPIES_KEEP(C, LOC, SettingStore.DRIVE, null, NONE, null, false, listOf("$VM.setDriveCopiesKeep(Int)"), uiField = "drive"),
     BLE_SESSIONS_KEEP(C, LOC, AP, "bleSessionsKeep", NONE, null, false, listOf("$VM.setBleSessionsKeep(Int)")),
     AUTO_UPDATE_CHECK(C, LOC, AP, "autoUpdateCheck", NONE, null, false, listOf("$VM.setAutoUpdateCheck(Boolean)")),
     LAST_UPDATE_CHECK_AT(C, LOC, AP, "lastUpdateCheckAtMs", NONE, null, false, emptyList()),

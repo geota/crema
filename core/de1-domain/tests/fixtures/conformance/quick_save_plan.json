@@ -35,7 +35,8 @@
         "profileName": "Blooming",
         "profileWrite": "copy",
         "recipeChanged": true,
-        "writesRecipe": true
+        "writesRecipe": true,
+        "label": "Save copy…"
       }
     },
     {
@@ -72,7 +73,8 @@
         "profileName": "Blooming",
         "profileWrite": "copy",
         "recipeChanged": true,
-        "writesRecipe": true
+        "writesRecipe": true,
+        "label": "Save copy…"
       }
     },
     {
@@ -109,7 +111,8 @@
         "profileName": "Blooming",
         "profileWrite": "copy",
         "recipeChanged": true,
-        "writesRecipe": true
+        "writesRecipe": true,
+        "label": "Save copy…"
       }
     },
     {
@@ -146,7 +149,8 @@
         "profileName": "Blooming",
         "profileWrite": "inPlace",
         "recipeChanged": true,
-        "writesRecipe": true
+        "writesRecipe": true,
+        "label": "Save to Blooming"
       }
     },
     {
@@ -183,7 +187,8 @@
         "profileName": "Blooming",
         "profileWrite": "inPlace",
         "recipeChanged": true,
-        "writesRecipe": true
+        "writesRecipe": true,
+        "label": "Save to Blooming"
       }
     }
   ]
