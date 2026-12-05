@@ -80,6 +80,7 @@ pub mod brew_selection;
 pub mod brew_session;
 pub mod builtin;
 pub mod capture_retention;
+pub mod chart_transform;
 /// Lenient number-or-string deserialization shared by the JSON importers.
 mod coerce;
 pub mod cold_maintenance;
@@ -310,13 +311,19 @@ pub use capture_retention::{
     CaptureKeep, CaptureSession, CapturedShot, captures_to_drop, captures_to_drop_json,
     sessions_to_drop, sessions_to_drop_json,
 };
+pub use chart_transform::{
+    PRESSURE_SMOOTH_WINDOW, SmoothPressureInput, smooth_pressure, smooth_pressure_json,
+};
 pub use cold_maintenance::{
     COLD_MAINTENANCE_MIN_FIRMWARE_BUILD, DESCALE_SCHEDULE, DESCALE_TOTAL_SECONDS, DescaleProgress,
     DescaleTracker, MaintenanceFailure, MaintenancePhase, cold_maintenance_profile,
     firmware_drops_cold_requests, is_machine_heating, is_maintenance_state, is_run_now_state,
     maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
 };
-pub use confirm::{ConfirmLevel, REPLACE_TYPED_WORD};
+pub use confirm::{
+    ConfirmLevel, ForgetDeviceInput, ForgetDeviceText, ForgetKind, REPLACE_TYPED_WORD,
+    forget_device_text, forget_device_text_json,
+};
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,
 };
@@ -517,9 +524,10 @@ pub use shot_merge::{
 };
 pub use shot_summary::{ShotSummary, Spark, decode_spark, shot_summary, shot_summary_json};
 pub use start_policy::{
-    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, StartPolicy,
-    StartPolicyInput, ghc_byte, group_head_button, press_blocker, press_message, press_prompt,
-    press_prompt_json, start_policy, start_policy_json,
+    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, ScaleRecovery,
+    ScaleRequiredInput, ScaleRequiredNotice, StartPolicy, StartPolicyInput, ghc_byte,
+    group_head_button, press_blocker, press_message, press_prompt, press_prompt_json,
+    scale_required_notice, scale_required_notice_json, start_policy, start_policy_json,
 };
 pub use steam::{
     MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,

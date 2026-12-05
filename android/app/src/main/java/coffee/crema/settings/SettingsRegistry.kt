@@ -51,7 +51,7 @@ enum class MirrorSource {
 }
 
 /** Where a setting lives on the device that owns it. */
-enum class SettingStore { APP_PREFS, LIBRARY, MEMORY, MACHINE, SCALE, MAINTENANCE, VISUALIZER, DECENT }
+enum class SettingStore { APP_PREFS, LIBRARY, MEMORY, MACHINE, SCALE, MAINTENANCE, VISUALIZER, DECENT, DRIVE }
 
 private const val VM = "MainViewModel"
 
@@ -167,6 +167,8 @@ enum class Setting(
         "$VM.resetScaleButtons(String)",
     )),
     SHOW_BUTTON_FEEDBACK(C, LOC, AP, "showButtonFeedback", NONE, null, false, listOf("$VM.setShowButtonFeedback(Boolean)")),
+    /** "Smooth pressure curve" (X8, #630): how this device draws its chart. */
+    SMOOTH_PRESSURE(C, LOC, AP, "smoothPressure", NONE, null, false, listOf("$VM.setSmoothPressure(Boolean)")),
     /** The models whose first unmapped press offered "Set up"; no setter. */
     SCALE_BUTTONS_NUDGED(C, LOC, AP, "scaleButtonsNudged", NONE, null, false, emptyList()),
     SCREENSAVER_AFTER(C, LOC, AP, "screensaverAfterMin", NONE, null, false, listOf("$VM.setScreensaverAfterMin(Int)")),
@@ -180,7 +182,8 @@ enum class Setting(
     AUTO_DRIVE_BACKUP(C, LOC, AP, "autoDriveBackup", NONE, null, false, listOf("$VM.setAutoDriveBackup(Boolean)")),
     DRIVE_BACKUP_WEEKLY(C, LOC, AP, "driveBackupWeekly", NONE, null, false, listOf("$VM.setDriveBackupWeekly(Boolean)")),
     DRIVE_BACKUP_WIFI_ONLY(C, LOC, AP, "driveBackupWifiOnly", NONE, null, false, listOf("$VM.setDriveBackupWifiOnly(Boolean)")),
-    DRIVE_COPIES_KEEP(C, LOC, SettingStore.MEMORY, null, NONE, null, false, listOf("$VM.setDriveCopiesKeep(Int)"), uiField = "drive"),
+    /** Kept in DriveSync's own state, so it survives a relaunch. */
+    DRIVE_COPIES_KEEP(C, LOC, SettingStore.DRIVE, null, NONE, null, false, listOf("$VM.setDriveCopiesKeep(Int)"), uiField = "drive"),
     BLE_SESSIONS_KEEP(C, LOC, AP, "bleSessionsKeep", NONE, null, false, listOf("$VM.setBleSessionsKeep(Int)")),
     AUTO_UPDATE_CHECK(C, LOC, AP, "autoUpdateCheck", NONE, null, false, listOf("$VM.setAutoUpdateCheck(Boolean)")),
     LAST_UPDATE_CHECK_AT(C, LOC, AP, "lastUpdateCheckAtMs", NONE, null, false, emptyList()),

@@ -278,6 +278,7 @@ internal class MachineSessionController(
                 // A shot runs (also one started on the machine): the last
                 // refused start no longer applies.
                 shotStartError = null,
+                shotStartConnect = false,
                 shotFrame = 0,
                 // Fresh shot — the previous stop attribution no longer applies.
                 lastStopReason = null,
@@ -1067,13 +1068,20 @@ internal class MachineSessionController(
         lane.post { lane.applyOutput(result.output) }
         // The start made its profile the desired one: the targets with it.
         refreshStopTargetProjection()
-        if (result.accepted) return CommandOutcome.Accepted
-        val remembered = scaleRemembered()
-        if (result.refusal is StartRefusal.ScaleRequired && remembered) {
-            // The reconnect kick may make the next attempt succeed.
-            kickScaleReconnect()
-            return CommandOutcome.Refused("Shot not started \u2014 reconnecting the scale\u2026 try again in a moment")
+        if (result.accepted) {
+            updateUi { it.copy(shotStartConnect = false) }
+            return CommandOutcome.Accepted
         }
+        if (result.refusal is StartRefusal.ScaleRequired) {
+            // One recovery and its words, from the core (#637): reconnect the
+            // remembered scale, else offer Connect on the status card.
+            val notice = scaleRequiredNotice(scaleRemembered())
+            val offer = notice.recovery == coffee.crema.core.ScaleRecovery.OfferConnect
+            if (!offer) kickScaleReconnect()
+            updateUi { it.copy(shotStartConnect = offer) }
+            return CommandOutcome.Refused(notice.message)
+        }
+        updateUi { it.copy(shotStartConnect = false) }
         return CommandOutcome.Refused(result.message ?: "Shot not started")
     }
 
@@ -1372,3 +1380,20 @@ internal class MachineSessionController(
         lane.deliver(raw)
     }
 }
+
+/** What "Require scale to start" refusing a start shows and does (#637):
+ *  the core's `scale_required_notice`, as web asks it. A failed call offers
+ *  Connect with the core's usual words. */
+internal fun scaleRequiredNotice(
+    reconnectable: Boolean,
+    core: (String) -> String = { coffee.crema.core.scaleRequiredNoticeJson(it) },
+): coffee.crema.core.ScaleRequiredNotice = runCatching {
+    noticeJson.decodeFromString(
+        coffee.crema.core.ScaleRequiredNotice.serializer(),
+        core(noticeJson.encodeToString(coffee.crema.core.ScaleRequiredInput.serializer(), coffee.crema.core.ScaleRequiredInput(reconnectable))),
+    )
+}.getOrElse {
+    coffee.crema.core.ScaleRequiredNotice(coffee.crema.core.ScaleRecovery.OfferConnect, "Shot not started \u2014 connect a scale")
+}
+
+private val noticeJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }

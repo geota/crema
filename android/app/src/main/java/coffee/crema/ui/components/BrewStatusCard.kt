@@ -48,8 +48,10 @@ sealed interface BrewStatus {
         override val title get() = "Machine error"
     }
 
-    /** This device's last shot start was refused, and why. Dismissible. */
-    data class StartBlocked(override val detail: String) : BrewStatus {
+    /** This device's last shot start was refused, and why. Dismissible.
+     *  [offerConnect]: "Require scale to start" with no scale to reconnect
+     *  (#637), so the body connects one. */
+    data class StartBlocked(override val detail: String, val offerConnect: Boolean = false) : BrewStatus {
         override val title get() = "Can't start shot"
     }
 
@@ -79,9 +81,11 @@ fun brewStatusOf(
     maintenanceDismissed: Set<String>,
     /** Flow calibration's detail ([flowCalStatusDetail]), after maintenance. */
     flowCalibration: String? = null,
+    /** The start blocker offers Connect (#637). */
+    shotStartConnect: Boolean = false,
 ): BrewStatus? {
     machineError?.let { return BrewStatus.MachineError(it) }
-    shotStartError?.let { return BrewStatus.StartBlocked(startBlockerDetail(it)) }
+    shotStartError?.let { return BrewStatus.StartBlocked(startBlockerDetail(it), shotStartConnect) }
     val due = dueMaintenance(readout) - maintenanceDismissed
     if (due.isEmpty()) return flowCalibration?.let { BrewStatus.FlowCalibration(it) }
     // The web's wording and order: "Filter due, Descale due, Clean due, Shower screen due, Burrs due".
@@ -133,6 +137,8 @@ fun BrewStatusCard(
     modifier: Modifier = Modifier,
     /** Review: the active profile's flow calibration sheet. */
     onOpenFlowCalibration: () -> Unit = {},
+    /** Connect a scale, for a start blocker that offers it (#637). */
+    onConnectScale: () -> Unit = {},
 ) {
     val danger = status !is BrewStatus.MaintenanceDue && status !is BrewStatus.FlowCalibration
     // The theme's danger (error) and the Brew banners' amber, as web's
@@ -142,7 +148,13 @@ fun BrewStatusCard(
     val open = when (status) {
         is BrewStatus.MaintenanceDue -> onOpenMaintenance
         is BrewStatus.FlowCalibration -> onOpenFlowCalibration
+        is BrewStatus.StartBlocked -> onConnectScale.takeIf { status.offerConnect }
         else -> null
+    }
+    val link = when (status) {
+        is BrewStatus.FlowCalibration -> "Review \u2192"
+        is BrewStatus.StartBlocked -> "Connect a scale \u2192"
+        else -> "Water & maintenance \u2192"
     }
     Row(
         modifier = modifier
@@ -154,7 +166,11 @@ fun BrewStatusCard(
                 if (open != null) {
                     Modifier.clickable(
                         onClick = open,
-                        onClickLabel = if (status is BrewStatus.FlowCalibration) "Review flow calibration" else "Open Water & maintenance",
+                        onClickLabel = when (status) {
+                            is BrewStatus.FlowCalibration -> "Review flow calibration"
+                            is BrewStatus.StartBlocked -> "Connect a scale"
+                            else -> "Open Water & maintenance"
+                        },
                     )
                 } else {
                     Modifier
@@ -191,7 +207,7 @@ fun BrewStatusCard(
             )
             if (open != null) {
                 Text(
-                    if (status is BrewStatus.FlowCalibration) "Review →" else "Water & maintenance →",
+                    link,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.primary,
                 )

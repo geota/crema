@@ -213,8 +213,6 @@ export interface Settings {
 	maxShotDurationS: number;
 
 	// ── Machine ──────────────────────────────────────────────────────────
-	/** Chart telemetry sample rate, Hz. App preference (display only). */
-	telemetryRateHz: number;
 	/**
 	 * AC mains frequency override for the DE1's flow → volume integrator.
 	 * `0` (default) means **auto-detect** from the live `sample_time`
@@ -390,7 +388,11 @@ export interface Settings {
 	};
 
 	// ── Advanced ─────────────────────────────────────────────────────────
-	/** Smooth the pressure curve. */
+	/**
+	 * "Smooth pressure curve" on the live chart (X8, #630): the core's
+	 * trailing mean. Shared with Android (`CommonSettings.smoothPressure`,
+	 * unset when on); a web platform key before, migrated on load.
+	 */
 	smoothPressure: boolean;
 	/**
 	 * Devices → Grinder's "Show in Devices and the rail" (beta): a grinder row
@@ -424,7 +426,6 @@ export interface Settings {
 const PLATFORM_DEFAULTS = {
 	density: 'comfortable',
 	screensaver: true,
-	telemetryRateHz: 50,
 	lineFrequencyHz: 0,
 	webhookEnabled: false,
 	webhookUrl: '',
@@ -434,8 +435,7 @@ const PLATFORM_DEFAULTS = {
 		profileUploaded: false,
 		scaleConnected: false,
 		de1Connected: false
-	},
-	smoothPressure: true
+	}
 } as const satisfies Pick<Settings, (typeof PLATFORM_KEYS)[number]>;
 
 /** The web `Settings` fields that come from the core's `CommonSettings`. */
@@ -474,6 +474,7 @@ const COMMON_KEYS = [
 	'grinderInDevices',
 	'scaleButtons',
 	'showButtonFeedback',
+	'smoothPressure',
 	'brewCueHaptics',
 	'qcSteamTimeS',
 	'qcSteamFlowMlS',
@@ -548,12 +549,10 @@ const CHART_FLAG_TO_KEY: ReadonlyArray<readonly [keyof Settings, string]> = [
 const PLATFORM_KEYS = [
 	'density',
 	'screensaver',
-	'telemetryRateHz',
 	'lineFrequencyHz',
 	'webhookEnabled',
 	'webhookUrl',
-	'webhookEvents',
-	'smoothPressure'
+	'webhookEvents'
 ] as const satisfies ReadonlyArray<keyof Settings>;
 
 /** The web-only settings (the non-`CommonSettings` extras) as a plain record —
@@ -597,6 +596,7 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		scaleButtons: Array.isArray(s.scaleButtons) ? s.scaleButtons : [],
 		// Unset when on, like a setting never chosen.
 		showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
+		smoothPressure: s.smoothPressure === false ? false : undefined,
 		brewCueHaptics: s.brewCueHaptics ?? undefined,
 		showDebugPanel: s.showDebugPanel,
 		defaultDoseG: s.defaultDoseG,
@@ -693,6 +693,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		grinderInDevices: c.grinderInDevices === true,
 		scaleButtons: c.scaleButtons ?? [],
 		showButtonFeedback: c.showButtonFeedback !== false,
+		smoothPressure: c.smoothPressure !== false,
 		brewCueHaptics: c.brewCueHaptics ?? null,
 		showDebugPanel: c.showDebugPanel,
 		defaultDoseG: c.defaultDoseG,
@@ -795,6 +796,16 @@ function loadSettings(): Settings {
 	return settingsOf(read.kind === 'loaded' ? read.value : null);
 }
 
+/**
+ * `common` with a pre-X8 (#630) web platform `smoothPressure: false` folded
+ * in, when `common` hasn't one of its own: the switch moved into the shared
+ * settings, and a stored file or an old backup keeps the user's choice.
+ */
+export function withLegacySmoothPressure(common: CommonSettings, platform: Record<string, unknown>): CommonSettings {
+	if (common.smoothPressure != null || platform.smoothPressure !== false) return common;
+	return { ...common, smoothPressure: false };
+}
+
 /** The flat `Settings` from a stored bundle, nested or flat, or the defaults. */
 function settingsOf(stored: Record<string, unknown> | null): Settings {
 	if (stored && typeof stored === 'object' && stored.common) {
@@ -802,7 +813,7 @@ function settingsOf(stored: Record<string, unknown> | null): Settings {
 		for (const k of PLATFORM_KEYS) {
 			if (k in stored) (platform as Record<string, unknown>)[k] = stored[k];
 		}
-		return applyCommonToSettings(stored.common as CommonSettings, {
+		return applyCommonToSettings(withLegacySmoothPressure(stored.common as CommonSettings, stored), {
 			...DEFAULT_SETTINGS,
 			...platform
 		});

@@ -2204,6 +2204,24 @@ pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::list_sort_keys_json(&input_json).map_err(crema_err)
 }
 
+/// "Smooth pressure curve" (X8, #630): the core's trailing mean over the
+/// live chart's pressure series; `None` stays missing. See
+/// [`de1_domain::smooth_pressure`].
+#[uniffi::export]
+pub fn smooth_pressure(values: Vec<Option<f64>>) -> Vec<Option<f64>> {
+    de1_domain::smooth_pressure(&values)
+}
+
+/// [`smooth_pressure`] over JSON, for the conformance runner: a
+/// `SmoothPressureInput` JSON in, the values out.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn smooth_pressure_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::smooth_pressure_json(&input_json).map_err(crema_err)
+}
+
 /// Which profiles "Export all profiles" writes, in order (#634): a
 /// `ProfilesToExportInput` JSON in, the ids JSON out. Mirrors the wasm
 /// `profilesToExportJson`; see [`de1_domain::profiles_to_export`].
@@ -2214,6 +2232,7 @@ pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
 pub fn profiles_to_export_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::profiles_to_export_json(&input_json).map_err(crema_err)
 }
+
 /// "Duplicate roaster" (#635): a `DuplicateRoasterInput` JSON in, the copy's
 /// `Roaster` JSON out. Mirrors the wasm `duplicateRoasterJson`; see
 /// [`de1_domain::duplicate_roaster`].
@@ -2224,6 +2243,7 @@ pub fn profiles_to_export_json(input_json: String) -> Result<String, CremaError>
 pub fn duplicate_roaster_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::duplicate_roaster_json(&input_json).map_err(crema_err)
 }
+
 /// A filter row's pills and its "More…" menu (X10, #643): a
 /// `FilterPillsInput` JSON in, a `FilterPills` JSON out. Mirrors the wasm
 /// `filterPillsJson`; see [`de1_domain::filter_pills`].
@@ -2233,6 +2253,27 @@ pub fn duplicate_roaster_json(input_json: String) -> Result<String, CremaError> 
 #[uniffi::export]
 pub fn filter_pills_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::filter_pills_json(&input_json).map_err(crema_err)
+}
+
+/// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
+/// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn forget_device_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::forget_device_text_json(&input_json).map_err(crema_err)
+}
+
+/// The recovery and sentence for a "Require scale to start" refusal
+/// (#637): a `ScaleRequiredInput` JSON in, a `ScaleRequiredNotice` JSON
+/// out. See [`de1_domain::scale_required_notice`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn scale_required_notice_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::scale_required_notice_json(&input_json).map_err(crema_err)
 }
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in

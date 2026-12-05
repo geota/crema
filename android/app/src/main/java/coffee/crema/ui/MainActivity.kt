@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import coffee.crema.ui.components.CremaMessageHost
+import coffee.crema.ui.components.forgetDeviceText
 import coffee.crema.ui.components.ScaleButtonPillHost
 import coffee.crema.ui.components.LocalMessageAnchors
 import coffee.crema.ui.components.MessageAnchors
@@ -470,6 +471,28 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // A profile pick that cleared this cup's changes (#662), with Undo.
+                LaunchedEffect(ui.cupPickUndo) {
+                    val notice = ui.cupPickUndo ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showCupUndoMessage(
+                            notice.message,
+                            onUndo = { viewModel.undoCupPick(notice.seq) },
+                            onDrop = { viewModel.consumeCupPickUndo(notice.seq) },
+                        )
+                    }
+                }
+                // A ↺ or Reset all from the "This cup" chip (#662), with Undo.
+                LaunchedEffect(ui.cupResetUndo) {
+                    val notice = ui.cupResetUndo ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showCupUndoMessage(
+                            notice.message,
+                            onUndo = { viewModel.undoCupReset(notice.seq) },
+                            onDrop = { viewModel.consumeCupResetUndo(notice.seq) },
+                        )
+                    }
+                }
                 // A built-in profile hidden from the library (#632): no confirm, one Undo.
                 LaunchedEffect(ui.profileHideUndo) {
                     val notice = ui.profileHideUndo ?: return@LaunchedEffect
@@ -525,6 +548,18 @@ class MainActivity : ComponentActivity() {
                         danger = true,
                         onConfirm = { viewModel.answerDisconnect(true) },
                         onDismiss = { viewModel.answerDisconnect(false) },
+                    )
+                }
+                // Forget asks first (#618), in the core's words on both shells.
+                ui.forgetConfirm?.let { kind ->
+                    val text = remember(kind) { forgetDeviceText(kind) }
+                    CremaConfirmDialog(
+                        title = text.title,
+                        body = text.body,
+                        confirmLabel = text.confirmLabel,
+                        level = text.level,
+                        onConfirm = { viewModel.answerForget(true) },
+                        onDismiss = { viewModel.answerForget(false) },
                     )
                 }
                 // Re-usable debug-panel slot (Phase-0 readout) — hosted at the

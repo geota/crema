@@ -29,6 +29,7 @@ import {
 	applyCommonToSettings,
 	sanitizeFlat,
 	settingsPlatformExtras,
+	withLegacySmoothPressure,
 	DEFAULT_SETTINGS,
 	type Settings
 } from '#lib/settings/index.js';
@@ -719,8 +720,10 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 			if (replace) store.reset();
 			const extras = plan.extras === PlanAction.Apply;
 			if (settings.common) {
+				// A pre-X8 web backup carried "Smooth pressure curve" in its
+				// platform blob; it is a common setting now (#630).
 				const next = applyCommonToSettings(
-					settings.common as unknown as CommonSettings,
+					withLegacySmoothPressure(settings.common as unknown as CommonSettings, settings),
 					store.current
 				) as unknown as Record<string, unknown>;
 				if (extras) {

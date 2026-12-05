@@ -69,6 +69,9 @@ data class MainUiState(
      *  picked, or the next start or shot begins. A remote's refusals stay
      *  messages. */
     val shotStartError: String? = null,
+    /** The refused start was "Require scale to start" with no scale to
+     *  reconnect (#637): the status card offers Connect. */
+    val shotStartConnect: Boolean = false,
     /** Maintenance categories ("filter", "descale", "clean") whose Brew card
      *  was dismissed this session; a relaunch shows them again. */
     val maintenanceDismissed: Set<String> = emptySet(),
@@ -143,6 +146,8 @@ data class MainUiState(
     val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),
     /** "Show what a press did" (persisted, shared); null = never set, read as on. */
     val showButtonFeedback: Boolean? = null,
+    /** "Smooth pressure curve" (persisted, shared, X8); null = never set, read as on. */
+    val smoothPressure: Boolean? = null,
     /** Scale models whose first unmapped press already offered "Set up"
      *  (persisted, per device). */
     val scaleButtonsNudged: List<String> = emptyList(),
@@ -704,6 +709,9 @@ data class MainUiState(
     val bagEmptyPrompt: coffee.crema.beans.BagEmptyPrompt? = null,
     /** A user Disconnect while the machine pours waits on this question (#320). */
     val disconnectConfirm: Boolean = false,
+    /** Forget asks first (#618): the device whose Forget is being asked
+     *  about, or null. The words come from the core's `forget_device_text`. */
+    val forgetConfirm: coffee.crema.core.ForgetKind? = null,
     /** Crema instances discovered on the LAN (NSD) — the device picker's list. */
     val peers: List<Peer> = emptyList(),
     /** Local network access (API 37+) for the hub and remotes; the picker
