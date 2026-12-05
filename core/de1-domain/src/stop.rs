@@ -311,11 +311,12 @@ pub fn resolve_legs(intent: StopIntent, ctx: LegContext) -> ResolvedLegs {
         WeightAuthority::Blind if ctx.scale_gone || blind_refused => {
             Some(espresso_backstop_ml(intent.volume_limit, target))
         }
-        // A cup the app can't weigh, first seen mid-pour or never tared, with
-        // nothing else to end it.
-        WeightAuthority::Refused(Blocked::BeganUnseen | Blocked::ScaleNotTared)
-            if intent.volume_limit.is_none() && intent.max_time.is_none() =>
-        {
+        // A cup the app can't weigh, first seen mid-pour, never tared, or
+        // heavy at first flow and never settled (#753 step 2), with nothing
+        // else to end it.
+        WeightAuthority::Refused(
+            Blocked::BeganUnseen | Blocked::ScaleNotTared | Blocked::UntaredCup,
+        ) if intent.volume_limit.is_none() && intent.max_time.is_none() => {
             Some(espresso_backstop_ml(None, target))
         }
         _ => None,
@@ -1618,6 +1619,25 @@ mod tests {
         assert_eq!(lost.blocked, Some(Blocked::ScaleLost));
     }
 
+    /// #753 step 2: an untared cup that never settled gets the backstop when
+    /// nothing else bounds the shot (an outage over first flow left one to run
+    /// to the profile's end, #787), and the limit or the max time when set.
+    #[test]
+    fn an_untared_cup_with_no_limits_gets_the_backstop() {
+        let untared = WeightAuthority::Refused(Blocked::UntaredCup);
+        assert_eq!(
+            legs(intent(Some(36.0), None, None), untared, false).volume,
+            Some(114.0)
+        );
+        assert_eq!(
+            legs(intent(Some(36.0), Some(40.0), None), untared, false).volume,
+            Some(40.0)
+        );
+        let timed = intent(Some(36.0), None, Some(60.0));
+        assert_eq!(legs(timed, untared, false).volume, None);
+        assert_eq!(legs(timed, untared, false).max_time, Some(60.0));
+    }
+
     #[test]
     fn an_unseen_session_with_no_limits_gets_the_backstop() {
         let unseen = WeightAuthority::Refused(Blocked::BeganUnseen);
@@ -1644,6 +1664,7 @@ mod tests {
             false,
         );
         assert_eq!(l.blocked, Some(Blocked::UntaredCup));
-        assert_eq!(l.targets(), None);
+        // The backstop bounds it (#753 step 2).
+        assert_eq!(l.targets().map(|t| t.volume), Some(Some(114.0)));
     }
 }
