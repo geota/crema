@@ -332,6 +332,9 @@ pub struct Coverage {
     pub lost_tares: u32,
     /// Tares.
     pub tares: u32,
+    /// App flow requests a group-head-only machine armed instead of starting
+    /// (#808).
+    pub group_head_arms: u32,
     /// `ScaleStale`.
     pub stale: u32,
     /// `ScaleLinkDead`.
@@ -3402,6 +3405,24 @@ impl World {
                 self.link.lose_writes -= 1;
                 return;
             }
+            // A machine that starts flows only from its group head lights the
+            // requested flow's button and waits for the press (UL compliance,
+            // the firmware's): the app's request starts nothing (#808). Its
+            // go-idle bounce, a wake from Sleep, still lands.
+            let flow = [
+                MachineState::Espresso,
+                MachineState::Steam,
+                MachineState::HotWater,
+                MachineState::HotWaterRinse,
+            ]
+            .iter()
+            .any(|s| requested_state(*s) == byte);
+            if flow
+                && de1_domain::start_policy(self.ghc_info) == de1_domain::StartPolicy::GroupHeadOnly
+            {
+                self.coverage.group_head_arms += 1;
+                return;
+            }
             let was_cup = self.de1.state;
             self.de1.on_request(byte);
             if self.link.duplicate_writes > 0 {
@@ -3480,30 +3501,6 @@ impl World {
         }
         for event in &out.events {
             self.watch_event(event);
-        }
-        // #653: no flow start unless the core's policy lets the app start.
-        if !self.core.start_policy().app_may_start() {
-            for command in &out.commands {
-                if let Command::WriteCharacteristic {
-                    target: WriteTarget::De1RequestedState,
-                    data,
-                } = command
-                    && let Some(&byte) = data.first()
-                    && [
-                        MachineState::Espresso,
-                        MachineState::Steam,
-                        MachineState::HotWater,
-                        MachineState::HotWaterRinse,
-                    ]
-                    .iter()
-                    .any(|s| requested_state(*s) == byte)
-                {
-                    self.violate(
-                        Invariant::I23,
-                        format!("flow write {byte} under {:?}", self.core.start_policy()),
-                    );
-                }
-            }
         }
         for command in out.commands {
             self.watch_command(&command, who);

@@ -1969,6 +1969,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.bookoo_episodes += c.bookoo_episodes;
         total.garbage_readings += c.garbage_readings;
         total.lost_tares += c.lost_tares;
+        total.group_head_arms += c.group_head_arms;
         total.cups_ended += c.cups_ended;
     }
     println!("{total:#?}");
@@ -2008,6 +2009,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("Bookoo episodes", total.bookoo_episodes),
         ("garbage readings", total.garbage_readings),
         ("lost tares", total.lost_tares),
+        ("group-head arms", total.group_head_arms),
         ("cups ended by a kept shot", total.cups_ended),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
