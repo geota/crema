@@ -79,6 +79,7 @@ pub mod brew_layers;
 pub mod brew_selection;
 pub mod brew_session;
 pub mod builtin;
+pub mod calibration_copy;
 pub mod capture_retention;
 pub mod chart_transform;
 /// Lenient number-or-string deserialization shared by the JSON importers.
@@ -307,6 +308,11 @@ pub use brew_session::{
     BrewSessionPhase, BrewSessionSummary, MAX_BREW_SAMPLES, START_ON_POUR_THRESHOLD_G,
 };
 pub use builtin::{BUILTIN_PROFILE_COUNT, builtin_profiles};
+pub use calibration_copy::{
+    CALIBRATION_SHOW_FACTORY_RESET, CalibrationRefusal, CalibrationRefusalInput,
+    CalibrationRowInput, CalibrationRowText, calibration_confirm_word, calibration_refusal_message,
+    calibration_refusal_message_json, calibration_row_text_json,
+};
 pub use capture_retention::{
     CaptureKeep, CaptureSession, CapturedShot, captures_to_drop, captures_to_drop_json,
     sessions_to_drop, sessions_to_drop_json,

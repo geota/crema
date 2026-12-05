@@ -1869,6 +1869,73 @@ export interface ButtonMapEntry {
 	action: ButtonAction;
 }
 
+/** Why a calibration write or reset was refused. */
+export type CalibrationRefusal = 
+	/** A value was NaN or infinite. */
+	| { kind: "NonFinite", details?: undefined }
+	/** The reported value encodes as zero on a ratio sensor (flow, pressure). */
+	| { kind: "ZeroReported", details?: undefined }
+	/** A value fell outside the sensor's band. */
+	| { kind: "OutOfRange", details: {
+	/** The rejected value. */
+	value: number;
+	/** Band minimum. */
+	min: number;
+	/** Band maximum. */
+	max: number;
+}}
+	/** The machine is not in Sleep or Idle. */
+	| { kind: "MachineNotIdle", details: {
+	/** The state the machine last reported. */
+	state: MachineState;
+}}
+	/** No machine state has been reported yet (fail closed). */
+	| { kind: "MachineStateUnknown", details?: undefined }
+	/**
+	 * The DE1 answered the request with its calibration error reply
+	 * (target byte 255).
+	 */
+	| { kind: "FirmwareRejected", details?: undefined }
+	/**
+	 * A state request, a shot start or a maintenance cycle is still
+	 * outstanding: a write behind it would land as that flow starts, while
+	 * the firmware re-reads calibration on every sample.
+	 */
+	| { kind: "MachineBusy", details?: undefined };
+
+/** [`calibration_refusal_message`]'s input over JSON. */
+export interface CalibrationRefusalInput {
+	reason: CalibrationRefusal;
+}
+
+/** Which sensor a calibration applies to. */
+export enum CalTarget {
+	/** The flow-rate sensor. */
+	Flow = "Flow",
+	/** The pressure sensor. */
+	Pressure = "Pressure",
+	/** The temperature sensor. */
+	Temperature = "Temperature",
+}
+
+/** [`CalibrationRowText`]'s input over JSON. */
+export interface CalibrationRowInput {
+	target: CalTarget;
+}
+
+/** What a calibration row needs from the core for `target`. */
+export interface CalibrationRowText {
+	confirmWord: string;
+	showFactoryReset: boolean;
+	/**
+	 * The band both values must lie in, canonical units: a shell clamps
+	 * its stepper to it (converted to display units), so the guard never
+	 * refuses a value the stepper offered.
+	 */
+	min: number;
+	max: number;
+}
+
 /** A recorded BLE session file, as the Android shell lists it. */
 export interface CaptureSession {
 	name: string;
@@ -9788,44 +9855,6 @@ export enum CalCommand {
 	/** Read the factory calibration. */
 	ReadFactory = "ReadFactory",
 }
-
-/** Which sensor a calibration applies to. */
-export enum CalTarget {
-	/** The flow-rate sensor. */
-	Flow = "Flow",
-	/** The pressure sensor. */
-	Pressure = "Pressure",
-	/** The temperature sensor. */
-	Temperature = "Temperature",
-}
-
-/** Why a calibration write or reset was refused. */
-export type CalibrationRefusal = 
-	/** A value was NaN or infinite. */
-	| { kind: "NonFinite", details?: undefined }
-	/** The reported value encodes as zero on a ratio sensor (flow, pressure). */
-	| { kind: "ZeroReported", details?: undefined }
-	/** A value fell outside the sensor's band. */
-	| { kind: "OutOfRange", details: {
-	/** The rejected value. */
-	value: number;
-	/** Band minimum. */
-	min: number;
-	/** Band maximum. */
-	max: number;
-}}
-	/** The machine is not in Sleep or Idle. */
-	| { kind: "MachineNotIdle", details: {
-	/** The state the machine last reported. */
-	state: MachineState;
-}}
-	/** No machine state has been reported yet (fail closed). */
-	| { kind: "MachineStateUnknown", details?: undefined }
-	/**
-	 * The DE1 answered the request with its calibration error reply
-	 * (target byte 255).
-	 */
-	| { kind: "FirmwareRejected", details?: undefined };
 
 /** How many raw captures to keep. */
 export type CaptureKeep = 

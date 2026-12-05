@@ -3329,6 +3329,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * through the shared command path and re-reads the register so the row
      * reflects the machine's confirmed value.
      */
+    /** Settings › Calibration opened: read temperature and pressure calibration (#631). */
+    fun readCalibrations() = machineConfig.readCalibrations()
+
+    /** Apply a temperature or pressure calibration (#631): null when it went
+     *  out, else the core's sentence for why not. */
+    fun writeCalibration(target: coffee.crema.core.CalTarget, reported: Float, measured: Float): String? =
+        machineConfig.writeCalibration(target, reported, measured)
+
     fun setFlowMultiplier(multiplier: Float) {
         editOwnSetting(Setting.FLOW_MULTIPLIER) {
             // The machine default (#674): on a managed machine it reaches the

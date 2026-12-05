@@ -102,9 +102,8 @@ class SettingsRegistryCoreTest {
 
     private companion object {
         /** Known findings, each with its fix. */
-        val MEMORY_SETTER_KNOWN = mapOf(
-            // Android keeps the override in the UI state only (#651).
-            Setting.LINE_FREQUENCY to "#651",
+        val MEMORY_SETTER_KNOWN = mapOf<Setting, String>(
+            // None left: #651 stores the line frequency in AppPrefs.
         )
     }
 }

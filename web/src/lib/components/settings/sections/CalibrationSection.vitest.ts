@@ -1,8 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import CalibrationSection, {
-	SHOW_CALIBRATION_FACTORY_RESET
-} from './CalibrationSection.svelte';
+import { initTestWasm } from '#lib/testing/test-init.js';
+import { CalTarget } from '#lib/core/index.js';
+import { calibrationRowText } from '#lib/calibration/refusal.js';
+import CalibrationSection from './CalibrationSection.svelte';
+
+beforeAll(async () => {
+	await initTestWasm();
+});
 
 /**
  * The temperature / pressure "Reset to factory" buttons send DE1
@@ -31,8 +36,9 @@ describe('CalibrationSection factory reset', () => {
 		return [...root.querySelectorAll('button')].map((b) => b.textContent?.trim() ?? '');
 	}
 
-	it('keeps the flag off', () => {
-		expect(SHOW_CALIBRATION_FACTORY_RESET).toBe(false);
+	it('keeps the flag off (the core\'s CALIBRATION_SHOW_FACTORY_RESET)', () => {
+		expect(calibrationRowText(CalTarget.Temperature).showFactoryReset).toBe(false);
+		expect(calibrationRowText(CalTarget.Pressure).confirmWord).toBe('pressure');
 	});
 
 	it('does not render the command-2 Reset to factory controls', () => {

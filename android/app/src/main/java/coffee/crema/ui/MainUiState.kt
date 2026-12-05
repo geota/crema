@@ -204,6 +204,9 @@ data class MainUiState(
      *  from the resolved [lineFreqHz] so the toggle reads "Auto" even after the
      *  detector locks a value. */
     val lineFreqOverride: Float = 0f,
+    /** The DE1's temperature and pressure calibration as last read (#631):
+     *  the stored `measured` value, in use and factory, per sensor. */
+    val de1Calibration: Map<coffee.crema.core.CalTarget, CalibrationValues> = emptyMap(),
     /** Summary of the last completed shot (Last-shot card), or null. */
     val lastShot: LastShot? = null,
     /** Which auto-stop condition ended the last shot (weight / volume /

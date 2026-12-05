@@ -63,8 +63,9 @@ class SettingsRegistryTest {
         // `autoSync` went (#614). 110: the scale-button map, its pill and the
         // "Set up" nudge (C, #672). 111: "Smooth pressure curve" became a
         // real, shared setting (C, X8 #630).
-        assertEquals(111, Setting.entries.size)
-        assertEquals(25, Setting.entries.count { it.group == SettingGroup.A_MACHINE })
+        // 113: temperature and pressure calibration became real rows (A, #631).
+        assertEquals(113, Setting.entries.size)
+        assertEquals(27, Setting.entries.count { it.group == SettingGroup.A_MACHINE })
         assertEquals(15, Setting.entries.count { it.group == SettingGroup.B_SESSION })
         assertEquals(71, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
         for (s in Setting.entries) {

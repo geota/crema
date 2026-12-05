@@ -1,0 +1,76 @@
+{
+  "fn": "calibration_refusal_message",
+  "cases": [
+    {
+      "name": "non-finite",
+      "input": {
+        "reason": {
+          "kind": "NonFinite"
+        }
+      },
+      "expected": "Enter a number for both values."
+    },
+    {
+      "name": "zero reported",
+      "input": {
+        "reason": {
+          "kind": "ZeroReported"
+        }
+      },
+      "expected": "The reported value cannot be zero: the DE1 divides by it."
+    },
+    {
+      "name": "out of range",
+      "input": {
+        "reason": {
+          "kind": "OutOfRange",
+          "details": {
+            "value": 105.0,
+            "min": 80.0,
+            "max": 100.0
+          }
+        }
+      },
+      "expected": "105 is outside the allowed range 80–100. Check the units."
+    },
+    {
+      "name": "not idle",
+      "input": {
+        "reason": {
+          "kind": "MachineNotIdle",
+          "details": {
+            "state": "Steam"
+          }
+        }
+      },
+      "expected": "Calibrate only while the DE1 is idle or asleep (it is in Steam)."
+    },
+    {
+      "name": "state unknown",
+      "input": {
+        "reason": {
+          "kind": "MachineStateUnknown"
+        }
+      },
+      "expected": "Wait for the DE1 to report its state, then try again."
+    },
+    {
+      "name": "firmware rejected",
+      "input": {
+        "reason": {
+          "kind": "FirmwareRejected"
+        }
+      },
+      "expected": "The DE1 rejected the calibration request."
+    },
+    {
+      "name": "busy",
+      "input": {
+        "reason": {
+          "kind": "MachineBusy"
+        }
+      },
+      "expected": "Wait for the DE1 to finish what it is starting, then try again."
+    }
+  ]
+}

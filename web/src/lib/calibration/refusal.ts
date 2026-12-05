@@ -9,6 +9,8 @@
  */
 
 import { CalTarget, type CalibrationRefusal, type CoreOutput } from '#lib/core/index.js';
+import type { CalibrationRowText } from '#lib/core/crema-core.js';
+import { calibrationRefusalMessageJson, calibrationRowTextJson } from '#lib/wasm/de1_wasm.js';
 
 /** Mirror of `calibration_guard::calibration_range`, canonical units. */
 export const CALIBRATION_BANDS: Readonly<Record<CalTarget, readonly [number, number]>> = {
@@ -35,22 +37,19 @@ export function calibrationRefusalIn(output: CoreOutput): CalibrationRefusal | n
 	return null;
 }
 
-/** One sentence the user can act on. Values in canonical units (°C / bar / ml/s). */
+/**
+ * One sentence the user can act on: the core's (`calibration_refusal_message`,
+ * #631), the words Android shows too.
+ */
 export function calibrationRefusalMessage(reason: CalibrationRefusal): string {
-	switch (reason.kind) {
-		case 'NonFinite':
-			return 'Enter a number for both values.';
-		case 'ZeroReported':
-			return 'The reported value cannot be zero: the DE1 divides by it.';
-		case 'OutOfRange':
-			return `${reason.details.value} is outside the allowed range ${reason.details.min}–${reason.details.max}. Check the units.`;
-		case 'MachineNotIdle':
-			return `Calibrate only while the DE1 is idle or asleep (it is in ${reason.details.state}).`;
-		case 'MachineStateUnknown':
-			return 'Wait for the DE1 to report its state, then try again.';
-		case 'FirmwareRejected':
-			return 'The DE1 rejected the calibration request.';
-		default:
-			return 'The calibration request was refused.';
+	try {
+		return JSON.parse(calibrationRefusalMessageJson(JSON.stringify({ reason }))) as string;
+	} catch {
+		return 'The calibration request was refused.';
 	}
+}
+
+/** The typed-confirm word and the factory-reset flag for `target`, from the core (#631). */
+export function calibrationRowText(target: CalTarget): CalibrationRowText {
+	return JSON.parse(calibrationRowTextJson(JSON.stringify({ target }))) as CalibrationRowText;
 }

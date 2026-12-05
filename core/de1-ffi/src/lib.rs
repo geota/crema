@@ -2255,6 +2255,24 @@ pub fn filter_pills_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::filter_pills_json(&input_json).map_err(crema_err)
 }
 
+/// A calibration refusal's sentence (#631). See `de1_domain::calibration_refusal_message`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn calibration_refusal_message_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::calibration_refusal_message_json(&input_json).map_err(crema_err)
+}
+
+/// A calibration row's confirm word and reset flag (#631). See `de1_domain::calibration_confirm_word`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn calibration_row_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::calibration_row_text_json(&input_json).map_err(crema_err)
+}
+
 /// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
 /// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
 ///

@@ -138,3 +138,6 @@ data class PairedDevice(
     val canControl: Boolean = true,
     val lastSeenMs: Long = 0L,
 )
+
+/** One sensor's calibration as last read from the DE1 (#631): in use and factory. */
+data class CalibrationValues(val current: Float? = null, val factory: Float? = null)
