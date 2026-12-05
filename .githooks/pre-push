@@ -63,6 +63,14 @@ if [[ "${SKIP_RUST:-0}" != "1" ]]; then
 	( cd core && cargo fmt --all -- --check ) \
 		|| fail "rustfmt drift — run 'cargo fmt --all' in core/"
 
+	# The model crates sit outside the workspace (their own lockfiles), so the
+	# step above skips them; CI's model jobs check them (ci.yml).
+	for model in de1-model de1-history-model de1-relay-app-model; do
+		step "cargo fmt -- --check (core/$model)"
+		( cd "core/$model" && cargo fmt -- --check ) \
+			|| fail "rustfmt drift — run 'cargo fmt' in core/$model/"
+	done
+
 	step "cargo clippy --workspace --all-targets -- -D warnings"
 	( cd core && cargo clippy --workspace --all-targets -- -D warnings ) \
 		|| fail "clippy errors — fix warnings in core/"
