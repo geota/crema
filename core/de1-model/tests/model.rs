@@ -630,7 +630,9 @@ impl Disturbance {
     /// jitter) is §3.5's limit, which reads it as coffee (#770).
     fn kind_at(&self, pace: ScalePace) -> &'static str {
         #[allow(clippy::cast_precision_loss)]
-        let band_g = 3.0 + 12.0 * pace.every_ms as f32 / 1000.0 + 0.5;
+        // A burst scale's readings land `burst_ms` apart, which is the gap
+        // the step band widens over.
+        let band_g = 3.0 + 12.0 * pace.every_ms.max(pace.burst_ms) as f32 / 1000.0 + 0.5;
         match self {
             Self::LoadLeftOn { grams, .. } if *grams <= band_g => "load left on (in-band)",
             _ => self.kind(),
@@ -1243,9 +1245,10 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
 /// their_ceilings` holds each entry's count on the committed sample to its
 /// recorded ceiling, so a listed shape that gets worse fails too.
 ///
-/// Realistic seeds in `model.proptest-regressions` replay only while
-/// [`realistic_case`] draws the same cases: a change to the generator turns
-/// them into other cases.
+/// A realistic case worth keeping is pinned by hand as a [`RealCase`], not
+/// as a seed in `model.proptest-regressions`: a seed replays only while
+/// [`realistic_case`] draws the same cases, and any change to the generator
+/// turns it into another case (#784 did, to all three committed then).
 struct Known {
     invariant: Invariant,
     /// `"kind @ pace"`: the pace may be `any`, and the kind `*` for any
@@ -1289,7 +1292,7 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13, "Bookoo tare episode @ burst", 0),
     // Early, rarely: a touch, with the DE1's link down over the start of that
     // shot or the next one, whose estimate then counts from the touched
-    // shot's weight (#769; `model.proptest-regressions`). Excused only where
+    // shot's weight (#769). Excused only where
     // removing the link faults clears it: a touch alone must hold.
     // Early, rarely: a slow tare, with the DE1's link down over the shot's
     // start (on main too). Excused only where removing the link faults
@@ -1314,7 +1317,7 @@ const KNOWN_FAILURES: &[Known] = &[
     },
     // Early, on a clean shot: lost state reports during an earlier espresso
     // with an app Steam request leave state the next espresso's flow estimate
-    // counts from (#769; `model.proptest-regressions`, seed a36f1fb6).
+    // counts from (#769).
     Known {
         invariant: Invariant::I13,
         shape: "clean @ any",
@@ -1329,6 +1332,10 @@ const KNOWN_FAILURES: &[Known] = &[
     // 9 g at 2 Hz.
     known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
     known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
+    // The same at burst pace, whose readings land 500 ms apart: its band is
+    // 2 Hz's (9.5 g), and an 8 g load reads as coffee (the committed
+    // sample's 7,299th, pinned by hand).
+    known(Invariant::I13, "load left on (in-band) @ burst", 0),
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
     // blind water leg (#753), which lands past the target by its margin, or
@@ -1354,7 +1361,7 @@ const KNOWN_FAILURES: &[Known] = &[
     // end late then.
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
-    // doesn't take over (`model.proptest-regressions`).
+    // doesn't take over (`a_2_hz_scale_lost_for_good_is_the_known_i22_limit`).
     known(Invariant::I22, "slow tare @ any", 0),
     known(Invariant::I22, "stall for good @ 2 Hz", 0),
 ];
@@ -4609,6 +4616,133 @@ fn realistic_case_with_dose() -> impl Strategy<Value = RealCase> {
             }
             case
         })
+}
+
+/// §3.5's in-band limit at burst pace: readings 500 ms apart give the step
+/// band 2 Hz's 9.5 g, and an 8 g load left on mid-pour reads as coffee,
+/// stopping at a true 26.9 g of 36. The known list excuses it as "load left
+/// on (in-band)", and only that: a heavier load is caught (shrunk by hand
+/// from the committed sample's 7,299th case).
+#[test]
+fn a_load_in_the_burst_band_is_the_known_limit() {
+    let case = |grams: f32| RealCase {
+        setup: Case {
+            params: De1Params::default(),
+            headspace_ml: 0.0,
+            lane_timeout_ms: 10_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 400,
+            ghc_info: Some(0),
+            ledger: vec![],
+            ops: vec![],
+        },
+        pace: ScalePace {
+            every_ms: 100,
+            burst_ms: 500,
+            jitter_ms: 0,
+        },
+        jitter_seed: 16_154_953_673_104_702_078,
+        retention_g: 4.5,
+        dose_g: 15.0,
+        shots: vec![(
+            vec![Op::Advance { ms: 28_300 }],
+            RealShot {
+                start: Op::GroupHead(MachineState::Espresso),
+                disturbance: Some(Disturbance::LoadLeftOn {
+                    at_ms: 7_200,
+                    grams,
+                }),
+                during: vec![],
+            },
+        )],
+    };
+    let in_band = case(8.0);
+    let blames = blamed(&in_band);
+    assert_eq!(blames.len(), 1, "the limit still shows");
+    assert_eq!(blames[0].shape, "load left on (in-band) @ burst");
+    assert!(known_failure(&blames[0], &in_band).is_some());
+    assert!(
+        blamed(&case(10.0)).is_empty(),
+        "a load over the band is caught"
+    );
+}
+
+/// I22's known 2 Hz limit: a 2 Hz scale lost for good after the gate, where
+/// the estimate doesn't take over, so the honest session runs late. Rebuilt
+/// by hand from seed a0eb8d12 (`model.proptest-regressions` until #784's
+/// generator change made it replay another case), puck retention off as it
+/// was then.
+#[test]
+fn a_2_hz_scale_lost_for_good_is_the_known_i22_limit() {
+    let row = |c_shot: f32, v_ml: f32, settled_g: f32, dose_g: f32| LedgerSpec {
+        profile_b: false,
+        c_shot,
+        v_ml,
+        settled_g,
+        dose_g,
+        machine: false,
+    };
+    let case = RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::None,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1_000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 5_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 100,
+            ghc_info: Some(0),
+            ledger: vec![
+                row(1.0, 37.137_264, 33.804_75, 18.0),
+                row(1.0, 55.417_126, 35.570_66, 18.0),
+                row(0.0, 21.163_048, 300.0, 11.153_749),
+            ],
+            ops: vec![],
+        },
+        pace: ScalePace {
+            every_ms: 500,
+            burst_ms: 0,
+            jitter_ms: 40,
+        },
+        jitter_seed: 3_563_269_107_153_852_579,
+        retention_g: 0.0,
+        dose_g: 0.0,
+        shots: vec![
+            (
+                vec![],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: None,
+                    during: vec![],
+                },
+            ),
+            (
+                vec![Op::Advance { ms: 10_300 }],
+                RealShot {
+                    start: Op::AppStart { yield_g: 18.0 },
+                    disturbance: Some(Disturbance::StallForGood { grams: 8.0 }),
+                    during: vec![],
+                },
+            ),
+        ],
+    };
+    let blames = blamed(&case);
+    assert!(!blames.is_empty(), "the limit still shows");
+    for blame in &blames {
+        assert_eq!(blame.shape, "stall for good @ 2 Hz");
+        assert!(known_failure(blame, &case).is_some(), "{}", blame.violation);
+    }
 }
 
 /// #773: a dose-scale weigh, drop and re-weigh lowers a ratio target on a
