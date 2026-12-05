@@ -2,7 +2,7 @@
 
 use de1_domain::StopReason;
 use de1_model::{De1Params, Ending, Invariant, Op, ScaleMode, ScalePace, Status, World};
-use de1_protocol::MachineState;
+use de1_protocol::{MachineState, SubState};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
@@ -1039,9 +1039,6 @@ struct Blame {
     violation: de1_model::Violation,
     /// `"kind @ pace"`, or `"clean @ pace"`.
     shape: String,
-    /// The shot whose disturbance is to blame and the shot it broke, which
-    /// differ for an effect that carried over; `None` for a clean shot.
-    shots: Option<(usize, usize)>,
 }
 
 /// Each enforced violation of a realistic run with the shape to blame: the
@@ -1064,7 +1061,6 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
             let clean = Blame {
                 violation: v.clone(),
                 shape: format!("clean @ {pace}"),
-                shots: None,
             };
             let Some(k) = windows
                 .iter()
@@ -1097,7 +1093,6 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
                     return Blame {
                         violation: v.clone(),
                         shape: format!("{kind} @ {pace}"),
-                        shots: Some((j, k)),
                     };
                 }
             }
@@ -1121,19 +1116,18 @@ fn blamed(case: &RealCase) -> Vec<Blame> {
             if rest.contains(&v.invariant) {
                 return clean;
             }
-            let (j, kind) = match case.shots[k].1.disturbance {
-                Some(d) => (k, d.kind_at(case.pace).to_string()),
+            let kind = match case.shots[k].1.disturbance {
+                Some(d) => d.kind_at(case.pace).to_string(),
                 None => (0..k)
                     .rev()
-                    .find_map(|j| case.shots[j].1.disturbance.map(|d| (j, d)))
-                    .map_or((k, String::new()), |(j, d)| {
-                        (j, format!("{}, a shot before", d.kind_at(case.pace)))
+                    .find_map(|j| case.shots[j].1.disturbance)
+                    .map_or(String::new(), |d| {
+                        format!("{}, a shot before", d.kind_at(case.pace))
                     }),
             };
             Blame {
                 violation: v.clone(),
                 shape: format!("{kind} @ {pace}"),
-                shots: Some((j, k)),
             }
         })
         .collect()
@@ -1170,11 +1164,6 @@ struct Known {
 enum Cause {
     /// The shot's scale disturbance ([`blamed`] already checks this).
     Disturbance,
-    /// The disturbance together with the DE1 link faults of its shot, or of
-    /// the shots up to the one it broke: without the link faults, it holds.
-    De1LinkFaults,
-    /// Lost state reports anywhere before it (#769): without them, it holds.
-    LostStates,
     /// A no-scale flow-estimate stop on a machine whose puck holds more than
     /// the estimate takes it to (0.95 × the dose it knows, typed or the
     /// profile's 18 g, + 6 g): the estimate reads high by the difference.
@@ -1204,31 +1193,6 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13, "lost tare @ any", 1),
     known(Invariant::I13, "slow tare @ 10 Hz", 0),
     known(Invariant::I13, "slow tare @ 5 Hz", 0),
-    // Early, rarely: a touch, with the DE1's link down over the start of that
-    // shot or the next one, whose estimate then counts from the touched
-    // shot's weight (#769; `model.proptest-regressions`). Excused only where
-    // removing the link faults clears it: a touch alone must hold.
-    Known {
-        invariant: Invariant::I13,
-        shape: "touch mid-pour @ any",
-        cause: Cause::De1LinkFaults,
-        ceiling: 0,
-    },
-    Known {
-        invariant: Invariant::I13,
-        shape: "touch mid-pour, a shot before @ any",
-        cause: Cause::De1LinkFaults,
-        ceiling: 0,
-    },
-    // Early, on a clean shot: lost state reports during an earlier espresso
-    // with an app Steam request leave state the next espresso's flow estimate
-    // counts from (#769; `model.proptest-regressions`, seed a36f1fb6).
-    Known {
-        invariant: Invariant::I13,
-        shape: "clean @ any",
-        cause: Cause::LostStates,
-        ceiling: 0,
-    },
     // Early: §3.5's limit, a load under 10 g set down on a 2 Hz scale is
     // inside its step band (3 g + 12 g/s × 0.5 s) and reads as coffee (#770,
     // closed as a documented limit). Too rare at the catalog's rates to show
@@ -1289,78 +1253,53 @@ fn known_failure(blame: &Blame, case: &RealCase) -> Option<&'static Known> {
 /// Whether `cause` causes `blame`: with it removed from the case, the same
 /// invariant isn't broken within 5 s of it.
 fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
-    let link_fault = |op: &Op| {
-        matches!(
-            op,
-            Op::LinkDown { .. }
-                | Op::LoseStates(_)
-                | Op::MuteSamples { .. }
-                | Op::De1Reset
-                | Op::Attach
-        )
-    };
-    let lost_states = |op: &Op| matches!(op, Op::LoseStates(_));
-    let mut quiet = case.clone();
-    let at = blame.violation.at_ms;
-    let cleared = |quiet: &RealCase| {
-        !run_realistic(quiet)
-            .0
-            .violations
-            .iter()
-            .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
-    };
-    let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
-        Cause::Disturbance => return true,
-        Cause::PuckOverEstimate => {
-            // The dose the core knows: the last one typed (none, or 0, puts
-            // it back on the profile's 18 g).
-            let mut known_dose = 18.0;
-            for (between, shot) in &case.shots {
-                let mut during: Vec<_> = shot.during.iter().collect();
-                during.sort_by_key(|(at, _)| *at);
-                for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
-                    if let Op::SetDose(dose) = op {
-                        known_dose = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
-                    }
-                }
-            }
-            let over = 0.95 * (case.dose_g - known_dose) + case.retention_g - 6.0;
-            // "FlowEstimate stop at a true {grams} g of {target} g": the
-            // early excess must fit what the puck reads high by.
-            let fits = blame
-                .violation
-                .detail
-                .strip_prefix("FlowEstimate stop at a true ")
-                .and_then(|rest| rest.split_once(" g of "))
-                .and_then(|(grams, target)| {
-                    let grams: f32 = grams.parse().ok()?;
-                    let target: f32 = target.strip_suffix(" g")?.parse().ok()?;
-                    Some(target - 6.0 - grams <= over + 0.5)
-                })
-                .unwrap_or(false);
-            if !fits || over <= 0.0 {
-                return false;
-            }
-            quiet.dose_g = known_dose;
-            quiet.retention_g = 6.0;
-            return cleared(&quiet);
-        }
-        Cause::De1LinkFaults => {
-            let Some((j, k)) = blame.shots else {
-                return false;
-            };
-            (j, k, link_fault)
-        }
-        Cause::LostStates => (0, case.shots.len() - 1, lost_states),
-    };
-    let mut removed = false;
-    for (between, shot) in &mut quiet.shots[from..=to] {
-        let before = between.len() + shot.during.len();
-        between.retain(|op| !remove(op));
-        shot.during.retain(|(_, op)| !remove(op));
-        removed |= between.len() + shot.during.len() < before;
+    match cause {
+        Cause::Disturbance => true,
+        Cause::PuckOverEstimate => puck_over_estimate(blame, case),
     }
-    removed && cleared(&quiet)
+}
+
+/// [`Cause::PuckOverEstimate`]: the early excess fits what the puck reads
+/// high by, and with the puck at what the estimate takes it to, it holds.
+fn puck_over_estimate(blame: &Blame, case: &RealCase) -> bool {
+    // The dose the core knows: the last one typed (none, or 0, puts
+    // it back on the profile's 18 g).
+    let mut known_dose = 18.0;
+    for (between, shot) in &case.shots {
+        let mut during: Vec<_> = shot.during.iter().collect();
+        during.sort_by_key(|(at, _)| *at);
+        for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
+            if let Op::SetDose(dose) = op {
+                known_dose = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
+            }
+        }
+    }
+    let over = 0.95 * (case.dose_g - known_dose) + case.retention_g - 6.0;
+    // "FlowEstimate stop at a true {grams} g of {target} g": the
+    // early excess must fit what the puck reads high by.
+    let fits = blame
+        .violation
+        .detail
+        .strip_prefix("FlowEstimate stop at a true ")
+        .and_then(|rest| rest.split_once(" g of "))
+        .and_then(|(grams, target)| {
+            let grams: f32 = grams.parse().ok()?;
+            let target: f32 = target.strip_suffix(" g")?.parse().ok()?;
+            Some(target - 6.0 - grams <= over + 0.5)
+        })
+        .unwrap_or(false);
+    if !fits || over <= 0.0 {
+        return false;
+    }
+    let mut quiet = case.clone();
+    quiet.dose_g = known_dose;
+    quiet.retention_g = 6.0;
+    let at = blame.violation.at_ms;
+    !run_realistic(&quiet)
+        .0
+        .violations
+        .iter()
+        .any(|v| v.invariant == blame.violation.invariant && v.at_ms.abs_diff(at) <= 5_000)
 }
 
 /// The enforced violations of a realistic run that aren't listed as known.
@@ -2182,6 +2121,48 @@ fn a_shot_after_a_lost_idle_report_gets_its_own_stop() {
     world.apply(&Op::Advance { ms: 60_000 });
     assert_eq!(world.coverage.replaced, 1, "a new session in espresso");
     assert_eq!(world.coverage.weight_stops, 2, "the new shot's own stop");
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// #769: a short shot's end goes unheard, its Idle report lost after the
+/// stop was honoured, and it ends on frame 0, where the next shot begins
+/// too, so no lower frame
+/// splits them. The DE1 goes on streaming samples in Idle at no flow: 5 s of
+/// them make the core ask the machine its state, and the Idle answer closes
+/// the session. The next shot, its pre-flow reports lost too, then opens its
+/// own instead of counting on from the first one's estimate.
+#[test]
+fn a_short_shots_lost_end_is_read_back_and_the_next_shot_is_its_own() {
+    let mut world = plain_world();
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 12_000 });
+    assert!(world.de1.group_flow() > 0.3, "pouring");
+    world.apply(&Op::UserStop);
+    while world.de1.sub != SubState::Ending {
+        world.apply(&Op::Advance { ms: 100 });
+    }
+    // Ending is heard, which honours the stop; the Idle report is lost.
+    world.apply(&Op::Advance { ms: 200 });
+    world.apply(&Op::LoseStates(1));
+    while world.de1.state != MachineState::Idle {
+        world.apply(&Op::Advance { ms: 100 });
+    }
+    assert_eq!(world.de1.frame, 0, "the short shot ended on frame 0");
+    assert_ne!(world.heard(), Some(MachineState::Idle), "its end unheard");
+    world.apply(&Op::Advance { ms: 10_000 });
+    assert!(world.coverage.read_states >= 1, "the quiet samples ask");
+    assert_eq!(world.heard(), Some(MachineState::Idle), "and Idle answers");
+    world.apply(&Op::LoseStates(2));
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 60_000 });
+    assert_eq!(world.coverage.replaced, 0, "nothing left to replace");
+    assert_eq!(
+        world.stops.len(),
+        1,
+        "the next shot's own stop: {:?}",
+        world.stops
+    );
+    assert!(world.stops[0].1 > 34.0, "on its weight: {:?}", world.stops);
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
@@ -4477,6 +4458,77 @@ fn realistic_case_with_dose() -> impl Strategy<Value = RealCase> {
             }
             case
         })
+}
+
+/// The realistic case a committed seed (`model.proptest-regressions`) makes.
+fn real_case_from_seed(hex: &str) -> RealCase {
+    let seed: Vec<u8> = (0..32)
+        .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("hex"))
+        .collect();
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
+    let mut runner = TestRunner::new_with_rng(Config::default(), rng);
+    realistic_case()
+        .new_tree(&mut runner)
+        .expect("a case")
+        .current()
+}
+
+/// #769's first case (seed d16b8fae): a user-stopped espresso whose Idle
+/// report is lost, then a touched espresso with the DE1's link down over its
+/// start. The core kept the first session through Idle, and the second
+/// stopped on its estimate the moment it was heard, at a true 14 g of 27.
+/// Now the quiet idle samples read the Idle back and close the first: the
+/// second, begun unseen, runs late on volume, and the third stops on weight.
+#[test]
+fn a_kept_session_never_stops_the_next_shot_early_769_1() {
+    let case =
+        real_case_from_seed("d16b8fae60e2f2d45a51b031b8258482cb360fc6270ba5aeb0246c1a59ea73cc");
+    let (world, _) = run_realistic(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    assert!(world.coverage.read_states >= 1, "the idle samples ask");
+    assert!(
+        !world
+            .stops
+            .iter()
+            .any(|(r, _)| *r == StopReason::EstimatedWeight),
+        "{:?}",
+        world.stops
+    );
+}
+
+/// #769's second case (seed a36f1fb6): lost state reports and an app Steam
+/// request during an espresso, then a clean espresso with no scale stopped
+/// on a flow estimate counted on from the first, at a true 12 g of 36.
+#[test]
+fn a_kept_session_never_stops_the_next_shot_early_769_2() {
+    let case =
+        real_case_from_seed("a36f1fb6c61b9b359309fabca61cf23c0f25ed650a6e0aa4a3a641478b422954");
+    let (world, _) = run_realistic(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    assert!(
+        world.stops.first().is_some_and(|(_, g)| *g > 30.0),
+        "{:?}",
+        world.stops
+    );
+}
+
+/// #769's third case (the committed sample's 10,267th): the DE1's link drops
+/// after the shot-start tare landed, and the pour begins during the outage.
+/// The coffee reached the scale as a "cup put down in preheat", and the core
+/// re-tared it every 1.6 s until the link came back, then stopped on a weight
+/// counted from the last of those zeros. The pour was by then well past its
+/// 18 g, so this removes a wrong mid-pour tare, not an early stop: no tare
+/// goes out while the core can't tell the machine is pre-flow.
+#[test]
+fn an_outage_over_the_pours_start_never_tares_the_coffee_769_3() {
+    let case = sample_real_trees(10_267).pop().expect("a case").current();
+    let (world, _) = run_realistic(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    assert_eq!(world.coverage.tares, 1, "the shot-start tare alone");
+    assert_eq!(
+        world.stops.iter().map(|(r, _)| *r).collect::<Vec<_>>(),
+        [StopReason::Weight]
+    );
 }
 
 /// #773: a dose-scale weigh, drop and re-weigh lowers a ratio target on a

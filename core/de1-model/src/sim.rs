@@ -161,11 +161,13 @@ impl SimDe1 {
         self.group_flow
     }
 
-    /// Whether it's sending shot samples: in a flow state, and through the
-    /// tail after one.
+    /// Whether it's sending shot samples: whenever it's awake. The DE1
+    /// streams them in Idle too, at 0 bar and 0 flow on the last shot's
+    /// frame: the capture on disk (`tests/fixtures`) has 72 samples about
+    /// 210 ms apart over the 15 s before its shot's first state (#769).
     #[must_use]
     pub fn sends_samples(&self) -> bool {
-        self.active() || self.group_flow > 0.0
+        self.state != MachineState::Sleep
     }
 
     /// Whether espresso's flowing substates go out unnamed (`unknown_pour`):
@@ -1275,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn samples_outlast_the_flow_state_until_the_tail_dies() {
+    fn samples_carry_the_tail_and_go_on_in_idle_at_no_flow() {
         let mut de1 = SimDe1::new(De1Params::default());
         de1.enter(MachineState::HotWater);
         run(&mut de1, 1_000);
@@ -1289,7 +1291,8 @@ mod tests {
             "no water in the tail"
         );
         run(&mut de1, 6_000);
-        assert!(!de1.sends_samples());
+        assert!(de1.sends_samples(), "idle still streams");
+        assert!(de1.group_flow() < f32::EPSILON, "at no flow");
     }
 
     #[test]
