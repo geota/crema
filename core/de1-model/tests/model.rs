@@ -1345,12 +1345,9 @@ const KNOWN_FAILURES: &[Known] = &[
     // blind water leg (#753), which lands past the target by its margin, or
     // to the volume backstop. #780 and #753 step 1 each passed alone;
     // together one sample case (2 Hz, a 9.7 s zero) passes target + 6 g with
-    // no stop yet. Raised to 3 for a short while: #762's too-slow latch with
-    // #789 holds the refusal through a Bookoo episode on a 2 or 5 Hz scale
-    // whose first reading back carries coffee, so two more sample shots end
-    // late (never early). #793 narrows the latch's exception and brings this
-    // back to 1.
-    known(Invariant::I13Late, "Bookoo tare episode @ any", 3),
+    // no stop yet. (#795 had it at 3 while #762's too-slow latch held the
+    // refusal through a Bookoo episode's return; #793 lifts it there.)
+    known(Invariant::I13Late, "Bookoo tare episode @ any", 1),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
