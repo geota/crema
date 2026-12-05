@@ -324,8 +324,9 @@ impl CremaCore {
                 || self.parked_upload.is_some()
                 || self.profile_sync_upload_owed(),
             starting: self.start_running() || self.maintenance.is_some(),
-            // The pump lapses a request ignored for `REQUEST_HOLD`.
-            requesting: self.flow_cal.requested.is_some(),
+            // The one helper the calibration guard reads too: a request
+            // ignored for `REQUEST_HOLD` lapses.
+            requesting: self.state_request_outstanding(),
         }
     }
 

@@ -77,6 +77,17 @@ class CalibrationVmTest {
     }
 
     @Test
+    fun `a firmware refusal after the dialog closed says so in the core's words`() {
+        val vm = build()
+        VmHarness.deliverCoreOutput(
+            vm,
+            """{"events":[{"type":"CalibrationRefused","content":{"target":null,"reason":{"kind":"FirmwareRejected"}}}],"commands":[]}""",
+        )
+        settle(vm)
+        kotlin.test.assertTrue("The DE1 rejected the calibration request." in vm.ui.value.userMessages)
+    }
+
+    @Test
     fun `the stepper's band in display units stays inside the core's`() {
         val vm = build()
         val f = calUnit(CalTarget.Temperature, vm.ui.value.copy(tempUnit = "F"))
