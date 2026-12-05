@@ -1,0 +1,379 @@
+{
+  "fn": "cup_view",
+  "cases": [
+    {
+      "name": "one-offs of 40 g and 94 °C: the chip and its list",
+      "input": {
+        "cup": {
+          "dose": {
+            "value": 18.0,
+            "from": "profile"
+          },
+          "yieldG": {
+            "value": 40.0,
+            "from": "cup"
+          },
+          "yieldTarget": {
+            "mode": "grams",
+            "value": 40.0
+          },
+          "brewTemp": {
+            "value": 94.0,
+            "from": "cup"
+          },
+          "preinf": {
+            "value": 8.0,
+            "from": "profile"
+          }
+        },
+        "nowMs": 1728043200000,
+        "tzOffsetMin": 0,
+        "tempUnit": "C",
+        "weightUnit": "g",
+        "changedAtMs": 1728043140000
+      },
+      "expected": {
+        "chip": "This cup · 40 g · 94 °C",
+        "items": [
+          {
+            "field": "yield",
+            "label": "Yield",
+            "value": "40 g"
+          },
+          {
+            "field": "brewTemp",
+            "label": "Brew temp",
+            "value": "94 °C"
+          }
+        ],
+        "grindItem": null,
+        "lines": []
+      }
+    },
+    {
+      "name": "set the day before: Set yesterday",
+      "input": {
+        "cup": {
+          "dose": {
+            "value": 18.0,
+            "from": "profile"
+          },
+          "yieldG": {
+            "value": 40.0,
+            "from": "cup"
+          },
+          "yieldTarget": {
+            "mode": "grams",
+            "value": 40.0
+          },
+          "brewTemp": {
+            "value": 94.0,
+            "from": "cup"
+          },
+          "preinf": {
+            "value": 8.0,
+            "from": "profile"
+          }
+        },
+        "nowMs": 1728043200000,
+        "tzOffsetMin": 0,
+        "tempUnit": "C",
+        "weightUnit": "g",
+        "changedAtMs": 1727956800000
+      },
+      "expected": {
+        "chip": "Set yesterday · 40 g · 94 °C",
+        "items": [
+          {
+            "field": "yield",
+            "label": "Yield",
+            "value": "40 g"
+          },
+          {
+            "field": "brewTemp",
+            "label": "Brew temp",
+            "value": "94 °C"
+          }
+        ],
+        "grindItem": null,
+        "lines": []
+      }
+    },
+    {
+      "name": "a typed dose counts, a weighed one doesn't",
+      "input": {
+        "cup": {
+          "dose": {
+            "value": 18.0,
+            "from": "cup"
+          },
+          "yieldG": {
+            "value": 36.0,
+            "from": "profile",
+            "note": "derived"
+          },
+          "yieldTarget": {
+            "mode": "ratio",
+            "value": 2.0
+          },
+          "brewTemp": {
+            "value": 93.0,
+            "from": "profile"
+          },
+          "preinf": {
+            "value": 8.0,
+            "from": "profile"
+          }
+        },
+        "nowMs": 1728043200000,
+        "tzOffsetMin": 0,
+        "tempUnit": "C",
+        "weightUnit": "g"
+      },
+      "expected": {
+        "chip": "This cup · 18 g",
+        "items": [
+          {
+            "field": "dose",
+            "label": "Dose",
+            "value": "18 g"
+          }
+        ],
+        "grindItem": null,
+        "lines": []
+      }
+    },
+    {
+      "name": "a weighed dose alone: no chip",
+      "input": {
+        "cup": {
+          "dose": {
+            "value": 18.3,
+            "from": "cup",
+            "note": "weighed"
+          },
+          "yieldG": {
+            "value": 36.6,
+            "from": "profile",
+            "note": "derived"
+          },
+          "yieldTarget": {
+            "mode": "ratio",
+            "value": 2.0
+          },
+          "brewTemp": {
+            "value": 93.0,
+            "from": "profile"
+          },
+          "preinf": {
+            "value": 8.0,
+            "from": "profile"
+          }
+        },
+        "nowMs": 1728043200000,
+        "tzOffsetMin": 0,
+        "tempUnit": "C",
+        "weightUnit": "g"
+      },
+      "expected": {
+        "chip": null,
+        "items": [],
+        "grindItem": null,
+        "lines": []
+      }
+    },
+    {
+      "name": "after a kept shot: back to the profile's values, with Save",
+      "input": {
+        "cup": {
+          "dose": {
+            "value": 18.0,
+            "from": "profile"
+          },
+          "yieldG": {
+            "value": 36.0,
+            "from": "profile"
+          },
+          "yieldTarget": {
+            "mode": "grams",
+            "value": 36.0
+          },
+          "brewTemp": {
+            "value": 93.0,
+            "from": "profile"
+          },
+          "preinf": {
+            "value": 8.0,
+            "from": "profile"
+          }
+        },
+        "nowMs": 1728043200000,
+        "tzOffsetMin": 0,
+        "tempUnit": "C",
+        "weightUnit": "g",
+        "ended": {
+          "changes": {
+            "yield": 40.0,
+            "brewTemp": 94.0
+          },
+          "profileId": "p",
+          "reason": "done"
+        }
+      },
+      "expected": {
+        "chip": null,
+        "items": [],
+        "grindItem": null,
+        "lines": [
+          {
+            "kind": "backTo",
+            "text": "Back to 36 g · 93 °C for next cup",
+            "action": "save"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a Reset shows no back-to line",
+      "input": {
+        "cup": {
+          "dose": {
+            "value": 18.0,
+            "from": "profile"
+          },
+          "yieldG": {
+            "value": 36.0,
+            "from": "profile"
+          },
+          "yieldTarget": {
+            "mode": "grams",
+            "value": 36.0
+          },
+          "brewTemp": {
+            "value": 93.0,
+            "from": "profile"
+          },
+          "preinf": {
+            "value": 8.0,
+            "from": "profile"
+          }
+        },
+        "nowMs": 1728043200000,
+        "tzOffsetMin": 0,
+        "tempUnit": "C",
+        "weightUnit": "g",
+        "ended": {
+          "changes": {
+            "yield": 40.0
+          },
+          "profileId": "p",
+          "reason": "reset"
+        }
+      },
+      "expected": {
+        "chip": null,
+        "items": [],
+        "grindItem": null,
+        "lines": []
+      }
+    },
+    {
+      "name": "an unsaved grind: its own line, never back to",
+      "input": {
+        "cup": {
+          "dose": {
+            "value": 18.0,
+            "from": "profile"
+          },
+          "yieldG": {
+            "value": 36.0,
+            "from": "profile"
+          },
+          "yieldTarget": {
+            "mode": "grams",
+            "value": 36.0
+          },
+          "brewTemp": {
+            "value": 93.0,
+            "from": "profile"
+          },
+          "preinf": {
+            "value": 8.0,
+            "from": "profile"
+          }
+        },
+        "nowMs": 1728043200000,
+        "tzOffsetMin": 0,
+        "tempUnit": "C",
+        "weightUnit": "g",
+        "grind": {
+          "grind": "13.5",
+          "bagName": "Guji",
+          "saved": "14",
+          "autoSaved": false
+        }
+      },
+      "expected": {
+        "chip": null,
+        "items": [],
+        "grindItem": "Grind 13.5 isn’t saved to Guji (saved 14)",
+        "lines": [
+          {
+            "kind": "grind",
+            "text": "Grind 13.5 isn’t saved to Guji (saved 14)",
+            "action": "save"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an auto-saved grind: Undo",
+      "input": {
+        "cup": {
+          "dose": {
+            "value": 18.0,
+            "from": "profile"
+          },
+          "yieldG": {
+            "value": 36.0,
+            "from": "profile"
+          },
+          "yieldTarget": {
+            "mode": "grams",
+            "value": 36.0
+          },
+          "brewTemp": {
+            "value": 93.0,
+            "from": "profile"
+          },
+          "preinf": {
+            "value": 8.0,
+            "from": "profile"
+          }
+        },
+        "nowMs": 1728043200000,
+        "tzOffsetMin": 0,
+        "tempUnit": "C",
+        "weightUnit": "g",
+        "grind": {
+          "grind": "13.5",
+          "bagName": "Guji",
+          "saved": "13.5",
+          "autoSaved": true
+        }
+      },
+      "expected": {
+        "chip": null,
+        "items": [],
+        "grindItem": null,
+        "lines": [
+          {
+            "kind": "grind",
+            "text": "Grind 13.5 saved to Guji",
+            "action": "undo"
+          }
+        ]
+      }
+    }
+  ]
+}

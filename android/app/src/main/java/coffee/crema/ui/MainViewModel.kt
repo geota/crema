@@ -1998,9 +1998,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         preinfuseStepCount: Int,
         tankTemperatureC: Float,
         segments: List<SegmentEdit>,
+        targetRatio: Float? = null,
+        yieldModeEdited: Boolean = false,
     ) = library.saveProfile(
         id, name, roast, tags, pinned, notes, author, beverageType, dose, yieldOut,
         brewTemp, maxTotalVolumeMl, preinfuseStepCount, tankTemperatureC, segments,
+        targetRatio, yieldModeEdited,
     )
 
     /** The editor's segments after its Brew temp field moved to [target]: every
@@ -2831,6 +2834,65 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun resetCup() {
         if (_ui.value.mirror == null) session.resetCup() else machine.execute(MachineCommand.ResetBrew())
     }
+
+    /** The `g | 1:x` toggle (#662): this cup's yield in [mode] (the device
+     *  holding the machine; the relay carries no ratio until #663). */
+    fun setCupYieldMode(mode: coffee.crema.core.YieldMode) {
+        if (_ui.value.mirror == null) session.setCupYieldMode(mode)
+    }
+
+    /** The "This cup" chip, its list and Brew's ready-card lines (#662). */
+    fun cupView(): coffee.crema.core.CupView? = session.cupView()
+
+    /** ↺ on one of this cup's values, with Undo (sets it back). */
+    fun resetCupItem(item: coffee.crema.core.CupItem) {
+        val c = effectiveState().resolvedCup
+        val before = when (item.field) {
+            coffee.crema.core.CupField.Dose -> c?.dose?.value
+            coffee.crema.core.CupField.Yield -> c?.yieldG?.value
+            coffee.crema.core.CupField.Ratio -> (c?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value
+            coffee.crema.core.CupField.BrewTemp -> c?.brewTemp?.value
+            coffee.crema.core.CupField.Preinf -> c?.preinf?.value
+        }?.toDouble()
+        setCupValue(item.field, null)
+        if (before != null) {
+            cupResetUndo = item.field to before
+            _ui.update { it.copy(cupResetUndo = UndoNotice("${item.label} ${item.value} reset", ++cupResetSeq)) }
+        }
+    }
+
+    /** Reset all of this cup's changes, with Undo (the core's, on the device holding the machine). */
+    fun resetAllCup() {
+        resetCup()
+        if (_ui.value.mirror == null) {
+            cupResetUndo = null
+            _ui.update { it.copy(cupResetUndo = UndoNotice("This cup\u2019s changes reset", ++cupResetSeq)) }
+        }
+    }
+
+    private var cupResetUndo: Pair<coffee.crema.core.CupField, Double>? = null
+    private var cupResetSeq = 0L
+
+    /** Undo the reset [seq]: one value set back, or the whole cup (the core's Undo). */
+    fun undoCupReset(seq: Long) {
+        if (_ui.value.cupResetUndo?.seq != seq) return
+        _ui.update { it.copy(cupResetUndo = null) }
+        val one = cupResetUndo
+        cupResetUndo = null
+        if (one != null) setCupValue(one.first, one.second) else undoCupEnd()
+    }
+
+    /** The reset [seq]'s message went without Undo. */
+    fun consumeCupResetUndo(seq: Long) = _ui.update { if (it.cupResetUndo?.seq == seq) it.copy(cupResetUndo = null) else it }
+
+    /** Save Brew's grind to the bag (the grind line's Save). */
+    fun saveBrewGrind() { if (_ui.value.mirror == null) library.saveBrewGrindOnly() else quickSave() }
+
+    /** Undo the pick [seq] that cleared this cup's changes. */
+    fun undoCupPick(seq: Long) = session.undoPick(seq) { setActiveProfile(it) }
+
+    /** The pick [seq]'s message went without Undo. */
+    fun consumeCupPickUndo(seq: Long) = session.consumePickUndo(seq)
 
     /** Restore what the last cup end cleared (the device holding the machine). */
     fun undoCupEnd() {

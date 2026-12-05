@@ -34,7 +34,8 @@ use std::time::Duration;
 
 use de1_domain::{
     BeverageType, BrewDefaults, CremaProfile, CupChanges, CupEvent, CupField, CupInputs, CupState,
-    EndedCup, ResolvedCup, ShotDisposition, cup_dose, normalize_cup_changes, resolve_cup,
+    CupView, CupViewInput, CupViewRequest, EndedCup, ResolvedCup, ShotDisposition, YieldMode,
+    YieldTarget, cup_dose, cup_view, normalize_cup_changes, resolve_cup, switch_yield_mode,
 };
 
 use crate::{CoreOutput, CremaCore, Event};
@@ -167,6 +168,55 @@ impl CremaCore {
             }
         }
         out
+    }
+
+    /// The `g | 1:x` toggle (#662): this cup's yield in `mode`, keeping the
+    /// number ([`de1_domain::switch_yield_mode`]): grams → ratio stores
+    /// yield ÷ dose, ratio → grams the resolved grams. Already in `mode`:
+    /// nothing changes. The value goes through [`set_cup_value`](Self::set_cup_value),
+    /// so one equal to the profile's own is no change.
+    pub fn set_cup_yield_mode(
+        &mut self,
+        mode: YieldMode,
+        defaults: &BrewDefaults,
+        now: Duration,
+        wall_ms: u64,
+    ) -> CoreOutput {
+        let cup = self.resolved_cup(defaults);
+        let current = match cup.yield_target {
+            YieldTarget::Grams(_) => YieldMode::Grams,
+            YieldTarget::Ratio(_) => YieldMode::Ratio,
+        };
+        if current == mode {
+            return CoreOutput::default();
+        }
+        match switch_yield_mode(cup.yield_target, Some(cup.dose.value), cup.yield_g.value) {
+            YieldTarget::Ratio(r) => self.set_cup_value(CupField::Ratio, Some(r), now, wall_ms),
+            YieldTarget::Grams(g) => self.set_cup_value(CupField::Yield, Some(g), now, wall_ms),
+        }
+    }
+
+    /// The JSON face of [`set_cup_yield_mode`](Self::set_cup_yield_mode):
+    /// `mode` is `"grams"` or `"ratio"`, `defaults_json` a `BrewDefaults`.
+    pub fn set_cup_yield_mode_json(
+        &mut self,
+        mode: &str,
+        defaults_json: &str,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> CoreOutput {
+        let parsed =
+            serde_json::from_value::<YieldMode>(serde_json::Value::String(mode.to_owned()))
+                .and_then(|m| serde_json::from_str::<BrewDefaults>(defaults_json).map(|d| (m, d)));
+        match parsed {
+            Ok((m, d)) => self.set_cup_yield_mode(m, &d, crate::ms_to_duration(now_ms), wall_ms),
+            Err(e) => CoreOutput {
+                events: vec![Event::DecodeError {
+                    message: format!("cup yield mode {mode:?}: {e}"),
+                }],
+                commands: Vec::new(),
+            },
+        }
     }
 
     /// The JSON face of [`set_cup_from_dial`](Self::set_cup_from_dial): a
@@ -421,6 +471,42 @@ impl CremaCore {
         serde_json::to_string(&self.resolved_cup(&defaults)).map_err(|e| e.to_string())
     }
 
+    /// The "This cup" chip, its list and Brew's ready-card lines (#662,
+    /// [`de1_domain::cup_view`]) for the next cup as resolved here. The
+    /// ended set counts only on the profile it was set on.
+    pub fn cup_view(&self, input: &CupViewRequest) -> CupView {
+        let cup = self.resolved_cup(&input.defaults);
+        let desired = self
+            .profile_sync
+            .desired_profile()
+            .map(|(p, _)| p.id.clone());
+        let ended = self
+            .cup
+            .last_ended
+            .clone()
+            .filter(|e| e.profile_id.is_some() && e.profile_id == desired);
+        cup_view(&CupViewInput {
+            cup,
+            changed_at_ms: self.cup.changed_at_ms,
+            ended,
+            grind: input.grind.clone(),
+            now_ms: input.now_ms,
+            tz_offset_min: input.tz_offset_min,
+            temp_unit: input.temp_unit.clone(),
+            weight_unit: input.weight_unit.clone(),
+        })
+    }
+
+    /// The JSON face of [`cup_view`](Self::cup_view): a [`CupViewRequest`]
+    /// in, a `CupView` out.
+    ///
+    /// # Errors
+    /// On a malformed request.
+    pub fn cup_view_json(&self, input_json: &str) -> Result<String, String> {
+        let input: CupViewRequest = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+        serde_json::to_string(&self.cup_view(&input)).map_err(|e| e.to_string())
+    }
+
     /// Seed this cup from its persisted blob (`None` = nothing stored). An
     /// unparsable blob starts an empty cup: the changes are one-offs, so
     /// losing them loses no stored data. The desired profile follows.
@@ -552,6 +638,7 @@ impl CremaCore {
                 dose_typed_at_ms: pending.dose_typed_at_ms,
                 dose_typed_seq: pending.dose_typed_seq,
                 changed_at_ms: pending.changed_at_ms,
+                reason: Some(de1_domain::CupEndReason::Saved),
             });
             out.events.push(Event::CupChanged);
         }

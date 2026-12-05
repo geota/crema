@@ -207,7 +207,9 @@ describe('Quick Controls Save on the dashboard', () => {
 		flushSync();
 		click(root, 'Grind');
 		click(root, '4.4');
-		click(root, 'Save');
+		// The label names where Save writes (#662): a built-in makes a copy.
+		expect(buttonIn(root, 'Save')).toBeUndefined();
+		click(root, 'Save copy\u2026');
 		await tick();
 		const prompt = getActiveDialog();
 		expect(prompt?.kind).toBe('prompt');

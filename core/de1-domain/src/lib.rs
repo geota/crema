@@ -88,6 +88,7 @@ pub mod connect_sweep;
 pub mod crema_jsonl;
 pub mod crema_profile;
 pub mod cup_end;
+pub mod cup_lines;
 pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
@@ -332,6 +333,11 @@ pub use crema_profile::{
 pub use cup_end::{
     CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField, CupState, EndedCup,
     cup_end_json,
+};
+pub use cup_lines::{
+    CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupClearedInput, CupClearedLine, CupGrindInput,
+    CupItem, CupLine, CupLineAction, CupLineKind, CupView, CupViewInput, CupViewRequest,
+    cup_cleared_line, cup_cleared_line_json, cup_values, cup_values_text, cup_view, cup_view_json,
 };
 pub use decent_applog::{
     APPLOG_UPLOAD_PATH, DecentAppLogBody, DecentAppLogInput, DecentAppLogReply, decent_applog_body,
@@ -588,5 +594,5 @@ pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,
-    switch_yield_mode,
+    switch_yield_mode, switch_yield_mode_json,
 };

@@ -1,0 +1,10 @@
+{
+  "fn": "switch_yield_mode",
+  "cases": [
+    { "name": "grams → ratio: yield ÷ dose, unrounded (36 / 18 → 1:2)", "input": { "target": { "mode": "grams", "value": 36.0 }, "doseG": 18.0, "fallbackG": 36.0 }, "expected": { "target": { "mode": "ratio", "value": 2.0 } } },
+    { "name": "grams → ratio keeps the number (37 / 20 → 1:1.85)", "input": { "target": { "mode": "grams", "value": 37.0 }, "doseG": 20.0, "fallbackG": 37.0 }, "expected": { "target": { "mode": "ratio", "value": 1.85 } } },
+    { "name": "grams → ratio with no dose: the defaults' 1:2", "input": { "target": { "mode": "grams", "value": 36.0 }, "fallbackG": 36.0 }, "expected": { "target": { "mode": "ratio", "value": 2.0 } } },
+    { "name": "ratio → grams: the resolved grams (1:2 × 18.6 → 37.2 g)", "input": { "target": { "mode": "ratio", "value": 2.0 }, "doseG": 18.6, "fallbackG": 36.0 }, "expected": { "target": { "mode": "grams", "value": 37.2 } } },
+    { "name": "ratio → grams with no dose: the profile's grams", "input": { "target": { "mode": "ratio", "value": 2.0 }, "fallbackG": 42.0 }, "expected": { "target": { "mode": "grams", "value": 42.0 } } }
+  ]
+}

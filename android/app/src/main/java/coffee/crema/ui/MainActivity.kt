@@ -447,6 +447,28 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // A profile pick that cleared this cup's changes (#662), with Undo.
+                LaunchedEffect(ui.cupPickUndo) {
+                    val notice = ui.cupPickUndo ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showUndoMessage(
+                            notice.message,
+                            onUndo = { viewModel.undoCupPick(notice.seq) },
+                            onDrop = { viewModel.consumeCupPickUndo(notice.seq) },
+                        )
+                    }
+                }
+                // A ↺ or Reset all from the "This cup" chip (#662), with Undo.
+                LaunchedEffect(ui.cupResetUndo) {
+                    val notice = ui.cupResetUndo ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showUndoMessage(
+                            notice.message,
+                            onUndo = { viewModel.undoCupReset(notice.seq) },
+                            onDrop = { viewModel.consumeCupResetUndo(notice.seq) },
+                        )
+                    }
+                }
                 // An unreadable store file was kept aside at load: say so once, with
                 // a "Share" action for the kept-aside copies.
                 LaunchedEffect(ui.keptAsideNotice) {

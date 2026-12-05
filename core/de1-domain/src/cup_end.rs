@@ -96,6 +96,10 @@ pub struct EndedCup {
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_at_ms: Option<u64>,
+    /// Why it ended (#662: the reset line follows a kept shot only). `None`
+    /// on a set saved before #662.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<CupEndReason>,
 }
 
 /// This cup: its one-off changes, the profile they were set on, the dose
@@ -248,6 +252,7 @@ impl CupState {
             dose_typed_at_ms: self.dose_typed_at_ms.take(),
             dose_typed_seq: self.dose_typed_seq.take(),
             changed_at_ms: self.changed_at_ms.take(),
+            reason: Some(reason),
         });
         self.changes = CupChanges::default();
         Some(CupEnded { reason, ended })
@@ -291,6 +296,7 @@ impl CupState {
             dose_typed_at_ms: self.dose_typed_at_ms,
             dose_typed_seq: self.dose_typed_seq,
             changed_at_ms: self.changed_at_ms,
+            reason: Some(CupEndReason::Done),
         });
         self.changes = next;
         if next.dose.is_none() {

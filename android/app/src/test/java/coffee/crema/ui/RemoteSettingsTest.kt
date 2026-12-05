@@ -203,7 +203,8 @@ class RemoteSettingsTest {
         val plan = vm.ui.value.quickSavePlan()
         assertTrue(plan.grind != null && plan.recipeChanged, "the hub's dial differs from the bag and the profile: $plan")
         assertTrue(plan.enabled)
-        assertEquals("Save", plan.label)
+        // The hub's built-in: Save makes a copy, and says so (#662).
+        assertEquals("Save copy\u2026", plan.label)
         val profiles = vm.ui.value.profiles.size
         val grinds = VmHarness.ownState(vm).beans.first { it.id == BEAN_S }.grinds
         vm.quickSave("Hub dial")

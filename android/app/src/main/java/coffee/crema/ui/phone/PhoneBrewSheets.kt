@@ -1,6 +1,7 @@
 package coffee.crema.ui.phone
 
 import coffee.crema.ui.fmt
+import coffee.crema.ui.formatRatio
 import coffee.crema.settings.Setting
 import coffee.crema.ui.gate
 import coffee.crema.ui.screens.BrewTempOffsetRow
@@ -62,7 +63,6 @@ import coffee.crema.ui.stepperBlank
 import coffee.crema.ui.unsavedGrindExplanation
 import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.quickSavePlan
-import coffee.crema.ui.label
 import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.CremaEdge
 import coffee.crema.ui.theme.CremaTheme
@@ -107,7 +107,9 @@ fun PhoneQuickSheet(
     val savedGrind = coffee.crema.beans.grindNumber(grindView.saved)
     val grindChips = remember(grindScale, grindView.value) { coffee.crema.beans.grindChips(grindScale, grindView.value, count = 4).map { it.value } }
     val unsaved = grindView.marker
-    var yieldRatioMode by remember { mutableStateOf(YieldRatioMode.Yield) }
+    // g | 1:x (#662): this cup's mode, the core's, not a local view.
+    val ratioTarget = (ui.resolvedCup?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble()
+    val yieldRatioMode = if (ratioTarget != null) YieldRatioMode.Ratio else YieldRatioMode.Yield
     var piFlushMode by remember { mutableStateOf(PiFlushMode.Preinf) }
     val preinf = ui.effectivePreinf()
     val preinfMax = brewDial?.preinfMax ?: QcBounds.PREINF_MAX_S
@@ -229,17 +231,32 @@ fun PhoneQuickSheet(
                                 onText = if (doseGrindMode == DoseGrindMode.Grind) vm::setQcGrindText else null,
                                 gate = if (doseGrindMode == DoseGrindMode.Dose) brewGate else ui.gate(Setting.QC_GRIND),
                             )
-                            // Yield | Ratio.
+                            // Yield, g | 1:x: the toggle sets this cup's mode in the
+                            // core, keeping the number.
                             QcCell(
                                 modifier = Modifier.weight(1f),
                                 header = {
-                                    CremaSplitLabel(
-                                        prefix = "",
-                                        options = listOf(SplitOption("yield", "Yield"), SplitOption("ratio", "Ratio")),
-                                        value = yieldRatioMode.value, onChange = { yieldRatioMode = YieldRatioMode.of(it) },
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CremaSplitLabel(
+                                            prefix = "Yield",
+                                            options = listOf(SplitOption("yield", "g"), SplitOption("ratio", "1:x")),
+                                            value = yieldRatioMode.value,
+                                            onChange = {
+                                                vm.setCupYieldMode(
+                                                    if (YieldRatioMode.of(it) == YieldRatioMode.Ratio) coffee.crema.core.YieldMode.Ratio
+                                                    else coffee.crema.core.YieldMode.Grams,
+                                                )
+                                            },
+                                        )
+                                        Spacer(Modifier.weight(1f))
+                                        Text(
+                                            if (ratioTarget != null) "= ${fmt("%.1f", yieldOut)} g" else formatRatio(dose, yieldOut),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 },
-                                value = if (yieldRatioMode == YieldRatioMode.Yield) yieldOut else (if (dose > 0) yieldOut / dose else 2.0),
+                                value = ratioTarget ?: yieldOut,
                                 unit = if (yieldRatioMode == YieldRatioMode.Yield) "g" else "",
                                 step = if (yieldRatioMode == YieldRatioMode.Yield) 0.5 else 0.1,
                                 min = if (yieldRatioMode == YieldRatioMode.Yield) QcBounds.YIELD_MIN_G else QcBounds.RATIO_MIN,
@@ -247,10 +264,8 @@ fun PhoneQuickSheet(
                                 presets = if (yieldRatioMode == YieldRatioMode.Yield) listOf(32.0, 36.0, 40.0, 45.0) else listOf(1.5, 2.0, 2.5, 3.0),
                                 fmt = { if (yieldRatioMode == YieldRatioMode.Yield) fmt("%.1f", it) else fmt("1:%.1f", it) },
                                 onChange = {
-                                    // A ratio is set as its grams until this cup keeps
-                                    // a ratio of its own (the g | 1:x toggle).
                                     if (yieldRatioMode == YieldRatioMode.Yield) vm.setCupValue(coffee.crema.core.CupField.Yield, it)
-                                    else vm.setCupValue(coffee.crema.core.CupField.Yield, dose * it)
+                                    else vm.setCupValue(coffee.crema.core.CupField.Ratio, it)
                                 },
                                 gate = brewGate,
                             )

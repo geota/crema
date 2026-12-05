@@ -221,6 +221,10 @@ data class MainUiState(
     /** Non-null while a bag selection's one change (profile, grinder, grind;
      *  review F6) can be undone — MainActivity shows it with "Undo". */
     val bagSelectUndo: UndoNotice? = null,
+    /** A profile pick that cleared this cup's changes (#662): its message, with Undo. */
+    val cupPickUndo: UndoNotice? = null,
+    /** A ↺ or Reset all from the "This cup" chip (#662), with Undo. */
+    val cupResetUndo: UndoNotice? = null,
     /** Non-null while a saved profile that wasn't loaded can be loaded from
      *  its message (#646, #611): MainActivity offers "Load now". */
     val loadNowOffer: LoadNowOffer? = null,

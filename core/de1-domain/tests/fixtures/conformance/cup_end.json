@@ -246,7 +246,8 @@
               "yield": 40.0
             },
             "profileId": "a",
-            "changedAtMs": 1
+            "changedAtMs": 1,
+            "reason": "profileChanged"
           }
         },
         "ended": [
@@ -301,7 +302,8 @@
               "yield": 40.0
             },
             "profileId": "a",
-            "changedAtMs": 1
+            "changedAtMs": 1,
+            "reason": "done"
           },
           "seq": 1
         },
@@ -386,7 +388,8 @@
               "yield": 40.0
             },
             "profileId": "a",
-            "changedAtMs": 1
+            "changedAtMs": 1,
+            "reason": "saved"
           }
         },
         "ended": [
@@ -465,7 +468,8 @@
               "yield": 40.0
             },
             "profileId": "a",
-            "changedAtMs": 1
+            "changedAtMs": 1,
+            "reason": "reset"
           }
         },
         "ended": [
@@ -717,7 +721,8 @@
               "brewTemp": 94.0
             },
             "profileId": "a",
-            "changedAtMs": 9
+            "changedAtMs": 9,
+            "reason": "done"
           }
         },
         "ended": [
@@ -773,7 +778,8 @@
               "yield": 40.0
             },
             "profileId": "a",
-            "changedAtMs": 1
+            "changedAtMs": 1,
+            "reason": "done"
           },
           "seq": 1
         },
@@ -1004,7 +1010,8 @@
               "yield": 40.0
             },
             "profileId": "a",
-            "changedAtMs": 1
+            "changedAtMs": 1,
+            "reason": "profileChanged"
           }
         },
         "ended": [

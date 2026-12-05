@@ -130,6 +130,8 @@ fun PhoneBrewScreen(
     onConnect: (String) -> Unit,
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    // This cup's chip and ready-card lines (#662), from the core.
+    val cupView = remember(ui.resolvedCup, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
     val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
@@ -198,6 +200,7 @@ fun PhoneBrewScreen(
                     freshColor = freshnessColor(frozen, activeBean?.roastLevel?.toInt(), daysOff),
                     onClick = { swapOpen = true },
                 )
+                if (manualRecipe == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                 if (swapOpen) {
                     val recentRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes, ui.lastRecipeByMethod, manualRecipe?.id) {
                         coffee.crema.ui.brewlog.recentBrewRecipes(ui, manualRecipe?.id)
@@ -276,6 +279,7 @@ fun PhoneBrewScreen(
                     onOpenMaintenance = { onNav("settings") },
                     onOpenFlowCalibration = { flowCalUi.view?.activeProfileId?.let(vm.flowCal::open) },
                     onRequestReady = vm::requestReadyNotification,
+                    cupLines = { coffee.crema.ui.components.CupLines(cupView, ui, vm) },
                     onDismissStatus = {
                         when (status) {
                             is BrewStatus.StartBlocked -> vm.dismissShotStartError()
@@ -1221,6 +1225,8 @@ private fun RestingBody(
     onOpenFlowCalibration: () -> Unit = {},
     /** A remote's "Tell me when ready" (#671). */
     onRequestReady: () -> Unit = {},
+    /** This cup's ready-card lines (#662). */
+    cupLines: @Composable () -> Unit = {},
 ) {
     val tel = CremaTheme.telemetry
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1339,6 +1345,8 @@ private fun RestingBody(
                 }
             }
         }
+
+        cupLines()
 
         // ── Last shot — full result card (sits below the active-profile card) ─
         // Visibility matches the tablet/web: the *session's* completed shot — set on

@@ -493,6 +493,39 @@ pub fn with_ratio_yield_json(profile_json: String) -> Result<String, CremaError>
     de1_domain::with_ratio_yield_json(&profile_json).map_err(CremaError::from)
 }
 
+/// The profile editors' `g | 1:x` toggle (#662, `switch_yield_mode`):
+/// `{ target, doseG?, fallbackG }` in, `{ target }` out.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn switch_yield_mode_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::switch_yield_mode_json(&input_json).map_err(CremaError::from)
+}
+
+/// The "This cup" chip, its list and the ready card's lines (#662,
+/// `cup_view`): a `CupViewInput` JSON in, a `CupView` out.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn cup_view_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::cup_view_json(&input_json).map_err(CremaError::from)
+}
+
+/// The line a profile pick shows when it cleared this cup's changes (#662,
+/// `cup_cleared_line`): a `CupClearedInput` JSON in, `{ line }` out.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn cup_cleared_line_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::cup_cleared_line_json(&input_json).map_err(CremaError::from)
+}
+
 /// The next cup's shot values with their sources (#659, `resolve_cup`): a
 /// `CupInputs` JSON in, a `ResolvedCup` JSON out.
 ///
@@ -4901,6 +4934,22 @@ impl CremaBridge {
         self.emit(out)
     }
 
+    /// The `g | 1:x` toggle (#662): this cup's yield in `mode` (`"grams"`
+    /// or `"ratio"`), keeping the number. `defaults_json` is a
+    /// `BrewDefaults`. Returns a `CoreOutput` JSON.
+    pub fn set_cup_yield_mode(
+        &self,
+        mode: String,
+        defaults_json: String,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> String {
+        let out = self
+            .core()
+            .set_cup_yield_mode_json(&mode, &defaults_json, now_ms, wall_ms);
+        self.emit(out)
+    }
+
     /// A paired remote's relayed all-fields dial (`AdjustBrew`, until #663):
     /// set only the values that differ from the next cup as resolved here.
     /// `dial_json` is a `CupChanges`, `defaults_json` a `BrewDefaults`.
@@ -4974,6 +5023,18 @@ impl CremaBridge {
     pub fn resolved_cup_json(&self, defaults_json: String) -> Result<String, CremaError> {
         self.core()
             .resolved_cup_json(&defaults_json)
+            .map_err(CremaError::from)
+    }
+
+    /// The "This cup" chip, its list and Brew's ready-card lines for the
+    /// next cup (#662): a `CupViewRequest` JSON in, a `CupView` out.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CremaError`] on a malformed request.
+    pub fn cup_view(&self, request_json: String) -> Result<String, CremaError> {
+        self.core()
+            .cup_view_json(&request_json)
             .map_err(CremaError::from)
     }
 

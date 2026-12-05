@@ -183,6 +183,10 @@ fun patchCremaProfileJson(
     tankTemperatureC: Float,
     segments: List<SegmentEdit>,
     json: Json,
+    /** The editor's `g | 1:x` (#662): `null` leaves the base's mode; a
+     *  ratio writes `yieldMode` and `targetRatio`, grams takes both out. */
+    targetRatio: Float? = null,
+    yieldModeEdited: Boolean = false,
 ): String {
     val root = json.parseToJsonElement(baseJson).jsonObject
     val patchedSegments = editedSegments(root, segments)
@@ -206,6 +210,15 @@ fun patchCremaProfileJson(
         put("preinfuseStepCount", JsonPrimitive(preinfuseStepCount))
         put("tankTemperatureC", JsonPrimitive(tankTemperatureC))
         put("segments", patchedSegments)
+        if (yieldModeEdited) {
+            if (targetRatio != null) {
+                put("yieldMode", JsonPrimitive("ratio"))
+                put("targetRatio", JsonPrimitive(targetRatio))
+            } else {
+                remove("yieldMode")
+                remove("targetRatio")
+            }
+        }
     }
     return json.encodeToString(JsonObject.serializer(), JsonObject(patched))
 }

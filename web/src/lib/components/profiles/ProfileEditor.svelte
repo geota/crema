@@ -51,7 +51,7 @@
 	import SegmentRow from './SegmentRow.svelte';
 	import TagInput from './TagInput.svelte';
 	import PeNumber from './PeNumber.svelte';
-	import { getSettingsStore } from '#lib/settings/index.js';
+	import { formatWeight, getSettingsStore } from '#lib/settings/index.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
@@ -60,7 +60,9 @@
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
 	import PhoneOverflowSheet, { type OverflowItem } from '#lib/shell/PhoneOverflowSheet.svelte';
-	import { profileEditorBounds } from '#lib/core/bounds.js';
+	import { profileEditorBounds, quickControlBounds } from '#lib/core/bounds.js';
+	import { YieldMode, type YieldTarget } from '#lib/core/crema-core.js';
+	import { resolveYieldGJson, switchYieldModeJson } from '#lib/wasm/de1_wasm.js';
 	import { ProfileBounds } from '#lib/profiles/bounds.js';
 
 	const settings = getSettingsStore();
@@ -458,6 +460,48 @@
 	/** The editor's ranges, from the core's table (F8): they apply when a
 	 *  field is edited; a stored value outside them shows as it is. */
 	const eb = profileEditorBounds();
+	/** The ratio stepper's range: the core's Quick Controls ratio (#662). */
+	const ratioBounds = quickControlBounds().ratio;
+	/** The profile holds its yield as dose × ratio. */
+	const draftRatio = $derived(draft.yieldMode === YieldMode.Ratio);
+	/** The profile's own yield target, as the core reads it. */
+	const draftTarget = $derived<YieldTarget>(
+		draftRatio
+			? { mode: 'ratio', value: draft.targetRatio ?? 0 }
+			: { mode: 'grams', value: draft.yieldOut }
+	);
+	/** The grams the core resolves for the draft (ratio mode's "= 37.2 g"). */
+	const draftYieldG = $derived(
+		(
+			JSON.parse(
+				resolveYieldGJson(
+					JSON.stringify({ target: draftTarget, doseG: draft.dose, fallbackG: draft.yieldOut })
+				)
+			) as { yieldG: number }
+		).yieldG
+	);
+	/**
+	 * The `g | 1:x` toggle (#662): the profile's own mode. Switching keeps
+	 * the number, by the core's rule (`switch_yield_mode`).
+	 */
+	function setYieldMode(mode: string): void {
+		if (mode === draftTarget.mode) return;
+		const { target } = JSON.parse(
+			switchYieldModeJson(
+				JSON.stringify({ target: draftTarget, doseG: draft.dose, fallbackG: draft.yieldOut })
+			)
+		) as { target: YieldTarget };
+		if (target.mode === 'ratio') patch({ yieldMode: 'ratio', targetRatio: target.value });
+		else patch({ yieldMode: 'grams', yieldOut: target.value, targetRatio: 0 });
+	}
+	const yieldToggle = $derived({
+		options: [
+			{ id: YieldMode.Grams, label: 'g' },
+			{ id: YieldMode.Ratio, label: '1:x' }
+		],
+		value: draftTarget.mode,
+		onChange: setYieldMode
+	});
 </script>
 
 <svelte:head>
@@ -585,21 +629,36 @@
 							max={eb.doseG.max}
 							onChange={(v) => patch({ dose: v })}
 						/>
-						<PeNumber
-							label="Yield"
-							value={draft.yieldOut}
-							step={eb.yieldG.step}
-							dimension="weight"
-							min={eb.yieldG.min}
-							max={eb.yieldG.max}
-							onChange={(v) => patch({ yieldOut: v })}
-							dot
-							dotOn={draft.yieldOut > 0}
-							onDot={() =>
-								patch({
-									yieldOut: draft.yieldOut > 0 ? 0 : (draft.dose || 18) * 2
-								})}
-						/>
+						{#if draftRatio}
+							<PeNumber
+								label="Yield"
+								toggle={yieldToggle}
+								value={draft.targetRatio ?? 0}
+								step={ratioBounds.step}
+								min={ratioBounds.min}
+								max={ratioBounds.max}
+								valuePrefix="1:"
+								note={`= ${formatWeight(draftYieldG, settings.current.weightUnit)}`}
+								onChange={(v) => patch({ targetRatio: v })}
+							/>
+						{:else}
+							<PeNumber
+								label="Yield"
+								toggle={yieldToggle}
+								value={draft.yieldOut}
+								step={eb.yieldG.step}
+								dimension="weight"
+								min={eb.yieldG.min}
+								max={eb.yieldG.max}
+								onChange={(v) => patch({ yieldOut: v })}
+								dot
+								dotOn={draft.yieldOut > 0}
+								onDot={() =>
+									patch({
+										yieldOut: draft.yieldOut > 0 ? 0 : (draft.dose || 18) * 2
+									})}
+							/>
+						{/if}
 						<PeNumber
 							label="Brew temp"
 							value={brewTemp.anchor}

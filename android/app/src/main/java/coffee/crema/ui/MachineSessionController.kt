@@ -409,7 +409,12 @@ internal class MachineSessionController(
                 pushConfig()
             }
         }
-        lane.on<Event.CupEnded> { refreshCupOnLane() }
+        lane.on<Event.CupEnded> { e ->
+            refreshCupOnLane()
+            if (e.content.reason == coffee.crema.core.CupEndReason.ProfileChanged && uiState().mirror == null) {
+                offerPickUndo(e.content.ended)
+            }
+        }
         lane.on<Event.HotWaterTarget> { event ->
             // A remote's own core is a read-only mirror: not the hub's number.
             if (uiState().mirror == null) setHotWaterTarget(event.content.target)
@@ -813,6 +818,58 @@ internal class MachineSessionController(
         bridge.undoCupEnd(nowMs())
     }
 
+    /** The `g | 1:x` toggle (#662): this cup's yield in [mode], keeping the number. */
+    fun setCupYieldMode(mode: coffee.crema.core.YieldMode) = cupCall("Set the yield mode") {
+        bridge.setCupYieldMode(mode.string, json.encodeToString(BrewDefaults.serializer(), brewDefaults()), nowMs(), wallMs())
+    }
+
+    /** The profile last made the desired one, and the one before it (a pick's Undo). */
+    private var desiredProfileId: String? = null
+    private var pickedFrom: String? = null
+    private var pickedName: String = ""
+    private var pickUndoSeq = 0L
+    /** The pick whose message offers Undo: its seq and the profile before it. */
+    private var pickUndo: Pair<Long, String?>? = null
+
+    /**
+     * A pick that cleared this cup's changes says so, with Undo (#662): the
+     * core's line ("Blooming · this cup's 40 g, 94 °C cleared"). On the lane.
+     */
+    private fun offerPickUndo(ended: CupChanges) {
+        val s = uiState()
+        val input = coffee.crema.core.CupClearedInput(
+            profileName = pickedName,
+            ended = ended,
+            tempUnit = s.tempUnit,
+            weightUnit = s.weightUnit,
+        )
+        val line = runCatching {
+            json.decodeFromString(
+                coffee.crema.core.CupClearedLine.serializer(),
+                coffee.crema.core.cupClearedLineJson(json.encodeToString(coffee.crema.core.CupClearedInput.serializer(), input)),
+            ).line
+        }.getOrNull() ?: return
+        val seq = ++pickUndoSeq
+        pickUndo = seq to pickedFrom
+        updateUi { it.copy(cupPickUndo = UndoNotice(line, seq)) }
+    }
+
+    /** Undo the pick [seq]: put the cleared set back, and pick the profile
+     *  before it again ([pick]), where the set applies. */
+    fun undoPick(seq: Long, pick: (String) -> Unit) {
+        val (at, before) = pickUndo?.takeIf { it.first == seq } ?: return
+        pickUndo = null
+        updateUi { st -> if (st.cupPickUndo?.seq == at) st.copy(cupPickUndo = null) else st }
+        undoCupEnd()
+        before?.let(pick)
+    }
+
+    /** The pick [seq]'s message went without Undo. */
+    fun consumePickUndo(seq: Long) {
+        if (pickUndo?.first == seq) pickUndo = null
+        updateUi { st -> if (st.cupPickUndo?.seq == seq) st.copy(cupPickUndo = null) else st }
+    }
+
     /** A Save wrote this cup's changes to [savedJson] (the profile as
      *  written): the core ends the cup and takes the profile in one step. */
     fun cupSaved(savedJson: String?) = cupCall("Save this cup") { bridge.cupSaved(savedJson, nowMs()) }
@@ -836,6 +893,40 @@ internal class MachineSessionController(
 
     /** The next cup with none of this cup's changes (the profile's own, or the
      *  defaults): what a remote's ↺ sends back. A pure core function. */
+    /**
+     * The "This cup" chip, its list and Brew's ready-card lines (#662), from
+     * the core: the device holding the machine reads its own cup; a remote
+     * words the hub's cup as mirrored here (no ended set, no day).
+     */
+    fun cupView(): coffee.crema.core.CupView? {
+        val s = effectiveState()
+        val view = s.brewGrindView()
+        val bag = s.grindBag()
+        val grind = if (bag != null && view.saveGrind != null) {
+            coffee.crema.core.CupGrindInput(grind = view.display, bagName = bag.name, saved = view.saved, autoSaved = false)
+        } else {
+            null
+        }
+        val tz = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+        return runCatching {
+            val out = if (uiState().mirror == null) {
+                val request = coffee.crema.core.CupViewRequest(
+                    defaults = brewDefaults(s), grind = grind, nowMs = System.currentTimeMillis(),
+                    tzOffsetMin = tz, tempUnit = s.tempUnit, weightUnit = s.weightUnit,
+                )
+                bridge.cupView(json.encodeToString(coffee.crema.core.CupViewRequest.serializer(), request))
+            } else {
+                val cup = s.resolvedCup ?: return null
+                val input = coffee.crema.core.CupViewInput(
+                    cup = cup, grind = grind, nowMs = System.currentTimeMillis(), tzOffsetMin = tz,
+                    tempUnit = s.tempUnit, weightUnit = s.weightUnit,
+                )
+                coffee.crema.core.cupViewJson(json.encodeToString(coffee.crema.core.CupViewInput.serializer(), input))
+            }
+            json.decodeFromString(coffee.crema.core.CupView.serializer(), out)
+        }.getOrNull()
+    }
+
     fun belowCup(): ResolvedCup? {
         val s = effectiveState()
         val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults(s))
@@ -1016,8 +1107,13 @@ internal class MachineSessionController(
         // The latest push wins. The core waits for a dial to rest (de1app's
         // 0.5 s) before it uploads, on a WakeAt deadline: no timer here.
         desiredPushJob?.cancel()
+        val pickedId = s.activeProfileId
+        val pickedName = s.activeProfile()?.name ?: ""
         desiredPushJob = scope.launch(lane.dispatcher) {
+            pickedFrom = desiredProfileId
+            this@MachineSessionController.pickedName = pickedName
             setDesiredOnLane(cremaJson, qcJson)
+            desiredProfileId = pickedId
             refreshCupOnLane()
             // The targets came with it: re-read them on the UI side. A hub
             // tells its remotes after the cup is read again, so a snapshot

@@ -153,6 +153,8 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
     var beverage by remember(profile.id) { mutableStateOf(profile.beverageType) }
     var dose by remember(profile.id) { mutableStateOf(profile.dose.toDouble()) }
     var yieldG by remember(profile.id) { mutableStateOf(profile.yieldOut.toDouble()) }
+    // g | 1:x (#662): the profile's own mode; null = grams.
+    var targetRatio by remember(profile.id) { mutableStateOf(profile.ratioOrNull) }
     var maxVol by remember(profile.id) { mutableStateOf(profile.maxTotalVolumeMl.toDouble()) }
     var preinfuse by remember(profile.id) { mutableStateOf(profile.preinfuseStepCount.toDouble()) }
     var tankTemp by remember(profile.id) { mutableStateOf(profile.tankTemperatureC.toDouble()) }
@@ -171,6 +173,7 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
             pinned = pinned, notes = notes, author = author, beverageType = beverage,
             dose = dose, yieldG = yieldG, maxTotalVolumeMl = maxVol, preinfuseStepCount = preinfuse,
             tankTemperatureC = tankTemp, brewTemp = brewTemp, segments = segs.toList(),
+            targetRatio = targetRatio,
         )
     }
     // Back, the back arrow and "Discard changes" ask first when there are edits (#609).
@@ -305,8 +308,17 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                             segs.clear(); segs.addAll(shifted)
                         })
                         LabeledStepper("Dose", dose, "g", Modifier.weight(1f), 0.1, CoreBounds.editor.doseG.min.toDouble(), CoreBounds.editor.doseG.max.toDouble(), { dose = it })
-                        LabeledStepper("Yield", yieldG, "g", Modifier.weight(1f), 0.5, CoreBounds.editor.yieldG.min.toDouble(), CoreBounds.editor.yieldG.max.toDouble(), { yieldG = it })
-                        LabeledRatio(dose, yieldG, Modifier.weight(1f))
+                        YieldModeStepper(targetRatio, yieldG, Modifier.weight(1f),
+                            onRatio = { targetRatio = it },
+                            onGrams = { yieldG = it },
+                            onMode = { toRatio ->
+                                if (toRatio != (targetRatio != null)) {
+                                    val (r, g) = switchEditorYield(targetRatio, dose, yieldG)
+                                    targetRatio = r; yieldG = g
+                                }
+                            },
+                        )
+                        LabeledRatio(dose, yieldG, Modifier.weight(1f), targetRatio)
                     }
                     GroupCard("Limit", 3f) {
                         LimitTile("Max volume", maxVol, "ml", Modifier.weight(1f), maxVol > 0.0, { maxVol = if (maxVol > 0.0) 0.0 else 50.0 }, 10.0, CoreBounds.editor.maxTotalVolumeMl.min.toDouble(), CoreBounds.editor.maxTotalVolumeMl.max.toDouble(), { maxVol = it })
@@ -606,18 +618,52 @@ private fun LimitTile(label: String, value: Double, unit: String?, modifier: Mod
     )
 }
 
+/** The Yield field with its `g | 1:x` toggle (#662): grams, or the ratio. */
 @Composable
-private fun LabeledRatio(dose: Double, yieldG: Double, modifier: Modifier) {
+private fun YieldModeStepper(
+    ratio: Double?,
+    yieldG: Double,
+    modifier: Modifier,
+    onRatio: (Double) -> Unit,
+    onGrams: (Double) -> Unit,
+    onMode: (toRatio: Boolean) -> Unit,
+) {
+    CremaStepper(
+        value = ratio ?: yieldG,
+        unit = if (ratio != null) null else "g",
+        onChange = { if (ratio != null) onRatio(it) else onGrams(it) },
+        step = if (ratio != null) 0.1 else 0.5,
+        min = if (ratio != null) coffee.crema.ui.QcBounds.RATIO_MIN else CoreBounds.editor.yieldG.min.toDouble(),
+        max = if (ratio != null) coffee.crema.ui.QcBounds.RATIO_MAX else CoreBounds.editor.yieldG.max.toDouble(),
+        fmt = { if (ratio != null) "1:" + fmt("%.1f", it) else fmt("%.1f", it) },
+        modifier = modifier,
+        style = CremaStepperStyle.Boxed,
+        header = {
+            coffee.crema.ui.components.CremaSplitLabel(
+                prefix = "Yield",
+                options = listOf(coffee.crema.ui.components.SplitOption("grams", "g"), coffee.crema.ui.components.SplitOption("ratio", "1:x")),
+                value = if (ratio != null) "ratio" else "grams",
+                onChange = { onMode(it == "ratio") },
+            )
+        },
+    )
+}
+
+@Composable
+private fun LabeledRatio(dose: Double, yieldG: Double, modifier: Modifier, ratio: Double? = null) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
-            Eyebrow("Ratio", Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+            Eyebrow(if (ratio != null) "Yield" else "Ratio", Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
             Text("Computed", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.4.sp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
         }
         Box(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 9.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Text(formatRatio(dose, yieldG), style = CremaTheme.readout.readoutSm.copy(fontSize = 18.sp), color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            Text(
+                if (ratio != null) "= " + fmt("%.1f", editorYieldG(ratio, dose, yieldG)) + " g" else formatRatio(dose, yieldG),
+                style = CremaTheme.readout.readoutSm.copy(fontSize = 18.sp), color = MaterialTheme.colorScheme.primary, maxLines = 1,
+            )
         }
     }
 }
