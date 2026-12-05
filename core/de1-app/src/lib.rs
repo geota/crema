@@ -805,6 +805,9 @@ pub struct CremaCore {
     /// This shot's blind bound, grams (#753): the most water the machine
     /// keeps out of the cup, from its weighed shots, when they can say.
     blind_bound: Option<de1_domain::retention_fit::BlindBound>,
+    /// What this shot's estimate keeps out of the cup, grams: the no-scale
+    /// water leg never stops before the estimate reads the target.
+    estimate_kept_g: Option<f32>,
     /// The weighed shots behind the learned retention the running shot's
     /// estimate took (#675), `None` with the default.
     flow_weight_model_shots: Option<u32>,
@@ -1487,6 +1490,7 @@ impl CremaCore {
             flow_estimate_stop: false,
             flow_weight: None,
             blind_bound: None,
+            estimate_kept_g: None,
             flow_weight_model_shots: None,
             flow_leg_latched: false,
             max_shot_duration: None,
@@ -1961,6 +1965,10 @@ impl CremaCore {
             flow_estimate: self.flow_estimate_stop && self.flow_estimate_producible(),
             flow_estimate_latched: self.flow_leg_latched,
             blind_bound: self.blind_bound,
+            no_scale_bound: self
+                .shot_dose_g()
+                .and_then(de1_domain::retention_fit::no_scale_default_bound),
+            estimate_kept_g: self.estimate_kept_g,
         };
         let refused = self
             .session
@@ -4942,24 +4950,19 @@ impl CremaCore {
             self.flow_cal_sample(increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S));
         }
         let estimated_weight = self.flow_estimate_g();
-        let estimate_for_stop = self.flow_estimate_for_stop_g();
         self.poll_scale_watch(now, out);
         self.refresh_auto_stop_targets();
-        // A blind espresso's water leg (#753): the water that reached the
-        // puck, as the estimate counts it, against `target + bound`.
-        let blind_water = self.resolved_legs().blind_water.zip(
+        // The water leg (#753, #778): the water that reached the puck, as the
+        // estimate counts it, against the leg a blind or no-scale shot takes.
+        let water = self.resolved_legs().water.zip(
             self.flow_weight
                 .map(|e| e.poured_ml() * de1_domain::flow_calibration::CUP_DENSITY),
         );
         let reason = self.auto_stop.as_mut().and_then(|f| {
             f.stop.on_sample(&sample, now, pour_ml).or_else(|| {
-                estimate_for_stop
-                    .and_then(|g| f.stop.on_flow_estimate(g, sample.group_flow, now))
-                    .or_else(|| {
-                        blind_water
-                            .filter(|_| f.legs == StopLegs::Espresso)
-                            .and_then(|(leg, water)| f.stop.on_blind_water(water, leg, now))
-                    })
+                water
+                    .filter(|_| f.legs == StopLegs::Espresso)
+                    .and_then(|(leg, water)| f.stop.on_water(water, leg, now))
             })
         });
         // Once the leg has stood in, it stays for the shot while a scale that
@@ -4967,7 +4970,8 @@ impl CremaCore {
         if self
             .auto_stop
             .as_ref()
-            .is_some_and(|f| f.legs == StopLegs::Espresso && f.stop.flow_weight().is_some())
+            .is_some_and(|f| f.legs == StopLegs::Espresso)
+            && self.resolved_legs().flow_weight.is_some()
         {
             self.flow_leg_latched = true;
         }
@@ -6984,6 +6988,7 @@ impl CremaCore {
         // The blind bound is this shot's too: a session no `Started` opens
         // has neither, so the water leg can't count another shot's water.
         self.blind_bound = None;
+        self.estimate_kept_g = None;
         let estimated_weight = self
             .flow_weight
             .take()
@@ -7217,6 +7222,10 @@ impl CremaCore {
                 self.blind_bound = self
                     .flow_weight
                     .and_then(|_| self.blind_bound_in_use(self.shot_dose_g()));
+                self.estimate_kept_g = self
+                    .flow_weight
+                    .and(self.shot_dose_g())
+                    .map(|d| retention.per_dose * d + retention.base_g);
                 self.flow_weight_model_shots = model_shots.filter(|_| self.flow_weight.is_some());
                 // Wipe the previous shot's running peaks so this one starts
                 // from a clean slate. (`Completed` already drains, but the
