@@ -97,29 +97,49 @@ class ProfileFileCrossShellTest {
         assertTrue(all.all { it.startsWith("{\"title\":") })
     }
 
-    /**
-     * The file the share sheet was handed by the last share: a content Uri to
-     * `cacheDir/share/<name>`, never intent text (#613).
-     */
-    private fun sharedFile(): String {
-        val chooser = org.robolectric.Shadows.shadowOf(VmHarness.app()).nextStartedActivity
-            ?: error("nothing was shared")
-        @Suppress("DEPRECATION")
-        val send = chooser.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)!!
-        assertNull(send.getStringExtra(android.content.Intent.EXTRA_TEXT), "no file content in the intent")
-        @Suppress("DEPRECATION")
-        val uri = send.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)!!
-        return java.io.File(java.io.File(VmHarness.app().cacheDir, "share"), uri.lastPathSegment!!).readText()
-    }
-
     @Test
-    fun `f12_6 sharing one profile hands out the core's file`() {
+    fun `f12_6 downloading one profile saves the core's file under its name`() {
+        // #634: a file through the document picker, as web downloads it.
         val vm = build()
         pickAndImport(vm, "android-profiles.json", fixture("profiles/android-profiles.json"))
         val mine = customs(vm).single { it.name == "My 7g" }
-        vm.exportProfile(mine.id)
+        val (name, text) = vm.profileFile(mine.id)!!
+        assertEquals("My_7g.json", name)
+        assertEquals(fixture("profiles/crema-profile.json"), text)
+    }
+
+    @Test
+    fun `export all writes the core's set, built-ins first without hidden ones`() {
+        // #634: what the library shows, in one order on both shells.
+        val vm = build()
+        pickAndImport(vm, "android-profiles.json", fixture("profiles/android-profiles.json"))
+        val builtins = vm.ui.value.profiles.filter { it.source != "custom" }
+        val hidden = builtins.first()
+        vm.archiveBuiltinProfile(hidden.id)
         VmHarness.idle()
-        assertEquals(fixture("profiles/crema-profile.json"), sharedFile())
+        val ids = libraryOf(vm).exportedProfileIds()
+        assertFalse(hidden.id in ids, "a hidden built-in is left out")
+        val customIds = customs(vm).map { it.id }.toSet()
+        val firstCustom = ids.indexOfFirst { it in customIds }
+        assertTrue(firstCustom > 0 && ids.drop(firstCustom).all { it in customIds }, "built-ins first, then customs")
+        assertEquals(builtins.size - 1 + customIds.size, ids.size)
+        assertEquals(ids.size, vm.allProfilesFile()!!.lines().count { it.isNotBlank() })
+    }
+
+    @Test
+    fun `hiding a built-in asks nothing and Undo brings it back`() {
+        // #632: hiding loses nothing, so no confirm; the message offers Undo.
+        val vm = build()
+        val builtin = vm.ui.value.profiles.first { it.source != "custom" }
+        vm.archiveBuiltinProfile(builtin.id)
+        VmHarness.idle()
+        assertTrue(builtin.id in vm.ui.value.hiddenProfileIds)
+        val notice = vm.ui.value.profileHideUndo!!
+        assertEquals("Hid \"${builtin.name}\"", notice.message)
+        vm.undoHideProfile(notice.seq)
+        VmHarness.idle()
+        assertFalse(builtin.id in vm.ui.value.hiddenProfileIds)
+        assertNull(vm.ui.value.profileHideUndo)
     }
 
     @Test

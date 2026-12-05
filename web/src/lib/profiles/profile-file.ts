@@ -13,7 +13,8 @@
 
 import {
 	exportProfileFile as wasmExportProfileFile,
-	importProfileFile as wasmImportProfileFile
+	importProfileFile as wasmImportProfileFile,
+	profilesToExportJson
 } from '#lib/wasm/de1_wasm.js';
 import type { ProfileFileError } from '#lib/core/crema-core.js';
 import { readImportText } from '#lib/utils/import-limits.js';
@@ -47,6 +48,19 @@ export function importProfileFile(
 /** Write `profiles` as a profile file: `.json` for one, `.jsonl` for several. */
 export function exportProfileFile(profiles: readonly CremaProfile[]): string {
 	return wasmExportProfileFile(JSON.stringify(profiles));
+}
+
+/**
+ * Which profiles "Export all profiles" writes, in order (#634): the core's
+ * `profiles_to_export`, so web and Android export the same set. Built-ins
+ * first in library order, hidden ones left out, then the customs.
+ */
+export function profilesToExport(
+	builtinIds: readonly string[],
+	customIds: readonly string[],
+	hiddenIds: readonly string[]
+): string[] {
+	return JSON.parse(profilesToExportJson(JSON.stringify({ builtinIds, customIds, hiddenIds }))) as string[];
 }
 
 /** "Item 3 of x.jsonl: …" — a file error as the import banner shows it. */

@@ -63,6 +63,7 @@ import coffee.crema.ui.historyListKey
 import coffee.crema.ui.rememberListBool
 import coffee.crema.ui.rememberListOptString
 import coffee.crema.ui.rememberListString
+import coffee.crema.ui.rememberListStrings
 import coffee.crema.ui.convertPressure
 import coffee.crema.ui.convertTemp
 import coffee.crema.ui.flowMultiplierLine
@@ -129,8 +130,12 @@ fun PhoneHistoryScreen(
     var exportSheet by remember { mutableStateOf(false) }
     // Brew Log (issue #10): the method filter + the Log-brew form.
     var methodFilter by rememberListOptString("history/method")
-    // Tag filter (#310 A2, owner question 2): the shot's own tags, else its bag's.
-    var tagFilter by rememberListOptString("history/tag")
+    // Tag filters (#310 A2, owner question 2; several since #627): a shot
+    // carries every one, its own tags, else its bag's.
+    var tagFilters by rememberListStrings("history/tags", legacyKey = "history/tag")
+    // A shot opened from elsewhere that the filters may hide (X6, #629): the
+    // list notes it until a filter changes.
+    var openedShotId by remember { mutableStateOf<String?>(null) }
     // A row the list scrolls to once it shows (a deep link's shot, after its detail).
     var reveal by remember { mutableStateOf<String?>(null) }
     // The form itself is the pushed `log-brew` route over a VM-held draft
@@ -143,14 +148,13 @@ fun PhoneHistoryScreen(
     val sel = rememberCompareSelection()
     var compareOpen by remember { mutableStateOf(false) }
 
-    // Brew's "Last shot" peek deep-links here: open that shot's detail.
+    LaunchedEffect(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly) { openedShotId = null }
+    // Brew's "Last shot" peek deep-links here: open that shot's detail, with
+    // the filters as they are (X6, #629). After the reset above, so it holds.
     LaunchedEffect(ui.pendingHistoryShotId) {
         ui.pendingHistoryShotId?.let {
             detailId = it
-            range = "all"
-            profileFilter = null
-            beanFilter = null
-            tagFilter = null
+            openedShotId = it
             reveal = it
             vm.consumePendingHistoryShot()
         }
@@ -192,7 +196,7 @@ fun PhoneHistoryScreen(
     }
     // The list, its stats, facets and day groups: from the history index, a
     // page at a time, or from the in-memory rows while it can't answer (#310 A2).
-    val filters = coffee.crema.history.HistoryFilters(query, range, profileFilter, beanFilter, methodFilter, tagFilter, pinnedOnly, sort, sortDesc, nowBucket)
+    val filters = coffee.crema.history.HistoryFilters(query, range, profileFilter, beanFilter, methodFilter, tagFilters, pinnedOnly, sort, sortDesc, nowBucket)
     val dayEdges = if (sort == "date") coffee.crema.history.DayGroups.edges(startOfDay) else null
     val history = coffee.crema.ui.rememberHistoryList(vm, ui, filters, dayEdges)
     val filtered = history.list
@@ -308,6 +312,8 @@ fun PhoneHistoryScreen(
                 // a compare entry pins to the right (web parity, same arrows icon).
                 // Facets (#310 A2): each over the filter minus its own dimension.
                 val byProfile = history.facets.profiles
+                // The six most used, the selected one, then "More…" (X10, #643).
+                val profileSplit = coffee.crema.history.profilePills(byProfile, profileFilter)
                 val pinnedCount = history.facets.pinned
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     CremaFilterChipRow(
@@ -316,7 +322,7 @@ fun PhoneHistoryScreen(
                             add(FilterChipSpec("all", "All", ui.history.size))
                             // Pinned shots, once there are any (or while the filter is on).
                             if (pinnedCount > 0 || pinnedOnly) add(FilterChipSpec("pinned", "Pinned", pinnedCount))
-                            byProfile.take(6).forEach { (name, count) -> add(FilterChipSpec("p:$name", name, count)) }
+                            profileSplit.pills.forEach { (name, count) -> add(FilterChipSpec("p:$name", name, count)) }
                         },
                         selected = when {
                             pinnedOnly -> "pinned"
@@ -330,6 +336,20 @@ fun PhoneHistoryScreen(
                             }
                         },
                         trailing = {
+                            if (profileSplit.more.isNotEmpty()) {
+                                CremaFilterDropdown(
+                                    icon = "list-bullets",
+                                    keys = buildList {
+                                        add(SortKey("", "More…"))
+                                        profileSplit.more.forEach { (name, count) -> add(SortKey("p:$name", "$name · $count")) }
+                                    },
+                                    selectedKey = "",
+                                    onKeyChange = { k ->
+                                        if (k.startsWith("p:")) { profileFilter = k.removePrefix("p:"); pinnedOnly = false }
+                                    },
+                                    modifier = Modifier.testTag("history-profile-more"),
+                                )
+                            }
                             // Method — the Brew Log filter (issue #10); only
                             // rendered once a second method exists.
                             val byMethod = history.facets.methods
@@ -361,16 +381,13 @@ fun PhoneHistoryScreen(
                             }
                             // Tags (#310 A2): the shot's own, else its bag's; once any shot has one.
                             val tags = history.facets.tags
-                            if (tags.isNotEmpty() || tagFilter != null) {
-                                CremaFilterDropdown(
+                            if (tags.isNotEmpty() || tagFilters.isNotEmpty()) {
+                                CremaMultiFilterDropdown(
                                     icon = "tag",
-                                    keys = buildList {
-                                        add(SortKey("all", "All tags"))
-                                        tags.forEach { (t, _) -> add(SortKey("t:$t", t)) }
-                                        tagFilter?.takeIf { t -> tags.none { it.first == t } }?.let { add(SortKey("t:$it", it)) }
-                                    },
-                                    selectedKey = tagFilter?.let { "t:$it" } ?: "all",
-                                    onKeyChange = { tagFilter = if (it == "all") null else it.removePrefix("t:") },
+                                    allLabel = "All tags",
+                                    options = tags.map { it.first },
+                                    selected = tagFilters,
+                                    onChange = { tagFilters = it },
                                 )
                             }
                             // Date range as a split dropdown (tablet parity) — the
@@ -440,6 +457,19 @@ fun PhoneHistoryScreen(
                     )
                 }
             }
+            // The shot opened from elsewhere isn't in the list: the filters hide it (X6, #629).
+            val openedListed by androidx.compose.runtime.produceState<Boolean?>(null, filtered, openedShotId, filtered.count) {
+                value = openedShotId?.let { filtered.indexOf(it) != null }
+            }
+            if (openedShotId != null && openedListed == false && !sel.selecting) {
+                coffee.crema.ui.screens.HiddenByFiltersNote(
+                    onClear = {
+                        query = ""; range = "all"; profileFilter = null; beanFilter = null
+                        methodFilter = null; tagFilters = emptyList(); pinnedOnly = false
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = CremaEdge, vertical = 4.dp),
+                )
+            }
             // Day-grouped shot list (headers only under the date sort —
             // rating/name orders interleave days, so groups would repeat).
             // Its scroll position per filter (issue #123) lives in ListMemory,
@@ -455,7 +485,7 @@ fun PhoneHistoryScreen(
                 else coffee.crema.history.DayLayout.rowsOnly(count, lead)
             }
             val listState = coffee.crema.ui.rememberPagedListMemoryState(
-                historyListKey(range, profileFilter, beanFilter, methodFilter, sort, sortDesc, tagFilter),
+                historyListKey(range, profileFilter, beanFilter, methodFilter, sort, sortDesc, tagFilters),
                 count,
             ) { k ->
                 when {

@@ -123,17 +123,18 @@ class HistoryWindowTest {
         bean: String? = null,
         method: String? = null,
         tag: String? = null,
+        tags: List<String> = listOfNotNull(tag),
         pinnedOnly: Boolean = false,
         sort: String = "date",
         desc: Boolean = true,
         now: Long = 0L,
-    ) = HistoryFilters(text, range, profile, bean, method, tag, pinnedOnly, sort, desc, now)
+    ) = HistoryFilters(text, range, profile, bean, method, tags, pinnedOnly, sort, desc, now)
 
     /** What the in-memory path lists for [f] over [shots]. */
     private fun memory(shots: List<ShotMeta>, f: HistoryFilters, live: (String) -> Pair<String, String?>? = { null }, liveTags: (String) -> List<String>? = { null }): List<String> =
         filterAndSortShots(
             shots, f.search, f.range, f.profile, f.sort, f.sortDesc, f.nowMs, f.bean, f.method,
-            coffeeOf = { shotCoffee(it, live)?.key }, pinnedOnly = f.pinnedOnly, tagsAll = listOfNotNull(f.tag), liveTags = liveTags,
+            coffeeOf = { shotCoffee(it, live)?.key }, pinnedOnly = f.pinnedOnly, tagsAll = f.tags, liveTags = liveTags,
         ).map { it.id }
 
     private fun shot(id: String, at: Long, bean: ShotBean? = null, rating: Int? = null, barista: String? = null) = StoredShot(
@@ -229,8 +230,8 @@ class HistoryWindowTest {
         var compared = 0
         for (q in spec.queries) {
             val want = golden[q.name]?.map { shots[it].id } ?: continue
-            val f = filters(q.text, q.range, q.profile, q.bean, q.method, q.tags.singleOrNull(), q.pinnedOnly, q.sort.key, q.sort.dir == "desc", spec.now)
-            if (q.tags.size > 1) continue // one tag at a time on the screens; the core's AND is covered there
+            // Several tags at once since #627, as the screens now send them.
+            val f = filters(q.text, q.range, q.profile, q.bean, q.method, tags = q.tags, pinnedOnly = q.pinnedOnly, sort = q.sort.key, desc = q.sort.dir == "desc", now = spec.now)
             assertEquals(want, window(reads, f).ids(), q.name)
             compared++
         }
@@ -253,6 +254,12 @@ class HistoryWindowTest {
             val f = filters(tag = tag)
             assertEquals(want, window(reads, f).ids(), tag)
             assertEquals(want, memory(shots, f, liveTags = tags), "$tag in memory")
+        }
+        // Several tags (#627): a shot must carry every one, on both paths.
+        for ((all, want) in listOf(listOf("dial-in", "fruity") to listOf("bag"), listOf("dial-in", "milk") to emptyList(), listOf("milk") to listOf("both"))) {
+            val f = filters(tags = all)
+            assertEquals(want, window(reads, f).ids(), "$all")
+            assertEquals(want, memory(shots, f, liveTags = tags), "$all in memory")
         }
         val w = window(reads, filters())
         until("facets") { w.facets != null }

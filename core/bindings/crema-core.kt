@@ -4693,6 +4693,16 @@ data class DoseWeighed (
 	val scale: String? = null
 )
 
+/// [`duplicate_roaster`]'s input over JSON.
+@Serializable
+data class DuplicateRoasterInput (
+	val source: Roaster,
+	/// The live roasters' names (the original's among them).
+	val existingNames: List<String>,
+	val newId: String,
+	val nowMs: Long
+)
+
 /// A row that failed this run and may hold the cursor.
 @Serializable
 data class FailedRow (
@@ -4795,6 +4805,22 @@ data class FieldHit (
 	/// matched / unmatched runs. Ellipses are already folded into the edge
 	/// segments — a shell renders exactly what it is given.
 	val snippet: List<SearchSegment>
+)
+
+/// Which options show as pills and which go in "More…".
+@Serializable
+data class FilterPills (
+	val pills: List<String>,
+	/// The rest, in the given order; empty means no "More…" menu.
+	val more: List<String>
+)
+
+/// [`filter_pills`]'s input: a filter's options in display order (most used
+/// first, as the facets give them) and the one selected, if any.
+@Serializable
+data class FilterPillsInput (
+	val options: List<String>,
+	val selected: String? = null
 )
 
 /// One of Decent's de1app update channels.
@@ -7358,6 +7384,17 @@ data class ProfileSyncOutput (
 	val status: ProfileSyncStatus
 )
 
+/// [`profiles_to_export`]'s input: the library's ids as each shell holds them.
+@Serializable
+data class ProfilesToExportInput (
+	/// Every built-in, in the library's order, hidden ones included.
+	val builtinIds: List<String>,
+	/// The custom profiles, in the store's order.
+	val customIds: List<String>,
+	/// The built-ins the user has hidden.
+	val hiddenIds: List<String>? = null
+)
+
 /// Generated type representing the anonymous struct variant `Partial` of the `RunEnd` Rust enum
 @Serializable
 data class RunEndPartialInner (
@@ -9130,6 +9167,10 @@ enum class ListKind(val string: String) {
 	/// The profile library ([`crate::profile_view::profile_library_view`]).
 	@SerialName("profiles")
 	Profiles("profiles"),
+	/// History's shot log (#641): the six keys of `de1_history::SortKey`,
+	/// in its `ALL` order, so both shells offer the same ones.
+	@SerialName("shots")
+	Shots("shots"),
 }
 
 /// [`list_sort_keys`]'s input.

@@ -139,6 +139,7 @@ pub mod session;
 pub mod setting_copy;
 pub mod settings_import;
 pub mod settings_import_plan;
+pub mod settings_registry;
 pub mod shot;
 pub mod shot_capture;
 pub mod shot_dose;
@@ -215,12 +216,13 @@ pub use bag_grind::{
 pub use bag_prompt::{BagPromptInput, PROMPT_ARM_MS, bag_prompt_shows, bag_prompt_shows_json};
 pub use bean::{
     BREWS_REMAINING_WINDOW, BagStock, Bean, BeanMix, BeanOrigin, BeanRoastType,
-    DEFAULT_DOSE_PER_BREW_G, LOW_STOCK_BREWS, RoastBand, RoastFreshness, Roaster, ShotBean,
-    bag_stock, bag_stock_json, bean_tombstone, bean_tombstone_json, brews_remaining_estimate,
-    credit_shot_debit, days_off_roast, debit_remaining, debit_taken, duplicate_bean,
-    duplicate_bean_json, resettle_remaining, resettled_bag_debit, roast_band, roast_band5,
-    roast_freshness, roaster_tombstone, roaster_tombstone_json, set_bean_frozen,
-    set_bean_frozen_json, shot_bean_snapshot_json,
+    DEFAULT_DOSE_PER_BREW_G, DuplicateRoasterInput, LOW_STOCK_BREWS, RoastBand, RoastFreshness,
+    Roaster, ShotBean, bag_stock, bag_stock_json, bean_tombstone, bean_tombstone_json,
+    brews_remaining_estimate, credit_shot_debit, days_off_roast, debit_remaining, debit_taken,
+    duplicate_bean, duplicate_bean_json, duplicate_roaster, duplicate_roaster_json,
+    resettle_remaining, resettled_bag_debit, roast_band, roast_band5, roast_freshness,
+    roaster_tombstone, roaster_tombstone_json, set_bean_frozen, set_bean_frozen_json,
+    shot_bean_snapshot_json,
 };
 pub use bean_coerce::{
     coerce_bean, coerce_bean_json, coerce_grinder, coerce_grinder_json, coerce_roaster,
@@ -425,9 +427,10 @@ pub use library_edit::{
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
 };
 pub use library_view::{
-    BeanListQuery, BeanSort, ListKind, RoasterListQuery, RoasterListRow, RoasterListView,
-    RoasterSort, ScoredId, SortKeyList, SortKeyOption, SortKeysInput, bean_list_view,
-    bean_list_view_json, list_sort_keys, list_sort_keys_json, roaster_list_view,
+    BeanListQuery, BeanSort, FILTER_PILL_CAP, FilterPills, FilterPillsInput, ListKind,
+    RoasterListQuery, RoasterListRow, RoasterListView, RoasterSort, ScoredId, SortKeyList,
+    SortKeyOption, SortKeysInput, bean_list_view, bean_list_view_json, filter_pills,
+    filter_pills_json, list_sort_keys, list_sort_keys_json, roaster_list_view,
     roaster_list_view_json,
 };
 pub use load_verdict::{
@@ -450,8 +453,9 @@ pub use profile::{
 };
 pub use profile_file::{
     MAX_PROFILES_PER_FILE, MAX_REPORTED_ERRORS, ProfileFileError, ProfileFileImport,
-    export_profile_file, export_profile_file_json, import_profile_file, import_profile_file_into,
-    import_profile_file_json,
+    ProfilesToExportInput, export_profile_file, export_profile_file_json, import_profile_file,
+    import_profile_file_into, import_profile_file_json, profiles_to_export,
+    profiles_to_export_json,
 };
 pub use profile_fingerprint::profile_fingerprint;
 pub use profile_import::{
