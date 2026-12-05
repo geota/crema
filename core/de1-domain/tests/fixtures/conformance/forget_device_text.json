@@ -1,0 +1,33 @@
+{
+  "fn": "forget_device_text",
+  "cases": [
+    {
+      "name": "the DE1",
+      "input": {
+        "kind": "de1"
+      },
+      "expected": {
+        "title": "Forget this DE1?",
+        "body": "Crema disconnects it and stops reconnecting it. To use it again, connect it from the device list.",
+        "confirmLabel": "Forget DE1",
+        "level": {
+          "type": "ask"
+        }
+      }
+    },
+    {
+      "name": "the scale",
+      "input": {
+        "kind": "scale"
+      },
+      "expected": {
+        "title": "Forget this scale?",
+        "body": "Crema disconnects it and stops reconnecting it. To use it again, connect it from the device list.",
+        "confirmLabel": "Forget scale",
+        "level": {
+          "type": "ask"
+        }
+      }
+    }
+  ]
+}

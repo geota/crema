@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import coffee.crema.ui.components.CremaMessageHost
+import coffee.crema.ui.components.forgetDeviceText
 import coffee.crema.ui.components.ScaleButtonPillHost
 import coffee.crema.ui.components.LocalMessageAnchors
 import coffee.crema.ui.components.MessageAnchors
@@ -491,6 +492,18 @@ class MainActivity : ComponentActivity() {
                         danger = true,
                         onConfirm = { viewModel.answerDisconnect(true) },
                         onDismiss = { viewModel.answerDisconnect(false) },
+                    )
+                }
+                // Forget asks first (#618), in the core's words, as web does.
+                ui.forgetConfirm?.let { kind ->
+                    val text = remember(kind) { forgetDeviceText(kind) }
+                    CremaConfirmDialog(
+                        title = text.title,
+                        body = text.body,
+                        confirmLabel = text.confirmLabel,
+                        level = text.level,
+                        onConfirm = { viewModel.answerForget(true) },
+                        onDismiss = { viewModel.answerForget(false) },
                     )
                 }
                 // Re-usable debug-panel slot (Phase-0 readout) — hosted at the

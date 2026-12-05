@@ -326,6 +326,7 @@ fun BrewScreen(
                     val status = if (running || mode != null) null else brewStatusOf(
                         ui.machineError, ui.shotStartError, ui.maintenanceReadout, ui.maintenanceDismissed,
                         flowCalibration = coffee.crema.ui.components.flowCalStatusDetail(flowCalUi.view),
+                        shotStartConnect = ui.shotStartConnect,
                     )
                     LiveReadouts(vm.live) { live ->
                         TimerCard(
@@ -438,6 +439,7 @@ fun BrewScreen(
                                 }
                             },
                             onOpenFlowCalibration = { flowCalUi.view?.activeProfileId?.let(vm.flowCal::open) },
+                            onConnectScale = { vm.dismissShotStartError(); onConnect("scale") },
                         )
                     } else if (!running && ui.lastShot != null) {
                         LastShotCard(

@@ -41,7 +41,8 @@
 	import { getMachineReadout, type CremaApp, type UiSnapshot } from '#lib/state/index.js';
 	import { bleStateLabel, type De1State } from '#lib/ble/index.js';
 	import { hasRememberedDevice } from '#lib/ble/launch-reconnect.js';
-	import { MachineState, MmrRegister, StartPolicy } from '#lib/core/crema-core.js';
+	import { ForgetKind, MachineState, MmrRegister, StartPolicy } from '#lib/core/crema-core.js';
+	import { forgetDeviceText } from '#lib/ble/device-copy.js';
 	import { machineModelName, hasCupWarmer } from '#lib/wasm/de1_wasm.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { idleSleepChoices, idleSleepLabel } from '#lib/state/idle-sleep.js';
@@ -145,13 +146,16 @@
 		return hasRememberedDevice('scale');
 	});
 
-	/** Forget a device: disconnect, stop reconnecting it, revoke the permission. */
+	/**
+	 * Forget a device: disconnect, stop reconnecting it, revoke the permission.
+	 * The words are the core's (#618), as Android's; web adds its own step.
+	 */
 	async function forget(kind: 'de1' | 'scale'): Promise<void> {
-		const what = kind === 'de1' ? 'DE1' : 'scale';
+		const text = forgetDeviceText(kind === 'de1' ? ForgetKind.De1 : ForgetKind.Scale);
 		const ok = await confirmDialog({
-			title: `Forget this ${what}?`,
-			message: `Crema disconnects it, stops reconnecting it at launch, and removes this site's Bluetooth permission for it where the browser allows. To use it again, pick it in the Bluetooth chooser.`,
-			confirmLabel: `Forget ${what}`
+			title: text.title,
+			message: `${text.body} Where the browser allows, this site's Bluetooth permission for it is removed too.`,
+			confirmLabel: text.confirmLabel
 		});
 		if (!ok) return;
 		await (kind === 'de1' ? app?.forgetDe1() : app?.forgetScale());

@@ -268,6 +268,7 @@ fun PhoneBrewScreen(
                 val status = if (mode != null) null else brewStatusOf(
                     ui.machineError, ui.shotStartError, ui.maintenanceReadout, ui.maintenanceDismissed,
                     flowCalibration = coffee.crema.ui.components.flowCalStatusDetail(flowCalUi.view),
+                    shotStartConnect = ui.shotStartConnect,
                 )
                 RestingBody(
                     ui = ui,
@@ -275,6 +276,7 @@ fun PhoneBrewScreen(
                     status = status,
                     onOpenMaintenance = { onNav("settings") },
                     onOpenFlowCalibration = { flowCalUi.view?.activeProfileId?.let(vm.flowCal::open) },
+                    onConnectScale = { vm.dismissShotStartError(); onConnect("scale") },
                     onRequestReady = vm::requestReadyNotification,
                     onDismissStatus = {
                         when (status) {
@@ -1219,6 +1221,7 @@ private fun RestingBody(
     onOpenMaintenance: () -> Unit = {},
     onDismissStatus: () -> Unit = {},
     onOpenFlowCalibration: () -> Unit = {},
+    onConnectScale: () -> Unit = {},
     /** A remote's "Tell me when ready" (#671). */
     onRequestReady: () -> Unit = {},
 ) {
@@ -1505,7 +1508,7 @@ private fun RestingBody(
             }
         }
         status?.let {
-            BrewStatusCard(it, onOpenMaintenance = onOpenMaintenance, onDismiss = onDismissStatus, onOpenFlowCalibration = onOpenFlowCalibration)
+            BrewStatusCard(it, onOpenMaintenance = onOpenMaintenance, onDismiss = onDismissStatus, onOpenFlowCalibration = onOpenFlowCalibration, onConnectScale = onConnectScale)
         }
     }
 }
