@@ -152,13 +152,13 @@ class RemoteCupRelayTest {
         val vm = fixture.start()
         fixture.push()
         vm.setCupValue(CupField.Dose, 20.5)
-        assertEquals(listOf("quickAdjustBrew" to "20.5,,,"), brewSends(1))
+        assertEquals(listOf("adjustCup" to """{"dose":20.5}"""), brewSends(1))
         VmHarness.idleUntil("the edit settled") { VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty() }
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
         assertEquals(20.5, vm.ui.value.effectiveBrew().dose, 0.001, "not the hub's old 20 g")
         vm.setCupValue(CupField.Dose, vm.ui.value.effectiveBrew().dose + 0.5)
-        assertEquals(listOf("quickAdjustBrew" to "20.5,,,", "quickAdjustBrew" to "21.0,,,"), brewSends(2))
+        assertEquals(listOf("adjustCup" to """{"dose":20.5}""", "adjustCup" to """{"dose":21.0}"""), brewSends(2))
     }
 }
 
