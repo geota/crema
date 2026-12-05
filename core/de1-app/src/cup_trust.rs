@@ -210,10 +210,17 @@ impl CremaCore {
 impl CremaCore {
     /// A flowing espresso, or hot water, before its gate (#753 step 2): its
     /// zero known or not, or refused only for a tare not seen landing. Not
-    /// while the shot-start tare's wait is open: a gap inside it that ends on
-    /// the landing is the scale taring (some pause their notifications).
+    /// while a tare's wait is open: a gap inside it that ends on the landing
+    /// is the scale taring (some pause their notifications). Only for as long
+    /// as the wait can last, its timeout and the fallback's window: the wait
+    /// ends only on a reading, and a stall that keeps it open would hide what
+    /// was set down meanwhile, which the stall's return could then land as a
+    /// tare (review-750, #802).
     pub(crate) fn before_gate_flowing(&self) -> bool {
-        if self.tare_gate.is_some() {
+        if self
+            .tare_gate
+            .is_some_and(|sent| self.clock.saturating_sub(sent) < 2 * crate::TARE_SETTLE_TIMEOUT)
+        {
             return false;
         }
         let Some(session) = self.session else {

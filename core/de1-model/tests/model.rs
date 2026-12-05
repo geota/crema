@@ -1369,12 +1369,14 @@ const KNOWN_FAILURES: &[Known] = &[
     // (#753 step 2), and with no water leg (no ledger to bound the water, or
     // no estimate to count it) the backstop ends it (X29's cost). Excused
     // only where a qualifying ledger clears it, or there's no estimate;
-    // first, so the shapes below count only the rest.
+    // first, so the shapes below count only the rest. 38 since a stall that
+    // outlasts a tare's wait is blind too (#802): one more sample case ends
+    // on the backstop.
     Known {
         invariant: Invariant::I13Late,
         shape: "* @ any",
         cause: Cause::NoWaterLeg,
-        ceiling: 37,
+        ceiling: 38,
     },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
