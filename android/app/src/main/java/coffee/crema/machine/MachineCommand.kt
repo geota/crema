@@ -104,6 +104,10 @@ sealed interface MachineCommand {
 
     data object TareScale : Control
 
+    /** Tare the dose scale (#667): the core's `tare_dose_scale`, from this
+     *  device or relayed from a remote, the same writes either way. */
+    data object TareDoseScale : Control
+
     /** Select the active profile. A primary refuses an id its library lacks. */
     data class SetActiveProfile(val id: String) : Config
 

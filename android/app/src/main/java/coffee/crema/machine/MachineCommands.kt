@@ -62,6 +62,9 @@ interface MachineActions {
 
     fun applyTareScale()
 
+    /** Tare the dose scale: the core's `tare_dose_scale` (#667). */
+    fun applyTareDoseScale()
+
     /** A new hot-water dose on the device holding the machine: store it,
      *  push it to the core, show it to remotes. */
     fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose)
@@ -129,6 +132,7 @@ class LocalMachine(
         is MachineCommand.StateRequest -> accepted { actions.applyMachineState(cmd.request) }
         MachineCommand.CancelMaintenance -> accepted { actions.applyCancelMaintenance() }
         MachineCommand.TareScale -> accepted { actions.applyTareScale() }
+        MachineCommand.TareDoseScale -> accepted { actions.applyTareDoseScale() }
         is MachineCommand.QuickSave -> if (origin != null && !actions.configReady()) {
             CommandOutcome.Refused("${hostName()} is starting up")
         } else {
@@ -178,7 +182,7 @@ class LocalMachine(
             }
         }
         MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.CancelMaintenance,
-        MachineCommand.TareScale, is MachineCommand.QuickSave, is MachineCommand.SetStopOnWeight,
+        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetStopOnWeight,
         is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
         is MachineCommand.ResetCup -> null
     }

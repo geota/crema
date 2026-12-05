@@ -309,6 +309,10 @@ data class MainUiState(
      *  `cup` (#663), with its unanswered edits laid over them. Always null on
      *  the device holding the machine: its cup is the core's ([resolvedCup]). */
     val brewParams: coffee.crema.core.CupChanges? = null,
+    /** The dose follow Brew's dose card shows (#667): this device's core's on
+     *  the device holding the machine; the hub's, from its snapshot, on a
+     *  remote (which never runs dose follow itself). Null = none yet. */
+    val doseFollow: coffee.crema.core.DoseFollowView? = null,
     /** The next cup as the core resolves it (#659, #662): dose, yield, brew
      *  temperature and pre-infusion, each with its source. What Brew, Quick
      *  Controls and the Scale target show; null until the first read. */

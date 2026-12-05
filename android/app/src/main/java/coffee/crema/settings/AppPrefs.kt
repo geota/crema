@@ -781,6 +781,13 @@ data class ConfigSnapshot(
      *  shows it, never connects it. Absent when the hub has no grinder
      *  connected or linked, and from a hub before G3b. */
     val grinder: GrinderSnapshot? = null,
+    /** The hub core's dose follow (#667): what Brew's dose card shows, from
+     *  its dose scale. A remote shows it and never runs dose follow itself.
+     *  Null from a hub without one. Also sent on its own in a
+     *  `DoseFollowUpdate`. */
+    val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    /** The hub's dose scale (#667): its link and name; null = none. */
+    val doseScale: DoseScaleSnapshot? = null,
 )
 
 /**
@@ -825,6 +832,27 @@ data class GrinderSnapshot(
 data class GrinderUpdate(
     val rev: Long,
     val grinder: GrinderSnapshot? = null,
+)
+
+/** The hub's dose scale in a snapshot (#667): whether it is connected now,
+ *  and its model. */
+@Serializable
+data class DoseScaleSnapshot(
+    val connected: Boolean = false,
+    val name: String? = null,
+)
+
+/**
+ * The hub's dose follow on its own, in a `Frame.DoseFollow` (#667): a live
+ * dose weight without the rest of the snapshot. [rev] comes from the same
+ * counter as [ConfigSnapshot.rev], so a remote keeps whichever of the two
+ * carried the newer view.
+ */
+@Serializable
+data class DoseFollowUpdate(
+    val rev: Long,
+    val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    val doseScale: DoseScaleSnapshot? = null,
 )
 
 /** Decode `prefs.json`'s text: the nested shape, or a pre-unification FLAT

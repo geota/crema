@@ -212,6 +212,15 @@ class RelayHub(
         for (c in clients) if (c.approved) deliver(c, frame)
     }
 
+    /** Push [json], the hub's dose follow on its own (a `DoseFollowUpdate`),
+     *  to every admitted secondary: a live dose weight without the rest of
+     *  the snapshot (#667). */
+    fun pushDoseFollow(json: String) {
+        if (json.isEmpty()) return
+        val frame = Frame.DoseFollow(json)
+        for (c in clients) if (c.approved) deliver(c, frame)
+    }
+
     /** Push the primary's current device roster to every connected secondary —
      *  called when a device connects/disconnects (issue 04). The [Frame.Welcome]
      *  roster only covers the set present at attach, so a mirror that joined

@@ -59,6 +59,9 @@ class FrameGoldenTest {
         "config" to Frame.Config("""{"activeProfileId":"p-1","stopOnWeight":true}"""),
         // grinder-ble §6.2: the hub's grinder block on its own, between snapshots.
         "grinder" to Frame.Grinder("""{"rev":8,"grinder":{"connected":true,"setting":"480"}}"""),
+        "doseFollow" to Frame.DoseFollow(
+            """{"rev":9,"doseFollow":{"status":"Captured","doseG":18.2,"liveG":18.2,"scaleName":"Lunar","capturedAtMs":1796000000000,"aboveRange":false},"doseScale":{"connected":true,"name":"Lunar"}}""",
+        ),
         "event" to Frame.Event("Sam's phone started a shot"),
     )
 

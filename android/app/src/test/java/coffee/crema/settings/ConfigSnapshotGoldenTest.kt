@@ -57,6 +57,12 @@ class ConfigSnapshotGoldenTest {
             grindRpm = 700, feedRpm = 40, grinderId = "grinder:motto-80", grinderName = "Motto 80",
             lastGrindMs = 9800, lastGrindSetting = "480",
         ),
+        // #667: the hub core's dose follow and its dose scale.
+        doseFollow = coffee.crema.core.DoseFollowView(
+            status = coffee.crema.core.DoseFollowStatus.Captured, doseG = 18.2f, liveG = 18.2f,
+            scaleName = "Lunar", capturedAtMs = 1_796_000_000_000L, aboveRange = false,
+        ),
+        doseScale = DoseScaleSnapshot(connected = true, name = "Lunar"),
     )
 
     /** #671: a remote shows the hub's time to ready from the snapshot (its own
@@ -196,4 +202,20 @@ class ConfigSnapshotGoldenTest {
         // The rev is required, as a snapshot's is: without one it is dropped.
         assertFailsWith<SerializationException> { coreJson.decodeFromString(GrinderUpdate.serializer(), """{"grinder":null}""") }
     }
+
+    /** #667: the dose follow on its own, in a `Frame.DoseFollow` between
+     *  snapshots: the snapshot's view and dose scale, and a rev. */
+    @Test
+    fun `the dose follow update is the snapshot's view and a rev`() {
+        val update = DoseFollowUpdate(rev = 9, doseFollow = snapshot.doseFollow, doseScale = snapshot.doseScale)
+        Golden.check("config-snapshot/dose-follow-update.json", coreJson.encodeToString(DoseFollowUpdate.serializer(), update))
+        val fixture = coreJson.parseToJsonElement(Golden.require("config-snapshot/dose-follow-update.json")).jsonObject
+        kotlin.test.assertEquals(setOf("rev", "doseFollow", "doseScale"), fixture.keys)
+        val schema = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        kotlin.test.assertEquals(schema["doseFollow"], fixture["doseFollow"], "the snapshot's view, byte for byte")
+        kotlin.test.assertEquals(update, coreJson.decodeFromString(DoseFollowUpdate.serializer(), fixture.toString()))
+        // The rev is required, as a snapshot's is.
+        assertFailsWith<SerializationException> { coreJson.decodeFromString(DoseFollowUpdate.serializer(), """{"doseFollow":null}""") }
+    }
 }
+

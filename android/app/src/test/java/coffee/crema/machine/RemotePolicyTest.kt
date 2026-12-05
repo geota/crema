@@ -15,6 +15,7 @@ class RemotePolicyTest {
         MachineCommand.StartShot, MachineCommand.Stop, MachineCommand.Wake, MachineCommand.Sleep,
         MachineCommand.StartSteam, MachineCommand.StartHotWater, MachineCommand.StartFlush, MachineCommand.StartSteamRinse,
         MachineCommand.StartDescale, MachineCommand.StartClean, MachineCommand.CancelMaintenance, MachineCommand.TareScale,
+        MachineCommand.TareDoseScale,
         MachineCommand.SetActiveProfile("p"), MachineCommand.SetActiveBean("b"), MachineCommand.SetStopOnWeight(true),
         MachineCommand.SetAutoTare(true), MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 93f)), MachineCommand.ResetCup(),
         MachineCommand.SetActiveGrinder("g", "G"), MachineCommand.QuickSave(null, asNew = false), MachineCommand.SetGrind("14"),

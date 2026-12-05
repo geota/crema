@@ -108,6 +108,7 @@ object MachineCommandCodec {
         MachineCommand.StartClean -> RelayCommand.StartClean
         MachineCommand.CancelMaintenance -> RelayCommand.CancelMaintenance
         MachineCommand.TareScale -> RelayCommand.TareScale
+        MachineCommand.TareDoseScale -> RelayCommand.TareDoseScale
         is MachineCommand.SetActiveProfile -> RelayCommand.SetActiveProfile(id.wellFormed())
         is MachineCommand.SetActiveBean -> RelayCommand.SetActiveBean(id?.wellFormed())
         is MachineCommand.SetActiveGrinder -> RelayCommand.SetActiveGrinder(id?.wellFormed(), name?.wellFormed())
@@ -133,6 +134,7 @@ object MachineCommandCodec {
         RelayCommand.StartClean -> MachineCommand.StartClean
         RelayCommand.CancelMaintenance -> MachineCommand.CancelMaintenance
         RelayCommand.TareScale -> MachineCommand.TareScale
+        RelayCommand.TareDoseScale -> MachineCommand.TareDoseScale
         is RelayCommand.SetActiveProfile -> MachineCommand.SetActiveProfile(id)
         is RelayCommand.SetActiveBean -> MachineCommand.SetActiveBean(id)
         is RelayCommand.SetActiveGrinder -> MachineCommand.SetActiveGrinder(id, name)

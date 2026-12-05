@@ -169,6 +169,7 @@ class RelayCommandCoreParityTest {
             is MachineCommand.StateRequest -> MachineCommandCodec.Wire(MACHINE_STATE, cmd.request.name)
             MachineCommand.CancelMaintenance -> MachineCommandCodec.Wire(CANCEL_MAINTENANCE, "")
             MachineCommand.TareScale -> MachineCommandCodec.Wire(TARE_SCALE, "")
+            MachineCommand.TareDoseScale -> MachineCommandCodec.Wire(TARE_DOSE_SCALE, "")
             is MachineCommand.SetActiveProfile -> MachineCommandCodec.Wire(SET_ACTIVE_PROFILE, cmd.id)
             is MachineCommand.SetActiveBean -> MachineCommandCodec.Wire(SET_ACTIVE_BEAN, cmd.id.orEmpty())
             is MachineCommand.SetActiveGrinder ->
@@ -195,7 +196,7 @@ class RelayCommandCoreParityTest {
         }
 
         val METHODS: Set<String> = setOf(
-            START_SHOT, MACHINE_STATE, CANCEL_MAINTENANCE, TARE_SCALE, SET_ACTIVE_PROFILE,
+            START_SHOT, MACHINE_STATE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, SET_ACTIVE_PROFILE,
             SET_ACTIVE_BEAN, SET_STOP_ON_WEIGHT, SET_AUTO_TARE, ADJUST_CUP, RESET_CUP,
             SET_ACTIVE_GRINDER, QUICK_SAVE, SET_QC_GRIND,
         )
@@ -273,6 +274,7 @@ class RelayCommandCoreParityTest {
             START_SHOT -> MachineCommand.StartShot.takeIf { args.isEmpty() }
             CANCEL_MAINTENANCE -> MachineCommand.CancelMaintenance.takeIf { args.isEmpty() }
             TARE_SCALE -> MachineCommand.TareScale.takeIf { args.isEmpty() }
+            TARE_DOSE_SCALE -> MachineCommand.TareDoseScale.takeIf { args.isEmpty() }
             RESET_CUP -> if (args.isEmpty()) {
                 MachineCommand.ResetCup()
             } else {
@@ -346,6 +348,7 @@ class RelayCommandCoreParityTest {
         private const val MACHINE_STATE = "machineState"
         private const val CANCEL_MAINTENANCE = "cancelMaintenance"
         private const val TARE_SCALE = "tareScale"
+        private const val TARE_DOSE_SCALE = "tareDoseScale"
         private const val SET_ACTIVE_PROFILE = "setActiveProfile"
         private const val SET_ACTIVE_BEAN = "setActiveBean"
         private const val SET_STOP_ON_WEIGHT = "setStopOnWeight"

@@ -350,6 +350,9 @@ val SNAPSHOT_META: Set<String> = setOf(
     "timeToReady",
     // The hub's connected grinder (grinder-ble §6.2): a readout, never adopted.
     "grinder",
+    // The hub's dose follow and dose scale (#667): readouts of its core's
+    // capture, never adopted.
+    "doseFollow", "doseScale",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

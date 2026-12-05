@@ -54,6 +54,7 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
         mirroredBeanSummary = m.beanSummary,
         mirroredBagEmpty = cfg.activeBagEmpty,
         brewParams = brew,
+        doseFollow = m.doseFollow,
         activeBeanId = cfg.activeBeanId,
         mirroredBag = mirroredBagOf(cfg),
         activeGrinderId = cfg.activeGrinderId,
