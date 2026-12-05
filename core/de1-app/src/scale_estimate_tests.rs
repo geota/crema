@@ -136,6 +136,11 @@ fn the_weight_row_reads_estimating_while_the_scale_is_lost() {
     let mut core = espresso(36.0);
     let mut pour = Pour::from(100, 10.0);
     assert_eq!(run(&mut core, &mut pour, 12_000, lost_at(15.0)), None);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
+    assert!(
+        !core.espresso_weight_blind(),
+        "lost with weight is the estimate's, not blind"
+    );
     let json: serde_json::Value =
         serde_json::from_str(&core.stop_targets_projection_json()).expect("json");
     assert_eq!(
@@ -578,6 +583,10 @@ fn a_load_set_down_before_the_gate_leaves_the_shot_blind() {
     });
     ends_late(stop);
     assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+    assert!(
+        core.espresso_weight_blind(),
+        "the model's view reads it blind"
+    );
 }
 
 /// §3.5, before the gate: a hand still moving after 2 s refuses the scale
