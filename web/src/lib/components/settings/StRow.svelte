@@ -5,8 +5,9 @@
 	 * snippets so callers compose any of the `St*` controls. Ported from the
 	 * design's `StRow` (`settings-page.jsx`).
 	 *
-	 * Pass `notImplemented` to mark the row as a documented placeholder —
-	 * shows a "Soon" pill next to the title and dims the
+	 * Pass `soon` (the settings registry's key for the row, #663) to mark it
+	 * as a documented placeholder — shows a "Soon" pill next to the title and
+	 * dims the
 	 * control. The row stays discoverable (so the user can see what's
 	 * coming) but honest about what doesn't work yet.
 	 */
@@ -18,15 +19,16 @@
 		sub,
 		control,
 		hint,
-		notImplemented = false,
+		soon,
 		needsConnection = false
 	}: {
 		title: string;
 		sub?: string;
 		control: Snippet;
 		hint?: Snippet;
-		/** When true, show a "Soon" pill and dim the control. */
-		notImplemented?: boolean;
+		/** The registry key of a placeholder: show a "Soon" pill and dim the
+		 *  control. The registry test checks the key is a web placeholder. */
+		soon?: string;
 		/** When true, show a "Connect a DE1" pill — the row's controls need a live device. */
 		needsConnection?: boolean;
 	} = $props();
@@ -34,6 +36,7 @@
 	// Controls in the row (StSegment) take their group name from the title.
 	const titleId = $props.id();
 	setStRowContext({ titleId });
+	const notImplemented = $derived(soon !== undefined);
 </script>
 
 <div class="st-row" class:st-row-not-impl={notImplemented}>

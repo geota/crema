@@ -4390,6 +4390,15 @@ export interface DoseWeighed {
 	scale?: string;
 }
 
+/** [`duplicate_roaster`]'s input over JSON. */
+export interface DuplicateRoasterInput {
+	source: Roaster;
+	/** The live roasters' names (the original's among them). */
+	existingNames: string[];
+	newId: string;
+	nowMs: number;
+}
+
 /** A row that failed this run and may hold the cursor. */
 export interface FailedRow {
 	id: string;
@@ -6877,6 +6886,16 @@ export interface ProfileSyncOutput {
 	output: CoreOutput;
 	/** The sync's status after the call. */
 	status: ProfileSyncStatus;
+}
+
+/** [`profiles_to_export`]'s input: the library's ids as each shell holds them. */
+export interface ProfilesToExportInput {
+	/** Every built-in, in the library's order, hidden ones included. */
+	builtinIds: string[];
+	/** The custom profiles, in the store's order. */
+	customIds: string[];
+	/** The built-ins the user has hidden. */
+	hiddenIds?: string[];
 }
 
 /** Why a walk stopped early. */

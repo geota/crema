@@ -76,7 +76,7 @@
 			/>
 		{/snippet}
 	</StRow>
-	<StRow title="Density" sub="Card padding and stepper sizes." notImplemented>
+	<StRow title="Density" sub="Card padding and stepper sizes." soon="DENSITY">
 		{#snippet control()}
 			<StSegment
 				value={prefs.density}

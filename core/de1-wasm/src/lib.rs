@@ -2636,6 +2636,24 @@ pub fn list_sort_keys_json(input_json: &str) -> Result<String, String> {
     de1_domain::list_sort_keys_json(input_json)
 }
 
+/// Which profiles "Export all profiles" writes, in order (#634): a
+/// `ProfilesToExportInput` in, the ids out. See `de1_domain::profiles_to_export`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = profilesToExportJson)]
+pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
+    de1_domain::profiles_to_export_json(input_json)
+}
+/// "Duplicate roaster" (#635): a `DuplicateRoasterInput` in, the copy's
+/// `Roaster` out. See `de1_domain::duplicate_roaster`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = duplicateRoasterJson)]
+pub fn duplicate_roaster_json(input_json: &str) -> Result<String, String> {
+    de1_domain::duplicate_roaster_json(input_json)
+}
 /// A filter row's pills and its "More…" menu (X10, #643): a
 /// `FilterPillsInput` in, a `FilterPills` out. See `de1_domain::filter_pills`.
 ///
@@ -3922,6 +3940,13 @@ pub fn brew_defaults_bounds_json() -> String {
 #[wasm_bindgen(js_name = profileEditorBoundsJson)]
 pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
+}
+
+/// The settings registry (`SettingSpec` rows as JSON), for the web's
+/// registry test (#663).
+#[wasm_bindgen(js_name = settingsRegistryJson)]
+pub fn settings_registry_json() -> String {
+    de1_domain::settings_registry::settings_registry_json()
 }
 
 /// The Crema core, exposed to the web shell.

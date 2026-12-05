@@ -15,6 +15,7 @@ import { getProfileStore, importProfileFiles } from '#lib/profiles/index.js';
 import { bagsPreferring, profileDeleteMessage } from '#lib/profiles/delete-confirm.js';
 import { blankBean, getBeanStore } from '#lib/bean/index.js';
 import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import ProfilesPage from './+page.svelte';
 
 const FIXTURES = path.resolve(process.cwd(), '../core/de1-domain/tests/fixtures/profiles');
@@ -89,5 +90,44 @@ describe('the profile delete confirm (REVIEW-FINAL-2 N3)', () => {
 		expect(profileDeleteMessage('Lever', 1)).toBe(
 			'Delete "Lever"? 1 bean prefers this profile; its preference will be cleared. This cannot be undone.'
 		);
+	});
+});
+
+describe('hiding a built-in (#632)', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	beforeEach(async () => {
+		await initTestWasm();
+		localStorage.clear();
+		await getProfileStore().ensureLoaded();
+	});
+
+	afterEach(() => {
+		const open = getActiveDialog();
+		if (open) dismissConfirm(open.options);
+		for (const t of getToasts()) dismissToast(t.id);
+		if (component) unmount(component);
+		component = null;
+		document.body.innerHTML = '';
+	});
+
+	it('hides at once with no confirm, and Undo brings it back', async () => {
+		const store = getProfileStore();
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		component = mount(WithAppContext, { target, props: { app: null, component: ProfilesPage } });
+		flushSync();
+		await tick();
+		const button = target.querySelector<HTMLButtonElement>('button[title^="Hide from library"]');
+		expect(button, 'a built-in card\'s hide button').not.toBeNull();
+		const before = store.hiddenBuiltinCount;
+		button!.click();
+		await tick();
+		expect(getActiveDialog(), 'no confirm').toBeFalsy();
+		expect(store.hiddenBuiltinCount).toBe(before + 1);
+		const undo = getToasts().find((t) => t.message.startsWith('Hid "'));
+		expect(undo, 'the Undo toast').toBeDefined();
+		undo!.action!.run();
+		expect(store.hiddenBuiltinCount).toBe(before);
 	});
 });

@@ -1,0 +1,73 @@
+{
+  "fn": "profiles_to_export",
+  "cases": [
+    {
+      "name": "built-ins in library order, hidden ones left out, then customs",
+      "input": {
+        "builtinIds": [
+          "b1",
+          "b2",
+          "b3"
+        ],
+        "customIds": [
+          "c1",
+          "c2"
+        ],
+        "hiddenIds": [
+          "b2"
+        ]
+      },
+      "expected": [
+        "b1",
+        "b3",
+        "c1",
+        "c2"
+      ]
+    },
+    {
+      "name": "each id once; an unknown hidden id changes nothing",
+      "input": {
+        "builtinIds": [
+          "b1",
+          "b1"
+        ],
+        "customIds": [
+          "c1",
+          "b1"
+        ],
+        "hiddenIds": [
+          "gone"
+        ]
+      },
+      "expected": [
+        "b1",
+        "c1"
+      ]
+    },
+    {
+      "name": "every built-in hidden: the customs only",
+      "input": {
+        "builtinIds": [
+          "b1"
+        ],
+        "customIds": [
+          "c1"
+        ],
+        "hiddenIds": [
+          "b1"
+        ]
+      },
+      "expected": [
+        "c1"
+      ]
+    },
+    {
+      "name": "an empty library",
+      "input": {
+        "builtinIds": [],
+        "customIds": []
+      },
+      "expected": []
+    }
+  ]
+}

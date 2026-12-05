@@ -13,6 +13,7 @@ import coffee.crema.beans.mergeBeanImport
 import coffee.crema.beans.newBean
 import coffee.crema.beans.newRoaster
 import coffee.crema.core.BackupCounts
+import coffee.crema.core.profilesToExportJson as coreProfilesToExport
 import java.io.File
 import coffee.crema.drive.BackupZip
 import coffee.crema.core.Bean
@@ -127,6 +128,7 @@ import kotlinx.coroutines.launch
 import coffee.crema.history.deleting
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -1440,8 +1442,10 @@ class LibraryController(
     }
 
     /** Archive (hide) a built-in profile — built-ins can't be deleted, so this
-     *  hides it from the active grid. Restored from the "Hidden" filter. Persisted. */
+     *  hides it from the active grid. Restored from the "Hidden" filter, or at
+     *  once from the message's Undo (#632: hiding loses nothing, so no confirm). Persisted. */
     fun archiveBuiltinProfile(id: String) {
+        val name = builtinProfiles.firstOrNull { it.id == id }?.name
         hiddenIds = hiddenIds + id
         // Hiding the active profile clears the selection (F5), as a delete does.
         val wasActive = uiState().activeProfileId == id
@@ -1450,6 +1454,25 @@ class LibraryController(
         if (wasActive) clearedActive()
         val snapshot = hiddenIds
         scope.launch { hiddenProfileStore.save(snapshot) }
+        val seq = ++hideUndoSeq
+        hideUndo = seq to id
+        updateUi { it.copy(profileHideUndo = UndoNotice(if (name != null) "Hid \"$name\"" else "Profile hidden", seq)) }
+    }
+
+    private var hideUndoSeq = 0L
+    private var hideUndo: Pair<Long, String>? = null
+
+    /** Undo the hide [seq]: the profile comes back to the library. */
+    fun undoHideProfile(seq: Long) {
+        val (s, id) = hideUndo?.takeIf { it.first == seq } ?: return
+        consumeHideUndo(s)
+        if (id in hiddenIds) unarchiveBuiltinProfile(id)
+    }
+
+    /** The hide [seq]'s message went without Undo. */
+    fun consumeHideUndo(seq: Long) {
+        if (hideUndo?.first == seq) hideUndo = null
+        updateUi { st -> if (st.profileHideUndo?.seq == seq) st.copy(profileHideUndo = null) else st }
     }
 
     /** Restore a hidden built-in profile back to the active grid. Persisted. */
@@ -1462,14 +1485,13 @@ class LibraryController(
 
     // ── Export / share + history actions ────────────────────────────────────
 
-    /** Share one profile as the core's community-v2 `.json` profile file (the
-     *  file web exports, readable by de1app, reaprime and Decenza). */
-    fun exportProfile(id: String) {
-        val text = profilesFile(listOf(id)) { appendLog(it) } ?: return
-        // As a file, not intent text (#613): a profile can pass the Binder limit.
-        if (!shareFile(app, "crema-profile.json", "application/json", text.toByteArray(Charsets.UTF_8), "Share profile")) {
-            appendLog("Share failed")
-        }
+    /** One profile as the core's community-v2 `.json` profile file (the file
+     *  web downloads, readable by de1app, reaprime and Decenza), with the name
+     *  to save it under (#634): the screens save it through the document picker. */
+    fun profileFile(id: String): Pair<String, String>? {
+        val text = profilesFile(listOf(id)) { notify(it) } ?: return null
+        val name = uiState().profiles.firstOrNull { it.id == id }?.name?.ifBlank { null } ?: "profile"
+        return "${name.replace(Regex("[^\\w.-]+"), "_")}.json" to text
     }
 
     /** The core's profile file for the profiles [ids], in order: pretty v2 for
@@ -1648,9 +1670,28 @@ class LibraryController(
         }.getOrNull()
     }
 
-    /** All profiles (built-ins + customs) as the core's profile file: one
-     *  community-v2 profile per line (`.jsonl`), the file web exports. */
-    fun allProfilesFile(): String? = profilesFile(uiState().profiles.map { it.id }) { notify(it) }
+    /** "Export all profiles" as the core's profile file: one community-v2
+     *  profile per line (`.jsonl`). The set and order are the core's
+     *  `profiles_to_export` (#634), as web exports: built-ins first in library
+     *  order, hidden ones left out, then the customs. */
+    fun allProfilesFile(): String? {
+        val ids = runCatching { exportedProfileIds() }
+            .getOrElse { notify("Export profiles failed: ${it.message}"); return null }
+        return profilesFile(ids) { notify(it) }
+    }
+
+    /** The ids "Export all profiles" writes, from the core ([allProfilesFile]). */
+    internal fun exportedProfileIds(core: (String) -> String = ::coreProfilesToExport): List<String> {
+        val input = coffee.crema.core.ProfilesToExportInput(
+            builtinIds = builtinProfiles.map { it.id },
+            customIds = customProfilesJson.mapNotNull { profileIdOf(it, json) },
+            hiddenIds = hiddenIds.toList(),
+        )
+        return json.decodeFromString(
+            ListSerializer(String.serializer()),
+            core(json.encodeToString(coffee.crema.core.ProfilesToExportInput.serializer(), input)),
+        )
+    }
 
     /** Write export [text] to a SAF document Uri (large-payload safe). */
     fun writeTextToUri(uri: Uri, text: String) {
@@ -3657,6 +3698,17 @@ class LibraryController(
     }
 
     /** Add a roaster to the directory. Persisted. */
+    /** Duplicate a roaster through the core copy ([coffee.crema.beans.duplicateRoaster], #635). Persisted. */
+    fun duplicateRoaster(id: String) {
+        val live = uiState().roasters.filter { it.deletedAt == null }
+        val base = live.firstOrNull { it.id == id } ?: return
+        val copy = runCatching { coffee.crema.beans.duplicateRoaster(base, live.map { it.name }, System.currentTimeMillis()) }
+            .getOrElse { appendLog("Duplicate roaster failed: ${it.message}"); return }
+        editRoasters { rows -> rows.with(rows + copy) }
+        persistLibrary()
+        notify("Added \"${copy.name}\"")
+    }
+
     fun addRoaster(name: String, website: String?, city: String?, country: String?, notes: String, catalogueRoasterId: String? = null) {
         if (name.isBlank()) return
         val now = System.currentTimeMillis()

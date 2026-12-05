@@ -2171,6 +2171,26 @@ pub fn list_sort_keys_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::list_sort_keys_json(&input_json).map_err(crema_err)
 }
 
+/// Which profiles "Export all profiles" writes, in order (#634): a
+/// `ProfilesToExportInput` JSON in, the ids JSON out. Mirrors the wasm
+/// `profilesToExportJson`; see [`de1_domain::profiles_to_export`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn profiles_to_export_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::profiles_to_export_json(&input_json).map_err(crema_err)
+}
+/// "Duplicate roaster" (#635): a `DuplicateRoasterInput` JSON in, the copy's
+/// `Roaster` JSON out. Mirrors the wasm `duplicateRoasterJson`; see
+/// [`de1_domain::duplicate_roaster`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn duplicate_roaster_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::duplicate_roaster_json(&input_json).map_err(crema_err)
+}
 /// A filter row's pills and its "More…" menu (X10, #643): a
 /// `FilterPillsInput` JSON in, a `FilterPills` JSON out. Mirrors the wasm
 /// `filterPillsJson`; see [`de1_domain::filter_pills`].
@@ -3061,6 +3081,14 @@ pub fn brew_defaults_bounds_json() -> String {
 #[must_use]
 pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
+}
+
+/// The settings registry (`SettingSpec` rows as JSON), for the shell's
+/// registry test (#663): [`de1_domain::settings_registry`].
+#[uniffi::export]
+#[must_use]
+pub fn settings_registry_json() -> String {
+    de1_domain::settings_registry::settings_registry_json()
 }
 
 /// djb2 base-36 fingerprint of the effective profile — the library

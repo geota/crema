@@ -977,6 +977,102 @@ pub fn duplicate_bean_json(bean_json: &str, new_id: &str, now_ms: i64) -> Result
     serde_json::to_string(&duplicate_bean(&bean, new_id, now_ms)).map_err(|e| e.to_string())
 }
 
+/// A copy of `source` for "Duplicate roaster" (#635), on both shells:
+///
+/// - **name:** "X (copy)", then "X (copy 2)", "X (copy 3)"… the first one no
+///   name in `existing_names` matches (trimmed, case aside), so the
+///   directory never shows two rows with one name;
+/// - **new:** `id`, `created_at` / `updated_at` = `now_ms`;
+/// - **cleared:** `canonical_roaster_id` (a copy is itself canonical, never a
+///   merged duplicate), `visualizer_id` (it is not the pushed row) and
+///   `deleted_at` (it starts live);
+/// - **kept:** website, image, city, country, notes, the Visualizer catalogue
+///   link (`catalogue_roaster_id` names the shop in the shared catalogue, as a
+///   bag's catalogue links do in [`duplicate_bean`]) and the metadata.
+///
+/// Bags stay on the original. The field list is exhaustive on purpose: a new
+/// `Roaster` field does not compile here until someone decides.
+#[must_use]
+pub fn duplicate_roaster(
+    source: &Roaster,
+    existing_names: &[String],
+    new_id: &str,
+    now_ms: i64,
+) -> Roaster {
+    let Roaster {
+        id: _,
+        name,
+        website,
+        image_url,
+        city,
+        country,
+        notes,
+        canonical_roaster_id: _,
+        catalogue_roaster_id,
+        visualizer_id: _,
+        deleted_at: _,
+        metadata,
+        created_at: _,
+        updated_at: _,
+    } = source.clone();
+    let taken: std::collections::HashSet<String> = existing_names
+        .iter()
+        .map(|n| n.trim().to_lowercase())
+        .collect();
+    let base = name.trim();
+    let mut copy = format!("{base} (copy)");
+    let mut n = 2u32;
+    while taken.contains(&copy.to_lowercase()) {
+        copy = format!("{base} (copy {n})");
+        n += 1;
+    }
+    Roaster {
+        id: new_id.to_owned(),
+        name: copy,
+        website,
+        image_url,
+        city,
+        country,
+        notes,
+        canonical_roaster_id: None,
+        catalogue_roaster_id,
+        visualizer_id: None,
+        deleted_at: None,
+        metadata,
+        created_at: now_ms,
+        updated_at: now_ms,
+    }
+}
+
+/// [`duplicate_roaster`]'s input over JSON.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateRoasterInput {
+    pub source: Roaster,
+    /// The live roasters' names (the original's among them).
+    pub existing_names: Vec<String>,
+    pub new_id: String,
+    #[typeshare(serialized_as = "I64")]
+    pub now_ms: i64,
+}
+
+/// [`duplicate_roaster`] over JSON: a [`DuplicateRoasterInput`] in, the copy's
+/// [`Roaster`] out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn duplicate_roaster_json(input_json: &str) -> Result<String, String> {
+    let i: DuplicateRoasterInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&duplicate_roaster(
+        &i.source,
+        &i.existing_names,
+        &i.new_id,
+        i.now_ms,
+    ))
+    .map_err(|e| e.to_string())
+}
+
 /// The row a bag deleted on this device leaves (#488 review S5): what a
 /// Visualizer pull, a restore and an import match it by, and nothing else.
 /// Kept: `id` (a pushed bag's `crema_id`), `visualizer_id`, the signature
@@ -1843,6 +1939,63 @@ mod tests {
             starred: true,
         }]);
         bean
+    }
+
+    fn linked_roaster() -> Roaster {
+        let mut r = Roaster::new("roaster:a".into(), "Sey".into(), NOW);
+        r.website = Some("https://sey.coffee".into());
+        r.city = Some("Brooklyn".into());
+        r.country = Some("USA".into());
+        r.notes = "Light roasts".into();
+        r.canonical_roaster_id = Some("roaster:merged-into".into());
+        r.catalogue_roaster_id = Some("cat-1".into());
+        r.visualizer_id = Some("vis-1".into());
+        r.metadata = serde_json::json!({"k": 1});
+        r
+    }
+
+    #[test]
+    fn duplicate_roaster_clears_the_links_and_keeps_the_details() {
+        let src = linked_roaster();
+        let copy = duplicate_roaster(&src, &["Sey".into()], "roaster:copy", NOW + 1);
+        assert_eq!(copy.id, "roaster:copy");
+        assert_eq!(copy.name, "Sey (copy)");
+        assert_eq!((copy.created_at, copy.updated_at), (NOW + 1, NOW + 1));
+        assert_eq!(copy.canonical_roaster_id, None);
+        assert_eq!(copy.visualizer_id, None);
+        assert_eq!(copy.deleted_at, None);
+        let expected = Roaster {
+            id: copy.id.clone(),
+            name: copy.name.clone(),
+            canonical_roaster_id: None,
+            visualizer_id: None,
+            created_at: NOW + 1,
+            updated_at: NOW + 1,
+            ..src
+        };
+        assert_eq!(copy, expected);
+    }
+
+    #[test]
+    fn duplicate_roaster_names_the_first_free_copy() {
+        let src = linked_roaster();
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let copy = duplicate_roaster(&src, &names(&["Sey", " sey (COPY) "]), "r2", NOW);
+        assert_eq!(copy.name, "Sey (copy 2)");
+        let copy = duplicate_roaster(
+            &src,
+            &names(&["Sey", "Sey (copy)", "Sey (copy 2)"]),
+            "r3",
+            NOW,
+        );
+        assert_eq!(copy.name, "Sey (copy 3)");
+        // A copy of a copy is named from its own name.
+        let mut c = src.clone();
+        c.name = "  Sey (copy) ".into();
+        assert_eq!(
+            duplicate_roaster(&c, &[], "r4", NOW).name,
+            "Sey (copy) (copy)"
+        );
     }
 
     #[test]
