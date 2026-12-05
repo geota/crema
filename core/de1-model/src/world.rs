@@ -1341,6 +1341,14 @@ impl World {
         }
     }
 
+    /// Weigh like a real scale (X31): see [`SimScale::set_noise`]. For the
+    /// scale connected now.
+    pub fn set_scale_noise(&mut self, landing_g: (f32, f32), rest_g: f32, seed: u64) {
+        if let Some(scale) = self.scale.as_mut() {
+            scale.set_noise(landing_g, rest_g, seed);
+        }
+    }
+
     /// The scale's write-to-effect tare latency, ms, for this scale and any
     /// connected later.
     pub fn set_tare_latency(&mut self, ms: u64) {
