@@ -732,11 +732,10 @@ pub struct CremaCore {
     /// The shot-start tare's wait timed out without a reading showing it
     /// land: weight is refused as `ScaleNotTared` until one does.
     tare_unlanded: bool,
-    /// What this shot's slow readings showed (#762, #793): whether one came
-    /// slowly off the zero beyond a Bookoo return, in which case something
-    /// may have been set down unjudged and a too-slow refusal holds when the
-    /// pace recovers.
-    slow_watch: SlowRefusalWatch,
+    /// Whether a too-slow refusal may lift when the pace recovers (#762,
+    /// #793): the slow-then-recovered rule's view of this shot's slow
+    /// readings ([`SlowRecovery`]).
+    slow_recovery: SlowRecovery,
     /// The water dispensed when the tare went out or at the last reading
     /// since, ml: what the pour could have put in the cup between the tare
     /// landing and the reading that shows it.
@@ -1245,19 +1244,24 @@ const TARE_SETTLE_G: f32 = 0.3;
 /// (#762): a scale's noise, never a load or coffee.
 const SLOW_ZERO_BAND_G: f32 = 1.0;
 
-/// What the shot's slow readings showed, for lifting a too-slow refusal
-/// (#762, #793). Kept from the shot's start, since the pace is judged only
-/// after 5 intervals and a load can land before that.
+/// The slow-then-recovered rule (#762, #793): a scale that went slow while
+/// reading zero and came back at a live pace keeps its weight stop, if the
+/// first reading back is within the pour allowance. (A Bookoo's tare episode
+/// is the known example: 0 g at 0.5 Hz while coffee pours, then back with
+/// it.) What this shot's slow readings showed, kept from its start, since
+/// the pace is judged only after 5 intervals and a load can land before.
 #[derive(Debug, Clone, Copy, Default)]
-struct SlowRefusalWatch {
+struct SlowRecovery {
     /// The water dispensed at the last reading that came at a live pace, ml:
-    /// what a slow run's first reading back may carry is the pour since.
-    /// `None` until one has: a scale slow from the start has no returns.
-    live_ml: Option<f32>,
-    /// The one Bookoo return was seen.
-    returned: bool,
-    /// A reading came slowly off the zero past that: a refusal holds.
-    unjudged: bool,
+    /// the first reading back may carry the pour since. `None` until one
+    /// has: a scale slow from the start never comes back.
+    live_pace_ml: Option<f32>,
+    /// The first reading back off the zero was seen, within the allowance.
+    first_back_seen: bool,
+    /// A slow reading came off the zero otherwise (beyond the allowance, a
+    /// second one, or with no live pace before): something may have been
+    /// set down unjudged, so the refusal holds.
+    off_zero_while_slow: bool,
 }
 /// How long a tare may take to land before the wait gives up (de1app's
 /// confirmation window is 1 s; a touch more so a failed tare never zeroes
@@ -1504,7 +1508,7 @@ impl CremaCore {
             timer_check: None,
             last_device_timer_ms: None,
             tare_unlanded: false,
-            slow_watch: SlowRefusalWatch::default(),
+            slow_recovery: SlowRecovery::default(),
             tare_ref_ml: 0.0,
             tare_last_g: None,
             accepted_dispensed_ml: None,
@@ -5389,17 +5393,17 @@ impl CremaCore {
         // step band alone, so a scale that speeds up again must not trust
         // the cup with it. A trusted session keeps `last` for the estimate;
         // a tared one gets the backstop.
-        // A tared session is tared again once the pace is back only when the
-        // shot's slow readings (those that came more than `SLOW_INTERVAL`
-        // after the one before, which only the step band judged) were all at
-        // the zero, but for one Bookoo return: a first reading back no
-        // heavier than the pour since the last live reading allows
-        // (`TARE_SETTLE_G + RETURN_POUR_FACTOR × ml`, as a late tare
-        // landing's). A Bookoo's slow tare episode reads 0 g at 0.5 Hz while
-        // coffee pours, and comes back with it. A load set down on a slow
-        // scale, even in the last slow interval or before the pace is judged,
-        // is heavier than that or shows in a second slow reading, so the
-        // refusal holds (REVIEW-762 MF1, REVIEW-793).
+        // The slow-then-recovered rule ([`SlowRecovery`]): a scale that went
+        // slow while reading zero and came back at a live pace keeps its
+        // weight stop, if the first reading back is within the pour allowance
+        // (`TARE_SETTLE_G + RETURN_POUR_FACTOR × ml` since the last live
+        // reading, as a late tare landing's). A slow reading is one that came
+        // more than `SLOW_INTERVAL` after the one before, which only the step
+        // band judged. So a tared session is tared again once the pace is
+        // back. A load set down on a slow scale, even in the last slow
+        // interval or before the pace is judged, is heavier than the
+        // allowance or shows in a second slow reading, so the refusal holds
+        // (REVIEW-762 MF1, REVIEW-793).
         let refused_bare = |s: &Session| {
             s.baseline
                 == Baseline::Refused {
@@ -5412,19 +5416,19 @@ impl CremaCore {
         let came_slowly = interval.is_some_and(|i| i > de1_domain::scale_trust::SLOW_INTERVAL);
         if interval.is_some() && !came_slowly {
             // A live pace, in a shot or before one.
-            self.slow_watch.live_ml = Some(dispensed);
+            self.slow_recovery.live_pace_ml = Some(dispensed);
         } else if self.session.is_some() && came_slowly && net_weight.abs() > SLOW_ZERO_BAND_G {
-            // A return needs a live pace before it: a scale slow from the
+            // Coming back needs a live pace before: a scale slow from the
             // start has none, so every slow reading off the zero counts.
-            let a_return = !self.slow_watch.returned
-                && self.slow_watch.live_ml.is_some_and(|ml| {
+            let first_back = !self.slow_recovery.first_back_seen
+                && self.slow_recovery.live_pace_ml.is_some_and(|ml| {
                     net_weight.abs()
                         <= TARE_SETTLE_G + cup_trust::RETURN_POUR_FACTOR * (dispensed - ml).max(0.0)
                 });
-            if a_return {
-                self.slow_watch.returned = true;
+            if first_back {
+                self.slow_recovery.first_back_seen = true;
             } else {
-                self.slow_watch.unjudged = true;
+                self.slow_recovery.off_zero_while_slow = true;
             }
         }
         if self.scale.watch.too_slow() {
@@ -5433,7 +5437,7 @@ impl CremaCore {
             }
         } else if let Some(session) = self.session.as_mut()
             && refused_bare(session)
-            && !self.slow_watch.unjudged
+            && !self.slow_recovery.off_zero_while_slow
         {
             session.recover(Blocked::ScaleTooSlow);
             if let Some(flow_stop) = self.auto_stop.as_mut() {
@@ -5670,8 +5674,8 @@ impl CremaCore {
         }
         // The tare zeroes whatever was set down before it: the shot's slow
         // readings count from here (#793).
-        self.slow_watch.returned = false;
-        self.slow_watch.unjudged = false;
+        self.slow_recovery.first_back_seen = false;
+        self.slow_recovery.off_zero_while_slow = false;
         // Only an observed landing qualifies the pre-shot zero capture.
         self.tare_observed = true;
         if self.tare_fallback_sent {
@@ -7382,14 +7386,14 @@ impl CremaCore {
                 self.last_auto_tare = None;
                 self.tare_observed = false;
                 self.tare_unlanded = false;
-                // A scale at a live pace going into the shot can come back
-                // from a Bookoo episode at its start (#793).
-                self.slow_watch = SlowRefusalWatch {
-                    live_ml: self
-                        .slow_watch
-                        .live_ml
+                // A scale at a live pace going into the shot can go slow at
+                // its start and come back (a Bookoo's tare episode, #793).
+                self.slow_recovery = SlowRecovery {
+                    live_pace_ml: self
+                        .slow_recovery
+                        .live_pace_ml
                         .map(|_| self.volume_integrator.dispensed_ml()),
-                    ..SlowRefusalWatch::default()
+                    ..SlowRecovery::default()
                 };
                 self.last_raw_weight = None;
                 self.pre_shot_zero_offset_g = 0.0;

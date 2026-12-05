@@ -1382,7 +1382,8 @@ const KNOWN_FAILURES: &[Known] = &[
     // to the volume backstop. #780 and #753 step 1 each passed alone;
     // together one sample case (2 Hz, a 9.7 s zero) passes target + 6 g with
     // no stop yet. (#795 had it at 3 while #762's too-slow latch held the
-    // refusal through a Bookoo episode's return; #793 lifts it there.)
+    // refusal through a Bookoo episode's return; #793's slow-then-recovered
+    // rule lifts it there.)
     known(Invariant::I13Late, "Bookoo tare episode @ any", 1),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
@@ -6010,9 +6011,9 @@ fn a_load_after_a_live_pace_turns_slow_never_passes_as_a_return() {
 /// before the pace recovers. #793's first exception let one slow reading off
 /// the zero lift the refusal, so the load counted as coffee: an 8 g load at
 /// 4.95 s on a 1 s scale, healthy at 5 s, stopped at a true 27 g of 36. Only
-/// a Bookoo return (the slow readings at the zero, then one no heavier than
-/// the pour since the refusal began) lifts it now; the load is heavier, so
-/// the shot ends late, never early.
+/// the slow-then-recovered rule lifts it now (the slow readings at the zero,
+/// then a first reading back within the pour allowance since the last live
+/// reading); the load is heavier, so the shot ends late, never early.
 #[test]
 fn a_load_in_the_last_slow_interval_never_counts_as_coffee() {
     for every_ms in [700, 1_000, 1_500] {
