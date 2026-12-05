@@ -6175,6 +6175,39 @@ fn no_preheat_shape_stops_early() {
     assert!(early.is_empty(), "{early:#?}");
 }
 
+/// A tare not seen landing before the gate leaves the zero unknown, whether
+/// or not one was known before it: weight waits for a landing, late, never
+/// early. From the preheat grid, all with a tare landing 3 s after it's sent:
+/// a 3 g load at 5 Hz (early on main too: the scale's zero, not the load, was
+/// the problem), and two loads set down while a re-tare at the landing band's
+/// edge was in flight on a noisy scale (early with X31's 0.3 g until this).
+#[test]
+fn a_tare_not_seen_landing_never_lets_a_load_count_as_coffee() {
+    let slow = |pace, event, at_ms, noisy| PreheatShape {
+        pace,
+        auto_tare: true,
+        event,
+        at_ms,
+        tare: (3_000, false),
+        noisy,
+    };
+    for shape in [
+        slow((200, 0), PreheatEvent::Load(3.0, None), 1_500, false),
+        slow((100, 0), PreheatEvent::Load(12.0, Some(3_000)), 5_000, true),
+        slow((100, 500), PreheatEvent::Load(6.0, None), 5_000, true),
+    ] {
+        for seed in 0..20 {
+            let world = run_preheat(shape, seed);
+            let early: Vec<_> = world
+                .violations
+                .iter()
+                .filter(|v| v.invariant == Invariant::I13)
+                .collect();
+            assert!(early.is_empty(), "{shape:?}, seed {seed}: {early:?}");
+        }
+    }
+}
+
 /// The whole preheat grid: early stops (none expected), and the tares each
 /// shot sent, by auto-tare and scale (X31's measurement). Run with
 /// `--ignored --nocapture`.

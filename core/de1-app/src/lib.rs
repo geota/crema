@@ -5271,8 +5271,10 @@ impl CremaCore {
                 // late; one that never lands leaves the shot to its volume or
                 // backstop, late, never early. Decenza holds stop-on-weight
                 // until a confirmed zero (#1900) the same way. A re-tare
-                // after the zero is known (a late cup's) that doesn't land
-                // leaves that zero, and the step detector's, standing (#389).
+                // after the zero was known (a late cup's, X30) that doesn't
+                // land leaves it unknown too: the scale may zero later, on
+                // whatever is on it then, and a slow tare that did once
+                // counted a load as coffee (the preheat grid, 3 s latency).
                 if let Some(session) = self.session.as_mut()
                     && matches!(session.baseline, Baseline::Unknown | Baseline::Tared)
                 {
