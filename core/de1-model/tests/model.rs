@@ -1369,18 +1369,9 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
 }
 
 /// The enforced violations of a realistic run that aren't listed as known.
-/// I28 (#664's dose source) has a counterexample on main with no scale
-/// disturbance in it, a typed dose and a profile switch during a shot
-/// (#774): left out where a shot has a profile switch during it, until it's
-/// fixed.
 fn unlisted(case: &RealCase) -> Vec<String> {
-    let switch_mid_shot = case
-        .shots
-        .iter()
-        .any(|(_, shot)| shot.during.iter().any(|(_, op)| *op == Op::SwitchProfile));
     blamed(case)
         .into_iter()
-        .filter(|blame| !(switch_mid_shot && blame.violation.invariant == Invariant::I28))
         .filter(|blame| known_failure(blame, case).is_none())
         .map(|blame| format!("{} [{}]", blame.violation, blame.shape))
         .collect()
@@ -1399,19 +1390,15 @@ proptest! {
     /// The multi-fault generator, enforced for what doesn't weigh: the
     /// session, stop and write invariants hold however many faults stack.
     /// I13, I13-late and I22 are the realistic model's, and the stress
-    /// report counts them here. I28 has a counterexample on main with a
-    /// typed dose and a profile switch (#774), so it is left out where the
-    /// ops switch profiles, until fixed.
+    /// report counts them here.
     #[test]
     fn multi_fault_cases_keep_the_non_weight_invariants(case in case()) {
         let world = run(&case);
-        let switches = case.ops.contains(&Op::SwitchProfile);
         let broken: Vec<String> = world
             .violations
             .iter()
             .filter(|v| v.invariant.status() == Status::Enforced)
             .filter(|v| !WEIGHT_INVARIANTS.contains(&v.invariant))
-            .filter(|v| !(switches && v.invariant == Invariant::I28))
             .map(ToString::to_string)
             .collect();
         prop_assert!(broken.is_empty(), "{broken:#?}");
@@ -4508,8 +4495,6 @@ fn dose_weighs_keep_a_clean_shots_target_773() {
     let broken: Vec<String> = (0..20_000)
         .map(|_| strategy.new_tree(&mut runner).expect("a case").current())
         .flat_map(|case| unlisted(&case))
-        // The dose source is #774's.
-        .filter(|u| !u.starts_with("I28"))
         .take(3)
         .collect();
     assert!(broken.is_empty(), "{broken:#?}");
@@ -4821,11 +4806,13 @@ fn the_shrunk_dose_cases_hold_773() {
     }
 }
 
-/// #774: a typed dose and a profile switch during a shot record the shot's
-/// dose source as typed where the oracle has the profile's (I28), with no
-/// scale disturbance. Fails until #774 is fixed.
+/// #774: a typed dose, a shot the oracle can't call kept (an abort at
+/// once), and a profile switch during the next shot. That next shot opened
+/// while the oracle didn't know which cup applied, and the switch cleared the
+/// doubt before it completed, so I28 judged a source recorded under it
+/// ("typed", the oracle's "profile"). A shot that opens under a doubt now
+/// records none. The realistic sample and the multi-fault one, with I28.
 #[test]
-#[ignore = "#774: fails until fixed"]
 fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
     let broken: Vec<String> = sample_real_trees(20_000)
         .into_iter()
@@ -4837,6 +4824,50 @@ fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
         .take(3)
         .collect();
     assert!(broken.is_empty(), "{broken:#?}");
+}
+
+/// #774's shrunk case, from the multi-fault generator on main: a typed 22 g,
+/// a 60 g dial, a group-head shot stopped at once, then another with a
+/// profile switch in it.
+#[test]
+fn the_shrunk_profile_switch_case_holds_774() {
+    use MachineState::*;
+    use Op::*;
+    let case = Case {
+        params: De1Params {
+            preinfusion: false,
+            ending: Ending::None,
+            idle_ignored: 0,
+            two_tap_steam: false,
+            unknown_pour: false,
+            heating_ms: 1000,
+        },
+        headspace_ml: 0.0,
+        lane_timeout_ms: 5000,
+        read_only: false,
+        pre_flush: false,
+        pace: None,
+        untared_cup_g: None,
+        tare_latency_ms: 200,
+        ghc_info: Some(0),
+        ledger: vec![],
+        ops: vec![
+            SetDose(Some(22.0)),
+            Dial(Some(60.0)),
+            GroupHead(Espresso),
+            Advance { ms: 100 },
+            Advance { ms: 100 },
+            Advance { ms: 100 },
+            Advance { ms: 100 },
+            UserStop,
+            Advance { ms: 200 },
+            GroupHead(Espresso),
+            Advance { ms: 100 },
+            SwitchProfile,
+        ],
+    };
+    let world = run(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
 /// #773's guard on the doubts: the oracle's doubt over a reading's spend,

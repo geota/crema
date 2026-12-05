@@ -965,9 +965,12 @@ impl World {
             let mut n = de1_domain::normalize_cup_changes(&profile, &cup);
             // A typed dose stays while a dose reading is older than it, or
             // newer (#740's rule, #664's reading): equal to the profile's or
-            // not, it is what decides against the reading.
+            // not, it is what decides against the reading. A typed 0 too:
+            // no dose for the value, but the cup's change all the same, as
+            // the core keeps it, so the cup is on the profile it was typed
+            // on (#774).
             let reading = self.weighed.filter(|w| !w.spent);
-            let typed = cup.dose.filter(|g| *g > 0.0);
+            let typed = cup.dose;
             if let (Some(t), Some(r)) = (typed, reading) {
                 let typed_newer = self.typed_seq.is_some_and(|seq| seq > r.seq);
                 n.dose = if typed_newer {
@@ -2318,8 +2321,12 @@ impl World {
         if self.beverage_unsure {
             self.dose_uncertain = true;
         }
+        // Opened under a doubt (which cup applies, whether a reading was
+        // spent): the source is one of two, and a later clear of the doubt
+        // (a profile switch, a verdict) doesn't reach back to it (#774).
+        let doubted = self.cup_uncertain || self.dose_uncertain || self.spend_doubt.is_some();
         if let Some(shot) = self.oracle_shot.as_mut() {
-            shot.dose_source = Some(source);
+            shot.dose_source = (!doubted).then_some(source);
         }
         self.weighed_at_open = self.weighed.filter(|w| !w.spent).map(|w| w.seq);
     }
@@ -3248,6 +3255,12 @@ impl World {
         match event {
             Event::ShotStarted => {
                 self.coverage.shots += 1;
+                // A second start for the espresso the oracle holds (states
+                // lost: the core ended it and began another the oracle
+                // doesn't see): that start may claim a weigh (#774).
+                if self.oracle_shot.is_some() && !self.lock_before_core_start {
+                    self.dose_uncertain = true;
+                }
                 self.lock_before_core_start = false;
                 // A weigh from here to the completion is the next shot's.
                 self.core_shot_open = true;
