@@ -2827,7 +2827,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The `g | 1:x` toggle (#662): this cup's yield in [mode] (the device
      *  holding the machine; the relay carries no ratio until #663). */
     fun setCupYieldMode(mode: coffee.crema.core.YieldMode) {
-        if (_ui.value.mirror == null) session.setCupYieldMode(mode)
+        if (_ui.value.mirror == null) {
+            session.setCupYieldMode(mode)
+            return
+        }
+        // A remote relays the switched yield (#663: the relay carries the
+        // ratio), worked out over the hub's cup it shows, as the hub would.
+        val cup = effectiveState().resolvedCup ?: return
+        val ratio = (cup.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble()
+        if ((ratio != null) == (mode == coffee.crema.core.YieldMode.Ratio)) return
+        val (r, g) = coffee.crema.ui.screens.switchEditorYield(ratio, cup.dose.value.toDouble(), cup.yieldG.value.toDouble())
+        val changes = if (r != null) {
+            coffee.crema.core.CupChanges(ratio = r.toFloat())
+        } else {
+            coffee.crema.core.CupChanges(yield = g.toFloat())
+        }
+        machine.execute(MachineCommand.AdjustCup(changes))
+        session.refreshCupNow()
     }
 
     /** The "This cup" chip, its list and Brew's ready-card lines (#662). */
@@ -2843,8 +2859,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             coffee.crema.core.CupField.BrewTemp -> c?.brewTemp?.value
             coffee.crema.core.CupField.Preinf -> c?.preinf?.value
         }?.toDouble()
-            // A remote can't relay a ratio until #663 (it would pin grams): no Undo.
-            ?.takeUnless { item.field == coffee.crema.core.CupField.Ratio && _ui.value.mirror != null }
         setCupValue(item.field, null)
         if (before != null) {
             cupResetUndo = item.field to before
