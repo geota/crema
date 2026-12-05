@@ -5378,21 +5378,18 @@ impl CremaCore {
         if interval.is_some() && !came_slowly {
             // A live pace, in a shot or before one.
             self.slow_watch.live_ml = Some(dispensed);
-        } else if self.session.is_some() {
-            if came_slowly && net_weight.abs() > SLOW_ZERO_BAND_G {
-                // A return needs a live pace before it: a scale slow from the
-                // start has none, so every slow reading off the zero counts.
-                let a_return = !self.slow_watch.returned
-                    && self.slow_watch.live_ml.is_some_and(|ml| {
-                        net_weight.abs()
-                            <= TARE_SETTLE_G
-                                + cup_trust::RETURN_POUR_FACTOR * (dispensed - ml).max(0.0)
-                    });
-                if a_return {
-                    self.slow_watch.returned = true;
-                } else {
-                    self.slow_watch.unjudged = true;
-                }
+        } else if self.session.is_some() && came_slowly && net_weight.abs() > SLOW_ZERO_BAND_G {
+            // A return needs a live pace before it: a scale slow from the
+            // start has none, so every slow reading off the zero counts.
+            let a_return = !self.slow_watch.returned
+                && self.slow_watch.live_ml.is_some_and(|ml| {
+                    net_weight.abs()
+                        <= TARE_SETTLE_G + cup_trust::RETURN_POUR_FACTOR * (dispensed - ml).max(0.0)
+                });
+            if a_return {
+                self.slow_watch.returned = true;
+            } else {
+                self.slow_watch.unjudged = true;
             }
         }
         if self.scale.watch.too_slow() {
