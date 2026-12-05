@@ -159,6 +159,7 @@ name = "de1-relay-app"
 version = "0.1.0"
 dependencies = [
  "de1-domain",
+ "serde_json",
 ]
 
 [[package]]

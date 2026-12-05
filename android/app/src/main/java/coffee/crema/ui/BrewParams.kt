@@ -2,38 +2,32 @@ package coffee.crema.ui
 
 import coffee.crema.profiles.CremaProfile
 
-/**
- * A paired remote's view of the hub's cup changes, adopted from the hub's
- * snapshot, with the edits it sent and hasn't seen back laid over them
- * (the mirror's pending edits), until the relay carries the cup (#663). Each
- * value is set only when it is this cup's. The device holding the machine
- * keeps its cup in the core and never fills this (#662).
- */
-data class BrewParams(
-    val dose: Double? = null,
-    val yieldOut: Double? = null,
-    val brewTemp: Double? = null,
-    val preinf: Double? = null,
-) {
-    /** No value set: the hub's cup has no changes. */
-    val isEmpty: Boolean get() = dose == null && yieldOut == null && brewTemp == null && preinf == null
+/** No value set: a cup with no changes. */
+val coffee.crema.core.CupChanges.isEmpty: Boolean
+    get() = dose == null && yield == null && ratio == null && brewTemp == null && preinf == null
 
-    /** These changes with [cmd]'s values laid over them. */
-    fun with(cmd: coffee.crema.machine.MachineCommand.AdjustBrew): BrewParams = BrewParams(
-        dose = cmd.dose ?: dose,
-        yieldOut = cmd.yieldOut ?: yieldOut,
-        brewTemp = cmd.brewTemp ?: brewTemp,
-        preinf = cmd.preinf ?: preinf,
+/**
+ * These changes with [edit]'s values laid over them: a paired remote's view
+ * of the hub's cup with the edits it sent and hasn't seen back (#663). The
+ * yield is grams or a ratio, never both.
+ */
+fun coffee.crema.core.CupChanges.with(edit: coffee.crema.core.CupChanges): coffee.crema.core.CupChanges =
+    coffee.crema.core.CupChanges(
+        dose = edit.dose ?: dose,
+        yield = if (edit.ratio != null) null else edit.yield ?: yield,
+        ratio = if (edit.yield != null) null else edit.ratio ?: ratio,
+        brewTemp = edit.brewTemp ?: brewTemp,
+        preinf = edit.preinf ?: preinf,
     )
 
-    /** These changes with [field] cleared; `null` when none are left. */
-    fun without(field: coffee.crema.core.CupField): BrewParams? = when (field) {
-        coffee.crema.core.CupField.Dose -> copy(dose = null)
-        coffee.crema.core.CupField.Yield, coffee.crema.core.CupField.Ratio -> copy(yieldOut = null)
-        coffee.crema.core.CupField.BrewTemp -> copy(brewTemp = null)
-        coffee.crema.core.CupField.Preinf -> copy(preinf = null)
-    }.takeUnless { it.isEmpty }
-}
+/** These changes with [field] cleared (the yield and ratio as one); `null`
+ *  when none are left. */
+fun coffee.crema.core.CupChanges.without(field: coffee.crema.core.CupField): coffee.crema.core.CupChanges? = when (field) {
+    coffee.crema.core.CupField.Dose -> copy(dose = null)
+    coffee.crema.core.CupField.Yield, coffee.crema.core.CupField.Ratio -> copy(yield = null, ratio = null)
+    coffee.crema.core.CupField.BrewTemp -> copy(brewTemp = null)
+    coffee.crema.core.CupField.Preinf -> copy(preinf = null)
+}.takeUnless { it.isEmpty }
 
 /**
  * The next cup's dose / yield / brew temperature, as shown on Brew, Quick

@@ -31,11 +31,12 @@ class MachineCommandCodecTest {
         MachineCommand.QuickSave("Blooming 2", asNew = true),
         MachineCommand.SetStopOnWeight(true),
         MachineCommand.SetAutoTare(false),
-        MachineCommand.AdjustBrew(18.0, 36.0, 93.0, 8.0),
-        MachineCommand.AdjustBrew(18.0, 36.0, 93.0, null),
-        MachineCommand.AdjustBrew(dose = 18.5),
-        MachineCommand.ResetBrew(),
-        MachineCommand.ResetBrew(coffee.crema.core.CupField.Yield),
+        MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 93f, preinf = 8f)),
+        MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 93f)),
+        MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 18.5f)),
+        MachineCommand.AdjustCup(coffee.crema.core.CupChanges(ratio = 2.5f)),
+        MachineCommand.ResetCup(),
+        MachineCommand.ResetCup(coffee.crema.core.CupField.Yield),
         MachineCommand.SetHotWaterDose(HotWaterDose(HotWaterMode.Ratio, 30f, false, 150f, 3f)),
     ) + QcField.entries.map { MachineCommand.SetQc(it, inRange(it)) } +
         MachineCommand::class.leaves().mapNotNull { it.objectInstance as MachineCommand? }
@@ -178,17 +179,17 @@ class MachineCommandCodecTest {
     }
 
     @Test
-    fun `the brew override takes four finite numbers in physical range`() {
-        ok("quickAdjustBrew", "18.0,36.0,93.0,")
-        ok("quickAdjustBrew", "18.0,36.0,93.0,8.0")
-        ok("quickAdjustBrew", "18.0,36.0,93.0")
-        refused("quickAdjustBrew", "18.0,36.0")
-        refused("quickAdjustBrew", "NaN,36.0,93.0,")
-        refused("quickAdjustBrew", "18.0,36.0,Infinity,")
-        refused("quickAdjustBrew", "18.0,36.0,93.0,-1")
-        refused("quickAdjustBrew", "18.0,36.0,500.0,")
-        refused("quickAdjustBrew", "18,36,93,8,1")
-        refused("quickAdjustBrew", "18,36,93,abc")
+    fun `a cup change carries this cup's changes in range`() {
+        ok("adjustCup", """{"dose":18.0,"yield":36.0,"brewTemp":93.0}""")
+        ok("adjustCup", """{"ratio":2.5}""")
+        ok("adjustCup", """{"dose":18.5}""")
+        refused("adjustCup", "{}")
+        refused("adjustCup", "18.0,36.0,93.0,8.0")
+        refused("adjustCup", """{"yield":36,"ratio":2}""")
+        refused("adjustCup", """{"preinf":-1}""")
+        refused("adjustCup", """{"brewTemp":500}""")
+        // No backward compatibility (#663): the old verb is unknown.
+        refused("quickAdjustBrew", "18.0,36.0,93.0,8.0")
     }
 
     @Test
@@ -199,7 +200,7 @@ class MachineCommandCodecTest {
         refused("setActiveProfile", "x".repeat(200)); refused("setActiveProfile", "a\nb")
         assertEquals(MachineCommand.SetActiveBean(null), ok("setActiveBean", "").command)
         ok("setActiveBean", "bean-1"); refused("setActiveBean", "a\u0000b")
-        for (v in listOf("startShot", "cancelMaintenance", "tareScale", "resetBrew")) {
+        for (v in listOf("startShot", "cancelMaintenance", "tareScale", "resetCup")) {
             ok(v); refused(v, "x")
         }
     }

@@ -44,7 +44,9 @@ class ConfigSnapshotGoldenTest {
             status = TtrStatus.Estimating, secs = 170u, readyAtMs = 1_170_000L, headC = 80f, targetC = 88f,
             progress = 0.5f, source = TtrSource.Blend, priorRows = 6u,
         ),
-        brewDoseG = 20.0, brewYieldG = 40.0, brewTempC = 94.0, brewPreinfuseS = 6.0, primaryName = "Old tablet",
+        // #663: the hub's cup, its changes and what they resolve to.
+        cup = coffee.crema.ui.RemoteFixture.hubCupWith(null, coffee.crema.core.CupChanges(dose = 20f, yield = 40f, brewTemp = 94f, preinf = 6f)),
+        primaryName = "Old tablet",
         rev = 7,
         steamEco = true, steamTwoTap = true, fanThresholdC = 58f, waterRefillPointMm = 8f, heaterVoltage = 230,
         flowMultiplier = 1.1f, lineFrequencyHz = 50f, lineFrequencyOverride = 0f, cupWarmerTempC = 60,

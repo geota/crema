@@ -66,7 +66,7 @@ fn command() -> impl Strategy<Value = C> {
             C::StartClean,
             C::CancelMaintenance,
             C::TareScale,
-            C::ResetBrew { field: None },
+            C::ResetCup { field: None },
         ]),
         text().prop_map(|id| C::SetActiveProfile { id }),
         opt_text().prop_map(|id| C::SetActiveBean { id }),
@@ -79,13 +79,17 @@ fn command() -> impl Strategy<Value = C> {
             prop::option::of(number()),
             prop::option::of(number()),
             prop::option::of(number()),
-            prop::option::of(number())
+            prop::option::of(number()),
+            prop::option::of(number()),
         )
-            .prop_map(|(dose, yield_out, brew_temp, preinf)| C::AdjustBrew {
-                dose,
-                yield_out,
-                brew_temp,
-                preinf,
+            .prop_map(|(dose, yield_g, ratio, brew_temp, preinf)| C::AdjustCup {
+                changes: de1_domain::CupChanges {
+                    dose: dose.map(|v: f64| v as f32),
+                    yield_g: yield_g.map(|v: f64| v as f32),
+                    ratio: ratio.map(|v: f64| v as f32),
+                    brew_temp: brew_temp.map(|v: f64| v as f32),
+                    preinf: preinf.map(|v: f64| v as f32),
+                },
             }),
         prop::sample::select(vec![
             de1_domain::CupField::Dose,
@@ -94,7 +98,7 @@ fn command() -> impl Strategy<Value = C> {
             de1_domain::CupField::BrewTemp,
             de1_domain::CupField::Preinf,
         ])
-        .prop_map(|f| C::ResetBrew { field: Some(f) }),
+        .prop_map(|f| C::ResetCup { field: Some(f) }),
         (opt_text(), any::<bool>())
             .prop_map(|(copy_name, as_new)| C::QuickSave { copy_name, as_new }),
     ]

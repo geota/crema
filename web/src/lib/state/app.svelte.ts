@@ -2154,7 +2154,7 @@ export class CremaApp {
 		this.applyCoreOutput(out);
 		await this.refreshCup();
 		await this.refreshStopTargets();
-		return out.events.some((e) => e.type === 'CupChanged');
+		return out?.events?.some((e) => e.type === 'CupChanged') ?? false;
 	}
 
 	/**

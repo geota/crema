@@ -9,11 +9,10 @@
 //!
 //! **Never an early stop.** A resolved ratio target is rounded *up* to the
 //! tenth of a gram, never down, so rounding can't stop a shot short of
-//! dose × ratio. The one way a ratio target ends below dose × ratio is the
-//! Quick Controls yield range's top ([`crate::QuickControlBounds::override_yield_g`],
-//! 150 g): a ratio past it (a 15 g filter dose at 1:17 is 255 g) stops at
-//! the top. That clamp is the issue's default and still an open owner
-//! question (#658).
+//! dose × ratio, and nothing caps it (X15): a 15 g filter dose at 1:17 stops
+//! at 255 g. The Quick Controls' 150 g top limits only what the grams stepper
+//! offers; a grams target is bounded by the editor's 2,000 g top alone
+//! ([`crate::cup_yield_max_g`]).
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;

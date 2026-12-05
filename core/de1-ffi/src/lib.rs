@@ -5037,20 +5037,11 @@ impl CremaBridge {
         self.emit(out)
     }
 
-    /// A paired remote's relayed all-fields dial (`AdjustBrew`, until #663):
-    /// set only the values that differ from the next cup as resolved here.
-    /// `dial_json` is a `CupChanges`, `defaults_json` a `BrewDefaults`.
-    /// Returns a `CoreOutput` JSON.
-    pub fn set_cup_from_dial(
-        &self,
-        dial_json: String,
-        defaults_json: String,
-        now_ms: u64,
-        wall_ms: u64,
-    ) -> String {
-        let out = self
-            .core()
-            .set_cup_from_dial_json(&dial_json, &defaults_json, now_ms, wall_ms);
+    /// A paired remote's relayed cup change (`AdjustCup`, #663): each value
+    /// it carries is set as the hub's own Brew screen sets it.
+    /// `changes_json` is a `CupChanges`. Returns a `CoreOutput` JSON.
+    pub fn adjust_cup(&self, changes_json: String, now_ms: u64, wall_ms: u64) -> String {
+        let out = self.core().adjust_cup_json(&changes_json, now_ms, wall_ms);
         self.emit(out)
     }
 

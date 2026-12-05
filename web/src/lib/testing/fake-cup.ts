@@ -64,7 +64,7 @@ export function fakeCupApp<T extends object>(extra: T) {
 		resetCup: vi.fn(async () => {
 			changes.value = {};
 		}),
-		undoCupEnd: vi.fn(async () => {}),
+		undoCupEnd: vi.fn(async (): Promise<boolean> => false),
 		cupSaved: vi.fn(async () => {
 			changes.value = {};
 		}),

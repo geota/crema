@@ -147,6 +147,20 @@ pub struct ResolvedCup {
     pub last_weighed_g: Option<f32>,
 }
 
+/// The hub's cup as its config snapshot carries it to a paired remote
+/// (#663): this cup's changes, and the next cup they resolve to with each
+/// value's source. A remote shows `resolved` and lays its unanswered edits
+/// over `changes`; it has no cup of its own while paired.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubCup {
+    /// This cup's changes on the hub.
+    pub changes: crate::CupChanges,
+    /// The next cup as the hub resolves it.
+    pub resolved: ResolvedCup,
+}
+
 fn usable(v: f32) -> bool {
     v.is_finite() && v > 0.0
 }

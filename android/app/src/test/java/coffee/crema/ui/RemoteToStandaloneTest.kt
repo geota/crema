@@ -99,7 +99,7 @@ class RemoteToStandaloneTest {
         assertEquals(expected, abOf(saved), "own A1–A11 and B1–B13 are S's (the snapshot, not the pending 18)")
         val own = VmHarness.ownState(vm)
         assertEquals(BEAN_S, own.activeBeanId, "the bean is in this library")
-        assertEquals(BrewParams(20.0, 40.0, 94.0, 6.0), own.brewParams)
+        assertEquals(coffee.crema.core.CupChanges(dose = 20f, yield = 40f, brewTemp = 94f, preinf = 6f), own.brewParams)
         assertTrue(own.profiles.any { it.id == "custom-on-the-hub" }, "the hub's custom profile is in the library now")
         // The switch saw the adopted prefs on disk when it began (I3).
         val (switchedTo, atSwitch) = switches.single()

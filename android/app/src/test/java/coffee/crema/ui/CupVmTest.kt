@@ -266,6 +266,73 @@ class CupVmTest {
         assertEquals(coffee.crema.core.CupLineAction.Save, line.action)
     }
 
+    /** #806 review: a pick's Undo goes back to the profile before only when
+     *  its cup came back; after a change on the new profile (which closes the
+     *  core's Undo) the pick stays. */
+    @Test
+    fun `a pick's Undo stays when nothing came back`() {
+        val vm = vm()
+        val a = activeGrams(vm, "pick-a", "A")
+        activeGrams(vm, "pick-b", "Blooming")
+        vm.setActiveProfile(a.id)
+        VmHarness.settleCup(vm)
+        vm.setCupValue(CupField.Yield, 40.0)
+        VmHarness.settleCup(vm)
+        vm.setActiveProfile("pick-b")
+        VmHarness.settleCup(vm)
+        val notice = assertNotNull(vm.ui.value.cupPickUndo)
+        vm.setCupValue(CupField.BrewTemp, 95.0)
+        VmHarness.settleCup(vm)
+        vm.undoCupPick(notice.seq)
+        VmHarness.settleCup(vm)
+        VmHarness.idle()
+        assertEquals("pick-b", vm.ui.value.activeProfileId, "the pick stays")
+        assertEquals(95f, vm.ui.value.resolvedCup?.brewTemp?.value, "and the new change")
+    }
+
+    /** #806 review: Undo says whether anything came back, so the ready
+     *  card's Save saves nothing later on its own when it didn't. */
+    @Test
+    fun `undoCupEnd reports whether the cup came back`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Yield, 40.0)
+        VmHarness.settleCup(vm)
+        vm.resetAllCup()
+        VmHarness.settleCup(vm)
+        var restored: Boolean? = null
+        vm.undoCupEnd { restored = it }
+        VmHarness.settleCup(vm)
+        VmHarness.idleUntil("the answer") { restored != null }
+        assertEquals(true, restored)
+        vm.resetAllCup()
+        VmHarness.settleCup(vm)
+        vm.setCupValue(CupField.BrewTemp, 95.0)
+        VmHarness.settleCup(vm)
+        restored = null
+        vm.undoCupEnd { restored = it }
+        VmHarness.settleCup(vm)
+        VmHarness.idleUntil("the answer") { restored != null }
+        assertEquals(false, restored, "a change since closed the Undo")
+    }
+
+    /** #806 review: a value's ↺ Undo yields to a newer edit of that value. */
+    @Test
+    fun `a value's reset Undo keeps a newer edit`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Yield, 40.0)
+        VmHarness.settleCup(vm)
+        vm.resetCupItem(assertNotNull(vm.cupView()).items.first { it.field == CupField.Yield })
+        VmHarness.settleCup(vm)
+        val notice = assertNotNull(vm.ui.value.cupResetUndo)
+        vm.setCupValue(CupField.Yield, 42.0)
+        VmHarness.settleCup(vm)
+        vm.undoCupReset(notice.seq)
+        VmHarness.settleCup(vm)
+        assertEquals(42f, vm.ui.value.resolvedCup?.yieldG?.value, "the newer 42 g stays")
+    }
+
     @Test
     fun `the chip's reset of one value has an Undo that sets it back`() {
         val vm = vm()

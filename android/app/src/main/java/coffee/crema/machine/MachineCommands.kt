@@ -179,8 +179,8 @@ class LocalMachine(
         }
         MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.CancelMaintenance,
         MachineCommand.TareScale, is MachineCommand.QuickSave, is MachineCommand.SetStopOnWeight,
-        is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustBrew,
-        is MachineCommand.ResetBrew -> null
+        is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
+        is MachineCommand.ResetCup -> null
     }
 
     /** A peer's command is about to run here. */

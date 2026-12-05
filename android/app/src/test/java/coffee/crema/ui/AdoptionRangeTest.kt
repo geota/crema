@@ -1,5 +1,7 @@
 package coffee.crema.ui
 
+import coffee.crema.core.CupChanges
+
 import coffee.crema.settings.Setting
 import coffee.crema.settings.v4Snapshot
 import kotlin.test.Test
@@ -16,7 +18,7 @@ class AdoptionRangeTest {
     private val own = MainUiState(
         qcSteamTempC = 140f, qcSteamTimeS = 20f, qcHotWaterVolumeMl = 200f, qcGrind = "10",
         fanThresholdC = 50f, waterRefillPointMm = 6f, idleSleepMin = 30, maxShotDurationS = 45f,
-        brewParams = BrewParams(18.0, 36.0, 93.0, null),
+        brewParams = CupChanges(dose = 18f, yield = 36f, brewTemp = 93f),
     )
 
     private fun adoptAll(cfg: coffee.crema.settings.ConfigSnapshot) =
@@ -60,12 +62,13 @@ class AdoptionRangeTest {
 
     @Test
     fun `a max shot duration or brew override the local edit refuses keeps this device's own`() {
-        val hub = v4Snapshot(own).copy(maxShotDurationS = -5f, brewDoseG = 1_000.0, brewYieldG = 36.0, brewTempC = 93.0)
+        fun cup(dose: Float, yieldG: Float, temp: Float) = RemoteFixture.hubCupWith(null, CupChanges(dose = dose, yield = yieldG, brewTemp = temp))
+        val hub = v4Snapshot(own).copy(maxShotDurationS = -5f, cup = cup(1_000f, 36f, 93f))
         val adopted = adoptAll(hub)
         assertEquals(45f, adopted.maxShotDurationS)
-        assertEquals(BrewParams(18.0, 36.0, 93.0, null), adopted.brewParams)
-        val fine = adoptAll(hub.copy(maxShotDurationS = 50f, brewDoseG = 20.0, brewYieldG = 40.0, brewTempC = 94.0))
+        assertEquals(CupChanges(dose = 18f, yield = 36f, brewTemp = 93f), adopted.brewParams)
+        val fine = adoptAll(hub.copy(maxShotDurationS = 50f, cup = cup(20f, 40f, 94f)))
         assertEquals(50f, fine.maxShotDurationS)
-        assertEquals(BrewParams(20.0, 40.0, 94.0, null), fine.brewParams)
+        assertEquals(CupChanges(dose = 20f, yield = 40f, brewTemp = 94f), fine.brewParams)
     }
 }

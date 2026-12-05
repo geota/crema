@@ -902,15 +902,10 @@ internal class MachineSessionController(
      *  written): the core ends the cup and takes the profile in one step. */
     fun cupSaved(savedJson: String?) = cupCall("Save this cup") { bridge.cupSaved(savedJson, nowMs()) }
 
-    /** A paired remote's relayed all-fields dial (`AdjustBrew`, until #663):
-     *  the core sets only the values that differ from the next cup here. */
-    fun applyRelayedDial(dial: CupChanges) = cupCall("Apply a remote's dial") {
-        bridge.setCupFromDial(
-            json.encodeToString(CupChanges.serializer(), dial),
-            json.encodeToString(BrewDefaults.serializer(), brewDefaults()),
-            nowMs(),
-            wallMs(),
-        )
+    /** A paired remote's relayed cup change (`AdjustCup`, #663): the core
+     *  sets each value it carries as this device's Brew screen would. */
+    fun adjustCup(changes: CupChanges) = cupCall("Apply a remote's cup change") {
+        bridge.adjustCup(json.encodeToString(CupChanges.serializer(), changes), nowMs(), wallMs())
     }
 
     /** Seed this cup from its saved blob at startup (null = none). */
@@ -996,20 +991,28 @@ internal class MachineSessionController(
 
     /**
      * The next cup as the core resolves it, into [MainUiState.resolvedCup].
-     * The device holding the machine reads its own core; a remote resolves the
-     * hub's changes from the snapshot over the profile it shows (until #663).
-     * Must run on the lane.
+     * The device holding the machine reads its own core. A remote shows the
+     * hub's resolved cup from the snapshot, with its sources (#663); while an
+     * edit of its own is unanswered, it resolves the hub's changes with that
+     * edit laid over them, over the profile it shows. Must run on the lane.
      */
     private fun refreshCupOnLane() {
         val s = effectiveState()
+        val mirror = uiState().mirror
+        if (mirror != null && coffee.crema.settings.Setting.BREW_PARAMS !in mirror.pending) {
+            mirror.snapshot?.cup?.resolved?.let { hub ->
+                updateUi { it.copy(resolvedCup = hub) }
+                return
+            }
+        }
         val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults(s))
         val raw = runCatching {
-            if (uiState().mirror == null) {
+            if (mirror == null) {
                 bridge.resolvedCupJson(defaults)
             } else {
                 val profile = s.mirroredProfileJson?.takeIf { uiState().mirror != null }
                     ?: s.activeProfile()?.id?.let { profileJson(it) } ?: s.mirroredProfileJson
-                val changes = s.brewParams.overridesJson(json) ?: "{}"
+                val changes = s.brewParams?.let { json.encodeToString(coffee.crema.core.CupChanges.serializer(), it) } ?: "{}"
                 resolveCupJson("{\"changes\":$changes,\"profile\":${profile ?: "null"},\"defaults\":$defaults}")
             }
         }.getOrElse {
@@ -1139,7 +1142,7 @@ internal class MachineSessionController(
         // The device holding the machine runs its own cup, in the core (#662).
         // A remote's read-only mirror shows the hub's changes from the
         // snapshot until the relay carries the cup (#663).
-        val qcJson = if (uiState().mirror != null) s.brewParams.overridesJson(json) else null
+        val qcJson = if (uiState().mirror != null) s.brewParams?.let { json.encodeToString(coffee.crema.core.CupChanges.serializer(), it) } else null
         // The latest push wins. The core waits for a dial to rest (de1app's
         // 0.5 s) before it uploads, on a WakeAt deadline: no timer here.
         desiredPushJob?.cancel()

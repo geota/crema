@@ -34,7 +34,7 @@ fn fixtures() -> Vec<(String, String, String)> {
 #[test]
 fn every_fixture_round_trips() {
     let all = fixtures();
-    assert_eq!(all.len(), 29, "{all:?}");
+    assert_eq!(all.len(), 30, "{all:?}");
     for (name, method, args) in all {
         let Decoded::Valid(cmd) = decode_command(&method, &args) else {
             panic!("{name}: {method}({args:?}) is refused");

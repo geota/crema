@@ -21,7 +21,7 @@ import { getSettingsStore } from '#lib/settings/index.js';
 import type { AnyShot } from '#lib/history/index.js';
 import { requestDialIn } from './dial-in.svelte';
 import { fakeCupApp } from '#lib/testing/fake-cup.js';
-import { CupField } from '#lib/core/crema-core.js';
+import { CupField, CupLineAction, CupLineKind } from '#lib/core/crema-core.js';
 
 describe('BrewDashboard and the app-level dial', () => {
 	let component: ReturnType<typeof mount> | null = null;
@@ -79,8 +79,8 @@ describe('Quick Controls Save on the dashboard', () => {
 	});
 
 	let fake: ReturnType<typeof fakeCupApp> | null = null;
-	async function render(): Promise<HTMLElement> {
-		fake = fakeCupApp({ state: getCremaUiState() });
+	async function render(extra: object = {}): Promise<HTMLElement> {
+		fake = fakeCupApp({ state: getCremaUiState(), ...extra });
 		const app = fake as unknown as CremaApp;
 		const target = document.body.appendChild(document.createElement('div'));
 		component = mount(WithAppContext, {
@@ -173,6 +173,39 @@ describe('Quick Controls Save on the dashboard', () => {
 		const restored = (fake!.undoCupEnd.mock.calls[0] as unknown[])[0] as CremaProfile;
 		expect(restored.id, 'the profile put back').toBe(mine.id);
 		expect(restored.dose).toBe(mine.dose);
+		profiles.delete(mine.id);
+	});
+
+	it('a ready-card Save saves nothing when Undo brought nothing back (#806 review)', async () => {
+		const profiles = getProfileStore();
+		await profiles.ensureLoaded();
+		const base = profiles.all.find((p) => p.source === 'builtin')!;
+		const mine: CremaProfile = { ...base, id: 'mine-line', name: 'Mine', source: 'custom', pinned: false };
+		profiles.save(mine);
+		profiles.setActive(mine.id);
+		const line = { kind: CupLineKind.BackTo, text: 'Back to 36 g for next cup', action: CupLineAction.Save };
+		for (const restored of [false, true]) {
+			document.body.innerHTML = '';
+			const root = await render({ cupView: { chip: null, items: [], lines: [line] } });
+			// The cup's values come back (or don't) as the core would say.
+			fake!.undoCupEnd = vi.fn(async () => {
+				if (restored) await fake!.setCupValue(CupField.Yield, 40);
+				return restored;
+			});
+			// A newer one-off change: with nothing restored, it must not be
+			// saved on the line's tap.
+			if (!restored) await fake!.setCupValue(CupField.Dose, 20);
+			flushSync();
+			await tick();
+			const btn = root.querySelector<HTMLButtonElement>('.cup-line-btn');
+			expect(btn, 'the line is on the ready card').not.toBeNull();
+			btn!.click();
+			for (let i = 0; i < 20 && fake!.cupSaved.mock.calls.length === 0; i++) await tick();
+			expect(fake!.undoCupEnd).toHaveBeenCalledTimes(1);
+			expect(fake!.cupSaved.mock.calls.length, `restored ${restored}`).toBe(restored ? 1 : 0);
+			component && unmount(component);
+			component = null;
+		}
 		profiles.delete(mine.id);
 	});
 
