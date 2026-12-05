@@ -1345,12 +1345,9 @@ const KNOWN_FAILURES: &[Known] = &[
     // blind water leg (#753), which lands past the target by its margin, or
     // to the volume backstop. #780 and #753 step 1 each passed alone;
     // together one sample case (2 Hz, a 9.7 s zero) passes target + 6 g with
-    // no stop yet. Raised to 3 for a short while: #762's too-slow latch with
-    // #789 holds the refusal through a Bookoo episode on a 2 or 5 Hz scale
-    // whose first reading back carries coffee, so two more sample shots end
-    // late (never early). #793 narrows the latch's exception and brings this
-    // back to 1.
-    known(Invariant::I13Late, "Bookoo tare episode @ any", 3),
+    // no stop yet. (#795 had it at 3 while #762's too-slow latch held the
+    // refusal through a Bookoo episode's return; #793 lifts it there.)
+    known(Invariant::I13Late, "Bookoo tare episode @ any", 1),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
@@ -5801,4 +5798,40 @@ fn weighs_before_the_wall_clock_and_a_relaunch_keep_the_scale_source() {
         world.coverage.weighed_shots, 1,
         "the shot opened on the weigh"
     );
+}
+
+/// REVIEW-793 MF (review-stop2): a load set down in the last slow interval
+/// before the pace recovers. #793's first exception let one slow reading off
+/// the zero lift the refusal, so the load counted as coffee: an 8 g load at
+/// 4.95 s on a 1 s scale, healthy at 5 s, stopped at a true 27 g of 36. Only
+/// a Bookoo return (the slow readings at the zero, then one no heavier than
+/// the pour since the refusal began) lifts it now; the load is heavier, so
+/// the shot ends late, never early.
+#[test]
+fn a_load_in_the_last_slow_interval_never_counts_as_coffee() {
+    for every_ms in [700, 1_000, 1_500] {
+        for grams in [5.0, 8.0, 15.0] {
+            let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+            world.apply(&Op::Scale(ScaleMode::Sparse { every_ms }));
+            world.apply(&Op::SetProfileTarget(Some(36.0)));
+            world.apply(&Op::GroupHead(MachineState::Espresso));
+            world.apply(&Op::Advance { ms: 4_950 });
+            world.apply(&Op::Load { grams, ms: None });
+            world.apply(&Op::Advance { ms: 50 });
+            world.apply(&Op::Scale(ScaleMode::Healthy));
+            world.apply(&Op::Advance { ms: 120_000 });
+            let what = format!("{every_ms} ms scale, {grams} g at 4.95 s");
+            assert!(
+                world.violations.is_empty(),
+                "{what}: {:?}",
+                world.violations
+            );
+            for &(reason, poured) in &world.stops {
+                assert!(
+                    poured >= 36.0 - 6.0,
+                    "{what}: {reason:?} at a true {poured} g"
+                );
+            }
+        }
+    }
 }
