@@ -316,13 +316,6 @@ impl ScaleWatch {
         )))
     }
 
-    /// The time between the last two readings, if there were two.
-    #[must_use]
-    pub fn last_interval(&self) -> Option<Duration> {
-        let ms = *self.intervals[..self.interval_count].last()?;
-        Some(Duration::from_millis(u64::from(ms)))
-    }
-
     /// The scale reports too slowly for a weight stop.
     #[must_use]
     pub fn too_slow(&self) -> bool {
