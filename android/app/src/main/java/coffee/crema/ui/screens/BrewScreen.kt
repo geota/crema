@@ -2527,6 +2527,9 @@ private fun ModeChip(
     Row(
         modifier = Modifier
             .height(56.dp)
+            // Disconnected: its own colour, dimmed, as the phone's pills and
+            // web's chips (never a flat grey).
+            .alpha(if (enabled) 1f else 0.55f)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(1.5.dp, border, RoundedCornerShape(999.dp))

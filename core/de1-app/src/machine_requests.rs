@@ -427,7 +427,12 @@ impl CremaCore {
         // 1073-1097, 1140-1156`): the go-idle bounce unless the machine is
         // known Idle, then the flow state (#808). From Sleep the bounce wakes
         // it (#811); on a group-head machine the flow state lights the
-        // matching button, and the firmware waits for the press.
+        // matching button, and the firmware waits for the press. decaid
+        // (d86e830d) writes the requested state the same way whatever the
+        // GHC (`unified_de1.dart:363-368`) and documents the firmware's side:
+        // a remote start on an active-GHC machine "only arms the ready state,
+        // shown as a white group-head indication" (`doc/device-notes/de1.md:
+        // 56-62`). Decenza sends starts only when headless.
         if is_flow_state(state) && current != Some(MachineState::Idle) {
             if let Some(running) = current.filter(|s| s.is_flow_state())
                 && !self.may_bounce(running, initiator)
