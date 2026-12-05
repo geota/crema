@@ -2028,7 +2028,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun exportProfile(id: String) = library.exportProfile(id)
 
     /** Export a stored shot as JSON via the system share sheet. */
-    fun exportShot(id: String) = library.exportShot(id)
+    suspend fun shotFile(id: String): Pair<String, String>? = library.shotFile(id)
 
     /** The save picker's file name for the bean library in [format], or null when there's nothing to export. */
     fun beansArchiveFileName(format: coffee.crema.core.ArchiveFormat): String? = library.beansArchiveFileName(format)
@@ -2040,7 +2040,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun beansArchiveBytes(format: coffee.crema.core.ArchiveFormat): ByteArray? = library.beansArchiveBytes(format)
 
     /** Shots as Crema JSON — all (ids null) or only the given ids — each read whole first (#310 P4a). */
-    suspend fun shotsJson(ids: List<String>?): String? = library.shotsJson(ids)
+    suspend fun shotsJson(ids: List<String>?, community: Boolean = false): String? = library.shotsJson(ids, community)
 
     /**
      * The shot [id] whole, its curve, recipe and brew series (#310 P4a

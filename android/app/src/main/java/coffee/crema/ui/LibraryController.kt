@@ -1484,21 +1484,20 @@ class LibraryController(
             .getOrElse { report("Export profiles failed: ${it.message}"); null }
     }
 
-    /** Export a stored shot as a community-v2 `.shot.json` via the system
-     *  share sheet — the core's exporter (F10), which web and every DE1 app
-     *  read; it used to be Android's flat model, which nothing could import. */
-    fun exportShot(id: String) {
-        scope.launch {
-            // The shot whole, just before it goes (#310 P4a): a row holds no curve.
-            val shot = runCatching { loadShot(id) }
-                .getOrElse { notify("Couldn't read that shot just now. Try again."); return@launch } ?: return@launch
-            val text = runCatching { exportV2JsonShot(wireShotJson(shot).toString()) }
-                .getOrElse { appendLog("Export shot failed: ${it.message}"); return@launch }
-            // As a file, not intent text (#613): a shot's curve passes the Binder limit.
-            if (!shareFile(app, "crema-shot-${fileStamp()}.json", "application/json", text.toByteArray(Charsets.UTF_8), "Share shot")) {
-                appendLog("Share failed")
-            }
-        }
+    /**
+     * One stored shot as a community-v2 `.shot.json` file, with the name web
+     * gives it (`yyyyMMddTHHmmss.shot.json`, the shot's local time): the
+     * core's exporter (F10), which web and every DE1 app read. Phone and
+     * tablet save the same bytes through the document picker (#625). Null
+     * after saying why when the shot can't be read.
+     */
+    suspend fun shotFile(id: String): Pair<String, String>? {
+        // The shot whole, just before it goes (#310 P4a): a row holds no curve.
+        val shot = runCatching { loadShot(id) }
+            .getOrElse { notify("Couldn't read that shot just now. Try again."); return null } ?: return null
+        val text = runCatching { exportV2JsonShot(wireShotJson(shot).toString()) }
+            .getOrElse { appendLog("Export shot failed: ${it.message}"); return null }
+        return shotFileName(shot.completedAtMs) to text
     }
 
     // ── Export-content builders (file export via SAF; a share intent can't carry
@@ -1574,8 +1573,10 @@ class LibraryController(
     }
 
     /** Shots as the core's Crema `crema/v1` JSONL ([shotHistoryJsonl]) — all
-     *  (ids null) or only the given ids. Both shells import it (F10). */
-    suspend fun shotsJson(ids: List<String>?): String? {
+     *  (ids null) or only the given ids. Both shells import it (F10). With
+     *  [community], one compact community-v2 shot per line instead, the
+     *  second format web's History export offers too (#625). */
+    suspend fun shotsJson(ids: List<String>?, community: Boolean = false): String? {
         // Until the rows have loaded, say so rather than export none.
         if (!rowsReady) { notify("Shot data is still loading — try again in a moment"); return null }
         // The store's rows, not the view's (#310 A3a): every shot it holds.
@@ -1609,7 +1610,11 @@ class LibraryController(
         if (missing.isNotEmpty()) notify("${missing.size} shot(s) have damaged telemetry and are exported without their curves")
         return withContext(Dispatchers.Default) {
             runCatching {
-                shotHistoryJsonl(shots, System.currentTimeMillis(), coffee.crema.BuildConfig.VERSION_NAME)
+                if (community) {
+                    shots.joinToString("\n") { json.parseToJsonElement(exportV2JsonShot(wireShotJson(it).toString())).toString() }
+                } else {
+                    shotHistoryJsonl(shots, System.currentTimeMillis(), coffee.crema.BuildConfig.VERSION_NAME)
+                }
             }.getOrElse { appendLog("Export shots failed: ${it.message}"); null }
         }
     }
@@ -4626,3 +4631,12 @@ internal fun rpmEditBean(bean: coffee.crema.core.ShotBean?, edit: coffee.crema.c
 internal fun grindEditSpeed(grind: String?, had: Int?): Int? =
     runCatching { coffee.crema.core.grindEditRpm(grind, had.asRpm())?.toInt() }.getOrDefault(had)
 
+/** A shot file's name, as web's `shotFilename`: the shot's local time, `yyyyMMddTHHmmss.shot.json`. */
+internal fun shotFileName(completedAtMs: Long): String {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = completedAtMs }
+    return String.format(
+        java.util.Locale.ROOT, "%04d%02d%02dT%02d%02d%02d.shot.json",
+        c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH),
+        c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), c.get(java.util.Calendar.SECOND),
+    )
+}
