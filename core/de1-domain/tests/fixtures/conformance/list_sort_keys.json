@@ -121,6 +121,48 @@
           }
         ]
       }
+    },
+    {
+      "name": "shots keys",
+      "input": {
+        "list": "shots"
+      },
+      "expected": {
+        "defaultDescending": true,
+        "defaultKey": "date",
+        "keys": [
+          {
+            "icon": "calendar",
+            "key": "date",
+            "label": "Date"
+          },
+          {
+            "icon": "star",
+            "key": "rating",
+            "label": "Rating"
+          },
+          {
+            "icon": "list-bullets",
+            "key": "profile",
+            "label": "Profile"
+          },
+          {
+            "icon": "coffee-bean",
+            "key": "bean",
+            "label": "Bean"
+          },
+          {
+            "icon": "scales",
+            "key": "yield",
+            "label": "Yield"
+          },
+          {
+            "icon": "timer",
+            "key": "time",
+            "label": "Time"
+          }
+        ]
+      }
     }
   ]
 }

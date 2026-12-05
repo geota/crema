@@ -419,9 +419,10 @@ pub use library_edit::{
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
 };
 pub use library_view::{
-    BeanListQuery, BeanSort, ListKind, RoasterListQuery, RoasterListRow, RoasterListView,
-    RoasterSort, ScoredId, SortKeyList, SortKeyOption, SortKeysInput, bean_list_view,
-    bean_list_view_json, list_sort_keys, list_sort_keys_json, roaster_list_view,
+    BeanListQuery, BeanSort, FILTER_PILL_CAP, FilterPills, FilterPillsInput, ListKind,
+    RoasterListQuery, RoasterListRow, RoasterListView, RoasterSort, ScoredId, SortKeyList,
+    SortKeyOption, SortKeysInput, bean_list_view, bean_list_view_json, filter_pills,
+    filter_pills_json, list_sort_keys, list_sort_keys_json, roaster_list_view,
     roaster_list_view_json,
 };
 pub use load_verdict::{

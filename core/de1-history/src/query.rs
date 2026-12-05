@@ -262,6 +262,31 @@ pub struct Live {
 mod tests {
     use super::*;
 
+    /// The sort control both shells draw (#641) offers exactly these keys,
+    /// in `ALL`'s order.
+    #[test]
+    fn the_shared_sort_control_lists_every_key_in_order() {
+        let list = de1_domain::list_sort_keys(de1_domain::SortKeysInput {
+            list: de1_domain::ListKind::Shots,
+        });
+        let wire: Vec<String> = SortKey::ALL
+            .iter()
+            .map(|k| {
+                serde_json::to_value(k)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        let offered: Vec<&str> = list.keys.iter().map(|k| k.key.as_str()).collect();
+        assert_eq!(offered, wire);
+        assert_eq!(
+            list.default_key,
+            serde_json::to_value(SortKey::default()).unwrap()
+        );
+    }
+
     #[test]
     fn the_hash_ignores_what_does_not_change_the_rows() {
         let a = HistoryQuery {
