@@ -92,6 +92,16 @@ pub enum Invariant {
     /// oracle's own record: `scale` only for a weigh no earlier shot started
     /// on, else `typed` or `profile` (#664).
     I28,
+    /// The converse of #753 step 2's blind rule, so a trigger that fired on
+    /// every shot couldn't hide behind it: an espresso the realistic model
+    /// judges (one scale disturbance at most, the DE1 heard throughout, the
+    /// session seen from its start) with no scale anomaly the core could see
+    /// is never refused as blind (`scale-lost` or `scale-disturbed`). The
+    /// oracle over-counts anomalies, so it never flags a shot that had one: a
+    /// scale delivery gap of 1 s or more once flowing, a scale op (a load, a mode,
+    /// a connect, a link change) from 3 s before first flow on, standing in
+    /// for a preheat settle still moving then.
+    I29,
 }
 
 /// Whether a test failure on this invariant means a regression.
@@ -106,7 +116,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::I1,
         Self::I2,
         Self::I3,
@@ -129,6 +139,7 @@ impl Invariant {
         Self::I26,
         Self::I27,
         Self::I28,
+        Self::I29,
     ];
 
     /// Where this invariant stands. I8, I12, I14 to I16, I18 and I19 need
@@ -157,7 +168,8 @@ impl Invariant {
             | Self::I25
             | Self::I26
             | Self::I27
-            | Self::I28 => Status::Enforced,
+            | Self::I28
+            | Self::I29 => Status::Enforced,
         }
     }
 }

@@ -361,6 +361,14 @@ const LEDGER_SHIFT_MAX_ML: f32 = 10.0;
 /// `rows` as a persisted ledger for the sim machine, whose headspace is
 /// `headspace_ml`.
 fn ledger_json(rows: &[LedgerSpec], headspace_ml: f32) -> String {
+    ledger_state(rows, headspace_ml).to_json()
+}
+
+/// [`ledger_json`]'s ledger.
+fn ledger_state(
+    rows: &[LedgerSpec],
+    headspace_ml: f32,
+) -> de1_domain::flow_calibration::FlowCalibrationState {
     let mut ledger = de1_domain::flow_calibration::FlowCalibrationState::default();
     for (i, r) in rows.iter().enumerate() {
         let mut row = weighed_row(i, r.water_ml(headspace_ml), r.settled_g);
@@ -371,7 +379,7 @@ fn ledger_json(rows: &[LedgerSpec], headspace_ml: f32) -> String {
         }
         ledger.append(SIM_SERIAL, row);
     }
-    ledger.to_json()
+    ledger
 }
 
 /// The highest headspace the flow-estimate stop runs on in generated cases:
@@ -1053,33 +1061,38 @@ struct Window {
     to_ms: u64,
 }
 
-fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
+/// A qualifying ledger of 20 of this machine's weighed shots at `dose_g`, as
+/// a user with a scale has, each keeping `shift_ml` less than the shot will.
+fn machine_ledger(dose_g: f32, shift_ml: f32) -> Vec<LedgerSpec> {
+    (0..20_u16)
+        .map(|i| {
+            let settled_g = 30.0 + f32::from(i % 16);
+            LedgerSpec {
+                profile_b: false,
+                c_shot: 1.0,
+                v_ml: settled_g + [0.4_f32, -0.6, 1.1, -1.3, 0.0][usize::from(i % 5)] - shift_ml,
+                settled_g,
+                dose_g,
+                machine: true,
+            }
+        })
+        .collect()
+}
+
+/// The ledger a realistic case's machine starts with, if any rows.
+/// `REAL_LEDGER=machine` (the reports only) gives every case
+/// [`machine_ledger`], to measure what the blind water leg (#753) does with
+/// one; `REAL_LEDGER_SHIFT` shifts it (the stress report).
+fn realistic_ledger(case: &RealCase) -> Option<de1_domain::flow_calibration::FlowCalibrationState> {
     let setup = &case.setup;
-    // `REAL_LEDGER=machine` (the reports only): every case a qualifying
-    // ledger of 20 of this machine's weighed shots, as a user with a scale
-    // has, to measure what the blind water leg (#753) does with one.
-    let machine_ledger: Vec<LedgerSpec>;
+    let machine;
     let rows = if std::env::var("REAL_LEDGER").as_deref() == Ok("machine") {
-        machine_ledger = (0..20_u16)
-            .map(|i| {
-                let settled_g = 30.0 + f32::from(i % 16);
-                LedgerSpec {
-                    profile_b: false,
-                    c_shot: 1.0,
-                    // `REAL_LEDGER_SHIFT`: the shot keeps that much more
-                    // than these weighed shots did (the stress report).
-                    v_ml: settled_g + [0.4_f32, -0.6, 1.1, -1.3, 0.0][usize::from(i % 5)]
-                        - std::env::var("REAL_LEDGER_SHIFT")
-                            .ok()
-                            .and_then(|v| v.parse::<f32>().ok())
-                            .unwrap_or(0.0),
-                    settled_g,
-                    dose_g: 18.0,
-                    machine: true,
-                }
-            })
-            .collect();
-        &machine_ledger
+        let shift = std::env::var("REAL_LEDGER_SHIFT")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.0);
+        machine = machine_ledger(18.0, shift);
+        &machine
     } else {
         &setup.ledger
     };
@@ -1088,7 +1101,12 @@ fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
     let kept_ml = setup
         .headspace_ml
         .max(0.95 * case.dose_g + case.retention_g);
-    let ledger = (!rows.is_empty()).then(|| ledger_json(rows, kept_ml));
+    (!rows.is_empty()).then(|| ledger_state(rows, kept_ml))
+}
+
+fn run_realistic(case: &RealCase) -> (World, Vec<Window>) {
+    let setup = &case.setup;
+    let ledger = realistic_ledger(case).map(|state| state.to_json());
     let mut world = World::new_seeded(
         setup.params,
         setup.headspace_ml,
@@ -1270,6 +1288,13 @@ enum Cause {
     De1LinkFaults,
     /// Lost state reports anywhere before it (#769): without them, it holds.
     LostStates,
+    /// A blind shot (#753 step 2) with no water leg: its ledger gives no blind
+    /// bound for the dose the core knows, or the core has no flow estimate to
+    /// count the water (no dose, a profile that isn't an espresso's). The
+    /// backstop ends it, the owner-accepted cost (X29). With a qualifying
+    /// ledger of this machine's weighed shots instead, the water leg ends it
+    /// and it holds, unless there's no estimate for one to count.
+    NoWaterLeg,
 }
 
 const fn known(invariant: Invariant, shape: &'static str, ceiling: u32) -> Known {
@@ -1335,6 +1360,17 @@ const KNOWN_FAILURES: &[Known] = &[
     // to the volume backstop. #780 and #753 step 1 each passed alone;
     // together one sample case (2 Hz, a 9.7 s zero) passes target + 6 g with
     // no stop yet.
+    // Late, on purpose: an anomaly before the gate made the shot blind
+    // (#753 step 2), and with no water leg (no ledger to bound the water, or
+    // no estimate to count it) the backstop ends it (X29's cost). Excused
+    // only where a qualifying ledger clears it, or there's no estimate;
+    // first, so the shapes below count only the rest.
+    Known {
+        invariant: Invariant::I13Late,
+        shape: "* @ any",
+        cause: Cause::NoWaterLeg,
+        ceiling: 32,
+    },
     known(Invariant::I13Late, "Bookoo tare episode @ any", 1),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
@@ -1378,6 +1414,22 @@ fn known_failure(blame: &Blame, case: &RealCase) -> Option<&'static Known> {
     })
 }
 
+/// The dose the core knows for the case's shots: the last one typed, or the
+/// profile's 18 g (none, or 0, puts it back).
+fn known_dose(case: &RealCase) -> f32 {
+    let mut known = 18.0;
+    for (between, shot) in &case.shots {
+        let mut during: Vec<_> = shot.during.iter().collect();
+        during.sort_by_key(|(at, _)| *at);
+        for op in between.iter().chain(during.into_iter().map(|(_, op)| op)) {
+            if let Op::SetDose(dose) = op {
+                known = dose.filter(|g| *g > 0.0).unwrap_or(18.0);
+            }
+        }
+    }
+    known
+}
+
 /// Whether `cause` causes `blame`: with it removed from the case, the same
 /// invariant isn't broken within 5 s of it.
 fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
@@ -1403,6 +1455,22 @@ fn caused_by(cause: Cause, blame: &Blame, case: &RealCase) -> bool {
     };
     let (from, to, remove): (usize, usize, fn(&Op) -> bool) = match cause {
         Cause::Disturbance => return true,
+        Cause::NoWaterLeg => {
+            if run_realistic(case).0.late_without_water.contains(&at) {
+                return true;
+            }
+            let dose_g = known_dose(case);
+            let bound = realistic_ledger(case).is_some_and(|state| {
+                let samples =
+                    de1_domain::retention_fit::retention_samples(state.rows(SIM_SERIAL), |_| None);
+                de1_domain::retention_fit::blind_bound(&samples, dose_g).is_some()
+            });
+            if bound {
+                return false;
+            }
+            quiet.setup.ledger = machine_ledger(dose_g, 0.0);
+            return cleared(&quiet);
+        }
         Cause::De1LinkFaults => {
             let Some((j, k)) = blame.shots else {
                 return false;
@@ -1854,6 +1922,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.held_weighs += c.held_weighs;
         total.weighed_shots += c.weighed_shots;
         total.late_judged += c.late_judged;
+        total.unblind_judged += c.unblind_judged;
         total.bookoo_episodes += c.bookoo_episodes;
         total.garbage_readings += c.garbage_readings;
         total.lost_tares += c.lost_tares;
@@ -1891,6 +1960,7 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("held weighs", total.held_weighs),
         ("weighed shots", total.weighed_shots),
         ("shots I13-late judges", total.late_judged),
+        ("shots I29 judges", total.unblind_judged),
         ("Bookoo episodes", total.bookoo_episodes),
         ("garbage readings", total.garbage_readings),
         ("lost tares", total.lost_tares),
@@ -2323,10 +2393,11 @@ fn a_shot_begun_during_an_outage_starts_from_zero() {
 
 /// §7's model case, `[AppStart, Advance 4 s, Bump 18]`, on the capture's
 /// shape, where water reaches the cup late: a hand on the cup, or a spoon left
-/// on the scale, lands before the gate on a still cup. The settle moves the
-/// zero by the step, weight stays live, and the shot stops at a true 36 g.
+/// on the scale, lands in the pour before the gate on a still cup. A step past
+/// the band there makes the shot blind (#753 step 2): the backstop ends it.
+/// (Before step 2 a settle moved the zero and it stopped at a true 36 g.)
 #[test]
-fn a_hand_or_a_spoon_on_a_still_cup_still_stops_at_a_true_36_g() {
+fn a_hand_or_a_spoon_on_a_still_cup_before_the_gate_ends_on_the_backstop() {
     for load in [
         ScaleMode::Bump {
             grams: 18.0,
@@ -2342,17 +2413,7 @@ fn a_hand_or_a_spoon_on_a_still_cup_still_stops_at_a_true_36_g() {
             world.apply(&Op::Advance { ms: 100 });
             assert!(world.now_ms() < 120_000, "{load:?}: a stop");
         }
-        assert_eq!(world.coverage.weight_stops, 1, "{load:?}: by weight");
-        let cup = world.true_cup_g();
-        assert!(
-            (33.0..40.0).contains(&cup),
-            "{load:?}: stopped at a true {cup} g"
-        );
-        assert!(
-            world.violations.is_empty(),
-            "{load:?}: {:?}",
-            world.violations
-        );
+        ended_on_the_backstop(&world, &format!("{load:?}"));
     }
 }
 
@@ -2374,13 +2435,13 @@ fn a_load_on_a_filling_cup_before_the_gate_leaves_the_shot_to_the_backstop() {
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
-/// Rule (b), the shrunk repro: the scale stalls before the shot pours into the
-/// cup and comes back with a 7 g hand on it, which is adopted (`Tared` has no
-/// returning check). The hand lifts while the cup is still empty, so the zero
-/// stays where it was and the shot stops by weight at a true 36 g, not 7 g
-/// early.
+/// Rule (b)'s shrunk repro: the scale stalls before the shot pours into the
+/// cup and comes back with a 7 g hand on it. Since #753 step 2 the stall makes
+/// the shot blind, so neither the hand nor its lifting can move a stop: the
+/// backstop ends it. (Rule (b) kept the zero when the hand lifted; kept wrong,
+/// the shot stopped 7 g early.)
 #[test]
-fn a_hand_lifting_off_an_empty_cup_leaves_the_zero_alone() {
+fn a_stall_and_a_hand_before_the_gate_end_on_the_backstop() {
     let mut world = World::new(
         De1Params {
             preinfusion: false,
@@ -2409,10 +2470,7 @@ fn a_hand_lifting_off_an_empty_cup_leaves_the_zero_alone() {
         world.apply(&Op::Advance { ms: 100 });
         assert!(world.now_ms() < 120_000, "a stop");
     }
-    assert_eq!(world.coverage.weight_stops, 1, "by weight");
-    let cup = world.true_cup_g();
-    assert!((33.0..40.0).contains(&cup), "stopped at a true {cup} g");
-    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    ended_on_the_backstop(&world, "a stall, then a hand");
 }
 
 /// §3.5's band, 3 g + 12 g/s × dt, after the gate: a 5 g or 7 g load is a
@@ -2562,6 +2620,35 @@ fn a_returning_scale_outside_the_band_is_refused() {
 
 /// Run an espresso to its stop, the ops after `GroupHead` applied at their
 /// times (ms after it); the shot must stop near target with nothing broken.
+/// Never early, and only late for a reason: near a 36 g target, or blind
+/// before the gate (#753 step 2) and ended on the backstop, with no weight
+/// stop at all.
+fn near_target_or_blind(world: &World, name: &str) {
+    let cup = world.true_cup_g();
+    assert!(cup >= 33.0, "{name}: stopped at a true {cup} g");
+    if cup >= 40.0 {
+        assert_eq!(world.coverage.weight_stops, 0, "{name}: a true {cup} g");
+        assert_eq!(world.coverage.volume_stops, 1, "{name}: the backstop");
+    }
+}
+
+/// The backstop ended a shot that was blind before the gate (#753 step 2):
+/// no weight stop, nothing early, nothing broken.
+fn ended_on_the_backstop(world: &World, name: &str) {
+    assert_eq!(world.coverage.weight_stops, 0, "{name}: no weight stop");
+    assert_eq!(world.coverage.volume_stops, 1, "{name}: the backstop");
+    assert!(
+        world.true_cup_g() >= 36.0,
+        "{name}: a true {} g",
+        world.true_cup_g()
+    );
+    assert!(
+        world.violations.is_empty(),
+        "{name}: {:?}",
+        world.violations
+    );
+}
+
 fn preheat_case(name: &str, auto_tare: bool, heating_ms: u64, at: &[(u64, Op)]) -> World {
     let params = De1Params {
         heating_ms,
@@ -2599,6 +2686,7 @@ fn preheat_case(name: &str, auto_tare: bool, heating_ms: u64, at: &[(u64, Op)]) 
 /// at about 0.6 s, and its hold-off runs to about 1.4 s, so this sweeps every
 /// path: a load inside the hold-off, one the re-tare catches, one landing at
 /// first flow, and the untared-cup guard's 60 g, with auto-tare on and off.
+/// One still settling at first flow makes the shot blind (#753 step 2).
 /// A long preheat lets the late-cup re-tare fire over a settle in flight or a
 /// virtual zero already latched: the tare outranks it. With preheat
 /// unwatched, the loads from 6 g to 40 g stop early, past I13's 6 g.
@@ -2621,14 +2709,9 @@ fn a_load_set_down_in_preheat_moves_the_zero() {
                         heating_ms,
                         &[(at, Op::Scale(ScaleMode::StepUp { grams }))],
                     );
-                    // Rule (b) keeps the zero only for a level that settles
-                    // no higher than before the step: a load as light as
-                    // 4.5 g, inside the empty cup's range, still moves it.
-                    let cup = world.true_cup_g();
-                    assert!(
-                        (33.0..40.0).contains(&cup),
-                        "{name}: stopped at a true {cup} g"
-                    );
+                    // A load whose settle is still in flight at first flow
+                    // makes the shot blind (#753 step 2): late, never early.
+                    near_target_or_blind(&world, &name);
                 }
             }
         }
@@ -2694,11 +2777,8 @@ fn a_gap_in_preheat_is_judged() {
     ];
     for (name, heating_ms, ops) in cases {
         let world = preheat_case(name, false, heating_ms, &ops);
-        let cup = world.true_cup_g();
-        assert!(
-            (33.0..40.0).contains(&cup),
-            "{name}: stopped at a true {cup} g"
-        );
+        // A gap across first flow (the first case's) is blind (#753 step 2).
+        near_target_or_blind(&world, name);
     }
 }
 
@@ -2734,16 +2814,13 @@ fn a_rezero_in_a_gap_before_the_gate_is_the_known_limit() {
     assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
-/// The untared-cup guard still has a part: a scale that stalls across first
-/// flow and comes back in its first 3 s with a 60 g cup on it. The returning
-/// reading belongs to the returning check, which `Tared` doesn't have, so the
-/// step detector doesn't judge it; the guard does, latches a virtual zero once
-/// the cup is at rest, and the shot stops at a true 36 g. The oracle can't
-/// judge a load that landed while no readings arrived (§3.5's known limit), so
-/// this test does: with the guard off, the cup reads as coffee and the shot
-/// stops at once.
+/// A scale that stalls across first flow and comes back in its first 3 s with
+/// a 60 g cup on it: the stall makes the shot blind (#753 step 2), so the cup
+/// can't be read as coffee and the backstop ends it. (Before step 2 the
+/// untared-cup guard latched a virtual zero and the shot stopped at 36 g; the
+/// guard keeps that part for a cup set down on a live scale.)
 #[test]
-fn a_heavy_cup_on_a_scale_back_in_early_flow_is_the_untared_guards() {
+fn a_heavy_cup_on_a_scale_back_in_early_flow_is_blind() {
     let mut world = World::new(De1Params::default(), 50.0, 5_000, false, false);
     world.apply(&Op::GroupHead(MachineState::Espresso));
     world.apply(&Op::Advance { ms: 1_000 });
@@ -2754,9 +2831,7 @@ fn a_heavy_cup_on_a_scale_back_in_early_flow_is_the_untared_guards() {
         world.apply(&Op::Advance { ms: 100 });
         assert!(world.now_ms() < 120_000, "a stop");
     }
-    assert!(world.violations.is_empty(), "{:?}", world.violations);
-    let cup = world.true_cup_g();
-    assert!((33.0..40.0).contains(&cup), "stopped at a true {cup} g");
+    ended_on_the_backstop(&world, "a 60 g cup");
 }
 
 /// Two drops with no state heard between them are one outage, measured from
@@ -3670,18 +3745,16 @@ fn a_load_in_a_stall_across_an_auto_tare_off_open_is_judged() {
 /// gate opened on it, the re-zero refused weight, and the estimate, counting
 /// from a `last` 5 g heavy and short by its lead, stopped the shot at a true
 /// 29.8 g (I13). With no re-zero the weight leg stopped at a true 30.0 g, on
-/// I13's edge. Rule (b) now keeps the zero only for a level that settles no
-/// higher than before the step, so the load moves the zero. The seed's
-/// re-zero then lands before the gate, while coffee flows, and leaves the shot
-/// to the backstop, as the same re-zero does with no load (§3.5); one after
-/// the gate hands the stop to the estimate, on target.
+/// I13's edge. Since #753 step 2 the load is a step in the pour before the
+/// gate, so the shot is blind from it, and the backstop ends it whatever the
+/// re-zero does.
 #[test]
-fn a_light_load_on_the_empty_cup_moves_the_zero() {
+fn a_light_load_on_the_empty_cup_before_the_gate_ends_on_the_backstop() {
     // (re-zero this long after the load, the stop it gets)
     let runs = [
         (Some(18_900), StopReason::Volume),
-        (None, StopReason::Weight),
-        (Some(21_000), StopReason::EstimatedWeight),
+        (None, StopReason::Volume),
+        (Some(21_000), StopReason::Volume),
     ];
     for (rezero, expected) in runs {
         let mut ops = vec![
@@ -4019,7 +4092,9 @@ fn a_scale_reconnected_before_the_gate_drops_a_virtual_zero() {
 }
 
 /// #705 after the gate, from #715's review (on main too). The same bump, zero
-/// and reconnect, but the gate opened at 7.0 s, so the session had a `last`
+/// and reconnect (in a 3 s preheat, so the bump settles before first flow;
+/// one still settling then is blind, #753 step 2), but the gate opened at
+/// 9.0 s, so the session had a `last`
 /// and the returning check judged the new link's first reading. With a 1.5 s
 /// gap its band (`last + 1.5 × poured + 5 g`) took 9.6 g to 18.8 g, the old
 /// zero's 6 g included, and the weight stop fired at a true 29.2 g of 36. A
@@ -4035,7 +4110,7 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
                 grams: 6.0,
                 ms: 600,
             }),
-            Op::Advance { ms: 6_400 },
+            Op::Advance { ms: 8_400 },
             Op::ScaleDisconnect,
         ];
         if gap_ms > 0 {
@@ -4049,7 +4124,7 @@ fn a_scale_reconnected_after_the_gate_drops_a_virtual_zero() {
                 idle_ignored: 0,
                 two_tap_steam: false,
                 unknown_pour: false,
-                heating_ms: 1_000,
+                heating_ms: 3_000,
             },
             headspace_ml: 0.0,
             lane_timeout_ms: 5_000,
@@ -4736,16 +4811,18 @@ fn a_return_after_a_lost_tare_and_a_stall_is_no_landing() {
     }
 }
 
-/// #780: a Bookoo's tare episode (a 100 ms tare) swings under 0 before the
-/// zeros, so the wait gives up and weight is refused; the zeros that follow
-/// are the tare landing from below, and weight comes back for the truth
-/// after them.
+/// #780: a Bookoo's tare episode (a 100 ms tare) goes quiet for seconds and
+/// swings under 0 before the zeros, so the wait gives up and weight is
+/// refused. Its quiet spells after the wait are gaps in the pour before the
+/// gate, so the shot is blind (#753 step 2): with this machine's weighed
+/// shots, the water leg ends it, late by its margin, never early.
 #[test]
-fn a_bookoo_tare_landing_from_below_brings_weight_back() {
+fn a_bookoo_tare_episode_is_blind_and_ends_on_the_water_leg() {
     for zero_ms in [0, 4_000, 8_000] {
         let case = RealCase {
             setup: Case {
                 tare_latency_ms: 100,
+                ledger: machine_ledger(18.0, 0.0),
                 ..case_711(1_000, 0.0, None, None, vec![])
             },
             pace: ScalePace::default(),
@@ -4771,6 +4848,7 @@ fn a_bookoo_tare_landing_from_below_brings_weight_back() {
             world.violations
         );
         let (reason, cup) = world.stops[0];
-        assert_eq!(reason, StopReason::Weight, "{zero_ms} ms: a true {cup} g");
+        assert_eq!(reason, StopReason::Volume, "{zero_ms} ms: a true {cup} g");
+        assert!((36.0..47.0).contains(&cup), "{zero_ms} ms: a true {cup} g");
     }
 }
