@@ -2904,23 +2904,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (loadProfile(match.id)) notifyUser("Loaded \u201c${match.name}\u201d on Brew")
     }
 
-    /** Start steaming. Every tap sends (#808), as de1app's `start_steam`
-     *  does: on a group-head machine the request lights Steam there, and
-     *  Brew shows the press prompt; a tap on the prompt cancels. */
-    fun steam() = startFlow(coffee.crema.core.MachineState.Steam, MachineCommand.StartSteam)
+    /** Start steaming. Every tap sends, on every machine (#808), as
+     *  de1app's `start_steam` does: a group-head machine lights Steam and
+     *  waits for the press. */
+    fun steam() = machine.execute(MachineCommand.StartSteam)
 
     /** Start hot water (see [steam]). */
-    fun hotWater() = startFlow(coffee.crema.core.MachineState.HotWater, MachineCommand.StartHotWater)
+    fun hotWater() = machine.execute(MachineCommand.StartHotWater)
 
     /** Start a group-head flush / rinse (see [steam]). */
-    fun flush() = startFlow(coffee.crema.core.MachineState.HotWaterRinse, MachineCommand.StartFlush)
-
-    private fun startFlow(state: coffee.crema.core.MachineState, command: MachineCommand) {
-        if (_ui.value.groupHeadArmed == state) return stopShot()
-        val groupHead = _ui.value.groupHeadOnly
-        _ui.update { it.copy(groupHeadArmed = if (groupHead) state else null) }
-        machine.execute(command)
-    }
+    fun flush() = machine.execute(MachineCommand.StartFlush)
 
     /** The "Try again" on a steam / hot water / flush that never began (#653):
      *  ask for the same flow again, through the same gate. */
@@ -3125,11 +3118,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun startEspresso() = machine.execute(MachineCommand.RawEspresso)
 
     /** Stop a running shot (return to idle). */
-    fun stopShot() {
-        // A cancel takes a group-head prompt down (#808).
-        _ui.update { it.copy(groupHeadArmed = null) }
-        machine.execute(MachineCommand.Stop)
-    }
+    fun stopShot() = machine.execute(MachineCommand.Stop)
 
     /** Smart-charging mode for the DE1's USB port. Persisted; the next minute's check applies it. */
     fun setUsbChargingMode(mode: String) {

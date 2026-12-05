@@ -5,8 +5,7 @@
 		steam_at_temperature as wasmSteamAtTemperature,
 		group_at_temperature as wasmGroupAtTemperature,
 	} from '#lib/wasm/de1_wasm.js';
-	import type { ModeTargetInputs, ModeTargets, PressPrompt } from '#lib/core/crema-core.js';
-	import { groupHeadOnly, pressPrompt } from '#lib/state/start-policy.js';
+	import type { ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
 	import { onMount, tick, untrack } from 'svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
@@ -248,39 +247,19 @@
 	});
 	const modeReady = $derived(ui.de1State === 'ready');
 
-	// ── Start policy (#653, #808, #811) ──────────────────────────────────
-	//
-	// Every tap sends its request, as de1app's `start_*` do: the policy
-	// changes only what Brew shows. On a DE1 that starts flows only from its
-	// group head the buttons read Ready (de1app's READY, "UL compliance
-	// limits"), and a tap lights the matching group-head button: that button
-	// then shows the core's "Press … on the group head" prompt until the
-	// flow begins or the core says it wasn't pressed. A tap on the prompt
-	// cancels. Before the GhcInfo read the buttons are as on any machine.
-	/** The DE1 starts flows only from its group head (`ghc_required`). */
-	const groupHead = $derived(groupHeadOnly(ui.startPolicy));
-	/** The core's prompt for `state`, while a tap has lit its group-head button. */
-	function promptFor(state: MachineState): PressPrompt | null {
-		return ui.groupHeadArmed === state
-			? pressPrompt(state, ui.startPolicy, ui.machineStateName, ui.machineSubstate)
-			: null;
-	}
-	const espressoPrompt = $derived(promptFor(MachineState.Espresso));
-	const steamPrompt = $derived(promptFor(MachineState.Steam));
-	const waterPrompt = $derived(promptFor(MachineState.HotWater));
-	const flushPrompt = $derived(promptFor(MachineState.HotWaterRinse));
+	// Every tap sends its request, on every machine (#808, #811), as
+	// de1app's `start_*` do: a machine that starts flows only from its group
+	// head lights the matching button and waits for the press. Brew looks
+	// the same whatever the machine; the core words a slow start.
 
 	/** Tap handlers — write RequestedState; cancel returns to Idle. */
 	function tapSteam(): void {
-		if (steamPrompt) return cancelMode();
 		void appCtx().app?.requestMachineState(MachineState.Steam);
 	}
 	function tapWater(): void {
-		if (waterPrompt) return cancelMode();
 		void appCtx().app?.requestMachineState(MachineState.HotWater);
 	}
 	function tapFlush(): void {
-		if (flushPrompt) return cancelMode();
 		void appCtx().app?.requestMachineState(MachineState.HotWaterRinse);
 	}
 	function cancelMode(): void {
@@ -2270,8 +2249,6 @@
 		icon="cloud"
 		label="Steam"
 		sub={phoneLayout.current ? phoneChipSubs.steam : steamChipSub}
-		prompt={steamPrompt}
-		{groupHead}
 		onTap={() => modeState === 'steaming' ? cancelMode() : tapSteam()}
 	/>
 	{/if}
@@ -2284,8 +2261,6 @@
 		icon="drop"
 		label={phoneLayout.current ? 'Water' : 'Hot water'}
 		sub={phoneLayout.current ? phoneChipSubs.water : waterChipSub}
-		prompt={waterPrompt}
-		{groupHead}
 		onTap={() => modeState === 'dispensing' ? cancelMode() : tapWater()}
 	/>
 	{/if}
@@ -2298,8 +2273,6 @@
 		icon="sparkle"
 		label="Flush"
 		sub={phoneLayout.current ? phoneChipSubs.flush : flushChipSub}
-		prompt={flushPrompt}
-		{groupHead}
 		onTap={() => modeState === 'flushing' ? cancelMode() : tapFlush()}
 	/>
 	{/if}
@@ -2320,25 +2293,6 @@
 	</button>
 {/snippet}
 {#snippet shotButton()}
-	{#if espressoPrompt && !running}
-	<!-- #808: the start lit Espresso on the group head — the prompt sits
-	     where Coffee was until the press. It pulses only when a press
-	     would work, else says why not. A tap cancels the start. -->
-	{@const at = espressoPrompt.message.indexOf(espressoPrompt.button)}
-	<button
-		class="crema-bigbtn crema-press-prompt"
-		class:is-live={espressoPrompt.live}
-		aria-live="polite"
-		aria-label={`${espressoPrompt.message}. Tap to cancel.`}
-		data-testid="press-prompt"
-		onclick={toggleRun}
-	>
-		<span class="crema-press-prompt-text">
-			{#if espressoPrompt.button && at >= 0}{espressoPrompt.message.slice(0, at)}<strong>{espressoPrompt.button}</strong>{espressoPrompt.message.slice(at + espressoPrompt.button.length)}{:else}{espressoPrompt.message}{/if}
-		</span>
-		<span class="crema-press-prompt-reason">{espressoPrompt.reason ?? 'Tap to cancel'}</span>
-	</button>
-	{:else}
 	<button
 		class="crema-bigbtn"
 		class:running={stoppable}
@@ -2363,10 +2317,9 @@
 			{:else}
 				<CoffeeIcon aria-hidden="true" />
 			{/if}
-			<span>{stoppable ? 'Stop' : groupHead ? 'Ready' : 'Coffee'}</span>
+			<span>{stoppable ? 'Stop' : 'Coffee'}</span>
 		{/if}
 	</button>
-	{/if}
 {/snippet}
 
 {#if bagPickerOpen && !ui.shotInProgress}

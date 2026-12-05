@@ -322,19 +322,10 @@ data class MainUiState(
     /**
      * Whether this DE1 starts flows only from its group head (#653), as the
      * core reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).
-     * It changes only what Brew shows (#808): every tap sends its request,
-     * which on a `GroupHeadOnly` machine lights the matching button.
-     * `Unknown`, before the read, behaves as `AppStart` (#811).
+     * Settings shows it; Brew looks the same on every machine and every tap
+     * sends its request (#808, #811).
      */
     val startPolicy: coffee.crema.core.StartPolicy = coffee.crema.core.StartPolicy.Unknown,
-    /**
-     * The flow whose group-head button the user's last tap lit, on a
-     * `GroupHeadOnly` machine (#808): Brew shows "Press … on the group head"
-     * for it ([pressPromptFor]) until the flow begins, the core says it
-     * wasn't pressed (`GroupHeadNotPressed`, or a start's `NotPressed`), or
-     * the user cancels.
-     */
-    val groupHeadArmed: coffee.crema.core.MachineState? = null,
     /** A steam / hot water / flush that never began, offering Try again (#653). */
     val flowRetryOffer: FlowRetryOffer? = null,
     /** Upload progress as `"received/total"` acks while uploading, or null. */

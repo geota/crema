@@ -14,17 +14,9 @@
 	 * The chip is a single button. The HANDOFF spec says "tap to start,
 	 * again to cancel" — the same click handler fires from any state, the
 	 * orchestrator decides whether to request the mode or return to Idle.
-	 *
-	 * On a machine that starts flows only from its group head (`groupHead`)
-	 * the chip reads Ready, as de1app's buttons do. After a tap lit the
-	 * group-head button, the caller passes the core's `prompt` and a resting
-	 * chip draws "Press **Steam** on the group head" instead (#808); it pulses
-	 * only when a press would work, else shows why not. A tap then goes to
-	 * the caller, which cancels.
 	 */
 	import Icon from '#lib/icons/Icon.svelte';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
-	import type { PressPrompt } from '#lib/core/crema-core.js';
 
 	type Kind = 'steam' | 'water' | 'flush';
 
@@ -36,8 +28,6 @@
 		icon,
 		label,
 		sub,
-		prompt = null,
-		groupHead = false,
 		onTap
 	}: {
 		/** Which mode this chip represents. Drives the active-state colour. */
@@ -60,27 +50,9 @@
 		label: string;
 		/** Sub-label (e.g. `'148 °C · 8 s'` or `'In progress'`). */
 		sub?: string;
-		/**
-		 * The core's group-head prompt, when the app may not start this mode
-		 * (`de1_domain::press_prompt`); `null` when it may.
-		 */
-		prompt?: PressPrompt | null;
-		/** The machine starts flows only from its group head: read Ready. */
-		groupHead?: boolean;
 		/** Click handler. Caller decides start-vs-cancel from `active`. */
 		onTap?: () => void;
 	} = $props();
-
-	/** Draw the prompt: a resting chip on a machine that won't take the start. */
-	const prompting = $derived(prompt !== null && !active);
-	/** The prompt's words around the button's name, which is set in bold. */
-	const promptParts = $derived.by(() => {
-		if (!prompt) return null;
-		const at = prompt.button ? prompt.message.indexOf(prompt.button) : -1;
-		return at < 0
-			? { before: prompt.message, after: '' }
-			: { before: prompt.message.slice(0, at), after: prompt.message.slice(at + prompt.button.length) };
-	});
 </script>
 
 <button
@@ -92,30 +64,15 @@
 	class:is-flush={kind === 'flush'}
 	class:is-disabled={!ready}
 	class:is-cold={!atTemperature}
-	class:is-prompt={prompting}
-	class:is-live={prompting && prompt?.live}
 	disabled={!ready}
-	aria-label={active
-		? `Cancel ${label}`
-		: prompting && prompt
-			? `${prompt.message}. Tap to cancel.`
-			: `${groupHead ? 'Ready' : 'Start'} ${label}`}
+	aria-label={active ? `Cancel ${label}` : `Start ${label}`}
 	onclick={() => onTap?.()}
 >
 	<Icon name={icon} weight="duotone" aria-hidden="true" />
 	<span class="mc-chip-text">
-		{#if prompting && prompt && promptParts}
-			<span class="mc-chip-prompt">{promptParts.before}{#if prompt.button}<strong>{prompt.button}</strong>{/if}{promptParts.after}</span>
-			{#if prompt.reason}
-				<span class="mc-chip-sub">{prompt.reason}</span>
-			{/if}
-		{:else}
-			<span>{label}</span>
-			{#if groupHead && !active}
-				<span class="mc-chip-sub">{sub ? `Ready · ${sub}` : 'Ready'}</span>
-			{:else if sub}
-				<span class="mc-chip-sub">{sub}</span>
-			{/if}
+		<span>{label}</span>
+		{#if sub}
+			<span class="mc-chip-sub">{sub}</span>
 		{/if}
 	</span>
 	{#if active}

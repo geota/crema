@@ -26,14 +26,7 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import {
-	FollowStatus,
-	MachineState,
-	MmrRegister,
-	ScaleRecovery,
-	StartPolicy,
-	WriteTarget
-} from '#lib/core/crema-core.js';
+import { FollowStatus, MachineState, MmrRegister, ScaleRecovery, WriteTarget } from '#lib/core/crema-core.js';
 import type {
 	BrewDefaults,
 	BrewRecipe,
@@ -939,6 +932,11 @@ export class CremaApp {
 			}
 			if (event.type === 'MachineRequestRefused') {
 				toast.error(machineRequestRefusalText(event.content.state, event.content.reason));
+			}
+			if (event.type === 'StartHint') {
+				// #808, #811: the machine may be waiting for its group-head
+				// press: a quiet hint, nothing to retry.
+				toast.info(event.content.message, 6000);
 			}
 			if (event.type === 'FlowNotEntered') {
 				// #653: the app's steam / water / flush never began.
@@ -3013,12 +3011,6 @@ export class CremaApp {
 		(now) => void this.core.onTick(now).then((out) => this.applyCoreOutput(out))
 	);
 
-	/** #808: the flow whose group-head button a tap lit, for Brew's prompt. */
-	#armGroupHead(state: MachineState): void {
-		const groupHead = this.state.current.startPolicy === StartPolicy.GroupHeadOnly;
-		this.state.patch({ groupHeadArmed: groupHead && isAppStartedFlow(state) ? state : null });
-	}
-
 	/** The pending {@link startShot}, settled by the core's `ShotStartEnded`. */
 	#startWaiter: { resolve: () => void; reject: (e: Error) => void } | null = null;
 
@@ -3051,9 +3043,10 @@ export class CremaApp {
 				this.state.log('Shot started on the machine — app start dropped.');
 				break;
 			case 'NotPressed':
-				// #808: Espresso was lit on the group head and nobody pressed
-				// it: the prompt ends, quietly.
-				this.state.log('Espresso was not pressed on the group head within 60 s.');
+				// #808: the machine may have waited for its group-head press,
+				// and none came: the start ends quietly (its hint already
+				// showed at 5 s).
+				this.state.log('Espresso did not begin within 60 s — start ended.');
 				break;
 			case 'Cancelled':
 				this.state.log('Shot start cancelled.');
@@ -3139,9 +3132,6 @@ export class CremaApp {
 
 	async requestMachineState(state: MachineState): Promise<void> {
 		this.#machineRequests += 1;
-		// #808: on a group-head machine a flow tap lights the button, and Brew
-		// shows the press prompt for it; any other request takes it down.
-		this.#armGroupHead(state);
 		// A user's request (a control, the power button, a maintenance run)
 		// cancels a pending shot start in the core (05 F2, F16): a Stop, or
 		// another mode, during the sync or the pre-flush never ends in

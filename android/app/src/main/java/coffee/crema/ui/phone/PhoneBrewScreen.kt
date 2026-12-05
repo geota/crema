@@ -1,7 +1,5 @@
 package coffee.crema.ui.phone
 
-import coffee.crema.ui.groupHeadOnly
-import coffee.crema.ui.startPrompts
 import coffee.crema.ui.components.EmptyBagBanner
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
@@ -137,8 +135,6 @@ fun PhoneBrewScreen(
     val activeBean = ui.beans.firstOrNull { it.id == ui.activeBeanId }
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
-    // #653: the group-head prompts, where the app may not start.
-    val prompts = androidx.compose.runtime.remember(ui.groupHeadOnly, ui.startPolicy, ui.groupHeadArmed, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.manualRecipe()
 
@@ -315,7 +311,6 @@ fun PhoneBrewScreen(
                 )
             } else LiveReadouts(vm.live) { live ->
                 ModeCluster(
-                    prompts = prompts,
                     // A temporary message's card sits just above this row.
                     modifier = Modifier.messageAnchor(MessageAnchorSlot.Controls),
                     machineStateName = ui.machineStateName,
@@ -335,21 +330,10 @@ fun PhoneBrewScreen(
             }
             // Stop also cancels a start still pending (05 F2).
             val stoppable = espressoActive || ui.shotStarting
-            val espressoPrompt = prompts.espresso
-            if (manualRecipe == null && espressoPrompt != null) {
-                // #808: the start lit Espresso on the group head; the prompt
-                // sits where Coffee was, and a tap cancels.
-                coffee.crema.ui.components.PressPromptPill(
-                    espressoPrompt,
-                    Modifier.fillMaxWidth().height(58.dp),
-                    MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                    onCancel = vm::stopShot,
-                )
-            } else if (manualRecipe == null) CoffeeCta(
+            if (manualRecipe == null) CoffeeCta(
                 running = stoppable,
                 uploading = ui.profileUploading,
                 enabled = connected,
-                groupHead = prompts.groupHead,
                 onClick = { if (stoppable) vm.stopShot() else vm.startShot() },
             )
         }
@@ -1721,8 +1705,6 @@ private fun ModeCluster(
     targetsKnown: Boolean,
     tempUnit: String,
     connected: Boolean,
-    /** #808: Ready on a group-head machine, and the prompt for a lit button. */
-    prompts: coffee.crema.ui.StartPrompts,
     onSteam: () -> Unit,
     onWater: () -> Unit,
     onFlush: () -> Unit,
@@ -1748,28 +1730,28 @@ private fun ModeCluster(
             "Steam",
             if (steaming) modeRunningSub(modeElapsedMs, targets.steamTimeoutS)
             else if (!targetsKnown) UNKNOWN_VALUE
-            else prompts.sub("${deg(targets.steamTempC)} · ${targets.steamTimeoutS.toInt()}s", false),
+            else "${deg(targets.steamTempC)} · ${targets.steamTimeoutS.toInt()}s",
             "cloud", tel.modeSteam,
             active = steaming,
-            enabled = connected, atTemperature = steamHot, prompt = prompts.steam, onTap = onSteam, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = steamHot, onTap = onSteam, modifier = Modifier.weight(1f),
         )
         ModePill(
             "Water",
             if (dispensing) hotWaterTarget?.let { hotWaterRunning(it, modeElapsedMs, volumeUnit) } ?: modeRunningSub(modeElapsedMs, targets.hotWaterTimeoutS)
             else if (!targetsKnown) UNKNOWN_VALUE
-            else prompts.sub(hotWaterTarget?.let { "${hotWaterCompactAmount(it)} · ${deg(targets.hotWaterTempC)}" } ?: deg(targets.hotWaterTempC), false),
+            else hotWaterTarget?.let { "${hotWaterCompactAmount(it)} · ${deg(targets.hotWaterTempC)}" } ?: deg(targets.hotWaterTempC),
             "drop", tel.modeWater,
             active = dispensing,
-            enabled = connected, atTemperature = groupHot, prompt = prompts.water, onTap = onWater, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = groupHot, onTap = onWater, modifier = Modifier.weight(1f),
         )
         ModePill(
             "Flush",
             if (flushing) modeRunningSub(modeElapsedMs, targets.flushTimeS)
             else if (!targetsKnown) UNKNOWN_VALUE
-            else prompts.sub("${targets.flushTimeS.toInt()}s purge", false),
+            else "${targets.flushTimeS.toInt()}s purge",
             "sparkle", tel.modeFlush,
             active = flushing,
-            enabled = connected, atTemperature = groupHot, prompt = prompts.flush, onTap = onFlush, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = groupHot, onTap = onFlush, modifier = Modifier.weight(1f),
         )
     }
 }
@@ -1852,37 +1834,9 @@ private fun ModePill(
     /** Heater up to temperature — dims the GLYPH only. `enabled` already
      *  greys the whole pill for "not pressable"; a cold heater IS pressable. */
     atTemperature: Boolean,
-    /** #808: the group-head prompt, drawn once a tap lit this mode's button
-     *  there; a tap on it goes to [onTap], which cancels. */
-    prompt: coffee.crema.core.PressPrompt? = null,
     onTap: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val bg = color.copy(alpha = 0.16f).blendOverSurface(MaterialTheme.colorScheme.surfaceContainer)
-    val shown = prompt?.takeIf { !active }
-    if (shown != null) {
-        Surface(
-            onClick = onTap,
-            enabled = enabled,
-            shape = RoundedCornerShape(12.dp),
-            color = bg,
-            modifier = modifier.alpha(if (enabled) 1f else 0.55f),
-        ) {
-            Column(
-                Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                PhIcon(icon, sizeDp = 17, tint = if (atTemperature) color else MaterialTheme.colorScheme.onSurfaceVariant)
-                coffee.crema.ui.components.PressPromptContent(
-                    shown,
-                    MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    MaterialTheme.colorScheme.onSurface,
-                    reasonStyle = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 10.sp),
-                )
-            }
-        }
-        return
-    }
     Surface(
         onClick = onTap,
         enabled = enabled,
@@ -1915,13 +1869,12 @@ private fun ModePill(
 }
 
 @Composable
-private fun CoffeeCta(running: Boolean, uploading: Boolean, enabled: Boolean, groupHead: Boolean = false, onClick: () -> Unit) {
+private fun CoffeeCta(running: Boolean, uploading: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val stopColor = Color(0xFFD26456)
     val bg = if (running) stopColor else MaterialTheme.colorScheme.primary
     val fg = if (running) Color(0xFF2A0B07) else MaterialTheme.colorScheme.onPrimary
     val clickable = enabled && (running || !uploading)
-    // On a group-head machine Start reads Ready, as de1app's READY (#808).
-    val label = when { running -> "Stop"; uploading -> "Uploading…"; groupHead -> "Ready"; else -> "Coffee" }
+    val label = when { running -> "Stop"; uploading -> "Uploading…"; else -> "Coffee" }
     val icon = when { running -> "stop"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Surface(
         onClick = onClick,
