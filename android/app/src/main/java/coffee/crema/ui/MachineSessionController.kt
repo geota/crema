@@ -219,6 +219,8 @@ internal class MachineSessionController(
                     machineSubstate = c.substate.string,
                     modeStartedAtMs = started,
                     flowRetryOffer = if (flowBegan) null else prev.flowRetryOffer,
+                    // #808: the lit button was pressed, or the machine moved on.
+                    groupHeadArmed = prev.groupHeadArmed.takeIf { c.state == MachineState.Idle },
                 )
             }
             // After the state: the mode's card leaves with it, so its timer
@@ -593,15 +595,30 @@ internal class MachineSessionController(
         lane.on<Event.WakeAt> { event -> armWake(event.content.at_ms.toLong()) }
         // F16: the core runs the shot start.
         lane.on<Event.ShotStartProgress> { event ->
-            updateUi { it.copy(shotStarting = true) }
+            // #808: on a group-head machine the start's request lit Espresso
+            // there: Brew shows the press prompt.
+            val lit = event.content.phase == StartPhase.Requested && uiState().groupHeadOnly
+            updateUi { it.copy(shotStarting = true, groupHeadArmed = if (lit) MachineState.Espresso else it.groupHeadArmed) }
             // Records whether this shot came from Crema or from the
             // machine's GHC — the distinction that hid geota/crema#56.
             if (event.content.phase == StartPhase.Requested) shotStartedByApp = true
         }
-        // #653: whether the app may start a flow (the Brew prompt reads it).
+        // #653: whether the DE1 starts flows only from its group head.
         lane.on<Event.StartPolicyChanged> { event ->
-            updateUi { it.copy(startPolicy = event.content.policy) }
-            appendLog("Start policy: ${event.content.policy}")
+            val policy = event.content.policy
+            updateUi {
+                it.copy(
+                    startPolicy = policy,
+                    groupHeadArmed = it.groupHeadArmed.takeIf { policy == coffee.crema.core.StartPolicy.GroupHeadOnly },
+                )
+            }
+            appendLog("Start policy: $policy")
+        }
+        // #808: the lit button wasn't pressed in time: the prompt ends,
+        // quietly (nothing failed).
+        lane.on<Event.GroupHeadNotPressed> { event ->
+            updateUi { it.copy(groupHeadArmed = null) }
+            appendLog("${event.content.state.string}: not pressed on the group head")
         }
         // #653: the app's steam / water / flush never began — Try again.
         lane.on<Event.FlowNotEntered> { event ->
@@ -617,7 +634,12 @@ internal class MachineSessionController(
             }
         }
         lane.on<Event.ShotStartEnded> { event ->
-            updateUi { it.copy(shotStarting = false) }
+            updateUi {
+                it.copy(
+                    shotStarting = false,
+                    groupHeadArmed = it.groupHeadArmed.takeUnless { a -> a == MachineState.Espresso },
+                )
+            }
             val end = event.content.end
             appendLog("Shot start ended: ${end::class.simpleName}")
             event.content.message?.let(notify)

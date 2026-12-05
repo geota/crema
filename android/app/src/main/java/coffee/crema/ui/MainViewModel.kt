@@ -2904,20 +2904,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (loadProfile(match.id)) notifyUser("Loaded \u201c${match.name}\u201d on Brew")
     }
 
-    /** Start steaming — unless the machine starts it only from its group
-     *  head (#653): Brew draws the press prompt instead, and nothing is sent. */
-    fun steam() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartSteam)
-    }
+    /** Start steaming. Every tap sends (#808), as de1app's `start_steam`
+     *  does: on a group-head machine the request lights Steam there, and
+     *  Brew shows the press prompt; a tap on the prompt cancels. */
+    fun steam() = startFlow(coffee.crema.core.MachineState.Steam, MachineCommand.StartSteam)
 
-    /** Start hot water (not on a group-head-only machine, #653). */
-    fun hotWater() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartHotWater)
-    }
+    /** Start hot water (see [steam]). */
+    fun hotWater() = startFlow(coffee.crema.core.MachineState.HotWater, MachineCommand.StartHotWater)
 
-    /** Start a group-head flush / rinse (not on a group-head-only machine, #653). */
-    fun flush() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartFlush)
+    /** Start a group-head flush / rinse (see [steam]). */
+    fun flush() = startFlow(coffee.crema.core.MachineState.HotWaterRinse, MachineCommand.StartFlush)
+
+    private fun startFlow(state: coffee.crema.core.MachineState, command: MachineCommand) {
+        if (_ui.value.groupHeadArmed == state) return stopShot()
+        val groupHead = _ui.value.groupHeadOnly
+        _ui.update { it.copy(groupHeadArmed = if (groupHead) state else null) }
+        machine.execute(command)
     }
 
     /** The "Try again" on a steam / hot water / flush that never began (#653):
@@ -2958,8 +2960,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * pre-shot flush (no settings store on Android yet) — both are later refinements.
      */
     fun startShot() {
-        // #653: a group-head-only machine shows the press prompt; nothing is sent.
-        if (!_ui.value.appMayStart) return
         // A new attempt replaces the last refusal (it sets a fresh one if
         // it's refused too).
         _ui.update { it.copy(shotStartError = null) }
@@ -3122,7 +3122,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun startEspresso() = machine.execute(MachineCommand.RawEspresso)
 
     /** Stop a running shot (return to idle). */
-    fun stopShot() = machine.execute(MachineCommand.Stop)
+    fun stopShot() {
+        // A cancel takes a group-head prompt down (#808).
+        _ui.update { it.copy(groupHeadArmed = null) }
+        machine.execute(MachineCommand.Stop)
+    }
 
     /** Smart-charging mode for the DE1's USB port. Persisted; the next minute's check applies it. */
     fun setUsbChargingMode(mode: String) {

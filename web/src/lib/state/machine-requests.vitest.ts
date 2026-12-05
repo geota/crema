@@ -199,6 +199,21 @@ describe('the start policy on web (#653, #808, #811)', () => {
 		expect(app.state.current.groupHeadArmed).toBeNull();
 	});
 
+	it("Coffee's start lights Espresso at its request, and its end takes the prompt down", async () => {
+		const { applyEvent, getCremaUiState } = await import('#lib/state/ui-state.svelte.js');
+		const ev = (type: string, content: unknown) => ({ type, content }) as never;
+		let ui = { ...getCremaUiState().current, startPolicy: 'GroupHeadOnly' } as ReturnType<typeof getCremaUiState>['current'];
+		ui = applyEvent(ui, ev('ShotStartProgress', { phase: 'Syncing' }));
+		expect(ui.groupHeadArmed, 'not while the profile syncs').toBeNull();
+		ui = applyEvent(ui, ev('ShotStartProgress', { phase: 'Requested' }));
+		expect(ui.groupHeadArmed).toBe('Espresso');
+		ui = applyEvent(ui, ev('ShotStartEnded', { end: { kind: 'NotPressed' }, message: null }));
+		expect(ui.groupHeadArmed).toBeNull();
+		// On a machine that takes the app's start there is no prompt.
+		ui = applyEvent({ ...ui, startPolicy: 'AppStart' } as typeof ui, ev('ShotStartProgress', { phase: 'Requested' }));
+		expect(ui.groupHeadArmed).toBeNull();
+	});
+
 	for (const [name, late] of [
 		['the steam entering late', STEAM],
 		['a shot started at the group head', ESPRESSO]

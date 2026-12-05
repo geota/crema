@@ -3,12 +3,10 @@ package coffee.crema.ui
 import android.app.Application
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.MachineState
 import coffee.crema.core.NotificationSource
@@ -30,12 +28,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The start policy on Android (#653), through the view model and the real
- * host core: the policy follows the core's GhcInfo read; on a machine that
- * starts flows only from its group head (or before the read) Brew draws
- * "Press … on the group head" where Coffee and the mode chips were, and a tap
- * sends nothing; with GhcInfo 0 Coffee and the chips send; a steam the
- * machine never reports offers Try again.
+ * The start policy on Android (#653, #808, #811), through the view model and
+ * the real host core: the policy follows the core's GhcInfo read and changes
+ * only what Brew shows. Every tap sends, as de1app's do. On a machine that
+ * starts flows only from its group head the buttons read Ready, and a tap
+ * lights the group-head button: Brew draws "Press … on the group head" for
+ * it until the press, a cancel, or 60 s. Before the read Brew is as on any
+ * machine. With GhcInfo 0 a steam the machine never reports offers Try again.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w1280dp-h800dp-land")
@@ -84,15 +83,16 @@ class StartPolicyVmTest {
     private fun refusals(vm: MainViewModel) = VmHarness.log(vm).filter { it.startsWith("Request refused") }
 
     @Test
-    fun `the policy follows the core's GhcInfo read and fails closed before it`() {
+    fun `the policy follows the core's GhcInfo read, and Unknown shows as any machine`() {
         val vm = build()
         assertEquals(StartPolicy.Unknown, vm.ui.value.startPolicy)
-        assertFalse(vm.ui.value.appMayStart)
+        assertFalse(vm.ui.value.groupHeadOnly)
         ghcInfo(vm, 3)
         assertEquals(StartPolicy.GroupHeadOnly, vm.ui.value.startPolicy)
+        assertTrue(vm.ui.value.groupHeadOnly)
         ghcInfo(vm, 0)
         assertEquals(StartPolicy.AppStart, vm.ui.value.startPolicy)
-        assertTrue(vm.ui.value.appMayStart)
+        assertFalse(vm.ui.value.groupHeadOnly)
         // A reset (the BLE managers' disconnect) forgets it.
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset())
         settle(vm)
@@ -100,41 +100,64 @@ class StartPolicyVmTest {
     }
 
     @Test
-    fun `GhcInfo 3 - Brew shows the prompt and tapping sends nothing`() {
+    fun `GhcInfo 3 - the buttons read Ready, and a tap lights the button and shows the prompt`() {
         val vm = build()
         idle(vm)
         ghcInfo(vm, 3)
         compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
-        // Coffee, Steam, Hot water and Flush all draw the prompt.
-        compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(4)
-        compose.onAllNodesWithText("Coffee").assertCountEquals(0)
-        for (button in listOf("Espresso", "Steam", "Water", "Flush")) {
-            compose.onNodeWithContentDescription("Press $button on the group head", useUnmergedTree = true).performClick()
-        }
-        compose.waitForIdle()
-        // The verbs themselves send nothing either.
-        vm.startShot()
+        compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithText("Ready").assertCountEquals(1)
+        compose.onAllNodesWithText("Ready \u00b7", substring = true).assertCountEquals(3)
         vm.steam()
-        vm.hotWater()
-        vm.flush()
         settle(vm)
-        assertFalse(VmHarness.bridge(vm).shotStarting(), "no shot start")
-        assertEquals(emptyList(), refusals(vm), "nothing reached the core to refuse")
+        compose.waitForIdle()
+        assertEquals(MachineState.Steam, vm.ui.value.groupHeadArmed)
+        compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(1)
+        compose.onNodeWithContentDescription("Press Steam on the group head", useUnmergedTree = true).assertExists()
+        assertEquals(emptyList(), refusals(vm), "nothing refused")
+        // No 5 s "didn't start": the walk to the machine takes longer.
         tick(vm, clock + 10_000uL)
-        assertNull(vm.ui.value.flowRetryOffer, "no flow was requested")
+        assertNull(vm.ui.value.flowRetryOffer)
+        assertEquals(MachineState.Steam, vm.ui.value.groupHeadArmed)
+        // Unpressed for 60 s: the core, which sent the request, ends it quietly.
+        tick(vm, clock + 61_000uL)
+        assertNull(vm.ui.value.groupHeadArmed)
+        assertNull(vm.ui.value.flowRetryOffer)
+        assertTrue(VmHarness.log(vm).any { it.contains("Steam: not pressed on the group head") }, "${VmHarness.log(vm).takeLast(5)}")
     }
 
     @Test
-    fun `before the GhcInfo read Brew says it is checking the machine`() {
+    fun `GhcInfo 3 - a second tap cancels, and Coffee starts`() {
+        val vm = build()
+        idle(vm)
+        ghcInfo(vm, 3)
+        vm.flush()
+        settle(vm)
+        assertEquals(MachineState.HotWaterRinse, vm.ui.value.groupHeadArmed)
+        vm.flush()
+        settle(vm)
+        assertNull(vm.ui.value.groupHeadArmed, "the tap on the prompt cancelled")
+        vm.startShot()
+        settle(vm)
+        assertTrue(VmHarness.bridge(vm).shotStarting(), "Coffee starts on a group-head machine (#808)")
+    }
+
+    @Test
+    fun `before the GhcInfo read Brew is as on any machine (#811)`() {
         val vm = build()
         idle(vm)
         compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
-        compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(4)
-        compose.onAllNodesWithContentDescription("Checking the machine\u2026", useUnmergedTree = true).assertCountEquals(4)
-        compose.onAllNodesWithText("Coffee").assertCountEquals(0)
-        compose.onAllNodesWithText("Press Espresso on the group head", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(0)
+        compose.onAllNodesWithText("Coffee").onFirst()
+        compose.onAllNodesWithText("Checking the machine", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        vm.steam()
+        settle(vm)
+        assertNull(vm.ui.value.groupHeadArmed)
+        // The request went out: the core's 5 s watch offers Try again.
+        tick(vm, clock + 6_000uL)
+        assertEquals(MachineState.Steam, vm.ui.value.flowRetryOffer?.state)
     }
 
     /** A steam the machine didn't begin in 5 s, with its Try again offered. */
@@ -219,26 +242,18 @@ class StartPolicyVmTest {
     }
 
     @Test
-    fun `the phone Brew draws the prompt on a group-head-only machine`() {
+    fun `the phone Brew reads Ready on a group-head-only machine and draws the prompt after a tap`() {
         val vm = build()
         idle(vm)
         ghcInfo(vm, 3)
         compose.setContent { CremaTheme { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
-        compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(4)
+        compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(0)
         compose.onAllNodesWithText("Coffee").assertCountEquals(0)
-    }
-
-    @Test
-    fun `a refused request reads as the press prompt`() {
-        assertEquals(
-            "Press Steam on the group head",
-            machineRequestRefusalText(
-                MachineState.Steam,
-                coffee.crema.core.MachineRequestRefusal.PressOnGroupHead(
-                    coffee.crema.core.MachineRequestRefusalPressOnGroupHeadInner(StartPolicy.GroupHeadOnly),
-                ),
-            ),
-        )
+        compose.onAllNodesWithText("Ready").assertCountEquals(1)
+        vm.hotWater()
+        settle(vm)
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(PRESS_PROMPT_TAG, useUnmergedTree = true).assertCountEquals(1)
     }
 }

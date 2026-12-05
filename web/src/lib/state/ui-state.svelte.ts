@@ -36,7 +36,7 @@ import type {
 } from '#lib/core/crema-core.js';
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import type { GrinderProblem } from '#lib/ble/grinder.js';
-import { ButtonAction, StartPolicy, StopReason, SubState } from '#lib/core/crema-core.js';
+import { ButtonAction, StartPhase, StartPolicy, StopReason, SubState } from '#lib/core/crema-core.js';
 import { buttonActionLogLine } from '#lib/scale/button-actions.js';
 import { MaintenanceFailure, ScaleLinkDeadReason, ScaleTimerStage } from '#lib/core/crema-core.js';
 import type { De1State, De1Diagnostics } from '#lib/ble/de1.js';
@@ -1761,8 +1761,12 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return snapshot;
 		// F16: the core's shot start — the app patches `shotStarting` and
 		// tells the user; the log keeps the notices.
+		// #808: on a group-head machine the start's request lit Espresso
+		// there: Brew shows the press prompt.
 		case 'ShotStartProgress':
-			return snapshot;
+			return event.content.phase === StartPhase.Requested && snapshot.startPolicy === StartPolicy.GroupHeadOnly
+				? { ...snapshot, groupHeadArmed: 'Espresso' as MachineState }
+				: snapshot;
 		// A start that ended, pressed or not, takes Espresso's prompt down.
 		case 'ShotStartEnded':
 			return snapshot.groupHeadArmed === 'Espresso'

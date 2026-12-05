@@ -2955,8 +2955,6 @@ export class CremaApp {
 		}
 		await this.pushStartSettings();
 		const result = await this.core.startShot(profile, performance.now());
-		// #808: on a group-head machine the start lights Espresso there.
-		if (result.accepted) this.#armGroupHead(MachineState.Espresso);
 		const ended = result.accepted
 			? new Promise<void>((resolve, reject) => {
 					this.#startWaiter = { resolve, reject };

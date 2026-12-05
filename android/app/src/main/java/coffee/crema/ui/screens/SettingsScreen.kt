@@ -2116,9 +2116,9 @@ internal fun ghcStatus(ui: coffee.crema.ui.MainUiState): Pair<String, String> {
     val installed = ghcPresent(ui.de1MachineInfo) == true
     return when (ui.startPolicy) {
         coffee.crema.core.StartPolicy.Unknown ->
-            "Not read" to "Reading the group head controller… Crema starts nothing until it knows."
+            "Not read" to "Reading the group head controller…"
         coffee.crema.core.StartPolicy.GroupHeadOnly ->
-            "Required" to "Shots, steam, water and flush start at the group head — Crema can't start them remotely (a UL safety limit, set by the firmware)."
+            "Required" to "Shots, steam, water and flush start at the group head: a tap in Crema lights the button there, then press it (a UL safety limit, set by the firmware)."
         coffee.crema.core.StartPolicy.AppStart ->
             if (installed) "Installed" to "A group head controller is fitted. Crema can still start shots directly."
             else "Not installed" to "No group head controller is fitted to this machine."

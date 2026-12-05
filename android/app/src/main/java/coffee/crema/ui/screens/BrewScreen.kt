@@ -1,6 +1,5 @@
 package coffee.crema.ui.screens
 
-import coffee.crema.ui.appMayStart
 import coffee.crema.ui.startPrompts
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.LiveReadouts
@@ -524,8 +523,8 @@ fun BrewScreen(
                     }
                 }
             }
-            // #653: the group-head prompts, where the app may not start.
-            val prompts = remember(ui.appMayStart, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
+            // #808: Ready on a group-head machine, and the prompt for a lit button.
+            val prompts = remember(ui.startPolicy, ui.proxyRole, ui.groupHeadArmed, ui.machineStateName, ui.machineSubstate) { ui.startPrompts() }
             LiveReadouts(vm.live) { live ->
                 BrewFoot(
                     // #671: "Heating · ~3 min" while the DE1 heats after a wake.
@@ -2332,7 +2331,7 @@ private fun BrewFoot(
     scaleConnected: Boolean,
     /** The Coffee button reads Stop: a shot runs or a start is pending. */
     showStop: Boolean,
-    /** #653: the group-head prompts drawn in place of the starts. */
+    /** #808: Ready on a group-head machine, and the prompt for a lit button. */
     prompts: coffee.crema.ui.StartPrompts,
     onPower: () -> Unit,
     onSteam: () -> Unit,
@@ -2406,17 +2405,18 @@ private fun BrewFoot(
                 val steamHot = steamAtTemperature(steamTemp, targets.steamTempC)
                 val groupHot = groupAtTemperature(machineSubstate)
                 if (manualControls == null) {
-                    ModeChip("Steam", steamSub, "cloud", CremaTheme.telemetry.modeSteam, active = steaming, enabled = connected, atTemperature = steamHot, prompt = prompts.steam, onTap = onSteam)
+                    ModeChip("Steam", prompts.sub(steamSub, steaming), "cloud", CremaTheme.telemetry.modeSteam, active = steaming, enabled = connected, atTemperature = steamHot, prompt = prompts.steam, onTap = onSteam)
                 }
-                ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, prompt = prompts.water, onTap = onHotWater)
+                ModeChip("Hot water", prompts.sub(waterSub, dispensing), "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, prompt = prompts.water, onTap = onHotWater)
                 if (manualControls == null) {
-                    ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, prompt = prompts.flush, onTap = onFlush)
+                    ModeChip("Flush", prompts.sub(flushSub, flushing), "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, prompt = prompts.flush, onTap = onFlush)
                     val espressoPrompt = prompts.espresso
-                    if (espressoPrompt != null && !showStop) {
-                        // #653: the prompt sits where Coffee was; it sends nothing.
-                        coffee.crema.ui.components.PressPromptPill(espressoPrompt, Modifier.height(56.dp))
+                    if (espressoPrompt != null) {
+                        // #808: the start lit Espresso on the group head; the
+                        // prompt sits where Coffee was, and a tap cancels.
+                        coffee.crema.ui.components.PressPromptPill(espressoPrompt, Modifier.height(56.dp), onCancel = onCoffee)
                     } else {
-                        CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, onClick = onCoffee)
+                        CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, groupHead = prompts.groupHead, onClick = onCoffee)
                     }
                 } else {
                     manualControls()
@@ -2525,9 +2525,8 @@ private fun ModeChip(
      *  pressable: the DE1 queues the request and heats. Two greys with
      *  opposite meanings would be worse than none. */
     atTemperature: Boolean,
-    /** #653: the group-head prompt, drawn instead of the start (a tap sends
-     *  nothing); null when the app may start this mode. A running mode still
-     *  cancels. */
+    /** #808: the group-head prompt, drawn once a tap lit this mode's button
+     *  there; a tap on it goes to [onTap], which cancels. */
     prompt: coffee.crema.core.PressPrompt? = null,
     onTap: () -> Unit,
 ) {
@@ -2540,7 +2539,7 @@ private fun ModeChip(
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(1.5.dp, border, RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled && shown == null, onClick = onTap)
+            .clickable(enabled = enabled, onClick = onTap)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2568,14 +2567,15 @@ private fun ModeChip(
 }
 
 @Composable
-private fun CoffeeButton(running: Boolean, uploading: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun CoffeeButton(running: Boolean, uploading: Boolean, enabled: Boolean, groupHead: Boolean = false, onClick: () -> Unit) {
     val stopColor = Color(0xFFD26456)
     val bg = if (running) stopColor else MaterialTheme.colorScheme.primary
     val fg = if (running) Color(0xFF2A0B07) else MaterialTheme.colorScheme.onPrimary
     // Tappable to start (Coffee) or stop (Stop); inert while a profile uploads
     // outside a start. Stop always stays tappable.
     val clickable = enabled && (running || !uploading)
-    val label = when { running -> "Stop"; uploading -> "Uploading…"; else -> "Coffee" }
+    // On a group-head machine Start reads Ready, as de1app's READY (#808).
+    val label = when { running -> "Stop"; uploading -> "Uploading…"; groupHead -> "Ready"; else -> "Coffee" }
     val icon = when { running -> "stop"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Row(
         modifier = Modifier

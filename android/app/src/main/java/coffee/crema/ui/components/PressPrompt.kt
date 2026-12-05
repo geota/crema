@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -17,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -32,9 +34,10 @@ import androidx.compose.ui.unit.dp
 import coffee.crema.core.PressPrompt
 
 /*
- * The group-head prompt (#653): on a DE1 that starts flows only from its group
- * head, Brew draws the core's "Press **Espresso** on the group head" where
- * Start was. It is not a button: it sends nothing. It pulses only when a
+ * The group-head prompt (#653, #808): on a DE1 that starts flows only from its
+ * group head, a tap sends the request, which lights the matching button
+ * there, and Brew draws the core's "Press **Espresso** on the group head" in
+ * that button's place. A tap on the prompt cancels. It pulses only when a
  * press would work (the core's `live`); otherwise it is static and shows the
  * core's reason (heating, asleep).
  */
@@ -105,13 +108,21 @@ fun PressPromptContent(
     }
 }
 
-/** The prompt in the Coffee slot: an outlined pill, never tappable. */
+/** The prompt in the Coffee slot: an outlined pill (the press belongs on the
+ *  machine); a tap cancels the start ([onCancel]). */
 @Composable
-fun PressPromptPill(prompt: PressPrompt, modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.titleSmall) {
+fun PressPromptPill(
+    prompt: PressPrompt,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.titleSmall,
+    onCancel: () -> Unit,
+) {
     val shape = RoundedCornerShape(999.dp)
     Column(
         modifier
+            .clip(shape)
             .border(1.5.dp, MaterialTheme.colorScheme.primary, shape)
+            .clickable(onClickLabel = "Cancel", onClick = onCancel)
             .padding(horizontal = 18.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
