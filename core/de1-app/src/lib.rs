@@ -734,11 +734,12 @@ pub struct CremaCore {
     /// The shot-start tare's wait timed out without a reading showing it
     /// land: weight is refused as `ScaleNotTared` until one does.
     tare_unlanded: bool,
-    /// A reading off the zero arrived while the session was refused as too
-    /// slow (#762): something may have been set down unjudged, so the
-    /// refusal holds when the pace recovers. While every such reading stays
-    /// at the zero (a Bookoo's slow tare episode), it lifts.
-    off_zero_while_too_slow: bool,
+    /// Readings off the zero that came slowly while the session was refused
+    /// as too slow (#762): something may have been set down unjudged, so
+    /// from two on the refusal holds when the pace recovers. With none, or
+    /// only the one a Bookoo's slow tare episode ends on (its first reading
+    /// back, coffee on it), it lifts.
+    slow_off_zero_readings: u8,
     /// The water dispensed when the tare went out or at the last reading
     /// since, ml: what the pour could have put in the cup between the tare
     /// landing and the reading that shows it.
@@ -1482,7 +1483,7 @@ impl CremaCore {
             timer_check: None,
             last_device_timer_ms: None,
             tare_unlanded: false,
-            off_zero_while_too_slow: false,
+            slow_off_zero_readings: 0,
             tare_ref_ml: 0.0,
             tare_last_g: None,
             accepted_dispensed_ml: None,
@@ -5339,9 +5340,11 @@ impl CremaCore {
         // step band alone, so a scale that speeds up again must not trust
         // the cup with it. A trusted session keeps `last` for the estimate;
         // a tared one gets the backstop.
-        // A tared session whose readings all stayed at the zero meanwhile (a
-        // Bookoo's slow tare episode reads 0 g at 0.5 Hz) has nothing unjudged
-        // on the cup: it is tared again once the pace is back.
+        // A tared session with at most one reading off the zero that came
+        // slowly meanwhile (a Bookoo's slow tare episode reads 0 g at 0.5 Hz,
+        // and its first reading back may carry the coffee poured during it)
+        // is tared again once the pace is back. A load on a slow scale shows
+        // in every slow reading after it, so it keeps the refusal.
         let refused_bare = |s: &Session| {
             s.baseline
                 == Baseline::Refused {
@@ -5353,12 +5356,22 @@ impl CremaCore {
             if let Some(session) = self.session.as_mut() {
                 session.refuse(Blocked::ScaleTooSlow);
             }
-            if net_weight.abs() > SLOW_ZERO_BAND_G {
-                self.off_zero_while_too_slow = true;
+            // Only a reading that came slowly is one the step band alone
+            // judged (15 g at 1 s). The pace's median lags: readings already
+            // back at the scale's own pace (coffee after a Bookoo's slow tare
+            // episode) are judged at that pace, a load among them caught as
+            // a disturbance.
+            let came_slowly = self
+                .scale
+                .watch
+                .last_interval()
+                .is_some_and(|i| i > de1_domain::scale_trust::SLOW_INTERVAL);
+            if net_weight.abs() > SLOW_ZERO_BAND_G && came_slowly {
+                self.slow_off_zero_readings = self.slow_off_zero_readings.saturating_add(1);
             }
         } else if let Some(session) = self.session.as_mut()
             && refused_bare(session)
-            && !self.off_zero_while_too_slow
+            && self.slow_off_zero_readings < 2
         {
             session.recover(Blocked::ScaleTooSlow);
             if let Some(flow_stop) = self.auto_stop.as_mut() {
@@ -7332,7 +7345,7 @@ impl CremaCore {
                 self.last_auto_tare = None;
                 self.tare_observed = false;
                 self.tare_unlanded = false;
-                self.off_zero_while_too_slow = false;
+                self.slow_off_zero_readings = 0;
                 self.last_raw_weight = None;
                 self.pre_shot_zero_offset_g = 0.0;
                 self.sample_flow_at = None;
