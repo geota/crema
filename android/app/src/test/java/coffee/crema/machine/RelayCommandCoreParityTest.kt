@@ -234,8 +234,8 @@ class RelayCommandCoreParityTest {
                 val q = CoreBounds.qc
                 val c = cmd.changes
                 fun Float?.ok(range: ClosedFloatingPointRange<Double>) = this == null || toDouble().within(range)
-                val inRange = c.dose.ok(q.doseG.min.toDouble()..q.doseG.max.toDouble()) &&
-                    (c.yield == 0f || c.yield.ok(q.overrideYieldG.min.toDouble()..q.overrideYieldG.max.toDouble())) &&
+                val inRange =  c.dose.ok(q.doseG.min.toDouble()..q.doseG.max.toDouble()) &&
+                    (c.yield == 0f || c.yield.ok( q.overrideYieldG.min.toDouble()..CoreBounds.editor.yieldG.max.toDouble())) &&
                     c.ratio.ok(q.ratio.min.toDouble()..q.ratio.max.toDouble()) &&
                     c.brewTemp.ok(0.0..ProfileBounds.INSTANCE.maxTemperatureC.toDouble()) &&
                     c.preinf.ok(0.0..MAX_PREINF_S)

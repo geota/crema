@@ -364,8 +364,8 @@ pub use dial_in::{
 };
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
-    brew_temp_anchor, brew_temp_range, brew_temp_range_json, effective_crema_profile,
-    effective_crema_profile_json, effective_profile_fingerprint,
+    brew_temp_anchor, brew_temp_range, brew_temp_range_json, cup_yield_max_g,
+    effective_crema_profile, effective_crema_profile_json, effective_profile_fingerprint,
     effective_profile_fingerprint_json, normalize_cup_changes, normalize_cup_changes_json,
     parse_cup_changes, preinfusion_dial, preinfusion_dial_json, preinfusion_seconds,
     preinfusion_seconds_json, resolved_yield_g, set_ratio_override, set_yield_override,

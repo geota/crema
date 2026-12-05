@@ -2842,6 +2842,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             coffee.crema.core.CupField.BrewTemp -> c?.brewTemp?.value
             coffee.crema.core.CupField.Preinf -> c?.preinf?.value
         }?.toDouble()
+            // A remote can't relay a ratio until #663 (it would pin grams): no Undo.
+            ?.takeUnless { item.field == coffee.crema.core.CupField.Ratio && _ui.value.mirror != null }
         setCupValue(item.field, null)
         if (before != null) {
             cupResetUndo = item.field to before
@@ -2867,14 +2869,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(cupResetUndo = null) }
         val one = cupResetUndo
         cupResetUndo = null
-        if (one != null) setCupValue(one.first, one.second) else undoCupEnd()
+        when {
+            one == null -> undoCupEnd()
+            // A newer edit to the value since wins (#806 review).
+            effectiveState().fromCup(one.first) -> Unit
+            else -> setCupValue(one.first, one.second)
+        }
     }
 
     /** The reset [seq]'s message went without Undo. */
     fun consumeCupResetUndo(seq: Long) = _ui.update { if (it.cupResetUndo?.seq == seq) it.copy(cupResetUndo = null) else it }
 
     /** Save Brew's grind to the bag (the grind line's Save). */
-    fun saveBrewGrind() { if (_ui.value.mirror == null) library.saveBrewGrindOnly() else quickSave() }
+    fun saveBrewGrind() {
+        // The relay has no grind-only Save, and a full Save would write this
+        // cup to the hub's profile: a remote offers none (#806 review).
+        if (_ui.value.mirror == null) library.saveBrewGrindOnly()
+    }
 
     /** Undo the pick [seq] that cleared this cup's changes. */
     fun undoCupPick(seq: Long) = session.undoPick(seq) { setActiveProfile(it) }
@@ -2882,9 +2893,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The pick [seq]'s message went without Undo. */
     fun consumeCupPickUndo(seq: Long) = session.consumePickUndo(seq)
 
-    /** Restore what the last cup end cleared (the device holding the machine). */
-    fun undoCupEnd() {
-        if (_ui.value.mirror == null) session.undoCupEnd()
+    /** Restore what the last cup end cleared (the device holding the
+     *  machine); [onDone] hears whether anything came back. */
+    fun undoCupEnd(onDone: (restored: Boolean) -> Unit = {}) {
+        if (_ui.value.mirror == null) session.undoCupEnd(onDone = onDone) else onDone(false)
     }
 
     // ── Full-app backup & restore (crema-backup/v1) ──────────────────────────

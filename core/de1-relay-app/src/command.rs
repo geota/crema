@@ -573,7 +573,11 @@ fn cup_refusal(c: &CupChanges) -> Option<String> {
     let q = &BOUNDS.0;
     let v = |x: Option<f32>| x.map(f64::from);
     let in_range = v(c.dose).is_none_or(|d| within_step(d, &q.dose_g))
-        && v(c.yield_g).is_none_or(|y| y == 0.0 || within_step(y, &q.override_yield_g))
+        // The hub keeps the user's grams up to the editor's top (X15),
+        // so a remote's step from a filter's 255 g is accepted too.
+        && v(c.yield_g).is_none_or(|y| {
+            y == 0.0 || within(y, f64::from(q.override_yield_g.min), f64::from(de1_domain::cup_yield_max_g()))
+        })
         && v(c.ratio).is_none_or(|r| within_step(r, &q.ratio))
         && v(c.brew_temp).is_none_or(|t| within(t, 0.0, f64::from(MAX_TEMPERATURE_C)))
         && v(c.preinf).is_none_or(|p| within(p, 0.0, MAX_PREINF_S));

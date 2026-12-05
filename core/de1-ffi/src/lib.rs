@@ -3095,6 +3095,14 @@ pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
 }
 
+/// How long a cup end's Undo lasts, ms (X20): a shell's Undo message for it
+/// goes after this at most ([`de1_domain::CUP_UNDO_WINDOW`]).
+#[uniffi::export]
+#[must_use]
+pub fn cup_undo_window_ms() -> u64 {
+    u64::try_from(de1_domain::CUP_UNDO_WINDOW.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// The settings registry (`SettingSpec` rows as JSON), for the shell's
 /// registry test (#663): [`de1_domain::settings_registry`].
 #[uniffi::export]

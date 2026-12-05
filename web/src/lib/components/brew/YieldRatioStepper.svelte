@@ -83,8 +83,8 @@
 		<QuickStepper
 			value={target.value}
 			name="Ratio"
-			min={b.ratio.min}
-			max={b.ratio.max}
+			min={Math.min(b.ratio.min, target.value)}
+			max={Math.max(b.ratio.max, target.value)}
 			step={b.ratio.step}
 			fmt={(v) => `1:${v.toFixed(1)}`}
 			onChange={(v) => params.setRatio(v)}
@@ -104,8 +104,8 @@
 			value={p.yield}
 			name="Yield"
 			dimension="weight"
-			min={b.yieldG.min}
-			max={b.yieldG.max}
+			min={Math.min(b.yieldG.min, p.yield)}
+			max={Math.max(b.yieldG.max, p.yield)}
 			step={b.yieldG.step}
 			onChange={(v) => params.set('yield', v)}
 			overridden={yieldOverridden}

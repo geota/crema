@@ -19,3 +19,6 @@
   3 kg cup; the dose stays 5–30 g. Android and web take both from the core.
 - **This cup's Undo lasts 30 s** — or until the next change or shot,
   whichever comes first.
+- **Filter ratios in Quick Controls**: the `1:x` stepper reaches 1:20, and one
+  step from a filter's 1:17 or 255 g moves one step. Switching a big ratio to
+  grams keeps the ratio instead of cutting the shot to 150 g.
