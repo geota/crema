@@ -15,6 +15,31 @@ use crate::session::{Baseline, Blocked, LastTrusted};
 /// A connected scale with no reading for this long is stale.
 pub const STALE_AFTER: Duration = Duration::from_secs(1);
 
+/// A gap in a scale's readings this long, in a flowing shot before the cup
+/// is trusted, makes the shot blind (#753 step 2): a load set down in it can't
+/// be told from coffee.
+///
+/// It is [`STALE_AFTER`]: every return before the gate is then blind, which
+/// is why the unchecked return's band (G39) could go. 1.2 s would spare a
+/// 2 Hz scale that drops one notification, but a 1.0 to 1.1 s stall with a
+/// 5 to 12 g load set down in it then reads as coffee: 110 early stops on a
+/// 1,152-case stall grid that 1.0 s ends late.
+pub const PRE_GATE_GAP: Duration = STALE_AFTER;
+
+/// Whether `link`, as it stands at `now` before a reading lands, shows a gap
+/// of [`PRE_GATE_GAP`] or more: stale that long, or silent since it
+/// connected, dead or gone. A scale asleep by design shows none.
+#[must_use]
+pub fn shows_pre_gate_gap(link: ScaleLink, now: Duration) -> bool {
+    match link {
+        // A scale too slow to stop on weight is refused for that, with the
+        // backstop and the water leg, whatever its gaps.
+        ScaleLink::Fresh { .. } | ScaleLink::Dormant | ScaleLink::TooSlow { .. } => false,
+        ScaleLink::Stale { last_reading } => now.saturating_sub(last_reading) >= PRE_GATE_GAP,
+        ScaleLink::Silent { .. } | ScaleLink::Dead { .. } | ScaleLink::Absent => true,
+    }
+}
+
 /// With no sign of life for this long, a scale's link is presumed dead: the
 /// 1 s stale timeout plus a 5 s grace, so a stream that only hiccuped resumes
 /// before anything is torn down. From connect for a scale that never reported.
@@ -115,8 +140,10 @@ pub fn weight_authority(baseline: Baseline, link: ScaleLink, flowing: bool) -> W
         Baseline::Refused {
             last: Some(last), ..
         } => WeightAuthority::Lost(last),
+        // Disturbed, or quiet or gone, before the cup had weight (#753 step
+        // 2 for the latter): blind for the session.
         Baseline::Refused {
-            why: Blocked::ScaleDisturbed,
+            why: Blocked::ScaleDisturbed | Blocked::ScaleLost,
             last: None,
         } => WeightAuthority::Blind,
         Baseline::Refused { why, last: None } => WeightAuthority::Refused(why),
@@ -580,6 +607,11 @@ mod tests {
             why: Blocked::ScaleDisturbed,
             last: None,
         };
+        // A gap or a scale leaving before the gate (#753 step 2).
+        let lost_early = Baseline::Refused {
+            why: Blocked::ScaleLost,
+            last: None,
+        };
         for link in [fresh, silent, stale, dead, ScaleLink::Absent] {
             assert_eq!(
                 weight_authority(refused, link, true),
@@ -587,6 +619,7 @@ mod tests {
             );
             assert_eq!(weight_authority(rezeroed, link, true), Lost(last));
             assert_eq!(weight_authority(disturbed_early, link, true), Blind);
+            assert_eq!(weight_authority(lost_early, link, true), Blind);
         }
     }
 

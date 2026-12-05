@@ -659,6 +659,18 @@ impl SimScale {
     }
 
     /// Weigh at `pace` from now on, its jitter drawn from `seed`.
+    /// A tare sent and not landed yet (lost or still in flight).
+    #[must_use]
+    pub fn tare_in_flight(&self) -> bool {
+        self.tare_at.is_some()
+    }
+
+    /// The interval between weighings, ms.
+    #[must_use]
+    pub fn every_ms(&self) -> u64 {
+        self.pace.every_ms
+    }
+
     pub fn set_pace(&mut self, pace: ScalePace, seed: u64) {
         self.pace = pace;
         self.rng = seed;

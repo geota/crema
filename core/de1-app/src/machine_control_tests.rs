@@ -355,9 +355,10 @@ fn a_shot_seen_from_its_start_keeps_its_weight_stop_across_a_drop() {
     core.on_notification(Source::De1State, &[4, 5], 20);
     core.on_notification(Source::ScaleWeight, &bookoo(0.0), 2_000);
     core.de1_link_lost();
+    // The scale reports on through the DE1's outage.
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 2_500);
     let o = core.on_notification(Source::De1State, &[4, 5], 3_000);
     assert_eq!(tares(&o), 0);
-    // A 1 s gap: weight is off but nothing is shown, and a reading restores it.
     assert_eq!(core.weight_stop_blocked_by(), None);
     core.on_notification(Source::ScaleWeight, &bookoo(0.0), 3_050);
     // The first sample back settles it: the same shot.
@@ -419,12 +420,13 @@ fn the_link_records_when_an_outage_began() {
     assert_eq!(core.link.lost_at, None);
 }
 
-/// P4: nothing armed at first flow; a scale arrives during Pouring. PR 5 arms
-/// an auto-stop for a configured weight target with no leg live yet, so the
-/// leg goes live once the scale is trusted: it stops at 36 g. Since PR 7 every
-/// flowing shot has its auto-stop, legs or not.
+/// P4: nothing armed at first flow; a scale arrives during Pouring. Every
+/// flowing shot has its auto-stop, legs or not (PR 7). A scale arriving before
+/// the gate reads from a zero nothing checked, so since #753 step 2 the shot is
+/// blind: no weight stop, late, never early. (PR 5 armed the weight leg once
+/// the scale was trusted, and it stopped at 36 g.)
 #[test]
-fn p4_a_scale_arriving_after_pouring_begins_stops_at_the_target() {
+fn p4_a_scale_arriving_after_pouring_begins_leaves_the_shot_blind() {
     let mut core = CremaCore::new();
     core.set_test_profile_yield(Some(36.0));
     // Default settings: max shot 0 = None; no volume limit.
@@ -449,8 +451,11 @@ fn p4_a_scale_arriving_after_pouring_begins_stops_at_the_target() {
         stops.extend(state_writes(&o));
     }
     assert!(core.auto_stop.is_some());
-    let g = stopped_at.expect("a weight stop");
-    assert!((33.0..37.0).contains(&g), "stopped at {g} g");
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
+    assert!(
+        stopped_at.is_none_or(|g| g > 36.0),
+        "stopped at {stopped_at:?} g"
+    );
 }
 
 /// P5: a connected scale that never reports doesn't demote the volume limit:
@@ -693,6 +698,9 @@ fn p8_no_skip_retry_without_fresh_frame_info() {
     p.steps[2].weight = None;
     core.set_active_profile(Some(&p));
     core.on_notification(Source::De1State, &[2, 0], 0);
+    // Reporting before the shot: one silent at first flow is blind (#753
+    // step 2).
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
     core.on_notification(Source::De1State, &[4, 5], 0);
     let mut f = sample(100);
     f[17] = 0;
@@ -939,6 +947,9 @@ fn review_owed_stop_survives_a_25_s_outage() {
     core.set_auto_tare(false);
     core.set_test_profile_yield(Some(36.0));
     core.on_notification(Source::De1State, &[2, 0], 0);
+    // Reporting before the shot: one silent at first flow is blind (#753
+    // step 2).
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 0);
     core.on_notification(Source::De1State, &[4, 5], 0);
     let mut t = 0;
     let mut g = 0.0;
@@ -1596,10 +1607,15 @@ fn a_leg_firing_during_an_outage_check_waits_for_it() {
     core.on_notification(Source::ScaleWeight, &bookoo(0.0), 50);
     core.on_notification(Source::De1ShotSample, &sample(10), 100);
     core.de1_link_lost();
+    // The scale reports on through the outage, the cup filling: a gap before
+    // the gate would make the shot blind (#753 step 2).
+    for (i, t) in (500..=5_500u64).step_by(500).enumerate() {
+        core.on_notification(Source::ScaleWeight, &bookoo(i as f32 * 3.3), t);
+    }
     core.on_notification(Source::De1State, &[4, 5], 5_500);
     // Past the target, before any sample is back: the weight leg fires.
     let mut held = vec![];
-    for (i, g) in [30.0, 34.0, 38.0, 42.0].into_iter().enumerate() {
+    for (i, g) in [36.0, 39.0, 42.0, 45.0].into_iter().enumerate() {
         let o = core.on_notification(Source::ScaleWeight, &bookoo(g), 5_600 + i as u64 * 100);
         held.extend(state_writes(&o));
     }
@@ -1852,7 +1868,9 @@ fn a_shot_start_tare_still_waiting_isnt_sent_into_a_pour_heard_after_an_outage()
     sent += tares(&core.on_notification(Source::ScaleWeight, &bookoo(30.0), 9_200));
     assert_eq!(sent, 0);
     assert!(!core.auto_tare_pending);
-    assert_eq!(core.weight_stop_blocked_by(), Some("scale-not-tared"));
+    // The scale was quiet across first flow too: blind for the session
+    // (#753 step 2), which outranks the tare never sent.
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
 }
 
 /// The same outage with a pre-flow state heard on the new link: the machine
