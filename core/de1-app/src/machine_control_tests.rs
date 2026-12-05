@@ -452,7 +452,10 @@ fn p4_a_scale_arriving_after_pouring_begins_leaves_the_shot_blind() {
     }
     assert!(core.auto_stop.is_some());
     assert_eq!(core.weight_stop_blocked_by(), Some("scale-disturbed"));
-    assert!(stopped_at.is_none_or(|g| g > 36.0), "stopped at {stopped_at:?} g");
+    assert!(
+        stopped_at.is_none_or(|g| g > 36.0),
+        "stopped at {stopped_at:?} g"
+    );
 }
 
 /// P5: a connected scale that never reports doesn't demote the volume limit:

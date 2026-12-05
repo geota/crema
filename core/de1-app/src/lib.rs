@@ -11660,12 +11660,7 @@ mod tests {
         // The shot-start tare lands.
         core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 100);
         // A sane pour ramp, past the untared-cup window, under target.
-        for (cg, at) in [
-            (200u32, 900u64),
-            (600, 1_800),
-            (900, 2_700),
-            (1_100, 3_600),
-        ] {
+        for (cg, at) in [(200u32, 900u64), (600, 1_800), (900, 2_700), (1_100, 3_600)] {
             core.on_notification(Source::ScaleWeight, &bookoo_packet(cg), at);
         }
         // One corrupt frame far past the 36 g target.
