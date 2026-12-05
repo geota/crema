@@ -20,6 +20,7 @@ import {
 	liveCount,
 	liveRows,
 	newestRow,
+	rowsListed,
 	rowsNamed,
 	whileFresh,
 	type Query
@@ -95,7 +96,21 @@ function questions(store: HistoryStore): Query<unknown>[] {
 		liveCount(),
 		liveCount({ pinnedOnly: true }),
 		everyId(),
-		rowsNamed([ids[0], ids[7], ids[20], 'shot:not-here'])
+		rowsNamed([ids[0], ids[7], ids[20], 'shot:not-here']),
+		// #625: "Current filter" exports what the list's query lists.
+		rowsListed(
+			{
+				text: '',
+				sinceMs: null,
+				profile: null,
+				bean: { bag: BAG(3) },
+				method: null,
+				tagsAll: [],
+				pinnedOnly: false,
+				sort: { key: 'date', dir: 'desc' }
+			},
+			() => p3RowsOf(store).live.filter((s) => s.bean?.beanId === BAG(3))
+		)
 	] as Query<unknown>[];
 }
 

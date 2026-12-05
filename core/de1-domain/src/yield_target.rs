@@ -53,12 +53,42 @@ impl YieldMode {
 }
 
 /// The yield one level holds: grams, or a ratio (the `x` of 1:x).
+///
+/// Written `{"mode":"ratio","value":2}`. Read from that or from the Kotlin
+/// shell's own spelling, `{"type":"ratio","value":2}` (kotlinx tags a sealed
+/// class `type`): Android hands a resolved cup back to the core (a remote's
+/// cup view), and that read failed whole.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "mode", content = "value", rename_all = "lowercase")]
+#[serde(
+    tag = "mode",
+    content = "value",
+    rename_all = "lowercase",
+    try_from = "YieldTargetWire"
+)]
 pub enum YieldTarget {
     Grams(f32),
     Ratio(f32),
+}
+
+/// [`YieldTarget`] as read: its tag as `mode` or `type`.
+#[derive(Deserialize)]
+struct YieldTargetWire {
+    #[serde(alias = "type")]
+    mode: String,
+    value: f32,
+}
+
+impl TryFrom<YieldTargetWire> for YieldTarget {
+    type Error = String;
+
+    fn try_from(w: YieldTargetWire) -> Result<Self, Self::Error> {
+        match w.mode.as_str() {
+            "grams" => Ok(YieldTarget::Grams(w.value)),
+            "ratio" => Ok(YieldTarget::Ratio(w.value)),
+            other => Err(format!("unknown yield mode {other:?}")),
+        }
+    }
 }
 
 /// A dose the ratio can multiply: finite and positive.
@@ -180,6 +210,21 @@ mod tests {
 
     fn top() -> f32 {
         crate::bounds::quick_control_bounds().override_yield_g.max
+    }
+
+    /// The Kotlin shell writes the tag as `type`: a remote's cup view hands
+    /// its resolved cup back to the core, and must parse.
+    #[test]
+    fn a_yield_target_reads_mode_or_type() {
+        let mode: YieldTarget = serde_json::from_str(r#"{"mode":"ratio","value":2.0}"#).unwrap();
+        let kotlin: YieldTarget = serde_json::from_str(r#"{"type":"ratio","value":2.0}"#).unwrap();
+        assert_eq!(mode, YieldTarget::Ratio(2.0));
+        assert_eq!(kotlin, mode);
+        assert_eq!(
+            serde_json::to_string(&YieldTarget::Grams(36.0)).unwrap(),
+            r#"{"mode":"grams","value":36.0}"#
+        );
+        assert!(serde_json::from_str::<YieldTarget>(r#"{"mode":"cups","value":1}"#).is_err());
     }
 
     #[test]
