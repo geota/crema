@@ -522,6 +522,12 @@ pub struct World {
     late_due: Option<bool>,
     /// I13-late already fired on this session.
     late_failed: bool,
+    /// Since when the pour has stood past a refused session's volume leg
+    /// with no stop asked for, ms (I13-late's outer bound).
+    overrun_since: Option<(u64, u32)>,
+    /// The water the current pour kept out of the cup, ml: the headspace, or
+    /// an espresso's puck where that holds more.
+    pour_kept_ml: f32,
     /// When a scale op last took effect, or will end (a load with a
     /// duration), ms: I30 counts any from 3 s before first flow as an anomaly.
     scale_changed_ms: Option<u64>,
@@ -839,6 +845,8 @@ impl World {
             last_weighed_ms: None,
             late_due: None,
             late_failed: false,
+            overrun_since: None,
+            pour_kept_ml: 0.0,
             scale_changed_ms: None,
             flow_at_ms: None,
             anomaly_seen: false,
@@ -1297,10 +1305,27 @@ impl World {
                     .wrapping_add(1_442_695_040_888_963_407);
                 #[allow(clippy::cast_precision_loss)]
                 let noise = ((*rng >> 33) % 101) as f32 / 100.0 - 0.5;
-                self.headspace_ml.max(0.95 * *dose_g + *base_g + noise)
+                let kept = self.headspace_ml.max(0.95 * *dose_g + *base_g + noise);
+                self.pour_kept_ml = kept;
+                kept
             }
-            _ => self.headspace_ml,
+            _ => {
+                self.pour_kept_ml = self.headspace_ml;
+                self.headspace_ml
+            }
         }
+    }
+
+    /// How far past I13-late's 6 g a water-leg stop (#753) may land, from
+    /// the leg's own rule: its margin, or, where its floor (Decenza's
+    /// `0.95 × dose + 6 g`) holds more water back than this pour really kept,
+    /// the floor's excess (a basket lighter than the dose the core knows, a
+    /// machine keeping less than 6 g). Computed from the sim, not read from
+    /// the core, so a mis-built leg can't excuse itself.
+    fn water_leg_margin(&self) -> f32 {
+        let floor_g = de1_domain::flow_weight::DECENZA_RETENTION.per_dose * self.target_dose()
+            + de1_domain::retention_fit::BLIND_FLOOR_G;
+        de1_domain::retention_fit::BLIND_MARGIN_G.max(floor_g - self.pour_kept_ml)
     }
 
     /// Judge with the realistic model's oracle: I13 on every single-fault
@@ -2404,6 +2429,7 @@ impl World {
             && self.now >= self.link.samples_muted_until;
         self.late_due = None;
         self.late_failed = false;
+        self.overrun_since = None;
         self.flow_at_ms = None;
         self.anomaly_seen = false;
         self.blind_failed = false;
@@ -2723,14 +2749,23 @@ impl World {
         self.check_retries(down);
     }
 
-    /// I13-late's outer bound, on the core's own legs: a weight target the
-    /// core refuses its scale for while keeping no trusted weight (an untared
-    /// cup, a tare never seen landing, a scale too slow, a shot first seen
-    /// mid-pour) always has a volume or a time leg to end the shot. An
-    /// untared cup that never settled had neither and ran to the profile's
-    /// end (#787); #753 step 2 gives it the backstop. Judged on the core's
-    /// projection, not on the oracle's target, and not where the core kept a
-    /// trusted weight: the estimate owns that stop.
+    /// I13-late's outer bound, on the core's own legs, for a weight target
+    /// the core refuses its scale for:
+    ///
+    /// - **What happened:** a volume leg the core projects stops the shot. A
+    ///   pour past it with no stop asked for is an arming slip, a miscounted
+    ///   pour or a lost trigger. Blind refusals (`scale-lost`,
+    ///   `scale-disturbed`) are judged too: their backstop is structural, and
+    ///   that's what a regression would break.
+    /// - **What exists:** a refusal that kept no trusted weight (an untared
+    ///   cup, a tare never seen landing, a scale too slow, a shot first seen
+    ///   mid-pour) has a volume or a time leg. An untared cup that never
+    ///   settled had neither and ran to the profile's end (#787). Not judged
+    ///   for the blind reasons, which name a session estimating from a trusted
+    ///   weight too: the estimate owns that stop.
+    ///
+    /// The core's projected volume carries its own target, never the
+    /// oracle's.
     fn check_bounded(&mut self) {
         let pouring = matches!(self.de1.sub, SubState::Preinfusion | SubState::Pouring);
         if !self.strict
@@ -2747,14 +2782,49 @@ impl World {
         let Some(why) = self.core.weight_stop_blocked_by() else {
             return;
         };
-        if !matches!(
+        let kept_nothing = matches!(
             why,
             "untared-cup" | "scale-not-tared" | "scale-too-slow" | "began-unseen"
-        ) {
+        );
+        if !kept_nothing && !matches!(why, "scale-lost" | "scale-disturbed") {
             return;
         }
+        let armed = self.core.auto_stop_view();
+        if armed.as_ref().is_some_and(|v| v.triggered) {
+            return;
+        }
+        // Before the auto-stop arms (its first 5 s, counted from attach on a
+        // shot first seen mid-pour) no leg fires by design.
+        let arming = de1_domain::stop::StopConfig::default().arming_delay;
+        let armed = armed.filter(|v| {
+            Duration::from_millis(self.now).saturating_sub(v.started)
+                > arming + Duration::from_millis(SAMPLE_MS)
+        });
         let (_, legs) = self.core.stop_targets_projection();
-        if legs.volume.is_none() && legs.max_time.is_none() {
+        let pour_ml = self.core.pour_ml();
+        // What happened, judged on the legs the auto-stop holds (a limit set
+        // mid-shot is the next shot's); what exists, on the projection.
+        // Past the leg for a second and three DE1 samples, so a leg that just
+        // came down under the pour (a limit or a target changed mid-shot) has
+        // samples to fire on: the volume legs judge only on a sample.
+        let overrun = armed
+            .and_then(|v| v.targets.volume)
+            .filter(|volume_ml| pour_ml > volume_ml + 1.0);
+        if overrun.is_none() {
+            self.overrun_since = None;
+        }
+        let (now, samples) = (self.now, self.samples_heard);
+        let since = overrun.map(|_| *self.overrun_since.get_or_insert((now, samples)));
+        if let Some(volume_ml) = overrun
+            && since
+                .is_some_and(|(at, heard)| now.saturating_sub(at) >= 1_000 && samples >= heard + 3)
+        {
+            self.late_failed = true;
+            self.violate(
+                Invariant::I13Late,
+                format!("weight refused ({why}), no stop with {pour_ml} ml poured past its {volume_ml} ml leg"),
+            );
+        } else if kept_nothing && legs.volume.is_none() && legs.max_time.is_none() {
             self.late_failed = true;
             self.violate(
                 Invariant::I13Late,
@@ -2930,7 +3000,7 @@ impl World {
         let grams = self.cup.grams - self.open_cup_g;
         // A shot that may be blind (#753 step 2) waits for its water leg.
         let margin = if self.blind_due {
-            de1_domain::retention_fit::BLIND_MARGIN_G
+            self.water_leg_margin()
         } else {
             0.0
         };
@@ -3041,7 +3111,7 @@ impl World {
         let grams = self.cup.grams - self.open_cup_g;
         // A shot that may be blind (#753 step 2) waits for its water leg.
         let margin = if self.blind_due {
-            de1_domain::retention_fit::BLIND_MARGIN_G
+            self.water_leg_margin()
         } else {
             0.0
         };
@@ -3682,7 +3752,7 @@ impl World {
                     _ => false,
                 };
                 let late_tolerance = if water_leg {
-                    WEIGHT_TOLERANCE_G + de1_domain::retention_fit::BLIND_MARGIN_G
+                    WEIGHT_TOLERANCE_G + self.water_leg_margin()
                 } else {
                     WEIGHT_TOLERANCE_G
                 };
@@ -3785,10 +3855,7 @@ impl World {
                             && !self.blind_due
                             && self.limit_free
                             && let Some(target) = self.weight_target()
-                            && grams
-                                > target
-                                    + WEIGHT_TOLERANCE_G
-                                    + de1_domain::retention_fit::BLIND_MARGIN_G
+                            && grams > target + WEIGHT_TOLERANCE_G + self.water_leg_margin()
                         {
                             self.violate(
                                 Invariant::I22,

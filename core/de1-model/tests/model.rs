@@ -663,9 +663,9 @@ impl Disturbance {
         match self {
             Self::LoadLeftOn { grams, .. } if *grams <= load_band_g => "load left on (in-band)",
             Self::Touch { grams, .. } if *grams <= band_g => "touch mid-pour (in-band)",
-            Self::TouchThroughTare { grams, .. } if *grams <= band_g => {
-                "touch through the tare (in-band)"
-            }
+            // Drawn through the tare but landing on a pour already running
+            // (an app start before the group head), it is the same touch.
+            Self::TouchThroughTare { grams, .. } if *grams <= band_g => "touch mid-pour (in-band)",
             _ => self.kind(),
         }
     }
@@ -1111,7 +1111,14 @@ fn machine_ledger(dose_g: f32, shift_ml: f32) -> Vec<LedgerSpec> {
 fn realistic_ledger(case: &RealCase) -> Option<de1_domain::flow_calibration::FlowCalibrationState> {
     let setup = &case.setup;
     let machine;
-    let rows = if std::env::var("REAL_LEDGER").as_deref() == Ok("machine") {
+    // A case already given a machine ledger (the no-water-leg rerun's, at
+    // the dose it tries) keeps it.
+    let given = setup.ledger.len() == 20
+        && setup
+            .ledger
+            .iter()
+            .all(|r| r.machine && !r.profile_b && r.c_shot == 1.0);
+    let rows = if std::env::var("REAL_LEDGER").as_deref() == Ok("machine") && !given {
         let shift = std::env::var("REAL_LEDGER_SHIFT")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
@@ -1367,12 +1374,6 @@ const KNOWN_FAILURES: &[Known] = &[
     // heavier touch must still hold.
     known(Invariant::I13, "touch mid-pour (in-band) @ 2 Hz", 0),
     known(Invariant::I13, "touch mid-pour (in-band) @ 5 Hz", 0),
-    // The same touch drawn "through the tare", on a shot that was already
-    // pouring (an app start before the group head, which then starts
-    // nothing): no tare goes through it, and it lands mid-pour in-band
-    // (seed 20261203 at 5,000 cases, shrunk; on main before #792 too).
-    known(Invariant::I13, "touch through the tare (in-band) @ 2 Hz", 0),
-    known(Invariant::I13, "touch through the tare (in-band) @ 5 Hz", 0),
     // The same at burst pace, whose readings land 500 ms apart: its band is
     // 2 Hz's (9.5 g), and an 8 g load reads as coffee (the committed
     // sample's 7,299th, pinned by hand).
@@ -6033,7 +6034,8 @@ fn a_load_in_the_last_slow_interval_never_counts_as_coffee() {
 /// a 5 Hz scale, drawn "through the tare" but landing on a shot an app start
 /// had already poured into (the group head starts nothing), so no tare goes
 /// through it. Inside the step band it reads as coffee: §3.5's in-band limit,
-/// listed as such. On main before #792 too.
+/// the same touch as "touch mid-pour (in-band)" and excused as that. On main
+/// before #792 too.
 #[test]
 fn an_in_band_touch_on_a_pour_already_running_is_the_known_limit() {
     let case = RealCase {
@@ -6215,7 +6217,7 @@ fn an_in_band_touch_on_a_pour_already_running_is_the_known_limit() {
     let blames = blamed(&case);
     assert!(!blames.is_empty(), "the limit still shows");
     for blame in &blames {
-        assert_eq!(blame.shape, "touch through the tare (in-band) @ 5 Hz");
+        assert_eq!(blame.shape, "touch mid-pour (in-band) @ 5 Hz");
         assert!(known_failure(blame, &case).is_some(), "{}", blame.violation);
     }
 }
