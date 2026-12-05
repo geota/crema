@@ -702,7 +702,7 @@ class MainActivity : ComponentActivity() {
                         onStartEmpty = { viewModel.resolveLostHistory(LibraryController.LostChoice.START_EMPTY) },
                         onShareUnsaved = {
                             // The newest unsaved shot, as the store holds it (#310 A3b).
-                            ui.historyUnsaved.mapNotNull(viewModel::historyRow).maxByOrNull { it.completedAtMs }?.let { viewModel.exportShot(it.id) }
+                            ui.historyUnsaved.mapNotNull(viewModel::historyRow).maxByOrNull { it.completedAtMs }?.let { viewModel.shareShot(it.id) }
                         },
                         onFreeUp = { showFreeUp = true },
                     )

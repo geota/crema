@@ -1534,6 +1534,17 @@ class LibraryController(
         return shotFileName(shot.completedAtMs) to text
     }
 
+    /** Share one shot's `.shot.json` through the share sheet, as a file:
+     *  the storage banner's "Share" of a shot that couldn't be saved. */
+    fun shareShot(id: String) {
+        scope.launch {
+            val (name, text) = shotFile(id) ?: return@launch
+            if (!shareFile(app, name, "application/json", text.toByteArray(Charsets.UTF_8), "Share shot")) {
+                appendLog("Share failed")
+            }
+        }
+    }
+
     // ── Export-content builders (file export via SAF; a share intent can't carry
     //    file content — the Binder transaction limit, and #613's text-share
     //    guard). Return null + set a status when there's nothing to export. ──

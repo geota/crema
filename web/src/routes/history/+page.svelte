@@ -1726,7 +1726,7 @@
 						onclick: () => void exportCrema('all')
 					},
 					{
-						icon: 'ph-duotone ph-funnel-simple',
+						icon: 'ph-duotone ph-funnel',
 						title: 'Current filter (.crema.jsonl)',
 						sub: 'Only the shots the list shows now, in Crema’s format.',
 						onclick: () => void exportCrema('filter')
