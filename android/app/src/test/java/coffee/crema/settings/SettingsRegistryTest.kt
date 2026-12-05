@@ -61,11 +61,12 @@ class SettingsRegistryTest {
         // 107: the stop on the flow-estimated weight without a scale (B).
         // 108: the scheduled wake / sleep (B). 107: the dead Visualizer
         // `autoSync` went (#614). 110: the scale-button map, its pill and the
-        // "Set up" nudge (C, #672).
-        assertEquals(110, Setting.entries.size)
+        // "Set up" nudge (C, #672). 111: "Smooth pressure curve" became a
+        // real, shared setting (C, X8 #630).
+        assertEquals(111, Setting.entries.size)
         assertEquals(25, Setting.entries.count { it.group == SettingGroup.A_MACHINE })
         assertEquals(15, Setting.entries.count { it.group == SettingGroup.B_SESSION })
-        assertEquals(70, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
+        assertEquals(71, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
         for (s in Setting.entries) {
             if (s.group == SettingGroup.C_PERSONAL) {
                 assertEquals(OnRemote.LOCAL, s.onRemote, "$s")

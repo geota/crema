@@ -3562,6 +3562,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** "Show what a press did": the scale-button pill on or off. */
     fun setShowButtonFeedback(on: Boolean) = settings.setShowButtonFeedback(on)
+    fun setSmoothPressure(on: Boolean) = settings.setSmoothPressure(on)
 
     /** The scale-button pill [seq] timed out or was dismissed. */
     fun dismissScaleButtonPill(seq: Long) = scaleController.dismissScaleButtonPill(seq)
@@ -4162,6 +4163,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     grinderInDevices = grinderInDevices,
     scaleButtons = scaleButtons,
     showButtonFeedback = showButtonFeedback,
+    smoothPressure = smoothPressure,
     idleSleepMin = idleSleepMin,
     machineSchedule = machineSchedule,
     grinderModel = grinderModel,

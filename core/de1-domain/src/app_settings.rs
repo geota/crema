@@ -19,7 +19,8 @@
 //! NOT here (per-device / per-shell platform extras, kept shell-local and
 //! `_shell`-tagged in a backup): BLE addresses, `activeProfileId`, LAN-proxy /
 //! paired-devices, `qcGrind` (Android-only), and web's `density` / `screensaver`
-//! / `telemetryRateHz` / `lineFrequencyHz` / webhooks / `smoothPressure`.
+//! / `lineFrequencyHz` / webhooks. `smoothPressure` was a web platform key
+//! until X8 (#630) made it common; "Telemetry rate" was removed then.
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -228,6 +229,11 @@ pub struct CommonSettings {
     /// chart mark stay either way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_button_feedback: Option<bool>,
+    /// "Smooth pressure curve" on the live chart (X8, #630): a trailing mean
+    /// ([`crate::chart_transform::smooth_pressure`]). `None` = never set,
+    /// read as on. Was a web platform key; web migrates its stored value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smooth_pressure: Option<bool>,
 }
 
 impl Default for CommonSettings {
@@ -285,6 +291,7 @@ impl Default for CommonSettings {
             qc_flush_temp_c: 95.0,
             scale_buttons: Vec::new(),
             show_button_feedback: None,
+            smooth_pressure: None,
         }
     }
 }
@@ -310,6 +317,11 @@ impl CommonSettings {
     /// Effective "Show what a press did": the explicit choice, else on.
     pub fn show_button_feedback_on(&self) -> bool {
         self.show_button_feedback.unwrap_or(true)
+    }
+
+    /// Effective "Smooth pressure curve": the explicit choice, else on.
+    pub fn smooth_pressure_on(&self) -> bool {
+        self.smooth_pressure.unwrap_or(true)
     }
 
     /// Effective guided-brew cue haptics: the explicit choice, else

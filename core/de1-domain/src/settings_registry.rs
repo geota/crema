@@ -844,6 +844,19 @@ pub const SETTINGS: &[SettingSpec] = &[
     )
     .common("showButtonFeedback")
     .web(Real),
+    // "Smooth pressure curve" (X8, #630): shared and real on both shells.
+    // "Telemetry rate" was removed from both then.
+    row(
+        "SMOOTH_PRESSURE",
+        Personal,
+        Local,
+        AppPrefs,
+        NotMirrored,
+        None,
+        &[],
+    )
+    .common("smoothPressure")
+    .web(Real),
     row(
         "SCALE_BUTTONS_NUDGED",
         Personal,
@@ -1387,30 +1400,6 @@ pub const SETTINGS: &[SettingSpec] = &[
     )
     .web(Real),
     // Rows a shell shows as "Soon", or stores on the web only.
-    row(
-        "TELEMETRY_RATE",
-        Personal,
-        Local,
-        AppPrefs,
-        NotMirrored,
-        None,
-        &[],
-    )
-    .android(Placeholder)
-    .web(Real)
-    .web_key("telemetryRateHz"),
-    row(
-        "SMOOTH_PRESSURE",
-        Personal,
-        Local,
-        AppPrefs,
-        NotMirrored,
-        None,
-        &[],
-    )
-    .android(Placeholder)
-    .web(Real)
-    .web_key("smoothPressure"),
     row("DENSITY", Personal, Local, AppPrefs, NotMirrored, None, &[])
         .android(Placeholder)
         .web(Placeholder)
