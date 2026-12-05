@@ -288,7 +288,12 @@ impl SimDe1 {
                 return;
             }
             match (self.state, self.sub) {
+                // A machine already winding down doesn't start over: a
+                // retried stop lands on a late ending, which runs its course.
+                // Restarted, a late ending outlasting the 1 s retry never
+                // ended, and the shot poured on under endless retries.
                 (MachineState::Idle, _) | (_, SubState::Ending) => {}
+                _ if self.winding_down && self.state != MachineState::Steam => {}
                 (MachineState::Sleep, _) => self.state = MachineState::Idle,
                 (MachineState::Steam, SubState::Puffing) => {
                     self.script.clear();
@@ -1284,6 +1289,26 @@ mod tests {
         assert_eq!(de1.sub, SubState::Ending);
         assert!(de1.group_flow() > 2.9, "{}", de1.group_flow());
         assert!(de1.flow_ml_s() < 1.0);
+    }
+
+    #[test]
+    fn a_retried_stop_lets_a_late_ending_run_its_course() {
+        let mut de1 = SimDe1::new(De1Params {
+            ending: Ending::Late,
+            preinfusion: false,
+            ..De1Params::default()
+        });
+        de1.enter(MachineState::Espresso);
+        while !de1.flowing() {
+            run(&mut de1, 100);
+        }
+        run(&mut de1, 2_000);
+        // The core's retries, once a second.
+        for _ in 0..5 {
+            de1.on_request(MachineState::Idle as u8);
+            run(&mut de1, 1_000);
+        }
+        assert_eq!(de1.state, MachineState::Idle, "{:?}", de1.sub);
     }
 
     #[test]
