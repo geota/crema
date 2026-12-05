@@ -12,6 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -163,6 +164,31 @@ class RemoteCupRelayTest {
         assertEquals(20.5, vm.ui.value.effectiveBrew().dose, 0.001, "not the hub's old 20 g")
         vm.setCupValue(CupField.Dose, vm.ui.value.effectiveBrew().dose + 0.5)
         assertEquals(listOf("adjustCup" to """{"dose":20.5}""", "adjustCup" to """{"dose":21.0}"""), brewSends(2))
+    }
+
+    /** #816 review: the `g | 1:x` toggle works on a remote, relaying the
+     *  switched yield; a ratio's ↺ has an Undo that relays the ratio. */
+    @Test
+    fun `a remote's toggle and ratio reset Undo relay the ratio`() {
+        val vm = fixture.start()
+        fixture.current = RemoteFixture.S
+        fixture.push()
+        fixture.echoEdits = true
+        // The hub's 20 g / 40 g in grams: to 1:x relays 1:2.
+        vm.setCupYieldMode(coffee.crema.core.YieldMode.Ratio)
+        assertEquals(listOf("adjustCup" to """{"ratio":2.0}"""), brewSends(1))
+        VmHarness.idleUntil("settled") { VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty() }
+        fixture.push(fixture.current)
+        VmHarness.idleUntil("the hub's ratio") { vm.ui.value.resolvedCup?.yieldTarget is coffee.crema.core.YieldTarget.Ratio }
+        val item = assertNotNull(vm.cupView()).items.first { it.field == CupField.Ratio }
+        vm.resetCupItem(item)
+        val notice = assertNotNull(vm.ui.value.cupResetUndo, "a ratio's reset has an Undo")
+        VmHarness.idleUntil("the reset sent") { brewSends(2).size == 2 }
+        VmHarness.idleUntil("settled") { VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty() }
+        fixture.push(fixture.current)
+        VmHarness.idle()
+        vm.undoCupReset(notice.seq)
+        assertEquals("adjustCup" to """{"ratio":2.0}""", brewSends(3).last())
     }
 }
 

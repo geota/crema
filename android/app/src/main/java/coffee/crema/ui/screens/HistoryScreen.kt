@@ -383,8 +383,9 @@ fun HistoryScreen(
                                 menuHead = "Export as",
                                 onPrimary = { exportScope.launch { launchSave("crema-history.crema.jsonl", vm.shotsJson(null)) } },
                                 items = listOf(
-                                    SplitMenuItem("file-text", "All shots", "Every shot as one Crema file. Re-importable in Crema on web and Android.") { exportScope.launch { launchSave("crema-history.crema.jsonl", vm.shotsJson(null)) } },
-                                    SplitMenuItem("file-code", "Current filter", "Only the ${shots.count ?: "…"} shot(s) matching your search and date range.") { exportScope.launch { launchSave("crema-history-filtered.crema.jsonl", vm.shotsJson(shots.ids())) } },
+                                    SplitMenuItem("download-simple", "All shots (.crema.jsonl)", "Every shot, in Crema’s format. Web and Android import it.") { exportScope.launch { launchSave("crema-history.crema.jsonl", vm.shotsJson(null)) } },
+                                    SplitMenuItem("funnel", "Current filter (.crema.jsonl)", "Only the ${shots.count ?: "…"} shot(s) the list shows now, in Crema’s format.") { exportScope.launch { launchSave("crema-history-filtered.crema.jsonl", vm.shotsJson(shots.ids())) } },
+                                    SplitMenuItem("file-text", "Community v2 (.jsonl)", "Every shot, one JSON per line, portable across reaprime / Visualizer / de1app.") { exportScope.launch { launchSave("crema-history.jsonl", vm.shotsJson(null, community = true)) } },
                                 ),
                             )
                             if (!sel.selecting) {
@@ -676,7 +677,7 @@ fun HistoryScreen(
                             onPersonChange = { field, name -> vm.setShotPerson(selected.id, field, name) },
                             onStartFromShot = { vm.startFromShot(selected.id) },
                             onLoadOnBrew = { vm.loadProfileOnBrew(selected.profileName) },
-                            onExport = { vm.exportShot(selected.id) },
+                            onExport = { exportScope.launch { vm.shotFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
                             onDelete = { remote -> vm.deleteShot(selected.id, alsoOnVisualizer = remote); selectedId = null },
                             onPinnedChange = { p -> vm.setShotPinned(selected.id, p) },
                             remoteDeleteAvailable = vm.canDeleteShotOnVisualizer(selected),
@@ -1214,7 +1215,7 @@ private fun ShotDetail(
                         // "Log again" is the dial-in loop's sibling, and logged
                         // brews never touch Visualizer.
                         onLogAgain?.let { add(OverflowItem("arrow-counter-clockwise", "Log again", it)) }
-                        add(OverflowItem("download-simple", "Export", onExport))
+                        add(OverflowItem("download-simple", "Download shot", onExport))
                         onPinnedChange?.let { add(OverflowItem(if (shot.pinned) "push-pin-fill" else "push-pin", if (shot.pinned) "Unpin" else "Pin", { it(!shot.pinned) })) }
                         add(OverflowItem("trash", "Delete brew", { confirmDelete = true }, danger = true))
                         return@buildList
@@ -1223,7 +1224,7 @@ private fun ShotDetail(
                     // users who want just the recipe (web SplitButton parity).
                     onStartFromShot?.let { add(OverflowItem("coffee", "Start from this shot", it)) }
                     add(OverflowItem("arrow-counter-clockwise", "Load profile only", onLoadOnBrew))
-                    add(OverflowItem("download-simple", "Export", onExport))
+                    add(OverflowItem("download-simple", "Download shot", onExport))
                     // One "Upload" row for every cloud destination (Visualizer, Decent),
                     // naming the ones still missing the shot; a "View on X" per
                     // destination that holds it. Nothing connected → the row stays
