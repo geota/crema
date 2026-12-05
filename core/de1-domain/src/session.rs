@@ -187,9 +187,9 @@ impl Blocked {
             Blocked::ScaleSilent => "Scale isn't reporting",
             Blocked::BeganUnseen => "Started before Crema connected",
             Blocked::UntaredCup => "cup not tared",
-            Blocked::ScaleLost => "Scale stopped reporting. Stop this shot by hand.",
+            Blocked::ScaleLost => "Scale stopped reporting. Crema will stop by water volume.",
             Blocked::ScaleRezeroed => "Scale re-zeroed",
-            Blocked::ScaleDisturbed => "Scale disturbed. Stop this shot by hand.",
+            Blocked::ScaleDisturbed => "Scale disturbed. Crema will stop by water volume.",
             Blocked::ScaleNotTared => "Scale wasn't tared — weight stop off for this shot",
             Blocked::ScaleTooSlow => "This scale reports too slowly for stop-on-weight",
         }

@@ -8006,6 +8006,23 @@ export interface SeriesPoint {
 	v: number;
 }
 
+/** A setting row's title and the line under it. */
+export interface SettingCopy {
+	/** The row's title. */
+	title: string;
+	/** The line under it. */
+	sub: string;
+}
+
+/** [`setting_copy`]'s input: which setting. */
+export interface SettingCopyInput {
+	/**
+	 * The setting's key, as `CommonSettings` names it in JSON
+	 * (`flowEstimateStop`).
+	 */
+	setting: string;
+}
+
 /** One setting the import changes. */
 export interface SettingsImportChange {
 	/** The `CommonSettings` field, camelCase (`qcSteamTempC`). */

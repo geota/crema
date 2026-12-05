@@ -15,7 +15,7 @@ private const val PROFILE_36G =
 class StopTargetsViewLabelTest {
     @Test
     fun theLabelIsTheCoresNote() {
-        val note = "Scale stopped reporting. Stop this shot by hand."
+        val note = "Scale stopped reporting. Crema will stop by water volume."
         assertEquals(note, StopTargetsView(weightBlocked = "scale-lost", weightBlockedNote = note).weightBlockedLabel)
         assertEquals(null, StopTargetsView().weightBlockedLabel)
     }

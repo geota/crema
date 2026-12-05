@@ -239,7 +239,7 @@ fn the_projection_carries_the_blocked_note() {
     assert_eq!(json["weightBlocked"], "scale-lost");
     assert_eq!(
         json["weightBlockedNote"],
-        "Scale stopped reporting. Stop this shot by hand."
+        "Scale stopped reporting. Crema will stop by water volume."
     );
 }
 
