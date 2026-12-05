@@ -351,7 +351,15 @@ pub struct Coverage {
     /// Completed shots whose dose source I28 judged.
     pub i28_judged: u32,
     /// Completed shots I28 skipped: the oracle couldn't tell the source.
+    /// The sum of the reasons below.
     pub i28_skipped: u32,
+    /// ... the shot opened under a doubt (which cup applied, whether a
+    /// reading was spent, an unseen start's claim), so it recorded none.
+    pub i28_skipped_opened_in_doubt: u32,
+    /// ... its end was blurred (states lost, the link down, replaced).
+    pub i28_skipped_blurred: u32,
+    /// ... a doubt arose while it ran, or the core is a mirror or unseen.
+    pub i28_skipped_doubt_since: u32,
     /// Core verdicts that decided a reading's spend the oracle couldn't call.
     pub verdicts_adopted: u32,
 }
@@ -1151,12 +1159,19 @@ impl World {
         let Some(shot) = self.oracle_shot.as_ref() else {
             return;
         };
-        let (Some(expected), false) = (shot.dose_source, shot.blurred) else {
+        let Some(expected) = shot.dose_source else {
             self.coverage.i28_skipped += 1;
+            self.coverage.i28_skipped_opened_in_doubt += 1;
             return;
         };
+        if shot.blurred {
+            self.coverage.i28_skipped += 1;
+            self.coverage.i28_skipped_blurred += 1;
+            return;
+        }
         if self.read_only || self.unseen || self.dose_uncertain || self.cup_uncertain {
             self.coverage.i28_skipped += 1;
+            self.coverage.i28_skipped_doubt_since += 1;
             return;
         }
         self.coverage.i28_judged += 1;
@@ -2755,8 +2770,10 @@ impl World {
         !self.read_only
             && !self.cup_uncertain
             && !self.dose_uncertain
-            // A ratio target with the reading's spend in doubt (#773): I13
-            // judges it at the lower candidate, I22 and I26 wait.
+            // A ratio target with the reading's spend in doubt (#773): I22
+            // and I26 wait. On the realistic model I13 judges it anyway, at
+            // the lower candidate (`judged_strict`, `check_early`); on the
+            // multi-fault model, which takes I13 from here, it waits too.
             && !self.ratio_spend_doubted()
             && (!self.held_uncertain || self.held_target.is_none())
             && !self.unseen_load
@@ -3606,4 +3623,70 @@ fn sample_in_flow(sample: &[u8]) -> bool {
     ShotSample::parse(sample).is_ok_and(|s| {
         s.group_flow >= de1_domain::stop::FLOW_PROOF_ML_S && s.group_pressure >= SAMPLE_FLOW_BAR
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A world with a 1:1.5 ratio espresso open on a 26 g reading whose spend
+    /// waits for the core's verdict (#773's fallback, which no generator
+    /// reaches: the core always gives one). Spent, the dose is the
+    /// profile's 18 g.
+    fn doubted_ratio_shot() -> World {
+        let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+        world.profile_ratio = Some(1.5);
+        world.open_mode = Some(ActiveMode::Espresso);
+        world.weighed = Some(OracleWeigh {
+            g: 26.0,
+            seq: 1,
+            spent: false,
+            claimed: true,
+        });
+        world.spend_doubt = Some((1, false));
+        world.dose_lock = Some(26.0);
+        world.dose_lock_alt = Some(18.0);
+        world
+    }
+
+    #[test]
+    fn a_doubted_ratio_target_has_both_candidates() {
+        let world = doubted_ratio_shot();
+        assert_eq!(world.weight_targets(), Some((27.0, 39.0, true)));
+    }
+
+    #[test]
+    fn i13_judges_a_doubted_ratio_stop_at_the_lower_candidate() {
+        let mut world = doubted_ratio_shot();
+        world.armed_weight = Some(27.0);
+        world.check_early(StopReason::Weight, 22.0);
+        assert!(world.violations.is_empty(), "{:?}", world.violations);
+        assert_eq!(world.coverage.ratio_i13_doubted, 1);
+        world.check_early(StopReason::Weight, 20.0);
+        assert_eq!(world.violations.len(), 1, "under 27 g less 6 g: early");
+        assert_eq!(world.violations[0].invariant, Invariant::I13);
+    }
+
+    #[test]
+    fn an_armed_target_that_is_neither_candidate_fails_i13() {
+        let mut world = doubted_ratio_shot();
+        world.armed_weight = Some(33.0);
+        world.check_early(StopReason::Weight, 36.0);
+        assert_eq!(world.violations.len(), 1, "{:?}", world.violations);
+        assert!(world.violations[0].detail.contains("neither"));
+        world.violations.clear();
+        world.armed_weight = Some(39.0);
+        world.check_early(StopReason::Weight, 36.0);
+        assert!(world.violations.is_empty(), "{:?}", world.violations);
+    }
+
+    #[test]
+    fn a_grams_target_stays_strict_under_a_spend_doubt() {
+        let mut world = doubted_ratio_shot();
+        world.dial_g = Some(36.0);
+        assert_eq!(world.weight_targets(), Some((36.0, 36.0, false)));
+        world.check_early(StopReason::Weight, 29.0);
+        assert_eq!(world.violations.len(), 1, "under 36 g less 6 g: early");
+        assert_eq!(world.coverage.ratio_i13_doubted, 0);
+    }
 }

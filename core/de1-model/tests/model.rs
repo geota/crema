@@ -5716,6 +5716,7 @@ fn dose_doubts_leave_the_checks_strict_773() {
     let mut runner = TestRunner::new_with_rng(Config::default(), rng);
     let strategy = realistic_case_with_dose();
     let (mut strict, mut doubted, mut judged, mut skipped, mut adopted) = (0, 0, 0, 0, 0);
+    let (mut in_doubt, mut blurred, mut since) = (0, 0, 0);
     for _ in 0..2_000 {
         let case = strategy.new_tree(&mut runner).expect("a case").current();
         let c = run_realistic(&case).0.coverage;
@@ -5724,9 +5725,18 @@ fn dose_doubts_leave_the_checks_strict_773() {
         judged += c.i28_judged;
         skipped += c.i28_skipped;
         adopted += c.verdicts_adopted;
+        in_doubt += c.i28_skipped_opened_in_doubt;
+        blurred += c.i28_skipped_blurred;
+        since += c.i28_skipped_doubt_since;
     }
     println!(
-        "ratio I13 strict {strict}, doubted {doubted}; I28 judged {judged}, skipped {skipped}; verdicts {adopted}"
+        "ratio I13 strict {strict}, doubted {doubted}; I28 judged {judged}, skipped {skipped} \
+         (opened in doubt {in_doubt}, blurred {blurred}, doubt since {since}); verdicts {adopted}"
+    );
+    assert_eq!(
+        in_doubt + blurred + since,
+        skipped,
+        "every skip has its reason"
     );
     assert!(
         strict >= FLOOR_RATIO_I13_STRICT,
