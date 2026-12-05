@@ -5651,6 +5651,20 @@ impl CremaCore {
                 }
                 self.refresh_auto_stop_targets();
                 return Some(raw_g - self.saw_zero_offset_g);
+            } else if settle.window_closed(now, flowing) && self.pre_flow_unwatched {
+                // Never settled, on a pour that began during an outage: the
+                // coffee poured unseen, or a cup set down meanwhile, can't be
+                // told apart. Weight is off as for a cup never tared, which
+                // keeps the backstop and the water leg (#769); the
+                // untared-cup fallback has neither, and the shot would run to
+                // the profile's end.
+                self.untared_settle = None;
+                self.untared_cup_tripped = true;
+                if let Some(session) = self.session.as_mut() {
+                    session.refuse(Blocked::ScaleNotTared);
+                }
+                self.refresh_auto_stop_targets();
+                return Some(raw_g - self.saw_zero_offset_g);
             } else if settle.window_closed(now, flowing) {
                 // Never settled: the conservative fallback — SAW off for the
                 // shot, everything else (volume / max-time) still bounds it.

@@ -2275,6 +2275,8 @@ fn a_shot_after_a_lost_idle_report_gets_its_own_stop() {
 /// #769: a short espresso, stopped and its stop honoured, whose Idle report
 /// is lost; then, after a while idle, an espresso whose pre-flow reports are
 /// lost too. Both end and begin on frame 0, so no lower frame splits them.
+/// Rebuilt by hand from #769's seeds d16b8fae and a36f1fb6, which replay
+/// other cases since #784 moved the generator.
 /// Returns the world, and whether the core had heard Idle before the second.
 fn lost_end_then_another_shot(no_scale: bool) -> (World, bool) {
     let mut world = plain_world();
@@ -2335,27 +2337,33 @@ fn a_lost_end_is_read_back_and_the_next_no_scale_shot_gets_a_stop() {
 /// down in preheat: nothing tares it while the core can't tell the machine
 /// is pre-flow, and the shot stops on a weight counted from the cup's zero.
 /// Before, each settled reading of the pour re-tared it, and the stop came
-/// on a weight counted from the last of those zeros.
+/// on a weight counted from the last of those zeros. Rebuilt by hand from
+/// #769's third case, the committed sample's 10,267th before #784.
 #[test]
 fn an_outage_over_the_pours_start_never_tares_the_coffee() {
-    let params = De1Params {
-        heating_ms: 6_000,
-        preinfusion: false,
-        ..De1Params::default()
-    };
-    let mut world = World::new(params, 0.0, 5_000, false, false);
-    world.apply(&Op::GroupHead(MachineState::Espresso));
-    while world.coverage.tares == 0 {
-        world.apply(&Op::Advance { ms: 100 });
-        assert!(world.now_ms() < 10_000, "a shot-start tare");
+    // review-750's 30 s case comes back with 61 g in the cup, inside the
+    // untared-cup guard's window: still bounded, by the water leg or the
+    // backstop, never by the profile's end alone.
+    for outage_ms in [25_000, 30_000] {
+        let params = De1Params {
+            heating_ms: 6_000,
+            preinfusion: false,
+            ..De1Params::default()
+        };
+        let mut world = World::new(params, 0.0, 5_000, false, false);
+        world.apply(&Op::GroupHead(MachineState::Espresso));
+        while world.coverage.tares == 0 {
+            world.apply(&Op::Advance { ms: 100 });
+            assert!(world.now_ms() < 10_000, "a shot-start tare");
+        }
+        world.apply(&Op::Advance { ms: 600 });
+        assert!(!world.de1.flowing(), "landed, and still pre-flow");
+        world.apply(&Op::LinkDown { ms: outage_ms });
+        world.apply(&Op::Advance { ms: 60_000 });
+        assert_eq!(world.coverage.tares, 1, "the shot-start tare alone");
+        assert_eq!(world.stops.len(), 1, "{outage_ms} ms: {:?}", world.stops);
+        assert!(world.violations.is_empty(), "{:?}", world.violations);
     }
-    world.apply(&Op::Advance { ms: 600 });
-    assert!(!world.de1.flowing(), "landed, and still pre-flow");
-    world.apply(&Op::LinkDown { ms: 25_000 });
-    world.apply(&Op::Advance { ms: 60_000 });
-    assert_eq!(world.coverage.tares, 1, "the shot-start tare alone");
-    assert_eq!(world.stops.len(), 1, "{:?}", world.stops);
-    assert!(world.violations.is_empty(), "{:?}", world.violations);
 }
 
 /// I20 on the sample path: a shot ends and another starts during an outage.
