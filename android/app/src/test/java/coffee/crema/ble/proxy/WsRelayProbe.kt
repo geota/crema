@@ -20,7 +20,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -47,6 +46,12 @@ internal class WsRelayProbe(private val hubPort: Int, private val bindHost: Stri
 
     /** Stop forwarding the hub's binary messages (pings still flow per hop). */
     @Volatile var dropHubRecords = false
+
+    /** How many messages went on to the hub, after [tamper] (tests wait on it, #732). */
+    val sentToHub = java.util.concurrent.atomic.AtomicInteger()
+
+    /** How many relayed connections have ended. */
+    val ended = java.util.concurrent.atomic.AtomicInteger()
 
     /** The close code the hub sent on each relayed connection, in order. */
     val hubCloseCodes: MutableList<Short> = CopyOnWriteArrayList()
@@ -113,18 +118,20 @@ internal class WsRelayProbe(private val hubPort: Int, private val bindHost: Stri
                 captured += msg
                 for (out in tamper(index++, msg)) {
                     hub.send(if (out.text) WsFrame.Text(true, out.bytes) else WsFrame.Binary(true, out.bytes))
+                    sentToHub.incrementAndGet()
                 }
             }
         } catch (_: Exception) {
         }
         runCatching { hub.close() }
         down.join()
+        ended.incrementAndGet()
     }
 
     fun stop() {
         server?.stop(0, 500)
         runCatching { client.close() }
-        scope.cancel()
+        scope.cancelAndAwait("WsRelayProbe")
     }
 
     companion object {

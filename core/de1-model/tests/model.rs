@@ -1288,15 +1288,19 @@ const KNOWN_FAILURES: &[Known] = &[
     // A stopgap: every gap on the burst pace has that cause, whatever the
     // disturbance. Narrowed to the shapes seen once the burst fix lands.
     known(Invariant::I13, "* @ burst", 0),
-    // Early. The tare is lost, and what the scale read before it counts as
-    // coffee; or it lands seconds late, mid-flow.
-    known(Invariant::I13, "lost tare @ any", 1),
-    known(Invariant::I13, "slow tare @ 10 Hz", 0),
-    known(Invariant::I13, "slow tare @ 5 Hz", 0),
     // Early, rarely: a touch, with the DE1's link down over the start of that
     // shot or the next one, whose estimate then counts from the touched
     // shot's weight (#769; `model.proptest-regressions`). Excused only where
     // removing the link faults clears it: a touch alone must hold.
+    // Early, rarely: a slow tare, with the DE1's link down over the shot's
+    // start (on main too). Excused only where removing the link faults
+    // clears it.
+    Known {
+        invariant: Invariant::I13,
+        shape: "slow tare @ any",
+        cause: Cause::De1LinkFaults,
+        ceiling: 0,
+    },
     Known {
         invariant: Invariant::I13,
         shape: "touch mid-pour @ any",
@@ -1328,8 +1332,11 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
-    // volume backstop (#753).
-    known(Invariant::I13Late, "Bookoo tare episode @ any", 5),
+    // blind water leg (#753), which lands past the target by its margin, or
+    // to the volume backstop. #780 and #753 step 1 each passed alone;
+    // together one sample case (2 Hz, a 9.7 s zero) passes target + 6 g with
+    // no stop yet.
+    known(Invariant::I13Late, "Bookoo tare episode @ any", 1),
     known(Invariant::I13Late, "garbage packet @ any", 0),
     known(Invariant::I13Late, "late cup @ any", 0),
     known(Invariant::I13Late, "long stall @ burst", 0),
@@ -1339,6 +1346,13 @@ const KNOWN_FAILURES: &[Known] = &[
     known(Invariant::I13Late, "slow tare @ any", 0),
     known(Invariant::I13Late, "touch mid-pour @ any", 6),
     known(Invariant::I13Late, "touch through the tare @ any", 0),
+    // Not a row: a slow, late or lost tare, landing from either side of 0,
+    // then a stall, then a load set down in it, inside the step band, is
+    // three faults, the §3.5 limit for a load inside the band and
+    // stress-only (X13; #780's review measured 303, and 288 more from below
+    // 0, such early stops that main reached the backstop on only by
+    // accident). #753 step 2 makes a stall before the gate blind, so they
+    // end late then.
     // Late, on I22's honest session: a tare landing seconds into the flow;
     // and a 2 Hz scale lost for good after the gate, where the estimate
     // doesn't take over (`model.proptest-regressions`).
@@ -4637,4 +4651,127 @@ fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
         .take(3)
         .collect();
     assert!(broken.is_empty(), "{broken:#?}");
+}
+
+/// #780's review: an untared 200 g cup, a tare 1 s slow, 50 ml of
+/// headspace, and the scale stalls 0.8 s after the press through the tare
+/// for 4.4 to 6 s, back with a hand of 52 or 120 g on the cup. The return isn't the landing, so weight is refused, and
+/// the hand's readings still reached the weight stop's estimate; when the
+/// hand lifted, the 0 g reading showed the landing, weight came back, and
+/// the stop fired on the hand's history at a true 0 g. Weight coming back
+/// starts its estimate again.
+#[test]
+fn weight_back_after_a_late_landing_forgets_the_refusals_readings() {
+    for stall in [4_400, 6_000] {
+        for grams in [52.0, 120.0] {
+            let case = Case {
+                tare_latency_ms: 1_000,
+                ..case_711(
+                    1_000,
+                    50.0,
+                    None,
+                    Some(200.0),
+                    vec![
+                        Op::Advance { ms: 100 },
+                        Op::GroupHead(MachineState::Espresso),
+                        Op::Advance { ms: 800 },
+                        Op::Scale(ScaleMode::Stall),
+                        Op::Advance { ms: stall },
+                        Op::Scale(ScaleMode::Bump { grams, ms: 1_500 }),
+                        Op::Advance { ms: 100 },
+                    ],
+                )
+            };
+            let world = run(&case);
+            let what = format!("{stall} ms, {grams} g");
+            assert!(
+                world.violations.is_empty(),
+                "{what}: {:?}",
+                world.violations
+            );
+            let (reason, cup) = world.stops[0];
+            let weight = matches!(reason, StopReason::Weight | StopReason::EstimatedWeight);
+            assert!(
+                !weight || cup >= 30.0,
+                "{what}: {reason:?} at a true {cup} g"
+            );
+        }
+    }
+}
+
+/// #780's review: a lost tare on a scale already reading 7 or 12 g, 50 ml of
+/// headspace, then a 4.4 s stall 3 to 9 s in. The late-landing allowance
+/// grows with the water across the stall, so the return, the old zero's
+/// offset with the pour on top, passed as the landing and the offset read as
+/// coffee: a weight stop at a true 24 to 28 g of 36. A late landing is a
+/// fall from the reading before it. (A stall over the wait itself is the
+/// in-wait limit, #756's.)
+#[test]
+fn a_return_after_a_lost_tare_and_a_stall_is_no_landing() {
+    for pre in [7.0, 12.0] {
+        for at in [3_000, 5_000, 9_000] {
+            let world = run(&case_711(
+                1_000,
+                50.0,
+                None,
+                Some(pre),
+                vec![
+                    Op::Advance { ms: 100 },
+                    Op::LoseTare,
+                    Op::GroupHead(MachineState::Espresso),
+                    Op::Advance { ms: at },
+                    Op::Scale(ScaleMode::Stall),
+                    Op::Advance { ms: 4_400 },
+                    Op::Scale(ScaleMode::Healthy),
+                    Op::Advance { ms: 100 },
+                ],
+            ));
+            let what = format!("{pre} g, at {at} ms");
+            let (reason, cup) = world.stops[0];
+            let weight = matches!(reason, StopReason::Weight | StopReason::EstimatedWeight);
+            assert!(
+                !weight || cup >= 30.0,
+                "{what}: {reason:?} at a true {cup} g"
+            );
+        }
+    }
+}
+
+/// #780: a Bookoo's tare episode (a 100 ms tare) swings under 0 before the
+/// zeros, so the wait gives up and weight is refused; the zeros that follow
+/// are the tare landing from below, and weight comes back for the truth
+/// after them.
+#[test]
+fn a_bookoo_tare_landing_from_below_brings_weight_back() {
+    for zero_ms in [0, 4_000, 8_000] {
+        let case = RealCase {
+            setup: Case {
+                tare_latency_ms: 100,
+                ..case_711(1_000, 0.0, None, None, vec![])
+            },
+            pace: ScalePace::default(),
+            jitter_seed: 1,
+            retention_g: 6.0,
+            dose_g: 18.0,
+            shots: vec![(
+                vec![],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::BookooTare {
+                        swing_ms: 3_000,
+                        zero_ms,
+                    }),
+                    during: vec![],
+                },
+            )],
+        };
+        let (world, _) = run_realistic(&case);
+        assert!(
+            world.violations.is_empty(),
+            "{zero_ms} ms: {:?}",
+            world.violations
+        );
+        let (reason, cup) = world.stops[0];
+        assert_eq!(reason, StopReason::Weight, "{zero_ms} ms: a true {cup} g");
+    }
 }
