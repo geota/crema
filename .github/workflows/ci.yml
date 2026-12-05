@@ -159,7 +159,7 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: rust-core
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/web-speed' }} # TEMP: warm this PR's caches to measure; reverted before merge
 
       - name: cargo fmt --check
         working-directory: core
@@ -268,7 +268,7 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: rust-release-symbols
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/web-speed' }} # TEMP: warm this PR's caches to measure; reverted before merge
 
       - name: Install Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -703,7 +703,7 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: rust-web
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/web-speed' }} # TEMP: warm this PR's caches to measure; reverted before merge
 
       - name: Install wasm-pack
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -815,7 +815,7 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: history-wasm
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/web-speed' }} # TEMP: warm this PR's caches to measure; reverted before merge
 
       # The C build's compiler: the newest clang on the image that has an
       # llvm-ar beside it and compiles for wasm32.
