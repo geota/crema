@@ -111,8 +111,18 @@ class ShotHistorySizeTest {
             "first save=${ms(first)}ms edit save=${ms(edit)}ms new-shot save=${ms(add)}ms load=${ms(load)}ms"
     }
 
+    /**
+     * The measurement is a report, not a gate (#881): the full sweep (300 and
+     * 1000 shots, both layouts, then 5,000 rows) runs with `-Pcrema.measure`.
+     * Without it, one 300-shot pass still checks that the split store saves and
+     * loads every row; the 5,000-row design size is checked by the next test.
+     */
     @Test
     fun `history file size and timing with the full series`() {
+        if (System.getProperty("crema.measure") == null) {
+            println("F10-MEASURE shots=300 samples=180 ${split(List(300) { shot(it, 180) })} (the sweep: -Pcrema.measure)")
+            return
+        }
         singleFile(List(50) { shot(it, 180) }) // JIT warm-up
         split(List(50) { shot(it, 180) })
         for (shots in listOf(300, 1000)) {
