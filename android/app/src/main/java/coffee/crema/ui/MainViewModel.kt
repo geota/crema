@@ -1029,6 +1029,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         sendHeartbeat = { lane.deliver(bridge.doseScaleHeartbeat()) },
         appendLog = { appendLog(it) },
         persistPrefs = { persistPrefs() },
+        onReady = { newDevice ->
+            // A new scale beside a cup scale: ask which one weighs the dose.
+            if (newDevice && connection.state.value.rememberedScaleAddress != null) {
+                _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = true)) }
+            }
+        },
     )
 
     /** The scale session's UI, settings and verbs ([ScaleController]). */
@@ -4192,7 +4198,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun connectDoseScale() = doseConnection.connect()
 
     /** Disconnect the dose scale and forget it (Devices' "Disconnect dose scale"). */
-    fun disconnectDoseScale() = doseConnection.disconnect(forget = true)
+    fun disconnectDoseScale() {
+        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false)) }
+        doseConnection.disconnect(forget = true)
+    }
+
+    /**
+     * The role sheet's answer (#665): [doseIsNew] when the new scale weighs
+     * the dose (as connected), else the old cup scale does and the roles
+     * swap. "Not now" is [disconnectDoseScale].
+     */
+    fun confirmDoseRole(doseIsNew: Boolean) {
+        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false)) }
+        if (!doseIsNew) swapScaleRoles()
+    }
 
     /** "Fill Brew's dose" on the Dose card: off, the dose scale only shows a weight. */
     fun setDoseScaleFillBrew(on: Boolean) {
