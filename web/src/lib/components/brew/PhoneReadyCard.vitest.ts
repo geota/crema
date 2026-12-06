@@ -96,3 +96,31 @@ describe('PhoneReadyCard time to ready', () => {
 		expect(el.querySelector('.pready-warmed')?.textContent).toBe('Warmed up in 1:33');
 	});
 });
+
+describe('the dose scale on the ready card (#666)', () => {
+	function renderDose(doseFollow: ComponentProps<typeof PhoneReadyCard>['doseFollow']): HTMLElement {
+		const target = document.body.appendChild(document.createElement('div'));
+		cmp = mount(PhoneReadyCard, { target, props: { ...base, doseFollow } });
+		flushSync();
+		return target;
+	}
+
+	it('weighing: the live weight greyed in place of the dose, and the line', () => {
+		const t = renderDose({ live: { value: '14.2', unit: 'g' }, badge: null, line: 'weighing… holds when steady' });
+		const num = t.querySelector('.pready-num')!;
+		expect(num.classList.contains('is-live')).toBe(true);
+		expect(num.textContent).toContain('14.2');
+		expect(t.querySelector('[data-testid="ready-dose-line"]')!.textContent).toBe('weighing… holds when steady');
+	});
+
+	it("weighed: the dose with its tag; none: today's card", () => {
+		const t = renderDose({ live: null, badge: 'Weighed', line: 'Skale II · 7:38 · ratio 1:2.0' });
+		expect(t.querySelector('.pready-num')!.textContent).toContain('18.0');
+		expect(t.querySelector('.pready-tag')!.textContent).toBe('Weighed');
+		if (cmp) unmount(cmp);
+		document.body.innerHTML = '';
+		const plain = renderDose(null);
+		expect(plain.querySelector('.pready-tag')).toBeNull();
+		expect(plain.querySelector('[data-testid="ready-dose-line"]')).toBeNull();
+	});
+});

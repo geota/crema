@@ -55,6 +55,8 @@ export function fakeCupApp<T extends object>(extra: T) {
 		},
 		refreshCup: vi.fn(async () => {}),
 		setCupGrind: vi.fn(),
+		// Brew's weight tile (#666): one scale, today's tile.
+		weightChip: () => 'Scale',
 		setCupValue: vi.fn(async (field: CupField, value: number | null) => {
 			const next = { ...changes.value };
 			if (value === null) delete next[field];
