@@ -34,7 +34,8 @@ pub use cursor::{Cursor, CursorError};
 pub use derive::{DERIVE_V, Derived, derive_row, derive_value};
 pub use fold::{MIN_SEARCH_CHARS, fold, search_needle};
 pub use query::{
-    Anchor, BeanScope, Dir, HistoryQuery, Live, LiveBean, LiveMethod, Sort, SortKey, SortValue,
+    Anchor, BeanScope, Chip, Dir, HistoryQuery, Live, LiveBean, LiveMethod, Sort, SortKey,
+    SortValue,
 };
 pub use search::{HistorySearchMatches, history_search, history_search_json};
 pub use stats::{FamilySums, combine, family_sums};

@@ -26,6 +26,7 @@ mod index;
 mod late;
 mod read;
 mod rewrite;
+mod run;
 mod write;
 
 use std::collections::{BTreeSet, HashMap};
@@ -47,7 +48,7 @@ pub use write::{Applied, Duplicate, Heavy, RowIn, Write, Written};
 
 use crate::change::ChangeSet;
 use crate::derive::DERIVE_V;
-use crate::schema::{APPLICATION_ID, PRAGMAS, SCHEMA_V, V1};
+use crate::schema::{APPLICATION_ID, PRAGMAS, SCHEMA_V, UPGRADES, V1};
 use crate::sql::TextPath;
 use error::{Class, Fail, Source, classify, error_of};
 
@@ -806,7 +807,7 @@ fn open_conn(path: &Path, opts: &OpenOptions, check: Check) -> Result<(Connectio
             expected: opts.role,
         });
     }
-    let info = FileInfo {
+    let mut info = FileInfo {
         schema_v: small("schema_v")?,
         min_reader_v,
         min_writer_v: small("min_writer_v")?,
@@ -849,6 +850,14 @@ fn open_conn(path: &Path, opts: &OpenOptions, check: Check) -> Result<(Connectio
     // mark. A refused file is left exactly as it was.
     if !fresh {
         set_modes(&conn, opts)?;
+    }
+    // The schema upgrade (recipes-unified §4.2), after the checks and only on
+    // a file this build may write: one transaction, so an interrupted upgrade
+    // leaves the file as it was, and the next open runs it again.
+    if info.schema_v < SCHEMA_V {
+        let (schema_v, min_writer_v) = upgrade(&conn, info.schema_v).map_err(open_err)?;
+        info.schema_v = schema_v;
+        info.min_writer_v = info.min_writer_v.max(min_writer_v);
     }
     {
         let tx =
@@ -902,12 +911,14 @@ fn set_modes(conn: &Connection, opts: &OpenOptions) -> Result<()> {
 }
 
 /// Writes schema 1 and its `meta` into an empty file, in one transaction.
+/// A new file: schema 1, then every upgrade, in one transaction, so a new
+/// file runs the same steps an old one does.
 fn create_schema(conn: &Connection, opts: &OpenOptions) -> rusqlite::Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     tx.execute_batch(V1)?;
     tx.execute_batch(&format!("PRAGMA application_id = {APPLICATION_ID}"))?;
     let rows = [
-        ("schema_v", SCHEMA_V.to_string()),
+        ("schema_v", "1".to_owned()),
         ("min_reader_v", "1".to_owned()),
         ("min_writer_v", "1".to_owned()),
         ("role", opts.role.as_str().to_owned()),
@@ -919,7 +930,63 @@ fn create_schema(conn: &Connection, opts: &OpenOptions) -> rusqlite::Result<()> 
     for (k, v) in rows {
         tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2)", (k, v))?;
     }
+    apply_upgrades(&tx, 1)?;
     tx.commit()
+}
+
+/// Upgrades a file of `schema_v` to [`SCHEMA_V`] in one `IMMEDIATE`
+/// transaction, and answers its new `schema_v` and `min_writer_v`. Run twice,
+/// the second run finds the version moved and does nothing.
+fn upgrade(conn: &Connection, schema_v: u32) -> rusqlite::Result<(u32, u32)> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Read again under the write lock: what the open read before it may be
+    // stale.
+    let meta_v = |key: &str| -> rusqlite::Result<u32> {
+        let v: String =
+            tx.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))?;
+        Ok(v.parse().unwrap_or(schema_v))
+    };
+    let from = meta_v("schema_v")?;
+    let out = apply_upgrades(&tx, from)?;
+    #[cfg(feature = "faults")]
+    if faults::FAIL_UPGRADE_FOR_TEST.load(std::sync::atomic::Ordering::Relaxed) {
+        // Dropped without a commit: the transaction rolls back.
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+            Some("upgrade interrupted (test)".into()),
+        ));
+    }
+    tx.commit()?;
+    Ok(out)
+}
+
+/// Runs every upgrade past `from` inside `tx`, moving `meta.schema_v` and
+/// raising `meta.min_writer_v` (never lowering it) with each step. Answers
+/// the version and `min_writer_v` reached.
+fn apply_upgrades(tx: &Transaction<'_>, from: u32) -> rusqlite::Result<(u32, u32)> {
+    let mut min_writer_v: u32 = tx
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'min_writer_v'",
+            [],
+            |r| r.get::<_, String>(0),
+        )?
+        .parse()
+        .unwrap_or(1);
+    let mut v = from;
+    for step in UPGRADES.iter().filter(|u| u.to > from) {
+        tx.execute_batch(step.sql)?;
+        v = step.to;
+        min_writer_v = min_writer_v.max(step.min_writer_v);
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_v'",
+            [v.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'min_writer_v'",
+            [min_writer_v.to_string()],
+        )?;
+    }
+    Ok((v, min_writer_v))
 }
 
 /// Every `meta` row. A file without the table isn't ours.

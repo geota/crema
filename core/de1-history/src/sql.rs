@@ -8,7 +8,7 @@
 //! `s`, and the live bag it joins is `lb`.
 
 use crate::cursor::{Cursor, CursorError};
-use crate::query::{BeanScope, Dir, HistoryQuery, Sort, SortKey};
+use crate::query::{BeanScope, Chip, Dir, HistoryQuery, Sort, SortKey};
 
 /// A bound value.
 #[derive(Debug, Clone, PartialEq)]
@@ -251,7 +251,13 @@ fn filter(
     }
     if let (Some(method), false) = (&q.method, skip.method) {
         let p = b.text(method);
-        terms.push(format!("{t}.method = {p}"));
+        // A run-only row has no method of its own (recipes-unified §4.1).
+        terms.push(format!("{t}.method = {p} AND {t}.run_only = 0"));
+    }
+    match q.chip {
+        Chip::All => {}
+        Chip::Shots => terms.push(format!("{t}.is_brew_log = 0 AND {t}.run_only = 0")),
+        Chip::Recipes => terms.push(format!("{t}.in_recipe = 1")),
     }
     if !skip.tags {
         for tag in q.tags() {
@@ -530,7 +536,7 @@ pub fn stats(q: &HistoryQuery, path: TextPath) -> Stmt {
         "SELECT s.family, COUNT(*), \
          SUM(s.st_dose), COUNT(s.st_dose), SUM(s.st_yield), COUNT(s.st_yield), \
          SUM(s.st_ratio), COUNT(s.st_ratio), SUM(s.st_time_s), COUNT(s.st_time_s), \
-         SUM(s.st_rating), COUNT(s.st_rating) {} WHERE {w} GROUP BY s.family",
+         SUM(s.st_rating), COUNT(s.st_rating) {} WHERE {w} AND s.run_only = 0 GROUP BY s.family",
         from_scan(
             q,
             Skip::default(),
@@ -569,7 +575,7 @@ pub fn facets(q: &HistoryQuery, path: TextPath) -> FacetStmts {
         },
         &|from, w| {
             format!(
-                "SELECT s.method, COUNT(*) {from} WHERE {w} GROUP BY s.method ORDER BY COUNT(*) DESC, s.method"
+                "SELECT s.method, COUNT(*) {from} WHERE {w} AND s.run_only = 0 GROUP BY s.method ORDER BY COUNT(*) DESC, s.method"
             )
         },
     );
