@@ -226,12 +226,9 @@ fun HistoryScreen(
     }
     val launchSave: (String, String?) -> Unit = { name, content -> if (content != null) { pendingExport = content; saveLauncher.launch(name) } }
     // "Replayable captures (.zip)" (#645): the zip's bytes wait for the picker.
-    var pendingZip by remember { mutableStateOf<coffee.crema.ui.LibraryController.CaptureZip?>(null) }
+    // The picker opens first; the zip is written straight into its file (#885).
     val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        val z = pendingZip; pendingZip = null
-        if (uri != null && z != null) {
-            vm.writeBytesToUri(uri, z.bytes, "Exported ${z.included} replayable shot(s)" + if (z.skipped > 0) "; skipped ${z.skipped} without raw bytes" else "")
-        }
+        if (uri != null) vm.exportShotCaptures(uri)
     }
     // An export reads each shot whole first (#310 P4a), off the main thread.
     val exportScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -398,7 +395,7 @@ fun HistoryScreen(
                                     SplitMenuItem("download-simple", "All shots (.crema.jsonl)", "Every shot, in Crema’s format. Web and Android import it.") { exportScope.launch { launchSave("crema-history.crema.jsonl", vm.shotsJson(null)) } },
                                     SplitMenuItem("funnel", "Current filter (.crema.jsonl)", "Only the ${shots.count ?: "…"} shot(s) the list shows now, in Crema’s format.") { exportScope.launch { launchSave("crema-history-filtered.crema.jsonl", vm.shotsJson(shots.ids())) } },
                                     SplitMenuItem("file-text", "Community v2 (.jsonl)", "Every shot, one JSON per line, portable across reaprime / Visualizer / de1app.") { exportScope.launch { launchSave("crema-history.jsonl", vm.shotsJson(null, community = true)) } },
-                                    SplitMenuItem("file-code", "Replayable captures (.zip)", "Per-shot raw BLE bytes. Shots without a capture are skipped.") { exportScope.launch { vm.shotCapturesZip()?.let { pendingZip = it; zipLauncher.launch("crema-captures.zip") } } },
+                                    SplitMenuItem("file-code", "Replayable captures (.zip)", "Per-shot raw BLE bytes. Shots without a capture are skipped.") { exportScope.launch { if (vm.hasShotCaptures()) zipLauncher.launch("crema-captures.zip") } },
                                 ),
                             )
                             if (!sel.selecting) {

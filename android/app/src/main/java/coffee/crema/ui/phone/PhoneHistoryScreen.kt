@@ -185,12 +185,9 @@ fun PhoneHistoryScreen(
     // An export reads each shot whole first (#310 P4a), off the main thread.
     val exportScope = rememberCoroutineScope()
     // "Replayable captures (.zip)" (#645): the zip's bytes wait for the picker.
-    var pendingZip by remember { mutableStateOf<coffee.crema.ui.LibraryController.CaptureZip?>(null) }
+    // The picker opens first; the zip is written straight into its file (#885).
     val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        val z = pendingZip; pendingZip = null
-        if (uri != null && z != null) {
-            vm.writeBytesToUri(uri, z.bytes, "Exported ${z.included} replayable shot(s)" + if (z.skipped > 0) "; skipped ${z.skipped} without raw bytes" else "")
-        }
+        if (uri != null) vm.exportShotCaptures(uri)
     }
 
     // Minute-bucketed (see HistoryScreen), and ticks by itself.
@@ -582,7 +579,7 @@ fun PhoneHistoryScreen(
                     exportScope.launch { launchSave("crema-history.jsonl", vm.shotsJson(null, community = true)) }
                 },
                 SheetItem("file-code", "Replayable captures (.zip)", sub = "Per-shot raw BLE bytes. Shots without a capture are skipped.") {
-                    exportScope.launch { vm.shotCapturesZip()?.let { pendingZip = it; zipLauncher.launch("crema-captures.zip") } }
+                    exportScope.launch { if (vm.hasShotCaptures()) zipLauncher.launch("crema-captures.zip") }
                 },
             ),
             onDismiss = { exportSheet = false },

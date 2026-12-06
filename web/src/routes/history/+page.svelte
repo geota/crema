@@ -108,6 +108,7 @@
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { getSettingsStore, convertWeight } from '#lib/settings/index.js';
 	import { getCaptureStore, captureJsonl } from '#lib/capture/index.js';
+	import { nextFreeName } from '#lib/capture/zip-names.js';
 	import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
 	import { strToU8 } from 'fflate';
 	import { writeZip } from '#lib/utils/zip.js';
@@ -286,7 +287,8 @@
 	 * user knows how many shots had no replayable bytes.
 	 *
 	 * Filename inside the zip is `{shotStamp}.jsonl`, where the stamp
-	 * comes from `shotFilename` minus its `.shot.json` suffix.
+	 * comes from `shotFilename` minus its `.shot.json` suffix; two shots in
+	 * one second get `-2`, `-3` … so neither replaces the other (#885).
 	 */
 	async function exportAllAsReplayZip(): Promise<void> {
 		const captureStore = getCaptureStore();
@@ -294,6 +296,7 @@
 		// a callback. Pre-resolve every shot's bytes serially so the
 		// IndexedDB awaits don't fight the zip's worker.
 		const files: Record<string, Uint8Array> = {};
+		const taken = new Set<string>();
 		let skipped = 0;
 		// Every live row, by a query, whole and from one state (#310 W3).
 		for (const shot of await historyReads.answer(liveRows())) {
@@ -303,7 +306,7 @@
 				continue;
 			}
 			const base = shotFilename(shot).replace(/\.shot\.json$/, '');
-			files[`${base}.jsonl`] = strToU8(captureJsonl(entries));
+			files[nextFreeName(`${base}.jsonl`, taken)] = strToU8(captureJsonl(entries));
 		}
 		const included = Object.keys(files).length;
 		if (included === 0) {
