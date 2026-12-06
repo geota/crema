@@ -54,9 +54,11 @@ describe('device memory', () => {
 	it('remembers each connect under one versioned key', () => {
 		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
 		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
 		expect(JSON.parse(localStorage.getItem(LAST_DEVICES_KEY)!)).toEqual({
 			de1: { id: 'de1-id', name: 'DE1' },
 			scale: { id: 'sc-id', name: 'BOOKOO_SC' },
+			'dose-scale': { id: 'dose-id', name: 'Skale' },
 			grinder: null
 		});
 	});
@@ -71,7 +73,7 @@ describe('device memory', () => {
 
 	it('reads a malformed entry as nothing remembered', () => {
 		localStorage.setItem(LAST_DEVICES_KEY, JSON.stringify({ de1: { id: 3 }, scale: 'x' }));
-		expect(readLastDevices()).toEqual({ de1: null, scale: null, grinder: null });
+		expect(readLastDevices()).toEqual({ de1: null, scale: null, 'dose-scale': null, grinder: null });
 	});
 });
 
@@ -79,9 +81,19 @@ describe('LaunchReconnect', () => {
 	it('unsupported (no navigator.bluetooth, or no getDevices) is a silent no-op', async () => {
 		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
 		const a = runner(new LaunchReconnect(), undefined);
-		expect(await a.done).toEqual({ de1: 'unsupported', scale: 'unsupported', grinder: 'unsupported' });
+		expect(await a.done).toEqual({
+			de1: 'unsupported',
+			scale: 'unsupported',
+			'dose-scale': 'unsupported',
+			grinder: 'unsupported'
+		});
 		const b = runner(new LaunchReconnect(), {} as Bluetooth);
-		expect(await b.done).toEqual({ de1: 'unsupported', scale: 'unsupported', grinder: 'unsupported' });
+		expect(await b.done).toEqual({
+			de1: 'unsupported',
+			scale: 'unsupported',
+			'dose-scale': 'unsupported',
+			grinder: 'unsupported'
+		});
 		expect(a.connect).not.toHaveBeenCalled();
 		expect(b.connect).not.toHaveBeenCalled();
 	});
@@ -92,7 +104,12 @@ describe('LaunchReconnect', () => {
 		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
 		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
 		const r = runner(new LaunchReconnect(), fakeBluetooth([scale, de1]));
-		expect(await r.done).toEqual({ de1: 'connecting', scale: 'connecting', grinder: 'not-remembered' });
+		expect(await r.done).toEqual({
+			de1: 'connecting',
+			scale: 'connecting',
+			'dose-scale': 'not-remembered',
+			grinder: 'not-remembered'
+		});
 		expect(r.connect).toHaveBeenCalledWith('de1', de1);
 		expect(r.connect).toHaveBeenCalledWith('scale', scale);
 	});
@@ -108,7 +125,12 @@ describe('LaunchReconnect', () => {
 	it('nothing found (not permitted, nothing remembered) does nothing', async () => {
 		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
 		const r = runner(new LaunchReconnect(), fakeBluetooth([fakeDevice('other', 'Other')]));
-		expect(await r.done).toEqual({ de1: 'not-found', scale: 'not-remembered', grinder: 'not-remembered' });
+		expect(await r.done).toEqual({
+			de1: 'not-found',
+			scale: 'not-remembered',
+			'dose-scale': 'not-remembered',
+			grinder: 'not-remembered'
+		});
 		expect(r.connect).not.toHaveBeenCalled();
 	});
 
@@ -163,6 +185,55 @@ describe('LaunchReconnect', () => {
 		const r = runner(new LaunchReconnect(), fakeBluetooth([de1]));
 		expect((await r.done).de1).toBe('connecting');
 		expect(r.connect).toHaveBeenCalledWith('de1', de1);
+	});
+
+	it('reconnects dose-scale after scale', async () => {
+		const de1 = fakeDevice('de1-id', 'DE1');
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		const dose = fakeDevice('dose-id', 'Skale');
+		rememberDevice('de1', { id: 'de1-id', name: 'DE1' });
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		const order: DeviceKind[] = [];
+		const done = new LaunchReconnect().run({
+			bluetooth: fakeBluetooth([dose, scale, de1]),
+			isIdle: () => true,
+			connect: async (kind) => {
+				order.push(kind);
+			}
+		});
+		// The dose scale is found first, but waits for the cup scale's connect.
+		await vi.waitFor(() => expect(scale.watchAdvertisements).toHaveBeenCalled());
+		await new Promise((r) => setTimeout(r, 0));
+		expect(order).toEqual(['de1']);
+		advertise(scale);
+		const outcome = await done;
+		expect(order).toEqual(['de1', 'scale', 'dose-scale']);
+		expect(outcome['dose-scale']).toBe('connecting');
+	});
+
+	it('the dose scale still reconnects when no cup scale is remembered', async () => {
+		const dose = fakeDevice('dose-id', 'Skale');
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		const r = runner(new LaunchReconnect(), fakeBluetooth([dose]));
+		expect((await r.done)['dose-scale']).toBe('connecting');
+		expect(r.connect).toHaveBeenCalledWith('dose-scale', dose);
+	});
+
+	it("the dose scale's advertisement wait gives up after 10 s", async () => {
+		vi.useFakeTimers();
+		const dose = fakeDevice('dose-id', 'Skale', true);
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		const connect = vi.fn(async () => {});
+		const done = new LaunchReconnect().run({
+			bluetooth: fakeBluetooth([dose]),
+			isIdle: () => true,
+			connect
+		});
+		await vi.advanceTimersByTimeAsync(9_999);
+		await vi.advanceTimersByTimeAsync(1);
+		expect((await done)['dose-scale']).toBe('not-found');
+		expect(connect).not.toHaveBeenCalled();
 	});
 
 	it('skips a device that is already connecting or connected', async () => {
@@ -233,6 +304,32 @@ describe('CremaApp wiring', () => {
 		);
 		expect(spies.de1Known).not.toHaveBeenCalled();
 		expect(spies.scaleKnown).not.toHaveBeenCalled();
+	});
+
+	it('dose-scale disconnect clears only its auto', async () => {
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		const { app, spies } = await makeApp();
+		await app.disconnectDoseScale();
+		// Still remembered: Disconnect isn't Forget.
+		expect(readLastDevices()['dose-scale']).toEqual({ id: 'dose-id', name: 'Skale' });
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC');
+		const dose = fakeDevice('dose-id', 'Skale');
+		await app.reconnectLastOnLaunch(fakeBluetooth([scale, dose]));
+		// The cup scale reconnects; the dose scale stays down this session.
+		expect(spies.scaleKnown.mock.calls).toEqual([[scale]]);
+	});
+
+	it('a remembered dose scale reconnects into the dose role at launch', async () => {
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		const { app, spies } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC');
+		const dose = fakeDevice('dose-id', 'Skale');
+		await app.reconnectLastOnLaunch(fakeBluetooth([scale, dose]));
+		const roles = spies.scaleKnown.mock.contexts.map((m) => (m as { role: string }).role);
+		expect(spies.scaleKnown.mock.calls).toEqual([[scale], [dose]]);
+		expect(roles).toEqual(['cup', 'dose']);
 	});
 
 	it('Disconnect, then a relaunch: the remembered devices reconnect (X11)', async () => {

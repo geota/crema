@@ -31,11 +31,28 @@
 
 import { isJsonObject, readJson, writeJson } from '#lib/utils/storage.js';
 
-/** The devices the app connects (the grinder only with the beta on). */
-export type DeviceKind = 'de1' | 'scale' | 'grinder';
+/**
+ * The devices the app connects (the grinder only with the beta on). `scale`
+ * is the cup scale; `dose-scale` the second scale beside the grinder (#666).
+ */
+export type DeviceKind = 'de1' | 'scale' | 'dose-scale' | 'grinder';
 
 /** Every {@link DeviceKind}, in launch order. */
-export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'grinder'];
+export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale', 'grinder'];
+
+/**
+ * The kinds whose launch connect goes out before the dose scale's: it never
+ * slows the DE1 or the cup scale (as Android's, #879). The dose scale's
+ * connect waits until each of these has started its connect or given up.
+ */
+const BEFORE_DOSE_SCALE: readonly DeviceKind[] = ['de1', 'scale'];
+
+/**
+ * How long launch waits for the remembered dose scale to advertise, ms: the
+ * dose scan's limit on Android (10 s, the grinder's), so it never keeps the
+ * radio watching for long.
+ */
+export const DOSE_SCALE_ADVERTISEMENT_TIMEOUT_MS = 10_000;
 
 /** The browser's identity for a connected device. */
 export interface DeviceIdentity {
@@ -72,6 +89,7 @@ export function readLastDevices(): LastDevices {
 	return {
 		de1: raw ? asRemembered(raw.de1) : null,
 		scale: raw ? asRemembered(raw.scale) : null,
+		'dose-scale': raw ? asRemembered(raw['dose-scale']) : null,
 		grinder: raw ? asRemembered(raw.grinder) : null
 	};
 }
@@ -229,6 +247,7 @@ export class LaunchReconnect {
 	readonly #pending: Record<DeviceKind, AbortController | null> = {
 		de1: null,
 		scale: null,
+		'dose-scale': null,
 		grinder: null
 	};
 
@@ -247,6 +266,9 @@ export class LaunchReconnect {
 	 * Run the pass: for each remembered device the app says may reconnect
 	 * (`isIdle`: idle, and not disconnected by the user this session),
 	 * reconnect it via `connect`. Best effort; a no-op without `getDevices`.
+	 * The dose scale's connect goes out after the DE1's and the cup scale's
+	 * (each started, or given up), and its advertisement wait is shorter
+	 * ({@link DOSE_SCALE_ADVERTISEMENT_TIMEOUT_MS}).
 	 */
 	async run(opts: {
 		bluetooth: Bluetooth | undefined;
@@ -256,37 +278,79 @@ export class LaunchReconnect {
 	}): Promise<Record<DeviceKind, LaunchOutcome>> {
 		const { bluetooth } = opts;
 		if (!supportsLaunchReconnect(bluetooth)) {
-			return { de1: 'unsupported', scale: 'unsupported', grinder: 'unsupported' };
+			return {
+				de1: 'unsupported',
+				scale: 'unsupported',
+				'dose-scale': 'unsupported',
+				grinder: 'unsupported'
+			};
 		}
 		const last = readLastDevices();
-		const [de1, scale, grinder] = await Promise.all(
+		// Each kind the dose scale waits for opens its gate once its connect
+		// has gone out, or its pass ended without one.
+		const opened = new Map<DeviceKind, () => void>();
+		const gates = BEFORE_DOSE_SCALE.map(
+			(kind) => new Promise<void>((resolve) => opened.set(kind, resolve))
+		);
+		const open = (kind: DeviceKind): void => opened.get(kind)?.();
+		const [de1, scale, doseScale, grinder] = await Promise.all(
 			DEVICE_KINDS.map(async (kind): Promise<LaunchOutcome> => {
-				const remembered = last[kind];
-				if (remembered === null || !opts.isIdle(kind)) return 'not-remembered';
-				// A re-run (the page back in view) replaces an earlier wait: the
-				// browser stops watching advertisements while the page is hidden,
-				// so that wait may never hear the device.
-				this.#pending[kind]?.abort();
-				const abort = new AbortController();
-				this.#pending[kind] = abort;
 				try {
-					return await reconnectOnLaunch({
-						bluetooth,
-						remembered,
-						signal: abort.signal,
-						timeoutMs: opts.timeoutMs,
-						connect: async (device) => {
-							// From here the connect is the managers' — no longer cancellable here.
-							if (this.#pending[kind] === abort) this.#pending[kind] = null;
-							if (!opts.isIdle(kind)) return;
-							await opts.connect(kind, device);
-						}
-					});
+					return await this.#runOne(kind, last[kind], opts, open, gates);
 				} finally {
-					if (this.#pending[kind] === abort) this.#pending[kind] = null;
+					open(kind);
 				}
 			})
 		);
-		return { de1: de1!, scale: scale!, grinder: grinder! };
+		return { de1: de1!, scale: scale!, 'dose-scale': doseScale!, grinder: grinder! };
+	}
+
+	/** One kind's launch pass (see {@link run}). */
+	async #runOne(
+		kind: DeviceKind,
+		remembered: RememberedDevice | null,
+		opts: {
+			bluetooth: Bluetooth | undefined;
+			isIdle: (kind: DeviceKind) => boolean;
+			connect: (kind: DeviceKind, device: BluetoothDevice) => Promise<void>;
+			timeoutMs?: number;
+		},
+		open: (kind: DeviceKind) => void,
+		gates: readonly Promise<void>[]
+	): Promise<LaunchOutcome> {
+		const { bluetooth } = opts;
+		if (remembered === null || !opts.isIdle(kind)) return 'not-remembered';
+		// A re-run (the page back in view) replaces an earlier wait: the
+		// browser stops watching advertisements while the page is hidden,
+		// so that wait may never hear the device.
+		this.#pending[kind]?.abort();
+		const abort = new AbortController();
+		this.#pending[kind] = abort;
+		try {
+			return await reconnectOnLaunch({
+				bluetooth,
+				remembered,
+				signal: abort.signal,
+				timeoutMs:
+					opts.timeoutMs ??
+					(kind === 'dose-scale' ? DOSE_SCALE_ADVERTISEMENT_TIMEOUT_MS : undefined),
+				connect: async (device) => {
+					if (kind === 'dose-scale') {
+						await Promise.all(gates);
+						if (abort.signal.aborted) return;
+					}
+					// From here the connect is the managers' — no longer cancellable here.
+					if (this.#pending[kind] === abort) this.#pending[kind] = null;
+					if (!opts.isIdle(kind)) return;
+					const connecting = opts.connect(kind, device);
+					// The connect went out (its synchronous start ran): the dose
+					// scale may follow.
+					open(kind);
+					await connecting;
+				}
+			});
+		} finally {
+			if (this.#pending[kind] === abort) this.#pending[kind] = null;
+		}
 	}
 }

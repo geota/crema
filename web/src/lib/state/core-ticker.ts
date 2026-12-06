@@ -35,17 +35,26 @@ const TICKING: ReadonlySet<BleConnectionState> = new Set([
 ]);
 
 export interface CoreTickerDeps {
-	readonly core: { onTick(nowMs: number): Promise<CoreOutput> };
+	readonly core: {
+		onTick(nowMs: number): Promise<CoreOutput>;
+		setWallClock?(nowMs: number, wallMs: number): void;
+	};
 	/** Fold the tick's output (events + commands) like any other. */
 	readonly apply: (output: CoreOutput) => void;
 	/** The notification clock (`performance.now()`). */
 	readonly now?: () => number;
+	/**
+	 * The wall clock (`Date.now()`): when given, each tick tells the core its
+	 * offset from the notification clock, for a dose capture's time (#664).
+	 */
+	readonly wallNow?: () => number;
 }
 
 export class CoreTicker {
 	#timer: ReturnType<typeof setInterval> | null = null;
 	#de1 = false;
 	#scale = false;
+	#doseScale = false;
 	#grinder = false;
 
 	constructor(private readonly deps: CoreTickerDeps) {}
@@ -67,6 +76,16 @@ export class CoreTicker {
 		this.#follow();
 	}
 
+	/**
+	 * Follow the dose scale's link state: its lost-scale watchdog
+	 * (`DoseScaleStale`, `DoseScaleLinkDead`) and capture window run on this
+	 * clock too (#666).
+	 */
+	onDoseScaleState(state: BleConnectionState): void {
+		this.#doseScale = TICKING.has(state);
+		this.#follow();
+	}
+
 	/** Follow the grinder link state: tick while it (or another link) is up or recovering. */
 	onGrinderState(state: BleConnectionState): void {
 		this.#grinder = TICKING.has(state);
@@ -74,7 +93,7 @@ export class CoreTicker {
 	}
 
 	#follow(): void {
-		if (this.#de1 || this.#scale || this.#grinder) this.start();
+		if (this.#de1 || this.#scale || this.#doseScale || this.#grinder) this.start();
 		else this.stop();
 	}
 
@@ -92,6 +111,8 @@ export class CoreTicker {
 	private async tick(): Promise<void> {
 		const now = this.deps.now?.() ?? performance.now();
 		try {
+			const wall = this.deps.wallNow?.();
+			if (wall !== undefined) this.deps.core.setWallClock?.(now, wall);
 			this.deps.apply(await this.deps.core.onTick(now));
 		} catch {
 			// A failed tick is retried by the next one.

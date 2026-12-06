@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * `RailDeviceButton` — one of the rail's bottom DE1 / scale / grinder status
+	 * `RailDeviceButton` — one of the rail's bottom DE1 / scale / dose scale / grinder status
 	 * buttons.
 	 *
 	 * The look and the tap follow the link state (see `rail-status.ts`):
@@ -32,6 +32,8 @@
 		 * `scale-buttons.md`); `0` = never pulsed.
 		 */
 		pulse?: number;
+		/** A dose scale is connected or remembered: the scale reads "Cup" (#666). */
+		dual?: boolean;
 		disabled?: boolean;
 		onConnect: () => void;
 		onRetry: () => void;
@@ -43,6 +45,7 @@
 		linkState,
 		deviceName = null,
 		pulse = 0,
+		dual = false,
 		disabled = false,
 		onConnect,
 		onRetry,
@@ -51,8 +54,8 @@
 
 	const status = $derived(railStatus(linkState));
 	const dot = $derived(railDotClass(status));
-	const label = $derived(railLabel(device, status));
-	const short = $derived(railShortName(device));
+	const label = $derived(railLabel(device, status, dual));
+	const short = $derived(railShortName(device, dual));
 	const menuId = $derived(`cside-menu-${device}`);
 
 	let open = $state(false);

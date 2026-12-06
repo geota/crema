@@ -51,7 +51,7 @@ import {
 	waterConstants as wasmWaterConstants,
 	subStateErrorMessage
 } from '#lib/wasm/de1_wasm.js';
-import type { WaterConstants } from '#lib/core/crema-core.js';
+import type { DoseFollowView, WaterConstants } from '#lib/core/crema-core.js';
 
 /** Default scale beeper-volume step shown before the first live reading. */
 export const DEFAULT_SCALE_VOLUME = 3;
@@ -525,7 +525,42 @@ export interface UiSnapshot {
 
 	/** The connected grinder (beta, Devices → Grinder). */
 	readonly grinder: ConnectedGrinderView;
+
+	/** The dose scale beside the grinder (#666), or {@link NO_DOSE_SCALE}. */
+	readonly doseScale: DoseScaleView;
 }
+
+/**
+ * The dose scale (#664, #666): a second scale whose steady weight fills
+ * Brew's dose. It never touches the shot. Its identity is device-local.
+ */
+export interface DoseScaleView {
+	/** The link's coarse state. */
+	readonly state: BleConnectionState;
+	/** The browser's Bluetooth id of the connected (or connecting) scale, or null. */
+	readonly deviceId: string | null;
+	/** The advertised name, or null before identify. */
+	readonly name: string | null;
+	/** The core's model label ("Skale II"), or null. */
+	readonly model: string | null;
+	/** Whether a dose scale is remembered for launch reconnect. */
+	readonly remembered: boolean;
+	/** The latest dose-scale weight, grams; null when disconnected or stale. */
+	readonly weight: number | null;
+	/** The dose follow as the core last reported it, or null before any. */
+	readonly follow: DoseFollowView | null;
+}
+
+/** No dose scale. */
+export const NO_DOSE_SCALE: DoseScaleView = {
+	state: 'idle',
+	deviceId: null,
+	name: null,
+	model: null,
+	remembered: false,
+	weight: null,
+	follow: null
+};
 
 /**
  * The connected grinder as Devices → Grinder shows it. The serial is held in
@@ -782,7 +817,8 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	maintenance: null,
 	idleSince: null,
 	replay: null,
-	grinder: NO_GRINDER
+	grinder: NO_GRINDER,
+	doseScale: NO_DOSE_SCALE
 };
 
 // The DE1 tank-level → ml lookup moved to the core 2026-05-22
@@ -1712,18 +1748,43 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				)
 			};
 		}
+		// The dose scale (#666). High-rate readings are not logged.
+		case 'DoseScaleReading':
+			return {
+				...snapshot,
+				doseScale: { ...snapshot.doseScale, weight: event.content.weight }
+			};
+		case 'DoseFollowChanged':
+			return {
+				...snapshot,
+				doseScale: { ...snapshot.doseScale, follow: event.content.follow }
+			};
+		case 'DoseScaleStale':
+			return {
+				...snapshot,
+				doseScale: { ...snapshot.doseScale, weight: null },
+				eventLog: appendLog(snapshot.eventLog, 'Dose scale stopped reporting')
+			};
+		case 'DoseScaleLinkDead':
+			// The app drops the link so the reconnect loop recovers it.
+			return {
+				...snapshot,
+				doseScale: { ...snapshot.doseScale, weight: null },
+				eventLog: appendLog(
+					snapshot.eventLog,
+					event.content.reason === ScaleLinkDeadReason.Silent
+						? 'Dose scale link dead: no readings'
+						: 'Dose scale link dead: writes keep failing'
+				)
+			};
+		// The capture is already this cup's dose in the core: Brew redraws from
+		// `ResolvedCup`. A dose-scale button press has no web action yet (#672).
+		case 'FollowDose':
+		case 'DoseScaleButtonPressed':
 		// Follow mode (grinder-ble G3): the core API lands first; the web
 		// shell's Brew follow-mode UI and grind application come with G3 shells.
 		case 'GrinderFollowChanged':
 		case 'FollowGrind':
-		// The dose scale (#664): the core API lands first; the web shell's
-		// dose scale manager and Brew's dose card come with #666.
-		case 'DoseScaleReading':
-		case 'FollowDose':
-		case 'DoseFollowChanged':
-		case 'DoseScaleStale':
-		case 'DoseScaleLinkDead':
-		case 'DoseScaleButtonPressed':
 		// Grinder write replies and presets: no screen shows them yet, and preset
 		// names (the user's own) stay out of the log.
 		case 'GrinderWriteDone':

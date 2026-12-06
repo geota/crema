@@ -1,5 +1,7 @@
 /**
- * The rail's DE1 / scale / grinder status buttons — state → look → tap action.
+ * The rail's DE1 / scale / dose scale / grinder status buttons — state → look
+ * → tap action. With a dose scale (#666) the scale's dot becomes two: Cup and
+ * Dose, each with its own state.
  *
  * Pure so the policy is unit-testable without mounting the rail:
  * - **disconnected** (idle / disconnected / failed): dot off, tap connects;
@@ -11,11 +13,28 @@
 
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 
-export type RailDevice = 'de1' | 'scale' | 'grinder';
+export type RailDevice = 'de1' | 'scale' | 'dose-scale' | 'grinder';
 
-/** The device's short name: the button's label and a sentence's start. */
-export function railShortName(device: RailDevice): string {
-	return device === 'de1' ? 'DE1' : device === 'scale' ? 'Scale' : 'Grinder';
+/**
+ * The device's short name: the button's label and a sentence's start. With a
+ * dose scale (`dual`) the cup scale reads "Cup", beside "Dose".
+ */
+export function railShortName(device: RailDevice, dual = false): string {
+	switch (device) {
+		case 'de1':
+			return 'DE1';
+		case 'scale':
+			return dual ? 'Cup' : 'Scale';
+		case 'dose-scale':
+			return 'Dose';
+		case 'grinder':
+			return 'Grinder';
+	}
+}
+
+/** Whether the rail shows the dose scale's dot: one is remembered, or its link is up or coming up. */
+export function railShowsDoseScale(remembered: boolean, state: BleConnectionState): boolean {
+	return remembered || railStatus(state) !== 'disconnected';
 }
 
 export type RailStatus = 'disconnected' | 'connecting' | 'reconnecting' | 'connected';
@@ -74,10 +93,18 @@ export function railCtaIcon(status: RailStatus): string {
 	}
 }
 
+/** The device in a sentence: "cup scale", "dose scale", "DE1". */
+function sentenceName(device: RailDevice, dual: boolean): string {
+	if (device === 'de1') return 'DE1';
+	if (device === 'dose-scale') return 'dose scale';
+	if (device === 'scale' && dual) return 'cup scale';
+	return railShortName(device).toLowerCase();
+}
+
 /** Tooltip + accessible name for the status button. */
-export function railLabel(device: RailDevice, status: RailStatus): string {
-	const Name = railShortName(device);
-	const name = device === 'de1' ? Name : Name.toLowerCase();
+export function railLabel(device: RailDevice, status: RailStatus, dual = false): string {
+	const name = sentenceName(device, dual);
+	const Name = name.charAt(0).toUpperCase() + name.slice(1);
 	switch (status) {
 		case 'disconnected':
 			return `Click to connect ${name}`;
