@@ -44,10 +44,10 @@
 		ratio: string;
 		/**
 		 * The dose scale's state on the dose (#666, the DoseStates board): the
-		 * live weight greyed while weighing, the badge, and the line. Null:
-		 * today's card.
+		 * badge and the line (with the live weight while weighing; the dose
+		 * shown stays the cup's). Null: today's card.
 		 */
-		doseFollow?: { live: Measure | null; badge: string | null; line: string | null } | null;
+		doseFollow?: { badge: string | null; line: string | null } | null;
 		segments: ProfileSegment[] | undefined;
 		/** The core's pre-infusion seconds for the plan curve. */
 		preinf: number | undefined;
@@ -85,11 +85,7 @@
 		<p class="pready-warmed">{ttr.warmed}</p>
 	{/if}
 	<div class="pready-target">
-		{#if doseFollow?.live}
-			<span class="pready-num is-live">{doseFollow.live.value}<em>{doseFollow.live.unit}</em></span>
-		{:else}
-			<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
-		{/if}
+		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
 		{#if doseFollow?.badge}<span class="pready-tag">{doseFollow.badge}</span>{/if}
 		<ArrowRightIcon aria-hidden="true" />
 		<span class="pready-num">{yieldOut.value}<em>{yieldOut.unit}</em></span>
@@ -191,9 +187,6 @@
 		line-height: 1;
 		white-space: nowrap;
 		color: var(--fg-1);
-	}
-	.pready-num.is-live {
-		color: var(--fg-muted);
 	}
 	.pready-tag {
 		align-self: center;

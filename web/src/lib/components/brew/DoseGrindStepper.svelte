@@ -27,8 +27,8 @@
 		params: BrewParamState;
 		/**
 		 * The dose scale's extras on the Dose side (#666, the DoseStates
-		 * board): the badge, the line under the stepper, the live weight while
-		 * weighing, and an action (Pause / Resume following, the one-scale
+		 * board): the badge, the line under the stepper (with the live weight
+		 * while weighing; the value stays the dose ± steps from), and an action (Pause / Resume following, the one-scale
 		 * "Use 18.3 g as dose", "Use ‹name› as cup scale"). Null: today's card.
 		 */
 		dose?: DoseStepperView | null;
@@ -136,7 +136,6 @@
 			onChange={(v) => params.set('dose', v)}
 			overridden={doseOverridden}
 			overriddenTooltip="Overriding default {doseSeedLabel}"
-			live={dose?.live ?? null}
 		/>
 		{#if dose?.line || dose?.action}
 			<div class="qdg-dose" data-testid="dose-follow-line">
