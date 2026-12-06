@@ -126,7 +126,7 @@
             "name": "latte"
           },
           "pinRank": 2,
-          "drinker": "Naoko",
+          "drinker": "Sam",
           "notes": "Corpus",
           "credit": null,
           "sourceUrl": null,
@@ -142,7 +142,7 @@
             "next": "recipe:corpus-01"
           }
         },
-        "drinker": "Naoko",
+        "drinker": "Sam",
         "startedAt": 1790000010000,
         "endedAt": 1790000200000,
         "status": "complete",
@@ -354,7 +354,7 @@
             "name": "latte"
           },
           "pinRank": 2,
-          "drinker": "Naoko",
+          "drinker": "Sam",
           "notes": "Corpus",
           "credit": null,
           "sourceUrl": null,
@@ -370,7 +370,7 @@
             "next": "recipe:corpus-01"
           }
         },
-        "drinker": "Naoko",
+        "drinker": "Sam",
         "startedAt": 1790000010000,
         "endedAt": 1790000200000,
         "status": "complete",
@@ -493,7 +493,7 @@
           "id": "recipe:x",
           "name": "Next shape"
         },
-        "drinker": "Naoko",
+        "drinker": "Sam",
         "startedAt": 1790000010000,
         "endedAt": 1790000200000,
         "status": "abandoned",
