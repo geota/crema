@@ -13,6 +13,92 @@
  */
 export type Contents = string;
 
+/**
+ * Every step kind this build runs, as the `kind` string a step is written
+ * with. The key of [`step_kind_info`].
+ */
+export enum StepKindName {
+	Shot = "shot",
+	Steam = "steam",
+	Water = "water",
+	Bloom = "bloom",
+	Pour = "pour",
+	Add = "add",
+	Wait = "wait",
+	Steep = "steep",
+	Stir = "stir",
+	Press = "press",
+	Drawdown = "drawdown",
+	Instruction = "instruction",
+}
+
+/**
+ * The group a step kind belongs to (§2.4): what the editor's Add a step
+ * lists it under, and how an Unknown step of that group runs (§2.6).
+ */
+export enum StepGroup {
+	/** Runs on the DE1. */
+	Machine = "machine",
+	/** Runs on another device. Empty in v1 (§9). */
+	Device = "device",
+	/** Followed by a person. */
+	Hand = "hand",
+}
+
+/** The device a target weighs on, by role. Shared with recipe steps. */
+export enum DeviceRole {
+	De1 = "de1",
+	CupScale = "cupScale",
+	DoseScale = "doseScale",
+	Grinder = "grinder",
+	Thermometer = "thermometer",
+	Refractometer = "refractometer",
+}
+
+/** Whether a target counts what the step adds, or the vessel's running total. */
+export enum TargetMode {
+	/** What the step adds ("Add 100 g ice"). */
+	Add = "add",
+	/** The running total ("Pour to 250 g"). */
+	Total = "total",
+}
+
+/**
+ * One row of the step-kind table (§2.4, Ext E1): what any reader needs to
+ * list, draw and default a kind. The Rust enum stays closed, so adding a
+ * kind makes the compiler find every `match`.
+ */
+export interface StepKindInfo {
+	kind: StepKindName;
+	group: StepGroup;
+	/**
+	 * The devices it needs; the editor's "The machine" group is the kinds
+	 * that need the De1.
+	 */
+	needs: DeviceRole[];
+	/**
+	 * The label when the step has none. The Shot step's label follows the
+	 * profile's drink type in the views ("Shot" or "DE1 brew", §1.1).
+	 */
+	defaultLabel: string;
+	/** The glyph id (designs/recipes `K.STEP`). */
+	glyph: string;
+	/** Whether adding it adds the hand brew when the recipe has none (§2.8). */
+	suggestsHandBrew: boolean;
+	/** The target mode a new target of this kind starts in. */
+	defaultTargetMode?: TargetMode;
+}
+
+/** Add a step (§6.2): The machine and By hand, from the kind table. */
+export interface AddStepView {
+	machine: StepKindInfo[];
+	hand: StepKindInfo[];
+	/** False at the cap. */
+	enabled: boolean;
+	/** "20 steps is the most" at the cap. */
+	note?: string;
+}
+
 /** One bag's photo entry in an archive. */
 export interface ArchiveEntry {
 	beanId: string;
@@ -2203,6 +2289,16 @@ export interface CatalogueRoasterPage {
 	page: number;
 	/** Total page count (`paging.pages`; `1` when absent). */
 	pages: number;
+}
+
+/**
+ * A link of the library chain: a step's glyph and its key numbers
+ * ("☕ 18 → 36 g › ♨ 130 g").
+ */
+export interface ChainLink {
+	stepId: string;
+	glyph: string;
+	text?: string;
 }
 
 /** One wake time. */
@@ -4580,6 +4676,15 @@ export interface DeletingShot {
 	beanName?: string;
 }
 
+/** The Details group. */
+export interface DetailsView {
+	drinker?: string;
+	notes?: string;
+	credit?: string;
+	sourceUrl?: string;
+	pinRank?: number;
+}
+
 /**
  * Structured detector outputs — the typed values behind the prose lines,
  * mirroring Decenza's `DetectorResults` (`shotanalysis.h:479-600`).
@@ -6358,6 +6463,17 @@ export interface GuardedVisualizerPrefs {
 	held: string[];
 }
 
+/** The Hand brew group (§6.2). */
+export interface HandBrewView {
+	method: string;
+	doseG: number;
+	/** As stored: grams or 1:x. */
+	water: YieldTarget;
+	/** This cup's grams. */
+	waterG: number;
+	tempC?: number;
+}
+
 /** A backup's webhook settings that a restore holds for the user's OK. */
 export interface HeldWebhook {
 	/** The send switch on OK. */
@@ -6840,24 +6956,6 @@ export interface MaintenanceState {
 	 * its burrs or interval set). Empty on a save from before the field.
 	 */
 	burrs?: BurrWear[];
-}
-
-/** Whether a target counts what the step adds, or the vessel's running total. */
-export enum TargetMode {
-	/** What the step adds ("Add 100 g ice"). */
-	Add = "add",
-	/** The running total ("Pour to 250 g"). */
-	Total = "total",
-}
-
-/** The device a target weighs on, by role. Shared with recipe steps. */
-export enum DeviceRole {
-	De1 = "de1",
-	CupScale = "cupScale",
-	DoseScale = "doseScale",
-	Grinder = "grinder",
-	Thermometer = "thermometer",
-	Refractometer = "refractometer",
 }
 
 /** A step's weight target. Shared with recipe steps. */
@@ -7688,6 +7786,311 @@ export interface RangeCapability {
 	max: number;
 }
 
+/** What the core holds about the devices. */
+export interface RecipeDeviceFacts {
+	/** The scale roles with a scale assigned. */
+	scales: DeviceRole[];
+	/** A steam calibration exists. */
+	steamCalibrated: boolean;
+}
+
+/**
+ * The name the editor suggests from the steps (§6.1, drinks/30 §3.2): a
+ * cleared name goes back to it, so a name is never empty.
+ */
+export type SuggestedName = 
+	/** A name in words ("Americano"). */
+	| { type: "text", content: {
+	name: string;
+}}
+	/**
+	 * A hand brew: the shell's label for this method (a custom method's
+	 * own name), as it labels methods everywhere.
+	 */
+	| { type: "method", content: {
+	method: string;
+}};
+
+/**
+ * Which Brew page a recipe shows (§3.3): the Manual page with a hand brew,
+ * else the espresso page with the step card. Read from `brew`, never from
+ * the current step, so it never flips mid-run.
+ */
+export enum RecipePage {
+	Manual = "manual",
+	Espresso = "espresso",
+}
+
+/** A weight target for this cup. */
+export interface ResolvedTarget {
+	mode: TargetMode;
+	/** Grams for this cup: scaled and rounded to the gram, or as stored. */
+	g: number;
+	/** As stored on the step. */
+	storedG: number;
+	/** Whether it follows this cup's dose (ratio mode, a Bloom or Pour total). */
+	scaled: boolean;
+	/** The scale's role, as the step names it. */
+	on: DeviceRole;
+	/**
+	 * The scale it is weighed on now: its role, else the cup scale; `None`
+	 * = no scale, so the step waits for a tap. Its role when the scales
+	 * aren't known.
+	 */
+	weighedOn?: DeviceRole;
+}
+
+/** What ends a step by itself (§2.6). Any step also ends by Skip. */
+export type EndRule = 
+	/** Only a tap: Next, Skip or the scale's Next step. */
+	| { type: "tap", content?: undefined }
+	/** A countdown of this many seconds. */
+	| { type: "timer", content: {
+	s: number;
+}}
+	/**
+	 * The weight reaching its target. With no scale for its role (and no
+	 * cup scale to fall back to), or once the scale is stale, it waits for a
+	 * tap instead; it never ends by itself without a reading.
+	 */
+	| { type: "weight", content: {
+	weight: WeightRule;
+}}
+	/** The machine's session ending. */
+	| { type: "machineSession", content: {
+	session: MachineSession;
+	/** A shorter session doesn't count (Steam's purges). */
+	minS?: number;
+}}
+	/** Never runs here: an Unknown machine or device step, shown as skipped. */
+	| { type: "skipped", content?: undefined };
+
+/**
+ * A weight a step watches: grams on a scale, counted as what the step adds
+ * or as the vessel's running total.
+ */
+export interface WeightRule {
+	mode: TargetMode;
+	g: number;
+	/** The scale's role, as the step names it. */
+	on: DeviceRole;
+}
+
+/** How a step ends: the rule, plus what the step shows on the way. */
+export interface StepEnd {
+	rule: EndRule;
+	/**
+	 * A weight that says "stop pouring" while the timer runs on (Bloom: a
+	 * target and a time). It cues; it doesn't end the step.
+	 */
+	stopPouring?: WeightRule;
+	/**
+	 * A time shown as guidance only, never counted down (an open
+	 * Drawdown's "finishes around 3:00", `has_expected_duration`).
+	 */
+	expectedS?: number;
+	/**
+	 * After its own end (or from the start, for [`EndRule::Tap`]) it holds
+	 * for a tap, with a Boundary cue: `advance: Manual`, or tap-only.
+	 */
+	holdsForTap: boolean;
+}
+
+/** Where a step is in a run. */
+export enum StepStatus {
+	Pending = "pending",
+	Current = "current",
+	Done = "done",
+	Skipped = "skipped",
+}
+
+/** The run actions a step allows now. */
+export interface StepActions {
+	next: boolean;
+	skip: boolean;
+	back: boolean;
+	redo: boolean;
+}
+
+/** How much an issue stops. */
+export enum IssueTier {
+	/** It can't be saved. */
+	BlocksSave = "blocksSave",
+	/** It saves, but can't run (amber, on the row). */
+	BlocksRun = "blocksRun",
+	/** It runs; this says how (grey). */
+	Info = "info",
+}
+
+/** What the issue is about: one per row of §2.11. */
+export enum IssueCode {
+	NoSteps = "noSteps",
+	ProfileMissing = "profileMissing",
+	WaterTimesShotWithNoShot = "waterTimesShotWithNoShot",
+	TooManyShots = "tooManyShots",
+	WaterOverMax = "waterOverMax",
+	TotalBelowPrevious = "totalBelowPrevious",
+	OnlyUnknownSteps = "onlyUnknownSteps",
+	UnknownStep = "unknownStep",
+	NoScaleForTarget = "noScaleForTarget",
+	SteamNotCalibrated = "steamNotCalibrated",
+	UsualCoffeeNoBag = "usualCoffeeNoBag",
+	UsualGrinderRemoved = "usualGrinderRemoved",
+	GrinderSettingsOtherModel = "grinderSettingsOtherModel",
+	TotalAboveWater = "totalAboveWater",
+	HandBrewNoPours = "handBrewNoPours",
+	OverStepCap = "overStepCap",
+}
+
+/**
+ * One issue: its tier, the step it sits on (`None` = the recipe), and the
+ * words both shells show.
+ */
+export interface RecipeIssue {
+	tier: IssueTier;
+	code: IssueCode;
+	stepId?: string;
+	text: string;
+}
+
+/** A step's kind-specific values, for its sheet. */
+export type StepDetail = 
+	| { type: "shot", content: {
+	/** The profile's id: the pinned one, or the bean profile's fallback. */
+	profileId: string;
+	/** The name snapshot. */
+	profileName: string;
+	/** "The bean's profile": the active bag's link, else the fallback. */
+	beanProfile: boolean;
+	doseG?: number;
+	yieldTarget?: YieldTarget;
+	tempOffsetC?: number;
+	preinfS?: number;
+}}
+	| { type: "steam", content: {
+	milkG?: number;
+	steamS?: number;
+	steamTempC?: number;
+	/** The milk kind's wire name; `None` = dairy. */
+	milk?: string;
+	finishC?: number;
+	texture?: Texture;
+	vesselId?: string;
+}}
+	| { type: "water", content: {
+	mode: WaterMode;
+	/** Grams, or the × of the shot. */
+	value: number;
+	tempC?: number;
+	vesselId?: string;
+}}
+	| { type: "hand", content: {
+	kind: ManualKind;
+	/** As stored. */
+	target?: Target;
+	contents?: Contents;
+	durationS?: number;
+	advance: StepAdvance;
+	vesselId?: string;
+}};
+
+/** One step, as any shell draws it (§3.2, Ext F6). */
+export interface StepView {
+	id: string;
+	/** 1-based, for the kind tile. */
+	number: number;
+	group: StepGroup;
+	/** The kind; `None` = Unknown (made on a newer Crema). */
+	kind?: StepKindName;
+	/**
+	 * The glyph id (designs/recipes `K.STEP`); [`UNKNOWN_GLYPH`] for an
+	 * Unknown step.
+	 */
+	glyph: string;
+	/** The step's label, else its kind's default label. */
+	label: string;
+	/** Whether [`Self::label`] is the kind's default (grey in the editor). */
+	labelIsDefault: boolean;
+	prep?: string;
+	/** Words for a follower (a hand step's body). */
+	body?: string;
+	/** The main value: "18 → 36 g", "to 250 g · 0:45", "100 g", "× 3 the shot". */
+	primary?: string;
+	/** A second value: the profile, a temperature, "Made on a newer Crema". */
+	secondary?: string;
+	/** This cup's target (§2.7). */
+	target?: ResolvedTarget;
+	ends: StepEnd;
+	/** Live progress 0..=1 in a run. */
+	progress?: number;
+	status: StepStatus;
+	actions: StepActions;
+	/** Why the last action on it was refused. */
+	refusalNote?: string;
+	/** Its issues, in tier order (the editor's row). */
+	issues: RecipeIssue[];
+	detail?: StepDetail;
+}
+
+/** The Usually with group (A18). */
+export interface UsuallyView {
+	coffeeKey?: string;
+	coffeeName?: string;
+	roaster?: string;
+	grinderId?: string;
+}
+
+/**
+ * The editor page (§6.2): every row the shell draws, with its values,
+ * issues and enabled actions.
+ */
+export interface RecipeEditorView {
+	id: string;
+	/** As stored; the shell shows [`Self::suggested_name`] grey when empty. */
+	name: string;
+	suggestedName: SuggestedName;
+	/** A built-in: read-only, Duplicate to edit. */
+	readOnly: boolean;
+	icon?: string;
+	chain: ChainLink[];
+	needs: DeviceRole[];
+	page: RecipePage;
+	brew?: HandBrewView;
+	steps: StepView[];
+	addStep: AddStepView;
+	usually: UsuallyView;
+	/** The models the recipe holds grinder settings for. */
+	grinderModels: string[];
+	details: DetailsView;
+	/** Every issue, recipe-level first. */
+	issues: RecipeIssue[];
+	/** Some issue blocks Save. */
+	blocksSave: boolean;
+	/** How many issues block running ("1 thing to fix before it can run"). */
+	blocksRun: number;
+}
+
+/** The household's library, as ids the shell holds. */
+export interface RecipeLibraryFacts {
+	/**
+	 * Every profile id present, hidden built-ins included (a hidden
+	 * built-in counts as present).
+	 */
+	profileIds: string[];
+	/** The `coffee_key` of every open (not finished, not archived) bag. */
+	openCoffeeKeys: string[];
+	/** Every grinder id in Devices. */
+	grinderIds: string[];
+	/** The model (preset id) of every grinder in Devices. */
+	grinderModels: string[];
+}
+
+/** The facts [`validate_recipe`] checks against; each part only when given. */
+export interface RecipeFacts {
+	library?: RecipeLibraryFacts;
+	device?: RecipeDeviceFacts;
+}
+
 /**
  * A shell's stored recipe library: its recipes plus the per-method
  * default pointer (web `lastUsed`, Android `lastUsedByMethod`).
@@ -7722,6 +8125,83 @@ export interface RecipeMetaPlan {
 	hiddenBuiltins: string[];
 }
 
+/** A run's phase. */
+export enum RunPhase {
+	/** Selected and ready; nothing has run. */
+	Armed = "armed",
+	Running = "running",
+	Paused = "paused",
+	/** Every step done or skipped; the Done card. */
+	Done = "done",
+	/** Ended early (End, a pick, the timeout). */
+	Ended = "ended",
+}
+
+/**
+ * A clock as an anchor (§3.2): the shell's only arithmetic is
+ * `elapsed_ms + (now − at_ms)` while `running`.
+ */
+export interface RunClock {
+	elapsedMs: number;
+	/** Wall-clock ms the anchor was taken at. */
+	atMs: number;
+	running: boolean;
+}
+
+/** Which way a step clock counts. */
+export enum ClockCounts {
+	Up = "up",
+	Down = "down",
+}
+
+/** The current step's clock, as an anchor. */
+export interface StepClock {
+	/** Remaining (counting down) or elapsed (counting up), ms at `at_ms`. */
+	remainingMs: number;
+	atMs: number;
+	running: boolean;
+	counts: ClockCounts;
+}
+
+/** What a run holds, one field per surface (§3.13). */
+export interface RunHolds {
+	/** Feeds `idle_sleep_busy` inside the core. */
+	de1Awake: boolean;
+	/** Both savers. */
+	saver: boolean;
+	/** Web wake lock, Android `FLAG_KEEP_SCREEN_ON`. */
+	screen: boolean;
+	/** A timed screen hold (Q1's armed start-on-first-pour). */
+	screenUntilMs?: number;
+	/** Android's background link. */
+	keepAlive: boolean;
+	/** Firmware flash, both shells. */
+	flashBlocked: boolean;
+	/** Web reload, update and restore. */
+	reloadWaits: boolean;
+}
+
+/**
+ * A run as both shells and the relay draw it (§3.2). The runner fills it
+ * (PR 4, which adds the Done card and the detach offer); before a run it is
+ * the armed view of the recipe, from [`recipe_armed_view`].
+ */
+export interface RecipeRunView {
+	/** `run:<uuid-v7>`, minted at arm; `None` for a preview. */
+	runId?: string;
+	recipeId: string;
+	recipeName: string;
+	phase: RunPhase;
+	page: RecipePage;
+	/** The current step's id. */
+	current?: string;
+	steps: StepView[];
+	clock: RunClock;
+	stepClock?: StepClock;
+	holds: RunHolds;
+	nextWakeMs?: number;
+}
+
 /** A recipe's estimated run time ([`BrewRecipe::estimated_duration`]). */
 export interface RecipeTimeEstimate {
 	/** The sum of the step durations, milliseconds. */
@@ -7751,6 +8231,27 @@ export interface RecipeSummary {
 	/** [`BrewRecipe::estimated_duration`]; `None` = show no time. */
 	estimated?: RecipeTimeEstimate;
 	stepCount: number;
+	/**
+	 * The picked icon (A29); `None` = drawn from the steps or the
+	 * method's brewer.
+	 */
+	icon?: string;
+	/** The step chain with key numbers ("☕ 18 → 36 g › ♨ 130 g"). */
+	chain?: ChainLink[];
+	/** The devices it needs (§2.5). */
+	needs?: DeviceRole[];
+}
+
+/** A template in the New recipe sheet: its slug, name, cup and chain. */
+export interface RecipeTemplateInfo {
+	/** `template:<slug>` is its provenance; it is never a recipe id. */
+	slug: string;
+	name: string;
+	icon?: string;
+	/** Its step kinds' wire names, in order. */
+	kinds: string[];
+	/** Checked with a barista. */
+	checked: boolean;
 }
 
 /** [`record_deleted_shots`]' input. Every field is required. */
@@ -7870,6 +8371,65 @@ export interface ReplayMeta {
 	 * bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	 */
 	grind?: string;
+}
+
+/** Where this cup's dose came from. */
+export enum CupDoseFrom {
+	/** The recipe's `brew.dose_g` (nothing weighed or typed). */
+	Recipe = "recipe",
+	/** Weighed on a scale this cup. */
+	Scale = "scale",
+	/** Typed for this cup. */
+	Typed = "typed",
+}
+
+/** The hand brew for this cup. */
+export interface ResolvedBrew {
+	method: string;
+	/** The dose this cup uses. */
+	doseG: number;
+	doseFrom: CupDoseFrom;
+	/**
+	 * The water for this cup, grams: as stored in grams mode, dose × ratio
+	 * rounded to the gram in ratio mode.
+	 */
+	waterG: number;
+	/** The ratio, in ratio mode. */
+	ratio?: number;
+	/**
+	 * What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
+	 * recipe's in ratio mode, else 1.
+	 */
+	factor: number;
+	tempC?: number;
+}
+
+/** One step for this cup. */
+export interface ResolvedStep {
+	id: string;
+	/** The kind, or `None` for an Unknown step. */
+	kind?: StepKindName;
+	group: StepGroup;
+	target?: ResolvedTarget;
+	/**
+	 * A Water step's grams: as stored, or × the shot as poured (else its
+	 * target), rounded to the gram; `None` when × the shot has no shot.
+	 */
+	waterG?: number;
+	/**
+	 * A Shot step's grams out: as poured, else its grams target, else its
+	 * ratio × its dose (or this cup's); `None` = the profile's.
+	 */
+	shotOutG?: number;
+	durationS?: number;
+	/** How it ends, with this cup's target. */
+	end: StepEnd;
+}
+
+/** What [`resolve_steps`] returns. */
+export interface ResolvedRecipe {
+	brew?: ResolvedBrew;
+	steps: ResolvedStep[];
 }
 
 /** What the user chose in the report. */
@@ -9092,6 +9652,14 @@ export interface ShotPeaks {
 	peakTemp: number;
 }
 
+/** The profile a Shot step pins. */
+export interface ShotProfile {
+	id: string;
+	name: string;
+	/** "The bean's profile": the active bag's link at arm, else this one. */
+	beanProfile: boolean;
+}
+
 /**
  * Everything [`analyze_shot`] needs — the port of `ShotAnalysis::analyzeShot`'s
  * parameter list (`shotanalysis.cpp:731-747`), minus the conductance
@@ -9513,64 +10081,6 @@ export interface SteamHotWaterTargets {
 	hotWater: HotWaterDose;
 }
 
-/**
- * Every step kind this build runs, as the `kind` string a step is written
- * with. The key of [`step_kind_info`].
- */
-export enum StepKindName {
-	Shot = "shot",
-	Steam = "steam",
-	Water = "water",
-	Bloom = "bloom",
-	Pour = "pour",
-	Add = "add",
-	Wait = "wait",
-	Steep = "steep",
-	Stir = "stir",
-	Press = "press",
-	Drawdown = "drawdown",
-	Instruction = "instruction",
-}
-
-/**
- * The group a step kind belongs to (§2.4): what the editor's Add a step
- * lists it under, and how an Unknown step of that group runs (§2.6).
- */
-export enum StepGroup {
-	/** Runs on the DE1. */
-	Machine = "machine",
-	/** Runs on another device. Empty in v1 (§9). */
-	Device = "device",
-	/** Followed by a person. */
-	Hand = "hand",
-}
-
-/**
- * One row of the step-kind table (§2.4, Ext E1): what any reader needs to
- * list, draw and default a kind. The Rust enum stays closed, so adding a
- * kind makes the compiler find every `match`.
- */
-export interface StepKindInfo {
-	kind: StepKindName;
-	group: StepGroup;
-	/**
-	 * The devices it needs; the editor's "The machine" group is the kinds
-	 * that need the De1.
-	 */
-	needs: DeviceRole[];
-	/**
-	 * The label when the step has none. The Shot step's label follows the
-	 * profile's drink type in the views ("Shot" or "DE1 brew", §1.1).
-	 */
-	defaultLabel: string;
-	/** The glyph id (designs/recipes `K.STEP`). */
-	glyph: string;
-	/** Whether adding it adds the hand brew when the recipe has none (§2.8). */
-	suggestsHandBrew: boolean;
-	/** The target mode a new target of this kind starts in. */
-	defaultTargetMode?: TargetMode;
-}
-
 /** What a load did, for the "Your 3 guided brews are recipes now" notice. */
 export interface StoreLoadNotes {
 	/** Old-shape recipes migrated by this load. */
@@ -9607,6 +10117,17 @@ export interface TagMarks {
 	add?: string[];
 	/** Tags removed here. */
 	remove?: string[];
+}
+
+/** What a template's Shot is pinned to. */
+export interface TemplateCtx {
+	/**
+	 * The active bag links a profile: the Shot takes "the bean's profile",
+	 * with Brew's current profile as its fallback.
+	 */
+	bagProfileLink: boolean;
+	/** Brew's current profile. */
+	currentProfile: ShotProfile;
 }
 
 /** Where the time to ready stands. */
@@ -9786,6 +10307,22 @@ export interface TtrCopy {
 	 * progress bar.
 	 */
 	hasEta: boolean;
+}
+
+/** The usual coffee, as [`RecipeEditOp::SetUsually`] sets it. */
+export interface UsualCoffee {
+	coffeeKey: string;
+	name: string;
+	roaster?: string;
+}
+
+/**
+ * The units the words are in: the user's weight (`g` or `oz`) and
+ * temperature (`C` or `F`).
+ */
+export interface ViewUnits {
+	weight: string;
+	temp: string;
 }
 
 /** The water constants the shells' settings UI needs, in one place. */
@@ -10062,6 +10599,29 @@ export enum BlockReason {
 	IdentityUnknown = "IdentityUnknown",
 }
 
+/** One change to the hand brew. */
+export type BrewChange = 
+	| { type: "method", content: {
+	method: string;
+}}
+	| { type: "doseG", content: {
+	g: number;
+}}
+	/** The water as typed, in its mode. */
+	| { type: "water", content: {
+	water: YieldTarget;
+}}
+	/**
+	 * The `g | 1:x` toggle: the same water in the other mode (grams ÷ dose,
+	 * or dose × ratio rounded to the gram).
+	 */
+	| { type: "waterMode", content: {
+	mode: YieldMode;
+}}
+	| { type: "tempC", content: {
+	c?: number;
+}};
+
 /** A cue the shell renders as sound/haptic. */
 export enum BrewCue {
 	/**
@@ -10329,6 +10889,27 @@ export enum DoseSource {
 	Profile = "profile",
 }
 
+/** Why an op changed nothing. */
+export enum EditRefusal {
+	/** [`RECIPE_STEP_CAP`] steps already. */
+	StepCap = "stepCap",
+	/** No step has that id. */
+	NoSuchStep = "noSuchStep",
+	/** An Unknown step can only move or be removed. */
+	UnknownStep = "unknownStep",
+	/** The field isn't one this step's kind has. */
+	NotThisKind = "notThisKind",
+	/** There is no hand brew to change. */
+	NoHandBrew = "noHandBrew",
+	/** A Shot step needs a profile. */
+	NeedsProfile = "needsProfile",
+	/**
+	 * A number that isn't finite, or below zero; a target of 0 g; settings
+	 * that aren't an object; fields that don't make a recipe.
+	 */
+	BadValue = "badValue",
+}
+
 /**
  * The metric an exit condition watches. Lowercase wire spelling
  * (`"pressure"` / `"flow"`) per the v2 contract.
@@ -10559,6 +11140,16 @@ export type MachineRequestRefusal =
 }}
 	/** No machine state has been reported yet (fail closed). */
 	| { kind: "MachineStateUnknown", details?: undefined };
+
+/** The machine session that ends a machine step. */
+export enum MachineSession {
+	/** `ShotCompleted`, and the shot is kept, whoever started it (§3.9). */
+	Shot = "shot",
+	/** `SteamSessionCompleted` with at least [`STEAM_STEP_MIN_S`] of steam. */
+	Steam = "steam",
+	/** `WaterSessionCompleted`. */
+	Water = "water",
+}
 
 /** An edit to the maintenance state that both shells make the same way. */
 export type MaintenanceAction = 
@@ -10947,6 +11538,76 @@ export enum QueueOp {
 	/** Delete a remote row. */
 	Delete = "Delete",
 }
+
+/** An edit (§6.3). */
+export type RecipeEditOp = 
+	/**
+	 * The name as typed; a cleared name is stored empty and shown as the
+	 * suggestion.
+	 */
+	| { type: "setName", content: {
+	name: string;
+}}
+	| { type: "setDetails", content: {
+	drinker?: string;
+	notes?: string;
+}}
+	/** The user's order among pins; `None` = not pinned. */
+	| { type: "setPinned", content: {
+	rank?: number;
+}}
+	/** A cup, a brewer or a glyph; `None` = drawn from the steps. */
+	| { type: "setIcon", content: {
+	glyph?: string;
+}}
+	| { type: "setUsually", content: {
+	coffee?: UsualCoffee;
+	grinderId?: string;
+}}
+	/** One grinder model's settings, a JSON object; `None` removes them. */
+	| { type: "setGrinderSettings", content: {
+	model: string;
+	settingsJson?: string;
+}}
+	| { type: "setBrew", content: {
+	change: BrewChange;
+}}
+	| { type: "removeHandBrew", content?: undefined }
+	/**
+	 * Add a step of `kind` at `at` (the end when `None`). A kind that
+	 * suggests a hand brew adds one when there is none, for `method` (else
+	 * a pour-over). A Shot needs its `profile`.
+	 */
+	| { type: "addStep", content: {
+	kind: StepKindName;
+	at?: number;
+	method?: string;
+	profile?: ShotProfile;
+}}
+	| { type: "removeStep", content: {
+	id: string;
+}}
+	/** Move a step to index `to`; ids are kept. */
+	| { type: "moveStep", content: {
+	id: string;
+	to: number;
+}}
+	/** The label; `None` or blank = the kind's default. */
+	| { type: "setStepLabel", content: {
+	id: string;
+	label?: string;
+}}
+	| { type: "setStepField", content: {
+	id: string;
+	field: StepField;
+}}
+	/**
+	 * Put top-level fields back as they were: the undo of every other op.
+	 * `fields` is an object of the stored keys and their values.
+	 */
+	| { type: "restoreFields", content: {
+	fields: unknown;
+}};
 
 /**
  * What a failed OAuth refresh means for the session (both shells; web
@@ -11343,6 +12004,75 @@ export enum SteamClogReason {
 	OverTemperature = "OverTemperature",
 }
 
+/** One field of one step. */
+export type StepField = 
+	| { type: "prep", content: {
+	text?: string;
+}}
+	| { type: "handKind", content: {
+	kind: ManualKind;
+}}
+	| { type: "body", content: {
+	text?: string;
+}}
+	| { type: "target", content: {
+	target?: Target;
+}}
+	| { type: "contents", content: {
+	contents?: Contents;
+}}
+	| { type: "durationS", content: {
+	s?: number;
+}}
+	| { type: "advance", content: {
+	advance: StepAdvance;
+}}
+	/** A hand, Water or Steam step's vessel. */
+	| { type: "vesselId", content: {
+	id?: string;
+}}
+	| { type: "profile", content: {
+	profile: ShotProfile;
+}}
+	| { type: "shotDoseG", content: {
+	g?: number;
+}}
+	| { type: "shotYield", content: {
+	yieldTarget?: YieldTarget;
+}}
+	| { type: "tempOffsetC", content: {
+	c?: number;
+}}
+	| { type: "preinfS", content: {
+	s?: number;
+}}
+	| { type: "waterAmount", content: {
+	mode: WaterMode;
+	value: number;
+}}
+	| { type: "waterTempC", content: {
+	c?: number;
+}}
+	| { type: "milkG", content: {
+	g?: number;
+}}
+	| { type: "steamS", content: {
+	s?: number;
+}}
+	| { type: "steamTempC", content: {
+	c?: number;
+}}
+	/** The milk kind's wire name; `None` = dairy. */
+	| { type: "milk", content: {
+	milk?: string;
+}}
+	| { type: "finishC", content: {
+	c?: number;
+}}
+	| { type: "texture", content: {
+	texture?: Texture;
+}};
+
 /**
  * Why [`AutoStop`] decided to end the shot.
  * 
@@ -11567,6 +12297,13 @@ export enum TempSensor {
 	Water = "water",
 }
 
+/** The milk texture a Steam step aims for (milk/02 decision 8). */
+export enum Texture {
+	Silky = "silky",
+	Smooth = "smooth",
+	Foamy = "foamy",
+}
+
 /**
  * How a step moves to its target value. Serializes as lowercase
  * `"fast"` / `"smooth"` to match the community v2 profile JSON contract
@@ -11599,6 +12336,12 @@ export enum WaitReason {
 	Offline = "Offline",
 	/** The server asked it to slow down. */
 	RateLimited = "RateLimited",
+}
+
+/** A Water step's amount, as the sheet edits it. */
+export enum WaterMode {
+	Grams = "grams",
+	TimesShot = "timesShot",
 }
 
 /**

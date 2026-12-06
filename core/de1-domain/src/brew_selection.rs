@@ -28,6 +28,9 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::brew::{BrewRecipe, RecipeTimeEstimate};
+use crate::container::DeviceRole;
+use crate::recipe_store::{MigrateCtx, migrate_recipe};
+use crate::recipe_view::{ChainLink, ViewUnits, recipe_chain, recipe_needs};
 
 /// The longest stored id the selection reads, in characters. Profile and
 /// recipe ids are far shorter (`recipe:` plus a UUID, `builtin:<slug>`).
@@ -393,11 +396,22 @@ pub struct RecipeSummary {
     /// [`BrewRecipe::estimated_duration`]; `None` = show no time.
     pub estimated: Option<RecipeTimeEstimate>,
     pub step_count: u32,
+    /// The picked icon (A29); `None` = drawn from the steps or the
+    /// method's brewer.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// The step chain with key numbers ("☕ 18 → 36 g › ♨ 130 g").
+    #[serde(default)]
+    pub chain: Vec<ChainLink>,
+    /// The devices it needs (§2.5).
+    #[serde(default)]
+    pub needs: Vec<DeviceRole>,
 }
 
 /// The [`RecipeSummary`] of `recipe`.
 #[must_use]
 pub fn recipe_summary(recipe: &BrewRecipe) -> RecipeSummary {
+    let (chain, needs) = chain_and_needs(recipe);
     RecipeSummary {
         id: recipe.id.clone(),
         name: recipe.name.trim().to_owned(),
@@ -407,7 +421,20 @@ pub fn recipe_summary(recipe: &BrewRecipe) -> RecipeSummary {
         temp_c: recipe.temp_c.filter(|t| t.is_finite()),
         estimated: recipe.estimated_duration(),
         step_count: u32::try_from(recipe.steps.len()).unwrap_or(u32::MAX),
+        icon: None,
+        chain,
+        needs,
     }
+}
+
+/// The chain and needs of an old-shape recipe: those of its migration.
+fn chain_and_needs(recipe: &BrewRecipe) -> (Vec<ChainLink>, Vec<DeviceRole>) {
+    let doc = serde_json::to_value(recipe)
+        .ok()
+        .and_then(|v| migrate_recipe(&v, MigrateCtx::default()).ok());
+    doc.map_or_else(Default::default, |d| {
+        (recipe_chain(&d, &ViewUnits::default()), recipe_needs(&d))
+    })
 }
 
 /// JSON-bridged [`recipe_summary`]: a [`BrewRecipe`] JSON in, a

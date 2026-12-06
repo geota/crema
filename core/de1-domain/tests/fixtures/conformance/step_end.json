@@ -1,0 +1,520 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"minS": null,
+						"session": "shot"
+					},
+					"type": "machineSession"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"doseG": null,
+					"group": "machine",
+					"id": "s_1",
+					"kind": "shot",
+					"label": null,
+					"preinfS": null,
+					"prep": null,
+					"profile": {
+						"id": "p-adaptive",
+						"name": "Adaptive v2",
+						"type": "profile"
+					},
+					"requires": [],
+					"tempOffsetC": null,
+					"yieldTarget": null
+				}
+			},
+			"name": "a Shot ends when the shot is kept"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"minS": 5,
+						"session": "steam"
+					},
+					"type": "machineSession"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"finishC": null,
+					"group": "machine",
+					"id": "s_1",
+					"kind": "steam",
+					"label": null,
+					"milk": null,
+					"milkG": 130,
+					"prep": null,
+					"requires": [],
+					"steamS": null,
+					"steamTempC": null,
+					"texture": null,
+					"vesselId": null
+				}
+			},
+			"name": "Steam ignores purges under 5 s"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"minS": null,
+						"session": "water"
+					},
+					"type": "machineSession"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"amount": {
+						"mode": "grams",
+						"value": 100
+					},
+					"group": "machine",
+					"id": "s_1",
+					"kind": "water",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"tempC": null,
+					"vesselId": null
+				}
+			},
+			"name": "Hot water ends with its session"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"weight": {
+							"g": 250.0,
+							"mode": "total",
+							"on": "cupScale"
+						}
+					},
+					"type": "weight"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "auto",
+					"body": null,
+					"contents": null,
+					"durationS": null,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "pour",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": {
+						"g": 250,
+						"mode": "total",
+						"on": "cupScale"
+					},
+					"vesselId": null
+				}
+			},
+			"name": "a target only ends at the target"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": true,
+				"rule": {
+					"content": {
+						"weight": {
+							"g": 250.0,
+							"mode": "total",
+							"on": "cupScale"
+						}
+					},
+					"type": "weight"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "manual",
+					"body": null,
+					"contents": null,
+					"durationS": null,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "pour",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": {
+						"g": 250,
+						"mode": "total",
+						"on": "cupScale"
+					},
+					"vesselId": null
+				}
+			},
+			"name": "a target with advance Manual holds for a tap"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"s": 30
+					},
+					"type": "timer"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "auto",
+					"body": null,
+					"contents": null,
+					"durationS": 30,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "wait",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": null,
+					"vesselId": null
+				}
+			},
+			"name": "a time only counts down"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": true,
+				"rule": {
+					"content": {
+						"s": 30
+					},
+					"type": "timer"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "manual",
+					"body": null,
+					"contents": null,
+					"durationS": 30,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "wait",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": null,
+					"vesselId": null
+				}
+			},
+			"name": "a time with advance Manual holds after zero"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"s": 40
+					},
+					"type": "timer"
+				},
+				"stopPouring": {
+					"g": 45.0,
+					"mode": "total",
+					"on": "cupScale"
+				}
+			},
+			"input": {
+				"step": {
+					"advance": "auto",
+					"body": null,
+					"contents": null,
+					"durationS": 40,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "bloom",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": {
+						"g": 45,
+						"mode": "total",
+						"on": "cupScale"
+					},
+					"vesselId": null
+				}
+			},
+			"name": "a Bloom: the target stops the pour, the time ends the step"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": true,
+				"rule": {
+					"type": "tap"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "auto",
+					"body": null,
+					"contents": null,
+					"durationS": null,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "stir",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": null,
+					"vesselId": null
+				}
+			},
+			"name": "neither waits for a tap"
+		},
+		{
+			"expected": {
+				"expectedS": 180,
+				"holdsForTap": true,
+				"rule": {
+					"type": "tap"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "manual",
+					"body": null,
+					"contents": null,
+					"durationS": 180,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "drawdown",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": null,
+					"vesselId": null
+				}
+			},
+			"name": "an open Drawdown's time is guidance"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"s": 180
+					},
+					"type": "timer"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "auto",
+					"body": null,
+					"contents": null,
+					"durationS": 180,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "drawdown",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": null,
+					"vesselId": null
+				}
+			},
+			"name": "a Drawdown with advance Auto ends at its time"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"s": 20
+					},
+					"type": "timer"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "auto",
+					"body": null,
+					"contents": null,
+					"durationS": 20,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "pour",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": {
+						"g": 0,
+						"mode": "total",
+						"on": "cupScale"
+					},
+					"vesselId": null
+				}
+			},
+			"name": "a 0 g target is no target"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"content": {
+						"weight": {
+							"g": 3.0,
+							"mode": "add",
+							"on": "doseScale"
+						}
+					},
+					"type": "weight"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "auto",
+					"body": null,
+					"contents": "tea",
+					"durationS": null,
+					"group": "hand",
+					"id": "s_1",
+					"kind": "add",
+					"label": null,
+					"prep": null,
+					"requires": [],
+					"target": {
+						"g": 3,
+						"mode": "add",
+						"on": "doseScale"
+					},
+					"vesselId": null
+				}
+			},
+			"name": "an Add target on the dose scale"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": true,
+				"rule": {
+					"type": "tap"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"group": "hand",
+					"id": "s_1",
+					"kind": "shake",
+					"label": "Shake"
+				}
+			},
+			"name": "an Unknown hand step waits for a tap"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"type": "skipped"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"group": "machine",
+					"id": "s_1",
+					"kind": "flush"
+				}
+			},
+			"name": "an Unknown machine step is skipped"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"type": "skipped"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"group": "device",
+					"id": "s_1",
+					"kind": "roast"
+				}
+			},
+			"name": "an Unknown device step is skipped"
+		},
+		{
+			"expected": {
+				"expectedS": null,
+				"holdsForTap": false,
+				"rule": {
+					"type": "skipped"
+				},
+				"stopPouring": null
+			},
+			"input": {
+				"step": {
+					"advance": "auto",
+					"body": null,
+					"contents": null,
+					"durationS": null,
+					"group": null,
+					"id": "s_1",
+					"kind": "pour",
+					"label": null,
+					"prep": null,
+					"requires": [
+						"end.temperature"
+					],
+					"target": {
+						"g": 250,
+						"mode": "total",
+						"on": "cupScale"
+					},
+					"vesselId": null
+				}
+			},
+			"name": "a step with an unknown requires tag is skipped (machine by default)"
+		}
+	],
+	"fn": "step_end"
+}

@@ -414,7 +414,7 @@ pub enum MilkKind {
 }
 
 impl MilkKind {
-    fn wire(&self) -> &str {
+    pub(crate) fn wire(&self) -> &str {
         match self {
             Self::Dairy => "dairy",
             Self::DairyLowFat => "dairyLowFat",
@@ -446,6 +446,7 @@ impl Serialize for MilkKind {
 }
 
 /// The milk texture a Steam step aims for (milk/02 decision 8).
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Texture {
