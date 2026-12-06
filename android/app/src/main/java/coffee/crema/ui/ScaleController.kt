@@ -60,6 +60,8 @@ internal class ScaleController(
     private var pressSeq = 0L
 
     init {
+        // The dose scale's live weight (#665), for its Devices card and the role sheet.
+        lane.on<Event.DoseScaleReading> { event -> updateLive { it.copy(doseScaleWeightG = event.content.weight) } }
         lane.on<Event.ScaleReading> { event ->
             val r = event.content
             updateLive { it.copy(

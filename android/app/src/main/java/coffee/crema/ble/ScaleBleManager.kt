@@ -17,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -492,10 +493,23 @@ class ScaleBleManager(
         // the whole core on its disconnect; this is the scale-only equivalent.
         slot.disconnect(bridge)?.let(onCoreOutput)
         if (d != null) {
-            scope.launch { transport.disconnect(d) }
+            release = scope.launch { transport.disconnect(d) }
         }
         _state.value = State.DISCONNECTED
         onStatus("Scale disconnected")
+    }
+
+    /** The last [disconnect]'s transport release, still running or done. */
+    @Volatile
+    private var release: Job? = null
+
+    /**
+     * Wait for the last [disconnect]'s transport release, up to [timeoutMs]:
+     * the device is free for another manager to connect (Swap roles, #665,
+     * so the other role's connect doesn't race this teardown and retry).
+     */
+    suspend fun awaitRelease(timeoutMs: Long = RELEASE_WAIT_MS) {
+        withTimeoutOrNull(timeoutMs) { release?.join() }
     }
 
     /**
@@ -727,6 +741,8 @@ class ScaleBleManager(
     }
 
     companion object {
+        /** How long [awaitRelease] waits for a transport release, ms. */
+        const val RELEASE_WAIT_MS = 2_000L
         private const val TAG = "ScaleBleManager"
 
         /** The reconnect-timeline device key — matches the supervisor label. */
