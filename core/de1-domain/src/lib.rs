@@ -169,6 +169,7 @@ pub mod volume;
 pub mod wake_schedule;
 pub mod warmup;
 pub mod water;
+pub mod weight_chip;
 pub mod weight_gate;
 pub mod yield_target;
 
@@ -617,6 +618,10 @@ pub use warmup::{
     time_to_ready_copy_json,
 };
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
+pub use weight_chip::{
+    DosePresence, WEIGHT_CHIP_AFTER_SHOT_MS, WeightChip, WeightChipContext, WeightChipShows,
+    WeightChipView, weight_chip_json,
+};
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,

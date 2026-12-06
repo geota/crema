@@ -1,0 +1,442 @@
+{
+ "fn": "weight_chip",
+ "cases": [
+  {
+   "name": "one scale: today's tile, before, during and after a shot",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     }
+    ],
+    "nowMs": 1000,
+    "context": {
+     "dose": "none"
+    }
+   },
+   "expected": {
+    "shows": "Scale"
+   }
+  },
+  {
+   "name": "one scale after a shot: still today's tile",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 1000
+     }
+    ],
+    "nowMs": 2000
+   },
+   "expected": {
+    "shows": "Scale"
+   }
+  },
+  {
+   "name": "no 'dose scale gone' before the dose scale's first connect (follow Off)",
+   "input": {
+    "steps": [],
+    "nowMs": 0,
+    "context": {
+     "dose": "none"
+    }
+   },
+   "expected": {
+    "shows": "Scale"
+   }
+  },
+  {
+   "name": "a recipe run: today's tile, its runner shows its own",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     }
+    ],
+    "nowMs": 1000,
+    "context": {
+     "dose": "connected",
+     "recipeRun": true
+    }
+   },
+   "expected": {
+    "shows": "Scale"
+   }
+  },
+  {
+   "name": "dose scale connected, no shot: the dose",
+   "input": {
+    "steps": [],
+    "nowMs": 0,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Dose"
+   }
+  },
+  {
+   "name": "shot running: the cup",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     }
+    ],
+    "nowMs": 5000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Cup"
+   }
+  },
+  {
+   "name": "shot running: a cup-scale reading at zero doesn't end it",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "cup",
+      "g": -40.0
+     }
+    ],
+    "nowMs": 5000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Cup"
+   }
+  },
+  {
+   "name": "after the shot: the cup's result",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 10000
+     }
+    ],
+    "nowMs": 10001,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "CupAfterShot"
+   }
+  },
+  {
+   "name": "after the shot: 1 ms before 30 s, still the cup",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 10000
+     }
+    ],
+    "nowMs": 39999,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "CupAfterShot"
+   }
+  },
+  {
+   "name": "after the shot: at 30 s, back to the dose",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 10000
+     }
+    ],
+    "nowMs": 40000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Dose"
+   }
+  },
+  {
+   "name": "after the shot: a reading just above zero (0.31 g) is the cup still on",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 0
+     },
+     {
+      "kind": "cup",
+      "g": 36.2
+     },
+     {
+      "kind": "cup",
+      "g": 0.31
+     }
+    ],
+    "nowMs": 1000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "CupAfterShot"
+   }
+  },
+  {
+   "name": "after the shot: a reading at AT_ZERO_G (0.3 g) is the cup off",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 0
+     },
+     {
+      "kind": "cup",
+      "g": 36.2
+     },
+     {
+      "kind": "cup",
+      "g": 0.3
+     }
+    ],
+    "nowMs": 1000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Dose"
+   }
+  },
+  {
+   "name": "after the shot: a tared cup lifted reads negative: the cup off",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 0
+     },
+     {
+      "kind": "cup",
+      "g": -212.4
+     }
+    ],
+    "nowMs": 1000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Dose"
+   }
+  },
+  {
+   "name": "once the cup is off it stays off until the next shot: a cup put back doesn't bring it back",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 0
+     },
+     {
+      "kind": "cup",
+      "g": -212.4
+     },
+     {
+      "kind": "cup",
+      "g": 38.0
+     }
+    ],
+    "nowMs": 1000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Dose"
+   }
+  },
+  {
+   "name": "the next shot starts the phases again",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 0
+     },
+     {
+      "kind": "cup",
+      "g": 0.0
+     },
+     {
+      "kind": "shotStarted"
+     }
+    ],
+    "nowMs": 2000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Cup"
+   }
+  },
+  {
+   "name": "the next shot's end starts a new after-shot phase",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 0
+     },
+     {
+      "kind": "cup",
+      "g": 0.0
+     },
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 60000
+     }
+    ],
+    "nowMs": 61000,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "CupAfterShot"
+   }
+  },
+  {
+   "name": "dose scale dropped (follow Stale), no shot: the cup, dose scale gone",
+   "input": {
+    "steps": [],
+    "nowMs": 0,
+    "context": {
+     "dose": "gone"
+    }
+   },
+   "expected": {
+    "shows": "DoseGone"
+   }
+  },
+  {
+   "name": "dose scale dropped mid-shot: the cup while it runs",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     }
+    ],
+    "nowMs": 1000,
+    "context": {
+     "dose": "gone"
+    }
+   },
+   "expected": {
+    "shows": "Cup"
+   }
+  },
+  {
+   "name": "dose scale dropped, after the shot: the cup's result first",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 0
+     }
+    ],
+    "nowMs": 1000,
+    "context": {
+     "dose": "gone"
+    }
+   },
+   "expected": {
+    "shows": "CupAfterShot"
+   }
+  },
+  {
+   "name": "dose scale dropped, after-shot over: dose scale gone",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 0
+     }
+    ],
+    "nowMs": 30000,
+    "context": {
+     "dose": "gone"
+    }
+   },
+   "expected": {
+    "shows": "DoseGone"
+   }
+  },
+  {
+   "name": "on a remote the hub's relayed follow is the context: connected there shows the dose",
+   "input": {
+    "steps": [],
+    "nowMs": 0,
+    "context": {
+     "dose": "connected"
+    }
+   },
+   "expected": {
+    "shows": "Dose"
+   }
+  }
+ ]
+}

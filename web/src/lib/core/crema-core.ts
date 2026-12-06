@@ -9509,6 +9509,32 @@ export interface WaterConstants {
 	refillPointMaxMm: number;
 }
 
+/** Which scale Brew's weight tile follows, and why. */
+export enum WeightChipShows {
+	/**
+	 * Today's tile on the cup scale: one scale, the dose scale not
+	 * connected yet this launch, or a recipe run.
+	 */
+	Scale = "Scale",
+	/** The dose scale: the dose follow (weighing, weighed, used…). */
+	Dose = "Dose",
+	/** A shot is running: the cup scale ("↻ now the cup"). */
+	Cup = "Cup",
+	/**
+	 * The shot ended: the cup's result, until the cup comes off or
+	 * [`WEIGHT_CHIP_AFTER_SHOT_MS`] pass ("shot · then the dose").
+	 */
+	CupAfterShot = "CupAfterShot",
+	/** The dose scale dropped: the cup scale, "dose scale gone". */
+	DoseGone = "DoseGone",
+}
+
+/** Brew's weight tile now. Crosses the FFI as JSON. */
+export interface WeightChipView {
+	/** Which scale it follows, and why. */
+	shows: WeightChipShows;
+}
+
 /**
  * The bean / grinder journal fields Visualizer's native detail flattens
  * onto the shot row (`bean_brand`, `bean_type`, …). All optional — the
