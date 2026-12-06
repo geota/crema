@@ -1,5 +1,7 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.ui.doseStepperLine
+
 import coffee.crema.ui.fmt
 import coffee.crema.ui.formatRatio
 import coffee.crema.settings.Setting
@@ -198,9 +200,12 @@ fun PhoneQuickSheet(
                 "dial" -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            // Dose | Grind.
+                            // Dose | Grind. In Dose, a scale's badge and the
+                            // line under it (#665).
+                            val doseLine = ui.doseStepperLine()
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             QcCell(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 header = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Box(Modifier.weight(1f)) {
@@ -212,6 +217,7 @@ fun PhoneQuickSheet(
                                         }
                                         // "● Bag 4.5" while the grind differs from the bag's (#488).
                                         if (unsaved != null) coffee.crema.ui.components.UnsavedGrindMarker(unsaved, ui.unsavedGrindExplanation())
+                                        if (doseGrindMode == DoseGrindMode.Dose) doseLine.badge?.let { coffee.crema.ui.components.DoseStepperBadge(it) }
                                     }
                                 },
                                 value = if (doseGrindMode == DoseGrindMode.Dose) dose else grind,
@@ -231,6 +237,8 @@ fun PhoneQuickSheet(
                                 onText = if (doseGrindMode == DoseGrindMode.Grind) vm::setQcGrindText else null,
                                 gate = if (doseGrindMode == DoseGrindMode.Dose) brewGate else ui.gate(Setting.QC_GRIND),
                             )
+                            if (doseGrindMode == DoseGrindMode.Dose) coffee.crema.ui.components.DoseStepperFooter(doseLine, onAction = vm::onDoseStepperAction)
+                            }
                             // Yield, g | 1:x: the toggle sets this cup's mode in the
                             // core, keeping the number.
                             QcCell(

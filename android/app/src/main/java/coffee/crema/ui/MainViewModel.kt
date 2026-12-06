@@ -4192,6 +4192,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Tare the dose scale (#667): this device's core, or the hub's from a remote. */
     fun tareDoseScale() = machine.execute(MachineCommand.TareDoseScale)
 
+    /** Brew's "Pause following" / "Resume following" (#665): the dose
+     *  scale's steady weight stops filling the dose for today. This
+     *  device's own follow; a remote shows the hub's. */
+    fun setDoseFollowPaused(paused: Boolean) {
+        if (_ui.value.proxyRole == "secondary") return
+        lane.route("Dose follow pause") { bridge.setDoseFollowPaused(paused) }
+    }
+
+    /** The Dose stepper's action (#665): pause or resume following, the
+     *  one-scale offer, or the dose scale as the cup scale (a swap). */
+    fun onDoseStepperAction(action: DoseStepperAction) = when (action) {
+        DoseStepperAction.Pause -> setDoseFollowPaused(true)
+        DoseStepperAction.Resume -> setDoseFollowPaused(false)
+        is DoseStepperAction.UseCupWeight -> useCupWeightAsDose()
+        is DoseStepperAction.UseAsCupScale -> swapScaleRoles()
+    }
+
+    /** Brew's one-scale "Use 18.3 g as dose" (#665): the cup scale's steady
+     *  weight, as the core offers it, becomes this cup's dose. */
+    fun useCupWeightAsDose() {
+        if (_ui.value.proxyRole == "secondary") return
+        lane.route("Use cup weight as dose") {
+            bridge.useCupWeightAsDose(android.os.SystemClock.elapsedRealtime().toULong(), System.currentTimeMillis().toULong())
+        }
+    }
+
     /** Connect a dose scale beside the cup scale (#665): a scan that passes
      *  over the cup scale. */
     fun connectDoseScale() = doseConnection.connect()
