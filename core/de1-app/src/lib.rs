@@ -671,6 +671,8 @@ pub struct CremaCore {
     dose_scale: scale_slot::ScaleSlot,
     /// The dose follow: steadiness, the capture, its claim (#664).
     dose_follow: dose_follow::DoseFollow,
+    /// The cup scale's steady weight offered as the dose with no dose scale (#665).
+    cup_offer: de1_domain::CupDoseOffer,
     /// The dose scale's button debounce (the map is [`Self::scale_buttons`]'s).
     dose_buttons: scale_buttons::ScaleButtons,
     /// The running shot's dose provenance, locked at its start (#664).
@@ -1247,7 +1249,7 @@ pub struct CremaCore {
 /// promptly once the tare lands). The same number decides that a settled
 /// preheat reading isn't at zero and gets Decenza's re-tare (X31): one
 /// meaning of "at zero" everywhere, so a landed tare never asks for another.
-const TARE_SETTLE_G: f32 = 0.3;
+const TARE_SETTLE_G: f32 = de1_domain::AT_ZERO_G;
 /// A reading this near 0 while the scale is too slow is still the zero
 /// (#762): a scale's noise, never a load or coffee.
 const SLOW_ZERO_BAND_G: f32 = 1.0;
@@ -1502,6 +1504,7 @@ impl CremaCore {
             scale: scale_slot::ScaleSlot::default(),
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
+            cup_offer: de1_domain::CupDoseOffer::default(),
             dose_buttons: scale_buttons::ScaleButtons::default(),
             shot_dose: None,
             wall_offset_ms: None,
@@ -1788,6 +1791,7 @@ impl CremaCore {
             self.preheat_link_lost = true;
         }
         self.scale.disconnect();
+        self.cup_offer.relinked();
         self.scale_buttons.scale_changed();
         self.tare_watch = None;
         self.timer_check = None;
@@ -3350,6 +3354,9 @@ impl CremaCore {
         self.pre_shot_zero_offset_g = 0.0;
         // And supersedes a manual tare's watch.
         self.tare_watch = None;
+        // The one-scale dose offer: the zero this tare lands on isn't a
+        // removal (#665). State only; the tare's bytes are unchanged.
+        self.cup_offer.tared();
         let Some(scale) = &mut self.scale.codec else {
             return false;
         };
@@ -5235,6 +5242,9 @@ impl CremaCore {
         self.pre_gate_gap |= de1_domain::scale_trust::shows_pre_gate_gap(link, now);
         // A fresh reading re-arms the lost-scale watchdog.
         self.scale.watch.reading(now);
+        // With no dose scale, a steady realistic dose on the cup scale is
+        // offered as the dose (#665); a reading after a gap is no evidence.
+        self.cup_offer_reading(reading.weight_g, link.is_fresh(), now, out);
         // A manual tare's landing, and the shot's scale-timer check (#654).
         self.watch_manual_tare(reading.weight_g, now, out);
         self.check_scale_timer(reading.timer_ms, now, out);

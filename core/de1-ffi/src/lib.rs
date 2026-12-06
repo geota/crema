@@ -1211,6 +1211,16 @@ pub fn edit_shot_dose_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::edit_shot_dose_json(&input_json).map_err(crema_err)
 }
 
+/// The one-scale dose offer replayed over JSON (#665, the conformance
+/// suite): see [`de1_domain::cup_dose_offer_json`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn cup_dose_offer_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::cup_dose_offer_json(&input_json).map_err(crema_err)
+}
+
 /// The actions a scale role's buttons may be set to (#664): `{ role }` in,
 /// the `ButtonAction` array out. See [`de1_domain::button_actions_for`].
 ///
@@ -4811,6 +4821,13 @@ impl CremaBridge {
     /// Tare the dose scale. A JSON [`CoreOutput`].
     pub fn tare_dose_scale(&self) -> String {
         self.emit(self.core().tare_dose_scale())
+    }
+
+    /// Take the cup scale's steady weight as this cup's dose (#665's
+    /// one-scale offer); a no-op when the offer no longer holds. A JSON
+    /// [`CoreOutput`]. See [`de1_app::CremaCore::use_cup_weight_as_dose`].
+    pub fn use_cup_weight_as_dose(&self, now_ms: u64, wall_ms: u64) -> String {
+        self.emit(self.core().use_cup_weight_as_dose_json(now_ms, wall_ms))
     }
 
     /// The dose scale's UUIDs (a `ScaleUuids` JSON), or `None`.

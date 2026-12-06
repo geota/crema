@@ -96,6 +96,7 @@ pub mod decent_shot_record;
 pub mod decent_wire;
 pub mod deleted_shots;
 pub mod dial_in;
+pub mod dose_steady;
 pub mod duration;
 pub mod effective_profile;
 pub mod error;
@@ -374,6 +375,10 @@ pub use deleted_shots::{
 pub use dial_in::{
     DialInContext, DialInPlan, DialInProfile, DialInShot, DialInTarget, dial_in_from_shot,
     dial_in_from_shot_json,
+};
+pub use dose_steady::{
+    AT_ZERO_G, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS,
+    DOSE_STEADY_MS, SteadyDetector, cup_dose_offer_json,
 };
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,

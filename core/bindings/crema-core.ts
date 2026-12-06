@@ -4657,8 +4657,16 @@ export enum DoseFollowStatus {
 	Weighing = "Weighing",
 	/** An unused capture is this cup's dose. */
 	Captured = "Captured",
-	/** The capture was used by a shot ("last weighed 18.1 g"). */
+	/**
+	 * The capture was used by a shot ("used by the 7:41 shot · weigh
+	 * again"; [`DoseFollowView::used_at_ms`] says which).
+	 */
 	Used = "Used",
+	/**
+	 * A dose typed after the capture is this cup's dose: "the next steady
+	 * weigh replaces it" (#665). The capture stays, unspent.
+	 */
+	Typed = "Typed",
 	/** Captured during a shot: for the next one, applied when it ends. */
 	Held = "Held",
 	/** The user paused following for this session. */
@@ -4691,6 +4699,23 @@ export interface DoseFollowView {
 	 * wasn't tared ("Tare with the cup on").
 	 */
 	aboveRange?: boolean;
+	/**
+	 * While [`DoseFollowStatus::Used`]: when the shot that used the capture
+	 * started, Unix ms (the shell's wall clock), for "used by the 7:41
+	 * shot". `None` once the core restarted, or before the shell said its
+	 * wall clock. (While [`DoseFollowStatus::Held`], [`Self::dose_g`] is
+	 * already the next shot's weigh.)
+	 */
+	usedAtMs?: number;
+	/**
+	 * With no dose scale (#665, owner): the cup scale's steady weight
+	 * offered as this cup's dose ("Use 18.3 g as dose"), grams. Only a
+	 * realistic dose (inside the Quick Controls dose range), only with no
+	 * session open, and only after the scale read below that range since
+	 * the last session, so a drink left on the scale is never offered.
+	 * [`CremaCore::use_cup_weight_as_dose`] takes it.
+	 */
+	cupOfferG?: number;
 }
 
 /** The dose-scale capture a shot locked at its start (#664). */
