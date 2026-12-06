@@ -48,7 +48,7 @@ pub struct CupClearedLine {
 }
 
 /// One decimal at most, with no trailing ".0".
-fn num(v: f32, decimals: usize) -> String {
+pub(crate) fn num(v: f32, decimals: usize) -> String {
     let s = format!("{v:.decimals$}");
     if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -57,7 +57,7 @@ fn num(v: f32, decimals: usize) -> String {
     }
 }
 
-fn weight(g: f32, unit: &str) -> String {
+pub(crate) fn weight(g: f32, unit: &str) -> String {
     if unit == "oz" {
         format!("{} oz", num(grams_to_oz(g), 2))
     } else {
@@ -65,7 +65,7 @@ fn weight(g: f32, unit: &str) -> String {
     }
 }
 
-fn temp(c: f32, unit: &str) -> String {
+pub(crate) fn temp(c: f32, unit: &str) -> String {
     if unit == "F" {
         format!("{} \u{b0}F", num(celsius_to_fahrenheit(c), 1))
     } else {

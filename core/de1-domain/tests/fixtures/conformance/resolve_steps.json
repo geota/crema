@@ -1,0 +1,2321 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"brew": {
+					"doseFrom": "scale",
+					"doseG": 16.2,
+					"factor": 1.0,
+					"method": "pourover",
+					"ratio": null,
+					"tempC": 94.0,
+					"waterG": 250.0
+				},
+				"steps": [
+					{
+						"durationS": 40,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 40
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 45.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_bloom001",
+						"kind": "bloom",
+						"shotOutG": null,
+						"target": {
+							"g": 45.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 45.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 150.0,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_pour0001",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 150.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 150.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_pour0002",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 250.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 250.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 30.0,
+										"mode": "add",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_ice00001",
+						"kind": "add",
+						"shotOutG": null,
+						"target": {
+							"g": 30.0,
+							"mode": "add",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 30.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 20.0,
+										"mode": "add",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_instr001",
+						"kind": "instruction",
+						"shotOutG": null,
+						"target": {
+							"g": 20.0,
+							"mode": "add",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 20.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					}
+				]
+			},
+			"input": {
+				"cup": {
+					"doseFrom": "scale",
+					"doseG": 16.2
+				},
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a1",
+					"lastUsedAt": null,
+					"name": "Grams V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 40,
+							"group": "hand",
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 45,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 150,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0002",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "ice",
+							"durationS": null,
+							"group": "hand",
+							"id": "s_ice00001",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 30,
+								"mode": "add",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_instr001",
+							"kind": "instruction",
+							"label": "Add sugar",
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 20,
+								"mode": "add",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "grams mode: nothing scales"
+		},
+		{
+			"expected": {
+				"brew": {
+					"doseFrom": "scale",
+					"doseG": 16.2,
+					"factor": 1.08,
+					"method": "pourover",
+					"ratio": 16.6667,
+					"tempC": 94.0,
+					"waterG": 270.0
+				},
+				"steps": [
+					{
+						"durationS": 40,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 40
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 49.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_bloom001",
+						"kind": "bloom",
+						"shotOutG": null,
+						"target": {
+							"g": 49.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 45.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 162.0,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_pour0001",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 162.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 150.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 270.0,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_pour0002",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 270.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 250.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 30.0,
+										"mode": "add",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_ice00001",
+						"kind": "add",
+						"shotOutG": null,
+						"target": {
+							"g": 30.0,
+							"mode": "add",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 30.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 20.0,
+										"mode": "add",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_instr001",
+						"kind": "instruction",
+						"shotOutG": null,
+						"target": {
+							"g": 20.0,
+							"mode": "add",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 20.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					}
+				]
+			},
+			"input": {
+				"cup": {
+					"doseFrom": "scale",
+					"doseG": 16.2
+				},
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "ratio",
+							"value": 16.6667
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a1",
+					"lastUsedAt": null,
+					"name": "Ratio V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 40,
+							"group": "hand",
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 45,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 150,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0002",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "ice",
+							"durationS": null,
+							"group": "hand",
+							"id": "s_ice00001",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 30,
+								"mode": "add",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_instr001",
+							"kind": "instruction",
+							"label": "Add sugar",
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 20,
+								"mode": "add",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "ratio mode, the dose from the scale: water and totals follow, rounded to the gram"
+		},
+		{
+			"expected": {
+				"brew": {
+					"doseFrom": "typed",
+					"doseG": 12.0,
+					"factor": 0.8,
+					"method": "pourover",
+					"ratio": 16.6667,
+					"tempC": 94.0,
+					"waterG": 200.0
+				},
+				"steps": [
+					{
+						"durationS": 40,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 40
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 36.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_bloom001",
+						"kind": "bloom",
+						"shotOutG": null,
+						"target": {
+							"g": 36.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 45.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 120.0,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_pour0001",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 120.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 150.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 200.0,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_pour0002",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 200.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 250.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 30.0,
+										"mode": "add",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_ice00001",
+						"kind": "add",
+						"shotOutG": null,
+						"target": {
+							"g": 30.0,
+							"mode": "add",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 30.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 20.0,
+										"mode": "add",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_instr001",
+						"kind": "instruction",
+						"shotOutG": null,
+						"target": {
+							"g": 20.0,
+							"mode": "add",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 20.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					}
+				]
+			},
+			"input": {
+				"cup": {
+					"doseFrom": "typed",
+					"doseG": 12
+				},
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "ratio",
+							"value": 16.6667
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a1",
+					"lastUsedAt": null,
+					"name": "Ratio V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 40,
+							"group": "hand",
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 45,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 150,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0002",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "ice",
+							"durationS": null,
+							"group": "hand",
+							"id": "s_ice00001",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 30,
+								"mode": "add",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_instr001",
+							"kind": "instruction",
+							"label": "Add sugar",
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 20,
+								"mode": "add",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "ratio mode, a typed dose"
+		},
+		{
+			"expected": {
+				"brew": {
+					"doseFrom": "recipe",
+					"doseG": 15.0,
+					"factor": 1.0,
+					"method": "pourover",
+					"ratio": 16.6667,
+					"tempC": 94.0,
+					"waterG": 250.0
+				},
+				"steps": [
+					{
+						"durationS": 40,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 40
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 45.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_bloom001",
+						"kind": "bloom",
+						"shotOutG": null,
+						"target": {
+							"g": 45.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 45.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 150.0,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_pour0001",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 150.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 150.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_pour0002",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 250.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": true,
+							"storedG": 250.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 30.0,
+										"mode": "add",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_ice00001",
+						"kind": "add",
+						"shotOutG": null,
+						"target": {
+							"g": 30.0,
+							"mode": "add",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 30.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 20.0,
+										"mode": "add",
+										"on": "cupScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_instr001",
+						"kind": "instruction",
+						"shotOutG": null,
+						"target": {
+							"g": 20.0,
+							"mode": "add",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 20.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					}
+				]
+			},
+			"input": {
+				"cup": {},
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "ratio",
+							"value": 16.6667
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a1",
+					"lastUsedAt": null,
+					"name": "Ratio V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 40,
+							"group": "hand",
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 45,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 150,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0002",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "ice",
+							"durationS": null,
+							"group": "hand",
+							"id": "s_ice00001",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 30,
+								"mode": "add",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_instr001",
+							"kind": "instruction",
+							"label": "Add sugar",
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 20,
+								"mode": "add",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "ratio mode, the recipe's dose"
+		},
+		{
+			"expected": {
+				"brew": null,
+				"steps": [
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": null,
+									"session": "shot"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_shot0001",
+						"kind": "shot",
+						"shotOutG": 36.0,
+						"target": null,
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": null,
+									"session": "water"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_water001",
+						"kind": "water",
+						"shotOutG": null,
+						"target": null,
+						"waterG": 108.0
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": 5,
+									"session": "steam"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_steam001",
+						"kind": "steam",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					}
+				]
+			},
+			"input": {
+				"cup": {},
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a2",
+					"lastUsedAt": null,
+					"name": "Americano",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"doseG": 18,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "ratio",
+								"value": 2
+							}
+						},
+						{
+							"amount": {
+								"mode": "timesShot",
+								"value": 3
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": null,
+							"vesselId": null
+						},
+						{
+							"finishC": null,
+							"group": "machine",
+							"id": "s_steam001",
+							"kind": "steam",
+							"label": null,
+							"milk": null,
+							"milkG": 80,
+							"prep": null,
+							"requires": [],
+							"steamS": null,
+							"steamTempC": null,
+							"texture": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "× the shot follows its ratio target"
+		},
+		{
+			"expected": {
+				"brew": null,
+				"steps": [
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": null,
+									"session": "shot"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_shot0001",
+						"kind": "shot",
+						"shotOutG": 38.4,
+						"target": null,
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": null,
+									"session": "water"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_water001",
+						"kind": "water",
+						"shotOutG": null,
+						"target": null,
+						"waterG": 115.0
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": 5,
+									"session": "steam"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_steam001",
+						"kind": "steam",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					}
+				]
+			},
+			"input": {
+				"cup": {
+					"poured": {
+						"s_shot0001": 38.4
+					}
+				},
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a2",
+					"lastUsedAt": null,
+					"name": "Americano",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"doseG": 18,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "ratio",
+								"value": 2
+							}
+						},
+						{
+							"amount": {
+								"mode": "timesShot",
+								"value": 3
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": null,
+							"vesselId": null
+						},
+						{
+							"finishC": null,
+							"group": "machine",
+							"id": "s_steam001",
+							"kind": "steam",
+							"label": null,
+							"milk": null,
+							"milkG": 80,
+							"prep": null,
+							"requires": [],
+							"steamS": null,
+							"steamTempC": null,
+							"texture": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "× the shot follows the shot as poured"
+		},
+		{
+			"expected": {
+				"brew": null,
+				"steps": [
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": null,
+									"session": "water"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_water001",
+						"kind": "water",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": null,
+									"session": "shot"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_shot0001",
+						"kind": "shot",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					}
+				]
+			},
+			"input": {
+				"cup": {},
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a3",
+					"lastUsedAt": null,
+					"name": "Long black",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"amount": {
+								"mode": "timesShot",
+								"value": 3
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": null,
+							"vesselId": null
+						},
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "× the shot with no shot before it has no grams"
+		},
+		{
+			"expected": {
+				"brew": null,
+				"steps": [
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 3.0,
+										"mode": "add",
+										"on": "doseScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_tea00001",
+						"kind": "add",
+						"shotOutG": null,
+						"target": {
+							"g": 3.0,
+							"mode": "add",
+							"on": "doseScale",
+							"scaled": false,
+							"storedG": 3.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": null,
+									"session": "water"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_water001",
+						"kind": "water",
+						"shotOutG": null,
+						"target": null,
+						"waterG": 250.0
+					}
+				]
+			},
+			"input": {
+				"cup": {
+					"scales": [
+						"cupScale"
+					]
+				},
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a4",
+					"lastUsedAt": null,
+					"name": "Tea",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "tea",
+							"durationS": null,
+							"group": "hand",
+							"id": "s_tea00001",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 3,
+								"mode": "add",
+								"on": "doseScale"
+							},
+							"vesselId": null
+						},
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 250
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": 85,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "a dose-scale target with no dose scale is weighed on the cup scale"
+		},
+		{
+			"expected": {
+				"brew": null,
+				"steps": [
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"weight": {
+										"g": 3.0,
+										"mode": "add",
+										"on": "doseScale"
+									}
+								},
+								"type": "weight"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_tea00001",
+						"kind": "add",
+						"shotOutG": null,
+						"target": {
+							"g": 3.0,
+							"mode": "add",
+							"on": "doseScale",
+							"scaled": false,
+							"storedG": 3.0,
+							"weighedOn": null
+						},
+						"waterG": null
+					},
+					{
+						"durationS": null,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"minS": null,
+									"session": "water"
+								},
+								"type": "machineSession"
+							},
+							"stopPouring": null
+						},
+						"group": "machine",
+						"id": "s_water001",
+						"kind": "water",
+						"shotOutG": null,
+						"target": null,
+						"waterG": 250.0
+					}
+				]
+			},
+			"input": {
+				"cup": {
+					"scales": []
+				},
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000a4",
+					"lastUsedAt": null,
+					"name": "Tea",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "tea",
+							"durationS": null,
+							"group": "hand",
+							"id": "s_tea00001",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 3,
+								"mode": "add",
+								"on": "doseScale"
+							},
+							"vesselId": null
+						},
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 250
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": 85,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "with no scale at all it waits for a tap"
+		},
+		{
+			"expected": {
+				"brew": {
+					"doseFrom": "recipe",
+					"doseG": 15.0,
+					"factor": 1.0,
+					"method": "pourover",
+					"ratio": null,
+					"tempC": 100.0,
+					"waterG": 250.0
+				},
+				"steps": [
+					{
+						"durationS": 45,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 45
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 50.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_47vw80gf",
+						"kind": "bloom",
+						"shotOutG": null,
+						"target": {
+							"g": 50.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 50.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": 15,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 15
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 100.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_kgb1lhvb",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 100.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 100.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": 10,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 10
+								},
+								"type": "timer"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_w0khjka0",
+						"kind": "wait",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					},
+					{
+						"durationS": 10,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 10
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 150.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_up55n2jx",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 150.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 150.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": 10,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 10
+								},
+								"type": "timer"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_u2it61ub",
+						"kind": "wait",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					},
+					{
+						"durationS": 10,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 10
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 200.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_c5rdj0qy",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 200.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 200.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": 10,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 10
+								},
+								"type": "timer"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_2hea1cak",
+						"kind": "wait",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					},
+					{
+						"durationS": 10,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 10
+								},
+								"type": "timer"
+							},
+							"stopPouring": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						},
+						"group": "hand",
+						"id": "s_pkogignk",
+						"kind": "pour",
+						"shotOutG": null,
+						"target": {
+							"g": 250.0,
+							"mode": "total",
+							"on": "cupScale",
+							"scaled": false,
+							"storedG": 250.0,
+							"weighedOn": "cupScale"
+						},
+						"waterG": null
+					},
+					{
+						"durationS": 5,
+						"end": {
+							"expectedS": null,
+							"holdsForTap": false,
+							"rule": {
+								"content": {
+									"s": 5
+								},
+								"type": "timer"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_ggqi2ptm",
+						"kind": "stir",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					},
+					{
+						"durationS": 55,
+						"end": {
+							"expectedS": 55,
+							"holdsForTap": true,
+							"rule": {
+								"type": "tap"
+							},
+							"stopPouring": null
+						},
+						"group": "hand",
+						"id": "s_wfldyrqg",
+						"kind": "drawdown",
+						"shotOutG": null,
+						"target": null,
+						"waterG": null
+					}
+				]
+			},
+			"input": {
+				"cup": {},
+				"doc": {
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 100.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						}
+					},
+					"createdAt": 0,
+					"credit": "James Hoffmann — A Better 1 Cup V60 Technique (2022)",
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "builtin:hoffmann-1-cup-v60",
+					"lastUsedAt": null,
+					"name": "1 Cup V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": "https://www.youtube.com/watch?v=1oB1oDrDkHM",
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "water",
+							"durationS": 45,
+							"group": "hand",
+							"id": "s_47vw80gf",
+							"kind": "bloom",
+							"label": "Swirl gently at 0:10",
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 50.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "water",
+							"durationS": 15,
+							"group": "hand",
+							"id": "s_kgb1lhvb",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 100.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 10,
+							"group": "hand",
+							"id": "s_w0khjka0",
+							"kind": "wait",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "water",
+							"durationS": 10,
+							"group": "hand",
+							"id": "s_up55n2jx",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 150.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 10,
+							"group": "hand",
+							"id": "s_u2it61ub",
+							"kind": "wait",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "water",
+							"durationS": 10,
+							"group": "hand",
+							"id": "s_c5rdj0qy",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 200.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 10,
+							"group": "hand",
+							"id": "s_2hea1cak",
+							"kind": "wait",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "water",
+							"durationS": 10,
+							"group": "hand",
+							"id": "s_pkogignk",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 5,
+							"group": "hand",
+							"id": "s_ggqi2ptm",
+							"kind": "stir",
+							"label": "Gentle swirl",
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "manual",
+							"body": null,
+							"contents": null,
+							"durationS": 55,
+							"group": "hand",
+							"id": "s_wfldyrqg",
+							"kind": "drawdown",
+							"label": "Finishes around 3:00",
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 0,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "a built-in, as stored"
+		}
+	],
+	"fn": "resolve_steps"
+}

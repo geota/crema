@@ -135,7 +135,12 @@ pub mod pull_run;
 pub mod quick_save;
 pub mod recipe;
 pub mod recipe_call;
+pub mod recipe_edit;
+pub mod recipe_rules;
 pub mod recipe_store;
+pub mod recipe_templates;
+pub mod recipe_validate;
+pub mod recipe_view;
 pub mod replay;
 pub mod retention_fit;
 pub mod run_record;
@@ -287,9 +292,10 @@ pub use brew::{
 };
 pub use brew_builtin::{
     BUILTIN_BREW_RECIPE_COUNT, BUILTIN_RECIPE_ID_PREFIX, RecipeLibrary, RecipeLibraryMigration,
-    builtin_brew_recipe, builtin_brew_recipes, builtin_brew_recipes_json,
-    default_builtin_recipe_id, duplicate_recipe, duplicate_recipe_json, is_builtin_recipe,
-    is_legacy_default_recipe, migrate_recipe_library, migrate_recipe_library_json,
+    builtin_brew_recipe, builtin_brew_recipes, builtin_brew_recipes_json, builtin_recipe_docs,
+    builtin_recipes_json, default_builtin_recipe_id, duplicate_recipe, duplicate_recipe_json,
+    is_builtin_recipe, is_legacy_default_recipe, migrate_recipe_library,
+    migrate_recipe_library_json,
 };
 pub use brew_custom::{
     BrewMethodStyle, CUSTOM_METHOD_ID_PREFIX, CUSTOM_METHOD_LABEL_MAX_CHARS, CustomBrewMethod,
@@ -523,10 +529,35 @@ pub use recipe::{
     step_kind_table,
 };
 pub use recipe_call::{RECIPE_CALL_FNS, recipe_call, recipe_call_fns};
+pub use recipe_edit::{
+    BrewChange, EditRefusal, RecipeEditOp, RecipeEditResult, ShotProfile, StepField, UsualCoffee,
+    recipe_dirty, recipe_dirty_json, recipe_edit, recipe_edit_json, recipe_editor_view_json,
+};
+pub use recipe_rules::{
+    CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,
+    RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe, ResolvedStep, ResolvedTarget,
+    STEAM_STEP_MIN_S, StepEnd, WeightRule, resolve_steps, resolve_steps_json, step_end,
+    step_end_json,
+};
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,
     StoreLoadOutput, legacy_brew_recipe, migrate_recipe, migrate_step, recipe_store_load,
     recipe_store_load_json,
+};
+pub use recipe_templates::{
+    RecipeTemplateInfo, TemplateCtx, recipe_from_template, recipe_from_template_json,
+    recipe_templates, recipe_templates_json,
+};
+pub use recipe_validate::{
+    IssueCode, IssueTier, RecipeDeviceFacts, RecipeFacts, RecipeIssue, RecipeLibraryFacts,
+    SuggestedName, suggested_name, validate_recipe, validate_recipe_json,
+};
+pub use recipe_view::{
+    AddStepView, ChainLink, ClockCounts, DetailsView, HandBrewView, RecipeEditorView, RecipePage,
+    RecipeRunView, RunClock, RunHolds, RunPhase, STEAM_STEPS_OFFERED, StepActions, StepClock,
+    StepDetail, StepStatus, StepView, UsuallyView, ViewUnits, WaterMode, recipe_armed_view,
+    recipe_armed_view_json, recipe_chain, recipe_doc_summary, recipe_doc_summary_json,
+    recipe_editor_view, recipe_needs, recipe_page, step_views,
 };
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
 pub use run_record::{
