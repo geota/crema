@@ -1,0 +1,37 @@
+# Cancel a PR's CI when it closes. Auto-merge lands a PR once the required
+# checks pass, and its other jobs (android, model, the history browser) then
+# kept running on runners the queued PRs were waiting for. A merged PR's
+# commits get the main push run anyway, which runs every job.
+name: cancel closed PR
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main, integration/machine-control]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: cancel the closed PR's runs
+    runs-on: ubuntu-26.04
+    # A fork's PR gets a read-only token, which can't cancel.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: write # cancel runs
+    steps:
+      - name: Cancel queued and in-progress pull_request runs of this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          for status in queued in_progress waiting pending; do
+            gh run list -R "$REPO" --branch "$HEAD_REF" --event pull_request --status "$status" \
+              --json databaseId,workflowName -q '.[] | "\(.databaseId) \(.workflowName)"'
+          done | while read -r id name; do
+            [ "$name" = "cancel closed PR" ] && continue
+            echo "cancel $id ($name)"
+            gh run cancel -R "$REPO" "$id" || true
+          done
