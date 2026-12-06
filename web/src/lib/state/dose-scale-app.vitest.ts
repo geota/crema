@@ -207,4 +207,32 @@ describe('CremaApp role sheet, Fill and Swap roles (#666 part 2)', () => {
 		expect(readLastDevices().scale?.id).toBe('dose-id');
 		expect(readLastDevices()['dose-scale']?.id).toBe('cup-id');
 	});
+
+	it('a Disconnect during the release wait cancels the swap reconnect', async () => {
+		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		const { app } = await makeApp({ swapScaleRoles: () => true });
+		const { ScaleManager } = await import('#lib/ble/index.js');
+		vi.spyOn(ScaleManager.prototype, 'bluetoothDevice').mockImplementation(function (this: {
+			role: string;
+		}) {
+			return { id: `${this.role}-id`, gatt: { connected: false } } as unknown as BluetoothDevice;
+		});
+		const pending: (() => void)[] = [];
+		vi.spyOn(ScaleManager.prototype, 'disconnect').mockImplementation(
+			() => new Promise<void>((resolve) => pending.push(resolve))
+		);
+		const known = vi.spyOn(ScaleManager.prototype, 'connectKnown').mockResolvedValue();
+		const swap = app.swapScaleRoles();
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		// The user taps Disconnect on the dose scale while the links let go.
+		const tap = app.disconnectDoseScale();
+		pending.forEach((resolve) => resolve());
+		await vi.waitFor(() => expect(pending).toHaveLength(3));
+		pending[2]();
+		await Promise.all([swap, tap]);
+		expect(known).not.toHaveBeenCalled();
+		// The roles stay swapped, as the core's slots are.
+		expect(readLastDevices().scale?.id).toBe('dose-id');
+	});
 });

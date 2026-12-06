@@ -566,6 +566,13 @@ export class CremaApp {
 	/** The dose scale's keep-alive clock (its own cadence), or `null`. */
 	#doseScaleHeartbeatId: ReturnType<typeof setInterval> | null = null;
 
+	/**
+	 * Bumped by each Swap roles and by each user Connect / Disconnect of
+	 * either scale: a swap whose number moved while it waited for the links
+	 * to let go doesn't reconnect (the user took over; #882's review).
+	 */
+	#swapGen = 0;
+
 	/** The DE1 connect sweep + USB-charger minute check (`connect-sweep.ts`). */
 	private readonly sweep: ConnectSweepRunner;
 
@@ -2094,6 +2101,7 @@ export class CremaApp {
 
 	/** Connect a Bookoo scale — call from a button handler. */
 	async connectScale(): Promise<void> {
+		this.#swapGen++;
 		if (refuseConnect()) return;
 		// Held while a firmware flash runs; the last scale reconnects after it.
 		if (this.#scaleFlashPause.holdConnect()) return;
@@ -2107,6 +2115,7 @@ export class CremaApp {
 	 * no reconnect this session; the next launch reconnects it (X11).
 	 */
 	async disconnectScale(): Promise<void> {
+		this.#swapGen++;
 		this.#launch.cancel('scale');
 		this.#userTookOver.scale = true;
 		// Tear down the scale-heartbeat clock before the GATT teardown,
@@ -2125,6 +2134,7 @@ export class CremaApp {
 	 * refused ("Already your cup scale").
 	 */
 	async connectDoseScale(): Promise<void> {
+		this.#swapGen++;
 		if (refuseConnect()) return;
 		if (this.#doseScaleFlashPause.holdConnect()) return;
 		this.#launch.cancel('dose-scale');
@@ -2138,6 +2148,7 @@ export class CremaApp {
 	 * reconnects it (X11, as the cup scale).
 	 */
 	async disconnectDoseScale(): Promise<void> {
+		this.#swapGen++;
 		this.#launch.cancel('dose-scale');
 		this.#userTookOver['dose-scale'] = true;
 		this.#clearDoseScaleHeartbeat();
@@ -2178,26 +2189,31 @@ export class CremaApp {
 	 * Swap the cup and dose scales' roles (#666): the core refuses it while a
 	 * shot runs or starts. Both links drop and both GATT links let go first
 	 * (#879's review: else one role's connect raced the other's teardown);
-	 * then the remembered devices trade places and both connect in their new
-	 * roles.
+	 * then both connect in their new roles. The remembered devices trade
+	 * places at once, as the core's slots did. A user Connect or Disconnect
+	 * of either scale during the wait cancels the reconnect.
 	 */
 	async swapScaleRoles(): Promise<void> {
 		if (!this.core.swapScaleRoles()) {
 			toast.info('Finish the shot first');
 			return;
 		}
+		const gen = ++this.#swapGen;
 		const cupLive = this.scale.bluetoothDevice();
 		const doseLive = this.doseScale.bluetoothDevice();
 		this.#launch.cancel('scale');
 		this.#launch.cancel('dose-scale');
 		this.clearScaleHeartbeat();
 		this.#clearDoseScaleHeartbeat();
+		swapRememberedScales();
+		this.#patchDoseScale({ remembered: readLastDevices()['dose-scale'] !== null });
 		await Promise.all([this.scale.disconnect(), this.doseScale.disconnect()]);
 		this.#clearScaleReadout();
 		await Promise.all([released(cupLive), released(doseLive)]);
-		swapRememberedScales();
-		const remembered = readLastDevices();
-		this.#patchDoseScale({ remembered: remembered['dose-scale'] !== null });
+		if (gen !== this.#swapGen) {
+			this.state.log('Scales: roles swapped — reconnect cancelled');
+			return;
+		}
 		// The swap is the user's: the in-session holds go, so both may connect.
 		this.#userTookOver.scale = false;
 		this.#userTookOver['dose-scale'] = false;
