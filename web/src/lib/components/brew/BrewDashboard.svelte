@@ -100,6 +100,10 @@
 		type ProfileFingerprintOverrides
 	} from '#lib/profiles/index.js';
 	import { formatRatio } from '#lib/utils/ratio.js';
+	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
+	import { WeightChipShows } from '#lib/core/crema-core.js';
+	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
+	import { hasRememberedDevice } from '#lib/ble/launch-reconnect.js';
 	import {
 		getBeanStore,
 		roasterMarkTone,
@@ -918,6 +922,7 @@
 	// ── Header meta ──────────────────────────────────────────────────────
 	/** Live yield-to-dose ratio for the header / target cards (`1:N`, one decimal). */
 	const ratio = $derived(formatRatio(p.dose, p.yield));
+
 	/**
 	 * The header profile name. Prefers the DE1's *real* active profile —
 	 * the name Crema most recently uploaded successfully
@@ -2203,6 +2208,68 @@
 	/** Tapping the weight card tares — only while a scale is connected and
 	 *  no shot is pulling (a mid-shot tare would corrupt stop-at-weight). */
 	const tareOnTap = $derived(scaleConnected && !running);
+	// ── The dose scale on Brew (#666) ─────────────────────────────────────
+	const doseScale = $derived(ui.doseScale ?? NO_DOSE_SCALE);
+	const doseName = $derived(doseScale.name ?? 'Dose scale');
+	/** A 1 s clock, so the weight tile's 30 s after-shot edge lands without a reading. */
+	let chipNow = $state(0);
+	$effect(() => {
+		const t = setInterval(() => (chipNow = performance.now()), 1000);
+		return () => clearInterval(t);
+	});
+	/** Which scale the one weight tile follows (the core's `weight_chip`, display only). */
+	const chipShows = $derived.by(() => {
+		void ui;
+		void chipNow;
+		return app?.weightChip(manual) ?? WeightChipShows.Scale;
+	});
+	const chip = $derived(
+		weightChipDisplay(chipShows, { follow: doseScale.follow, doseName, ratio })
+	);
+	/** The weight tile's value: the dose scale's when it follows the dose, else today's. */
+	const chipWeightM = $derived(
+		chip.scale === 'dose' ? convertWeight(chip.doseG, prefs.weightUnit) : weightM
+	);
+	/**
+	 * "Use ‹name› as cup scale": the cup scale is remembered but down, the dose
+	 * scale is up, and no shot runs.
+	 */
+	const cupGone = $derived(
+		!scaleConnected &&
+			doseScale.state === 'ready' &&
+			!running &&
+			(void ui.scaleState, hasRememberedDevice('scale'))
+	);
+	/** The Dose stepper's dose-scale extras (badge, line, live weight, action). */
+	const doseInfo = $derived(
+		doseStepperView({
+			follow: doseScale.follow,
+			doseName,
+			unit: prefs.weightUnit,
+			ratio,
+			cupGone
+		})
+	);
+	function onDoseAction(kind: DoseAction): void {
+		if (!app) return;
+		if (kind === 'pause' || kind === 'resume') void app.setDoseFollowPaused(kind === 'pause');
+		else if (kind === 'offer') void app.useCupWeightAsDose();
+		else void app.swapScaleRoles();
+	}
+	/** Tapping the weight tile tares the scale it shows. */
+	function tapChip(): void {
+		if (chip.scale === 'dose') {
+			if (!app || doseScale.state !== 'ready') return;
+			void app.tareDoseScale();
+			tarePulse = true;
+			clearTimeout(tarePulseTimer);
+			tarePulseTimer = setTimeout(() => (tarePulse = false), 600);
+			return;
+		}
+		tapTare();
+	}
+	/** The weight tile's tap tares the scale it shows: the dose scale's whenever it's up. */
+	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap);
 	/** Manual's weight tile tares before the brew (never mid-brew: the targets would shift). */
 	function tapTareManual(): void {
 		if (!app || !scaleConnected || !(run.idle || run.phase === 'armed')) return;
@@ -2552,6 +2619,13 @@
 						dose={convertWeight(p.dose, prefs.weightUnit)}
 						yieldOut={yieldTarget}
 						{ratio}
+						doseFollow={doseInfo.line || doseInfo.badge || doseInfo.live != null
+							? {
+									live: doseInfo.live != null ? convertWeight(doseInfo.live, prefs.weightUnit) : null,
+									badge: doseInfo.badge,
+									line: doseInfo.line
+								}
+							: null}
 						segments={activeProfile?.segments}
 						preinf={activePreinfusionDial?.seconds}
 						temp={brewTempTarget}
@@ -2587,8 +2661,12 @@
 							value: ui.waterLevel != null ? tankText.replace(' ', '') : UNKNOWN_VALUE,
 							ok: modeReady && ui.waterLevel != null && !refillSoon
 						}}
-						scale={{ value: scaleConnected ? tileMeasure(weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
-						onTare={tareOnTap ? tapTare : undefined}
+						scale={chip.scale === 'dose'
+							? { value: tileMeasure(chipWeightM), ok: doseScale.state === 'ready' }
+							: { value: scaleConnected ? tileMeasure(weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
+						scaleLabel={chip.phoneLabel}
+						scaleNote={chip.phoneNote}
+						onTare={chipTappable ? tapChip : undefined}
 						{tarePulse}
 					/>
 					{#if showStatusCard && brewStatus}<BrewStatusCard {...brewStatus} />{/if}
@@ -2614,6 +2692,8 @@
 				saveIncludesGrind={quickSave.includesGrind}
 				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
+				{doseInfo}
+				{onDoseAction}
 			onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
 		/>
 		<PhoneOverflowSheet
@@ -2797,18 +2877,23 @@
 						/>
 						<ChannelReadout
 							icon="scales"
-							label="WEIGHT"
-							value={weightM.value}
-							unit={weightM.unit}
+							label={chip.label.toUpperCase()}
+							value={chipWeightM.value}
+							unit={chipWeightM.unit}
 							color="var(--tel-weight)"
 							target={yieldTarget.value}
-							secondaryLabel="FLOW"
-							secondaryValue={weightFlowVal}
+							note={chip.note}
+							secondaryLabel={chip.scale === 'dose' ? undefined : 'FLOW'}
+							secondaryValue={chip.scale === 'dose' ? undefined : weightFlowVal}
 							secondaryUnit="g/s"
 							secondaryColor="var(--tel-weight-2)"
-							onclick={tareOnTap ? tapTare : undefined}
+							onclick={chipTappable ? tapChip : undefined}
 							flash={tarePulse}
-						/>
+						>
+							{#snippet labelExtra()}
+								{#if chip.weighed}<span class="dose-weighed-tag">weighed</span>{/if}
+							{/snippet}
+						</ChannelReadout>
 					</div>
 					{@render chartPanel()}
 				</div>
@@ -2902,6 +2987,8 @@
 				saveIncludesGrind={quickSave.includesGrind}
 				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
+				{doseInfo}
+				{onDoseAction}
 				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
 				onToggleSteamEco={toggleSteamEco}
 			/>
@@ -2937,6 +3024,17 @@
 <style>
 	/* The phone screen (Android `PhoneBrewScreen`): the strip on top, the foot
 	   pinned above the tab bar, and the cards scroll between them. */
+	/* The weight tile's "weighed" tag (#666): a dose the dose scale held steady. */
+	.dose-weighed-tag {
+		padding: 1px 6px;
+		border-radius: 999px;
+		background: rgba(var(--copper-rgb), 0.16);
+		color: var(--fg-accent);
+		font-size: 10px;
+		font-weight: 700;
+		letter-spacing: var(--track-allcaps);
+		text-transform: uppercase;
+	}
 	.pbrew {
 		flex: 1 1 auto;
 		display: flex;

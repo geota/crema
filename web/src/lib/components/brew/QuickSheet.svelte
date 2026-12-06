@@ -24,6 +24,7 @@
 	import FavoritesStrip from './FavoritesStrip.svelte';
 	import DoseGrindStepper from './DoseGrindStepper.svelte';
 	import type { GrindView } from '#lib/brew/grind-view.js';
+	import type { DoseAction, DoseStepperView } from '#lib/brew/dose-brew.js';
 	import YieldRatioStepper from './YieldRatioStepper.svelte';
 	import BrewTempStepper from './BrewTempStepper.svelte';
 	import SteamStepper from './SteamStepper.svelte';
@@ -57,6 +58,8 @@
 		saveIncludesGrind = false,
 		saveLabel = 'Save',
 		grindInfo = null,
+		doseInfo = null,
+		onDoseAction,
 		onSaveAsNew,
 		onToggleSteamEco
 	}: {
@@ -117,6 +120,9 @@
 		saveLabel?: string;
 		/** The active grinder's scale and the unsaved-grind marker (#488). */
 		grindInfo?: GrindView | null;
+		/** The dose scale's extras on the Dose stepper (#666). */
+		doseInfo?: DoseStepperView | null;
+		onDoseAction?: (kind: DoseAction) => void;
 		/** "Save as new…": set when Save would update a custom profile in place. */
 		onSaveAsNew?: () => void;
 		/**
@@ -231,7 +237,7 @@
 	/>
 
 	<div class="qsheet-g-grid is-six">
-		<DoseGrindStepper {params} grind={grindInfo} />
+		<DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} />
 		<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={onToggleYieldTarget} />
 		<BrewTempStepper {params} />
 		<SteamStepper {params} />

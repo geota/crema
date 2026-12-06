@@ -28,7 +28,8 @@ import type {
 	ScaleCapabilities,
 	ScaleUuids,
 	DoseFollowView,
-	TimedSample
+	TimedSample,
+	WeightChipView
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
@@ -554,6 +555,18 @@ export interface CremaCore {
 	swapScaleRoles(): boolean;
 	/** The shell's wall clock (Unix ms) at core time `nowMs`, for capture times. */
 	setWallClock(nowMs: number, wallMs: number): void;
+	/** Pause (or resume) the dose follow for this session. */
+	setDoseFollowPaused(paused: boolean): Promise<CoreOutput>;
+	/**
+	 * Take the cup scale's steady weight as this cup's dose (the one-scale
+	 * offer, `DoseFollowView.cupOfferG`); a no-op when the offer no longer holds.
+	 */
+	useCupWeightAsDose(nowMs: number, wallMs: number): Promise<CoreOutput>;
+	/**
+	 * Brew's one weight tile with two scales at `nowMs` (display only): which
+	 * scale it follows. Synchronous.
+	 */
+	weightChip(nowMs: number, recipeRun: boolean): WeightChipView;
 	/**
 	 * Identify and connect a grinder from its BLE `advertisedName` and the
 	 * discovered GATT `serviceUuids`. Resolves to its model id (the grinder
@@ -1509,6 +1522,15 @@ async function createCore(): Promise<CremaCore> {
 		},
 		swapScaleRoles() {
 			return bridge.swap_scale_roles();
+		},
+		async setDoseFollowPaused(paused) {
+			return parseOutput(bridge.set_dose_follow_paused(paused));
+		},
+		async useCupWeightAsDose(nowMs, wallMs) {
+			return parseOutput(bridge.use_cup_weight_as_dose(nowMs, wallMs));
+		},
+		weightChip(nowMs, recipeRun) {
+			return JSON.parse(bridge.weight_chip(nowMs, recipeRun, undefined)) as WeightChipView;
 		},
 		setWallClock(nowMs, wallMs) {
 			bridge.set_wall_clock(BigInt(Math.max(0, Math.round(nowMs))), BigInt(Math.max(0, Math.round(wallMs))));
