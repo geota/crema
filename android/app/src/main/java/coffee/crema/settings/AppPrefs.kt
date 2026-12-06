@@ -326,6 +326,14 @@ data class AppPrefs(
      *  scans to zero with the screen off, reaprime #107) while still telling
      *  the core codec which scale it is. Additive → nullable. */
     val scaleName: String? = null,
+    /** Remembered dose scale (#665): a second scale beside the grinder whose
+     *  steady weight fills Brew's dose. Its address and advertised name, the
+     *  cup scale's rule; never the cup scale's device. */
+    val doseScaleAddress: String? = null,
+    val doseScaleName: String? = null,
+    /** "Fill Brew's dose" on the Dose card (default on): off, the dose scale
+     *  only shows a weight. */
+    val doseScaleFillBrew: Boolean = true,
     /** Remembered grinder Bluetooth address and advertised name: the same
      *  per-device auto-connect rule as the scale's (grinder-ble decision 7:
      *  a grinder's identity is stored like a scale's and the DE1's). */
@@ -586,6 +594,9 @@ private data class PersistedPrefs(
     val de1Address: String? = null,
     val scaleAddress: String? = null,
     val scaleName: String? = null,
+    val doseScaleAddress: String? = null,
+    val doseScaleName: String? = null,
+    val doseScaleFillBrew: Boolean = true,
     val grinderAddress: String? = null,
     val grinderName: String? = null,
     val grinderLinkedAddress: String? = null,
@@ -624,6 +635,9 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     de1Address = de1Address,
     scaleAddress = scaleAddress,
     scaleName = scaleName,
+    doseScaleAddress = doseScaleAddress,
+    doseScaleName = doseScaleName,
+    doseScaleFillBrew = doseScaleFillBrew,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
     grinderLinkedAddress = grinderLinkedAddress,
@@ -660,6 +674,9 @@ private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSetting
     de1Address = de1Address,
     scaleAddress = scaleAddress,
     scaleName = scaleName,
+    doseScaleAddress = doseScaleAddress,
+    doseScaleName = doseScaleName,
+    doseScaleFillBrew = doseScaleFillBrew,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
     grinderLinkedAddress = grinderLinkedAddress,
@@ -781,6 +798,17 @@ data class ConfigSnapshot(
      *  shows it, never connects it. Absent when the hub has no grinder
      *  connected or linked, and from a hub before G3b. */
     val grinder: GrinderSnapshot? = null,
+    /** The hub core's dose follow (#667): what Brew's dose card shows, from
+     *  its dose scale. A remote shows it and never runs dose follow itself.
+     *  Null from a hub without one. Also sent on its own in a
+     *  `DoseFollowUpdate`. */
+    val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    /** The hub's dose scale (#667): its link and name; null = none. */
+    val doseScale: DoseScaleSnapshot? = null,
+    /** The hub's machine schedule (#678): a paired remote shows it read-only,
+     *  "Set on ‹hub›", and never arms one of its own. Absent from a hub before
+     *  #678, and then unknown on the remote, never "Off". */
+    val machineSchedule: coffee.crema.core.MachineSchedule? = null,
 )
 
 /**
@@ -825,6 +853,27 @@ data class GrinderSnapshot(
 data class GrinderUpdate(
     val rev: Long,
     val grinder: GrinderSnapshot? = null,
+)
+
+/** The hub's dose scale in a snapshot (#667): whether it is connected now,
+ *  and its model. */
+@Serializable
+data class DoseScaleSnapshot(
+    val connected: Boolean = false,
+    val name: String? = null,
+)
+
+/**
+ * The hub's dose follow on its own, in a `Frame.DoseFollow` (#667): a live
+ * dose weight without the rest of the snapshot. [rev] comes from the same
+ * counter as [ConfigSnapshot.rev], so a remote keeps whichever of the two
+ * carried the newer view.
+ */
+@Serializable
+data class DoseFollowUpdate(
+    val rev: Long,
+    val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    val doseScale: DoseScaleSnapshot? = null,
 )
 
 /** Decode `prefs.json`'s text: the nested shape, or a pre-unification FLAT

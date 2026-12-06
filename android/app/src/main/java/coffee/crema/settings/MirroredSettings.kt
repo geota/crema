@@ -40,6 +40,12 @@ data class MirroredSettings(
     val grinder: GrinderSnapshot? = null,
     /** The `rev` [grinder] came with (a snapshot's or an update's); reset on each Welcome. */
     val grinderRev: Long? = null,
+    /** The hub's dose follow and dose scale (#667): from a snapshot, or a
+     *  `DoseFollowUpdate` between snapshots. */
+    val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    val doseScale: DoseScaleSnapshot? = null,
+    /** The `rev` [doseFollow] came with; reset on each Welcome. */
+    val doseRev: Long? = null,
     /** The last pending edit's generation. */
     val generation: Long = 0L,
 ) {
@@ -54,6 +60,14 @@ data class MirroredSettings(
         unconfirmed = emptySet(),
         lastRev = cfg.rev,
     ).let { if (it.isGrinderStale(cfg.rev)) it else it.copy(grinder = cfg.grinder, grinderRev = cfg.rev) }
+        .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }
+
+    /** Apply a hub's dose follow sent on its own (#667), like [grinderApplied]. */
+    fun doseFollowApplied(update: DoseFollowUpdate): MirroredSettings =
+        if (isDoseStale(update.rev)) this else copy(doseFollow = update.doseFollow, doseScale = update.doseScale, doseRev = update.rev)
+
+    /** Whether a dose follow numbered [rev] is older than, or the same as, the one shown. */
+    fun isDoseStale(rev: Long): Boolean = doseRev != null && rev <= doseRev
 
     /** Apply a hub's grinder block sent on its own. Only the grinder changes:
      *  it isn't a snapshot, so pending and unconfirmed edits stay. Dropped
@@ -76,7 +90,7 @@ data class MirroredSettings(
 
     /** A new Welcome: the hub's `rev` counter may have started over. */
     fun welcomed(hubName: String): MirroredSettings =
-        copy(reconnecting = false, lastRev = null, grinderRev = null, hubName = hubName.ifBlank { this.hubName })
+        copy(reconnecting = false, lastRev = null, grinderRev = null, doseRev = null, hubName = hubName.ifBlank { this.hubName })
 
     /** Show [cmd] until the hub answers; returns the slice and the edit's generation. */
     fun withPending(cmd: MachineCommand.Config): Pair<MirroredSettings, Long> {
@@ -108,6 +122,8 @@ fun ConfigSnapshot.carries(setting: Setting): Boolean = when (setting) {
     Setting.QC_HOT_WATER_TIME -> qcHotWaterTimeS != null
     Setting.QC_HOT_WATER_TIME_NO_LIMIT -> qcHotWaterTimeNoLimit != null
     Setting.QC_HOT_WATER_RATIO -> qcHotWaterRatio != null
+    // Unknown from a hub before #678, never read as "Off".
+    Setting.MACHINE_SCHEDULE -> machineSchedule != null
     // For the rest a null value (no profile, no bean, no override) means "none".
     else -> setting.mirroredVia == MirrorSource.SNAPSHOT
 }

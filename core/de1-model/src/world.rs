@@ -81,6 +81,17 @@ pub enum Op {
     },
     /// A press at the group head.
     GroupHead(MachineState),
+    /// On a machine that starts flows only from its group head, the user
+    /// presses the button an app request lit, if one is still lit (#808).
+    PressLit,
+    /// How long the firmware keeps a button an app request lit: `None`,
+    /// until pressed; `Some(ms)`, it goes out after that (review-739: we
+    /// don't know which the firmware does, so the model draws both).
+    FirmwareLitFor(Option<u64>),
+    /// From now on the machine never answers the `GhcInfo` read (#811's
+    /// machine): after the next reset or reconnect the core's policy stays
+    /// `Unknown` whatever the machine is.
+    GhcReadSilent,
     /// The user starts a shot in the app.
     AppStart {
         /// The profile's yield, grams.
@@ -332,6 +343,13 @@ pub struct Coverage {
     pub lost_tares: u32,
     /// Tares.
     pub tares: u32,
+    /// App flow requests a group-head-only machine armed instead of starting
+    /// (#808).
+    pub group_head_arms: u32,
+    /// Presses of a button an app request lit (#808).
+    pub lit_presses: u32,
+    /// Of those, presses after the core's own wait gave up (60 s).
+    pub late_lit_presses: u32,
     /// `ScaleStale`.
     pub stale: u32,
     /// `ScaleLinkDead`.
@@ -384,6 +402,17 @@ pub struct World {
     /// The `GhcInfo` word the machine answers on each link's identity read,
     /// `None` for a read that never lands (#653's start policy).
     ghc_info: Option<u32>,
+    /// The machine stopped answering the `GhcInfo` read ([`Op::GhcReadSilent`]).
+    ghc_silent: bool,
+    /// The flow whose group-head button an app request lit, and when, on a
+    /// machine that starts flows only from its group head (#808).
+    ghc_lit: Option<(MachineState, u64)>,
+    /// How long a lit button stays lit ([`Op::FirmwareLitFor`]).
+    ghc_lit_for_ms: Option<u64>,
+    /// The flow the user last asked the app for (a tap, or a start's
+    /// Espresso): I23 lets only that one out on a machine not known to take
+    /// the app's start.
+    user_flow: Option<MachineState>,
     /// The machine.
     pub de1: SimDe1,
     /// The cup.
@@ -640,7 +669,8 @@ pub struct World {
     /// The other library profile is the active one.
     profile_b: bool,
     /// A flow (or maintenance) request the core wrote, not yet answered by a
-    /// report of the machine leaving Idle or Sleep: when.
+    /// report of the machine leaving Idle or Sleep: when its hold lapses, set
+    /// at the write from the policy then (the core's `request_hold`).
     flow_request_at: Option<u64>,
     /// The weight target the open session keeps after the user activated
     /// another profile mid-session: the core holds the running shot's
@@ -779,6 +809,10 @@ impl World {
         let mut world = Self {
             core: CremaCore::new(),
             ghc_info,
+            ghc_silent: false,
+            ghc_lit: None,
+            ghc_lit_for_ms: None,
+            user_flow: None,
             de1: SimDe1::new(params),
             cup: SimCup::default(),
             headspace_ml,
@@ -958,7 +992,7 @@ impl World {
         // (`connect_identity_registers`).
         self.reconnect_identity();
         // The GHC word, as the shells read it with the identity.
-        if let Some(value) = self.ghc_info {
+        if let Some(value) = self.ghc_info.filter(|_| !self.ghc_silent) {
             let out = self
                 .core
                 .on_notification(Source::De1MmrRead, &ghc_read(value), self.now);
@@ -1789,7 +1823,25 @@ impl World {
                     self.step();
                 }
             }
+            Op::PressLit => {
+                let lit = self
+                    .ghc_lit
+                    .take()
+                    .filter(|&(_, at)| self.ghc_lit_for_ms.is_none_or(|ms| self.now < at + ms));
+                if let Some((state, at)) = lit
+                    && self.de1.state == MachineState::Idle
+                {
+                    self.coverage.lit_presses += 1;
+                    if self.now >= at + 60_000 {
+                        self.coverage.late_lit_presses += 1;
+                    }
+                    self.apply(&Op::GroupHead(state));
+                }
+            }
+            Op::FirmwareLitFor(ms) => self.ghc_lit_for_ms = ms,
+            Op::GhcReadSilent => self.ghc_silent = true,
             Op::GroupHead(state) => {
+                self.ghc_lit = None;
                 // A press that starts nothing leaves the pour's cup alone.
                 let idle = self.de1.state == MachineState::Idle;
                 self.de1.enter(state);
@@ -1803,6 +1855,7 @@ impl World {
                 self.ingest(out, Who::User);
             }
             Op::AppRequest(state) => {
+                self.user_flow = Some(state);
                 let out = self.core.request_machine_state(state);
                 self.ingest(out, Who::User);
             }
@@ -2157,6 +2210,7 @@ impl World {
         self.profile_target_g = Some(yield_g);
         self.apply_targets();
         let (profile, qc) = self.desired();
+        self.user_flow = Some(MachineState::Espresso);
         let result = self
             .core
             .start_shot(&profile, &qc, Duration::from_millis(self.now));
@@ -3402,6 +3456,35 @@ impl World {
                 self.link.lose_writes -= 1;
                 return;
             }
+            // A machine that starts flows only from its group head lights the
+            // requested flow's button and waits for the press (UL compliance,
+            // the firmware's): the app's request starts nothing (#808). Its
+            // go-idle bounce, a wake from Sleep, still lands.
+            let flow = [
+                MachineState::Espresso,
+                MachineState::Steam,
+                MachineState::HotWater,
+                MachineState::HotWaterRinse,
+            ]
+            .iter()
+            .any(|s| requested_state(*s) == byte);
+            if flow
+                && de1_domain::start_policy(self.ghc_info) == de1_domain::StartPolicy::GroupHeadOnly
+            {
+                self.coverage.group_head_arms += 1;
+                if self.de1.state == MachineState::Idle {
+                    self.ghc_lit = [
+                        MachineState::Espresso,
+                        MachineState::Steam,
+                        MachineState::HotWater,
+                        MachineState::HotWaterRinse,
+                    ]
+                    .into_iter()
+                    .find(|s| requested_state(*s) == byte)
+                    .map(|s| (s, self.now));
+                }
+                return;
+            }
             let was_cup = self.de1.state;
             self.de1.on_request(byte);
             if self.link.duplicate_writes > 0 {
@@ -3418,12 +3501,7 @@ impl World {
     /// the machine heard Idle or Sleep, and no flow request outstanding.
     fn check_flow_write(&mut self, raw: u32) {
         self.coverage.flow_writes += 1;
-        // The core's hold lapses 10 s after its clock, which may trail the
-        // world's: lapse a second sooner here.
-        if self
-            .flow_request_at
-            .is_some_and(|at| self.now >= at + 9_000)
-        {
+        if self.flow_request_at.is_some_and(|until| self.now >= until) {
             self.flow_request_at = None;
         }
         let quiet = matches!(self.heard, Some(MachineState::Idle | MachineState::Sleep));
@@ -3481,26 +3559,32 @@ impl World {
         for event in &out.events {
             self.watch_event(event);
         }
-        // #653: no flow start unless the core's policy lets the app start.
-        if !self.core.start_policy().app_may_start() {
+        // I23: on a machine not known to take the app's start, only the flow
+        // the user asked for goes out; nothing the core starts by itself.
+        let policy = self.core.start_policy();
+        if policy != de1_domain::StartPolicy::AppStart {
             for command in &out.commands {
                 if let Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data,
                 } = command
                     && let Some(&byte) = data.first()
-                    && [
+                    && let Some(flow) = [
                         MachineState::Espresso,
                         MachineState::Steam,
                         MachineState::HotWater,
                         MachineState::HotWaterRinse,
                     ]
-                    .iter()
-                    .any(|s| requested_state(*s) == byte)
+                    .into_iter()
+                    .find(|s| requested_state(*s) == byte)
+                    && self.user_flow != Some(flow)
                 {
                     self.violate(
                         Invariant::I23,
-                        format!("flow write {byte} under {:?}", self.core.start_policy()),
+                        format!(
+                            "{flow:?} written under {policy:?}; the user asked for {:?}",
+                            self.user_flow
+                        ),
                     );
                 }
             }
@@ -3516,7 +3600,18 @@ impl World {
                                     || *b == requested_state(MachineState::Sleep)
                             }) && !self.read_only =>
                         {
-                            self.flow_request_at = Some(self.now);
+                            // The core's hold lapses 10 s after its clock on
+                            // a machine known to take the app's start, else
+                            // after the whole 60 s group-head wait
+                            // (review-739); its clock may trail the world's:
+                            // lapse a second sooner here.
+                            let hold_ms =
+                                if self.core.start_policy() == de1_domain::StartPolicy::AppStart {
+                                    9_000
+                                } else {
+                                    59_000
+                                };
+                            self.flow_request_at = Some(self.now + hold_ms);
                             Some(Write {
                                 requested: data.first().copied(),
                                 settings: None,

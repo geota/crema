@@ -11,11 +11,21 @@
 #
 # The main jobs (`rust`, `web` and `android`) run in parallel for shorter
 # wall-clock time. The required checks (`rust`, `web`, `deny`) run on every
-# PR: the web shell depends on the Rust core (via wasm) and they share a cargo
-# cache. On a PR, the slow jobs that read only part of the tree (`model`,
-# `android`, `history-browser`) run only when their paths change: the
-# `changes` job decides. Skipped, they report as skipped; pushes to main and
-# the nightly run them regardless.
+# PR: the web shell depends on the Rust core (via wasm). `web (svelte)` passes
+# only when both halves of the web gate, `web (build)` and `web (unit)`, pass.
+# On a PR, the slow jobs that read only part of the tree (`model`, `android`,
+# `history-browser`) run only when their paths change: the `changes` job
+# decides. Skipped, they report as skipped; pushes to main and the nightly run
+# them regardless.
+#
+# Cargo caches (Swatinem/rust-cache): one key per set of builds, so jobs that
+# build different things never race to save one key and lose the rest
+# (`rust-core` host debug, `rust-web` wasm32, `rust-release-symbols` host
+# release, `history-wasm` wasm32 tests). Only pushes to main save them; PRs
+# restore main's and save nothing, since a PR's cache serves only that PR and
+# pushes main's out of the repository's 10 GB. The keys hash Cargo.lock and the
+# member manifests, not core/Cargo.toml's [profile.*] tables, so a profile
+# change there bumps `prefix-key` (an exact hit never saves again).
 
 name: ci
 
@@ -32,12 +42,14 @@ on:
     - cron: '0 7 * * 1'
     - cron: '30 3 * * *'
 
-# Cancel in-flight CI runs on the same PR when a new commit lands;
-# leave push-to-main runs alone so each merge gets a clean signal. The weekly
-# schedule gets its own group so it never queues behind (or bumps) a main push.
+# Cancel an in-flight run when a newer commit lands on the same PR, or on
+# main: several builders merge in quick succession, and the newest main run
+# checks every merge before it, so finishing the older ones only held
+# runners from the PRs queued behind them. The schedules get their own group
+# so they never queue behind (or bump) a main push.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 permissions:
   contents: read
@@ -51,6 +63,16 @@ jobs:
   #   - android: android/ and all of core/ (de1-ffi builds on nearly every
   #     crate, and the JVM tests replay the conformance vectors).
   #   - history-browser: web/ and de1-history-wasm's crates, as above.
+  #   - core: core/, and the shells' typeshare copies the rust job compares
+  #     (rust, deny, release-symbols-check).
+  #   - model-small: de1-history-model's and de1-relay-app-model's crates.
+  #   - web: what the wasm bundles, the web build and vitest read. The
+  #     repo-wide guards (confirm words, Android exports, the mirror ratchet,
+  #     the settings guard, changelog fragments) run in `web (svelte)` on
+  #     every PR instead, so an Android- or docs-only PR skips the web build.
+  #   - history-wasm: de1-history-wasm's crates and its build script.
+  # rust, deny and web are required checks: skipped by a filter, a required
+  # check counts as passing.
   # Every filter also matches this workflow and the local actions. A filtered
   # job runs when this job didn't succeed, so a broken filter runs everything
   # rather than nothing.
@@ -66,6 +88,10 @@ jobs:
       model: ${{ steps.filter.outputs.model }}
       android: ${{ steps.filter.outputs.android }}
       history-browser: ${{ steps.filter.outputs.history-browser }}
+      core: ${{ steps.filter.outputs.core }}
+      model-small: ${{ steps.filter.outputs.model-small }}
+      web: ${{ steps.filter.outputs.web }}
+      history-wasm: ${{ steps.filter.outputs.history-wasm }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,6 +137,33 @@ jobs:
             echo "  - 'core/Cargo.toml'"
             echo "  - 'core/Cargo.lock'"
             common
+            echo 'core:'
+            echo "  - 'core/**'"
+            echo "  - 'scripts/relay-release-symbols-check.sh'"
+            echo "  - 'web/src/lib/core/crema-core.ts'"
+            echo "  - 'android/app/src/main/java/coffee/crema/core/CremaCoreTypes.kt'"
+            common
+            echo 'model-small:'
+            { crates de1-history-model; crates de1-relay-app-model; } | sort -u
+            echo "  - 'core/Cargo.toml'"
+            common
+            echo 'web:'
+            echo "  - 'web/**'"
+            echo "  - '.nvmrc'"
+            echo "  - 'scripts/**'"
+            # Fixtures vitest reads from the Android tests.
+            echo "  - 'android/app/src/test/resources/**'"
+            { crates de1-wasm; crates de1-history-wasm; } | sort -u
+            echo "  - 'core/Cargo.toml'"
+            echo "  - 'core/Cargo.lock'"
+            common
+            echo 'history-wasm:'
+            echo "  - 'scripts/history-wasm-*'"
+            echo "  - 'web/package.json'"
+            crates de1-history-wasm
+            echo "  - 'core/Cargo.toml'"
+            echo "  - 'core/Cargo.lock'"
+            common
           )
           printf '%s\n' "$filters"
           {
@@ -131,7 +184,12 @@ jobs:
   rust:
     name: rust (core)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.core == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -151,6 +209,8 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: rust-core
+          prefix-key: v1-rust # bump with core/Cargo.toml's [profile.*]: the key hashes only lockfiles and member manifests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo fmt --check
         working-directory: core
@@ -216,7 +276,12 @@ jobs:
   deny:
     name: deny (supply chain)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.core == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -236,48 +301,55 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────
   # AC-54: the release artifacts carry no deterministic relay test
-  # constructors. Builds the release de1-ffi library (`-p de1-ffi --lib`),
-  # its Kotlin bindings and the production wasm bundle and checks each, with
-  # positive controls on test-seeds builds so the check can't pass vacuously.
+  # constructors. Builds the release de1-ffi library (`-p de1-ffi --lib`) and
+  # its Kotlin bindings and checks each, with a positive control on a
+  # test-seeds build so the check can't pass vacuously. The production wasm
+  # bundle's half runs in `web (unit)`, on the bundles that job builds anyway.
   # The release and nightly workflows also check the real APK.
   # ─────────────────────────────────────────────────────────────────────
   release-symbols-check:
     name: release-symbols-check (relay)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.core == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Rust toolchain (stable + wasm32)
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
-        with:
-          targets: wasm32-unknown-unknown
 
-      - name: Cache cargo + target (shared with rust job)
+      # Its own key: the release (fat LTO) and test-seeds de1-ffi builds.
+      - name: Cache cargo + target (release de1-ffi)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core -> target
-          shared-key: rust-core
-
-      - name: Install wasm-pack
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: wasm-pack@0.15.1
-          fallback: none # unknown version: fail, don't binstall
+          shared-key: rust-release-symbols
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
 
-      - name: Check release artifacts for test constructors
-        run: scripts/relay-release-symbols-check.sh ci
+      - name: Check the release de1-ffi library and bindings for test constructors
+        run: scripts/relay-release-symbols-check.sh ffi
 
   # ─────────────────────────────────────────────────────────────────────
   # Machine-control model test: its own crate and lockfile, outside the core
-  # workspace, because proptest fails `cargo deny`. 256 cases on PRs with a fixed
-  # seed, 10k nightly with a random one.
+  # workspace, because proptest fails `cargo deny`. Optimised test builds
+  # (core/de1-model/Cargo.toml). Three tiers:
+  #   - PRs (blocking): 256 cases at a fixed seed, and the fixed-count sweeps
+  #     (#788's 20,000 dose cases and the like) capped at 2,000 (SWEEP_CASES),
+  #     the first 2,000 of the full sweep.
+  #   - Pushes to main: 256 cases at the fixed seed, the full sweeps.
+  #   - Nightly: 10k cases at a random seed, the full sweeps.
+  # On main and nightly the job doesn't fail the run (continue-on-error); a
+  # failure files an issue instead.
   # ─────────────────────────────────────────────────────────────────────
   model:
     name: model (de1-model)
@@ -288,11 +360,14 @@ jobs:
       !cancelled()
       && (github.event_name != 'schedule' || github.event.schedule == '30 3 * * *')
       && (needs.changes.result != 'success' || needs.changes.outputs.model == 'true')
+    continue-on-error: ${{ github.event_name != 'pull_request' }}
     permissions:
       contents: read
       issues: write
     env:
       PROPTEST_CASES: ${{ github.event_name == 'schedule' && '10000' || '256' }}
+      # Empty: the full counts.
+      SWEEP_CASES: ${{ github.event_name == 'pull_request' && '2000' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -318,39 +393,51 @@ jobs:
       # PRs and pushes replay a fixed seed (plus the checked-in
       # *.proptest-regressions cases), so an unrelated PR can't fail on a new
       # random counterexample. The nightly schedule searches with a fresh
-      # random seed at 10k cases, and files an issue when it finds one.
+      # random seed at 10k cases. Off PRs SWEEP_CASES is empty: full sweeps.
       - name: cargo test
         working-directory: core/de1-model
         run: |
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
           cargo test --locked
 
-      - name: File an issue for a nightly counterexample
-        if: failure() && github.event_name == 'schedule'
+      - name: File an issue for a main or nightly failure
+        if: failure() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          KIND: ${{ github.event_name == 'schedule' && 'Nightly' || 'Main' }}
         run: |
-          title="Nightly property test failed: model (de1-model)"
+          title="$KIND property test failed: model (de1-model)"
           if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
             n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
             gh issue comment "$n" --body "Failed again: $RUN_URL"
           else
-            gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
+            gh issue create --label bug --title "$title" --body "The model test failed ($KIND run, full counts): $RUN_URL
 
-          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
+          Read the job log for the failing test, and for a property test the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
           fi
 
   # ─────────────────────────────────────────────────────────────────────
-  # The shot history's property tests (#310 C1): cursors, the search fold,
-  # derive_row on arbitrary JSON, and the stats combination. Their own crate and
-  # lockfile, as de1-model, because proptest fails `cargo deny`. 256 cases on
-  # PRs, 10k nightly.
+  # The two small model crates, one job (they took about a minute each):
+  #   - de1-history-model, the shot history's property tests (#310 C1):
+  #     cursors, the search fold, derive_row on arbitrary JSON, and the stats
+  #     combination;
+  #   - de1-relay-app-model, the relayed-command codec's (PLAN 65): every
+  #     sendable command round-trips, any control decodes, every double prints
+  #     and parses back.
+  # Their own crates and lockfiles, as de1-model, because proptest fails
+  # `cargo deny`. 256 cases on PRs, 10k nightly. Both crates run even when
+  # the first fails.
   # ─────────────────────────────────────────────────────────────────────
-  history-model:
-    name: model (de1-history-model)
+  model-small:
+    name: model (de1-history-model, de1-relay-app-model)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule' || github.event.schedule == '30 3 * * *'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && (github.event_name != 'schedule' || github.event.schedule == '30 3 * * *')
+      && (needs.changes.result != 'success' || needs.changes.outputs.model-small == 'true')
     permissions:
       contents: read
       issues: write
@@ -368,24 +455,29 @@ jobs:
       - name: Cache cargo + target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: core/de1-history-model -> target
-
-      - name: cargo fmt --check
-        working-directory: core/de1-history-model
-        run: cargo fmt -- --check
-
-      - name: cargo clippy (-D warnings)
-        working-directory: core/de1-history-model
-        run: cargo clippy --locked --all-targets -- -D warnings
+          workspaces: |
+            core/de1-history-model -> target
+            core/de1-relay-app-model -> target
 
       # PRs and pushes replay a fixed seed (plus the checked-in
       # *.proptest-regressions cases), so an unrelated PR can't fail on a new
       # random counterexample. The nightly schedule searches with a fresh
       # random seed at 10k cases, and files an issue when it finds one.
-      - name: cargo test
+      - name: de1-history-model (fmt, clippy, test)
         working-directory: core/de1-history-model
         run: |
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: de1-relay-app-model (fmt, clippy, test)
+        if: ${{ !cancelled() }}
+        working-directory: core/de1-relay-app-model
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
 
       - name: File an issue for a nightly counterexample
@@ -394,77 +486,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Nightly property test failed: model (de1-history-model)"
+          title="Nightly property test failed: model (de1-history-model, de1-relay-app-model)"
           if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
             n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
             gh issue comment "$n" --body "Failed again: $RUN_URL"
           else
             gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
 
-          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
-          fi
-
-  # ─────────────────────────────────────────────────────────────────────
-  # The relayed-command codec's property tests (PLAN 65): every sendable
-  # command round-trips, any control decodes, every double prints and parses
-  # back. Their own crate and lockfile, as de1-model, because proptest fails
-  # `cargo deny`. 256 cases on PRs, 10k nightly.
-  # ─────────────────────────────────────────────────────────────────────
-  relay-app-model:
-    name: model (de1-relay-app-model)
-    runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule' || github.event.schedule == '30 3 * * *'
-    permissions:
-      contents: read
-      issues: write
-    env:
-      PROPTEST_CASES: ${{ github.event_name == 'schedule' && '10000' || '256' }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain (rustfmt + clippy)
-        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache cargo + target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: core/de1-relay-app-model -> target
-
-      - name: cargo fmt --check
-        working-directory: core/de1-relay-app-model
-        run: cargo fmt -- --check
-
-      - name: cargo clippy (-D warnings)
-        working-directory: core/de1-relay-app-model
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      # PRs and pushes replay a fixed seed (plus the checked-in
-      # *.proptest-regressions cases), so an unrelated PR can't fail on a new
-      # random counterexample. The nightly schedule searches with a fresh
-      # random seed at 10k cases, and files an issue when it finds one.
-      - name: cargo test
-        working-directory: core/de1-relay-app-model
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
-          cargo test --locked
-
-      - name: File an issue for a nightly counterexample
-        if: failure() && github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          title="Nightly property test failed: model (de1-relay-app-model)"
-          if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
-            n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
-            gh issue comment "$n" --body "Failed again: $RUN_URL"
-          else
-            gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
-
-          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
+          Read the job log for the crate, the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
           fi
 
   # ─────────────────────────────────────────────────────────────────────
@@ -475,27 +504,23 @@ jobs:
   # inputs grow to full message sequences from the first second of a 60 s run.
   # ─────────────────────────────────────────────────────────────────────
   fuzz:
-    name: fuzz (de1-relay)
+    name: fuzz (${{ matrix.crate }})
     runs-on: ubuntu-26.04
     if: github.event_name == 'schedule' && github.event.schedule == '30 3 * * *'
+    # One job per cargo-fuzz project, its targets one after the other: one
+    # cargo-fuzz install and one build per project, not per target.
     strategy:
       fail-fast: false
       matrix:
-        target: [fuzz_hub_ws, fuzz_remote_ws, fuzz_transport_records, fuzz_client_hello]
-        crate: [de1-relay]
         include:
-          # The relayed-command codec (de1-relay-app): its own cargo-fuzz project.
-          - target: fuzz_decode_command
-            crate: de1-relay-app
-          - target: fuzz_number
-            crate: de1-relay-app
-          - target: fuzz_decode_frame
-            crate: de1-relay-app
-          # The Motto 80 grinder driver (de1-grinder): its own cargo-fuzz project.
-          - target: fuzz_motto_notifications
-            crate: de1-grinder
-          - target: fuzz_motto_round_trip
-            crate: de1-grinder
+          - crate: de1-relay
+            targets: fuzz_hub_ws fuzz_remote_ws fuzz_transport_records fuzz_client_hello
+          # The relayed-command codec: its own cargo-fuzz project.
+          - crate: de1-relay-app
+            targets: fuzz_decode_command fuzz_number fuzz_decode_frame
+          # The Motto 80 grinder driver: its own cargo-fuzz project.
+          - crate: de1-grinder
+            targets: fuzz_motto_notifications fuzz_motto_round_trip
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -509,20 +534,33 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install --locked cargo-fuzz@0.13.2
 
-      - name: cargo fuzz run ${{ matrix.target }} (60 s)
+      # Every target runs even when an earlier one crashes; the step fails if
+      # any did.
+      - name: cargo fuzz run each target (60 s each)
         working-directory: core/${{ matrix.crate }}/fuzz
+        env:
+          TARGETS: ${{ matrix.targets }}
         run: |
-          mkdir -p "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/artifacts"
-          # The target is explicit: cargo-fuzz defaults to the triple it was built
-          # for, and a musl build can't link ASan.
-          cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} "$RUNNER_TEMP/corpus" corpus/${{ matrix.target }} -- \
-            -max_total_time=60 -len_control=0 -max_len=4096 -artifact_prefix="$RUNNER_TEMP/artifacts/"
+          read -ra targets <<< "$TARGETS"
+          failed=()
+          for target in "${targets[@]}"; do
+            echo "::group::$target"
+            mkdir -p "$RUNNER_TEMP/corpus/$target" "$RUNNER_TEMP/artifacts/$target"
+            # The target is explicit: cargo-fuzz defaults to the triple it was built
+            # for, and a musl build can't link ASan.
+            if ! cargo fuzz run --target x86_64-unknown-linux-gnu "$target" "$RUNNER_TEMP/corpus/$target" "corpus/$target" -- \
+              -max_total_time=60 -len_control=0 -max_len=4096 -artifact_prefix="$RUNNER_TEMP/artifacts/$target/"; then
+              failed+=("$target")
+            fi
+            echo "::endgroup::"
+          done
+          if ((${#failed[@]})); then echo "::error::crashed: ${failed[*]}"; exit 1; fi
 
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-${{ matrix.target }}
+          name: fuzz-${{ matrix.crate }}
           path: ${{ runner.temp }}/artifacts
 
   # ─────────────────────────────────────────────────────────────────────
@@ -556,38 +594,43 @@ jobs:
             --bench history -- --ignored --nocapture --test-threads=1
 
   # ─────────────────────────────────────────────────────────────────────
-  # Web shell gates: install, build wasm bundle, svelte-check, build, and
-  # the built service worker in Playwright.
-  # Depends on the Rust core indirectly (`pnpm wasm` rebuilds de1-wasm).
+  # Web shell gates, in two jobs on two runners, so the unit tests run beside
+  # the build and the service-worker tests (each half builds the wasm it
+  # needs; `pnpm wasm` rebuilds de1-wasm from the Rust core):
+  #   - web (build): the greps and guards, svelte-check, the build, and the
+  #     built service worker in Playwright;
+  #   - web (unit): the test wasm bundles, the production wasm's half of
+  #     AC-54, vitest, and the relay wasm vectors.
+  # `web (svelte)`, the required check, passes only when both pass.
+  # Both use the `rust-web` cargo cache; `web (unit)` builds a superset of
+  # what `web (build)` does, so it alone saves it.
   # ─────────────────────────────────────────────────────────────────────
-  web:
-    name: web (svelte)
+  web-build:
+    name: web (build)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # #602 G5: typed confirm words only in each shell's confirm adapter
-      # (web and Android sources; a grep, so it runs first).
-      - name: Typed confirms only in the confirm adapters
-        run: scripts/check-confirm-gates.sh
-
-      # #613: no file content in an Android share intent (EXTRA_TEXT only in
-      # the text-share helper) and one Android zip writer (a grep).
-      - name: Android exports keep to the share helper and one zip writer
-        run: scripts/check-android-exports.sh
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain (stable + wasm32)
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Cache cargo + target (shared with rust job)
+      - name: Cache cargo + target (wasm32, saved by web (unit))
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core -> target
-          shared-key: rust-core
+          shared-key: rust-web
+          save-if: false
 
       # Prebuilt wasm-pack binary — saves ~3 min over `cargo install`.
       - name: Install wasm-pack
@@ -607,6 +650,166 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: pnpm install
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      # Build the wasm bundle first — `pnpm check` and `pnpm build` both
+      # depend on it (the Svelte shell imports from src/lib/wasm/).
+      - name: Build wasm bundle
+        working-directory: web
+        run: pnpm wasm
+
+      # The history Worker's wasm (#310 W1): `pnpm check` types it and
+      # `pnpm build` bundles it. scripts/history-wasm-build.sh finds the
+      # runner's clang for SQLite's C.
+      - name: Build the history wasm
+        working-directory: web
+        run: pnpm wasm:history
+
+      # `pnpm check` runs `svelte-kit sync` then svelte-check; fails on any error.
+      - name: Type-check + svelte-check
+        working-directory: web
+        run: pnpm check
+
+      - name: Build (adapter-static)
+        working-directory: web
+        run: pnpm build
+
+      # The service worker of the build above (#172), in Chromium and WebKit:
+      # the shell starts offline, every wasm file is precached, Google Fonts
+      # are runtime-cached, and a new deploy is offered, never auto-applied.
+      # web/tests/browser/pwa.spec.ts.
+      # Cached browsers and system packages (#766).
+      - name: Install Playwright's Chromium and WebKit
+        uses: ./.github/actions/playwright
+
+      - name: Service worker (Playwright)
+        working-directory: web
+        run: pnpm test:pwa
+
+  web-unit:
+    name: web (unit)
+    runs-on: ubuntu-26.04
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain (stable + wasm32)
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo + target (wasm32)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core -> target
+          shared-key: rust-web
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: wasm-pack@0.15.1
+          fallback: none # unknown version: fail, don't binstall
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: pnpm install
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      # vitest loads both production bundles (vitest.setup.ts, node-engine.ts).
+      - name: Build wasm bundle
+        working-directory: web
+        run: pnpm wasm
+
+      - name: Build the history wasm
+        working-directory: web
+        run: pnpm wasm:history
+
+      # The test wasm bundles (web/.wasm-test, outside src/; the app never
+      # loads them): de1-wasm's, with the relay's test seeds and the history
+      # dev oracle (#310 W2), whose reference rules every History index answer
+      # in the vitest suite is checked against; and the history store's Node
+      # bundle (#310 R1w), `memory-truth`, for the backup seam's SQLite tests.
+      - name: Build the test wasm bundle (relay seeds, history dev oracle)
+        working-directory: web
+        run: pnpm wasm:test
+
+      - name: Build the history wasm test bundle
+        working-directory: web
+        run: pnpm wasm:history:test
+
+      # AC-54, the wasm half (release-symbols-check has the de1-ffi half): the
+      # production bundle carries no relay test constructors, and the
+      # test-seeds bundle, as positive control, does.
+      - name: Check the production wasm bundle for test constructors
+        run: scripts/relay-release-symbols-check.sh wasm web/src/lib/wasm web/.wasm-test
+
+      # Unit tests (vitest). They import the wasm bundles built above.
+      - name: Unit tests (vitest)
+        working-directory: web
+        run: pnpm test
+
+      # AC-23: the relay wasm bridge reproduces core/de1-relay's seeded vectors
+      # byte for byte. Its deterministic constructors exist only in the separate
+      # test bundle built above (web/.wasm-test, outside src/); RELAY_WASM_TEST=1
+      # makes a missing bundle a failure instead of a skip.
+      - name: Relay wasm vectors (test-seeds bundle)
+        working-directory: web
+        run: RELAY_WASM_TEST=1 pnpm vitest run src/lib/relay
+
+  # The required check, on every PR: the repo-wide guards (greps and Node
+  # scripts over the web and Android sources and changelog.d/, seconds), and
+  # both halves of the web gate passed. `always()` so a failed or cancelled
+  # half fails it rather than skipping it (a skipped required check counts as
+  # passing). The halves may be skipped only when the path filter skipped
+  # them: an Android- or docs-only PR.
+  web:
+    name: web (svelte)
+    runs-on: ubuntu-26.04
+    needs: [changes, web-build, web-unit]
+    if: always() && github.event_name != 'schedule'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      # #602 G5: typed confirm words only in each shell's confirm adapter
+      # (web and Android sources; a grep).
+      - name: Typed confirms only in the confirm adapters
+        run: scripts/check-confirm-gates.sh
+
+      # #613: no file content in an Android share intent (EXTRA_TEXT only in
+      # the text-share helper) and one Android zip writer (a grep).
+      - name: Android exports keep to the share helper and one zip writer
+        run: scripts/check-android-exports.sh
 
       # #652: rules hand-copied between the shells may only go down ("mirrors
       # the web" comments, constants defined in both); move one into the core
@@ -631,83 +834,36 @@ jobs:
           node --test scripts/changelog.test.mjs
           node scripts/changelog.mjs check
 
-      - name: pnpm install
-        working-directory: web
-        run: pnpm install --frozen-lockfile
-
-      # Build the wasm bundle first — `pnpm check` and `pnpm build` both
-      # depend on it (the Svelte shell imports from src/lib/wasm/).
-      - name: Build wasm bundle
-        working-directory: web
-        run: pnpm wasm
-
-      # The history Worker's wasm (#310 W1): `pnpm check` types it and
-      # `pnpm build` bundles it. scripts/history-wasm-build.sh finds the
-      # runner's clang for SQLite's C.
-      - name: Build the history wasm
-        working-directory: web
-        run: pnpm wasm:history
-
-      # `pnpm check` runs `svelte-kit sync` then svelte-check; fails on any error.
-      - name: Type-check + svelte-check
-        working-directory: web
-        run: pnpm check
-
-      # The test wasm bundles (web/.wasm-test, outside src/; the app never
-      # loads them): de1-wasm's, with the relay's test seeds and the history
-      # dev oracle (#310 W2), whose reference rules every History index answer
-      # in the vitest suite is checked against; and the history store's Node
-      # bundle (#310 R1w), `memory-truth`, for the backup seam's SQLite tests.
-      - name: Build the test wasm bundle (relay seeds, history dev oracle)
-        working-directory: web
-        run: pnpm wasm:test
-
-      - name: Build the history wasm test bundle
-        working-directory: web
-        run: pnpm wasm:history:test
-
-      # Unit tests (vitest). They import the wasm bundles built above.
-      - name: Unit tests (vitest)
-        working-directory: web
-        run: pnpm test
-
-      - name: Build (adapter-static)
-        working-directory: web
-        run: pnpm build
-
-      # The service worker of the build above (#172), in Chromium and WebKit:
-      # the shell starts offline, every wasm file is precached, Google Fonts
-      # are runtime-cached, and a new deploy is offered, never auto-applied.
-      # web/tests/browser/pwa.spec.ts.
-      # Cached browsers and system packages (#766).
-      - name: Install Playwright's Chromium and WebKit
-        uses: ./.github/actions/playwright
-
-      - name: Service worker (Playwright)
-        working-directory: web
-        run: pnpm test:pwa
-
-      # AC-23: the relay wasm bridge reproduces core/de1-relay's seeded vectors
-      # byte for byte. Its deterministic constructors exist only in the separate
-      # test bundle built above (web/.wasm-test, outside src/); RELAY_WASM_TEST=1
-      # makes a missing bundle a failure instead of a skip.
-      - name: Relay wasm vectors (test-seeds bundle)
-        working-directory: web
-        run: RELAY_WASM_TEST=1 pnpm vitest run src/lib/relay
+      - name: web (build) and web (unit) passed
+        env:
+          BUILD: ${{ needs.web-build.result }}
+          UNIT: ${{ needs.web-unit.result }}
+          FILTERED: ${{ needs.changes.result == 'success' && needs.changes.outputs.web != 'true' }}
+        run: |
+          echo "web (build): $BUILD, web (unit): $UNIT, filtered out: $FILTERED"
+          if [ "$FILTERED" = true ] && [ "$BUILD" = skipped ] && [ "$UNIT" = skipped ]; then exit 0; fi
+          [ "$BUILD" = success ] && [ "$UNIT" = success ]
 
   # ─────────────────────────────────────────────────────────────────────
   # The SQLite history's wasm (#310 PLAN C4): de1-history's store suite on
   # wasm32 in Node, de1-history-wasm's surface in Node and its pools in
-  # headless Chrome (dedicated Worker, real OPFS), the production build and
-  # its size cap. sqlite-wasm-rs compiles SQLite's C, so the job needs a clang
-  # with a wasm32 backend: the runner image's, recorded in the step summary.
+  # headless Chrome (dedicated Worker, real OPFS). The production build and
+  # its size cap are `history wasm (build)`, below, so the browser tests wait
+  # for the build only. sqlite-wasm-rs compiles SQLite's C, so the job needs a
+  # clang with a wasm32 backend: the runner image's, recorded in the step
+  # summary.
   # The native half (the SQLite version, the no-deleting-calls check) runs in
   # the rust job's `cargo test --workspace`.
   # ─────────────────────────────────────────────────────────────────────
   history-wasm:
     name: history wasm (de1-history-wasm)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.history-wasm == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -723,6 +879,8 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: history-wasm
+          prefix-key: v1-rust # bump with core/Cargo.toml's [profile.*]: the key hashes only lockfiles and member manifests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The C build's compiler: the newest clang on the image that has an
       # llvm-ar beside it and compiles for wasm32.
@@ -759,10 +917,10 @@ jobs:
           : "${v:?no wasm-bindgen in Cargo.lock}"
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - name: Install wasm-bindgen-cli and wasm-pack
+      - name: Install wasm-bindgen-cli
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }},wasm-pack@0.15.1
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
           fallback: none # unknown version: fail, don't binstall
 
       - name: Install Node.js
@@ -793,10 +951,57 @@ jobs:
           export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
           cargo test -p de1-history-wasm --target wasm32-unknown-unknown
 
+  # ─────────────────────────────────────────────────────────────────────
+  # The history store's production wasm (PLAN C4), alone so the browser tests
+  # (history-browser, below) start as soon as it is built: the build, its size
+  # cap, and the artifact they load. scripts/history-wasm-build.sh finds the
+  # runner's clang. The `rust-web` cache holds this profile's dependencies
+  # (web (unit) builds it too and saves the cache).
+  # ─────────────────────────────────────────────────────────────────────
+  history-wasm-build:
+    name: history wasm (build)
+    runs-on: ubuntu-26.04
+    needs: changes
+    # For the browser tests and the size cap: when either filter matched.
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success'
+          || needs.changes.outputs.history-browser == 'true'
+          || needs.changes.outputs.history-wasm == 'true')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain (stable + wasm32)
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo + target (wasm32, saved by web (unit))
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core -> target
+          shared-key: rust-web
+          save-if: false
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: wasm-pack@0.15.1
+          fallback: none # unknown version: fail, don't binstall
+
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: web/package.json
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
 
       # The production build, and its size: under 1 MB gzip (PLAN C4).
       - name: pnpm wasm:history and its size
@@ -814,25 +1019,39 @@ jobs:
           retention-days: 3
 
   # ─────────────────────────────────────────────────────────────────────
-  # The SQLite history's web gate (#310 PLAN W0): the history-wasm job's build
+  # The SQLite history's web gate (#310 PLAN W0): the history-wasm-build job's build
   # in a dedicated Worker on real OPFS (sahpool), in Playwright's Chromium
   # (desktop Chrome) and WebKit (Safari): durability under 200 tab kills per
   # journal mode, ownership and handover, a frozen owner, failed starts and
   # their health states, connections and the SQLite floor (3.54), capacity,
   # the wasm's size, and B1's browser bench at 5,000, 20,000 and 100,000 rows,
   # whose tables go to the run's summary. web/tests/browser/README.md.
+  #
+  # Two runners in parallel: Chromium alone (its two 200-kill durability runs
+  # take over 8 minutes each), and WebKit, then the bench alone after it
+  # (W0_BENCH_AFTER, playwright.config.ts).
   # ─────────────────────────────────────────────────────────────────────
   history-browser:
-    name: history browser (W0, Playwright)
+    name: history browser (W0, ${{ matrix.shard }})
     runs-on: ubuntu-26.04
-    needs: [history-wasm, changes]
+    needs: [history-wasm-build, changes]
     if: >-
       !cancelled()
       && github.event_name != 'schedule'
-      && needs.history-wasm.result == 'success'
+      && needs.history-wasm-build.result == 'success'
       && (needs.changes.result != 'success' || needs.changes.outputs.history-browser == 'true')
     # 60 (#766): room for a cold Playwright install on a slow mirror.
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: chromium
+            projects: --project=chromium
+            bench_after: ''
+          - shard: webkit + bench
+            projects: --project=webkit --project=bench
+            bench_after: webkit
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -863,15 +1082,20 @@ jobs:
       - name: Install Playwright's Chromium and WebKit
         uses: ./.github/actions/playwright
 
-      - name: pnpm test:browser
+      - name: pnpm test:browser (${{ matrix.shard }})
         working-directory: web
-        run: pnpm test:browser
+        env:
+          PROJECTS: ${{ matrix.projects }}
+          W0_BENCH_AFTER: ${{ matrix.bench_after }}
+        run: |
+          read -ra projects <<< "$PROJECTS"
+          pnpm test:browser "${projects[@]}"
 
       - name: Upload the browser test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: history-browser-results
+          name: history-browser-results-${{ matrix.shard == 'chromium' && 'chromium' || 'webkit-bench' }}
           path: web/test-results/
           retention-days: 7
 
@@ -881,15 +1105,33 @@ jobs:
   # Rust target). Gradle itself builds what the tests need: the arm64 de1-ffi
   # library and its UniFFI bindings (cargoBuild, generateUniffiBindings) and
   # the host library the JVM tests load (cargoBuildHostCore).
+  #
+  # One job per distribution (#336), in parallel: they ran one after the other
+  # in a single job. Each compiles one variant, so the Kotlin compiler never
+  # holds both (compiling both at once ran it out of memory).
+  #   - PRs: `foss` runs the full suite and the F-Droid guard; `play` runs
+  #     the Drive tests (its sign-in differs), which also compiles the
+  #     play-only sources, then foss's lint in a second Gradle run (one
+  #     variant per compile). Lint ran beside the foss tests and slowed them:
+  #     its workers and the test JVMs shared the runner's 4 vCPU.
+  #   - Pushes to main add the debug APKs of both and `play`'s lint. A debug
+  #     APK adds dexing and packaging to what the tests already build (the
+  #     merged manifest and resources, the arm64 library and its bindings);
+  #     debug has no R8. nightly.yml builds the R8-shrunk play APK on every
+  #     push to main, and release.yml both release APKs.
   # ─────────────────────────────────────────────────────────────────────
   android:
-    name: android (app)
+    name: android (${{ matrix.flavor }})
     runs-on: ubuntu-26.04
     needs: changes
     if: >-
       !cancelled()
       && github.event_name != 'schedule'
       && (needs.changes.result != 'success' || needs.changes.outputs.android == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [foss, play]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -950,35 +1192,51 @@ jobs:
           key: robolectric-${{ hashFiles('android/app/build.gradle.kts') }}
           restore-keys: robolectric-
 
-      # Two distributions (#336): the full suite, lint and an APK on `foss`; on
-      # `play`, the Drive tests (its sign-in differs), lint and an APK. Two
-      # invocations: compiling both variants at once ran the Kotlin compiler
-      # out of memory. Then the F-Droid guard: no Google Play services,
-      # Firebase or Play code in what `foss` ships or compiles
-      # (checkFossHasNoGoogle, app/build.gradle.kts).
-      - name: Unit tests + lint + debug APK (foss)
+      # The F-Droid guard: no Google Play services, Firebase or Play code in
+      # what `foss` ships or compiles (checkFossHasNoGoogle, app/build.gradle.kts).
+      # It resolves the foss release classpaths and reads the sources, so it
+      # needs no APK.
+      - name: ${{ matrix.flavor == 'foss' && 'Unit tests + F-Droid guard (foss)' || 'Drive tests (play), then lint (foss)' }}${{ github.event_name == 'push' && ' + debug APK' || '' }}
         working-directory: android
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+          EVENT: ${{ github.event_name }}
         run: |
-          ./gradlew :app:testFossDebugUnitTest :app:lintFossDebug :app:assembleFossDebug \
-            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64 \
-            --no-daemon --stacktrace
+          gradle() {
+            ./gradlew "$@" \
+              -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64 \
+              --no-daemon --stacktrace
+          }
+          case "$FLAVOR" in
+            foss)
+              tasks=(:app:testFossDebugUnitTest :app:checkFossHasNoGoogle)
+              if [ "$EVENT" = push ]; then tasks+=(:app:assembleFossDebug); fi
+              gradle "${tasks[@]}" ;;
+            play)
+              tasks=(:app:testPlayDebugUnitTest --tests 'coffee.crema.drive.*')
+              if [ "$EVENT" = push ]; then tasks+=(:app:lintPlayDebug :app:assemblePlayDebug); fi
+              gradle "${tasks[@]}"
+              gradle :app:lintFossDebug ;;
+            *) echo "::error::unknown flavor $FLAVOR"; exit 1 ;;
+          esac
 
-      - name: Drive tests + lint + debug APK (play) + F-Droid guard
-        working-directory: android
-        run: |
-          ./gradlew :app:testPlayDebugUnitTest --tests 'coffee.crema.drive.*' :app:lintPlayDebug :app:assemblePlayDebug \
-            :app:checkFossHasNoGoogle \
-            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64 \
-            --no-daemon --stacktrace
+      # The JUnit XML always (small; per-class times, for finding slow tests),
+      # the HTML and lint reports when a step failed.
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-test-results-${{ matrix.flavor }}
+          path: android/app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload test + lint reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-reports
-          path: |
-            android/app/build/reports/
-            android/app/build/test-results/
+          name: android-reports-${{ matrix.flavor }}
+          path: android/app/build/reports/
           if-no-files-found: ignore
 
   # ─────────────────────────────────────────────────────────────────────

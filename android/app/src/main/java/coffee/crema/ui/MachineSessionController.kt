@@ -416,6 +416,11 @@ internal class MachineSessionController(
                 pushConfig()
             }
         }
+        // The dose follow (#667): what the dose card shows, and what a hub
+        // sends its remotes. A remote shows the hub's instead.
+        lane.on<Event.DoseFollowChanged> { e ->
+            if (uiState().mirror == null) updateUi { it.copy(doseFollow = e.content.follow) }
+        }
         lane.on<Event.CupEnded> { e ->
             refreshCupOnLane()
             // Only a pick's own end (a profile this device sent), not a set-aside
@@ -633,7 +638,7 @@ internal class MachineSessionController(
             // machine's GHC — the distinction that hid geota/crema#56.
             if (event.content.phase == StartPhase.Requested) shotStartedByApp = true
         }
-        // #653: whether the app may start a flow (the Brew prompt reads it).
+        // #653: whether the DE1 starts flows only from its group head (Settings).
         lane.on<Event.StartPolicyChanged> { event ->
             updateUi { it.copy(startPolicy = event.content.policy) }
             appendLog("Start policy: ${event.content.policy}")
@@ -650,6 +655,16 @@ internal class MachineSessionController(
                     ),
                 )
             }
+        }
+        // #808, #811: the machine may be waiting for its group-head press: a
+        // quiet hint, nothing to retry.
+        lane.on<Event.StartHint> { event ->
+            appendLog("${event.content.state.string}: ${event.content.message}")
+            notify(event.content.message)
+        }
+        // #808: the wait for a group-head press ended with none; nothing failed.
+        lane.on<Event.GroupHeadNotPressed> { event ->
+            appendLog("${event.content.state.string}: did not begin within 60 s")
         }
         lane.on<Event.ShotStartEnded> { event ->
             updateUi { it.copy(shotStarting = false) }

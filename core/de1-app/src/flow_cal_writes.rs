@@ -97,7 +97,8 @@ pub(crate) struct Owed {
 }
 
 /// How long a state request Crema wrote holds the writes while the machine
-/// still reports Idle or Sleep (a request it ignores lapses).
+/// still reports Idle or Sleep (a request it ignores lapses), on a machine
+/// known to take the app's start; see `CremaCore::request_hold`.
 pub(crate) const REQUEST_HOLD: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Why the machine can't be calibrated.
@@ -325,13 +326,14 @@ impl CremaCore {
                 || self.profile_sync_upload_owed(),
             starting: self.start_running() || self.maintenance.is_some(),
             // The one helper the calibration guard reads too: a request
-            // ignored for `REQUEST_HOLD` lapses.
+            // ignored for `request_hold` lapses.
             requesting: self.state_request_outstanding(),
         }
     }
 
     /// A state request Crema wrote that the machine hasn't answered (within
-    /// [`REQUEST_HOLD`]), a shot start running, or a maintenance cycle: a
+    /// [`request_hold`](Self::request_hold) of it: 10 s on a known `AppStart`,
+    /// else the 60 s group-head wait), a shot start running, or a maintenance cycle: a
     /// machine write now would land as that flow starts. The flow-calibration
     /// gate ([`Self::flow_cal_gate`]'s `starting` and `requesting`) and the
     /// calibration guard both read it.
@@ -341,7 +343,7 @@ impl CremaCore {
             || self
                 .flow_cal
                 .requested
-                .is_some_and(|(_, _, at)| self.clock < at + REQUEST_HOLD)
+                .is_some_and(|(_, _, until)| self.clock < until)
     }
 
     /// The profile the DE1 is meant to hold: the shell's desired profile.
@@ -493,7 +495,7 @@ impl CremaCore {
         if self
             .flow_cal
             .requested
-            .is_some_and(|(_, _, at)| self.clock >= at + REQUEST_HOLD)
+            .is_some_and(|(_, _, until)| self.clock >= until)
         {
             self.flow_cal.requested = None;
         }

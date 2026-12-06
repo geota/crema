@@ -96,6 +96,7 @@ pub mod decent_shot_record;
 pub mod decent_wire;
 pub mod deleted_shots;
 pub mod dial_in;
+pub mod dose_steady;
 pub mod duration;
 pub mod effective_profile;
 pub mod error;
@@ -375,6 +376,10 @@ pub use dial_in::{
     DialInContext, DialInPlan, DialInProfile, DialInShot, DialInTarget, dial_in_from_shot,
     dial_in_from_shot_json,
 };
+pub use dose_steady::{
+    AT_ZERO_G, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS,
+    DOSE_STEADY_MS, SteadyDetector, cup_dose_offer_json,
+};
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
     brew_temp_anchor, brew_temp_range, brew_temp_range_json, cup_yield_max_g,
@@ -530,10 +535,10 @@ pub use shot_merge::{
 };
 pub use shot_summary::{ShotSummary, Spark, decode_spark, shot_summary, shot_summary_json};
 pub use start_policy::{
-    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, ScaleRecovery,
-    ScaleRequiredInput, ScaleRequiredNotice, StartPolicy, StartPolicyInput, ghc_byte,
-    group_head_button, press_blocker, press_message, press_prompt, press_prompt_json,
-    scale_required_notice, scale_required_notice_json, start_policy, start_policy_json,
+    FLOW_NOT_ENTERED_MESSAGE, ScaleRecovery, ScaleRequiredInput, ScaleRequiredNotice,
+    StartHintInput, StartPolicy, StartPolicyInput, ghc_byte, group_head_button,
+    scale_required_notice, scale_required_notice_json, start_hint, start_hint_json, start_policy,
+    start_policy_json,
 };
 pub use steam::{
     MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,
@@ -604,6 +609,9 @@ pub use visualizer_wire::{
     visualizer_shot_patch_json, wire_shot_from_detail, wire_shot_from_detail_json,
 };
 pub use volume::{LineFreqDetector, VolumeIntegrator};
+pub use wake_schedule::{
+    FirmwareWakeWindowPlan, firmware_wake_window_plan, firmware_wake_window_plan_json,
+};
 pub use warmup::{
     TimeToReadyView, TtrCopy, TtrSource, TtrStatus, WarmupModel, WarmupRow, time_to_ready_copy,
     time_to_ready_copy_json,

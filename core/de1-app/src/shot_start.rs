@@ -86,6 +86,13 @@ pub const ESPRESSO_ENTRY_TIMEOUT: Duration = Duration::from_secs(5);
 /// or tick, so at most one shell tick (1 s) before the tap. The watch can end
 /// up to that much early, never late; a real entry takes well under it.
 pub const FLOW_ENTRY_TIMEOUT: Duration = ESPRESSO_ENTRY_TIMEOUT;
+
+/// How long a flow request waits for its flow to begin on a machine that may
+/// be waiting for its group-head press (anything but a known `AppStart`,
+/// #808, #811): the walk to the machine. It holds machine writes meanwhile
+/// (review-739), and ends quietly. A known `AppStart` machine answers within
+/// [`FLOW_ENTRY_TIMEOUT`].
+pub const GROUP_HEAD_PRESS_WAIT: Duration = Duration::from_secs(60);
 /// The wait before a post-steam auto-purge, so a shot started straight away
 /// wins the group.
 pub const AUTO_PURGE_DELAY: Duration = Duration::from_millis(1_500);
@@ -114,12 +121,6 @@ pub enum StartRefusal {
     FirmwareLocked,
     /// The machine has not reported its state (not connected yet).
     NotConnected,
-    /// The machine starts shots only from its group head, or its `GhcInfo`
-    /// hasn't been read yet (#653): the user presses Espresso there.
-    PressOnGroupHead {
-        /// The policy that refused it: never `AppStart`.
-        policy: de1_domain::StartPolicy,
-    },
 }
 
 impl StartRefusal {
@@ -147,12 +148,6 @@ impl StartRefusal {
             }
             Self::FirmwareLocked => "Shot not started — a firmware update is running".to_owned(),
             Self::NotConnected => "Shot not started — the machine isn’t connected".to_owned(),
-            Self::PressOnGroupHead {
-                policy: de1_domain::StartPolicy::Unknown,
-            } => de1_domain::CHECKING_MESSAGE.to_owned(),
-            Self::PressOnGroupHead { .. } => {
-                de1_domain::press_message(MachineState::Espresso).unwrap_or_default()
-            }
         }
     }
 }
@@ -192,6 +187,10 @@ pub enum StartEnd {
     FlushNotEntered,
     /// The machine did not report Espresso within [`ESPRESSO_ENTRY_TIMEOUT`].
     NotEntered,
+    /// On a machine that may be waiting for its group-head press, Espresso
+    /// didn't begin within [`GROUP_HEAD_PRESS_WAIT`], or the machine went to
+    /// sleep first (#808): the start ends quietly, releasing what it held.
+    NotPressed,
     /// A user's request, a link drop or a reset cancelled it.
     Cancelled,
     /// The shot was started at the group head first.
@@ -226,7 +225,7 @@ impl StartEnd {
             Self::OtherFlowStarted { .. } => {
                 Some("Shot not started — the machine started something else".to_owned())
             }
-            Self::Started | Self::Cancelled | Self::StoodDown => None,
+            Self::Started | Self::Cancelled | Self::StoodDown | Self::NotPressed => None,
         }
     }
 }
@@ -334,22 +333,33 @@ enum Phase {
         enter_by: Duration,
         until: Duration,
     },
-    /// Espresso requested.
-    Requested { until: Duration },
+    /// Espresso requested at `since`; `waits` and `hinted` as a
+    /// [`FlowEntry`]'s.
+    Requested {
+        since: Duration,
+        waits: bool,
+        hinted: bool,
+    },
 }
 
 /// What a start's deadline does.
 enum Due {
     Espresso,
     End(StartEnd),
+    /// The quiet hint for a start waiting for its group-head press.
+    Hint,
 }
 
-/// An app steam, hot water or flush request that went out, waiting for the
-/// machine to report it.
+/// An app steam, hot water or flush request that went out at `since`,
+/// waiting for the machine to report it; `waits` if it may be waiting for a
+/// group-head press (the policy at the request, so a read landing mid-wait
+/// changes nothing); `hinted` once the quiet hint went out.
 #[derive(Debug, Clone, Copy)]
 struct FlowEntry {
     state: MachineState,
-    until: Duration,
+    since: Duration,
+    waits: bool,
+    hinted: bool,
 }
 
 /// The start, the purge, the flow-entry watch and the settings.
@@ -490,10 +500,6 @@ impl CremaCore {
             Some(StartRefusal::ShotRunning)
         } else if current.is_none() {
             Some(StartRefusal::NotConnected)
-        } else if !self.read_only && !self.start_policy().app_may_start() {
-            Some(StartRefusal::PressOnGroupHead {
-                policy: self.start_policy(),
-            })
         } else if profile.segments.len() > usize::from(MAX_PROFILE_STEPS) {
             Some(StartRefusal::TooManySteps {
                 name: profile.name.clone(),
@@ -528,7 +534,11 @@ impl CremaCore {
 
     /// The DE1 holds the start's profile: the pre-flush, or Espresso.
     fn start_after_sync(&mut self, out: &mut CoreOutput) {
-        if self.starter.settings.pre_flush {
+        // The pre-flush is the core's own flow: only on a machine known to
+        // take the app's start. A group-head machine would light Flush and
+        // need two presses (#808), and neither de1app nor Decenza has a
+        // pre-shot flush to follow there.
+        if self.starter.settings.pre_flush && self.start_policy().core_may_start() {
             self.set_start_phase(
                 Phase::Flushing {
                     started: false,
@@ -546,7 +556,9 @@ impl CremaCore {
     fn request_start_espresso(&mut self, out: &mut CoreOutput) {
         self.set_start_phase(
             Phase::Requested {
-                until: self.clock + ESPRESSO_ENTRY_TIMEOUT,
+                since: self.clock,
+                waits: self.start_policy().may_wait_for_press(),
+                hinted: false,
             },
             out,
         );
@@ -583,7 +595,7 @@ impl CremaCore {
     }
 
     /// The user's `state` request was written: watch for steam, hot water or
-    /// a flush to begin within [`FLOW_ENTRY_TIMEOUT`].
+    /// a flush to begin within [`flow_entry_wait`](Self::flow_entry_wait).
     pub(crate) fn note_flow_requested(&mut self, state: MachineState) {
         if matches!(
             state,
@@ -591,8 +603,59 @@ impl CremaCore {
         ) {
             self.starter.flow_entry = Some(FlowEntry {
                 state,
-                until: self.clock + FLOW_ENTRY_TIMEOUT,
+                since: self.clock,
+                waits: self.start_policy().may_wait_for_press(),
+                hinted: false,
             });
+        }
+    }
+
+    /// How long a flow request waits for its flow to begin: the machine's
+    /// answer ([`FLOW_ENTRY_TIMEOUT`]) on a known `AppStart`, else (`waits`)
+    /// the walk to the group head ([`GROUP_HEAD_PRESS_WAIT`], #808, #811).
+    const fn flow_entry_wait(waits: bool) -> Duration {
+        if waits {
+            GROUP_HEAD_PRESS_WAIT
+        } else {
+            FLOW_ENTRY_TIMEOUT
+        }
+    }
+
+    /// How long a state request Crema wrote holds machine writes (flow
+    /// calibration, the gate's `requesting`) while the machine still reports
+    /// Idle or Sleep: [`REQUEST_HOLD`](crate::flow_cal_writes::REQUEST_HOLD)
+    /// on a known `AppStart`, else the whole [`GROUP_HEAD_PRESS_WAIT`], so no
+    /// write lands as the user presses (review-739). The one rule for both
+    /// the hold and the wait.
+    pub(crate) fn request_hold(&self) -> Duration {
+        if self.start_policy().may_wait_for_press() {
+            GROUP_HEAD_PRESS_WAIT
+        } else {
+            crate::flow_cal_writes::REQUEST_HOLD
+        }
+    }
+
+    /// The next deadline of a wait that began at `since`: the quiet hint's,
+    /// then the wait's end.
+    const fn wait_deadline(since: Duration, waits: bool, hinted: bool) -> Duration {
+        if waits && !hinted {
+            since.saturating_add(FLOW_ENTRY_TIMEOUT)
+        } else {
+            since.saturating_add(Self::flow_entry_wait(waits))
+        }
+    }
+
+    /// The quiet hint for `state`, not begun after [`FLOW_ENTRY_TIMEOUT`] on a
+    /// machine that may be waiting for its group-head press (#808, #811):
+    /// worded for the policy at the request (a read that landed as
+    /// `AppStart` since words it as unread).
+    fn start_hint(&self, state: MachineState, out: &mut CoreOutput) {
+        let policy = match self.start_policy() {
+            de1_domain::StartPolicy::AppStart => de1_domain::StartPolicy::Unknown,
+            other => other,
+        };
+        if let Some(message) = de1_domain::start_hint(state, policy) {
+            out.events.push(Event::StartHint { state, message });
         }
     }
 
@@ -703,11 +766,26 @@ impl CremaCore {
         {
             start.from = None;
         }
-        // The requested flow began, or another one did: nothing to report.
+        // The requested flow began, or another one did, or the machine went to
+        // sleep: nothing to report.
+        let asleep = matches!(state, MachineState::Sleep | MachineState::GoingToSleep)
+            && prev != Some(state);
         if self.starter.flow_entry.is_some_and(|entry| {
-            entry.state == state || (state.is_flow_state() && prev != Some(state))
+            entry.state == state || (state.is_flow_state() && prev != Some(state)) || asleep
         }) {
             self.starter.flow_entry = None;
+        }
+        // A start waiting for its group-head press ends quietly when the
+        // machine goes to sleep: the lit button went out with it.
+        if asleep
+            && self
+                .starter
+                .start
+                .as_ref()
+                .is_some_and(|s| matches!(s.phase, Phase::Requested { waits: true, .. }))
+        {
+            self.end_start(StartEnd::NotPressed, out);
+            return;
         }
         // The start's own flush ending somewhere else is the flush's end to
         // judge (`FlushLeftIdle`), not a new flow.
@@ -774,7 +852,7 @@ impl CremaCore {
     pub(crate) fn arm_auto_purge(&mut self, out: &mut CoreOutput) {
         if self.starter.settings.steam_purge
             && !self.read_only
-            && self.start_policy().app_may_start()
+            && self.start_policy().core_may_start()
             && self.starter.start.is_none()
             && self.starter.purge_at.is_none()
         {
@@ -801,12 +879,35 @@ impl CremaCore {
                 until,
                 ..
             } if now >= until => Some(self.flush_ceiling_due()),
-            Phase::Requested { until } if now >= until => Some(Due::End(StartEnd::NotEntered)),
+            Phase::Requested { since, waits, .. }
+                if now >= since + Self::flow_entry_wait(waits) =>
+            {
+                Some(Due::End(if waits {
+                    StartEnd::NotPressed
+                } else {
+                    StartEnd::NotEntered
+                }))
+            }
+            Phase::Requested {
+                since,
+                waits: true,
+                hinted: false,
+            } if now >= since + FLOW_ENTRY_TIMEOUT => Some(Due::Hint),
             _ => None,
         });
         match due {
             Some(Due::Espresso) => self.request_start_espresso(out),
             Some(Due::End(end)) => self.end_start(end, out),
+            Some(Due::Hint) => {
+                if let Some(Start {
+                    phase: Phase::Requested { hinted, .. },
+                    ..
+                }) = self.starter.start.as_mut()
+                {
+                    *hinted = true;
+                }
+                self.start_hint(MachineState::Espresso, out);
+            }
             None => {}
         }
         if self.starter.purge_at.is_some_and(|at| now >= at) {
@@ -817,16 +918,31 @@ impl CremaCore {
                 self.issue_state_request(MachineState::HotWaterRinse, Initiator::Core, out);
             }
         }
-        if let Some(entry) = self.starter.flow_entry
-            && now >= entry.until
-        {
-            self.starter.flow_entry = None;
+        if let Some(entry) = self.starter.flow_entry {
             // Missed the entry report but there now: it started.
-            if self.last_state.map(|info| info.state) != Some(entry.state) {
-                out.events.push(Event::FlowNotEntered {
-                    state: entry.state,
-                    message: de1_domain::FLOW_NOT_ENTERED_MESSAGE.to_owned(),
-                });
+            let entered = self.last_state.map(|info| info.state) == Some(entry.state);
+            let waits = entry.waits;
+            if now >= entry.since + Self::flow_entry_wait(waits) {
+                self.starter.flow_entry = None;
+                if !entered {
+                    if waits {
+                        // Maybe a lit group-head button nobody pressed: the
+                        // wait ends quietly, nothing to try again (#808).
+                        out.events
+                            .push(Event::GroupHeadNotPressed { state: entry.state });
+                    } else {
+                        out.events.push(Event::FlowNotEntered {
+                            state: entry.state,
+                            message: de1_domain::FLOW_NOT_ENTERED_MESSAGE.to_owned(),
+                        });
+                    }
+                }
+            } else if waits && !entry.hinted && !entered && now >= entry.since + FLOW_ENTRY_TIMEOUT
+            {
+                if let Some(e) = self.starter.flow_entry.as_mut() {
+                    e.hinted = true;
+                }
+                self.start_hint(entry.state, out);
             }
         }
     }
@@ -851,11 +967,17 @@ impl CremaCore {
                 enter_by,
                 ..
             } => enter_by,
-            Phase::Syncing { until, .. }
-            | Phase::Flushing { until, .. }
-            | Phase::Requested { until } => until,
+            Phase::Syncing { until, .. } | Phase::Flushing { until, .. } => until,
+            Phase::Requested {
+                since,
+                waits,
+                hinted,
+            } => Self::wait_deadline(since, waits, hinted),
         });
-        let flow_entry = self.starter.flow_entry.map(|entry| entry.until);
+        let flow_entry = self
+            .starter
+            .flow_entry
+            .map(|entry| Self::wait_deadline(entry.since, entry.waits, entry.hinted));
         [start, self.starter.purge_at, flow_entry]
             .into_iter()
             .flatten()
@@ -999,6 +1121,199 @@ mod tests {
         assert_eq!(ends(&out), vec![StartEnd::Started]);
         assert_eq!(banner(&out), None, "an app start has no banner");
         assert!(!core.shot_starting());
+    }
+
+    /// #808, #811: on a machine that may be waiting for its group-head press
+    /// (a group-head machine, or one whose word never landed) the start skips
+    /// the pre-shot flush (the core's own flow, only on a known `AppStart`),
+    /// sends Espresso after the sync, and waits [`GROUP_HEAD_PRESS_WAIT`]: one
+    /// quiet `StartHint` at 5 s, then `NotPressed`, with no message.
+    #[test]
+    fn a_start_that_may_wait_for_the_press_hints_then_ends_quietly() {
+        for ghc in [Some(3), None] {
+            let policy = de1_domain::start_policy(ghc);
+            let mut core = connected(true);
+            core.set_ghc_info_for_test(ghc);
+            let r = start(&mut core, &profile(36.0), 2_000);
+            assert!(r.accepted);
+            let done = ack(&mut core, &r.output, 2_200);
+            assert_eq!(
+                phases(&done),
+                vec![StartPhase::Requested],
+                "{ghc:?}: no flush"
+            );
+            let mut writes = state_writes(&done);
+            writes.extend(state_writes(&core.on_tick(2_700)));
+            assert_eq!(writes, vec![requested_state(MachineState::Espresso)]);
+            let mut all = vec![];
+            let mut hinted = vec![];
+            for t in (3_000..=60_000).step_by(1_000) {
+                let out = core.on_tick(t);
+                all.extend(ends(&out));
+                hinted.extend(out.events.iter().filter_map(|e| match e {
+                    Event::StartHint { state, message } => Some((t, *state, message.clone())),
+                    _ => None,
+                }));
+            }
+            assert!(all.is_empty(), "{ghc:?}: still waiting at 60 s: {all:?}");
+            assert!(core.start_running(), "the start holds sync and writes");
+            assert_eq!(
+                hinted,
+                vec![(
+                    8_000,
+                    MachineState::Espresso,
+                    de1_domain::start_hint(MachineState::Espresso, policy).unwrap()
+                )],
+                "{ghc:?}: one hint, 5 s after the request"
+            );
+            let end = core.on_tick(63_000);
+            assert_eq!(ends(&end), vec![StartEnd::NotPressed]);
+            assert!(!core.start_running(), "NotPressed releases what it held");
+            assert!(
+                !end.events
+                    .iter()
+                    .any(|e| matches!(e, Event::FlowNotEntered { .. } | Event::StartHint { .. })),
+                "{end:?}"
+            );
+            assert_eq!(StartEnd::NotPressed.message(), None);
+            // Pressed in time: started.
+            let mut core = connected(true);
+            core.set_ghc_info_for_test(ghc);
+            let r = start(&mut core, &profile(36.0), 2_000);
+            let _ = ack(&mut core, &r.output, 2_200);
+            let _ = core.on_tick(2_700);
+            assert_eq!(
+                ends(&report(&mut core, ESPRESSO, 40_000)),
+                vec![StartEnd::Started]
+            );
+        }
+    }
+
+    /// The pre-shot flush is the core's own flow: it runs only on a machine
+    /// known to take the app's start (review-739: pinned, so a change here is
+    /// deliberate). Neither de1app nor Decenza has one to follow.
+    #[test]
+    fn the_pre_shot_flush_runs_only_on_a_known_app_start() {
+        for (ghc, flushes) in [
+            (Some(0), true),
+            (Some(4), true),
+            (None, false),
+            (Some(3), false),
+        ] {
+            let mut core = connected(true);
+            core.set_ghc_info_for_test(ghc);
+            let r = start(&mut core, &profile(36.0), 2_000);
+            let done = ack(&mut core, &r.output, 2_200);
+            assert_eq!(
+                phases(&done) == vec![StartPhase::Flushing],
+                flushes,
+                "{ghc:?}: {done:?}"
+            );
+        }
+    }
+
+    /// review-739: an app-start machine whose GhcInfo read is slow loses
+    /// the pre-flush on the shot started before it lands, and has it back
+    /// on the next start once the read says `AppStart`.
+    #[test]
+    fn the_pre_flush_returns_once_a_slow_read_lands_as_app_start() {
+        let mut core = connected(true);
+        core.set_ghc_info_for_test(None);
+        let r = start(&mut core, &profile(36.0), 2_000);
+        let done = ack(&mut core, &r.output, 2_200);
+        assert_eq!(
+            phases(&done),
+            vec![StartPhase::Requested],
+            "unread: no flush"
+        );
+        let _ = core.on_notification(
+            Source::De1MmrRead,
+            &crate::mmr_reply(de1_protocol::MmrRegister::GhcInfo, 0),
+            3_000,
+        );
+        let _ = report(&mut core, ESPRESSO, 4_000);
+        let _ = report(&mut core, IDLE, 40_000);
+        let r = start(&mut core, &profile(38.0), 50_000);
+        assert!(r.accepted);
+        let done = ack(&mut core, &r.output, 50_200);
+        assert_eq!(
+            phases(&done),
+            vec![StartPhase::Flushing],
+            "read as AppStart: the flush"
+        );
+    }
+
+    /// review-739: Coffee's wait mode is the policy at its request: a read
+    /// landing as `AppStart` mid-wait neither ends it at 5 s as "not
+    /// entered" nor hints twice.
+    #[test]
+    fn coffees_wait_keeps_its_mode_when_the_read_lands() {
+        let mut core = connected(false);
+        core.set_ghc_info_for_test(None);
+        let r = start(&mut core, &profile(36.0), 2_000);
+        let _ = ack(&mut core, &r.output, 2_200);
+        let _ = core.on_tick(2_700);
+        let _ = core.on_notification(
+            Source::De1MmrRead,
+            &crate::mmr_reply(de1_protocol::MmrRegister::GhcInfo, 0),
+            4_000,
+        );
+        let mut all = vec![];
+        let mut hints = 0;
+        for t in (5_000..=60_000).step_by(1_000) {
+            let out = core.on_tick(t);
+            all.extend(ends(&out));
+            hints += out
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::StartHint { .. }))
+                .count();
+        }
+        assert!(all.is_empty(), "{all:?}");
+        assert_eq!(hints, 1);
+        assert_eq!(ends(&core.on_tick(63_000)), vec![StartEnd::NotPressed]);
+    }
+
+    /// review-739 (2): a start waiting for its press keeps the profile sync
+    /// held, so a press never pulls a half-written profile. A profile change
+    /// meanwhile uploads only once the wait ends.
+    #[test]
+    fn a_waiting_start_holds_a_profile_change_until_it_ends() {
+        let mut core = connected(false);
+        core.set_ghc_info_for_test(Some(3));
+        let r = start(&mut core, &profile(36.0), 2_000);
+        let _ = ack(&mut core, &r.output, 2_200);
+        let _ = core.on_tick(2_700);
+        let edit = core.set_desired_profile_settled(
+            Some(&profile(40.0)),
+            &CupChanges::default(),
+            Duration::from_millis(10_000),
+        );
+        assert!(!uploads(&edit), "no upload while the button is lit");
+        for t in (11_000..=60_000).step_by(1_000) {
+            assert!(!uploads(&core.on_tick(t)), "no upload at {t}");
+        }
+        let end = core.on_tick(63_000);
+        assert_eq!(ends(&end), vec![StartEnd::NotPressed]);
+        let mut uploaded = uploads(&end);
+        for t in (63_500..=70_000).step_by(500) {
+            uploaded |= uploads(&core.on_tick(t));
+        }
+        assert!(uploaded, "the edit goes out once the wait ends");
+    }
+
+    /// A start waiting for its press ends quietly when the machine goes to
+    /// sleep: the lit button went out with it.
+    #[test]
+    fn a_waiting_start_ends_quietly_when_the_machine_sleeps() {
+        let mut core = connected(false);
+        core.set_ghc_info_for_test(None);
+        let r = start(&mut core, &profile(36.0), 2_000);
+        let _ = ack(&mut core, &r.output, 2_200);
+        let _ = core.on_tick(2_700);
+        let out = report(&mut core, [0, 0], 20_000);
+        assert_eq!(ends(&out), vec![StartEnd::NotPressed]);
+        assert!(!core.start_running());
     }
 
     /// AC-F16.5: a profile the DE1 already holds skips the wait, not the

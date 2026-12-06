@@ -277,6 +277,18 @@ sealed class Frame {
     @SerialName("grinder")
     data class Grinder(val json: String) : Frame()
 
+    /**
+     * Primary → secondary: the hub's **dose follow** on its own (a
+     * `DoseFollowUpdate`: its `DoseFollowView`, its dose scale and a `rev`
+     * from the [Config] snapshots' counter), pushed when the hub's core says
+     * the view moved (#667), so a live dose weight doesn't re-send the whole
+     * snapshot. Every [Config] still carries both. A remote that doesn't
+     * know this type skips it.
+     */
+    @Serializable
+    @SerialName("doseFollow")
+    data class DoseFollow(val json: String) : Frame()
+
     // ---- Multi-controller "who's driving" (issue 11) ----------------------
 
     /** Primary → secondary, **display-only**: a transient "<who> <did what>" notice
@@ -403,6 +415,7 @@ object FrameCodec {
         is Frame.State -> RelayFrame.State(address.out(), state.out())
         is Frame.Config -> RelayFrame.Config(json.out())
         is Frame.Grinder -> RelayFrame.Grinder(json.out())
+        is Frame.DoseFollow -> RelayFrame.DoseFollow(json.out())
         is Frame.Event -> RelayFrame.Event(text.out())
     }
 
@@ -426,6 +439,7 @@ object FrameCodec {
         is RelayFrame.State -> Frame.State(address, state)
         is RelayFrame.Config -> Frame.Config(json)
         is RelayFrame.Grinder -> Frame.Grinder(json)
+        is RelayFrame.DoseFollow -> Frame.DoseFollow(json)
         is RelayFrame.Event -> Frame.Event(text)
     }
 

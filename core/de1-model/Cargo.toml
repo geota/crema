@@ -4,6 +4,7 @@
 # `cargo deny check bans` there. Dev-only and never shipped.
 #
 #   cd core/de1-model && cargo test
+#   SWEEP_CASES=2000 cargo test    # the PR gate's size: the 20,000-case sweeps capped
 #   PROPTEST_CASES=10000 cargo test
 [package]
 name = "de1-model"
@@ -25,3 +26,20 @@ serde_json = "1"
 
 # Its own workspace root, so the core workspace's settings don't apply.
 [workspace]
+
+# Optimised tests: the simulation-heavy property tests ran unoptimised and
+# took most of the CI job (43 min at opt-level 0). Debug assertions and
+# overflow checks stay on, so the tests catch the same bugs; Rust's floats
+# don't change with the level, so the same seeds draw and run the same cases.
+# `cargo test` builds with `test`, which inherits these.
+[profile.dev]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+# Line tables keep panic backtraces readable and link faster than full debuginfo.
+debug = "line-tables-only"
+
+# Dependencies (proptest, serde_json, the core crates under test) at full speed;
+# they keep the debug assertions and overflow checks set above.
+[profile.dev.package."*"]
+opt-level = 3

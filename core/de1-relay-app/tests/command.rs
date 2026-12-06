@@ -299,7 +299,12 @@ fn flags_ids_and_no_argument_verbs() {
     assert_eq!(refused("setActiveProfile", "a\nb"), "malformed id");
     assert_eq!(ok("setActiveBean", ""), C::SetActiveBean { id: None });
     assert_eq!(refused("setActiveBean", "a\u{0}b"), "malformed id");
-    for v in ["startShot", "cancelMaintenance", "tareScale"] {
+    for v in [
+        "startShot",
+        "cancelMaintenance",
+        "tareScale",
+        "tareDoseScale",
+    ] {
         ok(v, "");
         assert_eq!(refused(v, "x"), format!("{v} takes no arguments"));
     }

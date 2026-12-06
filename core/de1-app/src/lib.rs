@@ -120,8 +120,8 @@ pub use profile_sync::{
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
-    FLOW_ENTRY_TIMEOUT, StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal,
-    StartShotResult,
+    FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, StartCheck, StartEnd, StartNoticeLine, StartPhase,
+    StartRefusal, StartShotResult,
 };
 pub use stop_control::AutoStopView;
 use stop_control::{FlowStop, NO_LEGS, StopLegs};
@@ -671,6 +671,8 @@ pub struct CremaCore {
     dose_scale: scale_slot::ScaleSlot,
     /// The dose follow: steadiness, the capture, its claim (#664).
     dose_follow: dose_follow::DoseFollow,
+    /// The cup scale's steady weight offered as the dose with no dose scale (#665).
+    cup_offer: de1_domain::CupDoseOffer,
     /// The dose scale's button debounce (the map is [`Self::scale_buttons`]'s).
     dose_buttons: scale_buttons::ScaleButtons,
     /// The running shot's dose provenance, locked at its start (#664).
@@ -1226,6 +1228,10 @@ pub struct CremaCore {
     schedule_activity_at: Option<Duration>,
     /// Someone used Crema since the last schedule tick, which stamps it.
     schedule_touched: bool,
+    /// The last schedule tick found the machine inside a scheduled wake
+    /// window (a classic wake's rule running, or today's Bengle window):
+    /// idle sleep holds off (X18, #678).
+    schedule_hold: bool,
     /// What this link's Bengle holds of the schedule, and a push in flight.
     bengle_schedule: crate::schedule::BengleScheduleSync,
 }
@@ -1243,7 +1249,7 @@ pub struct CremaCore {
 /// promptly once the tare lands). The same number decides that a settled
 /// preheat reading isn't at zero and gets Decenza's re-tare (X31): one
 /// meaning of "at zero" everywhere, so a landed tare never asks for another.
-const TARE_SETTLE_G: f32 = 0.3;
+const TARE_SETTLE_G: f32 = de1_domain::AT_ZERO_G;
 /// A reading this near 0 while the scale is too slow is still the zero
 /// (#762): a scale's noise, never a load or coffee.
 const SLOW_ZERO_BAND_G: f32 = 1.0;
@@ -1498,6 +1504,7 @@ impl CremaCore {
             scale: scale_slot::ScaleSlot::default(),
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
+            cup_offer: de1_domain::CupDoseOffer::default(),
             dose_buttons: scale_buttons::ScaleButtons::default(),
             shot_dose: None,
             wall_offset_ms: None,
@@ -1626,6 +1633,7 @@ impl CremaCore {
             schedule_pending_sleep_until: None,
             schedule_activity_at: None,
             schedule_touched: false,
+            schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
     }
@@ -1783,6 +1791,7 @@ impl CremaCore {
             self.preheat_link_lost = true;
         }
         self.scale.disconnect();
+        self.cup_offer.relinked();
         self.scale_buttons.scale_changed();
         self.tare_watch = None;
         self.timer_check = None;
@@ -2234,13 +2243,16 @@ impl CremaCore {
     /// (descale, clean, air purge, steam rinse) is refused unless the machine
     /// is in Idle or Sleep ([`Event::MachineRequestRefused`]).
     ///
-    /// A flow start (Espresso / Steam / HotWater / HotWaterRinse) is refused
-    /// the same way — nothing written — unless
-    /// [`start_policy`](Self::start_policy) is
-    /// [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart)
-    /// ([`MachineRequestRefusal::PressOnGroupHead`]). A steam, hot water or
-    /// flush that goes out but that the machine doesn't report within
-    /// [`FLOW_ENTRY_TIMEOUT`] ends in one [`Event::FlowNotEntered`].
+    /// A flow start (Espresso / Steam / HotWater / HotWaterRinse) goes out
+    /// under every [`start_policy`](Self::start_policy), as de1app's do
+    /// (#808): on a machine that starts flows only from its group head it
+    /// lights the matching button, and the machine waits for the press. On a
+    /// sleeping machine it wakes it (#811). A steam, hot water or flush that
+    /// goes out but that a known `AppStart` machine doesn't report within
+    /// [`FLOW_ENTRY_TIMEOUT`] ends in one [`Event::FlowNotEntered`]; on any
+    /// other machine it gets one quiet [`Event::StartHint`] then, and the wait is
+    /// [`GROUP_HEAD_PRESS_WAIT`] and ends quietly in
+    /// [`Event::GroupHeadNotPressed`].
     ///
     /// Waits out the firmware's profile-download guard: during a profile
     /// upload and for 500 ms after it, the request is held and goes out on a
@@ -2253,10 +2265,6 @@ impl CremaCore {
         }
         // A maintenance cycle only from Idle or Sleep (the Run-now gate).
         if let Some(out) = self.refuse_run_now(state) {
-            return out;
-        }
-        // A flow start only when the machine takes app starts (#653).
-        if let Some(out) = self.refuse_by_start_policy(state) {
             return out;
         }
         // The idle-sleep timer: an app Sleep (power button, sleep-on-quit) is
@@ -3346,6 +3354,9 @@ impl CremaCore {
         self.pre_shot_zero_offset_g = 0.0;
         // And supersedes a manual tare's watch.
         self.tare_watch = None;
+        // The one-scale dose offer: the zero this tare lands on isn't a
+        // removal (#665). State only; the tare's bytes are unchanged.
+        self.cup_offer.tared();
         let Some(scale) = &mut self.scale.codec else {
             return false;
         };
@@ -5231,6 +5242,9 @@ impl CremaCore {
         self.pre_gate_gap |= de1_domain::scale_trust::shows_pre_gate_gap(link, now);
         // A fresh reading re-arms the lost-scale watchdog.
         self.scale.watch.reading(now);
+        // With no dose scale, a steady realistic dose on the cup scale is
+        // offered as the dose (#665); a reading after a gap is no evidence.
+        self.cup_offer_reading(reading.weight_g, link.is_fresh(), now, out);
         // A manual tare's landing, and the shot's scale-timer check (#654).
         self.watch_manual_tare(reading.weight_g, now, out);
         self.check_scale_timer(reading.timer_ms, now, out);
@@ -10701,6 +10715,43 @@ mod tests {
                 .commands
                 .is_empty()
         );
+    }
+
+    /// review-739: on a machine that may be waiting for its group-head press
+    /// (group-head only, or the word unread) the hold lasts the whole 60 s
+    /// wait, for calibration as for flow calibration.
+    #[test]
+    fn a_request_that_may_wait_for_the_press_holds_calibration_for_its_wait() {
+        for ghc in [Some(3), None] {
+            let mut core = CremaCore::new();
+            core.set_ghc_info_for_test(ghc);
+            core.on_notification(Source::De1State, &[2, 0], 0); // Idle
+            assert!(
+                !core
+                    .request_machine_state(MachineState::Steam)
+                    .commands
+                    .is_empty()
+            );
+            core.on_notification(Source::De1State, &[2, 0], 30_000); // still Idle
+            let busy = core.write_calibration(CalTarget::Pressure, 9.0, 9.1);
+            assert!(busy.commands.is_empty(), "{ghc:?}: held at 30 s");
+            assert_eq!(
+                busy.events,
+                vec![Event::CalibrationRefused {
+                    target: Some(CalTarget::Pressure),
+                    reason: CalibrationRefusal::MachineBusy,
+                }],
+                "{ghc:?}"
+            );
+            core.on_notification(Source::De1State, &[2, 0], 61_000);
+            assert!(
+                !core
+                    .write_calibration(CalTarget::Pressure, 9.0, 9.1)
+                    .commands
+                    .is_empty(),
+                "{ghc:?}: released after the wait"
+            );
+        }
     }
 
     #[test]

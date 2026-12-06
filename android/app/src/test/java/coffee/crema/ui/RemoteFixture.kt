@@ -126,6 +126,14 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         VmHarness.idleUntil("the grinder update") { VmHarness.ownState(vm).mirror?.grinderRev == update.rev }
     }
 
+    /** The hub pushes [doseFollow] and [doseScale] on their own (a
+     *  `Frame.DoseFollow`, #667) with its next `rev`; waits until the remote applied it. */
+    fun pushDoseFollow(doseFollow: coffee.crema.core.DoseFollowView?, doseScale: coffee.crema.settings.DoseScaleSnapshot?) {
+        val update = coffee.crema.settings.DoseFollowUpdate(rev = revs.incrementAndGet(), doseFollow = doseFollow, doseScale = doseScale)
+        hub.pushDoseFollow(coreJson.encodeToString(coffee.crema.settings.DoseFollowUpdate.serializer(), update))
+        VmHarness.idleUntil("the dose follow update") { VmHarness.ownState(vm).mirror?.doseRev == update.rev }
+    }
+
     /** The hub's snapshot counter: the rev of the last snapshot it pushed. */
     private val revs = java.util.concurrent.atomic.AtomicLong(0)
 

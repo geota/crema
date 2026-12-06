@@ -57,6 +57,18 @@ class ConfigSnapshotGoldenTest {
             grindRpm = 700, feedRpm = 40, grinderId = "grinder:motto-80", grinderName = "Motto 80",
             lastGrindMs = 9800, lastGrindSetting = "480",
         ),
+        // #667: the hub core's dose follow and its dose scale.
+        doseFollow = coffee.crema.core.DoseFollowView(
+            status = coffee.crema.core.DoseFollowStatus.Captured, doseG = 18.2f, liveG = 18.2f,
+            scaleName = "Lunar", capturedAtMs = 1_796_000_000_000L, aboveRange = false,
+        ),
+        doseScale = DoseScaleSnapshot(connected = true, name = "Lunar"),
+        // #678 item 5: the hub's schedule, shown read-only on a remote.
+        machineSchedule = coffee.crema.core.MachineSchedule(
+            enabled = true,
+            wakes = listOf(coffee.crema.core.WakeTime(hour = 7u, minute = 0u, days = listOf(1u, 2u, 3u, 4u, 5u), enabled = true)),
+            sleeps = listOf(coffee.crema.core.SleepTime(hour = 22u, minute = 0u, days = emptyList(), enabled = true)),
+        ),
     )
 
     /** #671: a remote shows the hub's time to ready from the snapshot (its own
@@ -69,6 +81,26 @@ class ConfigSnapshotGoldenTest {
         kotlin.test.assertEquals("Heating · ready in ~3 min", coffee.crema.ui.timeToReadyCopy(remote.timeToReady)?.phone)
         val older = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(timeToReady = null), null, null)).effective()
         kotlin.test.assertNull(older.timeToReady)
+    }
+
+    /** #678 item 5: a remote shows the hub's schedule read-only; a hub
+     *  before #678 sends none, which is unknown ("Set on ‹hub›"), never Off. */
+    @Test
+    fun `the hub's schedule reaches a remote read-only, and an older hub's is unknown`() {
+        val decoded = coreJson.decodeFromString(ConfigSnapshot.serializer(), Golden.require("config-snapshot/schema.json"))
+        val remote = MainUiState(mirror = MirroredSettings().applied(decoded, null, null))
+        kotlin.test.assertEquals(snapshot.machineSchedule, remote.effective().machineSchedule)
+        assertTrue(remote.knownOnRemote(Setting.MACHINE_SCHEDULE))
+        kotlin.test.assertEquals(
+            "Wake 07:00 Mon, Tue, Wed, Thu, Fri \u00b7 sleep 22:00 every day \u00b7 set on Old tablet",
+            coffee.crema.ui.components.remoteScheduleLine(remote.effective().machineSchedule, false, "Old tablet"),
+        )
+        // The golden without the field, as an older hub sends it.
+        val full = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        val older = coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(full - "machineSchedule").toString())
+        val olderRemote = MainUiState(mirror = MirroredSettings().applied(older, null, null))
+        assertTrue(!olderRemote.knownOnRemote(Setting.MACHINE_SCHEDULE), "unknown, not Off")
+        kotlin.test.assertEquals("Set on Old tablet", coffee.crema.ui.components.remoteScheduleLine(null, true, "Old tablet"))
     }
 
     @Test
@@ -196,4 +228,20 @@ class ConfigSnapshotGoldenTest {
         // The rev is required, as a snapshot's is: without one it is dropped.
         assertFailsWith<SerializationException> { coreJson.decodeFromString(GrinderUpdate.serializer(), """{"grinder":null}""") }
     }
+
+    /** #667: the dose follow on its own, in a `Frame.DoseFollow` between
+     *  snapshots: the snapshot's view and dose scale, and a rev. */
+    @Test
+    fun `the dose follow update is the snapshot's view and a rev`() {
+        val update = DoseFollowUpdate(rev = 9, doseFollow = snapshot.doseFollow, doseScale = snapshot.doseScale)
+        Golden.check("config-snapshot/dose-follow-update.json", coreJson.encodeToString(DoseFollowUpdate.serializer(), update))
+        val fixture = coreJson.parseToJsonElement(Golden.require("config-snapshot/dose-follow-update.json")).jsonObject
+        kotlin.test.assertEquals(setOf("rev", "doseFollow", "doseScale"), fixture.keys)
+        val schema = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        kotlin.test.assertEquals(schema["doseFollow"], fixture["doseFollow"], "the snapshot's view, byte for byte")
+        kotlin.test.assertEquals(update, coreJson.decodeFromString(DoseFollowUpdate.serializer(), fixture.toString()))
+        // The rev is required, as a snapshot's is.
+        assertFailsWith<SerializationException> { coreJson.decodeFromString(DoseFollowUpdate.serializer(), """{"doseFollow":null}""") }
+    }
 }
+

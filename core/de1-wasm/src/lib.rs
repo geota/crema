@@ -934,6 +934,13 @@ pub fn edit_shot_dose_json(input_json: &str) -> Result<String, String> {
     de1_domain::edit_shot_dose_json(input_json)
 }
 
+/// The one-scale dose offer replayed over JSON (#665, the conformance
+/// suite). See `de1_domain::cup_dose_offer_json`.
+#[wasm_bindgen(js_name = cupDoseOfferJson)]
+pub fn cup_dose_offer_json(input_json: &str) -> Result<String, String> {
+    de1_domain::cup_dose_offer_json(input_json)
+}
+
 /// The actions a scale role's buttons may be set to (#664): `{ role }` in,
 /// the `ButtonAction` array out. See `de1_domain::button_actions_for`.
 ///
@@ -1070,17 +1077,16 @@ pub fn start_policy_json(input_json: &str) -> Result<String, String> {
     de1_domain::start_policy_json(input_json)
 }
 
-/// What to show instead of Start on a group-head-only machine (#653): a
-/// `PressPromptInput` JSON (`{"state": "Steam", "machineState", "substate"}`)
-/// in, a JSON `PressPrompt`
-/// (or `null` for a state the app doesn't start) out. See
-/// `de1_domain::press_prompt`.
+/// The quiet hint for a flow that hasn't begun on a machine that may be
+/// waiting for its group-head press (#808, #811): a `StartHintInput` JSON
+/// (`{"state": "Steam", "policy": "Unknown"}`) in, a JSON string (or `null`)
+/// out. See `de1_domain::start_hint`.
 ///
 /// # Errors
 /// Throws on malformed input.
-#[wasm_bindgen(js_name = pressPromptJson)]
-pub fn press_prompt_json(input_json: &str) -> Result<String, String> {
-    de1_domain::press_prompt_json(input_json)
+#[wasm_bindgen(js_name = startHintJson)]
+pub fn start_hint_json(input_json: &str) -> Result<String, String> {
+    de1_domain::start_hint_json(input_json)
 }
 
 /// The words for a time to ready (#671): a `TimeToReadyView` JSON in, a JSON
@@ -2735,6 +2741,16 @@ pub fn forget_device_text_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = scaleRequiredNoticeJson)]
 pub fn scale_required_notice_json(input_json: &str) -> Result<String, String> {
     de1_domain::scale_required_notice_json(input_json)
+}
+
+/// A Bengle's wake windows and how many it can't hold (#678). See
+/// `de1_domain::firmware_wake_window_plan`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = firmwareWakeWindowPlanJson)]
+pub fn firmware_wake_window_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::firmware_wake_window_plan_json(input_json)
 }
 
 /// A calibration refusal's sentence (#631). See `de1_domain::calibration_refusal_message`.
@@ -4556,6 +4572,18 @@ impl CremaBridge {
     /// Tare the dose scale. A JSON [`CoreOutput`].
     pub fn tare_dose_scale(&self) -> String {
         json(self.state().core.tare_dose_scale())
+    }
+
+    /// Take the cup scale's steady weight as this cup's dose (#665's
+    /// one-scale offer); a no-op when the offer no longer holds. A JSON
+    /// [`CoreOutput`].
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn use_cup_weight_as_dose(&self, now_ms: f64, wall_ms: f64) -> String {
+        json(
+            self.state()
+                .core
+                .use_cup_weight_as_dose_json(now_ms as u64, wall_ms as u64),
+        )
     }
 
     /// The dose scale's UUIDs (a `ScaleUuids` JSON), or `None`.

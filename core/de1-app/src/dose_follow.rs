@@ -32,7 +32,6 @@
 //!   held on a read-only mirror and during a firmware flash. The dose scale
 //!   gets no ratio write and is not in telemetry.
 
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use de1_domain::{
@@ -47,12 +46,8 @@ use crate::error::AppError;
 use crate::scale_buttons::{ButtonOutcome, ButtonRefusal};
 use crate::{Command, CoreOutput, CremaCore, Event, ScaleLinkDeadReason};
 
-/// How long the readings must hold still, ms.
-pub const DOSE_STEADY_MS: u64 = 1_000;
-/// How far from their mean the readings may stray, grams.
-pub const DOSE_STEADY_BAND_G: f32 = 0.05;
-/// The fewest readings that make a steady second.
-pub const DOSE_STEADY_MIN_READINGS: usize = 5;
+use de1_domain::{CupOfferContext, SteadyDetector};
+pub use de1_domain::{DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS, DOSE_STEADY_MS};
 /// The smallest change that replaces an unused capture, grams (the display
 /// resolution).
 pub const DOSE_CHANGE_G: f32 = 0.1;
@@ -61,10 +56,6 @@ pub const DOSE_CHANGE_G: f32 = 0.1;
 pub const DOSE_WINDOW_MS: u64 = 30 * 60 * 1_000;
 /// The fastest [`Event::DoseScaleReading`] rate, as a period, ms (5 Hz).
 pub const DOSE_READING_EVENT_MS: u64 = 200;
-
-/// The readings must cover this much of the steady second, ms: a fast scale
-/// can't call five readings in a tenth of a second steady.
-const DOSE_STEADY_SPAN_MS: u64 = DOSE_STEADY_MS * 9 / 10;
 
 /// Where the dose follow is.
 #[typeshare]
@@ -78,8 +69,12 @@ pub enum DoseFollowStatus {
     Weighing,
     /// An unused capture is this cup's dose.
     Captured,
-    /// The capture was used by a shot ("last weighed 18.1 g").
+    /// The capture was used by a shot ("used by the 7:41 shot · weigh
+    /// again"; [`DoseFollowView::used_at_ms`] says which).
     Used,
+    /// A dose typed after the capture is this cup's dose: "the next steady
+    /// weigh replaces it" (#665). The capture stays, unspent.
+    Typed,
     /// Captured during a shot: for the next one, applied when it ends.
     Held,
     /// The user paused following for this session.
@@ -115,6 +110,22 @@ pub struct DoseFollowView {
     /// wasn't tared ("Tare with the cup on").
     #[serde(default)]
     pub above_range: bool,
+    /// While [`DoseFollowStatus::Used`]: when the shot that used the capture
+    /// started, Unix ms (the shell's wall clock), for "used by the 7:41
+    /// shot". `None` once the core restarted, or before the shell said its
+    /// wall clock. (While [`DoseFollowStatus::Held`], [`Self::dose_g`] is
+    /// already the next shot's weigh.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<U64>")]
+    pub used_at_ms: Option<u64>,
+    /// With no dose scale (#665, owner): the cup scale's steady weight
+    /// offered as this cup's dose ("Use 18.3 g as dose"), grams. Only a
+    /// realistic dose (inside the Quick Controls dose range), only with no
+    /// session open, and only after the scale read below that range since
+    /// the last session, so a drink left on the scale is never offered.
+    /// [`CremaCore::use_cup_weight_as_dose`] takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cup_offer_g: Option<f32>,
 }
 
 impl Default for DoseFollowView {
@@ -126,52 +137,9 @@ impl Default for DoseFollowView {
             scale_name: None,
             captured_at_ms: None,
             above_range: false,
+            used_at_ms: None,
+            cup_offer_g: None,
         }
-    }
-}
-
-/// The steadiness detector: the readings of the last second.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct SteadyDetector {
-    readings: VecDeque<(u64, f32)>,
-}
-
-impl SteadyDetector {
-    /// Add a reading at `at_ms`; the steady value (the readings' mean) when
-    /// the last second holds still.
-    pub(crate) fn push(&mut self, at_ms: u64, g: f32) -> Option<f32> {
-        if !g.is_finite() {
-            self.readings.clear();
-            return None;
-        }
-        // A clock that steps back starts over.
-        if self.readings.back().is_some_and(|(t, _)| *t > at_ms) {
-            self.readings.clear();
-        }
-        self.readings.push_back((at_ms, g));
-        let from = at_ms.saturating_sub(DOSE_STEADY_MS);
-        while self.readings.front().is_some_and(|(t, _)| *t < from) {
-            self.readings.pop_front();
-        }
-        self.steady()
-    }
-
-    fn steady(&self) -> Option<f32> {
-        let n = self.readings.len();
-        let (first, last) = (self.readings.front()?.0, self.readings.back()?.0);
-        if n < DOSE_STEADY_MIN_READINGS || last - first < DOSE_STEADY_SPAN_MS {
-            return None;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let mean = self.readings.iter().map(|(_, g)| *g).sum::<f32>() / n as f32;
-        self.readings
-            .iter()
-            .all(|(_, g)| (g - mean).abs() <= DOSE_STEADY_BAND_G)
-            .then_some(mean)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.readings.clear();
     }
 }
 
@@ -195,6 +163,8 @@ struct Claim {
     seq: u64,
     /// The claim before it, restored by a discard.
     before: Option<u64>,
+    /// The claim before it's shot start (wall ms), restored with it.
+    before_wall_ms: Option<u64>,
     /// The stored shot, once taken.
     shot_id: Option<String>,
 }
@@ -215,6 +185,8 @@ pub(crate) struct DoseFollow {
     held: Option<Capture>,
     /// The cup reading the last shot start claimed.
     claimed_seq: Option<u64>,
+    /// When that shot started, on the shell's wall clock (Unix ms).
+    claimed_wall_ms: Option<u64>,
     claim: Option<Claim>,
     /// A capture the window turned into a typed dose.
     expired_seq: Option<u64>,
@@ -241,6 +213,7 @@ impl Default for DoseFollow {
             capture: None,
             held: None,
             claimed_seq: None,
+            claimed_wall_ms: None,
             claim: None,
             expired_seq: None,
             episode_captured: false,
@@ -613,6 +586,7 @@ impl CremaCore {
         } else {
             match f.capture {
                 Some(c) if self.capture_used(&c) => DoseFollowStatus::Used,
+                Some(c) if self.typed_over(&c) => DoseFollowStatus::Typed,
                 Some(_) => DoseFollowStatus::Captured,
                 None => DoseFollowStatus::Waiting,
             }
@@ -632,7 +606,77 @@ impl CremaCore {
             scale_name: self.dose_scale.codec.as_ref().map(|s| s.label().to_owned()),
             captured_at_ms: shown_at.filter(|ms| *ms > 0),
             above_range: live.is_some_and(|(g, _)| g > range.max),
+            used_at_ms: f
+                .capture
+                .and_then(|c| c.seq)
+                .filter(|seq| status == DoseFollowStatus::Used && f.claimed_seq == Some(*seq))
+                .and(f.claimed_wall_ms),
+            cup_offer_g: self.cup_offer_now(),
         }
+    }
+
+    /// The cup scale's steady weight on offer as the dose, when every rule
+    /// holds now (#665): no dose scale, a cup scale whose link is fresh, no
+    /// session open, a zero since the last session, and a steady weight
+    /// inside the dose range.
+    fn cup_offer_now(&self) -> Option<f32> {
+        self.cup_offer
+            .offered()
+            .filter(|_| self.dose_scale.codec.is_none() && self.scale.codec.is_some())
+            .filter(|_| self.session.is_none())
+            .filter(|_| {
+                self.scale
+                    .watch
+                    .link(self.clock, self.scale_dormant())
+                    .is_fresh()
+            })
+    }
+
+    /// A cup-scale reading of `g` grams at `now`, `trusted` when it came on
+    /// a fresh link (no gap before it): the one-scale dose offer's
+    /// steadiness and zero (#665). Any session, a gap, or a dose scale
+    /// starts it over.
+    pub(crate) fn cup_offer_reading(
+        &mut self,
+        g: f32,
+        trusted: bool,
+        now: Duration,
+        out: &mut CoreOutput,
+    ) {
+        let at_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
+        self.cup_offer.reading(
+            g,
+            at_ms,
+            CupOfferContext {
+                session_open: self.session.is_some(),
+                dose_scale: self.dose_scale.codec.is_some(),
+                trusted,
+            },
+        );
+        self.emit_dose_follow(out);
+    }
+
+    /// Take the cup scale's steady weight as this cup's dose (#665's
+    /// one-scale offer), as a dose-scale capture is taken: through
+    /// [`set_cup_dose_reading`](Self::set_cup_dose_reading), so it moves
+    /// only the next shot's dose under the same lock, window and spend
+    /// rules. Every rule of [`DoseFollowView::cup_offer_g`] is checked again
+    /// at `now`; a no-op when one no longer holds.
+    pub fn use_cup_weight_as_dose(&mut self, now: Duration, wall_ms: u64) -> CoreOutput {
+        self.clock = self.clock.max(now);
+        let Some(g) = self.cup_offer_now() else {
+            return CoreOutput::default();
+        };
+        let mut out = self.set_cup_dose_reading(g, now, wall_ms);
+        // Taken: not offered again until something comes off.
+        self.cup_offer.taken();
+        self.emit_dose_follow(&mut out);
+        out
+    }
+
+    /// The JSON face of [`use_cup_weight_as_dose`](Self::use_cup_weight_as_dose).
+    pub fn use_cup_weight_as_dose_json(&mut self, now_ms: u64, wall_ms: u64) -> CoreOutput {
+        self.use_cup_weight_as_dose(crate::ms_to_duration(now_ms), wall_ms)
     }
 
     /// Send [`Event::DoseFollowChanged`] when the view moved (the live
@@ -792,6 +836,39 @@ impl CremaCore {
 
     /// The capture was used: claimed by a shot, spent by a kept one, turned
     /// typed by the window, or no longer the cup's reading.
+    /// A dose typed after `c` is this cup's dose: read from the same
+    /// resolver the shot's dose lock and the stop target use
+    /// ([`de1_domain::cup_dose`] over [`Self::cup_dose_inputs`]), so the
+    /// badge never disagrees with the dose the shot runs.
+    fn typed_over(&self, c: &Capture) -> bool {
+        let (typed, typed_seq, reading) = self.cup_dose_inputs();
+        reading.is_some_and(|r| !r.spent && c.seq == Some(r.seq))
+            && matches!(
+                cup_dose(typed, typed_seq, reading.as_ref()),
+                Some((_, false))
+            )
+    }
+
+    /// The typed dose, its order and the reading, as the shot's dose lock
+    /// reads them (a maintenance profile holds neither).
+    fn cup_dose_inputs(&self) -> (Option<f32>, Option<u64>, Option<de1_domain::DoseReading>) {
+        let profile = self.target_source().map(|(p, _)| p);
+        let maintenance = profile.is_some_and(|p| {
+            matches!(
+                p.beverage_type,
+                de1_domain::BeverageType::Cleaning | de1_domain::BeverageType::Calibrate
+            )
+        });
+        let typed = if self.cup.applies_to(profile.map(|p| p.id.as_str())) {
+            self.cup.changes.dose
+        } else {
+            None
+        };
+        let typed_seq = self.cup.dose_typed_seq.filter(|_| typed.is_some());
+        let reading = self.cup.dose_reading.filter(|_| !maintenance);
+        (typed, typed_seq, reading)
+    }
+
     fn capture_used(&self, c: &Capture) -> bool {
         let f = &self.dose_follow;
         let reading = self.cup.dose_reading;
@@ -883,12 +960,15 @@ impl CremaCore {
         if lock.source == DoseSource::Scale
             && let Some(seq) = self.cup.dose_reading.map(|r| r.seq)
         {
+            let wall = self.wall_ms_at(self.clock);
             self.dose_follow.claim = Some(Claim {
                 seq,
                 before: self.dose_follow.claimed_seq,
+                before_wall_ms: self.dose_follow.claimed_wall_ms,
                 shot_id: None,
             });
             self.dose_follow.claimed_seq = Some(seq);
+            self.dose_follow.claimed_wall_ms = Some(wall).filter(|ms| *ms > 0);
         }
         self.shot_dose = Some(lock);
     }
@@ -898,21 +978,9 @@ impl CremaCore {
     /// (or a capture a shot already used) → `typed`; else `profile`.
     fn dose_lock_now(&self) -> ShotDoseLock {
         let profile = self.target_source().map(|(p, _)| p);
-        let maintenance = profile.is_some_and(|p| {
-            matches!(
-                p.beverage_type,
-                de1_domain::BeverageType::Cleaning | de1_domain::BeverageType::Calibrate
-            )
-        });
         // A maintenance profile never holds this cup (setting a value on one
         // is refused), so the cup's typed dose doesn't apply to it.
-        let typed = if self.cup.applies_to(profile.map(|p| p.id.as_str())) {
-            self.cup.changes.dose
-        } else {
-            None
-        };
-        let typed_seq = self.cup.dose_typed_seq.filter(|_| typed.is_some());
-        let reading = self.cup.dose_reading.filter(|_| !maintenance);
+        let (typed, typed_seq, reading) = self.cup_dose_inputs();
         let typed_lock = ShotDoseLock {
             source: DoseSource::Typed,
             weighed: None,
@@ -1010,6 +1078,7 @@ impl CremaCore {
         };
         if self.dose_follow.claimed_seq == Some(claim.seq) {
             self.dose_follow.claimed_seq = claim.before;
+            self.dose_follow.claimed_wall_ms = claim.before_wall_ms;
         }
         let o = self.cup_unspend_reading(claim.seq, crate::ms_to_duration(now_ms));
         out.events.extend(o.events);

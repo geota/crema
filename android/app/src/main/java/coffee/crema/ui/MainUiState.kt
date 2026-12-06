@@ -309,6 +309,10 @@ data class MainUiState(
      *  `cup` (#663), with its unanswered edits laid over them. Always null on
      *  the device holding the machine: its cup is the core's ([resolvedCup]). */
     val brewParams: coffee.crema.core.CupChanges? = null,
+    /** The dose follow Brew's dose card shows (#667): this device's core's on
+     *  the device holding the machine; the hub's, from its snapshot, on a
+     *  remote (which never runs dose follow itself). Null = none yet. */
+    val doseFollow: coffee.crema.core.DoseFollowView? = null,
     /** The next cup as the core resolves it (#659, #662): dose, yield, brew
      *  temperature and pre-infusion, each with its source. What Brew, Quick
      *  Controls and the Scale target show; null until the first read. */
@@ -327,12 +331,10 @@ data class MainUiState(
      */
     val shotStarting: Boolean = false,
     /**
-     * Whether the app may start a flow on this DE1 (#653), as the core
-     * reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).
-     * Anything but `AppStart` — `Unknown` before the read included — draws
-     * "Press … on the group head" where Start was ([pressPromptFor]); the
-     * core refuses the start anyway. A remote keeps its buttons (its hub's
-     * core decides).
+     * Whether this DE1 starts flows only from its group head (#653), as the
+     * core reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).
+     * Settings shows it; Brew looks the same on every machine and every tap
+     * sends its request (#808, #811).
      */
     val startPolicy: coffee.crema.core.StartPolicy = coffee.crema.core.StartPolicy.Unknown,
     /** A steam / hot water / flush that never began, offering Try again (#653). */
@@ -759,6 +761,9 @@ data class MainUiState(
      * identity, not a configurable setting.
      */
     val scaleName: String? = null,
+    /** The dose scale beside the grinder (#665). One field: this class is at
+     *  the JVM's constructor-size limit. */
+    val doseScale: DoseScaleUi = DoseScaleUi(),
     /** The connected scale's model as the core names it (`Scale::label()`,
      *  "Skale II", "Decent Scale"): the scale-button map's key. Null when no
      *  scale is connected. */
@@ -844,4 +849,14 @@ data class RestoreReportUi(
     val offerBackUpFirst: Boolean,
     /** Its "Back up first" is running: Replace stays disarmed until it's done. */
     val backingUp: Boolean = false,
+)
+
+/** The dose scale's slice of [MainUiState] (#665): its link, the remembered
+ *  device, and "Fill Brew's dose". */
+data class DoseScaleUi(
+    val link: coffee.crema.ble.ScaleBleManager.State = coffee.crema.ble.ScaleBleManager.State.IDLE,
+    val rememberedAddress: String? = null,
+    val rememberedName: String? = null,
+    /** "Fill Brew's dose" (default on): off, the dose scale only shows a weight. */
+    val fillBrew: Boolean = true,
 )

@@ -128,7 +128,8 @@ enum class Setting(
     IDLE_SLEEP(B, RO, AP, "idleSleepMin", SNAP, "idleSleepMin", true, listOf("$VM.setIdleSleepMin(Int)")),
     /** The hub wakes and sleeps the machine, so its schedule is the one that
      *  counts; the snapshot doesn't carry it, so a remote can't show it. */
-    MACHINE_SCHEDULE(B, RO, AP, "machineSchedule", UNKNOWN, null, false, listOf("$VM.setMachineSchedule(MachineSchedule)")),
+    /** A remote shows the hub's, read-only (#678 item 5). */
+    MACHINE_SCHEDULE(B, RO, AP, "machineSchedule", SNAP, "machineSchedule", false, listOf("$VM.setMachineSchedule(MachineSchedule)")),
     QC_GRIND(B, REL, AP, "qcGrind", SNAP, "qcGrind", true, listOf("$VM.setQcGrind(Float)", "$VM.setQcGrindText(String)")),
     ACTIVE_PROFILE(B, REL, AP, "activeProfileId", SNAP, "activeProfileId", true, listOf("$VM.setActiveProfile(String)")),
     ACTIVE_BEAN(B, REL, SettingStore.LIBRARY, null, SNAP, "activeBeanId", true, listOf("$VM.setActiveBean(String?)"), uiField = "activeBeanId"),
@@ -201,6 +202,11 @@ enum class Setting(
     DE1_ADDRESS(C, LOC, AP, "de1Address", NONE, null, false, listOf("ConnectionController.setDe1AutoConnect(Boolean)"), uiField = "rememberedDe1Address"),
     SCALE_ADDRESS(C, LOC, AP, "scaleAddress", NONE, null, false, listOf("ConnectionController.setScaleAutoConnect(Boolean)"), uiField = "rememberedScaleAddress"),
     SCALE_NAME(C, LOC, AP, "scaleName", NONE, null, false, emptyList(), uiField = "rememberedScaleName"),
+    /** The dose scale beside the grinder (#665): its remembered device, and
+     *  whether its steady weight fills Brew's dose. */
+    DOSE_SCALE_ADDRESS(C, LOC, AP, "doseScaleAddress", NONE, null, false, listOf("$VM.connectDoseScale()", "$VM.disconnectDoseScale()", "$VM.swapScaleRoles()"), uiField = "doseScale"),
+    DOSE_SCALE_NAME(C, LOC, AP, "doseScaleName", NONE, null, false, emptyList(), uiField = "doseScale"),
+    DOSE_SCALE_FILL_BREW(C, LOC, AP, "doseScaleFillBrew", NONE, null, false, listOf("$VM.setDoseScaleFillBrew(Boolean)"), uiField = "doseScale"),
     GRINDER_ADDRESS(C, LOC, AP, "grinderAddress", NONE, null, false, listOf("GrinderController.forget()"), uiField = "rememberedGrinderAddress"),
     GRINDER_NAME(C, LOC, AP, "grinderName", NONE, null, false, emptyList(), uiField = "rememberedGrinderName"),
     GRINDER_LINKED_ADDRESS(C, LOC, AP, "grinderLinkedAddress", NONE, null, false, emptyList()),
@@ -350,6 +356,9 @@ val SNAPSHOT_META: Set<String> = setOf(
     "timeToReady",
     // The hub's connected grinder (grinder-ble §6.2): a readout, never adopted.
     "grinder",
+    // The hub's dose follow and dose scale (#667): readouts of its core's
+    // capture, never adopted.
+    "doseFollow", "doseScale",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

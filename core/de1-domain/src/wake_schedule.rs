@@ -95,9 +95,36 @@ pub const DEFAULT_WAKE_SLEEP_AFTER_USE_MIN: u32 = 30;
 /// ... capped at 2 hours after the wake.
 pub const DEFAULT_WAKE_SLEEP_CAP_MIN: u32 = 120;
 
+/// Which wake occurrence started a rule: its time and the local ms it fell
+/// on. An edit keeps the rule while a wake at that time still covers that
+/// day (#678).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WakeSource {
+    hour: u8,
+    minute: u8,
+    occurrence: i64,
+}
+
+impl WakeSource {
+    /// `schedule` (on) still has an enabled wake at this time that falls on
+    /// this occurrence's day.
+    fn still_in(self, schedule: &MachineSchedule) -> bool {
+        schedule.enabled
+            && schedule.wakes.iter().any(|w| {
+                w.enabled
+                    && w.hour == self.hour
+                    && w.minute == self.minute
+                    && last_occurrence(w.hour, w.minute, &w.days, self.occurrence)
+                        == Some(self.occurrence)
+            })
+    }
+}
+
 /// One wake's sleep rule in force: the last use and the cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WakeEpisode {
+    /// The wake that started it ([`WakeSource`]).
+    source: WakeSource,
     /// The wake, or the last use since, local ms.
     last_use: i64,
     /// Sleep this long after `last_use`, ms.
@@ -147,7 +174,9 @@ pub struct MachineSchedule {
 }
 
 /// One firmware wake window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FirmwareWakeWindow {
     /// 0 = Sunday … 6 = Saturday.
     pub dow: u8,
@@ -188,12 +217,42 @@ fn days_or_all(days: &[u8]) -> Vec<u8> {
 /// The schedule's firmware windows (decaid `translateWakeSchedules`): each
 /// enabled wake on each of its days, its keep-awake minutes long (240 when
 /// unset), carried past midnight into the next day's window. Nothing when the
-/// schedule is off. At most [`FIRMWARE_MAX_WAKE_WINDOWS`].
+/// schedule is off. At most [`FIRMWARE_MAX_WAKE_WINDOWS`]: the first ones, as
+/// de1app and decaid push them ([`firmware_wake_window_plan`] counts the rest).
 #[must_use]
 pub fn firmware_wake_windows(schedule: &MachineSchedule) -> Vec<FirmwareWakeWindow> {
+    firmware_wake_window_plan(schedule).windows
+}
+
+/// What a Bengle is sent and what it can't hold (#678): the first
+/// [`FIRMWARE_MAX_WAKE_WINDOWS`] firmware entries, and how many more the
+/// schedule makes. An entry is a window or a wake's after-midnight half, so a
+/// wake can be half kept.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirmwareWakeWindowPlan {
+    pub windows: Vec<FirmwareWakeWindow>,
+    /// Entries past the cap, left out of the push. The editor says so.
+    pub dropped: u32,
+    /// How many entries a Bengle holds ([`FIRMWARE_MAX_WAKE_WINDOWS`]).
+    pub cap: u32,
+}
+
+#[allow(clippy::cast_possible_truncation)]
+const FIRMWARE_CAP: u32 = FIRMWARE_MAX_WAKE_WINDOWS as u32;
+
+/// The firmware entries for `schedule`, capped, with the count left out.
+#[must_use]
+pub fn firmware_wake_window_plan(schedule: &MachineSchedule) -> FirmwareWakeWindowPlan {
     let mut windows = Vec::new();
+    let mut dropped = 0u32;
     if !schedule.enabled {
-        return windows;
+        return FirmwareWakeWindowPlan {
+            windows,
+            dropped,
+            cap: FIRMWARE_CAP,
+        };
     }
     for wake in schedule.wakes.iter().filter(|w| w.enabled) {
         if !valid_time(wake.hour, wake.minute) {
@@ -215,20 +274,38 @@ pub fn firmware_wake_windows(schedule: &MachineSchedule) -> Vec<FirmwareWakeWind
             let mut dow = iso % 7;
             let mut day_start = start;
             let mut remaining = duration;
-            while remaining > 0 && windows.len() < FIRMWARE_MAX_WAKE_WINDOWS {
+            while remaining > 0 {
                 let end = (day_start + remaining).min(1440);
-                windows.push(FirmwareWakeWindow {
-                    dow,
-                    start_min: u16::try_from(day_start).unwrap_or(0),
-                    end_min: u16::try_from(end).unwrap_or(1440),
-                });
+                if windows.len() < FIRMWARE_MAX_WAKE_WINDOWS {
+                    windows.push(FirmwareWakeWindow {
+                        dow,
+                        start_min: u16::try_from(day_start).unwrap_or(0),
+                        end_min: u16::try_from(end).unwrap_or(1440),
+                    });
+                } else {
+                    dropped += 1;
+                }
                 remaining -= end - day_start;
                 day_start = 0;
                 dow = (dow + 1) % 7;
             }
         }
     }
-    windows
+    FirmwareWakeWindowPlan {
+        windows,
+        dropped,
+        cap: FIRMWARE_CAP,
+    }
+}
+
+/// [`firmware_wake_window_plan`] over JSON: a [`MachineSchedule`] in, the
+/// plan out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `schedule_json`.
+pub fn firmware_wake_window_plan_json(schedule_json: &str) -> Result<String, String> {
+    let s: MachineSchedule = serde_json::from_str(schedule_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&firmware_wake_window_plan(&s)).map_err(|e| e.to_string())
 }
 
 /// Minutes from ISO day `iso` at `start_min` to the next enabled sleep time,
@@ -345,6 +422,8 @@ pub struct ScheduleRunner {
 /// One wake's sleep rule, before the wake has woken the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WakeRule {
+    /// The wake that armed it.
+    source: WakeSource,
     /// Sleep this long after the last use, ms.
     after_use_ms: i64,
     /// ... and no later than this long after the wake, ms.
@@ -384,6 +463,7 @@ impl ScheduleRunner {
     pub fn woke(&mut self, local_ms: i64) {
         if let Some(rule) = self.armed.take() {
             self.episode = Some(WakeEpisode {
+                source: rule.source,
                 last_use: local_ms,
                 after_use_ms: rule.after_use_ms,
                 cap_at: local_ms + rule.cap_ms,
@@ -452,9 +532,41 @@ impl ScheduleRunner {
             .is_some_and(|at| local_ms >= at)
     }
 
+    /// The schedule changed to `schedule` at `local_ms` (#678): past times
+    /// never fire ([`rebase`](Self::rebase)'s latches), but a running
+    /// keep-awake (or a wake's rule waiting for it to wake the machine) stays
+    /// while the wake that started it is still in the new schedule, at the
+    /// same time and covering that day, with the rule it started with.
+    ///
+    /// Removing that wake, changing its time (a different wake under this
+    /// rule) or turning the schedule off ends the rule and hands the machine
+    /// to the normal idle sleep: then "a scheduled wake always ends in
+    /// sleep" no longer applies, as the user meant.
+    pub fn rebase_for(&mut self, schedule: &MachineSchedule, local_ms: i64) {
+        let armed = self.armed.filter(|r| r.source.still_in(schedule));
+        let episode = self.episode.filter(|e| e.source.still_in(schedule));
+        self.rebase(local_ms);
+        self.armed = armed;
+        self.episode = episode;
+    }
+
+    /// A wake fired and waits to learn whether it woke the machine.
+    #[must_use]
+    pub fn wake_armed(&self) -> bool {
+        self.armed.is_some()
+    }
+
+    /// A wake's rule is in force (#678, X18): idle sleep holds off
+    /// for the whole scheduled wake window.
+    #[must_use]
+    pub fn in_wake_window(&self) -> bool {
+        self.episode.is_some()
+    }
+
     /// Start counting from `local_ms`: occurrences before it never fire.
-    /// Called when the schedule changes and when the runner first runs, so
-    /// turning a schedule on at 7:05 doesn't wake a machine for 7:00.
+    /// Called when the runner first runs, so turning a schedule on at 7:05
+    /// doesn't wake a machine for 7:00; an edit keeps a running rule
+    /// ([`rebase_for`](Self::rebase_for)).
     pub fn rebase(&mut self, local_ms: i64) {
         self.fired_wake = Some(local_ms);
         self.fired_sleep = Some(local_ms);
@@ -500,6 +612,11 @@ impl ScheduleRunner {
                 Some((
                     occ,
                     WakeRule {
+                        source: WakeSource {
+                            hour: w.hour,
+                            minute: w.minute,
+                            occurrence: occ,
+                        },
                         after_use_ms: i64::from(after_use) * MINUTE_MS,
                         cap_ms: i64::from(cap) * MINUTE_MS,
                     },
@@ -613,6 +730,66 @@ mod tests {
             sleeps,
             sleep_after_shot_min: None,
         }
+    }
+
+    /// `n` wakes on every day, an hour each, at 06:00, 08:00, …: 7·n entries.
+    fn daily(n: u8) -> Vec<WakeTime> {
+        (0..n).map(|i| wake(6 + 2 * i, 0, &[], Some(60))).collect()
+    }
+
+    #[test]
+    fn windows_over_the_cap_report_the_dropped_count() {
+        // 28 + 5 = 33 entries: 32 pushed, 1 dropped.
+        let mut wakes = daily(4);
+        wakes.push(wake(18, 0, &[1, 2, 3, 4, 5], Some(60)));
+        let plan = firmware_wake_window_plan(&schedule(wakes.clone(), vec![]));
+        assert_eq!((plan.windows.len(), plan.dropped), (32, 1));
+        // 35 + 5 = 40: 8 dropped.
+        let mut wakes = daily(5);
+        wakes.push(wake(19, 0, &[1, 2, 3, 4, 5], Some(60)));
+        let plan = firmware_wake_window_plan(&schedule(wakes, vec![]));
+        assert_eq!((plan.windows.len(), plan.dropped), (32, 8));
+        assert_eq!(firmware_wake_windows(&schedule(daily(4), vec![])).len(), 28);
+        assert_eq!(
+            firmware_wake_window_plan(&schedule(daily(4), vec![])).dropped,
+            0
+        );
+    }
+
+    #[test]
+    fn a_wake_split_at_midnight_can_be_half_kept() {
+        // 28 + 3 = 31 entries, then a Monday 23:00 wake of 2 h: its evening
+        // half is entry 32 (kept), its after-midnight half entry 33 (dropped).
+        let mut wakes = daily(4);
+        wakes.push(wake(18, 0, &[1, 2, 3], Some(60)));
+        wakes.push(wake(23, 0, &[1], Some(120)));
+        let plan = firmware_wake_window_plan(&schedule(wakes, vec![]));
+        assert_eq!(plan.dropped, 1);
+        assert_eq!(
+            plan.windows[31],
+            FirmwareWakeWindow {
+                dow: 1,
+                start_min: 23 * 60,
+                end_min: 1440
+            }
+        );
+    }
+
+    /// decaid `firmware_wake_window_test.dart:86-95`: a disabled wake sends
+    /// no window.
+    #[test]
+    fn a_disabled_wake_sends_no_window() {
+        let mut off = wake(7, 0, &[1], Some(60));
+        off.enabled = false;
+        let s = schedule(vec![off, wake(8, 0, &[1], Some(60))], vec![]);
+        assert_eq!(
+            firmware_wake_windows(&s),
+            vec![FirmwareWakeWindow {
+                dow: 1,
+                start_min: 480,
+                end_min: 540
+            }]
+        );
     }
 
     /// A tick with the local clock at UTC (a steady offset).

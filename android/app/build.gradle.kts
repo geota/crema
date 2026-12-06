@@ -730,7 +730,7 @@ tasks.withType<Test>().configureEach {
     // A hang fails the run instead of holding CI for hours (#310 A5: a store-lock
     // deadlock hung the android job for over two; the suite takes about 21 minutes).
     timeout.set(Duration.ofMinutes(40))
-    // Every class shares one test JVM, and Gradle's default heap is 512 MB.
+    // Every class in a fork shares its test JVM, and Gradle's default heap is 512 MB.
     // ShotHistorySizeTest alone fills that (the 1000-shot single file and the
     // 5,000-row design size: 480 MB live after a full GC), so after the rest of
     // the suite it ran out, and a CI job hung until the timeout. A bounded heap
@@ -738,6 +738,12 @@ tasks.withType<Test>().configureEach {
     // (the task fails naming the executor) instead of leaving threads stuck.
     maxHeapSize = "2g"
     jvmArgs("-XX:+ExitOnOutOfMemoryError")
+    // Test classes split across parallel JVMs, each with the heap above: one
+    // per two cores, at most four (two on a 4-core CI runner, 4 GB of heap of
+    // its 16 GB). The suite ran in one JVM for over ten minutes on CI. Each
+    // Robolectric test gets its own app directories, and the plain JVM tests
+    // only read fixtures, so the forks share no files.
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
 }
 
 // ---------------------------------------------------------------------------

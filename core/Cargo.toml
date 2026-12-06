@@ -68,6 +68,16 @@ codegen-units = 1
 # metadata found"). AGP already strips the packaged .so's debug symbols at
 # APK-build time (stripReleaseDebugSymbols) — that's the right layer for it.
 
+# Dev and test builds (the test profile inherits dev): the elliptic-curve
+# dependencies optimised, our own crates left at opt-level 0 with their debug
+# assertions. At opt-level 0, curve25519-dalek's x86_64 SIMD backend took
+# de1-relay's pake.rs (2,000 SPAKE2 runs) 85 s in CI; optimised, under 3 s.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
 # The history store's wasm (`de1-history-wasm`, PLAN C4), and nothing else:
 # `pnpm wasm:history` builds with `--profile history-wasm`. Size first, since
 # it is a store and not the per-frame path; dependencies too, SQLite's C

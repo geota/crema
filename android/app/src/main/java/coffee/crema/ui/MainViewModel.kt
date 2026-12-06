@@ -99,6 +99,7 @@ import android.net.Uri
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import coffee.crema.decent.DecentClient
 import coffee.crema.decent.DecentStore
@@ -158,6 +159,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         },
         writeScale = { bytes -> scale.writeCommand(bytes) },
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
+        writeDoseScale = { bytes -> doseScale.writeCommand(bytes) },
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
@@ -326,6 +328,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         updateUi = { transform -> _ui.update(transform) },
         isTablet = app.resources.configuration.smallestScreenWidthDp >= 600,
         connectionState = { connection.state.value },
+        doseScaleState = { doseConnection.state.value },
         companionIdFor = { presence.companionIdFor(it) },
         pushConfig = { proxy.pushConfig() },
     )
@@ -718,6 +721,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         override fun applyMachineState(request: MachineRequest) = session.applyMachineState(request)
         override fun applyCancelMaintenance() = session.applyCancelMaintenance()
         override fun applyTareScale() = scaleController.applyTareScale()
+        override fun applyTareDoseScale() = scaleController.applyTareDoseScale()
         override fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose) = machineConfig.applyHotWaterDose(dose)
         override fun showConfig(cmd: MachineCommand.Config) = machineConfig.showConfig(cmd)
         override fun commitConfig(cmd: MachineCommand.Config, relayed: Boolean) = machineConfig.commitConfig(cmd, relayed)
@@ -780,6 +784,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         applyConfig = { remoteConfig.applyRemoteConfig(it) },
         snapshotGrinder = { remoteConfig.grinderUpdateJson() },
         applyGrinder = { remoteConfig.applyRemoteGrinder(it) },
+        snapshotDoseFollow = { remoteConfig.doseFollowUpdateJson() },
+        applyDoseFollow = { remoteConfig.applyRemoteDoseFollow(it) },
         // The devices this primary holds: the DE1, plus the scale when one is
         // connected (issue 04) — its advertised name lets a secondary's scale
         // manager scan-match + re-derive the codec via connectScale.
@@ -799,7 +805,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         isRelayedService = { it !in grinderController.serviceUuids },
         isRelayedDevice = { address -> !grinderController.isGrinderAddress(address) },
         firmwareHoldsLink = { runCatching { bridge.firmwareLocksWrites() }.getOrDefault(false) },
-        onRoleStarting = { role, refind -> remoteConfig.onRoleStarting(role, refind) },
+        onRoleStarting = { role, refind ->
+            remoteConfig.onRoleStarting(role, refind)
+            // A remote holds no dose link (#665): dropped before the remote's
+            // transport takes over.
+            if (role == "secondary") doseConnection.setRemoteRole(true)
+        },
         showPending = { remoteConfig.showPending(it) },
         onWelcomed = { hubName -> _ui.update { s -> s.copy(mirror = s.mirror?.welcomed(hubName)) } },
         onModeApplied = { role, host, port ->
@@ -820,6 +831,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A remote never holds the grinder link (the hub owns the grinder):
             // the core drops it, a hub or normal device takes it back.
             grinderController.syncCoreLink()
+            // Nor the dose link: back off the remote role (its own transport
+            // in place now), the remembered dose scale connects again.
+            if (role != "secondary") doseConnection.setRemoteRole(false)
         },
         // The re-find reattached on a new port of the saved host: that is
         // the remote's target now (same role, same hub, nothing to drop).
@@ -944,6 +958,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             bgConnection.setFirmwareFlashActive(active)
             // Scale Bluetooth stands down for the flash (Decenza 270b89df).
             connection.setFirmwareFlashActive(active)
+            doseConnection.setFirmwareFlashActive(active)
             grinderController.onFirmwareFlash(active)
         },
         afterRelease = { session.afterFirmwareRelease() },
@@ -976,6 +991,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onScaleIdentified = { name, label -> scaleController.refreshScaleCapabilities(name, label) },
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         faults = faults,
+    )
+
+    /** The dose scale's link (#665): a second [ScaleBleManager] feeding the
+     *  core's dose slot, so the cup scale keeps the shot. */
+    private val doseScale: ScaleBleManager = ScaleBleManager(
+        transport = proxy.transport,
+        bridge = bridge,
+        recorder = bleRecorder,
+        onCoreOutput = lane::deliver,
+        onStatus = { line -> appendLog("Dose scale: $line") },
+        onScaleIdentified = { _, _ -> refreshDoseScaleCapabilities() },
+        timeline = coffee.crema.diag.ReconnectTimelines.recorder,
+        faults = faults,
+        slot = coffee.crema.ble.ScaleSlot.DOSE,
+    )
+
+    /** The dose scale's keep-alive cadence, ms, from its capabilities. */
+    @Volatile private var doseScaleHeartbeatMs: Long? = null
+
+    /** Read the dose scale's capabilities (its keep-alive cadence). */
+    private fun refreshDoseScaleCapabilities() {
+        doseScaleHeartbeatMs = runCatching {
+            bridge.doseScaleCapabilities()?.let { raw ->
+                json.parseToJsonElement(raw).jsonObject["heartbeat_interval_ms"]?.jsonPrimitive?.longOrNull
+            }
+        }.getOrNull()
+    }
+
+    private val doseConnection: DoseScaleConnection = DoseScaleConnection(
+        scope = viewModelScope,
+        coreDispatcher = lane.dispatcher,
+        doseScale = doseScale,
+        bleScanner = bleScanner,
+        transport = proxy.transport,
+        cupAddress = { scale.connectedAddress ?: connection.state.value.rememberedScaleAddress },
+        heartbeatIntervalMs = { doseScaleHeartbeatMs },
+        sendHeartbeat = { lane.deliver(bridge.doseScaleHeartbeat()) },
+        appendLog = { appendLog(it) },
+        persistPrefs = { persistPrefs() },
     )
 
     /** The scale session's UI, settings and verbs ([ScaleController]). */
@@ -1114,7 +1168,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onDe1SessionClosed = { session.clearDe1SessionUi() },
         onScaleSessionClosed = { scaleController.clearScaleSessionUi() },
         // Foreground, unlock, Bluetooth back on, presence: the grinder too.
-        kickOthers = { trigger -> grinderController.kickReconnect(trigger) },
+        kickOthers = { trigger ->
+            grinderController.kickReconnect(trigger)
+            doseConnection.kick(trigger)
+        },
         onDe1Ready = {
             // Into a DE1 still in a flash / reboot window, nothing but the
             // flash's own build read (audit H2); [afterFirmwareRelease] runs
@@ -1158,6 +1215,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         companion = companion,
         presenceEvents = coffee.crema.ble.companion.CompanionPresence.events,
+        doseScaleAddress = { doseScale.connectedAddress ?: doseConnection.state.value.rememberedAddress },
     )
 
     /**
@@ -1613,6 +1671,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // manager-state collectors, and the DE1 keep-awake tick — and mirror
         // its state slice into the UI snapshot.
         connection.start()
+        doseConnection.start()
+        viewModelScope.launch {
+            doseConnection.state.collect { ds ->
+                _ui.update {
+                    it.copy(doseScale = it.doseScale.copy(link = ds.link, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName))
+                }
+            }
+        }
         // Keep-alive service watcher: register the power receiver + evaluate.
         bgConnection.start()
         // A flash that was waiting for the DE1's power-cycle when the process
@@ -1650,6 +1716,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .conflate()
                 .collect {
                     runCatching { proxy.pushGrinder() }
+                    kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
+                }
+        }
+        // …and its dose follow (#667) when the hub's core says it moved, at
+        // most twice a second: a live dose weight doesn't re-send the snapshot.
+        viewModelScope.launch {
+            ui.map { it.doseFollow.takeIf { _ -> it.mirror == null } }
+                .distinctUntilChanged()
+                .conflate()
+                .collect {
+                    runCatching { proxy.pushDoseFollow() }
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
@@ -2983,21 +3060,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (loadProfile(match.id)) notifyUser("Loaded \u201c${match.name}\u201d on Brew")
     }
 
-    /** Start steaming — unless the machine starts it only from its group
-     *  head (#653): Brew draws the press prompt instead, and nothing is sent. */
-    fun steam() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartSteam)
-    }
+    /** Start steaming. Every tap sends, on every machine (#808), as
+     *  de1app's `start_steam` does: a group-head machine lights Steam and
+     *  waits for the press. */
+    fun steam() = machine.execute(MachineCommand.StartSteam)
 
-    /** Start hot water (not on a group-head-only machine, #653). */
-    fun hotWater() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartHotWater)
-    }
+    /** Start hot water (see [steam]). */
+    fun hotWater() = machine.execute(MachineCommand.StartHotWater)
 
-    /** Start a group-head flush / rinse (not on a group-head-only machine, #653). */
-    fun flush() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartFlush)
-    }
+    /** Start a group-head flush / rinse (see [steam]). */
+    fun flush() = machine.execute(MachineCommand.StartFlush)
 
     /** The "Try again" on a steam / hot water / flush that never began (#653):
      *  ask for the same flow again, through the same gate. */
@@ -3037,8 +3109,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * pre-shot flush (no settings store on Android yet) — both are later refinements.
      */
     fun startShot() {
-        // #653: a group-head-only machine shows the press prompt; nothing is sent.
-        if (!_ui.value.appMayStart) return
         // A new attempt replaces the last refusal (it sets a fresh one if
         // it's refused too).
         _ui.update { it.copy(shotStartError = null) }
@@ -3763,6 +3833,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Hydrate the remembered addresses, arm each manager's reconnect loop,
         // and cold-start auto-connect to each remembered device.
         connection.hydrateRemembered(p.de1Address, p.scaleAddress, p.scaleName)
+        // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
+        _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew)) }
+        lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
+        doseConnection.hydrate(p.doseScaleAddress, p.doseScaleName)
         grinderController.hydrate()
         // Companion associations: the system's list is the truth (a removal in
         // system settings wins over the stored id); restart presence observation.
@@ -4115,6 +4189,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun tareScale() = machine.execute(MachineCommand.TareScale)
 
+    /** Tare the dose scale (#667): this device's core, or the hub's from a remote. */
+    fun tareDoseScale() = machine.execute(MachineCommand.TareDoseScale)
+
+    /** Connect a dose scale beside the cup scale (#665): a scan that passes
+     *  over the cup scale. */
+    fun connectDoseScale() = doseConnection.connect()
+
+    /** Disconnect the dose scale and forget it (Devices' "Disconnect dose scale"). */
+    fun disconnectDoseScale() = doseConnection.disconnect(forget = true)
+
+    /** "Fill Brew's dose" on the Dose card: off, the dose scale only shows a weight. */
+    fun setDoseScaleFillBrew(on: Boolean) {
+        _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = on)) }
+        lane.route("Dose fill") { bridge.setDoseFillEnabled(on) }
+        persistPrefs()
+    }
+
+    /**
+     * Swap the cup and dose scales' roles (#665): refused by the core while a
+     * shot runs or starts. The remembered devices trade places and both
+     * connect again in their new roles.
+     */
+    fun swapScaleRoles() {
+        // A remote holds no scale links: the hub's are the hub's to swap.
+        if (_ui.value.proxyRole == "secondary") return
+        if (!bridge.swapScaleRoles()) {
+            notifyUser("Finish the shot first")
+            return
+        }
+        val cup = connection.state.value.let { it.rememberedScaleAddress to it.rememberedScaleName }
+        val dose = doseConnection.state.value.let { it.rememberedAddress to it.rememberedName }
+        // Both links drop first, so neither device is held by its old role
+        // when the other role connects it; then both connect.
+        connection.disconnectScale()
+        doseConnection.disconnect(forget = false)
+        connection.takeOverScale(dose.first, dose.second)
+        doseConnection.takeOver(cup.first, cup.second)
+        connection.connectRememberedScale()
+        doseConnection.connectRemembered()
+    }
+
     /** Beep the connected scale (locate / test tone). */
     fun beepScale() = scaleController.beepScale()
 
@@ -4169,6 +4284,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             presence.clearQuitSleep()
             // Adapter watcher off, scans cancelled, both device links down…
             connection.close()
+            doseConnection.close()
             grinderController.close()
             // The recorder is process-scoped: don't let it pin this VM.
             coffee.crema.diag.ReconnectTimelines.recorder.releaseOnFinished(timelineLogHook)

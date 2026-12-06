@@ -128,6 +128,13 @@ pub enum Frame {
     Grinder {
         json: String,
     },
+    /// The hub's dose follow on its own (#667): its `DoseFollowView` and dose
+    /// scale, an app-level JSON blob numbered from the snapshots' counter like
+    /// [`Frame::Grinder`], so a live weight doesn't re-send the snapshot. A
+    /// remote that doesn't know it skips it.
+    DoseFollow {
+        json: String,
+    },
     /// A display-only "who drove the machine" notice.
     Event {
         text: String,
@@ -135,7 +142,7 @@ pub enum Frame {
 }
 
 /// Every frame `type` this codec knows.
-pub const FRAME_TYPES: [&str; 20] = [
+pub const FRAME_TYPES: [&str; 21] = [
     "welcome",
     "roster",
     "attach",
@@ -155,6 +162,7 @@ pub const FRAME_TYPES: [&str; 20] = [
     "state",
     "config",
     "grinder",
+    "doseFollow",
     "event",
 ];
 
@@ -215,6 +223,7 @@ impl Frame {
             Self::State { .. } => "state",
             Self::Config { .. } => "config",
             Self::Grinder { .. } => "grinder",
+            Self::DoseFollow { .. } => "doseFollow",
             Self::Event { .. } => "event",
         }
     }
@@ -356,7 +365,9 @@ pub fn encode_frame(frame: &Frame) -> String {
             .long("t", *t)
             .opt("src", src.as_deref()),
         Frame::State { address, state } => w.str("address", address).str("state", state),
-        Frame::Config { json } | Frame::Grinder { json } => w.str("json", json),
+        Frame::Config { json } | Frame::Grinder { json } | Frame::DoseFollow { json } => {
+            w.str("json", json)
+        }
         Frame::Event { text } => w.str("text", text),
     }
     .done()
@@ -560,6 +571,9 @@ pub fn decode_frame(text: &str) -> Result<Decoded, FrameError> {
             json: f.str("json")?,
         },
         "grinder" => Frame::Grinder {
+            json: f.str("json")?,
+        },
+        "doseFollow" => Frame::DoseFollow {
             json: f.str("json")?,
         },
         "event" => Frame::Event {

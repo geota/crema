@@ -211,6 +211,14 @@ fn samples() -> Vec<(&'static str, Frame)> {
             },
         ),
         (
+            "doseFollow",
+            Frame::DoseFollow {
+                json: s(
+                    r#"{"rev":9,"doseFollow":{"status":"Captured","doseG":18.2,"liveG":18.2,"scaleName":"Lunar","capturedAtMs":1796000000000,"aboveRange":false},"doseScale":{"connected":true,"name":"Lunar"}}"#,
+                ),
+            },
+        ),
+        (
             "event",
             Frame::Event {
                 text: s("Sam's phone started a shot"),

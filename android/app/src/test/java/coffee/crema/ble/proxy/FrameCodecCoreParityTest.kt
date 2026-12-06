@@ -51,7 +51,7 @@ class FrameCodecCoreParityTest {
 
     @Test
     fun `every fixture decodes as it did, and re-encodes to the same bytes`() {
-        assertEquals(57, fixtures.size)
+        assertEquals(59, fixtures.size)
         for (text in fixtures) {
             assertSame(text)
             val frame = Oracle.decodeTolerant(text) ?: continue
@@ -161,7 +161,7 @@ class FrameCodecCoreParityTest {
 
     private fun devices() = List(random.nextInt(3)) { DeviceInfo(text(), text(), text(), text()) }
 
-    private fun frame(): Frame = when (random.nextInt(20)) {
+    private fun frame(): Frame = when (random.nextInt(21)) {
         0 -> Frame.Welcome(text(), text(), devices(), text())
         1 -> Frame.Roster(devices())
         2 -> Frame.Attach(id(), text())
@@ -181,6 +181,7 @@ class FrameCodecCoreParityTest {
         16 -> Frame.State(text(), text())
         17 -> Frame.Config(text())
         18 -> Frame.Grinder(text())
+        19 -> Frame.DoseFollow(text())
         else -> Frame.Event(text())
     }
 

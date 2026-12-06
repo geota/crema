@@ -102,6 +102,7 @@ class RelayedCommandDispatcher(
         MachineCommand.StartHotWater -> "started hot water"
         MachineCommand.StartFlush -> "started a flush"
         MachineCommand.TareScale -> "tared the scale"
+        MachineCommand.TareDoseScale -> "tared the dose scale"
         MachineCommand.StartDescale, MachineCommand.StartClean, MachineCommand.CancelMaintenance -> null
         // Its own message reaches the hub's user; the snapshot shows the rest.
         is MachineCommand.QuickSave -> null

@@ -191,13 +191,26 @@ fn fault_op() -> impl Strategy<Value = Op> {
             (1u64..30).prop_map(|t| Op::DelayWrite { ms: t * 100 }),
         ],
         1 => (1u64..300).prop_map(|t| Op::LinkDown { ms: t * 100 }),
+        // The firmware's lit button: lit until pressed, or out at 30 s
+        // (review-739); and #811's machine, which stops answering GhcInfo.
+        1 => prop_oneof![
+            Just(Op::FirmwareLitFor(None)),
+            Just(Op::FirmwareLitFor(Some(30_000))),
+            Just(Op::GhcReadSilent),
+        ],
     ]
 }
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         3 => (1u64..300).prop_map(|t| Op::Advance { ms: t * 100 }),
-        2 => user_op(),
+        2 => prop_oneof![
+            8 => user_op(),
+            // The button an app request lit on a group-head machine (#808):
+            // here, not in `user_op`, so the realistic model's committed
+            // sample keeps its cases.
+            1 => Just(Op::PressLit),
+        ],
         1 => fault_op(),
     ]
 }
@@ -453,7 +466,8 @@ fn case() -> impl Strategy<Value = Case> {
                 ghc_info,
                 (ledger, estimate_stop, estimate_headspace_ml, dose_ops),
             )| {
-                let mut ops = without_slow_scale_disturbances(pace.is_some(), ops);
+                let mut ops =
+                    with_lit_presses(without_slow_scale_disturbances(pace.is_some(), ops));
                 for (at, load) in loads {
                     let at = at.index(ops.len() + 1);
                     ops.insert(at, load);
@@ -506,6 +520,26 @@ fn case() -> impl Strategy<Value = Case> {
                 }
             },
         )
+}
+
+/// Every app request or start is followed, after the next wait, by a press
+/// of the button it lit (#808): a no-op unless a group-head machine lit one
+/// and it's still lit. Deterministic, so the drawn cases keep their draws.
+fn with_lit_presses(ops: Vec<Op>) -> Vec<Op> {
+    let mut out = Vec::with_capacity(ops.len());
+    let mut pending = false;
+    for op in ops {
+        let advance = matches!(op, Op::Advance { .. });
+        if matches!(op, Op::AppRequest(_) | Op::AppStart { .. }) {
+            pending = true;
+        }
+        out.push(op);
+        if advance && pending {
+            pending = false;
+            out.push(Op::PressLit);
+        }
+    }
+    out
 }
 
 /// A `GhcInfo` word: de1app's app-start values (0, 1, 2, 4; a high byte
@@ -1918,6 +1952,17 @@ fn sample_cases(count: u32) -> Vec<Case> {
         .collect()
 }
 
+/// A fixed-count sweep's size: `full`, or fewer when `SWEEP_CASES` caps it.
+/// CI's PR gate caps the sweeps at 2,000 so it stays short; pushes to main and
+/// the nightly run the full counts. Each sweep draws from a fixed seed, so a
+/// capped run checks the first cases of the full one.
+fn sweep_cases(full: u32) -> u32 {
+    std::env::var("SWEEP_CASES")
+        .ok()
+        .and_then(|n| n.parse::<u32>().ok())
+        .map_or(full, |cap| cap.min(full))
+}
+
 /// A model test that never reaches a stop proves nothing, so this pins that
 /// the generator gets to everything the invariants watch.
 #[test]
@@ -1969,6 +2014,8 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.bookoo_episodes += c.bookoo_episodes;
         total.garbage_readings += c.garbage_readings;
         total.lost_tares += c.lost_tares;
+        total.group_head_arms += c.group_head_arms;
+        total.lit_presses += c.lit_presses;
         total.cups_ended += c.cups_ended;
     }
     println!("{total:#?}");
@@ -2008,6 +2055,8 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("Bookoo episodes", total.bookoo_episodes),
         ("garbage readings", total.garbage_readings),
         ("lost tares", total.lost_tares),
+        ("group-head arms", total.group_head_arms),
+        ("lit presses", total.lit_presses),
         ("cups ended by a kept shot", total.cups_ended),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
@@ -4682,6 +4731,51 @@ fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     assert!(default.violations.is_empty(), "{:?}", default.violations);
 }
 
+/// #808, review-739: on a group-head machine whose firmware keeps the button
+/// lit, Coffee's request lights Espresso; nobody presses within the core's
+/// 60 s, so the start ends quietly. A press after that opens an ordinary
+/// group-head shot on the synced profile, with no stale start. A firmware
+/// whose light went out at 30 s leaves the user's plain Espresso press, to
+/// the same end. Nothing the core starts by itself goes out (I23), and no
+/// flow-calibration write lands while the button may be lit (I24).
+#[test]
+fn a_press_after_the_cores_wait_is_an_ordinary_group_head_shot() {
+    for lit_for in [None, Some(30_000)] {
+        let mut world = World::new_with_ghc(De1Params::default(), 0.0, 5_000, false, true, Some(3));
+        world.set_tare_latency(200);
+        let mut ops = vec![
+            Op::FirmwareLitFor(lit_for),
+            Op::AppStart { yield_g: 36.0 },
+            Op::Advance { ms: 70_000 },
+            Op::PressLit,
+        ];
+        if lit_for.is_some() {
+            ops.push(Op::GroupHead(MachineState::Espresso));
+        }
+        ops.push(Op::Advance { ms: 90_000 });
+        for op in &ops {
+            world.apply(op);
+        }
+        assert!(
+            world.violations.is_empty(),
+            "{lit_for:?}: {:?}",
+            world.violations
+        );
+        let c = world.coverage;
+        assert!(
+            c.group_head_arms >= 1,
+            "{lit_for:?}: the request lit the button"
+        );
+        assert_eq!(
+            c.late_lit_presses,
+            u32::from(lit_for.is_none()),
+            "{lit_for:?}"
+        );
+        assert_eq!(c.started, 0, "{lit_for:?}: the app's start had ended");
+        assert_eq!(c.shots, 1, "{lit_for:?}: one ordinary group-head shot");
+    }
+}
+
 /// #743: a profile switch mid-shot holds that shot's target; when the shot
 /// ends during a link drop and another starts from the group head before the
 /// link returns, the core splits it on its lower frame as a new, unseen shot
@@ -5285,13 +5379,14 @@ fn an_in_band_touch_at_5_hz_is_the_known_limit() {
 /// oracle, unable to call kept, judged it at the reading: an "early" Weight
 /// stop at a true 26 g of 33, or a "late" one. The oracle now takes the
 /// core's own verdict for that shot (I29 holds the core's spend to it) and
-/// judges the next one strictly. 20,000 dose cases, every unlisted violation.
+/// judges the next one strictly. 20,000 dose cases ([`sweep_cases`]), every
+/// unlisted violation.
 #[test]
 fn dose_weighs_keep_a_clean_shots_target_773() {
     let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[11; 32]);
     let mut runner = TestRunner::new_with_rng(Config::default(), rng);
     let strategy = realistic_case_with_dose();
-    let broken: Vec<String> = (0..20_000)
+    let broken: Vec<String> = (0..sweep_cases(20_000))
         .map(|_| strategy.new_tree(&mut runner).expect("a case").current())
         .flat_map(|case| unlisted(&case))
         .take(3)
@@ -5629,13 +5724,19 @@ fn the_shrunk_dose_cases_hold_773() {
 /// while the oracle didn't know which cup applied, and the switch cleared the
 /// doubt before it completed, so I28 judged a source recorded under it
 /// ("typed", the oracle's "profile"). A shot that opens under a doubt now
-/// records none. The realistic sample and the multi-fault one, with I28.
+/// records none. The realistic sample and the multi-fault one, with I28
+/// ([`sweep_cases`]).
 #[test]
 fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
-    let broken: Vec<String> = sample_real_trees(20_000)
+    let broken: Vec<String> = sample_real_trees(sweep_cases(20_000))
         .into_iter()
         .map(|tree| run_realistic(&tree.current()).0)
-        .chain(sample_cases(5_000).iter().map(run).collect::<Vec<_>>())
+        .chain(
+            sample_cases(sweep_cases(5_000))
+                .iter()
+                .map(run)
+                .collect::<Vec<_>>(),
+        )
         .flat_map(|world| world.violations)
         .filter(|v| v.invariant == Invariant::I28)
         .map(|v| v.to_string())

@@ -54,6 +54,9 @@ pub enum RelayCommand {
     CancelMaintenance,
     /// Tare the scale.
     TareScale,
+    /// Tare the hub's dose scale (#667): its core's `tare_dose_scale`, the
+    /// same writes as its own Dose-card Tare.
+    TareDoseScale,
     /// Select the active profile.
     SetActiveProfile {
         /// The profile id.
@@ -156,6 +159,7 @@ const START_SHOT: &str = "startShot";
 const MACHINE_STATE: &str = "machineState";
 const CANCEL_MAINTENANCE: &str = "cancelMaintenance";
 const TARE_SCALE: &str = "tareScale";
+const TARE_DOSE_SCALE: &str = "tareDoseScale";
 const SET_ACTIVE_PROFILE: &str = "setActiveProfile";
 const SET_ACTIVE_BEAN: &str = "setActiveBean";
 const SET_STOP_ON_WEIGHT: &str = "setStopOnWeight";
@@ -171,11 +175,12 @@ const SAVE_COPY: &str = "copy:";
 const SAVE_AS_NEW: &str = "new:";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 13] = [
+pub const METHODS: [&str; 14] = [
     START_SHOT,
     MACHINE_STATE,
     CANCEL_MAINTENANCE,
     TARE_SCALE,
+    TARE_DOSE_SCALE,
     SET_ACTIVE_PROFILE,
     SET_ACTIVE_BEAN,
     SET_STOP_ON_WEIGHT,
@@ -230,6 +235,7 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
         RelayCommand::StartClean => wire(MACHINE_STATE, "CLEAN"),
         RelayCommand::CancelMaintenance => wire(CANCEL_MAINTENANCE, ""),
         RelayCommand::TareScale => wire(TARE_SCALE, ""),
+        RelayCommand::TareDoseScale => wire(TARE_DOSE_SCALE, ""),
         RelayCommand::SetActiveProfile { id } => wire(SET_ACTIVE_PROFILE, id.as_str()),
         // No bean travels as an empty argument.
         RelayCommand::SetActiveBean { id } => wire(SET_ACTIVE_BEAN, id.clone().unwrap_or_default()),
@@ -294,6 +300,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         START_SHOT => no_args(RelayCommand::StartShot),
         CANCEL_MAINTENANCE => no_args(RelayCommand::CancelMaintenance),
         TARE_SCALE => no_args(RelayCommand::TareScale),
+        TARE_DOSE_SCALE => no_args(RelayCommand::TareDoseScale),
         RESET_CUP => reset_cup(args),
         MACHINE_STATE => MACHINE_STATES
             .iter()
@@ -462,6 +469,7 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         | RelayCommand::StartClean
         | RelayCommand::CancelMaintenance
         | RelayCommand::TareScale
+        | RelayCommand::TareDoseScale
         | RelayCommand::SetStopOnWeight { .. }
         | RelayCommand::SetAutoTare { .. }
         | RelayCommand::ResetCup { .. } => None,
