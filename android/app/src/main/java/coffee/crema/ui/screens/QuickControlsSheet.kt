@@ -166,6 +166,9 @@ fun QuickControlsSheet(
     onGrind: (Double) -> Unit,
     /** A typed text grind ("2.1.3"), Brew's grind as typed (#28). */
     onGrindText: (String) -> Unit = {},
+    /** What a scale adds to the Dose stepper (#665): badge, line, action. */
+    doseLine: coffee.crema.ui.DoseStepperLine = coffee.crema.ui.DoseStepperLine(null, null),
+    onDoseAction: (coffee.crema.ui.DoseStepperAction) -> Unit = {},
     unsavedGrindExplanation: String? = null,
     onToggleChannel: (String, Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -308,10 +311,12 @@ fun QuickControlsSheet(
             //    on a 7" landscape and 2-per-row on 7" portrait / phone, so each
             //    stepper keeps enough width for its split-label header + chips. ──
             val steppers = listOf<@Composable (Modifier) -> Unit>(
-                // 1 — Dose | Grind (no prefix).
+                // 1 — Dose | Grind (no prefix). In Dose, a scale's badge and
+                // the line under it (#665).
                 { m ->
+                  Column(m, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     CremaStepper(
-                        modifier = m,
+                        modifier = Modifier.fillMaxWidth(),
                         value = if (doseGrindMode == DoseGrindMode.Dose) dose else grind,
                         unit = if (doseGrindMode == DoseGrindMode.Dose) "g" else grindScale.unit.takeIf { it.isNotBlank() },
                         // Grind: the active grinder's scale (#488); a typed value outside it is kept.
@@ -336,9 +341,12 @@ fun QuickControlsSheet(
                                 }
                                 // "● Bag 4.2" where Yield shows 1:2, while the grind differs from the bag's.
                                 if (unsavedGrind != null) coffee.crema.ui.components.UnsavedGrindMarker(unsavedGrind, unsavedGrindExplanation)
+                                if (doseGrindMode == DoseGrindMode.Dose) doseLine.badge?.let { coffee.crema.ui.components.DoseStepperBadge(it) }
                             }
                         },
                     )
+                    if (doseGrindMode == DoseGrindMode.Dose) coffee.crema.ui.components.DoseStepperFooter(doseLine, onDoseAction)
+                  }
                 },
                 // 2 — Yield (+ live ratio). The dot toggles the weight target
                 // (stop-on-weight); the value resolves Quick Controls override →

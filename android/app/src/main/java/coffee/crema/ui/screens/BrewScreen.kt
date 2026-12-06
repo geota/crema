@@ -1,5 +1,8 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.ui.weightChipInput
+import coffee.crema.ui.doseStepperLine
+
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
@@ -490,6 +493,7 @@ fun BrewScreen(
                             live = live,
                             active = active,
                             onTareScale = if (scaleConnected && !espressoActive) vm::tareScale else null,
+                            onTareDose = vm::tareDoseScale,
                             flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = false, onOpen = vm.flowCal::open) },
                         )
                     }
@@ -635,6 +639,8 @@ fun BrewScreen(
                     unsavedGrindExplanation = ui.unsavedGrindExplanation(),
                     onGrind = { vm.setQcGrind(it.toFloat()) },
                     onGrindText = vm::setQcGrindText,
+                    doseLine = ui.doseStepperLine(),
+                    onDoseAction = vm::onDoseStepperAction,
                     onToggleChannel = vm::toggleChartChannel,
                     onDismiss = { quickOpen = false },
                     gate = ui::gate,
@@ -2140,6 +2146,8 @@ private fun ChannelsRow(
     active: CremaProfile?,
     /** Non-null makes the weight card tappable — tap = tare (issue #37). */
     onTareScale: (() -> Unit)? = null,
+    /** Tares the dose scale while the weight chip shows it (#665). */
+    onTareDose: (() -> Unit)? = null,
     /** The flow calibration chip (#674), in the Flow card's label row. */
     flowChip: @Composable () -> Unit = {},
 ) {
@@ -2223,15 +2231,30 @@ private fun ChannelsRow(
             )
         }
     }
+    // The one weight chip (#665, Option A): the dose scale until the shot,
+    // the cup during it and its result after; today's tile with one scale.
+    val chip = coffee.crema.ui.weightChip(ui.weightChipInput(live, yieldG = ui.resolvedCup?.yieldG?.value ?: active?.yieldOut))
     val weightCard: @Composable (Modifier) -> Unit = { m ->
-        ChannelCard(
-            m, primLabel = "Weight", primIcon = "scales", primColor = tel.weight,
-            primValue = weight.value, primUnit = weight.unit,
-            secLabel = "Flow", secColor = tel.weight2,
-            secValue = fmt(live.scaleFlowGPerS), secUnit = "g/s",
-            target = active?.let { "target ${formatWeight(it.yieldOut, ui.weightUnit)}" },
-            onTap = onTareScale,
-        )
+        if (chip.scale == coffee.crema.ui.ChipScale.DOSE) {
+            val dose = convertWeight(chip.valueG?.coerceAtLeast(0f), ui.weightUnit)
+            ChannelCard(
+                m, primLabel = chip.label, primIcon = "scales", primColor = tel.weight,
+                primValue = dose.value, primUnit = dose.unit,
+                secLabel = null, secColor = tel.weight2, secValue = "", secUnit = "",
+                target = chip.sub,
+                onTap = onTareDose,
+                primExtra = { if (chip.weighed) coffee.crema.ui.components.DoseStepperBadge("weighed") },
+            )
+        } else {
+            ChannelCard(
+                m, primLabel = chip.label, primIcon = "scales", primColor = tel.weight,
+                primValue = weight.value, primUnit = weight.unit,
+                secLabel = "Flow", secColor = tel.weight2,
+                secValue = fmt(live.scaleFlowGPerS), secUnit = "g/s",
+                target = chip.sub ?: active?.let { "target ${formatWeight(it.yieldOut, ui.weightUnit)}" },
+                onTap = onTareScale,
+            )
+        }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth < 760.dp) {
@@ -2266,7 +2289,8 @@ private fun ChannelsRow(
 private fun ChannelCard(
     modifier: Modifier,
     primLabel: String, primIcon: String, primColor: Color, primValue: String, primUnit: String,
-    secLabel: String, secColor: Color, secValue: String, secUnit: String,
+    /** Null: no secondary reading (the weight chip on the dose scale, #665). */
+    secLabel: String?, secColor: Color, secValue: String, secUnit: String,
     target: String? = null,
     /** Non-null = the whole card is tappable (weight card → tare, issue #37). */
     onTap: (() -> Unit)? = null,
@@ -2294,7 +2318,7 @@ private fun ChannelCard(
                 }
             }
             // Secondary (right).
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (secLabel != null) Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Eyebrow(secLabel, color = secColor)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(secValue, style = CremaTheme.readout.readoutSm.copy(fontSize = 24.sp, lineHeight = 26.sp), color = secColor, maxLines = 1, softWrap = false)

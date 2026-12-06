@@ -1,5 +1,6 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.ui.weightChipInput
 import coffee.crema.ui.components.EmptyBagBanner
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
@@ -292,6 +293,7 @@ fun PhoneBrewScreen(
                     onRate = { id, r -> vm.updateShot(id, r, vm.historyRow(id)?.notes ?: "") },
                     onStartFromShot = { id -> vm.startFromShot(id) },
                     onTareScale = vm::tareScale,
+                    onTareDose = vm::tareDoseScale,
                     onConnectThrough = vm::switchToSecondary,
                     loadShot = vm::loadShot,
                     historyRow = vm::historyRow,
@@ -1200,6 +1202,8 @@ private fun RestingBody(
     onStartFromShot: (String) -> Unit = {},
     /** Tap-to-tare for the Scale stat tile (issue #37). */
     onTareScale: () -> Unit = {},
+    /** Tares the dose scale while the tile shows it (#665). */
+    onTareDose: () -> Unit = {},
     /** "Connect through <hub>" while another hub holds the machine. */
     onConnectThrough: (host: String, port: Int) -> Unit = { _, _ -> },
     /** A stored shot whole (#310 P4a): the last-shot card's curve. */
@@ -1467,8 +1471,11 @@ private fun RestingBody(
         }
 
         // ── Machine readiness strip — group temp · steam temp · tank · scale ─
+        // The one weight tile (#665, Option A): the dose scale until the
+        // shot, the cup's result after it; today's Scale tile with one scale.
         LiveReadouts(live) { latest ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val chip = coffee.crema.ui.weightChip(ui.weightChipInput(latest, yieldG = ui.resolvedCup?.yieldG?.value))
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val groupOk = connected && latest.headTemp != null &&
                     active != null && latest.headTemp >= active.brewTemp - 2f
                 // Ready tints derived (was hardcoded false): steam boiler up to temp,
@@ -1490,17 +1497,30 @@ private fun RestingBody(
                 val liveScaleG = latest.scaleWeightG ?: 0f
                 val restScaleG = if (liveScaleG < 0f) (ui.lastShot?.yieldG ?: 0f) else liveScaleG
                 val scaleM = convertWeight(restScaleG, ui.weightUnit)
-                MStat("Group", "thermometer", latest.headTemp?.let { "${groupM.value}${groupM.unit}" } ?: "—", groupOk, Modifier.weight(1f))
-                MStat("Steam", "cloud", latest.steamTemp?.let { "${steamM.value}${steamM.unit}" } ?: "—", steamOk, Modifier.weight(1f))
+                MStat("Group", "thermometer", latest.headTemp?.let { "${groupM.value}${groupM.unit}" } ?: "—", groupOk, Modifier.weight(1f).fillMaxHeight())
+                MStat("Steam", "cloud", latest.steamTemp?.let { "${steamM.value}${steamM.unit}" } ?: "—", steamOk, Modifier.weight(1f).fillMaxHeight())
                 val tankM = formatTankLevel(latest.waterLevelMm, ui.waterLevelUnit, ui.volumeUnit)
-                MStat("Tank", "drop-half", if (latest.waterLevelMm != null) "${tankM.value}${tankM.unit}" else "—", tankOk, Modifier.weight(1f))
-                // Tap-to-tare (issue #37): while connected and idle, tapping the
-                // Scale tile tares (a mid-shot tare would corrupt stop-at-weight).
-                MStat(
-                    "Scale", "scales", if (scaleConnected) "${scaleM.value}${scaleM.unit}" else "—", scaleConnected,
-                    Modifier.weight(1f),
-                    onTap = if (scaleConnected && ui.machineStateName != MachineState.Espresso) onTareScale else null,
-                )
+                MStat("Tank", "drop-half", if (latest.waterLevelMm != null) "${tankM.value}${tankM.unit}" else "—", tankOk, Modifier.weight(1f).fillMaxHeight())
+                if (chip.scale == coffee.crema.ui.ChipScale.DOSE) {
+                    // The dose scale: tapping tares it.
+                    val doseM = convertWeight(chip.valueG?.coerceAtLeast(0f) ?: 0f, ui.weightUnit)
+                    MStat(
+                        chip.label, "scales", "${doseM.value}${doseM.unit}", chip.weighed,
+                        Modifier.weight(1f).fillMaxHeight(),
+                        onTap = onTareDose,
+                        sub = chip.phoneSub,
+                    )
+                } else {
+                    // Tap-to-tare (issue #37): while connected and idle, tapping the
+                    // Scale tile tares (a mid-shot tare would corrupt stop-at-weight).
+                    MStat(
+                        if (chip.label == "Weight") "Scale" else chip.label, "scales",
+                        if (scaleConnected) "${scaleM.value}${scaleM.unit}" else "—", scaleConnected,
+                        Modifier.weight(1f).fillMaxHeight(),
+                        onTap = if (scaleConnected && ui.machineStateName != MachineState.Espresso) onTareScale else null,
+                        sub = chip.phoneSub,
+                    )
+                }
             }
         }
         status?.let {
@@ -1668,6 +1688,8 @@ private fun MStat(
     modifier: Modifier = Modifier,
     /** Non-null = the tile is tappable (Scale tile → tare, issue #37). */
     onTap: (() -> Unit)? = null,
+    /** A short line under the value (the weight tile's "weighing…", #665). */
+    sub: String? = null,
 ) {
     val tel = CremaTheme.telemetry
     val m = if (onTap != null) modifier.clip(RoundedCornerShape(11.dp)).clickable(onClick = onTap) else modifier
@@ -1690,6 +1712,16 @@ private fun MStat(
                     style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
+                )
+            }
+            if (sub != null) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
         }
