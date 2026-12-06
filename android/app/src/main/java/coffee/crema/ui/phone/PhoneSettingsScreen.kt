@@ -1252,7 +1252,7 @@ private fun AdvancedSection(
         CremaSettingsRow("Smooth pressure curve", "Filter chart noise on the live readout.", last = true) { CremaSwitch(ui.smoothPressure != false, vm::setSmoothPressure) }
     }
     // Outgoing webhooks (#661): shared; only the DE1 holder sends.
-    SettingsGroup("Webhooks") { coffee.crema.ui.components.WebhookSettingsRows(ui, vm, stacked = true) }
+    SettingsGroup("Webhooks") { coffee.crema.ui.screens.WebhookSettingsRows(ui, vm, stacked = true) }
     SettingsGroup("Diagnostics") {
         CremaSettingsRow("Show debug / event-log panel", "Surfaces the raw BLE event log below.") {
             CremaSwitch(ui.showDebugPanel, vm::setShowDebugPanel)

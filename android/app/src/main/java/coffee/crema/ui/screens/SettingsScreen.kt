@@ -1176,7 +1176,7 @@ fun SettingsScreen(
                             CremaSettingsRow("Smooth pressure curve", "Filter chart noise on the live readout.", last = true) { CremaSwitch(ui.smoothPressure != false, vm::setSmoothPressure) }
                         }
                         // Outgoing webhooks (#661): shared; only the DE1 holder sends.
-                        SetGroup("Webhooks") { coffee.crema.ui.components.WebhookSettingsRows(ui, vm, stacked = false) }
+                        SetGroup("Webhooks") { coffee.crema.ui.screens.WebhookSettingsRows(ui, vm, stacked = false) }
                         SetGroup("Diagnostics") {
                             // Web parity: a persisted toggle revealing the event log
                             // INLINE (web DebugPanel) rather than a separate screen.
