@@ -64,7 +64,12 @@ internal class ScaleController(
 
     init {
         // The dose scale's live weight (#665), for its Devices card and the role sheet.
-        lane.on<Event.DoseScaleReading> { event -> updateLive { it.copy(doseScaleWeightG = event.content.weight) } }
+        lane.on<Event.DoseScaleReading> { event ->
+            updateLive { it.copy(doseScaleWeightG = event.content.weight) }
+            // Its battery for the Devices card (#665 a4): only on a change.
+            val battery = event.content.battery?.toInt()
+            if (uiState().doseScale.battery != battery) updateUi { it.copy(doseScale = it.doseScale.copy(battery = battery)) }
+        }
         lane.on<Event.ScaleReading> { event ->
             val r = event.content
             updateLive { it.copy(
@@ -147,6 +152,12 @@ internal class ScaleController(
             updateUi { it.copy(scaleButtonPress = press) }
         }
         lane.on<Event.ScaleButtonAction> { event -> onButtonAction(event.content) }
+        // The dose scale's presses: press-to-find in its Buttons rows (#665 a4).
+        lane.on<Event.DoseScaleButtonPressed> { event ->
+            appendLog("Dose scale button pressed: ${event.content.button}")
+            val press = ScaleButtonPress(event.content.button.toInt(), ++pressSeq)
+            updateUi { it.copy(doseScale = it.doseScale.copy(lastPress = press)) }
+        }
         lane.on<Event.ScaleButtonNextStep> { skipBrewStep() }
         lane.on<Event.ScaleConfig> { event ->
             val c = event.content

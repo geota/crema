@@ -167,17 +167,38 @@ fun buttonActionHint(a: ButtonAction): String? = when (a) {
 fun defaultButtonAction(button: Int, long: Boolean): ButtonAction =
     if (button == 1 && !long) ButtonAction.Tare else ButtonAction.Nothing
 
-private fun ButtonMapEntry.matches(model: String, button: Int, long: Boolean, context: ButtonContext) =
-    this.model == model && (role ?: ScaleRole.Cup) == ScaleRole.Cup && this.button.toInt() == button &&
+private fun ButtonMapEntry.matches(model: String, button: Int, long: Boolean, context: ButtonContext, role: ScaleRole) =
+    this.model == model && (this.role ?: ScaleRole.Cup) == role && this.button.toInt() == button &&
         (this.long ?: false) == long && (this.context ?: ButtonContext.Any) == context
 
 /** The stored action for this key, or null when none is stored. */
-fun List<ButtonMapEntry>.storedAction(model: String, button: Int, long: Boolean, context: ButtonContext): ButtonAction? =
-    lastOrNull { it.matches(model, button, long, context) }?.action
+fun List<ButtonMapEntry>.storedAction(
+    model: String,
+    button: Int,
+    long: Boolean,
+    context: ButtonContext,
+    role: ScaleRole = ScaleRole.Cup,
+): ButtonAction? = lastOrNull { it.matches(model, button, long, context, role) }?.action
 
 /** What the main row shows: the stored action, else the default. */
-fun List<ButtonMapEntry>.mainAction(model: String, button: Int, long: Boolean = false): ButtonAction =
-    storedAction(model, button, long, ButtonContext.Any) ?: defaultButtonAction(button, long)
+fun List<ButtonMapEntry>.mainAction(model: String, button: Int, long: Boolean = false, role: ScaleRole = ScaleRole.Cup): ButtonAction =
+    storedAction(model, button, long, ButtonContext.Any, role) ?: defaultButtonAction(button, long)
+
+/** The actions a [role]'s buttons may be set to, in the picker's order: the
+ *  core's `button_actions_for` (the dose scale never gets the shot's start or
+ *  stop, Next step or the shot timer, #664). */
+fun scaleButtonActions(role: ScaleRole): List<ButtonAction> =
+    if (role == ScaleRole.Cup) SCALE_BUTTON_ACTIONS else DOSE_BUTTON_ACTIONS
+
+private val DOSE_BUTTON_ACTIONS: List<ButtonAction> by lazy {
+    val offered = runCatching {
+        kotlinx.serialization.json.Json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(ButtonAction.serializer()),
+            coffee.crema.core.buttonActionsForJson("{\"role\":\"dose\"}"),
+        ).toSet()
+    }.getOrDefault(setOf(ButtonAction.Tare, ButtonAction.WakeSleep, ButtonAction.Nothing))
+    SCALE_BUTTON_ACTIONS.filter { it in offered }
+}
 
 /**
  * This map with [action] stored for the key, replacing any entry for it; a
@@ -189,11 +210,12 @@ fun List<ButtonMapEntry>.withAction(
     long: Boolean,
     context: ButtonContext,
     action: ButtonAction?,
+    role: ScaleRole = ScaleRole.Cup,
 ): List<ButtonMapEntry> {
-    val rest = filterNot { it.matches(model, button, long, context) }
+    val rest = filterNot { it.matches(model, button, long, context, role) }
     return if (action == null) rest else rest + ButtonMapEntry(
         model = model,
-        role = ScaleRole.Cup,
+        role = role,
         button = button.toUByte(),
         long = long,
         context = context,
@@ -202,7 +224,8 @@ fun List<ButtonMapEntry>.withAction(
 }
 
 /** "Reset to defaults": every entry for [model] dropped. */
-fun List<ButtonMapEntry>.resetModel(model: String): List<ButtonMapEntry> = filterNot { it.model == model }
+fun List<ButtonMapEntry>.resetModel(model: String, role: ScaleRole = ScaleRole.Cup): List<ButtonMapEntry> =
+    filterNot { it.model == model && (it.role ?: ScaleRole.Cup) == role }
 
 /**
  * The map as the core's `set_scale_buttons` JSON: every field written (a

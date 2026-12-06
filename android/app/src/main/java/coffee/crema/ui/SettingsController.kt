@@ -412,10 +412,12 @@ internal class SettingsController(
         long: Boolean,
         context: coffee.crema.core.ButtonContext,
         action: coffee.crema.core.ButtonAction?,
-    ) = setScaleButtons(uiState().scaleButtons.withAction(model, button, long, context, action))
+        role: coffee.crema.core.ScaleRole = coffee.crema.core.ScaleRole.Cup,
+    ) = setScaleButtons(uiState().scaleButtons.withAction(model, button, long, context, action, role))
 
-    /** Scale buttons "Reset to defaults": every entry for [model] cleared. */
-    fun resetScaleButtons(model: String) = setScaleButtons(uiState().scaleButtons.resetModel(model))
+    /** Scale buttons "Reset to defaults": every entry for [model] in [role] cleared. */
+    fun resetScaleButtons(model: String, role: coffee.crema.core.ScaleRole = coffee.crema.core.ScaleRole.Cup) =
+        setScaleButtons(uiState().scaleButtons.resetModel(model, role))
 
     /** "Show what a press did" (the scale-button pill). Shared, backed up. */
     fun setShowButtonFeedback(on: Boolean) {

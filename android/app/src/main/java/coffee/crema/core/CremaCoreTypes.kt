@@ -2862,7 +2862,10 @@ data class EventDoseScaleReadingInner (
 	/// Grams.
 	val weight: Float,
 	/// Steady for a second (`dose_follow::DOSE_STEADY_MS`).
-	val steady: Boolean
+	val steady: Boolean,
+	/// The dose scale's last reported battery charge, percent, when it
+	/// reports one; `None` otherwise (the Devices card's level).
+	val battery: UByte? = null
 )
 
 /// Generated type representing the anonymous struct variant `FollowDose` of the `Event` Rust enum

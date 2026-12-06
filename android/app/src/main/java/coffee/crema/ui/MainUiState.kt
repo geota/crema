@@ -904,7 +904,14 @@ data class DoseScaleUi(
     /** A new dose scale just connected beside a cup scale: ask which one
      *  weighs the dose (the role sheet). In memory only. */
     val askRole: Boolean = false,
-    /** The connected dose scale's button layout, when its buttons reach
-     *  Crema (from its capabilities); null otherwise. */
-    val buttons: coffee.crema.core.ButtonKind? = null,
+    /** The connected dose scale's capabilities (its button layout, when its
+     *  buttons reach Crema); null before it is identified. */
+    val caps: coffee.crema.core.ScaleCapabilities? = null,
+    /** The connected dose scale's battery, percent, when it reports one. */
+    val battery: Int? = null,
+    /** The dose scale's model as the core names it ("Skale II"): its button
+     *  map's key. */
+    val model: String? = null,
+    /** Its last button press, for press-to-find in its Buttons rows. */
+    val lastPress: ScaleButtonPress? = null,
 )
