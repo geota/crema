@@ -1,0 +1,5 @@
+- **Shot captures, tidied** (#885).
+  - On Android, the captures zip is written straight into the file you pick, instead of being built in memory first.
+  - A capture is no longer written for a shot deleted (or erased) a moment earlier.
+  - "Raw captures to keep" now says it limits the shots' own captures too.
+  - On web, two shots finished in the same second both go into the captures zip instead of one replacing the other.

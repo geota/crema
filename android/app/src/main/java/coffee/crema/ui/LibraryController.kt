@@ -4070,9 +4070,11 @@ class LibraryController(
      * Keep the shot [id]'s replayable capture [jsonl] (the core's slice for
      * the shot's span, #645), on both shells: once the row's save attempt has
      * finished, whatever its result (a failed save keeps the row in memory or
-     * the journal, and an orphan file is harmless). Nothing when "Captures
-     * kept" is Off, for a replay, or on a remote. Then the captures past the
-     * limit go, pinned shots spared.
+     * the journal). Only while the history still holds the shot: a delete or
+     * Erase all queued ahead of this write takes the row out of memory first,
+     * so the write is skipped rather than leaving a file behind (#885).
+     * Nothing when "Captures kept" is Off, for a replay, or on a remote. Then
+     * the captures past the limit go, pinned shots spared.
      */
     fun saveShotCapture(id: String, jsonl: String) {
         val s = uiState()
@@ -4080,6 +4082,7 @@ class LibraryController(
         val save = keptSave
         scope.launch {
             save?.join()
+            if (findShot(id) == null) return@launch
             withContext(Dispatchers.IO) {
                 runCatching { shotCaptures.write(id, jsonl) }.onFailure { appendLog("Couldn't keep the shot's capture: ${it.message}") }
             }
@@ -4127,46 +4130,51 @@ class LibraryController(
         return captureEntryName(row.completedAtMs) to text
     }
 
-    /** What "Replayable captures (.zip)" made: the zip, and how many shots
-     *  went in and were skipped (no capture). */
-    class CaptureZip(val bytes: ByteArray, val included: Int, val skipped: Int)
-
     /**
-     * Every live shot's capture in one zip, web's layout: `<shot stamp>.jsonl`
-     * per captured shot, the rest skipped. Two shots in one second get `-2`,
-     * `-3` … so none drops out (review-759). Null with no capture at all,
-     * after saying how many were skipped.
+     * Whether "Replayable captures (.zip)" has anything to save: some live shot
+     * has a capture. When none does, it says so and the picker never opens.
      */
-    suspend fun shotCapturesZip(): CaptureZip? = withContext(Dispatchers.IO) {
+    suspend fun hasShotCaptures(): Boolean {
         val rows = historyRows()
-        val have = shotCaptures.ids()
-        val names = HashSet<String>()
-        val entries = rows.mapNotNull { row ->
-            if (row.id !in have) return@mapNotNull null
-            val text = shotCaptures.read(row.id) ?: return@mapNotNull null
-            uniqueName(captureEntryName(row.completedAtMs), names) to text.toByteArray(Charsets.UTF_8)
-        }
-        val included = entries.size
-        val out = java.io.ByteArrayOutputStream()
-        // Through the shell's one zip writer (#613).
-        if (included > 0) coffee.crema.persist.writeZip(out, entries)
-        val skipped = rows.size - included
-        if (included == 0) {
-            withContext(Dispatchers.Main) {
-                notify("No replayable captures found: $skipped shot(s) have no raw bytes. Use Community v2 for those.")
-            }
-            return@withContext null
-        }
-        CaptureZip(out.toByteArray(), included, skipped)
+        val have = withContext(Dispatchers.IO) { shotCaptures.ids() }
+        val n = rows.count { it.id in have }
+        if (n == 0) notify("No replayable captures found: ${rows.size} shot(s) have no raw bytes. Use Community v2 for those.")
+        return n > 0
     }
 
-    /** Write raw [bytes] (a captures zip) to the picked [uri]. */
-    fun writeBytesToUri(uri: Uri, bytes: ByteArray, done: String) {
+    /**
+     * Every live shot's capture, zipped straight into the picked [uri] (#885:
+     * the picker opens first, and each capture is read as it is written, so
+     * nothing waits in memory across the picker). Web's layout:
+     * `<shot stamp>.jsonl` per captured shot, the rest skipped; two shots in
+     * one second get `-2`, `-3` … so none drops out (review-759).
+     */
+    fun exportShotCaptures(uri: Uri) {
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null }.getOrDefault(false)
+            val rows = historyRows()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val have = shotCaptures.ids()
+                    val names = HashSet<String>()
+                    var included = 0
+                    val entries = rows.asSequence().filter { it.id in have }.mapNotNull { row ->
+                        shotCaptures.read(row.id)?.let { text ->
+                            included++
+                            uniqueName(captureEntryName(row.completedAtMs), names) to text.toByteArray(Charsets.UTF_8)
+                        }
+                    }.asIterable()
+                    val out = app.contentResolver.openOutputStream(uri) ?: error("no output stream")
+                    // Through the shell's one zip writer (#613).
+                    out.use { coffee.crema.persist.writeZip(it, entries) }
+                    included
+                }
             }
-            notify(if (ok) done else "Export failed — couldn't write")
+            notify(
+                result.fold(
+                    { n -> "Exported $n replayable shot(s)" + if (rows.size > n) "; skipped ${rows.size - n} without raw bytes" else "" },
+                    { "Export failed — couldn't write" },
+                ),
+            )
         }
     }
 

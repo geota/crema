@@ -2170,8 +2170,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun shareShot(id: String) = library.shareShot(id)
     fun hasShotCapture(id: String): Boolean = library.hasShotCapture(id)
     suspend fun shotCaptureFile(id: String): Pair<String, String>? = library.shotCaptureFile(id)
-    suspend fun shotCapturesZip(): LibraryController.CaptureZip? = library.shotCapturesZip()
-    fun writeBytesToUri(uri: android.net.Uri, bytes: ByteArray, done: String) = library.writeBytesToUri(uri, bytes, done)
+    /** "Replayable captures (.zip)": whether there's anything to save (it says so when not). */
+    suspend fun hasShotCaptures(): Boolean = library.hasShotCaptures()
+
+    /** Zip every capture straight into the picked [uri]. */
+    fun exportShotCaptures(uri: android.net.Uri) = library.exportShotCaptures(uri)
 
     /** The save picker's file name for the bean library in [format], or null when there's nothing to export. */
     fun beansArchiveFileName(format: coffee.crema.core.ArchiveFormat): String? = library.beansArchiveFileName(format)
