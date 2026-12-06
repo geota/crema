@@ -50,7 +50,7 @@ internal fun scaleConnectedPayload(deviceName: String?): JsonObject = buildJsonO
     put("deviceId", null as String?)
 }
 
-/** `de1Connected`: the firmware label, the model number, and the DE1's Bluetooth address and name. */
+/** `de1Connected`: the firmware label and the model number; the device id and name are null on Android (its id would be the DE1's Bluetooth address, a hardware id). */
 internal fun de1ConnectedPayload(firmwareVersion: String?, model: Long?, deviceId: String?, deviceName: String?): JsonObject = buildJsonObject {
     put("firmwareVersion", firmwareVersion)
     put("model", model)

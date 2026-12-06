@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
 vi.mock('#lib/settings/index.js', () => ({ getSettingsStore: () => ({ current: state.prefs }) }));
 
 import { Webhooks, WebhooksLive } from './webhooks.ts';
+import { scrubWebhookUrls } from './webhook-url.ts';
 import { HttpClient, type HttpRequest } from './http-client.ts';
 import { HttpStatusError, NetworkError } from '../effect/errors.ts';
 
@@ -191,5 +192,15 @@ describe('a token in the URL stays out of logs and results', () => {
 			expect(l).not.toContain('abc456');
 			expect(l).not.toContain('/api/webhook');
 		}
+	});
+});
+
+// review-759: the URL pattern stops at a comma, so the URL's own tail goes first.
+describe('scrubWebhookUrls', () => {
+	it('leaves nothing of a secret with a comma in it', () => {
+		const url = 'https://hooks.example.com/api/webhook/abc?token=s3cr,et99';
+		expect(scrubWebhookUrls(`Request timeout has expired [url=${url}, request_timeout=5000 ms]`, url)).toBe(
+			'Request timeout has expired [url=https://hooks.example.com…, request_timeout=5000 ms]'
+		);
 	});
 });

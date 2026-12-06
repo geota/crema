@@ -70,4 +70,13 @@ class RestoreGuardTest {
         val off = heldWebhookMessage(coffee.crema.core.HeldWebhook(false, mine.url, events, "mine.example"), mine)
         assertTrue(off, "• Turn webhooks off" in off)
     }
+
+    @Test
+    fun aStoredUrlInAnotherSpellingIsNotANewAddress() {
+        val held = coffee.crema.core.HeldWebhook(true, "https://mine.example/h", events.copy(scaleConnected = true), "mine.example")
+        val body = heldWebhookMessage(held, mine.copy(url = "HTTPS://Mine.Example/h"))
+        assertTrue(body, "mine.example" !in body && "Send these events" in body)
+        val cleared = heldWebhookMessage(coffee.crema.core.HeldWebhook(false, "", events, null), mine)
+        assertTrue(cleared, "• Clear the webhook URL" in cleared && "• Turn webhooks off" in cleared)
+    }
 }

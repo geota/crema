@@ -1208,7 +1208,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 webhooks.fire(
                     "de1Connected",
                     coffee.crema.net.de1ConnectedPayload(
-                        s.de1Firmware, s.de1MachineInfo[MmrRegister.MachineModel]?.toLong(), ble.connectedAddress, null,
+                        // No device id: the DE1's Bluetooth address is a hardware id, not for a third party.
+                        s.de1Firmware, s.de1MachineInfo[MmrRegister.MachineModel]?.toLong(), null, null,
                     ),
                 )
             }

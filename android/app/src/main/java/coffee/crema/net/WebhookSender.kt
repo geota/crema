@@ -139,11 +139,13 @@ internal fun urlOrigin(url: String): String {
  * line may print. Null reads as "".
  */
 internal fun scrubUrls(message: String?, url: String): String {
-    var m = URL_IN_TEXT.replace(message.orEmpty()) { urlOrigin(it.value) }
+    var m = message.orEmpty()
     val rest = url.substringAfter("://")
     val tail = rest.indexOfAny(charArrayOf('/', '?', '#')).takeIf { it >= 0 }?.let { rest.substring(it) }.orEmpty()
-    // The whole tail first, then the path alone, then the query alone.
+    // [url]'s own tail first (whole, then the path, then the query), before the
+    // URL pattern below, which stops at a comma: a tail with a comma in it
+    // would otherwise leave its end behind (review-759).
     val parts = listOf(tail, tail.substringBefore('?').substringBefore('#'), tail.substringAfter('?', "").substringBefore('#'))
     for (part in parts.filter { it.length > 1 }.sortedByDescending { it.length }) m = m.replace(part, "…")
-    return m
+    return URL_IN_TEXT.replace(m) { urlOrigin(it.value) }
 }

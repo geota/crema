@@ -7,7 +7,9 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.headersOf
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -32,6 +34,7 @@ class WebhookSenderTest {
     private val log = mutableListOf<String>()
     private var status = HttpStatusCode.OK
     private var fail: Exception? = null
+    private var location: String? = null
 
     /** On the test's dispatcher, so the scheduler runs the whole send. */
     private fun TestScope.http() = HttpClient(
@@ -40,7 +43,7 @@ class WebhookSenderTest {
             addHandler { req ->
                 requests += req
                 fail?.let { throw it }
-                respond("", status)
+                respond("", status, location?.let { headersOf(HttpHeaders.Location, it) } ?: headersOf())
             }
         },
     ) { expectSuccess = false }
@@ -177,12 +180,42 @@ class WebhookSenderTest {
             assertTrue(secret !in line && "abc456" !in line && "/api/webhook" !in line, line)
         }
         assertTrue(log.all { "https://hooks.example.com" in it }, log.toString())
-        assertEquals("Failed: Request timeout has expired [url=https://hooks.example.com, request_timeout=5000 ms]", results[0])
+        assertEquals("Failed: Request timeout has expired [url=https://hooks.example.com…, request_timeout=5000 ms]", results[0])
     }
 
     @Test
     fun `the origin drops the path, query and any user info`() {
         assertEquals("https://h.example:8443", urlOrigin("https://u:p@h.example:8443/a/b?c=d#e"))
         assertEquals("http://localhost", urlOrigin("http://localhost?token=x"))
+    }
+
+    // review-759: the URL pattern stops at a comma, so the URL's own tail goes first.
+    @Test
+    fun `a comma in the secret doesn't leave its end behind`() = runTest {
+        val url = "https://hooks.example.com/api/webhook/abc?token=s3cr,et99"
+        assertEquals(
+            "Request timeout has expired [url=https://hooks.example.com…, request_timeout=5000 ms]",
+            scrubUrls("Request timeout has expired [url=$url, request_timeout=5000 ms]", url),
+        )
+        settings = settings.copy(url = url)
+        fail = IOException("Request timeout has expired [url=$url, request_timeout=5000 ms]")
+        val s = sender()
+        s.fire("shotCompleted", payload)
+        advanceUntilIdle()
+        val result = s.sendTest(url)
+        for (line in log + result) {
+            assertTrue("s3cr" !in line && "et99" !in line && "webhook/abc" !in line, line)
+        }
+    }
+
+    // A POST answered with a redirect is not followed to another host or to http.
+    @Test
+    fun `a redirect is logged, never followed`() = runTest {
+        status = HttpStatusCode.TemporaryRedirect
+        location = "http://other.example/x"
+        sender().fire("shotCompleted", payload)
+        advanceUntilIdle()
+        assertEquals(1, requests.size)
+        assertEquals(listOf("Webhook shotCompleted to https://hooks.example.com: the server answered 307"), log)
     }
 }

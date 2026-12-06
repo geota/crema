@@ -97,9 +97,14 @@ internal fun AppPrefs.keepingWebhook(from: AppPrefs): AppPrefs =
 internal fun heldWebhookMessage(held: HeldWebhook, current: WebhookSettingsUi): String {
     val lines = mutableListOf<String>()
     val address = "\n    ${held.host}\n    Full address: ${held.url}"
-    val newUrl = held.url != current.url
+    // The held URL is normalized: compare it with this device's, normalized (blank if refused).
+    val currentUrl = coffee.crema.net.webhookUrlVerdict(current.url, Json).normalized.orEmpty()
+    val newUrl = held.url != currentUrl
     when {
-        newUrl && held.host == null -> lines += "• Clear the webhook URL"
+        newUrl && held.host == null -> {
+            lines += "• Clear the webhook URL"
+            if (held.enabled != current.enabled) lines += if (held.enabled) "• Turn webhooks on" else "• Turn webhooks off"
+        }
         newUrl && held.enabled -> lines += "• Send events to a webhook at:$address"
         newUrl -> lines += "• Set the webhook address to ${held.host} (left switched off)\n    Full address: ${held.url}"
         held.enabled && !current.enabled -> lines += "• Turn webhooks on, sending to:$address"

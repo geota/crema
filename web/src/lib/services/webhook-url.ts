@@ -45,7 +45,10 @@ export function webhookOrigin(url: string): string {
  * device: no log or result line prints a URL past its origin.
  */
 export function scrubWebhookUrls(message: string, url: string): string {
-	let m = message.replace(URL_IN_MESSAGE, (u) => webhookOrigin(u));
+	// `url`'s own tail first (whole, then the path, then the query), before the
+	// URL pattern, which stops at a comma: a tail with a comma in it would
+	// otherwise leave its end behind (review-759).
+	let m = message;
 	const at = url.indexOf('://');
 	const rest = at >= 0 ? url.slice(at + 3) : url;
 	const end = rest.search(/[/?#]/);
@@ -54,5 +57,5 @@ export function scrubWebhookUrls(message: string, url: string): string {
 	for (const part of parts.filter((p) => p.length > 1).sort((a, b) => b.length - a.length)) {
 		m = m.split(part).join('…');
 	}
-	return m;
+	return m.replace(URL_IN_MESSAGE, (u) => webhookOrigin(u));
 }
