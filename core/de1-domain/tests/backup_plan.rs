@@ -168,6 +168,162 @@ fn a_backup_without_grinder_records_keeps_the_devices() {
     assert!(!replace.clear_active_grinder);
 }
 
+// ── Container records (#668) ─────────────────────────────────────────────
+
+/// A backup with `container` rows (each a full row object); `count` is the
+/// header's `containerCount` (`None` = the store isn't carried).
+fn container_backup(containers: &[Value], count: Option<usize>) -> Vec<u8> {
+    let mut header = json!({
+        "kind": "crema-backup/v1", "createdAt": 1, "profileCount": 0,
+        "beanCount": 0, "roasterCount": 0, "shotCount": 0,
+    });
+    if let Some(n) = count {
+        header["containerCount"] = json!(n);
+    }
+    let mut lines = vec![header];
+    for c in containers {
+        let mut c = c.clone();
+        c["kind"] = json!("container");
+        lines.push(c);
+    }
+    to_bytes(&lines)
+}
+
+fn container_row(id: &str) -> Value {
+    json!({ "id": id, "name": "Jug", "emptyG": 226, "shape": "jug", "createdAt": 1, "updatedAt": 1 })
+}
+
+fn local_containers(ids: &[&str]) -> LocalState {
+    serde_json::from_value(json!({ "shell": "web", "containers": ids })).unwrap()
+}
+
+#[test]
+fn container_records_merge_by_presence_and_replace_takes_the_backups() {
+    let rows = [container_row("container:a"), container_row("container:b")];
+    let bytes = container_backup(&rows, Some(2));
+    let m = scan_backup_bytes(&bytes);
+    assert!(
+        m.count_mismatches.is_empty() && m.problems.is_empty(),
+        "{m:?}"
+    );
+    assert!(m.carries(RowStore::Containers));
+    let local = local_containers(&["container:a", "container:c"]);
+    let merge = plan_restore(&m, &local, RestoreMode::Merge, RestoreOpts::default());
+    assert_eq!(merge.containers.add, ["container:b"]);
+    assert_eq!(
+        (merge.containers.keep, merge.containers.remove.len()),
+        (1, 0)
+    );
+    let replace = plan_restore(&m, &local, RestoreMode::Replace, RestoreOpts::default());
+    assert_eq!(replace.containers.overwrite, ["container:a"]);
+    assert_eq!(replace.containers.remove, ["container:c"]);
+    // The records come through the import too.
+    let records = import_backup_bytes(&bytes);
+    assert_eq!(records.containers.len(), 2);
+}
+
+#[test]
+fn a_backup_without_container_records_keeps_the_devices() {
+    let m = scan_backup_bytes(&container_backup(&[], None));
+    let local = local_containers(&["container:a"]);
+    let replace = plan_restore(&m, &local, RestoreMode::Replace, RestoreOpts::default());
+    assert!(replace.containers.remove.is_empty() && replace.containers.overwrite.is_empty());
+    assert_eq!(replace.containers.keep, 1);
+    // A shell with no container store sends none: nothing here, nothing removed.
+    let none: LocalState = serde_json::from_value(json!({ "shell": "android" })).unwrap();
+    let m = scan_backup_bytes(&container_backup(&[container_row("container:a")], Some(1)));
+    let merge = plan_restore(&m, &none, RestoreMode::Merge, RestoreOpts::default());
+    assert_eq!(merge.containers.add, ["container:a"]);
+}
+
+/// A container deleted here is in the shell's ids as a tombstone: a Merge
+/// keeps it, so the backup's live copy never brings it back.
+#[test]
+fn a_merge_never_resurrects_a_container_deleted_here() {
+    let m = scan_backup_bytes(&container_backup(
+        &[container_row("container:gone")],
+        Some(1),
+    ));
+    let local = local_containers(&["container:gone"]);
+    let merge = plan_restore(&m, &local, RestoreMode::Merge, RestoreOpts::default());
+    assert!(merge.containers.add.is_empty() && merge.containers.overwrite.is_empty());
+    assert_eq!(merge.containers.keep, 1);
+}
+
+/// Review-759 (b): a backup cut off inside the container section can't
+/// remove this device's containers: the count doesn't match, and a Replace is
+/// refused exactly as for grinders.
+#[test]
+fn a_short_container_section_refuses_a_replace() {
+    let m = scan_backup_bytes(&container_backup(&[container_row("container:a")], Some(2)));
+    assert_eq!(m.count_mismatches.len(), 1, "{m:?}");
+    assert_eq!(m.count_mismatches[0].store, RowStore::Containers);
+    let local = local_containers(&["container:a", "container:b"]);
+    let replace = plan_restore(&m, &local, RestoreMode::Replace, RestoreOpts::default());
+    assert_eq!(replace.verdict, Verdict::Refused);
+    assert!(
+        replace
+            .refusals
+            .iter()
+            .any(|n| n.code == PlanCode::CountMismatch),
+        "{:?}",
+        replace.refusals
+    );
+    // The same as a short grinder section.
+    let g = scan_backup_bytes(&grinder_backup(Some(&[grinder_row("grinder:a")]), &[]));
+    let mut short = lines_of(&grinder_backup(Some(&[grinder_row("grinder:a")]), &[]));
+    short[0]["grinderCount"] = json!(2);
+    let gm = scan_backup_bytes(&to_bytes(&short));
+    assert!(g.count_mismatches.is_empty());
+    assert_eq!(
+        plan_restore(
+            &gm,
+            &local_with(&[], &["grinder:a"], None),
+            RestoreMode::Replace,
+            RestoreOpts::default()
+        )
+        .verdict,
+        Verdict::Refused
+    );
+}
+
+/// Review-759 (c): a damaged copy of a container that is here doesn't read as
+/// "not in the backup": the line is a bad line, which refuses a Replace (and
+/// leaves the count short), so the device's container stays.
+#[test]
+fn a_damaged_container_line_refuses_a_replace() {
+    let damaged = json!({ "id": "container:b", "name": "Jug", "emptyG": 0 });
+    let m = scan_backup_bytes(&container_backup(
+        &[container_row("container:a"), damaged],
+        Some(2),
+    ));
+    assert_eq!(m.bad_lines, 1, "{m:?}");
+    assert_eq!(m.count_mismatches.len(), 1, "{m:?}");
+    let local = local_containers(&["container:a", "container:b"]);
+    let replace = plan_restore(&m, &local, RestoreMode::Replace, RestoreOpts::default());
+    assert_eq!(replace.verdict, Verdict::Refused);
+    // A Merge still adds what read, and keeps the rest.
+    let merge = plan_restore(&m, &local, RestoreMode::Merge, RestoreOpts::default());
+    assert!(merge.containers.remove.is_empty());
+}
+
+#[test]
+fn the_backup_writer_carries_containers_only_when_the_shell_sends_them() {
+    let with = export_backup_jsonl_from_json(
+        &json!({ "containers": [container_row("container:a"), { "id": "container:bad", "name": "", "emptyG": 3 }] }).to_string(),
+        1, "test", "Test",
+    )
+    .unwrap();
+    let lines = lines_of(with.jsonl.as_bytes());
+    assert_eq!(lines[0]["containerCount"], json!(1));
+    assert_eq!(lines.iter().filter(|l| l["kind"] == "container").count(), 1);
+    assert_eq!(with.omitted.len(), 1);
+    let m = scan_backup_bytes(with.jsonl.as_bytes());
+    assert!(m.count_mismatches.is_empty() && m.bad_lines == 0, "{m:?}");
+    let without = export_backup_jsonl_from_json("{}", 1, "test", "Test").unwrap();
+    assert!(!without.jsonl.contains("containerCount") && !without.jsonl.contains("\"container\""));
+}
+
 /// Review F7: Replace overwrites a bean with an older app's row (no
 /// `grinds`): the plan says to keep the device's saved grinds on it.
 #[test]
@@ -496,7 +652,7 @@ fn the_import_a_line_at_a_time_is_the_whole_import() {
     for bytes in [WEB, ANDROID] {
         let whole = serde_json::to_value(import_backup_bytes(bytes)).unwrap();
         let mut by_line = json!({
-            "hasHeader": true, "profiles": [], "beans": [], "roasters": [], "grinders": [], "shots": [],
+            "hasHeader": true, "profiles": [], "beans": [], "roasters": [], "grinders": [], "containers": [], "shots": [],
             "recipes": [], "customMethods": [],
             "settings": null, "profileMeta": null, "maintenance": null,
             "visualizerPrefs": null, "recipeMeta": null, "flowCalibration": null,
@@ -506,6 +662,7 @@ fn the_import_a_line_at_a_time_is_the_whole_import() {
             ("bean", "bean", "beans"),
             ("roaster", "roaster", "roasters"),
             ("grinder", "grinder", "grinders"),
+            ("container", "container", "containers"),
             ("recipe", "recipe", "recipes"),
             ("brewMethod", "method", "customMethods"),
             ("profile", "profile", "profiles"),

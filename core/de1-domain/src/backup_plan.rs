@@ -32,8 +32,8 @@ use typeshare::typeshare;
 
 use crate::{
     Bean, BrewRecipe, ConfirmLevel, CustomBrewMethod, Roaster, STORED_SHOT_FORMAT_VERSION,
-    StoredShot, app_settings::CommonSettings, crema_jsonl::BackupImportPlan, grinder::Grinder,
-    is_builtin_recipe, is_custom_method_id, visualizer_sync::VisualizerSyncPrefs,
+    StoredShot, app_settings::CommonSettings, container::Container, crema_jsonl::BackupImportPlan,
+    grinder::Grinder, is_builtin_recipe, is_custom_method_id, visualizer_sync::VisualizerSyncPrefs,
 };
 
 /// The header kind this build writes and reads.
@@ -103,6 +103,8 @@ pub enum BackupLine {
     Roaster(Box<Roaster>),
     /// A grinder record (#488).
     Grinder(Box<Grinder>),
+    /// A container record (#668).
+    Container(Box<Container>),
     Recipe(Box<BrewRecipe>),
     Method(Box<CustomBrewMethod>),
     /// A custom profile, verbatim with `kind` removed, and its id.
@@ -128,6 +130,9 @@ pub struct ManifestHeader {
     pub roaster_count: Option<u32>,
     /// Absent in backups from before grinder records (#488).
     pub grinder_count: Option<u32>,
+    /// Absent in backups from before container records (#668), and in any
+    /// backup whose shell has no container store yet.
+    pub container_count: Option<u32>,
     pub shot_count: Option<u32>,
     pub recipe_count: Option<u32>,
     pub custom_method_count: Option<u32>,
@@ -156,6 +161,10 @@ pub enum ParsedBackupLine {
     /// A grinder record (#488).
     Grinder {
         grinder: Box<Grinder>,
+    },
+    /// A container record (#668).
+    Container {
+        container: Box<Container>,
     },
     Recipe {
         recipe: Box<BrewRecipe>,
@@ -212,6 +221,7 @@ pub fn parse_backup_line_parsed(line: &[u8]) -> ParsedBackupLine {
         Ok(BackupLine::Bean(bean)) => ParsedBackupLine::Bean { bean },
         Ok(BackupLine::Roaster(roaster)) => ParsedBackupLine::Roaster { roaster },
         Ok(BackupLine::Grinder(grinder)) => ParsedBackupLine::Grinder { grinder },
+        Ok(BackupLine::Container(container)) => ParsedBackupLine::Container { container },
         Ok(BackupLine::Recipe(recipe)) => ParsedBackupLine::Recipe { recipe },
         Ok(BackupLine::Method(method)) => ParsedBackupLine::BrewMethod { method },
         Ok(BackupLine::Profile(profile, id)) => ParsedBackupLine::Profile { id, profile },
@@ -309,6 +319,12 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
         "grinder" => crate::bean_coerce::coerce_grinder(&row)
             .map(|g| BackupLine::Grinder(Box::new(g)))
             .ok_or(LineError::BadRow),
+        // A line that can't be a container is a bad line: under a Replace it
+        // refuses the plan, so a damaged copy can't read as "not in the
+        // backup" and delete this device's container (#668).
+        "container" => crate::container::coerce_container(&row)
+            .map(|c| BackupLine::Container(Box::new(c)))
+            .ok_or(LineError::BadRow),
         "recipe" => Ok(BackupLine::Recipe(Box::new(typed(row)?))),
         "brewMethod" => Ok(BackupLine::Method(Box::new(typed(row)?))),
         "profile" => {
@@ -362,6 +378,7 @@ fn read_header(
         bean_count: count("beanCount")?,
         roaster_count: count("roasterCount")?,
         grinder_count: count("grinderCount")?,
+        container_count: count("containerCount")?,
         shot_count: count("shotCount")?,
         recipe_count: count("recipeCount")?,
         custom_method_count: count("customMethodCount")?,
@@ -379,6 +396,8 @@ pub enum RowStore {
     Roasters,
     /// Grinder records (#488).
     Grinders,
+    /// Container records (#668).
+    Containers,
     Shots,
     Profiles,
     Recipes,
@@ -386,10 +405,11 @@ pub enum RowStore {
 }
 
 impl RowStore {
-    const ALL: [RowStore; 7] = [
+    const ALL: [RowStore; 8] = [
         RowStore::Beans,
         RowStore::Roasters,
         RowStore::Grinders,
+        RowStore::Containers,
         RowStore::Shots,
         RowStore::Profiles,
         RowStore::Recipes,
@@ -403,6 +423,7 @@ impl RowStore {
             RowStore::Beans => "beans",
             RowStore::Roasters => "roasters",
             RowStore::Grinders => "grinders",
+            RowStore::Containers => "containers",
             RowStore::Shots => "shots",
             RowStore::Profiles => "profiles",
             RowStore::Recipes => "recipes",
@@ -415,6 +436,7 @@ impl RowStore {
             RowStore::Beans => h.bean_count,
             RowStore::Roasters => h.roaster_count,
             RowStore::Grinders => h.grinder_count,
+            RowStore::Containers => h.container_count,
             RowStore::Shots => h.shot_count,
             RowStore::Profiles => h.profile_count,
             RowStore::Recipes => h.recipe_count,
@@ -509,6 +531,7 @@ pub struct BackupManifest {
     pub beans: Vec<String>,
     pub roasters: Vec<String>,
     pub grinders: Vec<String>,
+    pub containers: Vec<String>,
     pub profiles: Vec<String>,
     pub recipes: Vec<String>,
     pub custom_methods: Vec<String>,
@@ -562,6 +585,7 @@ impl BackupManifest {
             RowStore::Beans => &self.beans,
             RowStore::Roasters => &self.roasters,
             RowStore::Grinders => &self.grinders,
+            RowStore::Containers => &self.containers,
             RowStore::Profiles => &self.profiles,
             RowStore::Recipes => &self.recipes,
             RowStore::CustomMethods => &self.custom_methods,
@@ -758,6 +782,11 @@ impl BackupScan {
                     self.manifest.grinders.push(g.id);
                 }
             }
+            BackupLine::Container(c) => {
+                if self.row(RowStore::Containers, &c.id) {
+                    self.manifest.containers.push(c.id);
+                }
+            }
             BackupLine::Recipe(r) => {
                 if self.row(RowStore::Recipes, &r.id) {
                     self.manifest.recipes.push(r.id);
@@ -870,6 +899,10 @@ pub enum BackupRecord {
     Grinder {
         grinder: Box<Grinder>,
     },
+    /// A container record (#668).
+    Container {
+        container: Box<Container>,
+    },
     Recipe {
         recipe: Box<BrewRecipe>,
     },
@@ -937,6 +970,9 @@ impl BackupImport {
             BackupLine::Grinder(grinder) => self
                 .fresh(RowStore::Grinders, &grinder.id)
                 .then_some(BackupRecord::Grinder { grinder }),
+            BackupLine::Container(container) => self
+                .fresh(RowStore::Containers, &container.id)
+                .then_some(BackupRecord::Container { container }),
             BackupLine::Recipe(recipe) => (!is_builtin_recipe(&recipe.id)
                 && self.fresh(RowStore::Recipes, &recipe.id))
             .then_some(BackupRecord::Recipe { recipe }),
@@ -987,6 +1023,7 @@ pub fn import_backup_bytes(bytes: &[u8]) -> BackupImportPlan {
             BackupRecord::Bean { bean } => plan.beans.push(*bean),
             BackupRecord::Roaster { roaster } => plan.roasters.push(*roaster),
             BackupRecord::Grinder { grinder } => plan.grinders.push(*grinder),
+            BackupRecord::Container { container } => plan.containers.push(*container),
             BackupRecord::Recipe { recipe } => plan.recipes.push(*recipe),
             BackupRecord::BrewMethod { method } => plan.custom_methods.push(*method),
             BackupRecord::Profile { profile } => plan.profiles.push(profile),
@@ -1093,6 +1130,10 @@ pub struct LocalState {
     pub deleted_roasters: Vec<String>,
     /// Grinder records (#488), archived and tombstones included.
     pub grinders: Vec<String>,
+    /// Container records (#668), every row the store holds, tombstones
+    /// included (so a Merge never brings back one deleted here). `None` from
+    /// a shell with no container store yet: none here.
+    pub containers: Option<Vec<String>>,
     /// Custom profiles only: built-ins aren't the backup's to change.
     pub profiles: Vec<String>,
     /// The user's own recipes only.
@@ -1128,6 +1169,14 @@ impl LocalState {
             RowStore::Beans => &self.beans,
             RowStore::Roasters => &self.roasters,
             RowStore::Grinders => &self.grinders,
+            RowStore::Containers => {
+                return self
+                    .containers
+                    .iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect();
+            }
             RowStore::Profiles => &self.profiles,
             RowStore::Recipes => &self.recipes,
             RowStore::CustomMethods => &self.custom_methods,
@@ -1422,6 +1471,10 @@ pub struct RestorePlan {
     pub roasters: StorePlan,
     /// Grinder records (#488), merged by id like roasters.
     pub grinders: StorePlan,
+    /// Container records (#668), by presence as every row store: a Merge
+    /// adds the ones this device lacks and keeps its own; a Replace takes the
+    /// backup's (only when it carries the store).
+    pub containers: StorePlan,
     /// Beans Replace overwrites with a backup row that has no `grinds` (an
     /// app from before #488): the shell keeps the device's `grinds` on them
     /// (review F7).
@@ -1669,6 +1722,7 @@ pub fn plan_restore(
         &local.deleted_roasters,
     );
     let grinders = row_plan(m, local, mode, RowStore::Grinders);
+    let containers = row_plan(m, local, mode, RowStore::Containers);
     let beans_keep_grinds: Vec<String> = beans
         .overwrite
         .iter()
@@ -1792,6 +1846,7 @@ pub fn plan_restore(
         beans,
         roasters,
         grinders,
+        containers,
         beans_keep_grinds,
         bag_counts,
         roaster_counts,

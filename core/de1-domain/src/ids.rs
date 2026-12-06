@@ -56,6 +56,13 @@ pub fn new_recipe_id() -> String {
     format!("recipe:{}", Uuid::now_v7())
 }
 
+/// Mint a fresh container ID (#668) — same UUID v7 scheme, `container:`
+/// prefix. Containers are bean-library records next to the grinders.
+#[must_use]
+pub fn new_container_id() -> String {
+    format!("container:{}", Uuid::now_v7())
+}
+
 /// Mint a fresh custom brew-method ID — same UUID v7 scheme, `custom:`
 /// prefix ([`CUSTOM_METHOD_ID_PREFIX`](crate::CUSTOM_METHOD_ID_PREFIX)).
 /// The id is what a brew row stores as its `brew_method`.

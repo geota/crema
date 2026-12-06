@@ -1,0 +1,197 @@
+{
+  "fn": "match_container",
+  "cases": [
+    {
+      "name": "one within tolerance",
+      "input": {
+        "readingG": 226.9,
+        "containers": [
+          {
+            "id": "container:jug",
+            "name": "jug",
+            "emptyG": 226,
+            "usualScale": "cup"
+          },
+          {
+            "id": "container:glass",
+            "name": "glass",
+            "emptyG": 350,
+            "usualScale": "cup"
+          }
+        ],
+        "scale": "cup"
+      },
+      "expected": {
+        "kind": "one",
+        "details": "container:jug"
+      }
+    },
+    {
+      "name": "none outside tolerance (226 g: 1 g)",
+      "input": {
+        "readingG": 227.2,
+        "containers": [
+          {
+            "id": "container:jug",
+            "name": "jug",
+            "emptyG": 226,
+            "usualScale": "cup"
+          },
+          {
+            "id": "container:glass",
+            "name": "glass",
+            "emptyG": 350,
+            "usualScale": "cup"
+          }
+        ],
+        "scale": "cup"
+      },
+      "expected": {
+        "kind": "none"
+      }
+    },
+    {
+      "name": "tolerance is half a percent above 200 g (350 g: 1.75 g)",
+      "input": {
+        "readingG": 351.7,
+        "containers": [
+          {
+            "id": "container:jug",
+            "name": "jug",
+            "emptyG": 226,
+            "usualScale": "cup"
+          },
+          {
+            "id": "container:glass",
+            "name": "glass",
+            "emptyG": 350,
+            "usualScale": "cup"
+          }
+        ],
+        "scale": "cup"
+      },
+      "expected": {
+        "kind": "one",
+        "details": "container:glass"
+      }
+    },
+    {
+      "name": "several: the preferred first, then in the given order",
+      "input": {
+        "readingG": 300.4,
+        "containers": [
+          {
+            "id": "container:a",
+            "name": "a",
+            "emptyG": 300,
+            "usualScale": "cup"
+          },
+          {
+            "id": "container:b",
+            "name": "b",
+            "emptyG": 300.5,
+            "usualScale": "cup"
+          },
+          {
+            "id": "container:c",
+            "name": "c",
+            "emptyG": 301,
+            "usualScale": "cup"
+          }
+        ],
+        "scale": "cup",
+        "preferred": "container:c"
+      },
+      "expected": {
+        "kind": "many",
+        "details": [
+          "container:c",
+          "container:a",
+          "container:b"
+        ]
+      }
+    },
+    {
+      "name": "a preferred container outside tolerance never matches",
+      "input": {
+        "readingG": 300,
+        "containers": [
+          {
+            "id": "container:a",
+            "name": "a",
+            "emptyG": 300,
+            "usualScale": "cup"
+          },
+          {
+            "id": "container:z",
+            "name": "z",
+            "emptyG": 500,
+            "usualScale": "cup"
+          }
+        ],
+        "scale": "cup",
+        "preferred": "container:z"
+      },
+      "expected": {
+        "kind": "one",
+        "details": "container:a"
+      }
+    },
+    {
+      "name": "a deleted container is skipped",
+      "input": {
+        "readingG": 226,
+        "containers": [
+          {
+            "id": "container:jug",
+            "name": "jug",
+            "emptyG": 226,
+            "usualScale": "cup",
+            "deletedAt": 5
+          }
+        ],
+        "scale": "cup"
+      },
+      "expected": {
+        "kind": "none"
+      }
+    },
+    {
+      "name": "a dose-scale container isn't looked for on the cup scale",
+      "input": {
+        "readingG": 42.6,
+        "containers": [
+          {
+            "id": "container:cup",
+            "name": "cup",
+            "emptyG": 42.6,
+            "usualScale": "dose"
+          }
+        ],
+        "scale": "cup"
+      },
+      "expected": {
+        "kind": "none"
+      }
+    },
+    {
+      "name": "any fits the dose scale",
+      "input": {
+        "readingG": 52.3,
+        "containers": [
+          {
+            "id": "container:bowl",
+            "name": "bowl",
+            "emptyG": 52,
+            "usualScale": "any"
+          }
+        ],
+        "scale": "dose"
+      },
+      "expected": {
+        "kind": "one",
+        "details": "container:bowl"
+      }
+    }
+  ]
+}

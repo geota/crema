@@ -2333,6 +2333,56 @@ pub fn webhook_url_verdict_json(input_json: String) -> Result<String, CremaError
     de1_domain::webhook_url_verdict_json(&input_json).map_err(crema_err)
 }
 
+/// Which containers a reading matches (#668). See `de1_domain::match_container`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn match_container_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::match_container_json(&input_json).map_err(crema_err)
+}
+
+/// The live containers too close to tell apart from one (#668). See
+/// `de1_domain::close_containers`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn close_containers_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::close_containers_json(&input_json).map_err(crema_err)
+}
+
+/// A new container from the sheet, or why not (#668). See `de1_domain::add_container`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn add_container_json(draft_json: String, now_ms: i64) -> Result<String, CremaError> {
+    de1_domain::add_container_json(&draft_json, now_ms).map_err(crema_err)
+}
+
+/// A container edited from the sheet, or why not (#668). See `de1_domain::edit_container`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn edit_container_json(
+    container_json: String,
+    draft_json: String,
+    now_ms: i64,
+) -> Result<String, CremaError> {
+    de1_domain::edit_container_json(&container_json, &draft_json, now_ms).map_err(crema_err)
+}
+
+/// A container's tombstone (#668). See `de1_domain::delete_container`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn delete_container_json(container_json: String, now_ms: i64) -> Result<String, CremaError> {
+    de1_domain::delete_container_json(&container_json, now_ms).map_err(crema_err)
+}
+
 /// Where an event's webhook goes, or null (#661). See `de1_domain::webhook_target`.
 ///
 /// # Errors

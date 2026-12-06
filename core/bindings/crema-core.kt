@@ -7,6 +7,15 @@ package coffee.crema.core
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 
+/// What a weight is: the step's (or the container's usual) contents. Shared
+/// with recipe steps. Only `Dose`, `Milk`, `Beverage` and `Water` change
+/// behaviour; the rest are display and history.
+/// 
+/// On the wire, a plain string: `"dose"`, `"milk"`, `"beverage"`, `"water"`,
+/// `"ice"`, or any other name (trimmed) for [`Contents::Other`]. A known name
+/// in any case is that kind ("Milk" is milk).
+typealias Contents = String
+
 /// One bag's photo entry in an archive.
 @Serializable
 data class ArchiveEntry (
@@ -2461,6 +2470,77 @@ data class ConnectSweepSettings (
 	val usbCharging: UsbChargingMode,
 	/// The tablet's battery level, %; `None` when unreadable.
 	val batteryPercent: UByte? = null
+)
+
+/// How a container looks: its icon and default name. Presentation only.
+@Serializable
+enum class ContainerShape(val string: String) {
+	@SerialName("doseCup")
+	DoseCup("doseCup"),
+	@SerialName("portafilter")
+	Portafilter("portafilter"),
+	@SerialName("jug")
+	Jug("jug"),
+	@SerialName("mug")
+	Mug("mug"),
+	@SerialName("cup")
+	Cup("cup"),
+	@SerialName("glass")
+	Glass("glass"),
+	@SerialName("server")
+	Server("server"),
+	@SerialName("bowl")
+	Bowl("bowl"),
+	@SerialName("other")
+	Other("other"),
+}
+
+/// Which scale a container is looked for on. `Any` fits either.
+@Serializable
+enum class UsualScale(val string: String) {
+	@SerialName("dose")
+	Dose("dose"),
+	@SerialName("cup")
+	Cup("cup"),
+	@SerialName("any")
+	Any("any"),
+}
+
+/// A vessel the user stores the empty weight of: a bean-library record, next
+/// to the grinders, synced in backups. Read leniently (`default` on every
+/// field), so a stored row with a missing field still loads.
+@Serializable
+data class Container (
+	/// Stable id, `container:<uuid v7>` ([`add_container`] mints it).
+	val id: String,
+	val name: String,
+	/// The weight subtracted while it's on a scale, grams.
+	val emptyG: Float,
+	/// What it holds, grams, for an over-fill warning.
+	val capacityG: Float? = null,
+	val shape: ContainerShape,
+	val usualScale: UsualScale,
+	/// What its net weight is when no step says: "milk" on a jug. A hint, on
+	/// any shape.
+	val usualContents: Contents? = null,
+	/// Unix epoch ms.
+	val createdAt: Long,
+	/// Unix epoch ms of the last change.
+	val updatedAt: Long,
+	/// Unix epoch ms of its tombstone; `None` = not deleted.
+	val deletedAt: Long? = null
+)
+
+/// What the user typed in the add or edit sheet.
+@Serializable
+data class ContainerDraft (
+	val name: String,
+	val emptyG: Float,
+	val capacityG: Float? = null,
+	val shape: ContainerShape,
+	/// `None` = the shape's default ([`ContainerShape::default_usual_scale`]).
+	val usualScale: UsualScale? = null,
+	val usualContents: Contents? = null
 )
 
 /// Generated type representing the anonymous struct variant `MachineStateChanged` of the `Event` Rust enum
@@ -6892,6 +6972,10 @@ data class LocalState (
 	val deletedRoasters: List<String>,
 	/// Grinder records (#488), archived and tombstones included.
 	val grinders: List<String>,
+	/// Container records (#668), every row the store holds, tombstones
+	/// included (so a Merge never brings back one deleted here). `None` from
+	/// a shell with no container store yet: none here.
+	val containers: List<String>? = null,
 	/// Custom profiles only: built-ins aren't the backup's to change.
 	val profiles: List<String>,
 	/// The user's own recipes only.
@@ -8107,6 +8191,10 @@ data class RestorePlan (
 	val roasters: StorePlan,
 	/// Grinder records (#488), merged by id like roasters.
 	val grinders: StorePlan,
+	/// Container records (#668), by presence as every row store: a Merge
+	/// adds the ones this device lacks and keeps its own; a Replace takes the
+	/// backup's (only when it carries the store).
+	val containers: StorePlan,
 	/// Beans Replace overwrites with a backup row that has no `grinds` (an
 	/// app from before #488): the shell keeps the device's `grinds` on them
 	/// (review F7).
@@ -9513,6 +9601,44 @@ data class TagMarks (
 	val remove: List<String>? = null
 )
 
+/// Whether a target counts what the step adds, or the vessel's running total.
+@Serializable
+enum class TargetMode(val string: String) {
+	/// What the step adds ("Add 100 g ice").
+	@SerialName("add")
+	Add("add"),
+	/// The running total ("Pour to 250 g").
+	@SerialName("total")
+	Total("total"),
+}
+
+/// The device a target weighs on, by role. Shared with recipe steps.
+@Serializable
+enum class DeviceRole(val string: String) {
+	@SerialName("de1")
+	De1("de1"),
+	@SerialName("cupScale")
+	CupScale("cupScale"),
+	@SerialName("doseScale")
+	DoseScale("doseScale"),
+	@SerialName("grinder")
+	Grinder("grinder"),
+	@SerialName("thermometer")
+	Thermometer("thermometer"),
+	@SerialName("refractometer")
+	Refractometer("refractometer"),
+}
+
+/// A step's weight target. Shared with recipe steps.
+@Serializable
+data class Target (
+	val mode: TargetMode,
+	/// Grams, greater than 0.
+	val g: Float,
+	/// The scale it weighs on: the cup scale when omitted.
+	val on: DeviceRole? = null
+)
+
 /// Where the time to ready stands.
 @Serializable
 enum class TtrStatus(val string: String) {
@@ -10170,6 +10296,34 @@ enum class Compare(val string: String) {
 	/// Exit when the metric falls below the threshold.
 	@SerialName("under")
 	Under("under"),
+}
+
+/// What an add or an edit gives the shell: the container, or the reason.
+@Serializable
+sealed class ContainerEdit {
+	@Serializable
+	@SerialName("saved")
+	data class Saved(val details: Container): ContainerEdit()
+	@Serializable
+	@SerialName("refused")
+	data class Refused(val details: String): ContainerEdit()
+}
+
+/// Which containers a reading matches.
+@Serializable
+sealed class ContainerMatch {
+	@Serializable
+	@SerialName("none")
+	object None: ContainerMatch()
+	@Serializable
+	@SerialName("one")
+	data class One(val details: String): ContainerMatch()
+	/// Several: the preferred one first when it's among them, then in the
+	/// order the candidates were given (the caller passes most recently used
+	/// first).
+	@Serializable
+	@SerialName("many")
+	data class Many(val details: List<String>): ContainerMatch()
 }
 
 /// Generated type representing the anonymous struct variant `Rejected` of the `DecentAppLogReply` Rust enum

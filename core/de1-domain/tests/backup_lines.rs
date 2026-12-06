@@ -145,3 +145,40 @@ fn each_line_reads_back_strictly() {
     let cut: Value = serde_json::from_str(&parse_backup_line_json(br#"{"kind":"bean""#)).unwrap();
     assert_eq!(cut["error"], "json");
 }
+
+/// #668: a container line is written by both writers, the same bytes, and
+/// reads back strictly as itself; the export's own container survives its
+/// round trip whole.
+#[test]
+fn a_container_line_round_trips() {
+    let container = json!({
+        "id": "container:a", "name": "Small jug", "emptyG": 226.0, "capacityG": 400.0,
+        "shape": "jug", "usualScale": "cup", "usualContents": "milk",
+        "createdAt": 1, "updatedAt": 2,
+    });
+    let gone = json!({ "id": "container:b", "name": "Old cup", "emptyG": 42.6, "shape": "doseCup",
+        "usualScale": "dose", "createdAt": 1, "updatedAt": 3, "deletedAt": 3 });
+    let envelope = json!({ "containers": [container, gone] });
+    let joined = by_lines(&envelope);
+    assert_eq!(joined, whole(&envelope));
+    let lines: Vec<&str> = joined
+        .lines()
+        .filter(|l| l.contains(r#""kind":"container""#))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for (line, want) in lines
+        .iter()
+        .zip([&envelope["containers"][0], &envelope["containers"][1]])
+    {
+        let parsed: Value = serde_json::from_str(&parse_backup_line_json(line.as_bytes())).unwrap();
+        assert_eq!(parsed["line"], "container");
+        assert_eq!(&parsed["container"], want);
+    }
+    assert!(
+        joined
+            .lines()
+            .next()
+            .unwrap()
+            .contains(r#""containerCount":2"#)
+    );
+}
