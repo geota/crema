@@ -804,7 +804,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         isRelayedService = { it !in grinderController.serviceUuids },
         isRelayedDevice = { address -> !grinderController.isGrinderAddress(address) },
         firmwareHoldsLink = { runCatching { bridge.firmwareLocksWrites() }.getOrDefault(false) },
-        onRoleStarting = { role, refind -> remoteConfig.onRoleStarting(role, refind) },
+        onRoleStarting = { role, refind ->
+            remoteConfig.onRoleStarting(role, refind)
+            // A remote holds no dose link (#665): dropped before the remote's
+            // transport takes over.
+            if (role == "secondary") doseConnection.setRemoteRole(true)
+        },
         showPending = { remoteConfig.showPending(it) },
         onWelcomed = { hubName -> _ui.update { s -> s.copy(mirror = s.mirror?.welcomed(hubName)) } },
         onModeApplied = { role, host, port ->
@@ -825,6 +830,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A remote never holds the grinder link (the hub owns the grinder):
             // the core drops it, a hub or normal device takes it back.
             grinderController.syncCoreLink()
+            // Nor the dose link: back off the remote role (its own transport
+            // in place now), the remembered dose scale connects again.
+            if (role != "secondary") doseConnection.setRemoteRole(false)
         },
         // The re-find reattached on a new port of the saved host: that is
         // the remote's target now (same role, same hub, nothing to drop).
@@ -4199,14 +4207,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * connect again in their new roles.
      */
     fun swapScaleRoles() {
+        // A remote holds no scale links: the hub's are the hub's to swap.
+        if (_ui.value.proxyRole == "secondary") return
         if (!bridge.swapScaleRoles()) {
             notifyUser("Finish the shot first")
             return
         }
         val cup = connection.state.value.let { it.rememberedScaleAddress to it.rememberedScaleName }
         val dose = doseConnection.state.value.let { it.rememberedAddress to it.rememberedName }
+        // Both links drop first, so neither device is held by its old role
+        // when the other role connects it; then both connect.
+        connection.disconnectScale()
+        doseConnection.disconnect(forget = false)
         connection.takeOverScale(dose.first, dose.second)
         doseConnection.takeOver(cup.first, cup.second)
+        connection.connectRememberedScale()
+        doseConnection.connectRemembered()
     }
 
     /** Beep the connected scale (locate / test tone). */

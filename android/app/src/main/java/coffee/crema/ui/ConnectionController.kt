@@ -443,14 +443,18 @@ class ConnectionController(
     }
 
     /** Swap roles (#665): the remembered cup scale becomes [address] /
-     *  [name] (the old dose scale), and connects again. The caller asked the
-     *  core's `swap_scale_roles` first, which refuses mid-shot. */
+     *  [name] (the old dose scale). The caller asked the core's
+     *  `swap_scale_roles` first, which refuses mid-shot, and dropped both
+     *  links ([disconnectScale]); [connectRememberedScale] brings it up. */
     fun takeOverScale(address: String?, name: String?) {
-        disconnectScale()
         _state.update { it.copy(rememberedScaleAddress = address, rememberedScaleName = name) }
         scale.autoReconnectEnabled = address != null
         persistPrefs()
-        if (address != null) directOrScanScale()
+    }
+
+    /** Connect the remembered cup scale now, if there is one. */
+    fun connectRememberedScale() {
+        if (_state.value.rememberedScaleAddress != null) directOrScanScale()
     }
 
     // ── Auto-connect (per device) ─────────────────────────────────────────────
