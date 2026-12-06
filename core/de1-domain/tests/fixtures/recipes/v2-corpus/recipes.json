@@ -316,6 +316,24 @@
             "ice": "cubes"
           },
           {
+            "id": "s_cocoa001",
+            "group": "hand",
+            "label": "Stir in cocoa",
+            "prep": "Small spoon ready",
+            "requires": [],
+            "kind": "instruction",
+            "body": "Whisk until no lumps are left.",
+            "target": {
+              "mode": "add",
+              "g": 20.0,
+              "on": "doseScale"
+            },
+            "contents": "cocoa",
+            "durationS": 15,
+            "advance": "manual",
+            "vesselId": "container:mug-1"
+          },
+          {
             "id": "s_steam001",
             "group": "machine",
             "label": null,

@@ -1545,7 +1545,7 @@
 					"createdAt": 1790000000000,
 					"credit": null,
 					"deletedAt": null,
-					"drinker": "Naoko",
+					"drinker": "Sam",
 					"grinderSettings": [
 						{
 							"firmware": "2.1",
@@ -1632,6 +1632,24 @@
 								"tolerance": 2.0
 							},
 							"vesselId": null
+						},
+						{
+							"advance": "manual",
+							"body": "Whisk until no lumps are left.",
+							"contents": "cocoa",
+							"durationS": 15,
+							"group": "hand",
+							"id": "s_cocoa001",
+							"kind": "instruction",
+							"label": "Stir in cocoa",
+							"prep": "Small spoon ready",
+							"requires": [],
+							"target": {
+								"g": 20.0,
+								"mode": "add",
+								"on": "doseScale"
+							},
+							"vesselId": "container:mug-1"
 						},
 						{
 							"finishC": 60.0,
@@ -1819,6 +1837,11 @@
 							"text": "+100 g"
 						},
 						{
+							"glyph": "hand",
+							"stepId": "s_cocoa001",
+							"text": "+20 g · 0:15"
+						},
+						{
 							"glyph": "milk",
 							"stepId": "s_steam001",
 							"text": "130 g milk"
@@ -1826,7 +1849,7 @@
 					],
 					"details": {
 						"credit": null,
-						"drinker": "Naoko",
+						"drinker": "Sam",
 						"notes": "Corpus",
 						"pinRank": 2,
 						"sourceUrl": null
@@ -2016,6 +2039,67 @@
 								"redo": false,
 								"skip": false
 							},
+							"body": "Whisk until no lumps are left.",
+							"detail": {
+								"content": {
+									"advance": "manual",
+									"contents": "cocoa",
+									"durationS": 15,
+									"kind": "instruction",
+									"target": {
+										"g": 20.0,
+										"mode": "add",
+										"on": "doseScale"
+									},
+									"vesselId": "container:mug-1"
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"content": {
+										"s": 15
+									},
+									"type": "timer"
+								},
+								"stopPouring": {
+									"g": 20.0,
+									"mode": "add",
+									"on": "doseScale"
+								}
+							},
+							"glyph": "hand",
+							"group": "hand",
+							"id": "s_cocoa001",
+							"issues": [],
+							"kind": "instruction",
+							"label": "Stir in cocoa",
+							"labelIsDefault": false,
+							"number": 4,
+							"prep": "Small spoon ready",
+							"primary": "+20 g · 0:15",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 20.0,
+								"mode": "add",
+								"on": "doseScale",
+								"scaled": false,
+								"storedG": 20.0,
+								"weighedOn": "doseScale"
+							}
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
 							"body": null,
 							"detail": {
 								"content": {
@@ -2048,7 +2132,7 @@
 							"kind": "steam",
 							"label": "Steam",
 							"labelIsDefault": true,
-							"number": 4,
+							"number": 5,
 							"prep": null,
 							"primary": "130 g milk",
 							"progress": null,
@@ -2091,7 +2175,7 @@
 					"createdAt": 1790000000000,
 					"credit": null,
 					"deletedAt": null,
-					"drinker": "Naoko",
+					"drinker": "Sam",
 					"grinderSettings": [
 						{
 							"firmware": "2.1",
@@ -2178,6 +2262,24 @@
 								"tolerance": 2.0
 							},
 							"vesselId": null
+						},
+						{
+							"advance": "manual",
+							"body": "Whisk until no lumps are left.",
+							"contents": "cocoa",
+							"durationS": 15,
+							"group": "hand",
+							"id": "s_cocoa001",
+							"kind": "instruction",
+							"label": "Stir in cocoa",
+							"prep": "Small spoon ready",
+							"requires": [],
+							"target": {
+								"g": 20.0,
+								"mode": "add",
+								"on": "doseScale"
+							},
+							"vesselId": "container:mug-1"
 						},
 						{
 							"finishC": 60.0,
