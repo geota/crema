@@ -1,6 +1,6 @@
 //! A small simulator of the DE1, the cup, the scale, the link and the shell's
 //! write lanes, for driving the real [`CremaCore`](de1_app::CremaCore) through
-//! its public API. See `.scratch/machine-control/DESIGN.md` §7.
+//! its public API. The invariants it checks are in `INVARIANTS.md`.
 //!
 //! The simulator is parameterised ([`De1Params`]) because the machine's
 //! behaviour isn't fully known yet: whether `Ending` appears, how late, and

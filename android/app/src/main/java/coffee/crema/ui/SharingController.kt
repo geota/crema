@@ -80,6 +80,13 @@ class SharingController(
     private val syncRows: () -> List<ShotRow>,
     /** Bumped whenever [syncRows] changes: the derived state follows it. */
     private val syncRowsVersion: () -> kotlinx.coroutines.flow.Flow<Long>,
+    /**
+     * Whether the rows have landed ([LibraryController.rowsReadyFlow]): the
+     * destinations' `shotsSettled`, which the counts read, follows it, so the
+     * derived state does too. Without it a derivation that ran just before the
+     * rows landed kept "not settled" (every count 0) until some other change.
+     */
+    private val rowsSettled: () -> kotlinx.coroutines.flow.Flow<Boolean> = { kotlinx.coroutines.flow.flowOf(true) },
 ) {
     val destinations: List<UploadDestination> = listOf(visualizer, decent)
 
@@ -125,7 +132,9 @@ class SharingController(
         scope.launch {
             // The store's rows change apart from the UI state (a save landing), and
             // the UI state apart from them (a sign-in): either works it out again.
+            // So does the rows landing, which the counts' `shotsSettled` reads.
             uiFlow.combine(syncRowsVersion()) { ui, _ -> ui }
+                .combine(rowsSettled()) { ui, _ -> ui }
                 .map { Inputs(syncRows(), it.visualizer, it.decent, connectedSerial(it), visualizer.shotsSettled) }
                 // Rows by identity: the store's list is new whenever a row changes,
                 // and a deep compare of every shot on each state change would cost

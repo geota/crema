@@ -225,6 +225,14 @@ fun HistoryScreen(
         if (uri != null && t != null) vm.writeTextToUri(uri, t)
     }
     val launchSave: (String, String?) -> Unit = { name, content -> if (content != null) { pendingExport = content; saveLauncher.launch(name) } }
+    // "Replayable captures (.zip)" (#645): the zip's bytes wait for the picker.
+    var pendingZip by remember { mutableStateOf<coffee.crema.ui.LibraryController.CaptureZip?>(null) }
+    val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val z = pendingZip; pendingZip = null
+        if (uri != null && z != null) {
+            vm.writeBytesToUri(uri, z.bytes, "Exported ${z.included} replayable shot(s)" + if (z.skipped > 0) "; skipped ${z.skipped} without raw bytes" else "")
+        }
+    }
     // An export reads each shot whole first (#310 P4a), off the main thread.
     val exportScope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -267,6 +275,10 @@ fun HistoryScreen(
     val topId = shots.rowAt(0)?.id
     val topRow = remember(ui.history.version, topId) { topId?.let { id -> ui.history[id] } } ?: shots.rowAt(0)
     val selected = pickedRow?.takeIf { pickedListed != false || it.id == heldShotId } ?: topRow
+    // Whether the shot on screen has a replayable capture (#645), off the main thread.
+    val selectedHasCapture by androidx.compose.runtime.produceState(false, selected?.id, ui.history.version) {
+        value = selected?.id?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.hasShotCapture(id) } } ?: false
+    }
 
     Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         CremaNavigationRail(
@@ -386,6 +398,7 @@ fun HistoryScreen(
                                     SplitMenuItem("download-simple", "All shots (.crema.jsonl)", "Every shot, in Crema’s format. Web and Android import it.") { exportScope.launch { launchSave("crema-history.crema.jsonl", vm.shotsJson(null)) } },
                                     SplitMenuItem("funnel", "Current filter (.crema.jsonl)", "Only the ${shots.count ?: "…"} shot(s) the list shows now, in Crema’s format.") { exportScope.launch { launchSave("crema-history-filtered.crema.jsonl", vm.shotsJson(shots.ids())) } },
                                     SplitMenuItem("file-text", "Community v2 (.jsonl)", "Every shot, one JSON per line, portable across reaprime / Visualizer / de1app.") { exportScope.launch { launchSave("crema-history.jsonl", vm.shotsJson(null, community = true)) } },
+                                    SplitMenuItem("file-code", "Replayable captures (.zip)", "Per-shot raw BLE bytes. Shots without a capture are skipped.") { exportScope.launch { vm.shotCapturesZip()?.let { pendingZip = it; zipLauncher.launch("crema-captures.zip") } } },
                                 ),
                             )
                             if (!sel.selecting) {
@@ -678,6 +691,8 @@ fun HistoryScreen(
                             onStartFromShot = { vm.startFromShot(selected.id) },
                             onLoadOnBrew = { vm.loadProfileOnBrew(selected.profileName) },
                             onExport = { exportScope.launch { vm.shotFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
+                            hasCapture = selectedHasCapture,
+                            onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
                             onDelete = { remote -> vm.deleteShot(selected.id, alsoOnVisualizer = remote); selectedId = null },
                             onPinnedChange = { p -> vm.setShotPinned(selected.id, p) },
                             remoteDeleteAvailable = vm.canDeleteShotOnVisualizer(selected),
@@ -1011,6 +1026,9 @@ private fun ShotDetail(
     onLoadOnBrew: () -> Unit,
     onExport: () -> Unit,
     onDelete: (alsoOnVisualizer: Boolean) -> Unit,
+    /** The shot has a replayable capture (#645); otherwise the item is greyed out. */
+    hasCapture: Boolean = false,
+    onDownloadCapture: () -> Unit = {},
     /** Pin or unpin (#311); null hides the action. */
     onPinnedChange: ((Boolean) -> Unit)? = null,
     /** Whether the delete confirm offers "Also delete on Visualizer". */
@@ -1225,6 +1243,8 @@ private fun ShotDetail(
                     onStartFromShot?.let { add(OverflowItem("coffee", "Start from this shot", it)) }
                     add(OverflowItem("arrow-counter-clockwise", "Load profile only", onLoadOnBrew))
                     add(OverflowItem("download-simple", "Download shot", onExport))
+                    // #645: the shot's raw BLE bytes, as web offers; greyed out without one.
+                    add(OverflowItem("file-code", "Download replayable capture", onDownloadCapture, enabled = hasCapture))
                     // One "Upload" row for every cloud destination (Visualizer, Decent),
                     // naming the ones still missing the shot; a "View on X" per
                     // destination that holds it. Nothing connected → the row stays

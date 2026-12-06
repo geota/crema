@@ -44,8 +44,9 @@ internal class DoseScaleConnection(
     private val appendLog: (String) -> Unit,
     /** Persist the remembered dose scale (reads [state] back). */
     private val persistPrefs: () -> Unit,
-    /** The dose scale reached READY: read its capabilities, refresh the follow. */
-    private val onReady: (advertisedName: String) -> Unit = {},
+    /** The dose scale reached READY; [newDevice] when it wasn't the
+     *  remembered one (the role sheet asks which scale weighs the dose). */
+    private val onReady: (newDevice: Boolean) -> Unit = {},
     /** How long one dose scan runs before it gives up (as the grinder's). */
     private val scanTimeoutMs: Long = SCAN_TIMEOUT_MS,
 ) {
@@ -96,7 +97,7 @@ internal class DoseScaleConnection(
         // The link's name, else the scan's, else the one remembered: a
         // remembered name keeps the next connect direct, not a scan.
         val name = doseScale.connectedName ?: scannedName ?: _state.value.rememberedName
-        onReady(name.orEmpty())
+        onReady(_state.value.rememberedAddress != addr)
         if (_state.value.rememberedAddress != addr || _state.value.rememberedName != name) {
             _state.update { it.copy(rememberedAddress = addr, rememberedName = name) }
             persistPrefs()

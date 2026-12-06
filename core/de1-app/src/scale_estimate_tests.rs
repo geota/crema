@@ -613,7 +613,7 @@ fn a_hand_still_moving_before_the_gate_leaves_the_shot_blind() {
     );
 }
 
-/// I18: `last` never pairs a reading with a sample over 1 s old. With samples
+/// `last` never pairs a reading with a sample over 1 s old. With samples
 /// missing for 4.5 s while the scale stays live, then the scale lost, the
 /// estimate counts from the last pairing, not from a fresh weight beside a
 /// volume that jumps when samples return.
@@ -632,7 +632,8 @@ fn last_pairs_a_reading_only_with_a_fresh_sample() {
         }
     });
     // Pairing allows a sample up to 1 s old, so `last` can sit up to a
-    // second's pour (2.6 ml here) behind its weight: within I13's 6 g. Paired
+    // second's pour (2.6 ml here) behind its weight: within the 6 g an early
+    // stop may land short of the target. Paired
     // with the stale volume instead, the estimate fires near 23 g.
     let (reason, cup) = stop.expect("a stop");
     assert_eq!(reason, StopReason::EstimatedWeight);

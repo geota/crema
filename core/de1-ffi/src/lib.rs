@@ -2342,6 +2342,17 @@ pub fn webhook_restore_hold_json(input_json: String) -> Result<String, CremaErro
     de1_domain::webhook_restore_hold_json(&input_json).map_err(crema_err)
 }
 
+/// The shot captures past the "Captures kept" limit (#645), newest kept and
+/// pinned shots spared: `{"shots": [CapturedShot], "keep": CaptureKeep}` in,
+/// the ids to drop out. See [`de1_domain::captures_to_drop`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn captures_to_drop_json(payload_json: String) -> Result<String, CremaError> {
+    de1_domain::captures_to_drop_json(&payload_json).map_err(crema_err)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult` JSON object.
@@ -4714,6 +4725,15 @@ impl CremaBridge {
     pub fn de1_link_lost(&self) -> String {
         let out = self.core().de1_link_lost();
         self.emit(out)
+    }
+
+    /// The core's rolling BLE capture for `[from_ms, to_ms]` (the same clock
+    /// the shell passes to [`Self::on_notification`]), with the connect-phase
+    /// identity entries and the META prelude ahead of it: one shot's
+    /// replayable capture (#645), the bytes web keeps for a shot. Empty when
+    /// the recorder holds nothing.
+    pub fn capture_slice_jsonl(&self, from_ms: u64, to_ms: u64) -> String {
+        self.core().capture_slice_jsonl(from_ms, to_ms)
     }
 
     /// Identify and connect a scale from its discovered GATT `service_uuids`

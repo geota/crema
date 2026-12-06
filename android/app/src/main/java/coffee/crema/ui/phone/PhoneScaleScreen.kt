@@ -158,6 +158,30 @@ fun PhoneScaleScreen(
                 DisconnectedBody(onConnect = { onConnect("scale") })
             }
 
+            // The dose scale beside the grinder (#665).
+            if (ui.showsSwapRoles()) {
+                CremaButton(onClick = vm::swapScaleRoles, variant = CremaButtonVariant.Outlined, icon = "arrows-left-right", label = "Swap roles")
+            }
+            LiveReadouts(vm.live) { live ->
+                coffee.crema.ui.components.DoseScaleCard(
+                    ui = ui,
+                    liveDoseG = live.doseScaleWeightG,
+                    onAdd = vm::connectDoseScale,
+                    onTare = vm::tareDoseScale,
+                    onFill = vm::setDoseScaleFillBrew,
+                    onDisconnect = vm::disconnectDoseScale,
+                )
+                if (ui.doseScale.askRole) {
+                    coffee.crema.ui.components.DoseRoleSheet(
+                        ui = ui,
+                        liveCupG = live.scaleWeightG,
+                        liveDoseG = live.doseScaleWeightG,
+                        onConfirm = vm::confirmDoseRole,
+                        onNotNow = vm::disconnectDoseScale,
+                    )
+                }
+            }
+
             Spacer(Modifier.height(24.dp))
         }
       }

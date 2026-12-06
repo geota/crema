@@ -184,6 +184,14 @@ fun PhoneHistoryScreen(
     }
     // An export reads each shot whole first (#310 P4a), off the main thread.
     val exportScope = rememberCoroutineScope()
+    // "Replayable captures (.zip)" (#645): the zip's bytes wait for the picker.
+    var pendingZip by remember { mutableStateOf<coffee.crema.ui.LibraryController.CaptureZip?>(null) }
+    val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val z = pendingZip; pendingZip = null
+        if (uri != null && z != null) {
+            vm.writeBytesToUri(uri, z.bytes, "Exported ${z.included} replayable shot(s)" + if (z.skipped > 0) "; skipped ${z.skipped} without raw bytes" else "")
+        }
+    }
 
     // Minute-bucketed (see HistoryScreen), and ticks by itself.
     val nowBucket = coffee.crema.ui.rememberMinuteBucket()
@@ -202,6 +210,10 @@ fun PhoneHistoryScreen(
     val filtered = history.list
 
     val detail = detailId?.let { id -> ui.history[id] }
+    // Whether the open shot has a replayable capture (#645), off the main thread.
+    val detailHasCapture by androidx.compose.runtime.produceState(false, detail?.id, ui.history.version) {
+        value = detail?.id?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.hasShotCapture(id) } } ?: false
+    }
 
     if (detail != null) {
         BackHandler { detailId = null }
@@ -219,6 +231,8 @@ fun PhoneHistoryScreen(
             onLoadOnBrew = { vm.loadProfileOnBrew(detail.profileName); onNav("brew") },
             onStartFromShot = { vm.startFromShot(detail.id); onNav("brew") },
             onExport = { exportScope.launch { vm.shotFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
+            hasCapture = detailHasCapture,
+            onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             onLogAgain = { openLogBrew(detail) },
         )
         return
@@ -566,6 +580,9 @@ fun PhoneHistoryScreen(
                 SheetItem("file-text", "Community v2 (.jsonl)", sub = "Every shot, one JSON per line, portable across reaprime / Visualizer / de1app.") {
                     exportScope.launch { launchSave("crema-history.jsonl", vm.shotsJson(null, community = true)) }
                 },
+                SheetItem("file-code", "Replayable captures (.zip)", sub = "Per-shot raw BLE bytes. Shots without a capture are skipped.") {
+                    exportScope.launch { vm.shotCapturesZip()?.let { pendingZip = it; zipLauncher.launch("crema-captures.zip") } }
+                },
             ),
             onDismiss = { exportSheet = false },
         )
@@ -776,6 +793,9 @@ private fun PhoneShotDetail(
     /** Prefill Brew from this shot: profile + bag + grind + targets. */
     onStartFromShot: () -> Unit,
     onExport: () -> Unit,
+    /** The shot has a replayable capture (#645); otherwise the item is greyed out. */
+    hasCapture: Boolean = false,
+    onDownloadCapture: () -> Unit = {},
     /** Brew rows (issue #10): re-open the Log-brew form seeded from this brew. */
     onLogAgain: (() -> Unit)? = null,
 ) {
@@ -1206,6 +1226,14 @@ private fun PhoneShotDetail(
                 }
                 add(SheetItem("arrow-counter-clockwise", "Load profile only", sub = "Just this shot’s recipe, nothing else") { onLoadOnBrew() })
                 add(SheetItem("download-simple", "Download shot", sub = "Community v2 (.shot.json)") { onExport() })
+                // #645: the shot's raw BLE bytes, as web offers; greyed out without one.
+                add(
+                    SheetItem(
+                        "file-code", "Download replayable capture",
+                        sub = if (hasCapture) "Raw Bluetooth bytes for a replay (.jsonl)" else "No capture for this shot",
+                        disabled = !hasCapture,
+                    ) { onDownloadCapture() },
+                )
                 // One "Upload" row over every cloud destination (Visualizer,
                 // Decent), naming the ones still missing the shot — a re-upload
                 // once it is everywhere (Visualizer de-dupes by telemetry SHA;
