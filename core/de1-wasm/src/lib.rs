@@ -4662,6 +4662,36 @@ impl CremaBridge {
         json(self.state().core.tare_dose_scale())
     }
 
+    /// The container library (#669), a `Container[]` JSON: recognition
+    /// matches against it. Call it whenever the library changes. A JSON
+    /// [`CoreOutput`].
+    ///
+    /// # Errors
+    /// Throws on a malformed library.
+    pub fn set_containers(&self, containers_json: &str) -> Result<String, String> {
+        Ok(json(
+            self.state().core.set_containers_json(containers_json)?,
+        ))
+    }
+
+    /// Pick the vessel on `role`'s scale (`"cup"` / `"dose"`) by hand, or
+    /// none with `undefined` (#669). A JSON [`CoreOutput`].
+    ///
+    /// # Errors
+    /// Throws on an unknown role.
+    pub fn pick_container(
+        &self,
+        role: &str,
+        container_id: Option<String>,
+    ) -> Result<String, String> {
+        let role = scale_role(role)?;
+        Ok(json(
+            self.state()
+                .core
+                .pick_container(role, container_id.as_deref()),
+        ))
+    }
+
     /// Take the cup scale's steady weight as this cup's dose (#665's
     /// one-scale offer); a no-op when the offer no longer holds. A JSON
     /// [`CoreOutput`].

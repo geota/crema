@@ -2725,7 +2725,10 @@ data class EventScaleReadingInner (
 	/// Cup-Removal), when the scale echoes its settings in the weight
 	/// notification (the Bookoo does); `None` otherwise. Lets a settings
 	/// selector reflect the real current mode.
-	val device_auto_stop: UByte? = null
+	val device_auto_stop: UByte? = null,
+	/// The reading less the active vessel's zero (#669), grams: what's in
+	/// the vessel. `None` with no vessel on. `weight` stays as it was.
+	val net: Float? = null
 )
 
 /// Generated type representing the anonymous struct variant `WaterLevel` of the `Event` Rust enum
@@ -2945,7 +2948,27 @@ data class EventDoseScaleReadingInner (
 	val steady: Boolean,
 	/// The dose scale's last reported battery charge, percent, when it
 	/// reports one; `None` otherwise (the Devices card's level).
-	val battery: UByte? = null
+	val battery: UByte? = null,
+	/// The reading less the active vessel's zero (#669), grams. `None`
+	/// with no vessel on.
+	val net: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `VesselChanged` of the `Event` Rust enum
+@Serializable
+data class EventVesselChangedInner (
+	val scale: ScaleRole,
+	/// The active container; `None` when cleared or unrecognised.
+	val container_id: String? = null,
+	val source: VesselSource,
+	/// Other containers the reading also matched, for the chip.
+	val others: List<String>
+)
+
+/// Generated type representing the anonymous struct variant `MeasureChanged` of the `Event` Rust enum
+@Serializable
+data class EventMeasureChangedInner (
+	val measure: MeasureView
 )
 
 /// Generated type representing the anonymous struct variant `FollowDose` of the `Event` Rust enum
@@ -3659,6 +3682,15 @@ sealed class Event {
 	@Serializable
 	@SerialName("DoseScaleReading")
 	data class DoseScaleReading(val content: EventDoseScaleReadingInner): Event()
+	/// The vessel on a scale changed (#669): recognised, picked, put back,
+	/// gone, or one that matches nothing went on.
+	@Serializable
+	@SerialName("VesselChanged")
+	data class VesselChanged(val content: EventVesselChangedInner): Event()
+	/// What a scale's net weight means changed, or its value moved (#669).
+	@Serializable
+	@SerialName("MeasureChanged")
+	data class MeasureChanged(val content: EventMeasureChangedInner): Event()
 	/// The dose scale captured a dose for this cup (#664): it is already
 	/// the cup's dose reading in the core, so the shell redraws from
 	/// `ResolvedCup` and writes nothing.
@@ -6848,6 +6880,16 @@ data class LastGrindRow (
 	val grind: String? = null
 )
 
+/// One entry of a vessel's ledger.
+@Serializable
+data class LedgerEntry (
+	val contents: Contents,
+	/// Grams it added.
+	val grams: Float,
+	/// Core time it was committed, ms (monotonic, this launch only).
+	val atMs: Long
+)
+
 /// The Crema library archive: write `jsonl` as `jsonl_entry`, then each
 /// image entry's bag photo, in this order.
 @Serializable
@@ -7099,6 +7141,59 @@ data class MaintenanceState (
 	/// Burr wear, one entry per grinder that has ground a shot here (or had
 	/// its burrs or interval set). Empty on a save from before the field.
 	val burrs: List<BurrWear>? = null
+)
+
+/// Whether a target counts what the step adds, or the vessel's running total.
+@Serializable
+enum class TargetMode(val string: String) {
+	/// What the step adds ("Add 100 g ice").
+	@SerialName("add")
+	Add("add"),
+	/// The running total ("Pour to 250 g").
+	@SerialName("total")
+	Total("total"),
+}
+
+/// The device a target weighs on, by role. Shared with recipe steps.
+@Serializable
+enum class DeviceRole(val string: String) {
+	@SerialName("de1")
+	De1("de1"),
+	@SerialName("cupScale")
+	CupScale("cupScale"),
+	@SerialName("doseScale")
+	DoseScale("doseScale"),
+	@SerialName("grinder")
+	Grinder("grinder"),
+	@SerialName("thermometer")
+	Thermometer("thermometer"),
+	@SerialName("refractometer")
+	Refractometer("refractometer"),
+}
+
+/// A step's weight target. Shared with recipe steps.
+@Serializable
+data class Target (
+	val mode: TargetMode,
+	/// Grams, greater than 0.
+	val g: Float,
+	/// The scale it weighs on: the cup scale when omitted.
+	val on: DeviceRole? = null
+)
+
+/// What a scale's net weight means now, for the shells.
+@Serializable
+data class MeasureView (
+	val scale: ScaleRole,
+	/// `None`: plain net grams, no meaning attached.
+	val contents: Contents? = null,
+	val target: Target? = null,
+	/// What the measure has read: the increment (`Add`) or the running total
+	/// (`Total`), grams.
+	val stepG: Float,
+	/// What's in the vessel, grams; `None` when unknown (an unexplained drop).
+	val vesselTotalG: Float? = null,
+	val ledger: List<LedgerEntry>
 )
 
 /// Whether the migration's inputs were read (REVIEW-CORE H5). A shell
@@ -9602,44 +9697,6 @@ data class TagMarks (
 	val add: List<String>? = null,
 	/// Tags removed here.
 	val remove: List<String>? = null
-)
-
-/// Whether a target counts what the step adds, or the vessel's running total.
-@Serializable
-enum class TargetMode(val string: String) {
-	/// What the step adds ("Add 100 g ice").
-	@SerialName("add")
-	Add("add"),
-	/// The running total ("Pour to 250 g").
-	@SerialName("total")
-	Total("total"),
-}
-
-/// The device a target weighs on, by role. Shared with recipe steps.
-@Serializable
-enum class DeviceRole(val string: String) {
-	@SerialName("de1")
-	De1("de1"),
-	@SerialName("cupScale")
-	CupScale("cupScale"),
-	@SerialName("doseScale")
-	DoseScale("doseScale"),
-	@SerialName("grinder")
-	Grinder("grinder"),
-	@SerialName("thermometer")
-	Thermometer("thermometer"),
-	@SerialName("refractometer")
-	Refractometer("refractometer"),
-}
-
-/// A step's weight target. Shared with recipe steps.
-@Serializable
-data class Target (
-	val mode: TargetMode,
-	/// Grams, greater than 0.
-	val g: Float,
-	/// The scale it weighs on: the cup scale when omitted.
-	val on: DeviceRole? = null
 )
 
 /// Where the time to ready stands.
@@ -12253,6 +12310,26 @@ enum class Transition(val string: String) {
 	/// Ramp smoothly to the target.
 	@SerialName("smooth")
 	Smooth("smooth"),
+}
+
+/// How the active vessel came to be (or stopped being) active.
+@Serializable
+enum class VesselSource(val string: String) {
+	/// Recognised from its empty weight on placement.
+	@SerialName("recognised")
+	Recognised("recognised"),
+	/// Picked by hand.
+	@SerialName("picked")
+	Picked("picked"),
+	/// Lifted and put back.
+	@SerialName("returned")
+	Returned("returned"),
+	/// Gone: two minutes off the scale, a pick of none, or deleted.
+	@SerialName("cleared")
+	Cleared("cleared"),
+	/// A vessel went on that matches nothing: the "Which container?" chip.
+	@SerialName("unrecognised")
+	Unrecognised("unrecognised"),
 }
 
 /// Why a service is waiting by itself.
