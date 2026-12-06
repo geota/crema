@@ -295,9 +295,6 @@ jobs:
           tool: cargo-deny@0.22.1
           fallback: none # unknown version: fail, don't binstall
 
-      - name: THROWAWAY (#917 proof, reverted next commit)
-        run: exit 1
-
       - name: cargo deny check advisories bans
         working-directory: core
         run: cargo deny check advisories bans
