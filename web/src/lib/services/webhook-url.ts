@@ -12,18 +12,16 @@
  * before anything is sent.
  */
 
-import { webhookUrlVerdictJson } from "#lib/wasm/de1_wasm.js";
-import type { WebhookUrlVerdict } from "#lib/core/crema-core.js";
+import { webhookUrlVerdictJson } from '#lib/wasm/de1_wasm.js';
+import type { WebhookUrlVerdict } from '#lib/core/crema-core.js';
 
 /** The core's verdict on `raw`: allowed, the normalized URL, or why not. */
 export function webhookUrlVerdict(raw: string): WebhookUrlVerdict {
-  return JSON.parse(
-    webhookUrlVerdictJson(JSON.stringify({ url: raw })),
-  ) as WebhookUrlVerdict;
+	return JSON.parse(webhookUrlVerdictJson(JSON.stringify({ url: raw }))) as WebhookUrlVerdict;
 }
 
 export function isAllowedWebhookUrl(raw: string): boolean {
-  return webhookUrlVerdict(raw).allowed;
+	return webhookUrlVerdict(raw).allowed;
 }
 
 /** Anything URL-shaped in a message: a scheme, then up to whitespace or a quote. */

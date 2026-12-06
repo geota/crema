@@ -28,7 +28,8 @@
 		secondaryColor,
 		onclick,
 		flash = false,
-		labelExtra
+		labelExtra,
+		note
 	}: {
 		/** Phosphor icon name (e.g. 'gauge', 'drop', 'thermometer', 'scales'). */
 		icon: string;
@@ -57,6 +58,11 @@
 		flash?: boolean;
 		/** Something at the end of the label row (the flow calibration chip). */
 		labelExtra?: Snippet;
+		/**
+		 * A line under the value in place of the target (Brew's weight tile
+		 * with two scales, #666: "Skale II · weighing…", "↻ now the cup").
+		 */
+		note?: string | null;
 	} = $props();
 
 	const hasSecondary = $derived(secondaryLabel != null && secondaryValue != null);
@@ -95,7 +101,9 @@
 			<span class="crema-readout-num" style="color:{color}">{value}</span>
 			<span class="crema-readout-unit">{unit}</span>
 		</div>
-		{#if target != null}
+		{#if note}
+			<div class="crema-readout-target">{note}</div>
+		{:else if target != null}
 			<div class="crema-readout-target">target {target} {unit}</div>
 		{/if}
 	</div>

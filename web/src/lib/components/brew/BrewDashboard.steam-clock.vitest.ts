@@ -57,6 +57,8 @@ describe('the Brew steam clock', () => {
 			setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
 		setCupGrind: vi.fn(),
+		// Brew's weight tile (#666): one scale, today's tile.
+		weightChip: () => 'Scale',
 			setBrewParamsSnapshot: vi.fn(),
 			state: getCremaUiState(),
 			steamSteamingElapsedMs: (nowMs: number) => core.steamSteamingElapsedMs(nowMs)

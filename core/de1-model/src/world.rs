@@ -541,6 +541,10 @@ pub struct World {
     /// doesn't end it. The DE1's link stayed up with its states and samples
     /// heard, and the target stayed put, since the session opened.
     de1_honest: bool,
+    /// A report of water already moving was lost since the core last heard
+    /// the machine rest (Idle or Sleep): a session it opens now began before
+    /// it heard it, so it isn't heard from its start (#891).
+    lost_since_rest: bool,
     /// Since when every reading has been the truth when weighed, with no gap
     /// over [`TRUTH_GAP_MS`] between weighings: a backlog arriving late still
     /// counts as the truth it weighed.
@@ -876,6 +880,7 @@ impl World {
             strict: false,
             retention: None,
             de1_honest: false,
+            lost_since_rest: false,
             truth_since: None,
             last_weighed_ms: None,
             late_due: None,
@@ -2272,6 +2277,18 @@ impl World {
         }
         if self.link.lose_states > 0 {
             self.link.lose_states -= 1;
+            // A lost report of water already moving (a flow state past its
+            // pre-flow substates): the session the core opens on a later
+            // report misses that water, so it isn't heard from its start.
+            let pre_flow = [
+                SubState::Ready,
+                SubState::Heating,
+                SubState::FinalHeating,
+                SubState::Stabilising,
+            ]
+            .iter()
+            .any(|s| *s as u8 == bytes[1]);
+            self.lost_since_rest |= ActiveMode::of(self.de1.state).is_some() && !pre_flow;
             return;
         }
         // A lost report can leave the core in another flow than the machine's,
@@ -2283,6 +2300,7 @@ impl World {
         if !matches!(self.de1.state, MachineState::Idle | MachineState::Sleep) {
             self.flow_request_at = None;
         }
+        self.lost_since_rest &= !matches!(self.de1.state, MachineState::Idle | MachineState::Sleep);
         self.track_stop(bytes[1]);
         if self.start_from != self.heard {
             self.start_from = None;
@@ -2485,10 +2503,12 @@ impl World {
             && self.core_has_scale
             && !self.link.down(self.now)
             && self.link.lose_states == 0
+            && !self.lost_since_rest
             && self.now >= self.link.samples_muted_until;
         self.de1_honest = heard_zero
             && !self.link.down(self.now)
             && self.link.lose_states == 0
+            && !self.lost_since_rest
             && self.now >= self.link.samples_muted_until;
         self.late_due = None;
         self.late_failed = false;

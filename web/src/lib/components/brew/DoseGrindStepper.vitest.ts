@@ -5,7 +5,7 @@
  * − goes to the scale's start from blank, and a typed number replaces it.
  */
 import '#lib/testing/dom-stubs.js';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
@@ -14,7 +14,8 @@ import { grindView } from '#lib/brew/grind-view.js';
 import { getBrewGrind, resetBrewGrindForTest } from '#lib/brew/grind-session.svelte.js';
 import DoseGrindStepper from './DoseGrindStepper.svelte';
 import { BrewParamState } from './brew-params.svelte';
-import { FollowStatus } from '#lib/core/crema-core.js';
+import { DoseFollowStatus, FollowStatus, type DoseFollowView } from '#lib/core/crema-core.js';
+import { doseStepperView, type DoseStepperView } from '#lib/brew/dose-brew.js';
 import { followDisplay, type FollowCell } from '#lib/grinder/follow.svelte.js';
 
 beforeAll(async () => {
@@ -162,5 +163,65 @@ describe('the Grind cell in follow mode (spec grinder-ble §5.2)', () => {
 		const root = render(null);
 		expect(root.querySelector('.qdg-side')).toBeNull();
 		expect(root.querySelector('[aria-label="Increase Grind"]')).not.toBeNull();
+	});
+});
+
+describe('the Dose side with a dose scale (#666)', () => {
+	function renderDose(dose: DoseStepperView | null, onDoseAction = vi.fn()) {
+		if (component) unmount(component);
+		document.body.innerHTML = '';
+		const params = new BrewParamState(() => ({ dose: 18, yield: 36, brewTemp: 93, preinf: 8 }));
+		params.set('doseGrindMode', 'dose');
+		const target = document.body.appendChild(document.createElement('div'));
+		component = mount(WithAppContext, {
+			target,
+			props: { app: null, component: DoseGrindStepper, props: { params, dose, onDoseAction } }
+		});
+		flushSync();
+		return { target, onDoseAction };
+	}
+	const view = (follow: DoseFollowView | null, cupGone = false) =>
+		doseStepperView({ follow, doseName: 'Skale II', unit: 'g', ratio: '1:2.0', cupGone });
+	const number = (t: HTMLElement) => t.querySelector('.qcs-num-btn')!;
+
+	it("no dose scale: today's card", () => {
+		const { target } = renderDose(null);
+		expect(target.querySelector('[data-testid="dose-follow-line"]')).toBeNull();
+		expect(target.querySelector('.qdg-badge')).toBeNull();
+	});
+
+	const cases: [DoseFollowStatus, Partial<DoseFollowView>, string, string | null][] = [
+		[DoseFollowStatus.Off, { cupOfferG: 18.3 }, 'cup scale reads a steady 18.3 g', null],
+		[DoseFollowStatus.Waiting, {}, 'Skale II · tare, then weigh', null],
+		[DoseFollowStatus.Weighing, { liveG: 14.2 }, 'weighing… holds when steady', null],
+		[DoseFollowStatus.Captured, { doseG: 18 }, 'Skale II · ratio 1:2.0', 'Weighed'],
+		[DoseFollowStatus.Used, {}, 'used · weigh again', null],
+		[DoseFollowStatus.Typed, { doseG: 18 }, 'the next steady weigh replaces it', 'Typed'],
+		[DoseFollowStatus.Held, { doseG: 18.4 }, 'next shot: 18.4 g weighed', 'Weighed'],
+		[DoseFollowStatus.Paused, {}, 'following paused for today', null],
+		[DoseFollowStatus.Stale, {}, 'Skale II disconnected', null]
+	];
+	for (const [status, extra, line, badge] of cases) {
+		it(`${status}: "${line}"`, () => {
+			const { target } = renderDose(view({ status, ...extra }));
+			expect(target.querySelector('[data-testid="dose-follow-line"]')!.textContent).toContain(line);
+			expect(target.querySelector('.qdg-badge')?.textContent ?? null).toBe(badge);
+			// While weighing the live weight shows greyed in place of the value.
+			const n = number(target);
+			expect(n.classList.contains('is-live')).toBe(status === DoseFollowStatus.Weighing);
+			expect(n.textContent?.trim()).toBe(status === DoseFollowStatus.Weighing ? '14.2' : '18.0');
+		});
+	}
+
+	it('the action goes to the page: Resume, the offer, use as cup scale', () => {
+		for (const [follow, cupGone, kind] of [
+			[{ status: DoseFollowStatus.Paused }, false, 'resume'],
+			[{ status: DoseFollowStatus.Off, cupOfferG: 18.3 }, false, 'offer'],
+			[{ status: DoseFollowStatus.Captured, doseG: 18 }, true, 'use-as-cup']
+		] as const) {
+			const { target, onDoseAction } = renderDose(view(follow as DoseFollowView, cupGone));
+			target.querySelector<HTMLButtonElement>('[data-testid="dose-follow-line"] button')!.click();
+			expect(onDoseAction).toHaveBeenCalledWith(kind);
+		}
 	});
 });

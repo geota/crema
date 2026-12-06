@@ -26,7 +26,14 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import { FollowStatus, MachineState, MmrRegister, ScaleRecovery, WriteTarget } from '#lib/core/crema-core.js';
+import {
+	FollowStatus,
+	MachineState,
+	MmrRegister,
+	ScaleRecovery,
+	WeightChipShows,
+	WriteTarget
+} from '#lib/core/crema-core.js';
 import type {
 	BrewDefaults,
 	BrewRecipe,
@@ -2158,6 +2165,31 @@ export class CremaApp {
 	/** Tare the dose scale through the core (`tare_dose_scale`). */
 	async tareDoseScale(): Promise<void> {
 		this.applyCoreOutput(await this.core.tareDoseScale());
+	}
+
+	/** Brew's "Pause following" / "Resume following" (for this session). */
+	async setDoseFollowPaused(paused: boolean): Promise<void> {
+		this.applyCoreOutput(await this.core.setDoseFollowPaused(paused));
+	}
+
+	/**
+	 * The one-scale offer's "Use 18.3 g as dose": the core takes the cup
+	 * scale's steady weight as this cup's dose, if the offer still holds.
+	 */
+	async useCupWeightAsDose(): Promise<void> {
+		this.applyCoreOutput(await this.core.useCupWeightAsDose(performance.now(), Date.now()));
+	}
+
+	/**
+	 * Which scale Brew's one weight tile follows now (the core's
+	 * `weight_chip`, display only). `recipeRun`: a recipe is selected or runs.
+	 */
+	weightChip(recipeRun: boolean): WeightChipShows {
+		try {
+			return this.core.weightChip(performance.now(), recipeRun).shows;
+		} catch {
+			return WeightChipShows.Scale;
+		}
 	}
 
 	/**
