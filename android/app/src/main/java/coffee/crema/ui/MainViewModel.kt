@@ -1790,14 +1790,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update {
                     it.copy(
                         bleState = cs.de1,
-                        scaleState = cs.scale,
+                        cupScale = it.cupScale.copy(state = cs.scale, reconnecting = cs.scaleReconnecting),
                         de1BluetoothAddress = cs.de1Address,
                         bluetoothOn = cs.bluetoothOn,
                         rememberedDe1Address = cs.rememberedDe1Address,
                         rememberedScaleAddress = cs.rememberedScaleAddress,
                         rememberedScaleName = cs.rememberedScaleName,
                         de1Reconnecting = cs.de1Reconnecting,
-                        scaleReconnecting = cs.scaleReconnecting,
                     )
                 }
                 // The background keep-alive is wanted whenever a DE1 connection
