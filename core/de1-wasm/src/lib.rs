@@ -7193,3 +7193,14 @@ mod tests {
 // carry this file's line numbers.
 #[cfg(feature = "dev-oracle")]
 mod history_oracle;
+
+/// Whether a live guided brew holds the screen awake on a step (#636): a
+/// `StepHoldsScreenInput` JSON (`{"durationS": 900}`) in, a JSON boolean
+/// out. See `de1_domain::step_holds_screen`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = stepHoldsScreenJson)]
+pub fn step_holds_screen_json(input_json: &str) -> Result<String, String> {
+    de1_domain::step_holds_screen_json(input_json)
+}

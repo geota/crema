@@ -1,0 +1,40 @@
+{
+  "fn": "step_holds_screen",
+  "cases": [
+    {
+      "name": "untimed step: held",
+      "input": {
+        "durationS": null
+      },
+      "expected": true
+    },
+    {
+      "name": "a 45 s bloom: held",
+      "input": {
+        "durationS": 45
+      },
+      "expected": true
+    },
+    {
+      "name": "one second under 15 min: held",
+      "input": {
+        "durationS": 899
+      },
+      "expected": true
+    },
+    {
+      "name": "exactly 15 min: released (#636)",
+      "input": {
+        "durationS": 900
+      },
+      "expected": false
+    },
+    {
+      "name": "a 12 h cold-brew steep: released",
+      "input": {
+        "durationS": 43200
+      },
+      "expected": false
+    }
+  ]
+}

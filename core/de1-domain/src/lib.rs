@@ -307,7 +307,8 @@ pub use brew_selection::{
 };
 pub use brew_session::{
     APPROACH_LEAD, BREW_SAMPLE_MIN_INTERVAL, BrewCue, BrewSessionEvent, BrewSessionMonitor,
-    BrewSessionPhase, BrewSessionSummary, MAX_BREW_SAMPLES, START_ON_POUR_THRESHOLD_G,
+    BrewSessionPhase, BrewSessionSummary, LONG_STEP_S, MAX_BREW_SAMPLES, START_ON_POUR_THRESHOLD_G,
+    StepHoldsScreenInput, step_holds_screen, step_holds_screen_json,
 };
 pub use builtin::{BUILTIN_PROFILE_COUNT, builtin_profiles};
 pub use calibration_copy::{

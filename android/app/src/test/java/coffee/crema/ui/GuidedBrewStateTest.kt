@@ -218,6 +218,10 @@ class GuidedBrewStateTest {
         assertFalse(GuidedSetupRules.holdsScreenOn(cold, 1))
         assertTrue(GuidedSetupRules.holdsScreenOn(recipe("a"), 0)) // a 45 s bloom
         assertTrue(GuidedSetupRules.holdsScreenOn(null, 0))
+        // #636: exactly 15 minutes releases it, as on web (the core's rule).
+        val at = { s: Long -> recipe("t").copy(steps = listOf(BrewStep(kind = BrewStepKind.Steep, durationS = s, advance = StepAdvance.Manual))) }
+        assertTrue(GuidedSetupRules.holdsScreenOn(at(899), 0))
+        assertFalse(GuidedSetupRules.holdsScreenOn(at(900), 0))
     }
 
     // ── Bean pick (issue #10 feedback) ──────────────────────────────────
