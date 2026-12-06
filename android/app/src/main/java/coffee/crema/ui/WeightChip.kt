@@ -2,7 +2,7 @@ package coffee.crema.ui
 
 import coffee.crema.core.DoseFollowStatus
 import coffee.crema.core.DoseFollowView
-import coffee.crema.core.MachineState
+import coffee.crema.core.WeightChipShows
 
 /**
  * Brew's one weight chip with two scales (#665, the owner's Option A in
@@ -17,7 +17,8 @@ import coffee.crema.core.MachineState
  *
  * With no dose scale it is today's Weight tile. During a recipe run it stays
  * on the cup scale (the runner shows the weighed coffee as its own tile). A
- * tap tares whichever scale the chip is showing.
+ * tap tares whichever scale the chip is showing. The core decides which
+ * scale (`weight_chip`, [LiveTelemetry.weightChip]); the words are here.
  */
 enum class ChipScale { CUP, DOSE }
 
@@ -35,12 +36,11 @@ data class WeightChip(
     val weighed: Boolean = false,
 )
 
-/** Everything the chip reads, from the UI state and the live readouts. */
+/** Everything the chip reads: the core's choice and the dose follow. */
 data class WeightChipInput(
-    /** A dose scale is connected (its link READY). */
-    val doseScaleReady: Boolean,
-    /** A dose scale is remembered: gone, the chip says so. */
-    val doseScaleRemembered: Boolean,
+    /** Which scale the core says the chip follows (`weight_chip`); null
+     *  before the first answer: today's tile. */
+    val shows: WeightChipShows?,
     val doseFollow: DoseFollowView?,
     /** The dose scale's live weight, grams. */
     val doseLiveG: Float?,
@@ -48,29 +48,21 @@ data class WeightChipInput(
     val doseName: String,
     /** The cup scale's live weight, grams. */
     val cupLiveG: Float?,
-    /** An espresso shot is running. */
-    val shotRunning: Boolean,
-    /** The chip still shows the shot's result ([WeightChipPhase]). */
-    val afterShot: Boolean,
-    /** A recipe (guided brew) is running. */
-    val recipeRunning: Boolean,
     /** The yield target, grams, for the weighed dose's ratio. */
     val yieldG: Float?,
     /** The weighed dose's time ("7:38"), from its capture's wall clock. */
     val clock: (Long) -> String,
 )
 
-/** The chip for [i]. */
+/** The chip for [i]: the core picks the scale; the words are the shell's. */
 fun weightChip(i: WeightChipInput): WeightChip {
     val cup = { label: String, sub: String?, phoneSub: String? -> WeightChip(ChipScale.CUP, label, i.cupLiveG, sub, phoneSub) }
-    // One scale (or none remembered), or a recipe run: today's Weight tile.
-    if (!i.doseScaleRemembered || i.recipeRunning) return cup("Weight", null, null)
-    if (i.shotRunning) return cup("Cup", "↻ now the cup", "↻ now the cup")
-    if (i.afterShot) return cup("Cup", "shot · then the dose", "shot done")
-    if (!i.doseScaleReady) {
-        // Dropped or asleep after it was here: say so. Not connected yet this
-        // launch: today's tile, no alarm.
-        return if (i.doseFollow?.status == DoseFollowStatus.Stale) cup("Cup", "dose scale gone", "dose scale gone") else cup("Weight", null, null)
+    when (i.shows) {
+        null, WeightChipShows.Scale -> return cup("Weight", null, null)
+        WeightChipShows.Cup -> return cup("Cup", "↻ now the cup", "↻ now the cup")
+        WeightChipShows.CupAfterShot -> return cup("Cup", "shot · then the dose", "shot done")
+        WeightChipShows.DoseGone -> return cup("Cup", "dose scale gone", "dose scale gone")
+        WeightChipShows.Dose -> Unit
     }
     val f = i.doseFollow
     val dose = { sub: String, phoneSub: String -> WeightChip(ChipScale.DOSE, "Dose", i.doseLiveG ?: f?.liveG, sub, phoneSub) }
@@ -92,62 +84,13 @@ fun weightChip(i: WeightChipInput): WeightChip {
     }
 }
 
-/**
- * When the chip keeps the shot's result: from the shot's end until the cup
- * comes off the scale (it reads at most [CUP_OFF_G]: a tared cup lifted reads
- * below zero) or [AFTER_SHOT_MS] pass, whichever is first. Main thread, one
- * per screen ([androidx.compose.runtime.remember]).
- */
-class WeightChipPhase {
-    private var running = false
-    private var endedAtMs: Long? = null
-
-    /** Whether the chip shows the shot's result now. */
-    fun afterShot(shotRunning: Boolean, cupG: Float?, nowMs: Long): Boolean {
-        if (shotRunning) {
-            running = true
-            endedAtMs = null
-            return false
-        }
-        if (running) {
-            running = false
-            endedAtMs = nowMs
-        }
-        val end = endedAtMs ?: return false
-        if (nowMs - end >= AFTER_SHOT_MS || (cupG != null && cupG <= CUP_OFF_G)) {
-            endedAtMs = null
-            return false
-        }
-        return true
-    }
-
-    companion object {
-        /** The longest the chip keeps the shot's result, ms. */
-        const val AFTER_SHOT_MS = 30_000L
-
-        /** The cup is off: the cup scale reads this or less, grams. */
-        const val CUP_OFF_G = 1f
-    }
-}
-
-/** The chip's input from this state and the live readouts. [phase] keeps
- *  the shot's result; it reads the clock ([android.os.SystemClock]). */
-fun MainUiState.weightChipInput(live: LiveTelemetry, phase: WeightChipPhase, recipeRunning: Boolean, yieldG: Float?): WeightChipInput {
-    val shotRunning = machineStateName == MachineState.Espresso
-    return WeightChipInput(
-        doseScaleReady = doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY ||
-            // A remote: the hub's dose scale, as its relayed follow says.
-            (proxyRole == "secondary" && doseFollow?.status.let { it != null && it != DoseFollowStatus.Off && it != DoseFollowStatus.Stale }),
-        doseScaleRemembered = doseScale.rememberedAddress != null ||
-            (proxyRole == "secondary" && doseFollow?.status.let { it != null && it != DoseFollowStatus.Off }),
-        doseFollow = doseFollow,
-        doseLiveG = live.doseScaleWeightG,
-        doseName = doseFollow?.scaleName ?: doseScale.rememberedName ?: "Dose scale",
-        cupLiveG = live.scaleWeightG,
-        shotRunning = shotRunning,
-        afterShot = phase.afterShot(shotRunning, live.scaleWeightG, android.os.SystemClock.elapsedRealtime()),
-        recipeRunning = recipeRunning,
-        yieldG = yieldG,
-        clock = ::shortClock,
-    )
-}
+/** The chip's input from this state and the live readouts. */
+fun MainUiState.weightChipInput(live: LiveTelemetry, yieldG: Float?): WeightChipInput = WeightChipInput(
+    shows = live.weightChip,
+    doseFollow = doseFollow,
+    doseLiveG = live.doseScaleWeightG,
+    doseName = doseFollow?.scaleName ?: doseScale.rememberedName ?: "Dose scale",
+    cupLiveG = live.scaleWeightG,
+    yieldG = yieldG,
+    clock = ::shortClock,
+)

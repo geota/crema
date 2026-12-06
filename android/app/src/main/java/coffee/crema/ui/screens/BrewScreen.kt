@@ -2233,10 +2233,7 @@ private fun ChannelsRow(
     }
     // The one weight chip (#665, Option A): the dose scale until the shot,
     // the cup during it and its result after; today's tile with one scale.
-    val chipPhase = remember { coffee.crema.ui.WeightChipPhase() }
-    val chip = coffee.crema.ui.weightChip(
-        ui.weightChipInput(live, chipPhase, recipeRunning = false, yieldG = ui.resolvedCup?.yieldG?.value ?: active?.yieldOut),
-    )
+    val chip = coffee.crema.ui.weightChip(ui.weightChipInput(live, yieldG = ui.resolvedCup?.yieldG?.value ?: active?.yieldOut))
     val weightCard: @Composable (Modifier) -> Unit = { m ->
         if (chip.scale == coffee.crema.ui.ChipScale.DOSE) {
             val dose = convertWeight(chip.valueG?.coerceAtLeast(0f), ui.weightUnit)

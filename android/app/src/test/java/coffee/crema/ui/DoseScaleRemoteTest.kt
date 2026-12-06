@@ -106,6 +106,15 @@ class DoseScaleRemoteTest {
         assertEquals(ScaleBleManager.State.DISCONNECTED, vm.ui.value.doseScale.link)
     }
 
+    @Test
+    fun `Brew's weight chip asks the core`() {
+        val vm = build("normal")
+        vm.refreshWeightChip()
+        VmHarness.idle()
+        // The remembered dose scale hasn't connected this launch: today's tile, no "gone".
+        assertEquals(coffee.crema.core.WeightChipShows.Scale, vm.live.value.weightChip)
+    }
+
     companion object {
         const val ADDRESS = "AA:BB:CC:DD:EE:42"
         const val NAME = "BOOKOO_SC 4242"

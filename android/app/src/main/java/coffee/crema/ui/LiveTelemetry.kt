@@ -54,6 +54,9 @@ data class LiveTelemetry(
     val scaleWeightG: Float? = null,
     /** The dose scale's live weight, grams (#665); null with no dose scale. */
     val doseScaleWeightG: Float? = null,
+    /** Which scale Brew's one weight chip follows (#665, the core's
+     *  `weight_chip`), refreshed on the core tick; null before the first. */
+    val weightChip: coffee.crema.core.WeightChipShows? = null,
     /**
      * The running shot's cup weight estimated from the DE1's flow, grams
      * (`Event.Telemetry.estimated_weight`): only while no scale speaks for the

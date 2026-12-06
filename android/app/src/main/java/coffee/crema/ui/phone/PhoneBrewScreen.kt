@@ -1473,11 +1473,8 @@ private fun RestingBody(
         // ── Machine readiness strip — group temp · steam temp · tank · scale ─
         // The one weight tile (#665, Option A): the dose scale until the
         // shot, the cup's result after it; today's Scale tile with one scale.
-        val chipPhase = remember { coffee.crema.ui.WeightChipPhase() }
         LiveReadouts(live) { latest ->
-            val chip = coffee.crema.ui.weightChip(
-                ui.weightChipInput(latest, chipPhase, recipeRunning = false, yieldG = ui.resolvedCup?.yieldG?.value),
-            )
+            val chip = coffee.crema.ui.weightChip(ui.weightChipInput(latest, yieldG = ui.resolvedCup?.yieldG?.value))
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val groupOk = connected && latest.headTemp != null &&
                     active != null && latest.headTemp >= active.brewTemp - 2f

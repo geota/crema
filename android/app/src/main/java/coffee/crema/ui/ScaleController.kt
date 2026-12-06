@@ -38,6 +38,9 @@ internal class ScaleController(
     /** A press put the DE1 to sleep: not idleness, so no screensaver (as the
      *  power button marks it). */
     private val markAppSleepRequest: () -> Unit = {},
+    /** After each cup-scale reading: Brew's weight chip asks the core again
+     *  (the cup coming off ends the shot's result, #665). */
+    private val onCupReading: () -> Unit = {},
     /** The hub tells its remotes what a press did (a relay `event` frame);
      *  a no-op off the hub. */
     private val broadcastEvent: (String) -> Unit = {},
@@ -74,6 +77,7 @@ internal class ScaleController(
                 scaleFlowGPerS = r.device_flow ?: r.flow,
                 scaleTimerMs = r.device_timer?.toLong(),
             ) }
+            onCupReading()
             // The Bookoo echoes its live settings in every weight
             // notification. Project them into the config controls so they
             // show the scale's real current state — `device_*` is null for

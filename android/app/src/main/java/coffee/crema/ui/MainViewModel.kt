@@ -630,6 +630,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         CoreTicker(viewModelScope) {
             kotlinx.coroutines.withContext(lane.dispatcher) {
                 lane.applyJson(bridge.onTick(SystemClock.elapsedRealtime().toULong()))
+                refreshWeightChip()
             }
         }
     }
@@ -1061,6 +1062,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         presumeDead = { reason -> scale.presumeDead(reason) },
         skipBrewStep = { guided.brewSessionSkip() },
         markAppSleepRequest = { presence.markAppSleepRequest() },
+        onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },
         persistPrefs = { persistPrefs() },
     )
@@ -4235,6 +4237,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lane.route("Dose follow pause") { bridge.setDoseFollowPaused(paused) }
     }
 
+    /**
+     * Ask the core which scale Brew's weight chip follows (#665, Option A)
+     * and keep it in the live readouts. On the core lane: from the 1 s tick
+     * (which catches the 30 s after-shot edge) and each cup-scale reading.
+     * A remote passes its hub's relayed dose follow status.
+     */
+    internal fun refreshWeightChip() {
+        val ui = _ui.value
+        val relayed = if (ui.proxyRole == "secondary") ui.doseFollow?.status?.string else null
+        val recipe = ui.guidedBrew.phase in RECIPE_RUN_PHASES
+        val shows = runCatching {
+            json.decodeFromString(
+                coffee.crema.core.WeightChipView.serializer(),
+                bridge.weightChip(SystemClock.elapsedRealtime().toULong(), recipe, relayed),
+            ).shows
+        }.getOrNull() ?: return
+        if (_live.value.weightChip != shows) _live.update { it.copy(weightChip = shows) }
+    }
+
     /** The Dose stepper's action (#665): pause or resume following, the
      *  one-scale offer, or the dose scale as the cup scale (a swap). */
     fun onDoseStepperAction(action: DoseStepperAction) = when (action) {
@@ -4390,6 +4411,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal companion object {
+        /** The guided-brew phases of a recipe run: Brew's weight chip stays
+         *  on the cup scale (#665). */
+        val RECIPE_RUN_PHASES = setOf("armed", "running", "paused")
+
         /** The live libraries reach the history index this long after their last change: a bean edit's burst writes once. */
         const val LIVE_SETTLE_MS = 250L
 
