@@ -84,9 +84,9 @@ class MidSessionLossKeepsEditsVmTest {
         library.quarantineHistoryForTest(File(dbFile.path + ".corrupt-1"))
         library.setShotPinned("s2", true)
         VmHarness.idleUntil("lost") { library.historyHealthForTest == HistoryHealth.LOST }
-        vm.resolveLostHistory(choice)
-        VmHarness.idleUntil("$choice") { library.historyHealthForTest == HistoryHealth.OK }
-        VmHarness.idle()
+        // The whole rebuild: the health turns OK before memory's rows merge in.
+        VmHarness.awaitJob("$choice", vm.resolveLostHistory(choice))
+        assertEquals(HistoryHealth.OK, library.historyHealthForTest, "$choice: the store is back")
         val s0 = library.findShot("s0")
         val s1 = library.findShot("s1")
         val s2 = library.findShot("s2")

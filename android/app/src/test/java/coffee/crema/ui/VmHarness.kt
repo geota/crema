@@ -200,6 +200,14 @@ internal object VmHarness {
     }
 
     /**
+     * Idle the main looper until [job] (a VM action's coroutine) has finished:
+     * every step of it, not a flag it sets on the way. A store's health turns
+     * OK inside a lost store's rebuild, before memory's newer rows merge in and
+     * are written, so a wait on the health let the test read halfway (#881).
+     */
+    fun awaitJob(what: String, job: kotlinx.coroutines.Job) = idleUntil(what) { job.isCompleted }
+
+    /**
      * Run the suspend call [block] to completion with the main looper running
      * meanwhile, and return its result (or rethrow its failure). For calls
      * that may wait on work posted to Main, such as anything behind

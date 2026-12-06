@@ -442,6 +442,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         notify = { notifyUser(it) },
         syncRows = { library.syncRows() },
         syncRowsVersion = { library.syncRowsVersion },
+        rowsSettled = { library.rowsReadyFlow },
     )
 
     /** Visualizer's auto-upload toggle; turning it on offers the backlog once. */
