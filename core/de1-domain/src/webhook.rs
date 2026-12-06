@@ -241,7 +241,8 @@ const WEBHOOK_KEYS: [&str; 3] = ["webhookEnabled", "webhookUrl", "webhookEvents"
 ///
 /// Held: the switch turning on (even with the same URL), a different URL, or
 /// different events, unless both switches stay off and the backup's URL is
-/// blank. A field the backup lacks (or holds as `null` or the wrong type)
+/// blank, or neither side has a URL. This device's URL counts as blank when
+/// the rule refuses it. A field the backup lacks (or holds as `null` or the wrong type)
 /// reads as this device's. A URL the rule refuses offers nothing: a dialog
 /// must never switch on a webhook it can't name.
 #[must_use]
@@ -256,7 +257,13 @@ fn held_webhook(now: &CommonSettings, incoming: &Value) -> Option<HeldWebhook> {
         return None;
     }
     let cur_enabled = now.webhook_enabled.unwrap_or(false);
-    let cur_url = now.webhook_url.clone().unwrap_or_default();
+    // This device's URL as the send gate reads it: one the rule refuses (stored
+    // before the rule) counts as blank, so a dialog never names it.
+    let cur_url = now
+        .webhook_url
+        .as_deref()
+        .and_then(|u| webhook_url_verdict(u).normalized)
+        .unwrap_or_default();
     let cur_events = now.webhook_events.unwrap_or_default();
     let url = match field("webhookUrl").and_then(Value::as_str) {
         None => cur_url.clone(),
@@ -268,7 +275,12 @@ fn held_webhook(now: &CommonSettings, incoming: &Value) -> Option<HeldWebhook> {
         .unwrap_or(cur_enabled);
     let events = merged_events(cur_events, field("webhookEvents"));
     let unchanged = enabled == cur_enabled && url == cur_url && events == cur_events;
-    if unchanged || (!enabled && !cur_enabled && url.is_empty()) {
+    // Nothing would be sent anywhere new: both off with no URL in the backup,
+    // or no URL on either side (a switch alone can't send).
+    if unchanged
+        || (!enabled && !cur_enabled && url.is_empty())
+        || (url.is_empty() && cur_url.is_empty())
+    {
         return None;
     }
     let host = (!url.is_empty()).then(|| url_host(&url).to_owned());
@@ -518,6 +530,29 @@ mod tests {
         .expect("held");
         assert!(!held.enabled);
         assert_eq!(held.host.as_deref(), Some("e.com"));
+    }
+
+    #[test]
+    fn a_switch_with_no_url_on_either_side_holds_nothing() {
+        let on = serde_json::json!({"webhookEnabled": true});
+        assert_eq!(hold(&serde_json::json!({}), &on), None);
+        // This device's URL predates the rule and is refused: it counts as blank.
+        assert_eq!(
+            hold(
+                &serde_json::json!({"webhookUrl": "http://evil.example/x"}),
+                &on
+            ),
+            None
+        );
+        // A stored URL in another spelling of the same address is the same URL.
+        let device = serde_json::json!({"webhookEnabled": true, "webhookUrl": "HTTPS://E.com"});
+        assert_eq!(
+            hold(
+                &device,
+                &serde_json::json!({"webhookUrl": "https://e.com/"})
+            ),
+            None
+        );
     }
 
     #[test]

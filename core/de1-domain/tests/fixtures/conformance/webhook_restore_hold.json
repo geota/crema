@@ -191,6 +191,29 @@
           "de1Connected": false
         }
       }
+    },
+    {
+      "name": "the switch alone, with no URL on either side, holds nothing",
+      "input": {
+        "current": {},
+        "incoming": {
+          "webhookEnabled": true
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "a stored URL the rule refuses counts as blank: nothing is offered",
+      "input": {
+        "current": {
+          "webhookUrl": "http://evil.example/x"
+        },
+        "incoming": {
+          "webhookEnabled": true
+        }
+      },
+      "expected": null
     }
   ]
 }
+

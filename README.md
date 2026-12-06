@@ -95,7 +95,7 @@ Everything below ships in the web app and the Android app (tablet and phone) unl
 - **Visualizer**: OAuth 2.0 + PKCE sign-in. Shots upload, pull and sync edits; beans and roasters sync both ways, last write wins. Coffee-bag and roaster writes need Visualizer Premium; on free accounts Crema skips Premium-only shot fields.
 - **Decent account**: upload every shot to your decentespresso.com shot history in the format the tablet app and decaid use, get a share link, and have edits re-uploaded.
 - **Backups**: a `.crema.zip` with profiles, beans (with photos), shots and settings that restores on either shell. Google Drive backup is automatic on Android and on demand on the web, and the web app reminds you when the last backup is two weeks old.
-- **Webhooks** (web): outgoing POSTs when a shot finishes, the DE1 or a scale connects, a profile is uploaded, or the machine reports an error.
+- **Webhooks**: outgoing POSTs when a shot finishes, the DE1 or a scale connects, a profile is uploaded, or the machine reports an error. Shared and backed up; on Android only the device holding the DE1 sends.
 - **Capture and replay**: record BLE sessions and replay them through the core, in the web app (Settings → Advanced) or in tests.
 
 <!-- rumdl-enable MD036 -->
@@ -297,7 +297,7 @@ Most features ship to web, tablet and phone together; the [changelog](CHANGELOG.
   - **Hub and remotes**: one device (with Hub mode on) holds the Bluetooth link, and other phones and tablets connect through it on the LAN, encrypted, each paired once with a 6-digit code.
   - A background connection that keeps the DE1 link and reconnect loop alive with the screen off (opt-in, and only while charging).
   - Automatic Google Drive backup, and an on-demand update check against GitHub releases.
-- **Web only**: webhooks, and Replay a capture.
+- **Web only**: Replay a capture.
 
 ## Contributing
 

@@ -26,7 +26,7 @@ import { Context, Effect, Layer } from 'effect';
 import { HttpClient } from './http-client.ts';
 import type { HttpStatusError, NetworkError } from '../effect/errors.ts';
 import { getSettingsStore } from '#lib/settings/index.js';
-import { isAllowedWebhookUrl } from './webhook-url.ts';
+import { isAllowedWebhookUrl, scrubWebhookUrls, webhookOrigin } from './webhook-url.ts';
 
 /** Matches today's `AbortSignal.timeout(5000)` on every webhook fetch. */
 const TIMEOUT_MS = 5000;
@@ -37,9 +37,10 @@ export interface WebhookTestResult {
 	readonly message: string;
 }
 
-function describe(e: NetworkError | HttpStatusError): string {
+/** A failure in words, with any URL in it cut to its origin (the path can hold a secret). */
+function describe(e: NetworkError | HttpStatusError, url: string): string {
 	if (e._tag === 'HttpStatusError') return `HTTP ${e.status}`;
-	return e.cause instanceof Error ? e.cause.message : String(e.cause);
+	return scrubWebhookUrls(e.cause instanceof Error ? e.cause.message : String(e.cause), url);
 }
 
 // SEC2: the URL allow-list lives in `./webhook-url` (shared with the Settings UI).
@@ -87,7 +88,7 @@ export const WebhooksLive = Layer.effect(
 						// No retry — a failed webhook is the user's endpoint's problem; a
 						// log line (BLE debug panel, once wired) is the whole story.
 						Effect.catch((cause) =>
-							Effect.logError(`webhook ${eventType} failed: ${describe(cause)}`)
+							Effect.logError(`webhook ${eventType} to ${webhookOrigin(url)} failed: ${describe(cause, url)}`)
 						)
 					);
 			});
@@ -142,7 +143,7 @@ export const WebhooksLive = Layer.effect(
 						message: 'Sent — opaque response; delivery not confirmable (endpoint lacks CORS)'
 					};
 				}
-				return { ok: false, message: describe(opaque.failure) };
+				return { ok: false, message: describe(opaque.failure, trimmed) };
 			});
 
 		return Webhooks.of({ fire, sendTest });

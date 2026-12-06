@@ -851,6 +851,35 @@ data class WebhookSettingsUi(
     val events: coffee.crema.core.WebhookEvents = coffee.crema.settings.CommonDefaults.common.webhookEvents!!,
 )
 
+/** The webhook events by wire name, with their titles, in Settings order. */
+val WEBHOOK_EVENT_TITLES: List<Pair<String, String>> = listOf(
+    "shotCompleted" to "Shot completed",
+    "machineError" to "Machine error",
+    "profileUploaded" to "Profile uploaded",
+    "scaleConnected" to "Scale connected",
+    "de1Connected" to "DE1 connected",
+)
+
+/** Whether [event] (the wire name) is switched on; an unknown name is off. */
+fun coffee.crema.core.WebhookEvents.on(event: String): Boolean = when (event) {
+    "shotCompleted" -> shotCompleted
+    "machineError" -> machineError
+    "profileUploaded" -> profileUploaded
+    "scaleConnected" -> scaleConnected
+    "de1Connected" -> de1Connected
+    else -> false
+}
+
+/** These switches with [event] (the wire name, `shotCompleted` …) set to [on]; an unknown name changes nothing. */
+fun coffee.crema.core.WebhookEvents.with(event: String, on: Boolean): coffee.crema.core.WebhookEvents = when (event) {
+    "shotCompleted" -> copy(shotCompleted = on)
+    "machineError" -> copy(machineError = on)
+    "profileUploaded" -> copy(profileUploaded = on)
+    "scaleConnected" -> copy(scaleConnected = on)
+    "de1Connected" -> copy(de1Connected = on)
+    else -> this
+}
+
 data class RestoreReportUi(
     val title: String,
     val message: String,

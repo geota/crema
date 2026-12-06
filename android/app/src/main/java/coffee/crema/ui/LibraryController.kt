@@ -197,6 +197,8 @@ class LibraryController(
     private val notify: (String) -> Unit,
     /** Append to the session event log. */
     private val appendLog: (String) -> Unit,
+    /** Send a webhook event (#661): the sender decides whether it goes out. */
+    private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
     /** The current prefs snapshot (the backup's portable-settings source). */
     private val currentPrefs: () -> AppPrefs,
     /** Persist the learned SAW drip model (bridge + SawModelStore; VM). */
@@ -4012,6 +4014,14 @@ class LibraryController(
         // the grinder's burrs.
         if (effects.debit) onShotGround(captured.grinderId, dose)
         val shot = captured.copy(bagDebitG = bagDebit)
+        // Its webhook (#661), an aborted pull's too: the core's rule says whether this device sends it.
+        if (effects.webhook) {
+            val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
+            fireWebhook(
+                "shotCompleted",
+                coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG, peakPressure, peakTemp, ratio),
+            )
+        }
         // Aborted-shot auto-discard (Decenza abortedshotclassifier.h:19-25,
         // validated over 882 shots): under 10 s of flow AND under 5 g in the
         // cup is an aborted pull, not a shot — it would only pollute history
