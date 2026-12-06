@@ -1,8 +1,15 @@
 package coffee.crema.ui
 
+import coffee.crema.core.CommonSettings
 import coffee.crema.core.GuardedVisualizerPrefs
+import coffee.crema.core.HeldWebhook
 import coffee.crema.core.VisualizerSyncPrefs
+import coffee.crema.core.webhookRestoreHoldJson
+import coffee.crema.settings.AppPrefs
+import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import coffee.crema.core.guardRestoredVisualizerPrefs as coreGuardRestoredVisualizerPrefs
 
 /*
@@ -12,8 +19,12 @@ import coffee.crema.core.guardRestoredVisualizerPrefs as coreGuardRestoredVisual
  * direction that starts pushing, are NOT applied: this device keeps its
  * current value and the restore notice says so. The rule
  * lives in the core (`de1_domain::guard_restored_visualizer_prefs`, shared with
- * the web shell, which asks for confirmation instead). Android has no webhook
- * setting, so there is nothing else to hold.
+ * the web shell, which asks for confirmation instead).
+ *
+ * A backup's webhook settings (#661) are held too: this device keeps its own
+ * and the user is asked, with the host the URL sends to
+ * (`de1_domain::webhook_restore_hold`, shared with the web shell). Declining
+ * keeps this device's values.
  */
 
 /** [incoming] guarded against [current]; on a bridge failure, keep [current] entirely. */
@@ -54,4 +65,36 @@ internal fun heldSharingNotice(held: List<String>): String? {
     if (names.isEmpty()) return null
     val list = if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " and " + names.last()
     return "Kept this device's Visualizer $list; change them in Settings › Sharing if you want the backup's."
+}
+
+/**
+ * The backup's webhook block to ask about, by the core's rule: [incoming] is the
+ * backup's `common` block as written (before sanitize, so a field it lacks reads
+ * as this device's). Null when nothing would be sent anywhere new, when the
+ * backup's URL is one Crema won't send to, or on a bridge failure (nothing is
+ * offered, and this device's values stay).
+ */
+internal fun heldWebhook(current: CommonSettings, incoming: JsonObject?, json: Json): HeldWebhook? {
+    if (incoming == null) return null
+    return runCatching {
+        val input = buildJsonObject {
+            put("current", json.encodeToJsonElement(CommonSettings.serializer(), current))
+            put("incoming", incoming)
+        }
+        json.decodeFromString(HeldWebhook.serializer().nullable, webhookRestoreHoldJson(input.toString()))
+    }.getOrNull()
+}
+
+/** These prefs with [from]'s webhook settings: a restore applies the backup's only on the user's OK. */
+internal fun AppPrefs.keepingWebhook(from: AppPrefs): AppPrefs =
+    copy(webhookEnabled = from.webhookEnabled, webhookUrl = from.webhookUrl, webhookEvents = from.webhookEvents)
+
+/** The confirm dialog's body for [held]: the parsed host on its own line, then the full address. */
+internal fun heldWebhookMessage(held: HeldWebhook): String {
+    val change = when {
+        held.host == null -> "• Clear the webhook URL"
+        held.enabled -> "• Send shot and machine events to a webhook at:\n    ${held.host}\n    Full address: ${held.url}"
+        else -> "• Set the webhook address to ${held.host} (left switched off)\n    Full address: ${held.url}"
+    }
+    return "The backup also wants to:\n$change\n\nOnly apply this if the backup is yours. Your data was restored either way."
 }

@@ -263,6 +263,19 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
             onDismiss = vm::laterInterruptedRestore,
         )
     }
+    // A restored backup's webhook settings (#661): never applied without an OK,
+    // as a backup can come from someone else. Shows the host the URL sends to.
+    val webhookHold by vm.restoreWebhookHold.collectAsStateWithLifecycle()
+    webhookHold?.let { held ->
+        CremaConfirmDialog(
+            title = "Apply the webhook from this backup?",
+            body = coffee.crema.ui.heldWebhookMessage(held),
+            confirmLabel = "Apply",
+            cancelLabel = "Keep mine",
+            onConfirm = vm::applyRestoreWebhook,
+            onDismiss = vm::keepRestoreWebhook,
+        )
+    }
     // The restore report: what a picked backup will do, before it does it.
     // Its gate is the plan's (#608): Replace asks for the core's typed word; a
     // Merge with shots deleted here can bring them back, which shows its own

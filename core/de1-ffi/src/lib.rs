@@ -2324,6 +2324,34 @@ pub fn scale_required_notice_json(input_json: String) -> Result<String, CremaErr
     de1_domain::scale_required_notice_json(&input_json).map_err(crema_err)
 }
 
+/// The webhook URL rule (#661). See `de1_domain::webhook_url_verdict`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn webhook_url_verdict_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::webhook_url_verdict_json(&input_json).map_err(crema_err)
+}
+
+/// Where an event's webhook goes, or null (#661). See `de1_domain::webhook_target`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn webhook_target_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::webhook_target_json(&input_json).map_err(crema_err)
+}
+
+/// A backup's shared settings with its webhook values held for the user's OK
+/// (#661). See `de1_domain::webhook_restore_hold`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn webhook_restore_hold_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::webhook_restore_hold_json(&input_json).map_err(crema_err)
+}
+
 /// The shot captures past the "Captures kept" limit (#645), newest kept and
 /// pinned shots spared: `{"shots": [CapturedShot], "keep": CaptureKeep}` in,
 /// the ids to drop out. See [`de1_domain::captures_to_drop`].

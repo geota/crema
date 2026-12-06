@@ -114,7 +114,7 @@ enum class Setting(
     SCALE_MODE(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleMode(Int)"), uiField = "scaleActiveMode"),
     SCALE_AUTO_STOP(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleAutoStop(Int)", "$VM.setScaleAutoStopFor(Int, Int)"), uiField = "scaleAutoStop"),
 
-    // ── B: session (15) ──────────────────────────────────────────────────────
+    // ── B: session (18) ──────────────────────────────────────────────────────
     STOP_ON_WEIGHT(B, REL, AP, "stopOnWeight", SNAP, "stopOnWeight", true, listOf("$VM.setStopOnWeight(Boolean)")),
     AUTO_TARE(B, REL, AP, "autoTare", SNAP, "autoTare", true, listOf("$VM.setAutoTare(Boolean)")),
     MAX_SHOT_DURATION(B, RO, AP, "maxShotDurationS", SNAP, "maxShotDurationS", true, listOf("$VM.setMaxShotDuration(Float?)")),
@@ -130,6 +130,12 @@ enum class Setting(
      *  counts; the snapshot doesn't carry it, so a remote can't show it. */
     /** A remote shows the hub's, read-only (#678 item 5). */
     MACHINE_SCHEDULE(B, RO, AP, "machineSchedule", SNAP, "machineSchedule", false, listOf("$VM.setMachineSchedule(MachineSchedule)")),
+    /** Webhooks (#661, X19): shared and backed up; only the device holding
+     *  the DE1 sends, so its values are the ones that count. The snapshot
+     *  doesn't carry them: a remote shows "Set on <hub>". */
+    WEBHOOK_ENABLED(B, RO, AP, "webhookEnabled", UNKNOWN, null, false, emptyList(), uiField = "webhooks"),
+    WEBHOOK_URL(B, RO, AP, "webhookUrl", UNKNOWN, null, false, emptyList(), uiField = "webhooks"),
+    WEBHOOK_EVENTS(B, RO, AP, "webhookEvents", UNKNOWN, null, false, emptyList(), uiField = "webhooks"),
     QC_GRIND(B, REL, AP, "qcGrind", SNAP, "qcGrind", true, listOf("$VM.setQcGrind(Float)", "$VM.setQcGrindText(String)")),
     ACTIVE_PROFILE(B, REL, AP, "activeProfileId", SNAP, "activeProfileId", true, listOf("$VM.setActiveProfile(String)")),
     ACTIVE_BEAN(B, REL, SettingStore.LIBRARY, null, SNAP, "activeBeanId", true, listOf("$VM.setActiveBean(String?)"), uiField = "activeBeanId"),

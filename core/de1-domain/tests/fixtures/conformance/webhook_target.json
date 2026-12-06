@@ -1,0 +1,53 @@
+{
+  "fn": "webhook_target",
+  "cases": [
+    {
+      "name": "on, event on, allowed URL",
+      "input": {
+        "enabled": true,
+        "url": "https://e.com/h",
+        "eventType": "shotCompleted"
+      },
+      "expected": "https://e.com/h"
+    },
+    {
+      "name": "a default-off event",
+      "input": {
+        "enabled": true,
+        "url": "https://e.com/h",
+        "eventType": "scaleConnected"
+      },
+      "expected": null
+    },
+    {
+      "name": "switched on by the user",
+      "input": {
+        "enabled": true,
+        "url": "https://e.com/h",
+        "events": {
+          "scaleConnected": true
+        },
+        "eventType": "scaleConnected"
+      },
+      "expected": "https://e.com/h"
+    },
+    {
+      "name": "webhooks off",
+      "input": {
+        "enabled": false,
+        "url": "https://e.com/h",
+        "eventType": "shotCompleted"
+      },
+      "expected": null
+    },
+    {
+      "name": "a refused URL never gets a POST",
+      "input": {
+        "enabled": true,
+        "url": "http://e.com/h",
+        "eventType": "machineError"
+      },
+      "expected": null
+    }
+  ]
+}

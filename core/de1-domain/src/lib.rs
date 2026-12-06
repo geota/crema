@@ -169,6 +169,7 @@ pub mod volume;
 pub mod wake_schedule;
 pub mod warmup;
 pub mod water;
+pub mod webhook;
 pub mod weight_chip;
 pub mod weight_gate;
 pub mod yield_target;
@@ -618,6 +619,11 @@ pub use warmup::{
     time_to_ready_copy_json,
 };
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
+pub use webhook::{
+    HeldWebhook, WebhookEvents, WebhookTargetInput, WebhookUrlVerdict, webhook_restore_hold,
+    webhook_restore_hold_json, webhook_target, webhook_target_json, webhook_url_verdict,
+    webhook_url_verdict_json,
+};
 pub use weight_chip::{
     DosePresence, WEIGHT_CHIP_AFTER_SHOT_MS, WeightChip, WeightChipContext, WeightChipShows,
     WeightChipView, weight_chip_json,

@@ -1,0 +1,74 @@
+{
+  "fn": "webhook_url_verdict",
+  "cases": [
+    {
+      "name": "https anywhere, scheme and host lowercased",
+      "input": {
+        "url": " https://Hooks.Example.com/x?y=1 "
+      },
+      "expected": {
+        "allowed": true,
+        "normalized": "https://hooks.example.com/x?y=1"
+      }
+    },
+    {
+      "name": "http only to this device",
+      "input": {
+        "url": "http://localhost:8080/hook"
+      },
+      "expected": {
+        "allowed": true,
+        "normalized": "http://localhost:8080/hook"
+      }
+    },
+    {
+      "name": "plain http elsewhere is refused",
+      "input": {
+        "url": "http://example.com/"
+      },
+      "expected": {
+        "allowed": false,
+        "reason": "Use an https:// address (http:// only to localhost)."
+      }
+    },
+    {
+      "name": "user info can hide the real host",
+      "input": {
+        "url": "http://localhost@evil.com/"
+      },
+      "expected": {
+        "allowed": false,
+        "reason": "The URL can't carry a user name or password."
+      }
+    },
+    {
+      "name": "a hidden character is refused",
+      "input": {
+        "url": "https://exa​mple.com/"
+      },
+      "expected": {
+        "allowed": false,
+        "reason": "The URL has a space or a hidden character in it."
+      }
+    },
+    {
+      "name": "a non-ASCII host could be a lookalike: only its xn-- form",
+      "input": {
+        "url": "https://еxample.com/"
+      },
+      "expected": {
+        "allowed": false,
+        "reason": "The URL has no valid host."
+      }
+    },
+    {
+      "name": "blank is nothing configured",
+      "input": {
+        "url": "  "
+      },
+      "expected": {
+        "allowed": false
+      }
+    }
+  ]
+}
