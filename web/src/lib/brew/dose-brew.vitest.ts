@@ -67,19 +67,22 @@ describe('doseStepperView (the DoseStates board)', () => {
 		doseStepperView({ follow, doseName: 'Skale II', unit: 'g', ratio: '1:2.2', cupGone });
 
 	it('one case per DoseFollowStatus', () => {
-		expect(view(f(DoseFollowStatus.Off))).toEqual({ badge: null, line: null, live: null, action: null });
-		expect(view(f(DoseFollowStatus.Waiting))).toMatchObject({ line: 'Skale II · tare, then weigh', action: { kind: 'pause' } });
+		expect(view(f(DoseFollowStatus.Off))).toEqual({ badge: null, line: null, action: null });
+		expect(view(f(DoseFollowStatus.Waiting))).toEqual({ badge: null, line: 'Skale II · tare, then weigh', action: null });
 		expect(view(f(DoseFollowStatus.Waiting, { aboveRange: true, liveG: 142.6 })).line).toBe(
 			'142.6 g on the scale · tare with the cup on'
 		);
-		expect(view(f(DoseFollowStatus.Weighing, { liveG: 14.2 }))).toMatchObject({
-			line: 'weighing… holds when steady',
-			live: 14.2
+		// The live weight is in the line; the stepper keeps its value (owner, as Android).
+		expect(view(f(DoseFollowStatus.Weighing, { liveG: 14.2 }))).toEqual({
+			badge: null,
+			line: 'weighing… · 14.2 g · holds when steady',
+			action: null
 		});
-		expect(view(f(DoseFollowStatus.Captured, { doseG: 18.1, capturedAtMs: AT }))).toMatchObject({
+		expect(view(f(DoseFollowStatus.Weighing)).line).toBe('weighing… · holds when steady');
+		expect(view(f(DoseFollowStatus.Captured, { doseG: 18.1, capturedAtMs: AT }))).toEqual({
 			badge: 'Weighed',
 			line: 'Skale II · 7:38 · ratio 1:2.2',
-			live: null
+			action: { kind: 'pause', label: 'Pause following' }
 		});
 		expect(view(f(DoseFollowStatus.Typed, { doseG: 18.1 }))).toMatchObject({
 			badge: 'Typed',
@@ -99,7 +102,7 @@ describe('doseStepperView (the DoseStates board)', () => {
 			line: 'Skale II disconnected · last weigh 7:38',
 			action: null
 		});
-		expect(view(null)).toEqual({ badge: null, line: null, live: null, action: null });
+		expect(view(null)).toEqual({ badge: null, line: null, action: null });
 	});
 
 	it("one scale: the core's offer, and nothing without it", () => {
@@ -111,6 +114,7 @@ describe('doseStepperView (the DoseStates board)', () => {
 
 	it('the cup scale gone with the dose scale here: use it as the cup scale', () => {
 		expect(view(f(DoseFollowStatus.Captured, { doseG: 18.1 }), true)).toMatchObject({
+			badge: 'Weighed',
 			line: 'no cup scale: shot stops on time and volume',
 			action: { kind: 'use-as-cup', label: 'Use Skale II as cup scale' }
 		});

@@ -2240,7 +2240,7 @@
 			!running &&
 			(void ui.scaleState, hasRememberedDevice('scale'))
 	);
-	/** The Dose stepper's dose-scale extras (badge, line, live weight, action). */
+	/** The Dose stepper's dose-scale extras (badge, line, action). */
 	const doseInfo = $derived(
 		doseStepperView({
 			follow: doseScale.follow,
@@ -2619,12 +2619,8 @@
 						dose={convertWeight(p.dose, prefs.weightUnit)}
 						yieldOut={yieldTarget}
 						{ratio}
-						doseFollow={doseInfo.line || doseInfo.badge || doseInfo.live != null
-							? {
-									live: doseInfo.live != null ? convertWeight(doseInfo.live, prefs.weightUnit) : null,
-									badge: doseInfo.badge,
-									line: doseInfo.line
-								}
+						doseFollow={doseInfo.line || doseInfo.badge
+							? { badge: doseInfo.badge, line: doseInfo.line }
 							: null}
 						segments={activeProfile?.segments}
 						preinf={activePreinfusionDial?.seconds}

@@ -36,8 +36,7 @@
 		precision = 2,
 		parse,
 		onText,
-		inputmode = 'decimal',
-		live = null
+		inputmode = 'decimal'
 	}: {
 		/** Optional caption above the stepper row. */
 		label?: string;
@@ -128,11 +127,6 @@
 		 * ("4 1/3", `grindInputMode`).
 		 */
 		inputmode?: 'decimal' | 'text';
-		/**
-		 * A live reading shown greyed in place of the value (the dose scale
-		 * weighing, #666): the value is still what ± and typing edit.
-		 */
-		live?: number | null;
 	} = $props();
 
 	// Numeric core (clamp + canonical↔display + grid-snapped inc + click-to-type)
@@ -164,13 +158,7 @@
 	/** `label=""` (caption rendered elsewhere) must not produce "Decrease ". */
 	const a11yName = $derived(name || label || 'value');
 	/** The value box's text: the formatted value, or {@link blankText} when not set. */
-	const shown = $derived(
-		live !== null
-			? format(stepper.toDisplay(live))
-			: value === null
-				? blankText
-				: format(stepper.toDisplay(value))
-	);
+	const shown = $derived(value === null ? blankText : format(stepper.toDisplay(value)));
 </script>
 
 <div class="qcs">
@@ -197,7 +185,7 @@
 			{:else}
 				<button
 					type="button"
-					class={['qcs-num qcs-num-btn', { 'is-live': live !== null }]}
+					class="qcs-num qcs-num-btn"
 					aria-label={value === null && shown === ''
 						? `${a11yName}: not set, edit`
 						: `${a11yName}: ${shown}${stepper.unit && value !== null ? ` ${stepper.unit}` : ''}, edit`}
@@ -228,9 +216,6 @@
 		cursor: text;
 		color: inherit;
 		font: inherit;
-	}
-	:global(.qcs-num-btn.is-live) {
-		color: var(--fg-muted);
 	}
 	:global(.qcs-num-btn:hover) {
 		color: var(--fg-accent);

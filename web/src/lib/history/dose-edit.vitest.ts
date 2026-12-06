@@ -46,6 +46,17 @@ describe('doseProvenanceLine', () => {
 		expect(line({ dose: 18 })).toBe('18.0 g');
 		expect(line({})).toBeNull();
 	});
+
+	it('a malformed weighed capture is never "weighed NaN g" (review-759)', () => {
+		const bad = { grams: 'x', atMs: 0 } as unknown as ShotMetadata['doseWeighed'];
+		expect(doseProvenanceLine({ dose: 18.4, doseSource: DoseSource.Typed, doseWeighed: bad }, 'g')).toBe(
+			'18.4 g · typed'
+		);
+		const nan = { grams: Number.NaN, atMs: 0 };
+		expect(doseProvenanceLine({ dose: 18.4, doseSource: DoseSource.Typed, doseWeighed: nan }, 'g')).toBe(
+			'18.4 g · typed'
+		);
+	});
 });
 
 describe("a machine shot's dose edit", () => {
@@ -76,6 +87,21 @@ describe("a machine shot's dose edit", () => {
 		});
 		expect(after.bagDebit).toBe(18.4);
 		expect(doseProvenanceLine(after.metadata, 'g')).toBe('18.4 g · typed (weighed 18.1 g)');
+	});
+
+	it("a manual log never moves the bag here: its dose has its own edit (review-759)", () => {
+		const history = new HistoryStore();
+		history.insertPulled(
+			machineShot(
+				{ dose: 15 },
+				{ brewMethod: 'v60', bean: { beanId: 'bean:1', name: 'Guji' }, bagDebit: 15 } as Partial<StoredShot>
+			)
+		);
+		const beans = { resettleBean: vi.fn(() => 16) };
+		saveShotDose('shot:m', 16, { history, beans });
+		expect(beans.resettleBean).not.toHaveBeenCalled();
+		expect(history.get('shot:m')!.metadata.dose).toBe(15);
+		expect(history.get('shot:m')!.bagDebit).toBe(15);
 	});
 
 	it('a shot with no bag only changes the dose', () => {
