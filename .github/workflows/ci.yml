@@ -162,7 +162,7 @@ jobs:
           workspaces: core -> target
           shared-key: rust-core
           prefix-key: v1-rust # bump with core/Cargo.toml's [profile.*]: the key hashes only lockfiles and member manifests
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/web-speed' }} # TEMP: warm this PR's caches to measure; reverted before merge
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo fmt --check
         working-directory: core
@@ -271,7 +271,7 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: rust-release-symbols
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/web-speed' }} # TEMP: warm this PR's caches to measure; reverted before merge
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -706,7 +706,7 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: rust-web
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/web-speed' }} # TEMP: warm this PR's caches to measure; reverted before merge
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install wasm-pack
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -758,12 +758,10 @@ jobs:
       - name: Check the production wasm bundle for test constructors
         run: scripts/relay-release-symbols-check.sh wasm web/src/lib/wasm web/.wasm-test
 
-      # Unit tests (vitest). They import the wasm bundles built above. Four
-      # workers on the runner's 4 vCPUs (vitest's default leaves one for its
-      # main process, which mostly waits).
+      # Unit tests (vitest). They import the wasm bundles built above.
       - name: Unit tests (vitest)
         working-directory: web
-        run: pnpm test --maxWorkers=4
+        run: pnpm test
 
       # AC-23: the relay wasm bridge reproduces core/de1-relay's seeded vectors
       # byte for byte. Its deterministic constructors exist only in the separate
@@ -821,7 +819,7 @@ jobs:
           workspaces: core -> target
           shared-key: history-wasm
           prefix-key: v1-rust # bump with core/Cargo.toml's [profile.*]: the key hashes only lockfiles and member manifests
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/web-speed' }} # TEMP: warm this PR's caches to measure; reverted before merge
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The C build's compiler: the newest clang on the image that has an
       # llvm-ar beside it and compiles for wasm32.
