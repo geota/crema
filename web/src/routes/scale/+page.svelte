@@ -59,6 +59,12 @@
 	import { devicesHref, devicesTabOf, type DevicesTab } from '#lib/components/grinders/devices-link.js';
 	import { getBeanStore } from '#lib/bean/store.svelte.js';
 	import ScaleButtonsSection from '#lib/components/scale/ScaleButtonsSection.svelte';
+	import DoseScaleCard from '#lib/components/scale/DoseScaleCard.svelte';
+	import DoseRoleSheet from '#lib/components/scale/DoseRoleSheet.svelte';
+	import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRightIcon';
+	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
+	import { readLastDevices, supportsLaunchReconnect } from '#lib/ble/launch-reconnect.js';
+	import { scaleLabel } from '#lib/scale/dose-scale.js';
 
 	const ctx = getCremaAppContext();
 	const profiles = getProfileStore();
@@ -118,6 +124,33 @@
 	 * after its first press.
 	 */
 	const buttonLayout = $derived(connected ? (caps?.buttons ?? null) : null);
+
+	// ── The dose scale (#666) ────────────────────────────────────────────
+	const dose = $derived(snap?.doseScale ?? NO_DOSE_SCALE);
+	/** A dose scale is remembered or coming up: this page shows two roles. */
+	const dual = $derived(dose.remembered || dose.state !== 'idle');
+	/** The remembered devices, re-read whenever a link moves (connect, swap, forget). */
+	const remembered = $derived.by(() => {
+		void scaleState;
+		void dose.state;
+		void dose.remembered;
+		return readLastDevices();
+	});
+	/** The browser can't reconnect a remembered scale by itself: Devices offers Reconnect. */
+	const manualReconnect = $derived(
+		typeof navigator === 'undefined' || !supportsLaunchReconnect(navigator.bluetooth)
+	);
+	const cupBusy = $derived(
+		scaleState === 'connecting' || scaleState === 'subscribing' || scaleState === 'reconnecting'
+	);
+	/** "Reconnect cup scale": remembered, down, and the browser won't bring it back. */
+	const showCupReconnect = $derived(
+		manualReconnect && remembered.scale !== null && !connected && !cupBusy
+	);
+	/** Swap roles: both scales remembered. */
+	const canSwap = $derived(remembered.scale !== null && remembered['dose-scale'] !== null);
+	const cupName = $derived(snap?.scaleName ?? remembered.scale?.name ?? 'Cup scale');
+	const doseName = $derived(dose.name ?? remembered['dose-scale']?.name ?? 'Dose scale');
 	/** The connected scale's model, the button map's key. */
 	const scaleModel = $derived(snap?.scaleModel ?? null);
 	/** The shared event log — the recent-activity feed. */
@@ -775,6 +808,40 @@
 		</div>
 {/snippet}
 
+{#snippet roleActions(phone: boolean)}
+	{#if (showCupReconnect && !phone) || canSwap}
+		<div class="sc-roles">
+			<!-- The phone's "Connect scale" already covers a cup scale that's down. -->
+			{#if showCupReconnect && !phone}
+				<button type="button" class="sc-secondary" onclick={() => void app?.connectScale()}>
+					<BluetoothIcon aria-hidden="true" /> Reconnect cup scale
+				</button>
+			{/if}
+			{#if canSwap}
+				<button type="button" class="sc-secondary" onclick={() => void app?.swapScaleRoles()}>
+					<ArrowsLeftRightIcon aria-hidden="true" /> Swap roles
+				</button>
+			{/if}
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet doseCard(phone: boolean)}
+	<DoseScaleCard
+		{dose}
+		rememberedName={remembered['dose-scale']?.name ?? null}
+		rememberedId={remembered['dose-scale']?.id ?? null}
+		weightUnit={prefs.weightUnit}
+		{manualReconnect}
+		{phone}
+		onAdd={() => void app?.connectDoseScale()}
+		onReconnect={() => void app?.connectDoseScale()}
+		onTare={() => void app?.tareDoseScale()}
+		onFill={(on) => void app?.setDoseFillBrew(on)}
+		onDisconnect={() => void app?.forgetDoseScale()}
+	/>
+{/snippet}
+
 {#snippet phoneScale()}
 	<!-- Android's `PhoneScaleScreen`: the status, the hero, then Connect scale,
 	     or the tools and settings once one is paired. Guided brews run from
@@ -866,6 +933,10 @@
 					</p>
 				</div>
 			{/if}
+			{#if canSwap}
+				<div class="sc-proles">{@render roleActions(true)}</div>
+			{/if}
+			{@render doseCard(true)}
 			{#if connected || scaleEventLog.length > 0}
 				<h2 class="t-eyebrow sc-peye">Recent activity</h2>
 				{@render activityLog()}
@@ -888,7 +959,7 @@
 	<!-- Header strip -->
 	<div class="sc-head">
 		<div>
-			<div class="t-eyebrow" style="color:var(--fg-3)">Connected scale</div>
+			<div class="t-eyebrow" style="color:var(--fg-3)">{dual ? 'Cup scale' : 'Connected scale'}</div>
 			<!-- The h1 names the screen; the device name follows (final review
 			     07 N12e: it read "No scale" as the page heading). -->
 			<h1 class="t-page-title sc-head-name"><span class="sr-only">Devices, scale:</span> {scaleName}</h1>
@@ -916,7 +987,9 @@
 		<!-- Pair/Re-pair lives in Settings → Machine → Peripherals → Scale
 		     now, alongside the Grinder peripheral row. The Scale page hero
 		     stays focused on the live readout; pairing is a setup-once
-		     action that belongs in settings. -->
+		     action that belongs in settings. With two scales, Swap roles and
+		     (where the browser can't reconnect by itself) Reconnect sit here. -->
+		{@render roleActions(false)}
 	</div>
 
 	{@render deviceTabs()}
@@ -988,6 +1061,9 @@
 	<!-- Dose helper -->
 	{@render doseHelper()}
 
+	<!-- The dose scale (#666): its own card beside the cup scale's readout. -->
+	{@render doseCard(false)}
+
 	<!-- The scale's own buttons (scale-buttons.md), when they reach Crema. -->
 	{#if buttonLayout && scaleModel}
 		<ScaleButtonsSection layout={buttonLayout} model={scaleModel} />
@@ -1013,6 +1089,20 @@
 	</div>
 	{/if}
 </div>
+
+{#if dose.askRole && app}
+	<DoseRoleSheet
+		cupLabel={scaleLabel(cupName, snap?.scaleSerial ?? null, remembered.scale?.id ?? null)}
+		{cupName}
+		cupWeight={weightG}
+		doseLabel={scaleLabel(doseName, null, dose.deviceId ?? remembered['dose-scale']?.id ?? null)}
+		{doseName}
+		doseWeight={dose.weight}
+		weightUnit={prefs.weightUnit}
+		onConfirm={(doseIsNew) => void app?.confirmDoseRole(doseIsNew)}
+		onNotNow={() => void app?.dismissDoseRole()}
+	/>
+{/if}
 
 <style>
 	.sc-page {
@@ -1205,6 +1295,15 @@
 		margin: 0 2px;
 	}
 
+	.sc-roles {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px;
+		align-items: center;
+	}
+	.sc-proles {
+		margin: 4px 0 12px;
+	}
 	.sc-actions {
 		display: flex;
 		flex-direction: column;

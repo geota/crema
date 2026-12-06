@@ -102,6 +102,15 @@ export function rememberDevice(kind: DeviceKind, device: DeviceIdentity): void {
 	writeJson(LAST_DEVICES_KEY, { ...prev, [kind]: { id: device.id, name: device.name } });
 }
 
+/**
+ * Swap roles (#666): the remembered cup scale becomes the dose scale and the
+ * other way round, so the next launch reconnects each into its new role.
+ */
+export function swapRememberedScales(): void {
+	const prev = readLastDevices();
+	writeJson(LAST_DEVICES_KEY, { ...prev, scale: prev['dose-scale'], 'dose-scale': prev.scale });
+}
+
 /** Whether a device of `kind` is remembered. */
 export function hasRememberedDevice(kind: DeviceKind): boolean {
 	return readLastDevices()[kind] !== null;

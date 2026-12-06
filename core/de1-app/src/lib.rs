@@ -79,6 +79,8 @@ mod sweep;
 mod unknown_substate_tests;
 mod warmup;
 #[cfg(test)]
+mod weight_chip_tests;
+#[cfg(test)]
 mod yield_mode_tests;
 
 pub use calibration_guard::CalibrationRefusal;
@@ -673,6 +675,9 @@ pub struct CremaCore {
     dose_follow: dose_follow::DoseFollow,
     /// The cup scale's steady weight offered as the dose with no dose scale (#665).
     cup_offer: de1_domain::CupDoseOffer,
+    /// Brew's one weight tile with two scales (#666): its shot phases.
+    /// Display only.
+    weight_chip: de1_domain::WeightChip,
     /// The dose scale's button debounce (the map is [`Self::scale_buttons`]'s).
     dose_buttons: scale_buttons::ScaleButtons,
     /// The running shot's dose provenance, locked at its start (#664).
@@ -1505,6 +1510,7 @@ impl CremaCore {
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
             cup_offer: de1_domain::CupDoseOffer::default(),
+            weight_chip: de1_domain::WeightChip::default(),
             dose_buttons: scale_buttons::ScaleButtons::default(),
             shot_dose: None,
             wall_offset_ms: None,
@@ -4498,6 +4504,9 @@ impl CremaCore {
         // user's weigh, not DE1 state.
         let dose_scale = self.dose_scale.across_de1_reset(self.clock);
         let dose_follow = std::mem::take(&mut self.dose_follow);
+        // Brew's weight tile keeps its phase: the scales outlive the DE1 link,
+        // and a shot cut off by the drop leaves it on the next idle state.
+        let weight_chip = std::mem::take(&mut self.weight_chip);
         let dose_buttons = std::mem::take(&mut self.dose_buttons);
         let wall_offset_ms = self.wall_offset_ms;
         // The grinder is a device link too, with its own drop path
@@ -4613,6 +4622,7 @@ impl CremaCore {
         self.scale = scale;
         self.dose_scale = dose_scale;
         self.dose_follow = dose_follow;
+        self.weight_chip = weight_chip;
         self.dose_buttons = dose_buttons;
         self.wall_offset_ms = wall_offset_ms;
         self.grinder = grinder;
@@ -4901,6 +4911,10 @@ impl CremaCore {
             // running.
             if self.shot_cup.is_none() {
                 self.dose_shot_completed(now, out);
+            }
+            // A shot whose end was missed leaves the weight tile once.
+            if self.weight_chip.running() {
+                self.weight_chip.shot_ended(duration_to_ms(now));
             }
         }
         self.begin_flow_on_unknown(now, out);
@@ -5245,6 +5259,8 @@ impl CremaCore {
         // With no dose scale, a steady realistic dose on the cup scale is
         // offered as the dose (#665); a reading after a gap is no evidence.
         self.cup_offer_reading(reading.weight_g, link.is_fresh(), now, out);
+        // Brew's weight tile: the cup coming off after a shot (display only).
+        self.weight_chip.cup_reading(reading.weight_g);
         // A manual tare's landing, and the shot's scale-timer check (#654).
         self.watch_manual_tare(reading.weight_g, now, out);
         self.check_scale_timer(reading.timer_ms, now, out);
@@ -7222,6 +7238,8 @@ impl CremaCore {
         self.cup_shot_completed(disposition, now, out);
         // A weigh held during the shot applies now (#664).
         self.dose_shot_completed(now, out);
+        // Brew's weight tile: the cup's result, until it comes off.
+        self.weight_chip.shot_ended(duration_to_ms(now));
     }
 
     /// Lock a deferred completion once the post-stop drip has settled — the
@@ -7298,6 +7316,8 @@ impl CremaCore {
                 // Crema's start or the group head's, and the capture it uses
                 // is claimed. A weigh from here on is the next shot's.
                 self.dose_shot_started();
+                // Brew's weight tile follows the cup now (display only).
+                self.weight_chip.shot_started();
                 // This shot's dose (#658): a ratio yield's stop target follows
                 // it, and a dose change during the shot doesn't move it.
                 // No usable dose locks "none" (0): the ratio stops at the

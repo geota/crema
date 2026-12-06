@@ -549,6 +549,15 @@ export interface DoseScaleView {
 	readonly weight: number | null;
 	/** The dose follow as the core last reported it, or null before any. */
 	readonly follow: DoseFollowView | null;
+	/** What the connected dose scale can do (its buttons), or null. */
+	readonly capabilities: ScaleCapabilities | null;
+	/**
+	 * "Fill Brew's dose" (device-local, default on): off, the dose scale only
+	 * shows a weight.
+	 */
+	readonly fillBrew: boolean;
+	/** A new scale connected beside a remembered cup scale: ask which weighs the dose. */
+	readonly askRole: boolean;
 }
 
 /** No dose scale. */
@@ -559,7 +568,10 @@ export const NO_DOSE_SCALE: DoseScaleView = {
 	model: null,
 	remembered: false,
 	weight: null,
-	follow: null
+	follow: null,
+	capabilities: null,
+	fillBrew: true,
+	askRole: false
 };
 
 /**
