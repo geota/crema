@@ -1052,9 +1052,11 @@ jobs:
   # One job per distribution (#336), in parallel: they ran one after the other
   # in a single job. Each compiles one variant, so the Kotlin compiler never
   # holds both (compiling both at once ran it out of memory).
-  #   - PRs: `foss` runs the full suite, lint and the F-Droid guard; `play`
-  #     runs the Drive tests (its sign-in differs), which also compiles the
-  #     play-only sources.
+  #   - PRs: `foss` runs the full suite and the F-Droid guard; `play` runs
+  #     the Drive tests (its sign-in differs), which also compiles the
+  #     play-only sources, then foss's lint in a second Gradle run (one
+  #     variant per compile). Lint ran beside the foss tests and slowed them:
+  #     its workers and the test JVMs shared the runner's 4 vCPU.
   #   - Pushes to main add the debug APKs of both and `play`'s lint. A debug
   #     APK adds dexing and packaging to what the tests already build (the
   #     merged manifest and resources, the arm64 library and its bindings);
@@ -1137,22 +1139,29 @@ jobs:
       # what `foss` ships or compiles (checkFossHasNoGoogle, app/build.gradle.kts).
       # It resolves the foss release classpaths and reads the sources, so it
       # needs no APK.
-      - name: Unit tests + lint (${{ matrix.flavor }})${{ github.event_name == 'push' && ' + debug APK' || '' }}
+      - name: ${{ matrix.flavor == 'foss' && 'Unit tests + F-Droid guard (foss)' || 'Drive tests (play), then lint (foss)' }}${{ github.event_name == 'push' && ' + debug APK' || '' }}
         working-directory: android
         env:
           FLAVOR: ${{ matrix.flavor }}
           EVENT: ${{ github.event_name }}
         run: |
+          gradle() {
+            ./gradlew "$@" \
+              -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64 \
+              --no-daemon --stacktrace
+          }
           case "$FLAVOR" in
-            foss) tasks=(:app:testFossDebugUnitTest :app:lintFossDebug :app:checkFossHasNoGoogle)
-                  if [ "$EVENT" = push ]; then tasks+=(:app:assembleFossDebug); fi ;;
-            play) tasks=(:app:testPlayDebugUnitTest --tests 'coffee.crema.drive.*')
-                  if [ "$EVENT" = push ]; then tasks+=(:app:lintPlayDebug :app:assemblePlayDebug); fi ;;
+            foss)
+              tasks=(:app:testFossDebugUnitTest :app:checkFossHasNoGoogle)
+              if [ "$EVENT" = push ]; then tasks+=(:app:assembleFossDebug); fi
+              gradle "${tasks[@]}" ;;
+            play)
+              tasks=(:app:testPlayDebugUnitTest --tests 'coffee.crema.drive.*')
+              if [ "$EVENT" = push ]; then tasks+=(:app:lintPlayDebug :app:assemblePlayDebug); fi
+              gradle "${tasks[@]}"
+              gradle :app:lintFossDebug ;;
             *) echo "::error::unknown flavor $FLAVOR"; exit 1 ;;
           esac
-          ./gradlew "${tasks[@]}" \
-            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64 \
-            --no-daemon --stacktrace
 
       # The JUnit XML always (small; per-class times, for finding slow tests),
       # the HTML and lint reports when a step failed.
