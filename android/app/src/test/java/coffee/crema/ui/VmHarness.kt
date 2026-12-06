@@ -43,14 +43,18 @@ internal object VmHarness {
 
     /** A new factory per call: `AndroidViewModelFactory.getInstance` caches the
      *  first test's Application, whose files dir a later test doesn't use. */
-    fun build(store: ViewModelStore): MainViewModel {
+    fun build(store: ViewModelStore): MainViewModel =
+        buildWith { ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app()))[MainViewModel::class.java] }
+
+    /** [build], with the ViewModel made by [make] (the session owner's own
+     *  provider, say): the same set-up before and the same tracking after. */
+    fun buildWith(make: () -> MainViewModel): MainViewModel {
         val owner = recordOwner()
         RelayKeyStore.backendForTests = keystore
         // One restore per process: a test's last one never outlives it.
         coffee.crema.restore.RestoreEngine.resetForTest()
         settleEnded()
-        return ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app()))[MainViewModel::class.java]
-            .also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
+        return make().also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
     }
 
     /** The ViewModels built and not yet settled by [settleEnded]. */

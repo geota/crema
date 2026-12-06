@@ -7,13 +7,15 @@ import android.provider.Settings
 import android.content.pm.PackageManager
 import android.view.WindowManager
 import android.os.Bundle
+import coffee.crema.SessionEnd
+import coffee.crema.SessionMode
+import coffee.crema.SessionOwner
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -116,7 +118,24 @@ import coffee.crema.diag.SafeMode
  */
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: MainViewModel by viewModels()
+    /** The session lives in the Application, not this activity's view model
+     *  store: a destroy that isn't a quit (system reclaim, "Don't keep
+     *  activities") must not end it. Built lazily, as `by viewModels()` was. */
+    private val sessions: SessionOwner get() = application as SessionOwner
+    @get:androidx.annotation.VisibleForTesting
+    internal val viewModel: MainViewModel by lazy(LazyThreadSafetyMode.NONE) { sessions.session(SessionMode.Activity) }
+
+    /** Only a real finish quits: a swipe from recents, or back on the root
+     *  activity where the platform finishes it (it did on an API 37
+     *  emulator, as for other apps, though Android 12 documents moving the
+     *  task back). It ends the session, whose teardown runs sleep-on-quit,
+     *  as the activity's own store did before. A destroy
+     *  without finishing (reclaim, "Don't keep activities") or for a
+     *  configuration change leaves the session running. */
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) sessions.endSession(SessionEnd.Quit)
+        super.onDestroy()
+    }
 
     // Returning to the foreground is activity for the idle-sleep timer
     // ("Sleep after"): onStart restarts it. onStop is not activity — the
