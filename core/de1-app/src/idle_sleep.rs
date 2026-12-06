@@ -272,6 +272,31 @@ mod tests {
     }
 
     #[test]
+    fn a_headless_wake_counts_as_use() {
+        let mut core = ready_core();
+        report(&mut core, MachineState::Sleep, 0);
+        let (outcome, _) = core.headless_wake(std::time::Duration::from_millis(T0 + 30 * MIN));
+        assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+        report(&mut core, MachineState::Idle, 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 30 * MIN)), 0);
+        // "Sleep after" runs from the wake.
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 89 * MIN)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 90 * MIN)), 1);
+    }
+
+    #[test]
+    fn the_timer_adopts_a_headless_sleep_as_its_own() {
+        let mut core = ready_core();
+        let (outcome, out) = core.headless_sleep(std::time::Duration::from_millis(T0 + 59 * MIN));
+        assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+        assert_eq!(sleep_writes(&out), 1);
+        // Due now, but the machine hasn't confirmed yet: no second Sleep.
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 60 * MIN)), 0);
+        report(&mut core, MachineState::GoingToSleep, 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 0);
+    }
+
+    #[test]
     fn activity_resets_and_pokes_presence_throttled() {
         let mut core = ready_core();
         let touch = IdleSleepInput::Activity {

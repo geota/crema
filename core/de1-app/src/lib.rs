@@ -45,6 +45,7 @@ mod ghc_read;
 pub mod grinder;
 #[cfg(test)]
 mod hds_sleep_tests;
+mod headless;
 mod idle_sleep;
 #[cfg(test)]
 mod machine_control_tests;
@@ -116,6 +117,7 @@ pub use flow_cal_writes::{
 };
 pub use ghc_read::{GHC_READ_FIRST_RETRY, GHC_READ_MAX_GAP};
 pub use grinder::{RECENT_GRINDS, device_scan_filters, grinder_shown_name, identify_device};
+pub use headless::HeadlessOutcome;
 pub use machine_requests::{
     MAX_HOLD, MachineRequestDrop, MachineRequestRefusal, PROFILE_DOWNLOAD_GUARD,
 };
