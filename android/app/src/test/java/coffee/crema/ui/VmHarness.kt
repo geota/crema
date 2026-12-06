@@ -66,6 +66,10 @@ internal object VmHarness {
      * history store's writes take its lock as [kotlinx.coroutines.NonCancellable]
      * work, and one that lands after the next test opened its stores is
      * refused by the strict save floor, which throws into that test.
+     * Every test ends its ViewModels here, not with `store.clear()` alone:
+     * work still in flight then never finishes (Robolectric resets the main
+     * looper between tests, so its next Main step is lost), and the next
+     * [build] waits 10 s for it, moving the main looper's clock 10 s on.
      */
     fun end(store: ViewModelStore) {
         store.clear()
