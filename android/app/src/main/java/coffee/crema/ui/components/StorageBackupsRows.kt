@@ -57,7 +57,7 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
 
     CremaSettingsRow(
         "Raw captures to keep",
-        "BLE sessions whose raw Bluetooth capture stays, for replays and bug reports. A session holding a pinned shot keeps its capture whatever the limit. Off records none.",
+        "BLE sessions whose raw Bluetooth capture stays, for replays and bug reports, and the same number of shots' own captures (lowering it deletes the older ones at the next shot). A pinned shot keeps its capture whatever the limit. Off records none.",
         stacked = true,
     ) {
         CremaSegmentedButton(

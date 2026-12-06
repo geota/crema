@@ -1026,7 +1026,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         recorder = bleRecorder,
         onCoreOutput = lane::deliver,
         onStatus = { line -> appendLog("Dose scale: $line") },
-        onScaleIdentified = { _, _ -> refreshDoseScaleCapabilities() },
+        onScaleIdentified = { _, label -> refreshDoseScaleCapabilities(label) },
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         faults = faults,
         slot = coffee.crema.ble.ScaleSlot.DOSE,
@@ -1037,12 +1037,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Read the dose scale's capabilities: its keep-alive cadence, and
      *  whether its buttons reach Crema (the Dose card's Buttons row). */
-    private fun refreshDoseScaleCapabilities() {
+    private fun refreshDoseScaleCapabilities(model: String?) {
         val caps = runCatching {
             bridge.doseScaleCapabilities()?.let { json.decodeFromString(coffee.crema.core.ScaleCapabilities.serializer(), it) }
         }.getOrNull()
         doseScaleHeartbeatMs = caps?.heartbeat_interval_ms?.toLong()
-        _ui.update { it.copy(doseScale = it.doseScale.copy(buttons = caps?.buttons?.kind)) }
+        _ui.update { it.copy(doseScale = it.doseScale.copy(caps = caps, model = model)) }
     }
 
     private val doseConnection: DoseScaleConnection = DoseScaleConnection(
@@ -1790,14 +1790,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update {
                     it.copy(
                         bleState = cs.de1,
-                        scaleState = cs.scale,
+                        cupScale = it.cupScale.copy(state = cs.scale, reconnecting = cs.scaleReconnecting),
                         de1BluetoothAddress = cs.de1Address,
                         bluetoothOn = cs.bluetoothOn,
                         rememberedDe1Address = cs.rememberedDe1Address,
                         rememberedScaleAddress = cs.rememberedScaleAddress,
                         rememberedScaleName = cs.rememberedScaleName,
                         de1Reconnecting = cs.de1Reconnecting,
-                        scaleReconnecting = cs.scaleReconnecting,
                     )
                 }
                 // The background keep-alive is wanted whenever a DE1 connection
@@ -2170,8 +2169,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun shareShot(id: String) = library.shareShot(id)
     fun hasShotCapture(id: String): Boolean = library.hasShotCapture(id)
     suspend fun shotCaptureFile(id: String): Pair<String, String>? = library.shotCaptureFile(id)
-    suspend fun shotCapturesZip(): LibraryController.CaptureZip? = library.shotCapturesZip()
-    fun writeBytesToUri(uri: android.net.Uri, bytes: ByteArray, done: String) = library.writeBytesToUri(uri, bytes, done)
+    /** "Replayable captures (.zip)": whether there's anything to save (it says so when not). */
+    suspend fun hasShotCaptures(): Boolean = library.hasShotCaptures()
+
+    /** Zip every capture straight into the picked [uri]. */
+    fun exportShotCaptures(uri: android.net.Uri) = library.exportShotCaptures(uri)
 
     /** The save picker's file name for the bean library in [format], or null when there's nothing to export. */
     fun beansArchiveFileName(format: coffee.crema.core.ArchiveFormat): String? = library.beansArchiveFileName(format)
@@ -2301,9 +2303,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * pick while a report is open or a restore runs can't clear the first's
      * (REVIEW-395 nit 4). A stage is deleted when nothing holds it: its
      * prepare, the open report, or its run. The counts are Main thread only;
-     * the deletes run on IO.
+     * the deletes run on [stageCleanup].
      */
     private val stageHolds = HashMap<java.io.File, Int>()
+
+    /**
+     * Stage deletes, one at a time on IO. A released stage, still on disk
+     * while its delete waits, is an orphan to the next prepare's sweep, and
+     * prepares close together each sweep the same orphans: run at once, those
+     * deletes walked one tree together (CI run 47668765610). In order, a later
+     * delete finds the tree gone; [coffee.crema.restore.deleteTree] doesn't
+     * throw if one vanishes anyway.
+     */
+    private val stageCleanup = Dispatchers.IO.limitedParallelism(1)
 
     private fun holdStage(stage: java.io.File) {
         stageHolds[stage] = (stageHolds[stage] ?: 0) + 1
@@ -2315,7 +2327,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             stageHolds[stage] = n
         } else {
             stageHolds.remove(stage)
-            viewModelScope.launch(Dispatchers.IO) { stage.deleteRecursively() }
+            viewModelScope.launch(stageCleanup) { coffee.crema.restore.deleteTree(stage) }
         }
     }
 
@@ -2323,19 +2335,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * A new stage, held once; any other stage nothing holds (one a kill left)
      * goes. Listed, made and held in one Main-thread step, so another prepare
      * never sees it unheld and takes it for an orphan; only the deletes run on
-     * IO. Internal for tests.
+     * [stageCleanup]. Internal for tests.
      */
     internal fun newRestoreStage(): java.io.File {
         val root = restoreStageRoot().apply { mkdirs() }
         val orphans = root.listFiles()?.filter { it !in stageHolds }.orEmpty()
         val stage = java.nio.file.Files.createTempDirectory(root.toPath(), "stage-").toFile()
         holdStage(stage)
-        viewModelScope.launch(Dispatchers.IO) {
-            orphans.forEach { it.deleteRecursively() }
+        viewModelScope.launch(stageCleanup) {
+            orphans.forEach { coffee.crema.restore.deleteTree(it) }
             // Before #410 the stage was in the cache, which the system may clear while a report waits;
             // before #413 every pick of a source shared one incoming file there.
             val cache = getApplication<Application>().cacheDir
-            java.io.File(cache, "restore-photos").deleteRecursively()
+            coffee.crema.restore.deleteTree(java.io.File(cache, "restore-photos"))
             java.io.File(cache, "restore-picked.crema").delete()
             java.io.File(cache, "restore-drive.crema").delete()
         }
@@ -3818,14 +3830,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         long: Boolean,
         context: coffee.crema.core.ButtonContext,
         action: coffee.crema.core.ButtonAction?,
+        role: coffee.crema.core.ScaleRole = coffee.crema.core.ScaleRole.Cup,
     ) {
-        settings.setScaleButtonAction(model, button, long, context, action)
+        settings.setScaleButtonAction(model, button, long, context, action, role)
         machineConfig.pushScaleButtons(_ui.value)
     }
 
     /** Scale buttons "Reset to defaults": every entry for [model] cleared. */
-    fun resetScaleButtons(model: String) {
-        settings.resetScaleButtons(model)
+    fun resetScaleButtons(model: String, role: coffee.crema.core.ScaleRole = coffee.crema.core.ScaleRole.Cup) {
+        settings.resetScaleButtons(model, role)
         machineConfig.pushScaleButtons(_ui.value)
     }
 
@@ -4343,7 +4356,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Disconnect the dose scale and forget it (Devices' "Disconnect dose scale"). */
     fun disconnectDoseScale() {
         swapReconnect.cancel()
-        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false, buttons = null)) }
+        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false, caps = null, battery = null, model = null, lastPress = null)) }
         doseConnection.disconnect(forget = true)
     }
 

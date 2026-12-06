@@ -51,6 +51,10 @@ pub(crate) struct ScaleSlot {
     pub(crate) last_reading_g: Option<f32>,
     /// The last unit-recovery nudge write, for the throttle.
     pub(crate) last_unit_recovery_write: Option<Duration>,
+    /// The scale's last reported battery charge, percent: some scales send
+    /// it on some frames only (the Eclair's rides the next weight). Cleared
+    /// on connect and disconnect.
+    pub(crate) battery_percent: Option<u8>,
 }
 
 impl Default for ScaleSlot {
@@ -63,6 +67,7 @@ impl Default for ScaleSlot {
             config_queried: false,
             last_reading_g: None,
             last_unit_recovery_write: None,
+            battery_percent: None,
         }
     }
 }
@@ -87,6 +92,7 @@ impl ScaleSlot {
         // A newly connected scale has not yet been asked for its serial /
         // settings; re-arm the one-shot connect-time queries.
         self.config_queried = false;
+        self.battery_percent = None;
         // The dead timeout starts at connect, so a scale that never reports
         // is caught too (#316).
         if self.codec.is_some() {
@@ -103,6 +109,7 @@ impl ScaleSlot {
     pub(crate) fn disconnect(&mut self) {
         self.codec = None;
         self.last_reading_g = None;
+        self.battery_percent = None;
         self.hds = None;
         self.watch.disconnect();
         self.config_queried = false;

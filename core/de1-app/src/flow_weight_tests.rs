@@ -569,3 +569,145 @@ fn a_ledger_that_cant_say_leaves_the_backstop() {
     let (c, _) = pour(&mut blind_shot_with(Some(&blob), true), 200, 90_000);
     assert_eq!(c, fallback, "use standard values");
 }
+
+/// #897: a still sample (no flow), as the DE1 streams at rest.
+fn still(t: u64) -> [u8; 19] {
+    let mut s = sample((t / 8) as u16);
+    s[4..6].copy_from_slice(&0u16.to_be_bytes());
+    s
+}
+
+/// #897: samples every 100 ms from `from` to `to`, flowing (2.5 ml/s at
+/// 9 bar) or still.
+fn samples(core: &mut CremaCore, from: u64, to: u64, flowing: bool) {
+    for t in (from..to).step_by(100) {
+        let s = if flowing {
+            sample((t / 8) as u16)
+        } else {
+            still(t)
+        };
+        core.on_notification(Source::De1ShotSample, &s, t);
+    }
+}
+
+/// The water the estimate counted toward the cup so far, ml.
+fn poured(core: &CremaCore) -> f32 {
+    core.flow_weight.map_or(0.0, |e| e.poured_ml())
+}
+
+/// An espresso from Idle that pours from 1 s. `heard`: its Preinfusion
+/// report at 1 s; otherwise lost with Heating and FinalHeating, and the
+/// session opens on Pouring at 3 s (#891's shape). Its water to 5 s.
+fn opened_on_pouring(heard: bool) -> f32 {
+    let mut core = CremaCore::new();
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    samples(&mut core, 100, 1_000, false);
+    if heard {
+        core.on_notification(Source::De1State, &[4, 4], 1_000);
+    }
+    samples(&mut core, 1_000, 3_000, true);
+    core.on_notification(Source::De1State, &[4, 5], 3_000);
+    samples(&mut core, 3_000, 5_000, true);
+    poured(&core)
+}
+
+/// #897 shape (a): the session opens on Pouring after the reports of the
+/// water already moving were lost. The estimate gets that water too, as
+/// when they're heard, never more.
+#[test]
+fn a_session_opened_on_pouring_gets_the_water_lost_reports_hid() {
+    let heard = opened_on_pouring(true);
+    let lost = opened_on_pouring(false);
+    assert!((9.0..11.0).contains(&heard), "4 s at 2.5 ml/s: {heard}");
+    assert!(
+        lost <= heard + 1e-3,
+        "never more than heard: {lost} vs {heard}"
+    );
+    assert!(
+        lost > heard - 0.3,
+        "the 2 s before the open count: {lost} vs {heard}"
+    );
+}
+
+/// #897 shape (b): Heating heard, Preinfusion lost: the session is open on
+/// Heating's word while the pour runs, and its water counts once proven.
+#[test]
+fn a_lost_preinfusion_report_still_counts_its_water() {
+    let run = |heard: bool| {
+        let mut core = CremaCore::new();
+        core.set_test_profile_yield(Some(36.0));
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        samples(&mut core, 100, 1_000, false);
+        core.on_notification(Source::De1State, &[4, 1], 1_000);
+        samples(&mut core, 1_000, 2_000, false);
+        if heard {
+            core.on_notification(Source::De1State, &[4, 4], 2_000);
+        }
+        samples(&mut core, 2_000, 4_000, true);
+        core.on_notification(Source::De1State, &[4, 5], 4_000);
+        samples(&mut core, 4_000, 6_000, true);
+        poured(&core)
+    };
+    let (heard, lost) = (run(true), run(false));
+    assert!(lost <= heard + 1e-3, "{lost} vs {heard}");
+    assert!(lost > heard - 0.3, "{lost} vs {heard}");
+}
+
+/// #897 (review-750 1): a whole shot whose every report was lost (the core
+/// heard Idle throughout), 5 s at rest, then the next espresso: none of the
+/// first shot's water reaches the second's estimate.
+#[test]
+fn a_lost_shot_s_water_never_reaches_the_next_one() {
+    let mut core = CremaCore::new();
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    samples(&mut core, 100, 1_000, false);
+    samples(&mut core, 1_000, 21_000, true);
+    samples(&mut core, 21_000, 26_000, false);
+    core.on_notification(Source::De1State, &[4, 1], 26_000);
+    samples(&mut core, 26_000, 27_000, false);
+    assert!(core.flow_weight.is_some(), "the next shot is estimated");
+    assert_eq!(poured(&core), 0.0, "nothing carried from the lost shot");
+    core.on_notification(Source::De1State, &[4, 4], 27_000);
+    samples(&mut core, 27_000, 29_000, true);
+    // Its own 2 s, as the integrator times them (about 5 ml): nowhere near
+    // the lost shot's 50.
+    assert!(poured(&core) < 5.5, "only its own 2 s: {}", poured(&core));
+}
+
+/// #897 (review-750 2): a run that another mode's session takes is dropped,
+/// not kept for an espresso that opens after it.
+#[test]
+fn a_run_another_session_took_is_dropped() {
+    let mut core = CremaCore::new();
+    core.set_test_profile_yield(Some(36.0));
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    samples(&mut core, 100, 1_000, false);
+    samples(&mut core, 1_000, 3_000, true);
+    core.on_notification(Source::De1State, &[6, 5], 3_000);
+    samples(&mut core, 3_000, 4_000, true);
+    core.on_notification(Source::De1State, &[4, 5], 4_000);
+    samples(&mut core, 4_000, 4_200, true);
+    assert!(
+        poured(&core) <= 0.5 + 1e-3,
+        "its own two samples: {}",
+        poured(&core)
+    );
+}
+
+/// #897 (review-750 4): an app attached mid-pour heard no still sample, so
+/// nothing armed a run: only the water after the session opens counts.
+#[test]
+fn an_attach_mid_pour_gets_no_hidden_water() {
+    let mut core = CremaCore::new();
+    core.set_test_profile_yield(Some(36.0));
+    samples(&mut core, 0, 2_000, true);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    samples(&mut core, 2_000, 3_000, true);
+    assert!(
+        poured(&core) <= 2.5 + 1e-3,
+        "1 s at 2.5 ml/s: {}",
+        poured(&core)
+    );
+}

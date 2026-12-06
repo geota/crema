@@ -174,8 +174,8 @@ enum class Setting(
     /** What the scale's own buttons do (#672). Only the hub's core dispatches
      *  presses; a remote keeps its own map for when it stands alone. */
     SCALE_BUTTONS(C, LOC, AP, "scaleButtons", NONE, null, false, listOf(
-        "$VM.setScaleButtonAction(String, Int, Boolean, ButtonContext, ButtonAction?)",
-        "$VM.resetScaleButtons(String)",
+        "$VM.setScaleButtonAction(String, Int, Boolean, ButtonContext, ButtonAction?, ScaleRole)",
+        "$VM.resetScaleButtons(String, ScaleRole)",
     )),
     SHOW_BUTTON_FEEDBACK(C, LOC, AP, "showButtonFeedback", NONE, null, false, listOf("$VM.setShowButtonFeedback(Boolean)")),
     /** "Smooth pressure curve" (X8, #630): how this device draws its chart. */

@@ -48,6 +48,12 @@ internal class RemoteFixture(private val store: ViewModelStore) {
      *  it before replying, as a real hub does (§7.3). */
     var echoEdits = false
 
+    /** With [echoEdits], the hub's other order (#915): before replying it
+     *  pushes a snapshot read before the edit applied (the old cup, as a time
+     *  to ready push or a hub's earlier read would carry), and keeps the one
+     *  carrying the edit for [pushApplied], after the reply. */
+    var staleBeforeReply = false
+
     /** The hub holds its replies (an edit stays pending on the remote). */
     @Volatile var holdReplies = false
 
@@ -187,6 +193,11 @@ internal class RemoteFixture(private val store: ViewModelStore) {
     @Synchronized
     private fun echo(method: String, args: String) {
         echoed += method to args
+        if (staleBeforeReply) {
+            current = current.copy(rev = revs.incrementAndGet())
+            hubConfig = coreJson.encodeToString(ConfigSnapshot.serializer(), current)
+            hub.pushConfig(hubConfig)
+        }
         current = when (method) {
             "setStopOnWeight" -> current.copy(stopOnWeight = args.toBoolean())
             "setAutoTare" -> current.copy(autoTare = args.toBoolean())
@@ -204,6 +215,14 @@ internal class RemoteFixture(private val store: ViewModelStore) {
             )
             else -> current
         }.let { it.copy(rev = revs.incrementAndGet()) }
+        if (staleBeforeReply) return
+        hubConfig = coreJson.encodeToString(ConfigSnapshot.serializer(), current)
+        hub.pushConfig(hubConfig)
+    }
+
+    /** Push the snapshot carrying the applied edits ([staleBeforeReply]). */
+    @Synchronized
+    fun pushApplied() {
         hubConfig = coreJson.encodeToString(ConfigSnapshot.serializer(), current)
         hub.pushConfig(hubConfig)
     }

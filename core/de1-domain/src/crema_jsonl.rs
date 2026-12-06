@@ -358,6 +358,10 @@ pub struct BackupHeader {
     /// so a Replace keeps the device's grinders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grinder_count: Option<usize>,
+    /// Container records (#668), tombstones included. Written only when the
+    /// shell's envelope carries a `containers` list, as `grinderCount`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_count: Option<usize>,
     pub shot_count: usize,
     /// User brew recipes in the bundle (built-ins are never written).
     /// Absent in bundles made before recipes were backed up.
@@ -449,6 +453,8 @@ pub struct BackupImportPlan {
     pub roasters: Vec<Roaster>,
     /// Grinder records (#488), merged by id like roasters.
     pub grinders: Vec<Grinder>,
+    /// Container records (#668), tombstones included.
+    pub containers: Vec<crate::container::Container>,
     /// Shot history — the full [`StoredShot`] wire shape (including the `bean`
     /// snapshot), parsed straight off the `shot` lines so a restore is verbatim.
     pub shots: Vec<StoredShot>,
@@ -510,6 +516,8 @@ pub fn export_backup_jsonl_from_json(
         #[serde(default)]
         grinders: Option<Vec<serde_json::Value>>,
         #[serde(default)]
+        containers: Option<Vec<serde_json::Value>>,
+        #[serde(default)]
         shots: Vec<serde_json::Value>,
         #[serde(default)]
         recipes: Vec<serde_json::Value>,
@@ -544,6 +552,7 @@ pub fn export_backup_jsonl_from_json(
             )
         })
         .transpose()?;
+    let containers = read_containers(inp.containers, &mut omitted)?;
     let shots: Vec<ShotRow> = read_rows(inp.shots, "shot", &mut omitted, read_shot_row)?;
     let recipes: Vec<BrewRecipe> = read_rows(inp.recipes, "recipe", &mut omitted, read_row)?;
     let custom_methods: Vec<CustomBrewMethod> =
@@ -561,6 +570,7 @@ pub fn export_backup_jsonl_from_json(
         bean_count: beans.len(),
         roaster_count: roasters.len(),
         grinder_count: grinders.as_ref().map(Vec::len),
+        container_count: containers.as_ref().map(Vec::len),
         shot_count: shots.len(),
         recipe_count: recipes.len(),
         custom_method_count: custom_methods.len(),
@@ -595,6 +605,9 @@ pub fn export_backup_jsonl_from_json(
     for g in grinders.iter().flatten() {
         push_tagged_line(&mut out, "grinder", g);
     }
+    for c in containers.iter().flatten() {
+        push_tagged_line(&mut out, "container", c);
+    }
     for b in &beans {
         push_tagged_line(&mut out, "bean", b);
     }
@@ -628,6 +641,25 @@ pub fn export_backup_jsonl_from_json(
     })
 }
 
+/// The envelope's container rows (#668), each read by the core's rule
+/// ([`crate::container::coerce_container`]); one that can't be a container is
+/// left out and counted in `omitted`. `None` (the shell has no container
+/// store) writes no count and no lines.
+fn read_containers(
+    rows: Option<Vec<serde_json::Value>>,
+    omitted: &mut Vec<OmittedBackupRow>,
+) -> Result<Option<Vec<crate::container::Container>>, String> {
+    rows.map(|rows| {
+        read_rows(
+            rows,
+            "container",
+            omitted,
+            crate::container::coerce_container,
+        )
+    })
+    .transpose()
+}
+
 // ── Line by line (#310 §7) ──────────────────────────────────────────────────
 //
 // The same bytes as [`export_backup_jsonl_from_json`], built a piece at a
@@ -652,6 +684,8 @@ struct EnvelopeRows {
     roasters: Vec<serde_json::Value>,
     #[serde(default)]
     grinders: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    containers: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     recipes: Vec<serde_json::Value>,
     #[serde(default, rename = "customMethods")]
@@ -763,6 +797,7 @@ pub fn backup_prelude_jsonl(
             )
         })
         .transpose()?;
+    let containers = read_containers(inp.containers.take(), &mut omitted)?;
     let tail = read_tail(&mut inp, &mut omitted)?;
     let header = BackupHeader {
         kind: "crema-backup/v1".to_owned(),
@@ -773,6 +808,7 @@ pub fn backup_prelude_jsonl(
         bean_count: beans.len(),
         roaster_count: roasters.len(),
         grinder_count: grinders.as_ref().map(Vec::len),
+        container_count: containers.as_ref().map(Vec::len),
         shot_count,
         recipe_count: tail.recipes.len(),
         custom_method_count: tail.custom_methods.len(),
@@ -797,6 +833,9 @@ pub fn backup_prelude_jsonl(
     }
     for g in grinders.iter().flatten() {
         push_tagged_line(&mut out, "grinder", g);
+    }
+    for c in containers.iter().flatten() {
+        push_tagged_line(&mut out, "container", c);
     }
     for b in &beans {
         push_tagged_line(&mut out, "bean", b);
@@ -959,6 +998,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
     let mut shots = Vec::new();
     let mut recipes = Vec::new();
     let mut custom_methods = Vec::new();
+    let mut containers = Vec::new();
     let mut has_header = false;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -1014,6 +1054,11 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
                     recipes.push(r);
                 }
             }
+            "container" => {
+                if let Some(c) = crate::container::coerce_container(&value) {
+                    containers.push(c);
+                }
+            }
             "brewMethod" => {
                 // Typed; the `kind` key is ignored as unknown. Only the
                 // `custom:` namespace is accepted — a hand-edited line can't
@@ -1059,6 +1104,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
         beans: library.beans,
         roasters: library.roasters,
         grinders: library.grinders,
+        containers,
         shots,
         recipes,
         recipe_meta,

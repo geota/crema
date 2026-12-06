@@ -785,6 +785,9 @@ impl CremaCore {
         };
         self.dose_scale.watch.reading(now);
         self.dose_scale.last_reading_g = Some(reading.weight_g);
+        if reading.battery_percent.is_some() {
+            self.dose_scale.battery_percent = reading.battery_percent;
+        }
         self.dose_follow.quiet = false;
         self.on_dose_reading(reading.weight_g, now, out);
     }
@@ -812,6 +815,7 @@ impl CremaCore {
             out.events.push(Event::DoseScaleReading {
                 weight: g,
                 steady: steady.is_some(),
+                battery: self.dose_scale.battery_percent,
             });
         }
         match steady {

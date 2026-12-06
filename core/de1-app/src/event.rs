@@ -560,6 +560,9 @@ pub enum Event {
         weight: f32,
         /// Steady for a second (`dose_follow::DOSE_STEADY_MS`).
         steady: bool,
+        /// The dose scale's last reported battery charge, percent, when it
+        /// reports one; `None` otherwise (the Devices card's level).
+        battery: Option<u8>,
     },
     /// The dose scale captured a dose for this cup (#664): it is already
     /// the cup's dose reading in the core, so the shell redraws from

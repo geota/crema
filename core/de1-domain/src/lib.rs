@@ -87,6 +87,7 @@ mod coerce;
 pub mod cold_maintenance;
 pub mod confirm;
 pub mod connect_sweep;
+pub mod container;
 pub mod crema_jsonl;
 pub mod crema_profile;
 pub mod cup_end;
@@ -337,6 +338,13 @@ pub use confirm::{
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,
 };
+pub use container::{
+    Container, ContainerDraft, ContainerEdit, ContainerMatch, ContainerShape, Contents, DeviceRole,
+    Target, TargetMode, UsualScale, add_container, add_container_json, close_containers,
+    close_containers_json, coerce_container, container_tolerance_g, delete_container,
+    delete_container_json, edit_container, edit_container_json, match_container,
+    match_container_json,
+};
 pub use crema_jsonl::{
     BackupExport, BackupHeader, BackupImportPlan, BackupPrelude, BackupShotLine, CremaExportHeader,
     OmittedBackupRow, backup_prelude_jsonl, backup_shot_line, backup_tail_jsonl,
@@ -442,7 +450,7 @@ pub use hot_water::{
     initial_hot_water_dose, initial_hot_water_dose_json, resolve_hot_water, resolve_hot_water_json,
     sanitize_hot_water_dose,
 };
-pub use ids::{new_custom_method_id, new_profile_id, new_recipe_id, new_shot_id};
+pub use ids::{new_container_id, new_custom_method_id, new_profile_id, new_recipe_id, new_shot_id};
 pub use library_edit::{
     RemainingEdit, edited_remaining, edited_remaining_json, merge_bean_edit, merge_bean_edit_json,
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,

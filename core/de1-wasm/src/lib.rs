@@ -2790,6 +2790,56 @@ pub fn webhook_url_verdict_json(input_json: &str) -> Result<String, String> {
     de1_domain::webhook_url_verdict_json(input_json)
 }
 
+/// Which containers a reading matches (#668). See `de1_domain::match_container`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = matchContainerJson)]
+pub fn match_container_json(input_json: &str) -> Result<String, String> {
+    de1_domain::match_container_json(input_json)
+}
+
+/// The live containers too close to tell apart from one (#668). See
+/// `de1_domain::close_containers`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = closeContainersJson)]
+pub fn close_containers_json(input_json: &str) -> Result<String, String> {
+    de1_domain::close_containers_json(input_json)
+}
+
+/// A new container from the sheet, or why not (#668). See `de1_domain::add_container`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = addContainerJson)]
+pub fn add_container_json(draft_json: &str, now_ms: f64) -> Result<String, String> {
+    de1_domain::add_container_json(draft_json, f64_to_ms(now_ms))
+}
+
+/// A container edited from the sheet, or why not (#668). See `de1_domain::edit_container`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = editContainerJson)]
+pub fn edit_container_json(
+    container_json: &str,
+    draft_json: &str,
+    now_ms: f64,
+) -> Result<String, String> {
+    de1_domain::edit_container_json(container_json, draft_json, f64_to_ms(now_ms))
+}
+
+/// A container's tombstone (#668). See `de1_domain::delete_container`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = deleteContainerJson)]
+pub fn delete_container_json(container_json: &str, now_ms: f64) -> Result<String, String> {
+    de1_domain::delete_container_json(container_json, f64_to_ms(now_ms))
+}
+
 /// Where an event's webhook goes, or null (#661). See `de1_domain::webhook_target`.
 ///
 /// # Errors
