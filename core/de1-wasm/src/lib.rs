@@ -696,6 +696,25 @@ pub fn duplicate_recipe_json(
     de1_domain::duplicate_recipe_json(recipe_json, new_id, f64_to_ms(now_ms))
 }
 
+/// The one bridge to the core's pure recipe functions (`recipes-unified.md`
+/// §12): call `fn_name` with a JSON input, get its JSON output. See
+/// `de1_domain::recipe_call`.
+///
+/// # Errors
+/// Throws on an unknown `fn_name` or malformed input.
+#[wasm_bindgen(js_name = recipeCall)]
+pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
+    de1_domain::recipe_call(fn_name, input_json)
+}
+
+/// The functions [`recipe_call`] answers. The conformance runner sends a
+/// vector file through `recipeCall` when its `fn` is listed here.
+#[wasm_bindgen(js_name = recipeCallFns)]
+#[must_use]
+pub fn recipe_call_fns() -> Vec<String> {
+    de1_domain::recipe_call_fns()
+}
+
 /// Clean a stored recipe library on load (`RecipeLibrary` JSON in,
 /// `RecipeLibraryMigration` JSON out): drops untouched legacy "classic"
 /// starters and stored built-ins, repointing defaults at the built-in.

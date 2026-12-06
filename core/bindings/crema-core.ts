@@ -8191,6 +8191,19 @@ export interface RpmEditGrind {
 	clearBeanGrind: boolean;
 }
 
+/**
+ * A history row's link to the run it was part of (§4.1), stamped by the
+ * core and never rewritten.
+ */
+export interface RunRef {
+	/** `run:<uuid-v7>`. */
+	runId: string;
+	stepId: string;
+	/** 1-based position of the step in the run. */
+	stepNo: number;
+	stepCount: number;
+}
+
 /** Where a save came from. */
 export enum SaveOrigin {
 	/** The profile editor opened from Brew (its Edit). */
@@ -9501,6 +9514,77 @@ export interface SteamHotWaterTargets {
 }
 
 /**
+ * Every step kind this build runs, as the `kind` string a step is written
+ * with. The key of [`step_kind_info`].
+ */
+export enum StepKindName {
+	Shot = "shot",
+	Steam = "steam",
+	Water = "water",
+	Bloom = "bloom",
+	Pour = "pour",
+	Add = "add",
+	Wait = "wait",
+	Steep = "steep",
+	Stir = "stir",
+	Press = "press",
+	Drawdown = "drawdown",
+	Instruction = "instruction",
+}
+
+/**
+ * The group a step kind belongs to (§2.4): what the editor's Add a step
+ * lists it under, and how an Unknown step of that group runs (§2.6).
+ */
+export enum StepGroup {
+	/** Runs on the DE1. */
+	Machine = "machine",
+	/** Runs on another device. Empty in v1 (§9). */
+	Device = "device",
+	/** Followed by a person. */
+	Hand = "hand",
+}
+
+/**
+ * One row of the step-kind table (§2.4, Ext E1): what any reader needs to
+ * list, draw and default a kind. The Rust enum stays closed, so adding a
+ * kind makes the compiler find every `match`.
+ */
+export interface StepKindInfo {
+	kind: StepKindName;
+	group: StepGroup;
+	/**
+	 * The devices it needs; the editor's "The machine" group is the kinds
+	 * that need the De1.
+	 */
+	needs: DeviceRole[];
+	/**
+	 * The label when the step has none. The Shot step's label follows the
+	 * profile's drink type in the views ("Shot" or "DE1 brew", §1.1).
+	 */
+	defaultLabel: string;
+	/** The glyph id (designs/recipes `K.STEP`). */
+	glyph: string;
+	/** Whether adding it adds the hand brew when the recipe has none (§2.8). */
+	suggestsHandBrew: boolean;
+	/** The target mode a new target of this kind starts in. */
+	defaultTargetMode?: TargetMode;
+}
+
+/** What a load did, for the "Your 3 guided brews are recipes now" notice. */
+export interface StoreLoadNotes {
+	/** Old-shape recipes migrated by this load. */
+	migrated: number;
+	/** Rows in the library kept opaque. */
+	opaque: number;
+	/**
+	 * Old ids dropped by the legacy cleanup (untouched starters, stored
+	 * built-in copies).
+	 */
+	droppedIds: string[];
+}
+
+/**
  * What the stored settings hold, every field optional: the input to the
  * migration ([`initial_hot_water_dose`]).
  */
@@ -10569,6 +10653,22 @@ export enum MaintenancePhase {
 	 * the event's [`MaintenanceFailure`].
 	 */
 	Failed = "Failed",
+}
+
+/**
+ * What a hand step is, for its default label, glyph and target mode.
+ * `other` from today's `BrewStepKind` reads as `instruction` (§2.12).
+ */
+export enum ManualKind {
+	Bloom = "bloom",
+	Pour = "pour",
+	Add = "add",
+	Wait = "wait",
+	Steep = "steep",
+	Stir = "stir",
+	Press = "press",
+	Drawdown = "drawdown",
+	Instruction = "instruction",
 }
 
 /**

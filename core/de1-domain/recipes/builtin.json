@@ -1,720 +1,1533 @@
 [
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:hoffmann-1-cup-v60",
     "name": "1 Cup V60",
-    "method": "pourover",
-    "doseG": 15.0,
-    "waterG": 250.0,
-    "tempC": 100.0,
     "steps": [
       {
-        "kind": "bloom",
+        "id": "s_47vw80gf",
+        "group": "hand",
         "label": "Swirl gently at 0:10",
-        "targetWaterG": 50.0,
+        "prep": null,
+        "requires": [],
+        "kind": "bloom",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 50.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 45,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "pour",
+        "id": "s_kgb1lhvb",
+        "group": "hand",
         "label": null,
-        "targetWaterG": 100.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 100.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 15,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
+        "id": "s_w0khjka0",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
         "kind": "wait",
-        "label": null,
-        "targetWaterG": null,
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 10,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
+        "id": "s_up55n2jx",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": null,
-        "targetWaterG": 150.0,
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 150.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 10,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
+        "id": "s_u2it61ub",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
         "kind": "wait",
-        "label": null,
-        "targetWaterG": null,
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 10,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
+        "id": "s_c5rdj0qy",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": null,
-        "targetWaterG": 200.0,
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 200.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 10,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
+        "id": "s_2hea1cak",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
         "kind": "wait",
-        "label": null,
-        "targetWaterG": null,
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 10,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
+        "id": "s_pkogignk",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": null,
-        "targetWaterG": 250.0,
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 250.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 10,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_ggqi2ptm",
+        "group": "hand",
         "label": "Gentle swirl",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 5,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
+        "id": "s_wfldyrqg",
+        "group": "hand",
         "label": "Finishes around 3:00",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 55,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "pourover",
+      "doseG": 15.0,
+      "water": {
+        "mode": "grams",
+        "value": 250.0
+      },
+      "tempC": 100.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "James Hoffmann — A Better 1 Cup V60 Technique (2022)",
+    "sourceUrl": "https://www.youtube.com/watch?v=1oB1oDrDkHM",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "James Hoffmann — A Better 1 Cup V60 Technique (2022)",
-    "sourceUrl": "https://www.youtube.com/watch?v=1oB1oDrDkHM"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:hoffmann-ultimate-v60",
     "name": "Ultimate V60",
-    "method": "pourover",
-    "doseG": 30.0,
-    "waterG": 500.0,
-    "tempC": 100.0,
     "steps": [
       {
-        "kind": "bloom",
+        "id": "s_t532uuxq",
+        "group": "hand",
         "label": "2× dose — swirl until evenly mixed",
-        "targetWaterG": 60.0,
+        "prep": null,
+        "requires": [],
+        "kind": "bloom",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 60.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 45,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "pour",
+        "id": "s_jcwkrx8a",
+        "group": "hand",
         "label": null,
-        "targetWaterG": 300.0,
-        "durationS": 30,
-        "advance": "auto"
-      },
-      {
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": null,
-        "targetWaterG": 500.0,
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 300.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 30,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_rsv0bf98",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 500.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
+        "durationS": 30,
+        "advance": "auto",
+        "vesselId": null
+      },
+      {
+        "id": "s_didkmyoh",
+        "group": "hand",
         "label": "Stir once clockwise, once anticlockwise",
-        "targetWaterG": null,
-        "durationS": 5,
-        "advance": "manual"
-      },
-      {
-        "kind": "wait",
-        "label": "Let it drain a little",
-        "targetWaterG": null,
-        "durationS": 10,
-        "advance": "auto"
-      },
-      {
+        "prep": null,
+        "requires": [],
         "kind": "stir",
-        "label": "Gentle swirl to flatten the bed",
-        "targetWaterG": null,
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 5,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
+        "id": "s_oicnkxlm",
+        "group": "hand",
+        "label": "Let it drain a little",
+        "prep": null,
+        "requires": [],
+        "kind": "wait",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 10,
+        "advance": "auto",
+        "vesselId": null
+      },
+      {
+        "id": "s_q39npe0z",
+        "group": "hand",
+        "label": "Gentle swirl to flatten the bed",
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 5,
+        "advance": "manual",
+        "vesselId": null
+      },
+      {
+        "id": "s_poiwaqz2",
+        "group": "hand",
         "label": "Target finish around 3:30",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 85,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "pourover",
+      "doseG": 30.0,
+      "water": {
+        "mode": "grams",
+        "value": 500.0
+      },
+      "tempC": 100.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "James Hoffmann — The Ultimate V60 Technique (2019)",
+    "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "James Hoffmann — The Ultimate V60 Technique (2019)",
-    "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:kasuya-4-6",
     "name": "4:6 Method",
-    "method": "pourover",
-    "doseG": 20.0,
-    "waterG": 300.0,
-    "tempC": 92.0,
     "steps": [
       {
-        "kind": "pour",
+        "id": "s_4sy9l68r",
+        "group": "hand",
         "label": "First 40% sets sweetness — smaller first pour is sweeter",
-        "targetWaterG": 50.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 50.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 45,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "pour",
+        "id": "s_9mjwu2bo",
+        "group": "hand",
         "label": null,
-        "targetWaterG": 120.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 120.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 45,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "pour",
+        "id": "s_w9jxqdif",
+        "group": "hand",
         "label": "Last 60% sets strength",
-        "targetWaterG": 180.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 180.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 40,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "pour",
+        "id": "s_p2sj7enx",
+        "group": "hand",
         "label": null,
-        "targetWaterG": 240.0,
-        "durationS": 30,
-        "advance": "auto"
-      },
-      {
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": null,
-        "targetWaterG": 300.0,
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 240.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 30,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
+        "id": "s_hbfy9mg9",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 300.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
+        "durationS": 30,
+        "advance": "auto",
+        "vesselId": null
+      },
+      {
+        "id": "s_9l2j2y08",
+        "group": "hand",
         "label": "Remove the dripper at 3:30",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 20,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "pourover",
+      "doseG": 20.0,
+      "water": {
+        "mode": "grams",
+        "value": 300.0
+      },
+      "tempC": 92.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "Tetsu Kasuya — 4:6 Method (2016 World Brewers Cup Champion)",
+    "sourceUrl": "https://hario.co.uk/blogs/hario-ambassadors/hario-v60-recipe-interview-with-hario-ambassador-tetsu-kasuya",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "Tetsu Kasuya — 4:6 Method (2016 World Brewers Cup Champion)",
-    "sourceUrl": "https://hario.co.uk/blogs/hario-ambassadors/hario-v60-recipe-interview-with-hario-ambassador-tetsu-kasuya"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:hoffmann-ultimate-aeropress",
     "name": "Ultimate AeroPress",
-    "method": "aeropress",
-    "doseG": 11.0,
-    "waterG": 200.0,
-    "tempC": 100.0,
     "steps": [
       {
-        "kind": "pour",
+        "id": "s_8yelbe7t",
+        "group": "hand",
         "label": "Wet all the coffee",
-        "targetWaterG": 200.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 200.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 10,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "steep",
+        "id": "s_q74btr3d",
+        "group": "hand",
         "label": "Insert the plunger about 1 cm to stop drips",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "steep",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 120,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_0w8qmgvw",
+        "group": "hand",
         "label": "Gently swirl the brewer",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 5,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       },
       {
-        "kind": "wait",
+        "id": "s_zzh013lz",
+        "group": "hand",
         "label": null,
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "wait",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 30,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "press",
+        "id": "s_kfb6g4g4",
+        "group": "hand",
         "label": "Press gently all the way",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "press",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "aeropress",
+      "doseG": 11.0,
+      "water": {
+        "mode": "grams",
+        "value": 200.0
+      },
+      "tempC": 100.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "James Hoffmann — The Ultimate AeroPress Technique (2021)",
+    "sourceUrl": "https://www.youtube.com/watch?v=j6VlT_jUVPc",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "James Hoffmann — The Ultimate AeroPress Technique (2021)",
-    "sourceUrl": "https://www.youtube.com/watch?v=j6VlT_jUVPc"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:aeropress-official",
     "name": "Official AeroPress",
-    "method": "aeropress",
-    "doseG": 17.0,
-    "waterG": 220.0,
-    "tempC": 85.0,
     "steps": [
       {
-        "kind": "pour",
+        "id": "s_vkoz7tzk",
+        "group": "hand",
         "label": "Fill to the (4) mark",
-        "targetWaterG": 220.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 220.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": null,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_bl354xm8",
+        "group": "hand",
         "label": null,
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 3,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "wait",
+        "id": "s_a2qb0pw6",
+        "group": "hand",
         "label": "Insert plunger ½ in, pull up slightly for a vacuum",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "wait",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 60,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "press",
+        "id": "s_4768f6u1",
+        "group": "hand",
         "label": "Gentle pressure until the hiss",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "press",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "aeropress",
+      "doseG": 17.0,
+      "water": {
+        "mode": "grams",
+        "value": 220.0
+      },
+      "tempC": 85.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "AeroPress Inc. — official brewing instructions",
+    "sourceUrl": "https://aeropress.com/pages/how-to-use",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "AeroPress Inc. — official brewing instructions",
-    "sourceUrl": "https://aeropress.com/pages/how-to-use"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:merikanto-wac-2021",
     "name": "2021 World AeroPress Champion",
-    "method": "aeropress",
-    "doseG": 18.0,
-    "waterG": 200.0,
-    "tempC": 80.0,
     "steps": [
       {
-        "kind": "pour",
+        "id": "s_2112v3hv",
+        "group": "hand",
         "label": null,
-        "targetWaterG": 50.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 50.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 10,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_3l8odswo",
+        "group": "hand",
         "label": "3 gentle stirs",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 5,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
+        "id": "s_lu823gga",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": null,
-        "targetWaterG": 200.0,
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 200.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 15,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "wait",
+        "id": "s_hhfbjsoa",
+        "group": "hand",
         "label": null,
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "wait",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 20,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_50pe6prw",
+        "group": "hand",
         "label": "Gentle stir",
-        "targetWaterG": null,
-        "durationS": 5,
-        "advance": "auto"
-      },
-      {
-        "kind": "steep",
-        "label": "Attach the cap",
-        "targetWaterG": null,
-        "durationS": 40,
-        "advance": "auto"
-      },
-      {
+        "prep": null,
+        "requires": [],
         "kind": "stir",
-        "label": "Flip onto the cup",
-        "targetWaterG": null,
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 5,
-        "advance": "manual"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "press",
+        "id": "s_oiyl389l",
+        "group": "hand",
+        "label": "Attach the cap",
+        "prep": null,
+        "requires": [],
+        "kind": "steep",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 40,
+        "advance": "auto",
+        "vesselId": null
+      },
+      {
+        "id": "s_z7gwujr3",
+        "group": "hand",
+        "label": "Flip onto the cup",
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 5,
+        "advance": "manual",
+        "vesselId": null
+      },
+      {
+        "id": "s_sw0vgj5i",
+        "group": "hand",
         "label": "Press — done by about 2:00",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "press",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 20,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "aeropress",
+      "doseG": 18.0,
+      "water": {
+        "mode": "grams",
+        "value": 200.0
+      },
+      "tempC": 80.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": "Inverted, two rinsed paper filters",
-    "favourite": false,
+    "credit": "Tuomas Merikanto — 2021 World AeroPress Champion",
+    "sourceUrl": "https://aeropress.com/pages/wac-recipes",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "Tuomas Merikanto — 2021 World AeroPress Champion",
-    "sourceUrl": "https://aeropress.com/pages/wac-recipes"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:hoffmann-ultimate-french-press",
     "name": "Ultimate French Press",
-    "method": "french_press",
-    "doseG": 30.0,
-    "waterG": 500.0,
-    "tempC": 100.0,
     "steps": [
       {
+        "id": "s_nvrxt7i1",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": null,
-        "targetWaterG": 500.0,
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 500.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 15,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "steep",
+        "id": "s_yfnuxk27",
+        "group": "hand",
         "label": null,
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "steep",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 240,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_wgk9rz74",
+        "group": "hand",
         "label": "Break the crust, then skim foam and floating bits",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 20,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       },
       {
-        "kind": "wait",
+        "id": "s_8rl3q6oa",
+        "group": "hand",
         "label": "5–8 minutes — don't touch it",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "wait",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 300,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "press",
+        "id": "s_yprxspx5",
+        "group": "hand",
         "label": "Lower the plunger to the surface only, then pour gently",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "press",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "french_press",
+      "doseG": 30.0,
+      "water": {
+        "mode": "grams",
+        "value": 500.0
+      },
+      "tempC": 100.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "James Hoffmann — The Ultimate French Press Technique (2016)",
+    "sourceUrl": "https://www.youtube.com/watch?v=st571DYYTR8",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "James Hoffmann — The Ultimate French Press Technique (2016)",
-    "sourceUrl": "https://www.youtube.com/watch?v=st571DYYTR8"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:hoffmann-ultimate-clever",
     "name": "Ultimate Clever Dripper",
-    "method": "clever",
-    "doseG": 18.0,
-    "waterG": 300.0,
-    "tempC": 100.0,
     "steps": [
       {
-        "kind": "pour",
+        "id": "s_ac6giure",
+        "group": "hand",
         "label": "Water first — no coffee yet",
-        "targetWaterG": 300.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 300.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": null,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_quweaarj",
+        "group": "hand",
         "label": "Add the coffee, stir gently",
-        "targetWaterG": null,
-        "durationS": 5,
-        "advance": "auto"
-      },
-      {
-        "kind": "steep",
-        "label": "No lid",
-        "targetWaterG": null,
-        "durationS": 120,
-        "advance": "auto"
-      },
-      {
+        "prep": null,
+        "requires": [],
         "kind": "stir",
-        "label": "Break the crust or give a gentle shake",
-        "targetWaterG": null,
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 5,
-        "advance": "manual"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "wait",
+        "id": "s_uwy4dvvj",
+        "group": "hand",
+        "label": "No lid",
+        "prep": null,
+        "requires": [],
+        "kind": "steep",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 120,
+        "advance": "auto",
+        "vesselId": null
+      },
+      {
+        "id": "s_uc36g9j7",
+        "group": "hand",
+        "label": "Break the crust or give a gentle shake",
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 5,
+        "advance": "manual",
+        "vesselId": null
+      },
+      {
+        "id": "s_dxl8h1g5",
+        "group": "hand",
         "label": null,
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "wait",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 30,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
+        "id": "s_qb62qnrl",
+        "group": "hand",
         "label": "Set it on the mug to drain",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 60,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "clever",
+      "doseG": 18.0,
+      "water": {
+        "mode": "grams",
+        "value": 300.0
+      },
+      "tempC": 100.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": "Water-first method, credited by Hoffmann to Workshop Coffee",
-    "favourite": false,
+    "credit": "James Hoffmann — The Ultimate Clever Dripper Technique (2020)",
+    "sourceUrl": "https://www.youtube.com/watch?v=RpOdennxP24",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "James Hoffmann — The Ultimate Clever Dripper Technique (2020)",
-    "sourceUrl": "https://www.youtube.com/watch?v=RpOdennxP24"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:stumptown-chemex",
     "name": "Chemex",
-    "method": "chemex",
-    "doseG": 42.0,
-    "waterG": 700.0,
-    "tempC": 96.0,
     "steps": [
       {
-        "kind": "bloom",
+        "id": "s_e0y9ahri",
+        "group": "hand",
         "label": null,
-        "targetWaterG": 150.0,
+        "prep": null,
+        "requires": [],
+        "kind": "bloom",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 150.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 45,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "pour",
+        "id": "s_n2qagof1",
+        "group": "hand",
         "label": "Wiggle, then a gentle spiral",
-        "targetWaterG": 450.0,
-        "durationS": 60,
-        "advance": "auto"
-      },
-      {
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": "Until the slurry is near the top",
-        "targetWaterG": 700.0,
-        "durationS": null,
-        "advance": "manual"
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 450.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
+        "durationS": 60,
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
+        "id": "s_tvfhot3e",
+        "group": "hand",
+        "label": "Until the slurry is near the top",
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 700.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
+        "durationS": null,
+        "advance": "manual",
+        "vesselId": null
+      },
+      {
+        "id": "s_8vfhd6p3",
+        "group": "hand",
         "label": "Finish around 4:00",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 135,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "chemex",
+      "doseG": 42.0,
+      "water": {
+        "mode": "grams",
+        "value": 700.0
+      },
+      "tempC": 96.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "Stumptown Coffee Roasters — Chemex Brew Guide",
+    "sourceUrl": "https://www.stumptowncoffee.com/pages/brew-guide-chemex",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "Stumptown Coffee Roasters — Chemex Brew Guide",
-    "sourceUrl": "https://www.stumptowncoffee.com/pages/brew-guide-chemex"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:stumptown-kalita-wave",
     "name": "Kalita Wave",
-    "method": "kalita_wave",
-    "doseG": 21.0,
-    "waterG": 345.0,
-    "tempC": 96.0,
     "steps": [
       {
-        "kind": "bloom",
+        "id": "s_xwz2i714",
+        "group": "hand",
         "label": "Gentle stir",
-        "targetWaterG": 60.0,
+        "prep": null,
+        "requires": [],
+        "kind": "bloom",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 60.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 45,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "pour",
+        "id": "s_m7d8crit",
+        "group": "hand",
         "label": "Slow spiral",
-        "targetWaterG": 200.0,
-        "durationS": 15,
-        "advance": "auto"
-      },
-      {
+        "prep": null,
+        "requires": [],
         "kind": "pour",
-        "label": "Pulses of 25–50 g on the dark spots",
-        "targetWaterG": 345.0,
-        "durationS": 60,
-        "advance": "auto"
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 200.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
+        "durationS": 15,
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
-        "label": "Finish 2:45–3:00",
-        "targetWaterG": null,
+        "id": "s_my3m1na5",
+        "group": "hand",
+        "label": "Pulses of 25–50 g on the dark spots",
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 345.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": 60,
-        "advance": "manual"
+        "advance": "auto",
+        "vesselId": null
+      },
+      {
+        "id": "s_ecxpv8fj",
+        "group": "hand",
+        "label": "Finish 2:45–3:00",
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 60,
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "kalita_wave",
+      "doseG": 21.0,
+      "water": {
+        "mode": "grams",
+        "value": 345.0
+      },
+      "tempC": 96.0
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "Stumptown Coffee Roasters — Kalita Wave Brew Guide",
+    "sourceUrl": "https://www.stumptowncoffee.com/pages/brew-guide-kalita-wave",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "Stumptown Coffee Roasters — Kalita Wave Brew Guide",
-    "sourceUrl": "https://www.stumptowncoffee.com/pages/brew-guide-kalita-wave"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:hoffmann-cold-brew",
     "name": "Cold Brew",
-    "method": "cold_brew",
-    "doseG": 75.0,
-    "waterG": 1000.0,
-    "tempC": null,
     "steps": [
       {
-        "kind": "pour",
+        "id": "s_xoo7evkf",
+        "group": "hand",
         "label": "Room-temperature water, fine grind",
-        "targetWaterG": 1000.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 1000.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": null,
-        "advance": "auto"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_2an66z9k",
+        "group": "hand",
         "label": "Stir thoroughly",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 30,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       },
       {
-        "kind": "steep",
+        "id": "s_edo1311k",
+        "group": "hand",
         "label": "Lid on, in the fridge for 12 hours",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "steep",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 43200,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
+        "id": "s_nd1ydd3d",
+        "group": "hand",
         "label": "Decant gently off the sediment",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "cold_brew",
+      "doseG": 75.0,
+      "water": {
+        "mode": "grams",
+        "value": 1000.0
+      },
+      "tempC": null
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "James Hoffmann — Everything I Learned About Cold Brew Coffee (2025)",
+    "sourceUrl": "https://www.youtube.com/watch?v=AB0QLjroFss",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "James Hoffmann — Everything I Learned About Cold Brew Coffee (2025)",
-    "sourceUrl": "https://www.youtube.com/watch?v=AB0QLjroFss"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:hoffmann-moka",
     "name": "Moka Pot",
-    "method": "moka",
-    "doseG": 15.0,
-    "waterG": 150.0,
-    "tempC": null,
     "steps": [
       {
-        "kind": "pour",
+        "id": "s_tzh7yz7f",
+        "group": "hand",
         "label": "Boiling water in the base, just below the valve",
-        "targetWaterG": 150.0,
+        "prep": null,
+        "requires": [],
+        "kind": "pour",
+        "body": null,
+        "target": {
+          "mode": "total",
+          "g": 150.0,
+          "on": "cupScale"
+        },
+        "contents": "water",
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       },
       {
-        "kind": "wait",
+        "id": "s_tg31yphi",
+        "group": "hand",
         "label": "Full basket, assemble, low-medium heat, lid open",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "wait",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
+        "id": "s_1uo6mruv",
+        "group": "hand",
         "label": "Stop before it sputters; cool the base under the tap",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "moka",
+      "doseG": 15.0,
+      "water": {
+        "mode": "grams",
+        "value": 150.0
+      },
+      "tempC": null
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "Adapted from James Hoffmann — The Ultimate Moka Pot Technique (2022)",
+    "sourceUrl": "https://www.youtube.com/watch?v=BfDLoIvb0w4",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "Adapted from James Hoffmann — The Ultimate Moka Pot Technique (2022)",
-    "sourceUrl": "https://www.youtube.com/watch?v=BfDLoIvb0w4"
+    "lastUsedAt": null,
+    "deletedAt": null
   },
   {
+    "v": 1,
+    "requires": [],
     "id": "builtin:hario-syphon",
     "name": "Syphon",
-    "method": "siphon",
-    "doseG": 17.0,
-    "waterG": 250.0,
-    "tempC": null,
     "steps": [
       {
-        "kind": "wait",
+        "id": "s_pxvj63jh",
+        "group": "hand",
         "label": "Heat until the water rises",
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "wait",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       },
       {
-        "kind": "stir",
+        "id": "s_si2jon2a",
+        "group": "hand",
         "label": "Add the coffee, stir",
-        "targetWaterG": null,
-        "durationS": 5,
-        "advance": "auto"
-      },
-      {
-        "kind": "steep",
-        "label": null,
-        "targetWaterG": null,
-        "durationS": 70,
-        "advance": "auto"
-      },
-      {
+        "prep": null,
+        "requires": [],
         "kind": "stir",
-        "label": "Heat off, 3 stirs",
-        "targetWaterG": null,
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": 5,
-        "advance": "manual"
+        "advance": "auto",
+        "vesselId": null
       },
       {
-        "kind": "drawdown",
+        "id": "s_aos79ug3",
+        "group": "hand",
         "label": null,
-        "targetWaterG": null,
+        "prep": null,
+        "requires": [],
+        "kind": "steep",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 70,
+        "advance": "auto",
+        "vesselId": null
+      },
+      {
+        "id": "s_grvlvaxa",
+        "group": "hand",
+        "label": "Heat off, 3 stirs",
+        "prep": null,
+        "requires": [],
+        "kind": "stir",
+        "body": null,
+        "target": null,
+        "contents": null,
+        "durationS": 5,
+        "advance": "manual",
+        "vesselId": null
+      },
+      {
+        "id": "s_ydomre61",
+        "group": "hand",
+        "label": null,
+        "prep": null,
+        "requires": [],
+        "kind": "drawdown",
+        "body": null,
+        "target": null,
+        "contents": null,
         "durationS": null,
-        "advance": "manual"
+        "advance": "manual",
+        "vesselId": null
       }
     ],
+    "brew": {
+      "method": "siphon",
+      "doseG": 17.0,
+      "water": {
+        "mode": "grams",
+        "value": 250.0
+      },
+      "tempC": null
+    },
+    "usually": {
+      "coffee": null,
+      "grinderId": null
+    },
+    "grinderSettings": [],
+    "icon": null,
+    "pinRank": null,
+    "drinker": null,
     "notes": null,
-    "favourite": false,
+    "credit": "Hario — Syphon Brew Guide",
+    "sourceUrl": "https://www.hario.co.uk/pages/brew-guides-syphon",
+    "provenance": null,
     "createdAt": 0,
     "updatedAt": 0,
-    "deletedAt": null,
-    "credit": "Hario — Syphon Brew Guide",
-    "sourceUrl": "https://www.hario.co.uk/pages/brew-guides-syphon"
+    "lastUsedAt": null,
+    "deletedAt": null
   }
 ]

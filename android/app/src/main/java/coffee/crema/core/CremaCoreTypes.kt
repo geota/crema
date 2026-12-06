@@ -8495,6 +8495,18 @@ data class RpmEditGrind (
 	val clearBeanGrind: Boolean
 )
 
+/// A history row's link to the run it was part of (§4.1), stamped by the
+/// core and never rewritten.
+@Serializable
+data class RunRef (
+	/// `run:<uuid-v7>`.
+	val runId: String,
+	val stepId: String,
+	/// 1-based position of the step in the run.
+	val stepNo: UInt,
+	val stepCount: UInt
+)
+
 /// Where a save came from.
 @Serializable
 enum class SaveOrigin(val string: String) {
@@ -9672,6 +9684,84 @@ data class SteamHotWaterTargets (
 	/// The hot-water dose: time, volume or ratio (see
 	/// [`de1_domain::hot_water`]).
 	val hotWater: HotWaterDose
+)
+
+/// Every step kind this build runs, as the `kind` string a step is written
+/// with. The key of [`step_kind_info`].
+@Serializable
+enum class StepKindName(val string: String) {
+	@SerialName("shot")
+	Shot("shot"),
+	@SerialName("steam")
+	Steam("steam"),
+	@SerialName("water")
+	Water("water"),
+	@SerialName("bloom")
+	Bloom("bloom"),
+	@SerialName("pour")
+	Pour("pour"),
+	@SerialName("add")
+	Add("add"),
+	@SerialName("wait")
+	Wait("wait"),
+	@SerialName("steep")
+	Steep("steep"),
+	@SerialName("stir")
+	Stir("stir"),
+	@SerialName("press")
+	Press("press"),
+	@SerialName("drawdown")
+	Drawdown("drawdown"),
+	@SerialName("instruction")
+	Instruction("instruction"),
+}
+
+/// The group a step kind belongs to (§2.4): what the editor's Add a step
+/// lists it under, and how an Unknown step of that group runs (§2.6).
+@Serializable
+enum class StepGroup(val string: String) {
+	/// Runs on the DE1.
+	@SerialName("machine")
+	Machine("machine"),
+	/// Runs on another device. Empty in v1 (§9).
+	@SerialName("device")
+	Device("device"),
+	/// Followed by a person.
+	@SerialName("hand")
+	Hand("hand"),
+}
+
+/// One row of the step-kind table (§2.4, Ext E1): what any reader needs to
+/// list, draw and default a kind. The Rust enum stays closed, so adding a
+/// kind makes the compiler find every `match`.
+@Serializable
+data class StepKindInfo (
+	val kind: StepKindName,
+	val group: StepGroup,
+	/// The devices it needs; the editor's "The machine" group is the kinds
+	/// that need the De1.
+	val needs: List<DeviceRole>,
+	/// The label when the step has none. The Shot step's label follows the
+	/// profile's drink type in the views ("Shot" or "DE1 brew", §1.1).
+	val defaultLabel: String,
+	/// The glyph id (designs/recipes `K.STEP`).
+	val glyph: String,
+	/// Whether adding it adds the hand brew when the recipe has none (§2.8).
+	val suggestsHandBrew: Boolean,
+	/// The target mode a new target of this kind starts in.
+	val defaultTargetMode: TargetMode? = null
+)
+
+/// What a load did, for the "Your 3 guided brews are recipes now" notice.
+@Serializable
+data class StoreLoadNotes (
+	/// Old-shape recipes migrated by this load.
+	val migrated: UInt,
+	/// Rows in the library kept opaque.
+	val opaque: UInt,
+	/// Old ids dropped by the legacy cleanup (untouched starters, stored
+	/// built-in copies).
+	val droppedIds: List<String>
 )
 
 /// What the stored settings hold, every field optional: the input to the
@@ -11055,6 +11145,30 @@ enum class MaintenancePhase(val string: String) {
 	/// the event's [`MaintenanceFailure`].
 	@SerialName("Failed")
 	Failed("Failed"),
+}
+
+/// What a hand step is, for its default label, glyph and target mode.
+/// `other` from today's `BrewStepKind` reads as `instruction` (§2.12).
+@Serializable
+enum class ManualKind(val string: String) {
+	@SerialName("bloom")
+	Bloom("bloom"),
+	@SerialName("pour")
+	Pour("pour"),
+	@SerialName("add")
+	Add("add"),
+	@SerialName("wait")
+	Wait("wait"),
+	@SerialName("steep")
+	Steep("steep"),
+	@SerialName("stir")
+	Stir("stir"),
+	@SerialName("press")
+	Press("press"),
+	@SerialName("drawdown")
+	Drawdown("drawdown"),
+	@SerialName("instruction")
+	Instruction("instruction"),
 }
 
 /// Known MMR register addresses.

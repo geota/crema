@@ -1,0 +1,583 @@
+{
+  "cases": [
+    {
+      "name": "a run with every part kind round-trips",
+      "run": {
+        "id": "run:0193a1b2-0000-7000-8000-0000000000r1",
+        "recipeId": "recipe:corpus-05",
+        "recipeName": "Every depth",
+        "recipe": {
+          "v": 1,
+          "requires": [],
+          "id": "recipe:corpus-05",
+          "name": "Every depth",
+          "steps": [
+            {
+              "id": "s_shot0001",
+              "group": "machine",
+              "label": null,
+              "prep": null,
+              "requires": [],
+              "kind": "shot",
+              "profile": {
+                "type": "profile",
+                "id": "8e1b7f3a-0000-7000-8000-000000000001",
+                "name": "Adaptive v2",
+                "pinned": true
+              },
+              "doseG": 18.0,
+              "yieldTarget": {
+                "mode": "ratio",
+                "value": 2.0,
+                "round": "up"
+              },
+              "tempOffsetC": null,
+              "preinfS": null,
+              "futureShot": {
+                "a": 1
+              }
+            },
+            {
+              "id": "s_water001",
+              "group": "machine",
+              "label": null,
+              "prep": null,
+              "requires": [],
+              "kind": "water",
+              "amount": {
+                "mode": "grams",
+                "value": 120.0,
+                "meter": "flow"
+              },
+              "tempC": 85.0,
+              "vesselId": null,
+              "nozzle": "spout"
+            },
+            {
+              "id": "s_add00001",
+              "group": "hand",
+              "label": null,
+              "prep": null,
+              "requires": [],
+              "kind": "add",
+              "body": null,
+              "target": {
+                "mode": "add",
+                "g": 100.0,
+                "on": "cupScale",
+                "tolerance": 2.0
+              },
+              "contents": "ice",
+              "durationS": null,
+              "advance": "auto",
+              "vesselId": null,
+              "ice": "cubes"
+            },
+            {
+              "id": "s_steam001",
+              "group": "machine",
+              "label": null,
+              "prep": null,
+              "requires": [],
+              "kind": "steam",
+              "milkG": 130.0,
+              "steamS": null,
+              "steamTempC": null,
+              "milk": "pistachio",
+              "finishC": 60.0,
+              "texture": "silky",
+              "vesselId": null,
+              "probe": "thermo"
+            }
+          ],
+          "brew": {
+            "method": "custom:0193a1b2-0000-7000-8000-0000000000c1",
+            "doseG": 20.0,
+            "water": {
+              "mode": "ratio",
+              "value": 16.0,
+              "bypass": 0.0
+            },
+            "tempC": null,
+            "kettle": "Stagg"
+          },
+          "usually": {
+            "coffee": {
+              "coffeeKey": "onyx|geometry",
+              "name": "Geometry",
+              "roaster": "Onyx",
+              "bag": "250g"
+            },
+            "grinderId": "grinder:1",
+            "dial": "14"
+          },
+          "grinderSettings": [
+            {
+              "grinderModel": "motto",
+              "settings": {
+                "rpm": 80,
+                "feed": 3
+              },
+              "firmware": "2.1"
+            }
+          ],
+          "icon": {
+            "type": "glyph",
+            "name": "latte"
+          },
+          "pinRank": 2,
+          "drinker": "Sam",
+          "notes": "Corpus",
+          "credit": null,
+          "sourceUrl": null,
+          "provenance": {
+            "type": "template",
+            "slug": "flat-white"
+          },
+          "createdAt": 1790000000000,
+          "updatedAt": 1790000000000,
+          "lastUsedAt": 1790000005000,
+          "deletedAt": null,
+          "chain": {
+            "next": "recipe:corpus-01"
+          }
+        },
+        "drinker": "Sam",
+        "startedAt": 1790000010000,
+        "endedAt": 1790000200000,
+        "status": "complete",
+        "endReason": "done",
+        "parts": [
+          {
+            "kind": "shot",
+            "stepId": "s_shot0001",
+            "status": "done",
+            "measured": [],
+            "shotId": "shot:1"
+          },
+          {
+            "kind": "water",
+            "stepId": "s_water001",
+            "status": "done",
+            "measured": [],
+            "askedG": 120.0,
+            "basis": "grams",
+            "measuredG": 118.6,
+            "source": "scale",
+            "tempC": 85.0
+          },
+          {
+            "kind": "manual",
+            "stepId": "s_add00001",
+            "status": "done",
+            "measured": [
+              {
+                "quantity": "g",
+                "asked": 100.0,
+                "value": 98.4,
+                "source": {
+                  "role": "cupScale",
+                  "model": "Lunar"
+                },
+                "basis": "measured",
+                "atMs": 1790000100000
+              }
+            ],
+            "title": "Add",
+            "target": {
+              "mode": "add",
+              "g": 100.0,
+              "on": "cupScale"
+            },
+            "reachedG": 98.4,
+            "tookS": 12.0
+          },
+          {
+            "kind": "steam",
+            "stepId": "s_steam001",
+            "status": "done",
+            "measured": [],
+            "targetG": 130.0,
+            "weighedG": 131.2,
+            "setS": 28.0,
+            "ranS": 27.5,
+            "timeSource": "milkWeight",
+            "milk": "pistachio",
+            "finishC": 60.0,
+            "finishMeasuredC": 61.5,
+            "vesselId": null
+          }
+        ],
+        "measured": [
+          {
+            "quantity": "tds",
+            "asked": null,
+            "value": 1.38,
+            "source": {
+              "role": "refractometer",
+              "model": "DiFluid R2"
+            },
+            "basis": "measured",
+            "atMs": 1790000300000
+          }
+        ],
+        "mirror": false,
+        "updatedAt": 1790000300000
+      },
+      "unknownParts": [],
+      "unknownMeasured": [],
+      "recipe": "doc"
+    },
+    {
+      "name": "an unknown part kind, an unknown status and an unknown measurement are kept whole; extra keys stay",
+      "run": {
+        "id": "run:corpus-2",
+        "recipeId": "recipe:corpus-05",
+        "recipeName": "Every depth",
+        "recipe": {
+          "v": 1,
+          "requires": [],
+          "id": "recipe:corpus-05",
+          "name": "Every depth",
+          "steps": [
+            {
+              "id": "s_shot0001",
+              "group": "machine",
+              "label": null,
+              "prep": null,
+              "requires": [],
+              "kind": "shot",
+              "profile": {
+                "type": "profile",
+                "id": "8e1b7f3a-0000-7000-8000-000000000001",
+                "name": "Adaptive v2",
+                "pinned": true
+              },
+              "doseG": 18.0,
+              "yieldTarget": {
+                "mode": "ratio",
+                "value": 2.0,
+                "round": "up"
+              },
+              "tempOffsetC": null,
+              "preinfS": null,
+              "futureShot": {
+                "a": 1
+              }
+            },
+            {
+              "id": "s_water001",
+              "group": "machine",
+              "label": null,
+              "prep": null,
+              "requires": [],
+              "kind": "water",
+              "amount": {
+                "mode": "grams",
+                "value": 120.0,
+                "meter": "flow"
+              },
+              "tempC": 85.0,
+              "vesselId": null,
+              "nozzle": "spout"
+            },
+            {
+              "id": "s_add00001",
+              "group": "hand",
+              "label": null,
+              "prep": null,
+              "requires": [],
+              "kind": "add",
+              "body": null,
+              "target": {
+                "mode": "add",
+                "g": 100.0,
+                "on": "cupScale",
+                "tolerance": 2.0
+              },
+              "contents": "ice",
+              "durationS": null,
+              "advance": "auto",
+              "vesselId": null,
+              "ice": "cubes"
+            },
+            {
+              "id": "s_steam001",
+              "group": "machine",
+              "label": null,
+              "prep": null,
+              "requires": [],
+              "kind": "steam",
+              "milkG": 130.0,
+              "steamS": null,
+              "steamTempC": null,
+              "milk": "pistachio",
+              "finishC": 60.0,
+              "texture": "silky",
+              "vesselId": null,
+              "probe": "thermo"
+            }
+          ],
+          "brew": {
+            "method": "custom:0193a1b2-0000-7000-8000-0000000000c1",
+            "doseG": 20.0,
+            "water": {
+              "mode": "ratio",
+              "value": 16.0,
+              "bypass": 0.0
+            },
+            "tempC": null,
+            "kettle": "Stagg"
+          },
+          "usually": {
+            "coffee": {
+              "coffeeKey": "onyx|geometry",
+              "name": "Geometry",
+              "roaster": "Onyx",
+              "bag": "250g"
+            },
+            "grinderId": "grinder:1",
+            "dial": "14"
+          },
+          "grinderSettings": [
+            {
+              "grinderModel": "motto",
+              "settings": {
+                "rpm": 80,
+                "feed": 3
+              },
+              "firmware": "2.1"
+            }
+          ],
+          "icon": {
+            "type": "glyph",
+            "name": "latte"
+          },
+          "pinRank": 2,
+          "drinker": "Sam",
+          "notes": "Corpus",
+          "credit": null,
+          "sourceUrl": null,
+          "provenance": {
+            "type": "template",
+            "slug": "flat-white"
+          },
+          "createdAt": 1790000000000,
+          "updatedAt": 1790000000000,
+          "lastUsedAt": 1790000005000,
+          "deletedAt": null,
+          "chain": {
+            "next": "recipe:corpus-01"
+          }
+        },
+        "drinker": "Sam",
+        "startedAt": 1790000010000,
+        "endedAt": 1790000200000,
+        "status": "complete",
+        "endReason": "done",
+        "parts": [
+          {
+            "kind": "shot",
+            "stepId": "s_shot0001",
+            "status": "discarded",
+            "measured": [],
+            "shotId": "shot:1"
+          },
+          {
+            "kind": "water",
+            "stepId": "s_water001",
+            "status": "done",
+            "measured": [],
+            "askedG": 120.0,
+            "basis": "grams",
+            "measuredG": 118.6,
+            "source": "scale",
+            "tempC": 85.0,
+            "flow": {
+              "avg": 4.2
+            }
+          },
+          {
+            "kind": "manual",
+            "stepId": "s_add00001",
+            "status": "done",
+            "measured": [
+              {
+                "quantity": "g",
+                "asked": 100.0,
+                "value": 98.4,
+                "source": {
+                  "role": "cupScale",
+                  "model": "Lunar",
+                  "fw": "1.2"
+                },
+                "basis": "measured",
+                "atMs": 1790000100000
+              }
+            ],
+            "title": "Add",
+            "target": {
+              "mode": "add",
+              "g": 100.0,
+              "on": "cupScale"
+            },
+            "reachedG": 98.4,
+            "tookS": 12.0
+          },
+          {
+            "kind": "steam",
+            "stepId": "s_steam001",
+            "status": "done",
+            "measured": [],
+            "targetG": 130.0,
+            "weighedG": 131.2,
+            "setS": 28.0,
+            "ranS": 27.5,
+            "timeSource": "milkWeight",
+            "milk": "pistachio",
+            "finishC": 60.0,
+            "finishMeasuredC": 61.5,
+            "vesselId": null
+          },
+          {
+            "kind": "grind",
+            "stepId": "s_grind001",
+            "status": "done",
+            "measured": [],
+            "grams": 18.1
+          }
+        ],
+        "measured": [
+          {
+            "quantity": "tds",
+            "asked": null,
+            "value": 1.38,
+            "source": {
+              "role": "refractometer",
+              "model": "DiFluid R2"
+            },
+            "basis": "measured",
+            "atMs": 1790000300000
+          },
+          {
+            "quantity": "colour",
+            "value": 55.0,
+            "source": {
+              "role": "colorimeter"
+            },
+            "basis": "measured",
+            "atMs": 1790000400000
+          }
+        ],
+        "mirror": false,
+        "updatedAt": 1790000300000,
+        "rating": 4
+      },
+      "unknownParts": [
+        0,
+        4
+      ],
+      "unknownMeasured": [
+        1
+      ],
+      "recipe": "doc"
+    },
+    {
+      "name": "a frozen recipe this build can't read stays opaque inside the run; an unknown status reads",
+      "run": {
+        "id": "run:corpus-3",
+        "recipeId": "recipe:corpus-05",
+        "recipeName": "Every depth",
+        "recipe": {
+          "v": 2,
+          "id": "recipe:x",
+          "name": "Next shape"
+        },
+        "drinker": "Sam",
+        "startedAt": 1790000010000,
+        "endedAt": 1790000200000,
+        "status": "abandoned",
+        "endReason": "done",
+        "parts": [
+          {
+            "kind": "shot",
+            "stepId": "s_shot0001",
+            "status": "done",
+            "measured": [],
+            "shotId": "shot:1"
+          },
+          {
+            "kind": "water",
+            "stepId": "s_water001",
+            "status": "done",
+            "measured": [],
+            "askedG": 120.0,
+            "basis": "grams",
+            "measuredG": 118.6,
+            "source": "scale",
+            "tempC": 85.0
+          },
+          {
+            "kind": "manual",
+            "stepId": "s_add00001",
+            "status": "done",
+            "measured": [
+              {
+                "quantity": "g",
+                "asked": 100.0,
+                "value": 98.4,
+                "source": {
+                  "role": "cupScale",
+                  "model": "Lunar"
+                },
+                "basis": "measured",
+                "atMs": 1790000100000
+              }
+            ],
+            "title": "Add",
+            "target": {
+              "mode": "add",
+              "g": 100.0,
+              "on": "cupScale"
+            },
+            "reachedG": 98.4,
+            "tookS": 12.0
+          },
+          {
+            "kind": "steam",
+            "stepId": "s_steam001",
+            "status": "done",
+            "measured": [],
+            "targetG": 130.0,
+            "weighedG": 131.2,
+            "setS": 28.0,
+            "ranS": 27.5,
+            "timeSource": "milkWeight",
+            "milk": "pistachio",
+            "finishC": 60.0,
+            "finishMeasuredC": 61.5,
+            "vesselId": null
+          }
+        ],
+        "measured": [
+          {
+            "quantity": "tds",
+            "asked": null,
+            "value": 1.38,
+            "source": {
+              "role": "refractometer",
+              "model": "DiFluid R2"
+            },
+            "basis": "measured",
+            "atMs": 1790000300000
+          }
+        ],
+        "mirror": false,
+        "updatedAt": 1790000300000
+      },
+      "unknownParts": [],
+      "unknownMeasured": [],
+      "recipe": "opaque"
+    }
+  ]
+}

@@ -1,0 +1,4789 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "pourover",
+              "tempC": 96.0,
+              "water": {
+                "mode": "grams",
+                "value": 255.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": 1790000001000,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b004",
+            "lastUsedAt": null,
+            "name": "Old one",
+            "notes": "Cafec filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_noa5yvsu",
+                "kind": "instruction",
+                "label": "Rinse the paper",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 18.0,
+              "method": "clever",
+              "tempC": 94.0,
+              "water": {
+                "mode": "grams",
+                "value": 300.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b003",
+            "lastUsedAt": null,
+            "name": "Clever recipe",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_zz13mj0u",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 20.0,
+              "method": "pourover",
+              "tempC": 92.0,
+              "water": {
+                "mode": "grams",
+                "value": 300.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from Tetsu Kasuya — 4:6 Method (2016 World Brewers Cup Champion)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b002",
+            "lastUsedAt": null,
+            "name": "4:6 Method (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://hario.co.uk/blogs/hario-ambassadors/hario-v60-recipe-interview-with-hario-ambassador-tetsu-kasuya",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_hl0f9kiz",
+                "kind": "pour",
+                "label": "First 40% sets sweetness — smaller first pour is sweeter",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 50.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_aap11ouz",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 120.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 40,
+                "group": "hand",
+                "id": "s_moo4gsff",
+                "kind": "pour",
+                "label": "Last 60% sets strength",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 180.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_irn1duf6",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 240.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_xt5548w4",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 20,
+                "group": "hand",
+                "id": "s_lg3lpq37",
+                "kind": "drawdown",
+                "label": "Remove the dripper at 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "pourover",
+              "tempC": 96.0,
+              "water": {
+                "mode": "grams",
+                "value": 255.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b001",
+            "lastUsedAt": 1790000100000,
+            "name": "My V60",
+            "notes": "Cafec filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 40,
+                "group": "hand",
+                "id": "s_eyk6mijo",
+                "kind": "bloom",
+                "label": "Swirl",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 45.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_rvbd6kwk",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 255.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 60,
+                "group": "hand",
+                "id": "s_z8pqic4u",
+                "kind": "drawdown",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 4,
+          "opaque": 0
+        },
+        "writeNew": true
+      },
+      "input": {
+        "newRecipes": null,
+        "now": 1790000100000,
+        "oldRecipes": [
+          {
+            "createdAt": 1790000000000,
+            "deletedAt": 1790000001000,
+            "doseG": 15.3,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b004",
+            "method": "pourover",
+            "name": "Old one",
+            "notes": "Cafec filter",
+            "steps": [
+              {
+                "advance": "manual",
+                "kind": "other",
+                "label": "Rinse the paper"
+              }
+            ],
+            "tempC": 96,
+            "updatedAt": 1790000001000,
+            "waterG": 255
+          },
+          {
+            "createdAt": 1790000001000,
+            "deletedAt": null,
+            "doseG": 18,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b003",
+            "method": "clever",
+            "name": "Clever recipe",
+            "steps": [],
+            "tempC": 94,
+            "updatedAt": 1790000001000,
+            "waterG": 300
+          },
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from Tetsu Kasuya — 4:6 Method (2016 World Brewers Cup Champion)",
+            "deletedAt": null,
+            "doseG": 20,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b002",
+            "method": "pourover",
+            "name": "4:6 Method (copy)",
+            "sourceUrl": "https://hario.co.uk/blogs/hario-ambassadors/hario-v60-recipe-interview-with-hario-ambassador-tetsu-kasuya",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "pour",
+                "label": "First 40% sets sweetness — smaller first pour is sweeter",
+                "targetWaterG": 50
+              },
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "pour",
+                "targetWaterG": 120
+              },
+              {
+                "advance": "auto",
+                "durationS": 40,
+                "kind": "pour",
+                "label": "Last 60% sets strength",
+                "targetWaterG": 180
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 240
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300
+              },
+              {
+                "advance": "manual",
+                "durationS": 20,
+                "kind": "drawdown",
+                "label": "Remove the dripper at 3:30"
+              }
+            ],
+            "tempC": 92,
+            "updatedAt": 1790000001000,
+            "waterG": 300
+          },
+          {
+            "createdAt": 1790000000000,
+            "deletedAt": null,
+            "doseG": 15.3,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b001",
+            "method": "pourover",
+            "name": "My V60",
+            "notes": "Cafec filter",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 40,
+                "kind": "bloom",
+                "label": "Swirl",
+                "targetWaterG": 45
+              },
+              {
+                "advance": "auto",
+                "kind": "pour",
+                "targetWaterG": 255
+              },
+              {
+                "advance": "manual",
+                "durationS": 60,
+                "kind": "drawdown"
+              }
+            ],
+            "tempC": 96,
+            "updatedAt": 1790000000000,
+            "waterG": 255
+          }
+        ],
+        "pointers": {
+          "pourover": "recipe:0193a1b2-0000-7000-8000-00000000b001"
+        }
+      },
+      "name": "web store: only the old key; every guided brew migrates, pointers become lastUsedAt"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {
+          "builtin:hoffmann-1-cup-v60": 1790000100000
+        },
+        "library": [
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a001",
+            "lastUsedAt": 1790000099999,
+            "name": "Morning AeroPress",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_1c44vnpe",
+                "kind": "pour",
+                "label": "Pour all the water",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_0vwrje5x",
+                "kind": "press",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_17m512ol",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_v8agrwc1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_kxogh1p1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_3usn5o6u",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_aadn6afs",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_x9ct6fvq",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_2ygxyupp",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 14.0,
+              "method": "french_press",
+              "tempC": null,
+              "water": {
+                "mode": "grams",
+                "value": 220.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a003",
+            "lastUsedAt": null,
+            "name": "Press, no steps",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_9k7h2vx4",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": 1790000002000,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a004",
+            "lastUsedAt": null,
+            "name": "Old one",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_g02rlfsj",
+                "kind": "instruction",
+                "label": "Rinse the paper",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 4,
+          "opaque": 0
+        },
+        "writeNew": true
+      },
+      "input": {
+        "newRecipes": null,
+        "now": 1790000100000,
+        "oldRecipes": [
+          {
+            "createdAt": 1790000000000,
+            "doseG": 15.3,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a001",
+            "method": "aeropress",
+            "name": "Morning AeroPress",
+            "notes": "Paper filter",
+            "steps": [
+              {
+                "advance": "auto",
+                "kind": "pour",
+                "label": "Pour all the water",
+                "targetWaterG": 220.0
+              },
+              {
+                "advance": "manual",
+                "durationS": 30,
+                "kind": "press"
+              }
+            ],
+            "tempC": 88.0,
+            "updatedAt": 1790000000500,
+            "waterG": 230.0
+          },
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "doseG": 30.0,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "method": "pourover",
+            "name": "Ultimate V60 (copy)",
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "targetWaterG": 60.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 500.0
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise"
+              },
+              {
+                "advance": "auto",
+                "durationS": 10,
+                "kind": "wait",
+                "label": "Let it drain a little"
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed"
+              },
+              {
+                "advance": "manual",
+                "durationS": 85,
+                "kind": "drawdown",
+                "label": "Target finish around 3:30"
+              }
+            ],
+            "tempC": 100.0,
+            "updatedAt": 1790000001000,
+            "waterG": 500.0
+          },
+          {
+            "createdAt": 1790000000000,
+            "doseG": 14.0,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a003",
+            "method": "french_press",
+            "name": "Press, no steps",
+            "steps": [],
+            "updatedAt": 1790000000000,
+            "waterG": 220.0
+          },
+          {
+            "createdAt": 1790000000000,
+            "deletedAt": 1790000002000,
+            "doseG": 15.3,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a004",
+            "method": "aeropress",
+            "name": "Old one",
+            "notes": "Paper filter",
+            "steps": [
+              {
+                "advance": "manual",
+                "kind": "other",
+                "label": "Rinse the paper"
+              }
+            ],
+            "tempC": 88.0,
+            "updatedAt": 1790000000500,
+            "waterG": 230.0
+          }
+        ],
+        "pointers": {
+          "aeropress": "recipe:0193a1b2-0000-7000-8000-00000000a001",
+          "pourover": "builtin:hoffmann-1-cup-v60"
+        }
+      },
+      "name": "android store: only the old file; every guided brew migrates, pointers become lastUsedAt"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_17m512ol",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_v8agrwc1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_kxogh1p1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_3usn5o6u",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_aadn6afs",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_x9ct6fvq",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_2ygxyupp",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 1,
+          "opaque": 0
+        },
+        "writeNew": true
+      },
+      "input": {
+        "now": 1790000100000,
+        "oldRecipes": [
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "doseG": 30.0,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "method": "pourover",
+            "name": "Ultimate V60 (copy)",
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "targetWaterG": 60.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 500.0
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise"
+              },
+              {
+                "advance": "auto",
+                "durationS": 10,
+                "kind": "wait",
+                "label": "Let it drain a little"
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed"
+              },
+              {
+                "advance": "manual",
+                "durationS": 85,
+                "kind": "drawdown",
+                "label": "Target finish around 3:30"
+              }
+            ],
+            "tempC": 100.0,
+            "updatedAt": 1790000001000,
+            "waterG": 500.0
+          }
+        ]
+      },
+      "name": "the same recipe as android stores it"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_17m512ol",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_v8agrwc1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_kxogh1p1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_3usn5o6u",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_aadn6afs",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_x9ct6fvq",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_2ygxyupp",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 1,
+          "opaque": 0
+        },
+        "writeNew": true
+      },
+      "input": {
+        "now": 1790000100000,
+        "oldRecipes": [
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "doseG": 30,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "method": "pourover",
+            "name": "Ultimate V60 (copy)",
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "targetWaterG": 60
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 500
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise"
+              },
+              {
+                "advance": "auto",
+                "durationS": 10,
+                "kind": "wait",
+                "label": "Let it drain a little"
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed"
+              },
+              {
+                "advance": "manual",
+                "durationS": 85,
+                "kind": "drawdown",
+                "label": "Target finish around 3:30"
+              }
+            ],
+            "tempC": 100,
+            "updatedAt": 1790000001000,
+            "waterG": 500
+          }
+        ]
+      },
+      "name": "the same recipe as the web stores it: the same recipe, the same step ids"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {
+          "builtin:hoffmann-1-cup-v60": 1790000100000,
+          "builtin:hoffmann-moka": 1790000099999
+        },
+        "library": [
+          {
+            "brew": {
+              "doseG": 15.0,
+              "method": "pourover",
+              "tempC": 96.0,
+              "water": {
+                "mode": "grams",
+                "value": 260.0
+              }
+            },
+            "createdAt": 1,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:starter-edited",
+            "lastUsedAt": 1790000099998,
+            "name": "V60 classic",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_oe3apmiu",
+                "kind": "bloom",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 45.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_bz4uc2jr",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 150.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_009hmem7",
+                "kind": "wait",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_6at0s2ao",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 250.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_xkhh64d9",
+                "kind": "drawdown",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 5,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [
+            "recipe:starter",
+            "builtin:hoffmann-moka"
+          ],
+          "migrated": 1,
+          "opaque": 0
+        },
+        "writeNew": true
+      },
+      "input": {
+        "now": 1790000100000,
+        "oldRecipes": [
+          {
+            "createdAt": 1,
+            "deletedAt": null,
+            "doseG": 15.0,
+            "favourite": false,
+            "id": "recipe:starter",
+            "method": "pourover",
+            "name": "V60 classic",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": null,
+                "targetWaterG": 45.0
+              },
+              {
+                "advance": "auto",
+                "durationS": null,
+                "kind": "pour",
+                "label": null,
+                "targetWaterG": 150.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "wait",
+                "label": null,
+                "targetWaterG": null
+              },
+              {
+                "advance": "auto",
+                "durationS": null,
+                "kind": "pour",
+                "label": null,
+                "targetWaterG": 250.0
+              },
+              {
+                "advance": "manual",
+                "durationS": null,
+                "kind": "drawdown",
+                "label": null,
+                "targetWaterG": null
+              }
+            ],
+            "tempC": 96.0,
+            "updatedAt": 5,
+            "waterG": 250.0
+          },
+          {
+            "createdAt": 1,
+            "deletedAt": null,
+            "doseG": 15.0,
+            "favourite": false,
+            "id": "recipe:starter-edited",
+            "method": "pourover",
+            "name": "V60 classic",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": null,
+                "targetWaterG": 45.0
+              },
+              {
+                "advance": "auto",
+                "durationS": null,
+                "kind": "pour",
+                "label": null,
+                "targetWaterG": 150.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "wait",
+                "label": null,
+                "targetWaterG": null
+              },
+              {
+                "advance": "auto",
+                "durationS": null,
+                "kind": "pour",
+                "label": null,
+                "targetWaterG": 250.0
+              },
+              {
+                "advance": "manual",
+                "durationS": null,
+                "kind": "drawdown",
+                "label": null,
+                "targetWaterG": null
+              }
+            ],
+            "tempC": 96.0,
+            "updatedAt": 5,
+            "waterG": 260.0
+          },
+          {
+            "createdAt": 0,
+            "doseG": 15.0,
+            "id": "builtin:hoffmann-moka",
+            "method": "moka",
+            "name": "Moka",
+            "steps": [],
+            "updatedAt": 0,
+            "waterG": 150.0
+          }
+        ],
+        "pointers": {
+          "clever": "recipe:starter-edited",
+          "moka": "builtin:hoffmann-moka",
+          "pourover": "recipe:starter"
+        }
+      },
+      "name": "the classic starters: untouched ones and stored built-ins are dropped, edited ones kept, pointers repointed"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:fav0",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": 2,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_oj3xsdsv",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_6gnlcomy",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_87ih3jzp",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_dfv3373u",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_b2d9mp22",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_zacwir1k",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_8q5u8hs7",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 10,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:fav1",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": 0,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_j03recgp",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_xutdwosk",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_o1fmathm",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_sfivsl6x",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_3t9213wi",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_0jdovbxa",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_g925098e",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 30,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:fav2",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_2b3t7vsj",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_1iy7f94r",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_xdodtkoq",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_ztadhzo8",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_l6r3pr1y",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_qpmbec8j",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_f6qogdbu",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 20,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:fav3",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": 1,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_er2pd300",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_iykq7yuu",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_8tb7onim",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_7w1933u3",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_q94ypwhq",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_3b8yu0e9",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_9gzetv9o",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 30,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 4,
+          "opaque": 0
+        },
+        "writeNew": true
+      },
+      "input": {
+        "now": 1790000100000,
+        "oldRecipes": [
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "doseG": 30.0,
+            "favourite": true,
+            "id": "recipe:fav0",
+            "method": "pourover",
+            "name": "Ultimate V60 (copy)",
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "targetWaterG": 60.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 500.0
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise"
+              },
+              {
+                "advance": "auto",
+                "durationS": 10,
+                "kind": "wait",
+                "label": "Let it drain a little"
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed"
+              },
+              {
+                "advance": "manual",
+                "durationS": 85,
+                "kind": "drawdown",
+                "label": "Target finish around 3:30"
+              }
+            ],
+            "tempC": 100.0,
+            "updatedAt": 10,
+            "waterG": 500.0
+          },
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "doseG": 30.0,
+            "favourite": true,
+            "id": "recipe:fav1",
+            "method": "pourover",
+            "name": "Ultimate V60 (copy)",
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "targetWaterG": 60.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 500.0
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise"
+              },
+              {
+                "advance": "auto",
+                "durationS": 10,
+                "kind": "wait",
+                "label": "Let it drain a little"
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed"
+              },
+              {
+                "advance": "manual",
+                "durationS": 85,
+                "kind": "drawdown",
+                "label": "Target finish around 3:30"
+              }
+            ],
+            "tempC": 100.0,
+            "updatedAt": 30,
+            "waterG": 500.0
+          },
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "doseG": 30.0,
+            "favourite": false,
+            "id": "recipe:fav2",
+            "method": "pourover",
+            "name": "Ultimate V60 (copy)",
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "targetWaterG": 60.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 500.0
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise"
+              },
+              {
+                "advance": "auto",
+                "durationS": 10,
+                "kind": "wait",
+                "label": "Let it drain a little"
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed"
+              },
+              {
+                "advance": "manual",
+                "durationS": 85,
+                "kind": "drawdown",
+                "label": "Target finish around 3:30"
+              }
+            ],
+            "tempC": 100.0,
+            "updatedAt": 20,
+            "waterG": 500.0
+          },
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "doseG": 30.0,
+            "favourite": true,
+            "id": "recipe:fav3",
+            "method": "pourover",
+            "name": "Ultimate V60 (copy)",
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "targetWaterG": 60.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 500.0
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise"
+              },
+              {
+                "advance": "auto",
+                "durationS": 10,
+                "kind": "wait",
+                "label": "Let it drain a little"
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed"
+              },
+              {
+                "advance": "manual",
+                "durationS": 85,
+                "kind": "drawdown",
+                "label": "Target finish around 3:30"
+              }
+            ],
+            "tempC": 100.0,
+            "updatedAt": 30,
+            "waterG": 500.0
+          }
+        ]
+      },
+      "name": "favourites become pin ranks, most recently updated first, then by id"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [
+          {
+            "createdAt": 1,
+            "id": "recipe:no-dose",
+            "method": "pourover",
+            "name": "No dose",
+            "updatedAt": 1,
+            "waterG": 200.0
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "future": {
+              "kept": true
+            },
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:odd",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_b1ux49cf",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_7nlv42ns",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_lng2847y",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "group": "hand",
+                "id": "s_sfsetz77",
+                "kind": "legacyBrewStep",
+                "label": "Swirl it",
+                "legacy": {
+                  "durationS": 2.5,
+                  "kind": "swirl",
+                  "label": "Swirl it"
+                }
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_3uzn9gs5",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_v0sayf64",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_7ehua9df",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 1,
+          "opaque": 1
+        },
+        "writeNew": true
+      },
+      "input": {
+        "now": 1790000100000,
+        "oldRecipes": [
+          {
+            "createdAt": 1,
+            "id": "recipe:no-dose",
+            "method": "pourover",
+            "name": "No dose",
+            "updatedAt": 1,
+            "waterG": 200.0
+          },
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "doseG": 30.0,
+            "favourite": false,
+            "future": {
+              "kept": true
+            },
+            "id": "recipe:odd",
+            "method": "pourover",
+            "name": "Ultimate V60 (copy)",
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "targetWaterG": 60.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300.0
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 500.0
+              },
+              {
+                "durationS": 2.5,
+                "kind": "swirl",
+                "label": "Swirl it"
+              },
+              {
+                "advance": "auto",
+                "durationS": 10,
+                "kind": "wait",
+                "label": "Let it drain a little"
+              },
+              {
+                "advance": "manual",
+                "durationS": 5,
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed"
+              },
+              {
+                "advance": "manual",
+                "durationS": 85,
+                "kind": "drawdown",
+                "label": "Target finish around 3:30"
+              }
+            ],
+            "tempC": 100.0,
+            "updatedAt": 1790000001000,
+            "waterG": 500.0
+          }
+        ]
+      },
+      "name": "nothing is dropped: an unreadable recipe stays opaque, an unconvertible step is kept whole, unknown keys stay"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 0,
+          "opaque": 0
+        },
+        "writeNew": false
+      },
+      "input": {
+        "now": 1790000100000
+      },
+      "name": "neither store: an empty library, nothing to write"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "pourover",
+              "tempC": 96.0,
+              "water": {
+                "mode": "grams",
+                "value": 255.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": 1790000001000,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b004",
+            "lastUsedAt": null,
+            "name": "Old one",
+            "notes": "Cafec filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_noa5yvsu",
+                "kind": "instruction",
+                "label": "Rinse the paper",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 18.0,
+              "method": "clever",
+              "tempC": 94.0,
+              "water": {
+                "mode": "grams",
+                "value": 300.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b003",
+            "lastUsedAt": null,
+            "name": "Clever recipe",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_zz13mj0u",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 20.0,
+              "method": "pourover",
+              "tempC": 92.0,
+              "water": {
+                "mode": "grams",
+                "value": 300.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from Tetsu Kasuya — 4:6 Method (2016 World Brewers Cup Champion)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b002",
+            "lastUsedAt": null,
+            "name": "4:6 Method (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://hario.co.uk/blogs/hario-ambassadors/hario-v60-recipe-interview-with-hario-ambassador-tetsu-kasuya",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_hl0f9kiz",
+                "kind": "pour",
+                "label": "First 40% sets sweetness — smaller first pour is sweeter",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 50.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_aap11ouz",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 120.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 40,
+                "group": "hand",
+                "id": "s_moo4gsff",
+                "kind": "pour",
+                "label": "Last 60% sets strength",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 180.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_irn1duf6",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 240.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_xt5548w4",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 20,
+                "group": "hand",
+                "id": "s_lg3lpq37",
+                "kind": "drawdown",
+                "label": "Remove the dripper at 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "pourover",
+              "tempC": 96.0,
+              "water": {
+                "mode": "grams",
+                "value": 255.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b001",
+            "lastUsedAt": 1790000100000,
+            "name": "My V60",
+            "notes": "Cafec filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 40,
+                "group": "hand",
+                "id": "s_eyk6mijo",
+                "kind": "bloom",
+                "label": "Swirl",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 45.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_rvbd6kwk",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 255.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 60,
+                "group": "hand",
+                "id": "s_z8pqic4u",
+                "kind": "drawdown",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 0,
+          "opaque": 0
+        },
+        "writeNew": false
+      },
+      "input": {
+        "newRecipes": [
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "pourover",
+              "tempC": 96.0,
+              "water": {
+                "mode": "grams",
+                "value": 255.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": 1790000001000,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b004",
+            "lastUsedAt": null,
+            "name": "Old one",
+            "notes": "Cafec filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_noa5yvsu",
+                "kind": "instruction",
+                "label": "Rinse the paper",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 18.0,
+              "method": "clever",
+              "tempC": 94.0,
+              "water": {
+                "mode": "grams",
+                "value": 300.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b003",
+            "lastUsedAt": null,
+            "name": "Clever recipe",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_zz13mj0u",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 20.0,
+              "method": "pourover",
+              "tempC": 92.0,
+              "water": {
+                "mode": "grams",
+                "value": 300.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from Tetsu Kasuya — 4:6 Method (2016 World Brewers Cup Champion)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b002",
+            "lastUsedAt": null,
+            "name": "4:6 Method (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://hario.co.uk/blogs/hario-ambassadors/hario-v60-recipe-interview-with-hario-ambassador-tetsu-kasuya",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_hl0f9kiz",
+                "kind": "pour",
+                "label": "First 40% sets sweetness — smaller first pour is sweeter",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 50.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_aap11ouz",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 120.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 40,
+                "group": "hand",
+                "id": "s_moo4gsff",
+                "kind": "pour",
+                "label": "Last 60% sets strength",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 180.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_irn1duf6",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 240.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_xt5548w4",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 20,
+                "group": "hand",
+                "id": "s_lg3lpq37",
+                "kind": "drawdown",
+                "label": "Remove the dripper at 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "pourover",
+              "tempC": 96.0,
+              "water": {
+                "mode": "grams",
+                "value": 255.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b001",
+            "lastUsedAt": 1790000100000,
+            "name": "My V60",
+            "notes": "Cafec filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 40,
+                "group": "hand",
+                "id": "s_eyk6mijo",
+                "kind": "bloom",
+                "label": "Swirl",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 45.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_rvbd6kwk",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 255.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 60,
+                "group": "hand",
+                "id": "s_z8pqic4u",
+                "kind": "drawdown",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "now": 1790000200000,
+        "oldRecipes": [
+          {
+            "createdAt": 1790000000000,
+            "deletedAt": 1790000001000,
+            "doseG": 15.3,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b004",
+            "method": "pourover",
+            "name": "Old one",
+            "notes": "Cafec filter",
+            "steps": [
+              {
+                "advance": "manual",
+                "kind": "other",
+                "label": "Rinse the paper"
+              }
+            ],
+            "tempC": 96,
+            "updatedAt": 1790000001000,
+            "waterG": 255
+          },
+          {
+            "createdAt": 1790000001000,
+            "deletedAt": null,
+            "doseG": 18,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b003",
+            "method": "clever",
+            "name": "Clever recipe",
+            "steps": [],
+            "tempC": 94,
+            "updatedAt": 1790000001000,
+            "waterG": 300
+          },
+          {
+            "createdAt": 1790000001000,
+            "credit": "Adapted from Tetsu Kasuya — 4:6 Method (2016 World Brewers Cup Champion)",
+            "deletedAt": null,
+            "doseG": 20,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b002",
+            "method": "pourover",
+            "name": "4:6 Method (copy)",
+            "sourceUrl": "https://hario.co.uk/blogs/hario-ambassadors/hario-v60-recipe-interview-with-hario-ambassador-tetsu-kasuya",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "pour",
+                "label": "First 40% sets sweetness — smaller first pour is sweeter",
+                "targetWaterG": 50
+              },
+              {
+                "advance": "auto",
+                "durationS": 45,
+                "kind": "pour",
+                "targetWaterG": 120
+              },
+              {
+                "advance": "auto",
+                "durationS": 40,
+                "kind": "pour",
+                "label": "Last 60% sets strength",
+                "targetWaterG": 180
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 240
+              },
+              {
+                "advance": "auto",
+                "durationS": 30,
+                "kind": "pour",
+                "targetWaterG": 300
+              },
+              {
+                "advance": "manual",
+                "durationS": 20,
+                "kind": "drawdown",
+                "label": "Remove the dripper at 3:30"
+              }
+            ],
+            "tempC": 92,
+            "updatedAt": 1790000001000,
+            "waterG": 300
+          },
+          {
+            "createdAt": 1790000000000,
+            "deletedAt": null,
+            "doseG": 15.3,
+            "favourite": false,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000b001",
+            "method": "pourover",
+            "name": "My V60",
+            "notes": "Cafec filter",
+            "steps": [
+              {
+                "advance": "auto",
+                "durationS": 40,
+                "kind": "bloom",
+                "label": "Swirl",
+                "targetWaterG": 45
+              },
+              {
+                "advance": "auto",
+                "kind": "pour",
+                "targetWaterG": 255
+              },
+              {
+                "advance": "manual",
+                "durationS": 60,
+                "kind": "drawdown"
+              }
+            ],
+            "tempC": 96,
+            "updatedAt": 1790000000000,
+            "waterG": 255
+          }
+        ],
+        "pointers": {
+          "pourover": "recipe:0193a1b2-0000-7000-8000-00000000b001"
+        }
+      },
+      "name": "both keys: the new store wins, and loading the migrated web library again changes nothing"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a001",
+            "lastUsedAt": 1790000099999,
+            "name": "Morning AeroPress",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_1c44vnpe",
+                "kind": "pour",
+                "label": "Pour all the water",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_0vwrje5x",
+                "kind": "press",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_17m512ol",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_v8agrwc1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_kxogh1p1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_3usn5o6u",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_aadn6afs",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_x9ct6fvq",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_2ygxyupp",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 14.0,
+              "method": "french_press",
+              "tempC": null,
+              "water": {
+                "mode": "grams",
+                "value": 220.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a003",
+            "lastUsedAt": null,
+            "name": "Press, no steps",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_9k7h2vx4",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": 1790000002000,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a004",
+            "lastUsedAt": null,
+            "name": "Old one",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_g02rlfsj",
+                "kind": "instruction",
+                "label": "Rinse the paper",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 0,
+          "opaque": 0
+        },
+        "writeNew": false
+      },
+      "input": {
+        "newRecipes": [
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a001",
+            "lastUsedAt": 1790000099999,
+            "name": "Morning AeroPress",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_1c44vnpe",
+                "kind": "pour",
+                "label": "Pour all the water",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_0vwrje5x",
+                "kind": "press",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_17m512ol",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_v8agrwc1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_kxogh1p1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_3usn5o6u",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_aadn6afs",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_x9ct6fvq",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_2ygxyupp",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 14.0,
+              "method": "french_press",
+              "tempC": null,
+              "water": {
+                "mode": "grams",
+                "value": 220.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a003",
+            "lastUsedAt": null,
+            "name": "Press, no steps",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_9k7h2vx4",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": 1790000002000,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a004",
+            "lastUsedAt": null,
+            "name": "Old one",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_g02rlfsj",
+                "kind": "instruction",
+                "label": "Rinse the paper",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "now": 1790000200000
+      },
+      "name": "loading the migrated android library again changes nothing"
+    },
+    {
+      "expected": {
+        "builtinLastUsedAt": {},
+        "library": [
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a001",
+            "lastUsedAt": 1790000099999,
+            "name": "Morning AeroPress",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_1c44vnpe",
+                "kind": "pour",
+                "label": "Pour all the water",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_0vwrje5x",
+                "kind": "press",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.0,
+              "method": "pourover",
+              "tempC": 96.0,
+              "water": {
+                "mode": "grams",
+                "value": 250.0
+              }
+            },
+            "createdAt": 1,
+            "credit": "Adapted from James Hoffmann",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:android-copy",
+            "lastUsedAt": null,
+            "name": "Android V60",
+            "notes": "",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_fvcg19gt",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 250.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_17m512ol",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_v8agrwc1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_kxogh1p1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_3usn5o6u",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_aadn6afs",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_x9ct6fvq",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_2ygxyupp",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 14.0,
+              "method": "french_press",
+              "tempC": null,
+              "water": {
+                "mode": "grams",
+                "value": 220.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a003",
+            "lastUsedAt": null,
+            "name": "Press, no steps",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_9k7h2vx4",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": 1790000002000,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a004",
+            "lastUsedAt": null,
+            "name": "Old one",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_g02rlfsj",
+                "kind": "instruction",
+                "label": "Rinse the paper",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "notes": {
+          "droppedIds": [],
+          "migrated": 1,
+          "opaque": 0
+        },
+        "writeNew": true
+      },
+      "input": {
+        "newRecipes": [
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a001",
+            "lastUsedAt": 1790000099999,
+            "name": "Morning AeroPress",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_1c44vnpe",
+                "kind": "pour",
+                "label": "Pour all the water",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_0vwrje5x",
+                "kind": "press",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "createdAt": 1,
+            "credit": "Adapted from James Hoffmann",
+            "deletedAt": null,
+            "doseG": 15.0,
+            "favourite": false,
+            "id": "recipe:android-copy",
+            "method": "pourover",
+            "name": "Android V60",
+            "notes": "",
+            "steps": [],
+            "tempC": 96.0,
+            "updatedAt": 1,
+            "waterG": 250.0
+          },
+          {
+            "brew": {
+              "doseG": 30.0,
+              "method": "pourover",
+              "tempC": 100.0,
+              "water": {
+                "mode": "grams",
+                "value": 500.0
+              }
+            },
+            "createdAt": 1790000001000,
+            "credit": "Adapted from James Hoffmann — The Ultimate V60 Technique (2019)",
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a002",
+            "lastUsedAt": null,
+            "name": "Ultimate V60 (copy)",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": "https://www.youtube.com/watch?v=AI4ynXzkSQo",
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 45,
+                "group": "hand",
+                "id": "s_17m512ol",
+                "kind": "bloom",
+                "label": "2× dose — swirl until evenly mixed",
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 60.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_v8agrwc1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 300.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": 30,
+                "group": "hand",
+                "id": "s_kxogh1p1",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 500.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_3usn5o6u",
+                "kind": "stir",
+                "label": "Stir once clockwise, once anticlockwise",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": null,
+                "durationS": 10,
+                "group": "hand",
+                "id": "s_aadn6afs",
+                "kind": "wait",
+                "label": "Let it drain a little",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 5,
+                "group": "hand",
+                "id": "s_x9ct6fvq",
+                "kind": "stir",
+                "label": "Gentle swirl to flatten the bed",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              },
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": 85,
+                "group": "hand",
+                "id": "s_2ygxyupp",
+                "kind": "drawdown",
+                "label": "Target finish around 3:30",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000001000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 14.0,
+              "method": "french_press",
+              "tempC": null,
+              "water": {
+                "mode": "grams",
+                "value": 220.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": null,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a003",
+            "lastUsedAt": null,
+            "name": "Press, no steps",
+            "notes": null,
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "auto",
+                "body": null,
+                "contents": "water",
+                "durationS": null,
+                "group": "hand",
+                "id": "s_9k7h2vx4",
+                "kind": "pour",
+                "label": null,
+                "prep": null,
+                "requires": [],
+                "target": {
+                  "g": 220.0,
+                  "mode": "total",
+                  "on": "cupScale"
+                },
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000000,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          },
+          {
+            "brew": {
+              "doseG": 15.3,
+              "method": "aeropress",
+              "tempC": 88.0,
+              "water": {
+                "mode": "grams",
+                "value": 230.0
+              }
+            },
+            "createdAt": 1790000000000,
+            "credit": null,
+            "deletedAt": 1790000002000,
+            "drinker": null,
+            "grinderSettings": [],
+            "icon": null,
+            "id": "recipe:0193a1b2-0000-7000-8000-00000000a004",
+            "lastUsedAt": null,
+            "name": "Old one",
+            "notes": "Paper filter",
+            "pinRank": null,
+            "provenance": null,
+            "requires": [],
+            "sourceUrl": null,
+            "steps": [
+              {
+                "advance": "manual",
+                "body": null,
+                "contents": null,
+                "durationS": null,
+                "group": "hand",
+                "id": "s_g02rlfsj",
+                "kind": "instruction",
+                "label": "Rinse the paper",
+                "prep": null,
+                "requires": [],
+                "target": null,
+                "vesselId": null
+              }
+            ],
+            "updatedAt": 1790000000500,
+            "usually": {
+              "coffee": null,
+              "grinderId": null
+            },
+            "v": 1
+          }
+        ],
+        "now": 1790000200000
+      },
+      "name": "an old-shape row in the new store (a restored backup line) migrates in place"
+    }
+  ],
+  "fn": "recipe_store_load"
+}
