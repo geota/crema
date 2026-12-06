@@ -120,6 +120,87 @@ impl FlowWeightEstimator {
     }
 }
 
+/// What the core's last heard state says of a sample's water, for
+/// [`HiddenPour`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// A state the estimate counts itself ([`counts_toward_cup`]).
+    Counted,
+    /// Rest (Idle, Sleep) or an espresso's pre-flow substate: water moving
+    /// under pressure now is a pour whose reports were lost.
+    PreFlow,
+    /// Another mode, or no state heard yet: its water is never the cup's.
+    Other,
+}
+
+/// An espresso's water that lost state reports hid from the estimate (#897):
+/// a proven flow, at or over the flow proof under pressure, while the core's
+/// last heard state is still rest or a pre-flow substate. Counted from the
+/// first such sample of a run that began after a still one, and only once the
+/// run is proven, so it can only add water the pour put through the puck.
+/// The 0 bar start of a pour isn't counted (FinalHeating's flow looks the
+/// same), so the estimate stays late, never early.
+///
+/// The water belongs to one run only. A still sample (the DE1 streams them at
+/// rest, #787) starts a new one at nothing, so one flow's water never reaches
+/// the next shot; another mode's flow, a gap over the counted one or a link
+/// loss drops it; and the core [`forget`](Self::forget)s it when the session
+/// the run opens into has no estimate. Only that espresso session
+/// [`take`](Self::take)s it, once.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HiddenPour {
+    /// `None` until a still sample, and after another mode's flow, a gap or
+    /// a link loss.
+    run: Option<PourRun>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct PourRun {
+    samples: u32,
+    ml: f32,
+    credited_ml: f32,
+}
+
+impl HiddenPour {
+    /// One shot sample: `ml` its gap-capped water, `flowing` whether it's at
+    /// or over the flow proof under pressure, `continuous` whether it came
+    /// within the counted gap of the last one.
+    pub fn on_sample(&mut self, ml: f32, flowing: bool, continuous: bool, heard: Heard) {
+        self.run = match (self.run, flowing) {
+            (_, false) => Some(PourRun::default()),
+            (None, true) => None,
+            (Some(_), true) if !continuous || heard == Heard::Other => None,
+            (Some(mut run), true) => {
+                run.samples = run.samples.saturating_add(1);
+                if heard == Heard::PreFlow && ml.is_finite() && ml > 0.0 {
+                    run.ml += ml;
+                }
+                Some(run)
+            }
+        };
+    }
+
+    /// The hidden water of a proven run not yet taken, ml: the estimate of
+    /// the espresso session open now adds it once. Nothing before the run is
+    /// proven, and nothing of a run a still sample ended.
+    pub fn take(&mut self) -> f32 {
+        match self.run.as_mut() {
+            Some(run) if run.samples >= crate::stop::FLOW_PROOF_SAMPLES => {
+                let ml = run.ml - run.credited_ml;
+                run.credited_ml = run.ml;
+                ml
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Drop this run's water: the link dropped (what flowed meanwhile is
+    /// unknown), or the session it opened into takes none.
+    pub fn forget(&mut self) {
+        self.run = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +257,88 @@ mod tests {
         assert!(!counts_toward_cup(M::Espresso, S::Heating));
         assert!(!counts_toward_cup(M::Espresso, S::Ending));
         assert!(!counts_toward_cup(M::HotWater, S::Pouring));
+    }
+
+    /// #897: `samples` flowing samples of `ml` each, heard as `heard`.
+    fn flow(h: &mut HiddenPour, samples: u32, ml: f32, heard: Heard) {
+        for _ in 0..samples {
+            h.on_sample(ml, true, true, heard);
+        }
+    }
+
+    #[test]
+    fn hidden_water_counts_from_a_still_sample_once_proven() {
+        let mut h = HiddenPour::default();
+        flow(&mut h, 5, 1.0, Heard::PreFlow);
+        assert_eq!(h.take(), 0.0, "never armed: a flow already going");
+        h.on_sample(0.0, false, true, Heard::PreFlow);
+        flow(&mut h, 1, 1.0, Heard::PreFlow);
+        assert_eq!(h.take(), 0.0, "one sample isn't proof");
+        flow(&mut h, 1, 1.0, Heard::PreFlow);
+        assert_eq!(h.take(), 2.0, "the first sample counts once proven");
+        flow(&mut h, 3, 1.0, Heard::PreFlow);
+        assert_eq!(h.take(), 3.0, "taken once");
+        assert_eq!(h.take(), 0.0);
+    }
+
+    #[test]
+    fn counted_samples_add_no_hidden_water() {
+        let mut h = HiddenPour::default();
+        h.on_sample(0.0, false, true, Heard::PreFlow);
+        flow(&mut h, 2, 1.0, Heard::PreFlow);
+        flow(&mut h, 4, 1.0, Heard::Counted);
+        assert_eq!(h.take(), 2.0, "the estimate counted the rest itself");
+    }
+
+    #[test]
+    fn a_still_sample_ends_the_run_and_its_water() {
+        let mut h = HiddenPour::default();
+        h.on_sample(0.0, false, true, Heard::PreFlow);
+        flow(&mut h, 30, 1.0, Heard::PreFlow);
+        h.on_sample(0.0, false, true, Heard::PreFlow);
+        assert_eq!(
+            h.take(),
+            0.0,
+            "one flow's water never reaches the next shot"
+        );
+        flow(&mut h, 2, 0.5, Heard::PreFlow);
+        assert_eq!(h.take(), 1.0, "the next run counts from nothing");
+    }
+
+    #[test]
+    fn another_mode_a_gap_or_a_loss_drops_the_run() {
+        let arm = || {
+            let mut h = HiddenPour::default();
+            h.on_sample(0.0, false, true, Heard::PreFlow);
+            flow(&mut h, 3, 1.0, Heard::PreFlow);
+            h
+        };
+        let mut other = arm();
+        flow(&mut other, 1, 1.0, Heard::Other);
+        flow(&mut other, 3, 1.0, Heard::PreFlow);
+        assert_eq!(
+            other.take(),
+            0.0,
+            "hot water, steam or flush: never the cup's"
+        );
+        let mut gap = arm();
+        gap.on_sample(1.0, true, false, Heard::PreFlow);
+        flow(&mut gap, 3, 1.0, Heard::PreFlow);
+        assert_eq!(gap.take(), 0.0, "a gap: the run's water is unknown");
+        let mut lost = arm();
+        lost.forget();
+        flow(&mut lost, 3, 1.0, Heard::PreFlow);
+        assert_eq!(lost.take(), 0.0, "a link loss");
+    }
+
+    #[test]
+    fn non_finite_or_negative_water_counts_nothing() {
+        let mut h = HiddenPour::default();
+        h.on_sample(0.0, false, true, Heard::PreFlow);
+        flow(&mut h, 1, f32::NAN, Heard::PreFlow);
+        flow(&mut h, 1, f32::INFINITY, Heard::PreFlow);
+        flow(&mut h, 1, -2.0, Heard::PreFlow);
+        flow(&mut h, 1, 1.0, Heard::PreFlow);
+        assert_eq!(h.take(), 1.0);
     }
 }

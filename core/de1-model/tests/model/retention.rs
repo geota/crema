@@ -161,3 +161,149 @@ fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     assert!(learned.violations.is_empty(), "{:?}", learned.violations);
     assert!(default.violations.is_empty(), "{:?}", default.violations);
 }
+
+/// [`no_scale_shot_keeping`], its state reports lost (#897): `n` of them,
+/// from the shot's first (`after` `None`) or from the one after the sim's
+/// `after` substate.
+fn no_scale_shot_losing(
+    headspace_ml: f32,
+    rows: &[de1_domain::flow_calibration::LedgerRow],
+    after: Option<SubState>,
+    n: u32,
+) -> World {
+    let mut world = World::new(De1Params::default(), headspace_ml, 5_000, false, false);
+    let (mut ledger, _) =
+        de1_domain::flow_calibration::FlowCalibrationState::load_json(Some(&world.ledger_json()));
+    for row in rows {
+        ledger.append(SIM_SERIAL, row.clone());
+    }
+    world.load_ledger(&ledger.to_json());
+    world.apply(&Op::Advance { ms: 2_000 });
+    world.apply(&Op::ScaleDisconnect);
+    world.set_flow_estimate_stop(true);
+    world.apply(&Op::Advance { ms: 1_000 });
+    let mut spent = 0;
+    match after {
+        None => {
+            world.apply(&Op::LoseStates(n));
+            world.apply(&Op::GroupHead(MachineState::Espresso));
+        }
+        Some(sub) => {
+            world.apply(&Op::GroupHead(MachineState::Espresso));
+            while world.de1.sub != sub && spent < 30_000 {
+                world.apply(&Op::Advance { ms: 100 });
+                spent += 100;
+            }
+            assert_eq!(world.de1.sub, sub, "the shot reaches {sub:?}");
+            world.apply(&Op::LoseStates(n));
+        }
+    }
+    world.apply(&Op::Advance { ms: 90_000 - spent });
+    world
+}
+
+/// The true cup at a shot's first stop, grams, or at its end with none (the
+/// machine ended it: later still).
+fn first_stop_g(world: &World) -> f32 {
+    world
+        .stops
+        .first()
+        .map_or_else(|| world.true_cup_g(), |(_, g)| *g)
+}
+
+/// #897: a no-scale shot whose state reports were lost, at its start or
+/// mid-way, counts the proven water those reports hid, and only that. Each
+/// stops past its target, never before it, and never before the same shot
+/// with every report heard: the hidden water is a part of what that one
+/// counts. With 0, 22 and 50 ml kept, with no ledger (not at 50: past its
+/// range) and with an honest one.
+#[test]
+fn lost_reports_never_stop_a_no_scale_shot_early() {
+    let report = std::env::var_os("HIDDEN_POUR_REPORT").is_some();
+    let shapes: [(Option<SubState>, u32); 8] = [
+        (None, 1),
+        (None, 2),
+        (None, 3),
+        (None, 4),
+        (Some(SubState::Heating), 1),
+        (Some(SubState::Heating), 2),
+        (Some(SubState::FinalHeating), 1),
+        (Some(SubState::FinalHeating), 2),
+    ];
+    for keep in [0.0_f32, 22.0, 50.0] {
+        let honest: Vec<_> = (0..20)
+            .map(|i| {
+                let settled = 36.0 + (i % 3) as f32;
+                weighed_row(i, settled + keep, settled)
+            })
+            .collect();
+        // A machine keeping 50 g is past the no-ledger range (0.95 × dose +
+        // 15 g) whatever was heard: only its ledger can bound it.
+        let ledgers: &[(&str, &[_])] = if keep > 40.0 {
+            &[("honest ledger", &honest[..])]
+        } else {
+            &[("no ledger", &[][..]), ("honest ledger", &honest[..])]
+        };
+        for &(ledger, rows) in ledgers {
+            let heard = no_scale_shot_keeping(keep, rows);
+            let heard_g = first_stop_g(&heard);
+            for (after, n) in shapes {
+                let world = no_scale_shot_losing(keep, rows, after, n);
+                let what = format!("{keep} ml, {ledger}, {n} lost after {after:?}");
+                let grams = first_stop_g(&world);
+                if report {
+                    eprintln!(
+                        "{what}: {grams:.1} g (heard {heard_g:.1} g) {:?}",
+                        world.stops.first()
+                    );
+                }
+                assert!(
+                    world.violations.is_empty(),
+                    "{what}: {:?}",
+                    world.violations
+                );
+                assert!(grams >= 36.0, "{what}: stopped at a true {grams} g");
+                assert!(
+                    grams >= heard_g - 0.5,
+                    "{what}: {grams} g, heard {heard_g} g"
+                );
+            }
+        }
+    }
+}
+
+/// The reports a default espresso sends, from its first to Idle after it.
+const LOST_SHOT_REPORTS: u32 = 6;
+
+/// #897 (review-750 1): a whole espresso whose every report was lost (the
+/// core heard Idle throughout), 5 s at rest, then the next one, heard: it
+/// stops where the same shot stops on its own. None of the lost one's water
+/// is counted toward it.
+#[test]
+fn a_lost_espresso_s_water_never_reaches_the_next_one() {
+    let alone = no_scale_shot_keeping(22.0, &[]);
+    let mut world = World::new(De1Params::default(), 22.0, 5_000, false, false);
+    world.apply(&Op::Advance { ms: 2_000 });
+    world.apply(&Op::ScaleDisconnect);
+    world.set_flow_estimate_stop(true);
+    world.apply(&Op::Advance { ms: 1_000 });
+    world.apply(&Op::LoseStates(LOST_SHOT_REPORTS));
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 90_000 });
+    assert!(
+        world.stops.is_empty(),
+        "the core never saw it: {:?}",
+        world.stops
+    );
+    world.apply(&Op::Advance { ms: 5_000 });
+    let before = world.true_cup_g();
+    world.apply(&Op::GroupHead(MachineState::Espresso));
+    world.apply(&Op::Advance { ms: 90_000 });
+    let grams = world.stops.first().map(|(_, g)| *g).expect("a stop");
+    // On the true cup since the second shot began: the first one's is in it.
+    let alone_g = first_stop_g(&alone);
+    assert!(
+        (grams - before - alone_g).abs() < 0.5,
+        "{grams} g in all ({before} g before it), alone {alone_g} g"
+    );
+}
