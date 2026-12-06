@@ -4035,7 +4035,7 @@ class LibraryController(
 
     /**
      * Keep the shot [id]'s replayable capture [jsonl] (the core's slice for
-     * the shot's span, #645), as web does: once the row's save attempt has
+     * the shot's span, #645), on both shells: once the row's save attempt has
      * finished, whatever its result (a failed save keeps the row in memory or
      * the journal, and an orphan file is harmless). Nothing when "Captures
      * kept" is Off, for a replay, or on a remote. Then the captures past the
