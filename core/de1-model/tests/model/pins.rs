@@ -3387,3 +3387,88 @@ fn the_outer_bound_reads_the_cores_own_legs() {
     let broken = unlisted(&case);
     assert!(broken.is_empty(), "{broken:#?}");
 }
+
+/// #891: the realistic model's case (seed 3 at 5,000 cases). Three state
+/// reports are lost as an espresso begins, Preinfusion among them, so the core
+/// opens the shot on Pouring, 5 s of water late; the scale power-cycles in
+/// preinfusion and comes back re-zeroed at that report. The core goes blind (a
+/// scale arriving in flow, #753 step 2) and its water leg counts from the
+/// session it opened, so even with a ledger it lands about 17 g past the
+/// target. The oracle judged I13-late though the session wasn't heard from
+/// its start, which I13-late's own rule excludes: a lost report of water
+/// already moving now leaves the session not heard from its start. Without
+/// the lost reports the same shape is the accepted no-water-leg cost (X29),
+/// which a ledger at the shot's dose clears.
+#[test]
+fn a_shot_opened_after_a_lost_flowing_report_is_not_judged_late() {
+    let case = RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: true,
+                ending: Ending::BackToPouring,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 50.0,
+            lane_timeout_ms: 10_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 600,
+            ghc_info: Some(0),
+            ledger: vec![],
+            ops: vec![Op::DoseScaleConnect],
+        },
+        pace: ScalePace {
+            every_ms: 200,
+            burst_ms: 0,
+            jitter_ms: 40,
+        },
+        jitter_seed: 3_022_396_058_380_588_412,
+        retention_g: 2.0,
+        dose_g: 14.0,
+        shots: vec![(
+            vec![
+                Op::LoseStates(2),
+                Op::DoseWeigh { grams: 40.0 },
+                Op::DoseWeigh { grams: 14.0 },
+                Op::LoseStates(1),
+            ],
+            RealShot {
+                start: Op::GroupHead(MachineState::Espresso),
+                disturbance: Some(Disturbance::PowerCycle {
+                    at_ms: 3_800,
+                    ms: 2_700,
+                }),
+                during: vec![],
+            },
+        )],
+    };
+    let (world, _) = run_realistic(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    // Still blind and late (the backstop), never early.
+    assert!(
+        matches!(world.stops.as_slice(), [(StopReason::Volume, g)] if *g > 36.0),
+        "{:?}",
+        world.stops
+    );
+    // Without the lost reports it is judged, and the known no-water-leg
+    // entry excuses it: a ledger at the shot's dose clears it.
+    let mut heard = case.clone();
+    heard.shots[0]
+        .0
+        .retain(|op| !matches!(op, Op::LoseStates(_)));
+    let blames = blamed(&heard);
+    assert!(!blames.is_empty(), "the heard shape is still judged");
+    assert!(
+        blames.iter().all(|b| known_failure(b, &heard).is_some()),
+        "{:?}",
+        blames
+            .iter()
+            .map(|b| b.violation.to_string())
+            .collect::<Vec<_>>()
+    );
+}
