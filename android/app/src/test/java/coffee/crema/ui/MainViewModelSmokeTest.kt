@@ -46,8 +46,7 @@ class MainViewModelSmokeTest {
         assertTrue(ui.profiles.isNotEmpty(), "built-in profiles load during construction")
         assertEquals(false, ui.saverVisible)
 
-        store.clear()
-        shadowOf(Looper.getMainLooper()).idle()
+        VmHarness.end(store)
     }
 
     // ── Each persisted proxy role (cohort review 2026-10-29, 07 H6) ──────────
@@ -66,8 +65,7 @@ class MainViewModelSmokeTest {
         assertEquals("normal", VmHarness.proxyController(vm).state.value.role)
         assertNull(VmHarness.proxyController(vm).relayHub, "a normal device runs no relay")
 
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
     }
 
     @Test
@@ -86,8 +84,7 @@ class MainViewModelSmokeTest {
         // The UI's copy of the role arrives with the async prefs load.
         VmHarness.idleUntil("the prefs load to reach the UI") { vm.ui.value.proxyRole == "primary" }
 
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         // Clearing the VM stops the relay: its port can be bound again.
         ServerSocket(port, 50, InetAddress.getByName("0.0.0.0")).close()
     }
@@ -117,6 +114,7 @@ class MainViewModelSmokeTest {
             store.clear()
             // Clearing the VM disposes the mirror link: its session ends.
             VmHarness.idleUntil("the remote's session to end on clear") { gone.isCompleted }
+            VmHarness.end(store)
         } finally {
             hub.kill()
         }
@@ -131,8 +129,7 @@ class MainViewModelSmokeTest {
             val store = ViewModelStore()
             build(store)
             shadowOf(Looper.getMainLooper()).idle()
-            store.clear()
-            shadowOf(Looper.getMainLooper()).idle()
+            VmHarness.end(store)
         }
     }
 }

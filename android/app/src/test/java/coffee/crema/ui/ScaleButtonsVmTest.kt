@@ -28,15 +28,17 @@ import kotlin.test.assertTrue
 class ScaleButtonsVmTest {
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
-    /** Core time, ms: each press is past the 400 ms debounce. */
-    private var clock = 10_000uL
+    /** Core time, ms: each press is past the 400 ms debounce. Set by [build]. */
+    private var clock = 0uL
 
+    /** The VM, and [clock] ahead of the device's clock, which the VM gives the core too. */
     private fun build(): MainViewModel {
         val vm = VmHarness.build(store)
         VmHarness.idle()
         VmHarness.awaitStartupLoaded(vm)
+        clock = android.os.SystemClock.elapsedRealtime().toULong() + 10_000uL
         return vm
     }
 

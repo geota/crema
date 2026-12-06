@@ -33,7 +33,7 @@ class DeletedShotsVmTest {
 
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
     /** The core's Beanconqueror golden: two espresso brews, on two bags. */
     private val bcFile: File by lazy {
