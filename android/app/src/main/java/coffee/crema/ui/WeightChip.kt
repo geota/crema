@@ -141,7 +141,7 @@ fun MainUiState.weightChipInput(live: LiveTelemetry, phase: WeightChipPhase, rec
         doseScaleRemembered = doseScale.rememberedAddress != null ||
             (proxyRole == "secondary" && doseFollow?.status.let { it != null && it != DoseFollowStatus.Off }),
         doseFollow = doseFollow,
-        doseLiveG = null,
+        doseLiveG = live.doseScaleWeightG,
         doseName = doseFollow?.scaleName ?: doseScale.rememberedName ?: "Dose scale",
         cupLiveG = live.scaleWeightG,
         shotRunning = shotRunning,

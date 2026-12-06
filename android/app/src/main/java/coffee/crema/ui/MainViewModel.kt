@@ -1040,6 +1040,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         },
     )
 
+    /** A swap's reconnect, waiting for both links' release; a Disconnect
+     *  or Forget meanwhile cancels it (lead review of #882). */
+    private val swapReconnect = SwapReconnect(viewModelScope)
+
     /** The scale session's UI, settings and verbs ([ScaleController]). */
     private val scaleController: ScaleController = ScaleController(
         lane = lane,
@@ -3552,6 +3556,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Per-device "Auto-connect" toggle for the scale (the scale-side twin). */
     private fun setScaleAutoConnect(on: Boolean) {
+        if (!on) swapReconnect.cancel()
         if (!on) connection.state.value.rememberedScaleAddress?.let { if (companion.isAssociated(it)) companion.remove(it) }
         connection.setScaleAutoConnect(on)
         if (!on) refreshCompanion()
@@ -4141,7 +4146,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun connectScale() = connection.connectScale()
 
     /** Disconnect the scale — delegate of [ConnectionController.disconnectScale]. */
-    fun disconnectScale() = connection.disconnectScale()
+    fun disconnectScale() {
+        swapReconnect.cancel()
+        connection.disconnectScale()
+    }
 
     // ── Connected grinder — see [GrinderController] ─────────────────────────
 
@@ -4232,6 +4240,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Disconnect the dose scale and forget it (Devices' "Disconnect dose scale"). */
     fun disconnectDoseScale() {
+        swapReconnect.cancel()
         _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false, buttons = null)) }
         doseConnection.disconnect(forget = true)
     }
@@ -4275,17 +4284,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         doseConnection.disconnect(forget = false)
         connection.takeOverScale(dose.first, dose.second)
         doseConnection.takeOver(cup.first, cup.second)
-        swapJob?.cancel()
-        swapJob = viewModelScope.launch {
-            scale.awaitRelease()
-            doseScale.awaitRelease()
-            connection.connectRememberedScale()
-            doseConnection.connectRemembered()
-        }
+        swapReconnect.start(
+            release = {
+                scale.awaitRelease()
+                doseScale.awaitRelease()
+            },
+            connect = {
+                connection.connectRememberedScale()
+                doseConnection.connectRemembered()
+            },
+        )
     }
-
-    /** A swap's reconnect, waiting for both links' release. */
-    private var swapJob: kotlinx.coroutines.Job? = null
 
     /** Beep the connected scale (locate / test tone). */
     fun beepScale() = scaleController.beepScale()
