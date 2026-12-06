@@ -63,8 +63,8 @@ fun doseStatusLine(view: DoseFollowView?, scale: String, weightUnit: String): St
         }
         DoseFollowStatus.Weighing -> "weighing… holds when steady"
         DoseFollowStatus.Captured -> v.doseG?.let { "Steady · Brew's dose is ${g(it)}" } ?: "Steady"
-        // "used by the 7:41 shot" and Typed come with #878's view fields (a3).
-        DoseFollowStatus.Used -> "used · weigh again"
+        DoseFollowStatus.Used -> v.usedAtMs?.let { "used by the ${clockTime(it)} shot · weigh again" } ?: "used · weigh again"
+        DoseFollowStatus.Typed -> "the next steady weigh replaces it"
         DoseFollowStatus.Held -> v.doseG?.let { "next shot: ${g(it)} weighed" } ?: "held for the next shot"
         DoseFollowStatus.Paused -> "following paused for today"
         DoseFollowStatus.Stale -> v.capturedAtMs?.let { "$scale disconnected · last weigh ${clockTime(it)}" } ?: "$scale disconnected"
@@ -73,8 +73,8 @@ fun doseStatusLine(view: DoseFollowView?, scale: String, weightUnit: String): St
 
 /**
  * Devices' Dose scale card (#665, the dual-scale design's Main): its role,
- * live weight and Tare, the follow's status, "Fill Brew's dose", and
- * Disconnect. With no dose scale, "Add a dose scale".
+ * live weight and Tare, the follow's status, "Fill Brew's dose", what its
+ * buttons do, and Disconnect. With no dose scale, "Add a dose scale".
  */
 @Composable
 fun DoseScaleCard(
@@ -136,6 +136,11 @@ fun DoseScaleCard(
                 "Fill Brew's dose",
                 "Off: the scale just shows a weight. Pause for today from the Dose card.",
             ) { CremaSwitch(dose.fillBrew, onFill) }
+            // What its buttons do, for a scale whose buttons reach Crema: the
+            // core's defaults for the dose role (the first button tares,
+            // nothing reaches the shot). Changing them per role comes with
+            // the per-role Scale buttons section.
+            dose.buttons?.let { kind -> CremaSettingsRow("Buttons", doseButtonsSub(kind)) {} }
             CremaButton(onClick = onDisconnect, variant = CremaButtonVariant.Text, danger = true, label = "Disconnect dose scale")
         }
     }
@@ -193,6 +198,11 @@ fun DoseRoleSheet(
         dismissButton = { CremaButton(onClick = onNotNow, variant = CremaButtonVariant.Text, label = "Not now") },
     )
 }
+
+/** The dose card's Buttons row (the design's wording, the button named as
+ *  the scale names it). */
+fun doseButtonsSub(kind: coffee.crema.core.ButtonKind): String =
+    "${coffee.crema.ui.scaleButtonTitle(kind, 1)} tares this scale. Start / stop shot isn't offered here."
 
 /** A weight change that says "something went on this one", grams. */
 private const val MOVED_G = 1f

@@ -27,9 +27,19 @@ class DoseScaleCardTest {
         assertEquals("Steady · Brew's dose is 18.1 g", line(view(DoseFollowStatus.Captured, doseG = 18.1f)))
         assertEquals("next shot: 18.4 g weighed", line(view(DoseFollowStatus.Held, doseG = 18.4f)))
         assertEquals("following paused for today", line(view(DoseFollowStatus.Paused)))
+        assertEquals("the next steady weigh replaces it", line(view(DoseFollowStatus.Typed, doseG = 18.5f)))
+        assertEquals("used · weigh again", line(view(DoseFollowStatus.Used, doseG = 18.1f)))
+        val usedAt = java.util.Calendar.getInstance().apply { set(2026, 11, 5, 7, 41, 0) }.timeInMillis
+        assertEquals("used by the 7:41 shot · weigh again", line(view(DoseFollowStatus.Used, doseG = 18.1f).copy(usedAtMs = usedAt)))
         assertEquals("Not connected", line(view(DoseFollowStatus.Off)))
         assertEquals("Skale II disconnected", line(view(DoseFollowStatus.Stale, doseG = 18.1f)))
         // Ounces follow the weight unit.
         assertEquals("Steady · Brew's dose is 0.64 oz", doseStatusLine(view(DoseFollowStatus.Captured, doseG = 18.1f), "Skale II", "oz"))
+    }
+
+    @Test
+    fun `the Buttons row names the first button as the scale does`() {
+        assertEquals("Circle tares this scale. Start / stop shot isn't offered here.", doseButtonsSub(coffee.crema.core.ButtonKind.CircleSquare))
+        assertEquals("O button tares this scale. Start / stop shot isn't offered here.", doseButtonsSub(coffee.crema.core.ButtonKind.OSquare))
     }
 }
