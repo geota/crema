@@ -42,6 +42,14 @@ fun shortScaleId(address: String?): String? =
 fun scaleLabel(name: String?, address: String?): String =
     listOfNotNull(name?.takeIf { it.isNotBlank() } ?: "Scale", shortScaleId(address)).joinToString(" · ")
 
+/** Devices shows the dose scale's card: not on a remote, which holds no
+ *  scale links (the hub's dose follow reaches Brew instead). */
+fun MainUiState.showsDoseScale(): Boolean = proxyRole != "secondary"
+
+/** Swap roles shows with both scales remembered, off a remote. */
+fun MainUiState.showsSwapRoles(): Boolean =
+    showsDoseScale() && rememberedScaleAddress != null && doseScale.rememberedAddress != null
+
 /** The wall clock's "7:38" for a Unix ms time. */
 private fun clockTime(ms: Long): String =
     java.text.SimpleDateFormat("H:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
@@ -86,6 +94,7 @@ fun DoseScaleCard(
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (!ui.showsDoseScale()) return
     val sp = CremaTheme.spacing
     val dose = ui.doseScale
     val connected = dose.link == ScaleBleManager.State.READY

@@ -38,6 +38,17 @@ class DoseScaleCardTest {
     }
 
     @Test
+    fun `a remote shows no dose card and no Swap roles`() {
+        val both = coffee.crema.ui.MainUiState(rememberedScaleAddress = "AA:AA")
+            .let { it.copy(doseScale = it.doseScale.copy(rememberedAddress = "BB:BB")) }
+        kotlin.test.assertTrue(both.showsDoseScale() && both.showsSwapRoles())
+        val remote = both.copy(proxyRole = "secondary")
+        kotlin.test.assertFalse(remote.showsDoseScale())
+        kotlin.test.assertFalse(remote.showsSwapRoles())
+        kotlin.test.assertFalse(both.copy(doseScale = both.doseScale.copy(rememberedAddress = null)).showsSwapRoles())
+    }
+
+    @Test
     fun `the Buttons row names the first button as the scale does`() {
         assertEquals("Circle tares this scale. Start / stop shot isn't offered here.", doseButtonsSub(coffee.crema.core.ButtonKind.CircleSquare))
         assertEquals("O button tares this scale. Start / stop shot isn't offered here.", doseButtonsSub(coffee.crema.core.ButtonKind.OSquare))

@@ -159,7 +159,7 @@ fun PhoneScaleScreen(
             }
 
             // The dose scale beside the grinder (#665).
-            if (ui.rememberedScaleAddress != null && ui.doseScale.rememberedAddress != null) {
+            if (ui.showsSwapRoles()) {
                 CremaButton(onClick = vm::swapScaleRoles, variant = CremaButtonVariant.Outlined, icon = "arrows-left-right", label = "Swap roles")
             }
             LiveReadouts(vm.live) { live ->

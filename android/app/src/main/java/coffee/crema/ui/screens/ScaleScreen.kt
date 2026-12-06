@@ -148,7 +148,7 @@ fun ScaleScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { ScaleHeader(connected, caps) }
                 // Both scales remembered: swap which weighs the dose (#665).
-                if (ui.rememberedScaleAddress != null && ui.doseScale.rememberedAddress != null) {
+                if (ui.showsSwapRoles()) {
                     CremaButton(onClick = vm::swapScaleRoles, variant = CremaButtonVariant.Outlined, icon = "arrows-left-right", label = "Swap roles")
                 }
             }
