@@ -66,6 +66,7 @@ fn command() -> impl Strategy<Value = C> {
             C::StartClean,
             C::CancelMaintenance,
             C::TareScale,
+            C::TareDoseScale,
             C::ResetCup { field: None },
         ]),
         text().prop_map(|id| C::SetActiveProfile { id }),

@@ -36,6 +36,8 @@ pub enum RelayCommand {
     CancelMaintenance,
     /// Tare the scale.
     TareScale,
+    /// Tare the hub's dose scale (#667).
+    TareDoseScale,
     /// Select the active profile.
     SetActiveProfile {
         /// The profile id.
@@ -230,6 +232,7 @@ impl From<RelayCommand> for app::RelayCommand {
             F::StartClean => Self::StartClean,
             F::CancelMaintenance => Self::CancelMaintenance,
             F::TareScale => Self::TareScale,
+            F::TareDoseScale => Self::TareDoseScale,
             F::SetActiveProfile { id } => Self::SetActiveProfile { id },
             F::SetActiveBean { id } => Self::SetActiveBean { id },
             F::SetActiveGrinder { id, name } => Self::SetActiveGrinder { id, name },
@@ -279,6 +282,7 @@ impl From<app::RelayCommand> for RelayCommand {
             A::StartClean => Self::StartClean,
             A::CancelMaintenance => Self::CancelMaintenance,
             A::TareScale => Self::TareScale,
+            A::TareDoseScale => Self::TareDoseScale,
             A::SetActiveProfile { id } => Self::SetActiveProfile { id },
             A::SetActiveBean { id } => Self::SetActiveBean { id },
             A::SetActiveGrinder { id, name } => Self::SetActiveGrinder { id, name },
@@ -367,7 +371,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 61.0")
         );
-        assert_eq!(relay_command_methods().len(), 13);
+        assert_eq!(relay_command_methods().len(), 14);
         assert_eq!(relay_machine_states().len(), 9);
     }
 }

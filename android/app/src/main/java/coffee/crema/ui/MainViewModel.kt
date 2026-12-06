@@ -717,6 +717,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         override fun applyMachineState(request: MachineRequest) = session.applyMachineState(request)
         override fun applyCancelMaintenance() = session.applyCancelMaintenance()
         override fun applyTareScale() = scaleController.applyTareScale()
+        override fun applyTareDoseScale() = scaleController.applyTareDoseScale()
         override fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose) = machineConfig.applyHotWaterDose(dose)
         override fun showConfig(cmd: MachineCommand.Config) = machineConfig.showConfig(cmd)
         override fun commitConfig(cmd: MachineCommand.Config, relayed: Boolean) = machineConfig.commitConfig(cmd, relayed)
@@ -779,6 +780,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         applyConfig = { remoteConfig.applyRemoteConfig(it) },
         snapshotGrinder = { remoteConfig.grinderUpdateJson() },
         applyGrinder = { remoteConfig.applyRemoteGrinder(it) },
+        snapshotDoseFollow = { remoteConfig.doseFollowUpdateJson() },
+        applyDoseFollow = { remoteConfig.applyRemoteDoseFollow(it) },
         // The devices this primary holds: the DE1, plus the scale when one is
         // connected (issue 04) — its advertised name lets a secondary's scale
         // manager scan-match + re-derive the codec via connectScale.
@@ -1649,6 +1652,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .conflate()
                 .collect {
                     runCatching { proxy.pushGrinder() }
+                    kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
+                }
+        }
+        // …and its dose follow (#667) when the hub's core says it moved, at
+        // most twice a second: a live dose weight doesn't re-send the snapshot.
+        viewModelScope.launch {
+            ui.map { it.doseFollow.takeIf { _ -> it.mirror == null } }
+                .distinctUntilChanged()
+                .conflate()
+                .collect {
+                    runCatching { proxy.pushDoseFollow() }
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
@@ -4102,6 +4116,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * exact same code handles a manual tare and the core's auto-tare.
      */
     fun tareScale() = machine.execute(MachineCommand.TareScale)
+
+    /** Tare the dose scale (#667): this device's core, or the hub's from a remote. */
+    fun tareDoseScale() = machine.execute(MachineCommand.TareDoseScale)
 
     /** Beep the connected scale (locate / test tone). */
     fun beepScale() = scaleController.beepScale()

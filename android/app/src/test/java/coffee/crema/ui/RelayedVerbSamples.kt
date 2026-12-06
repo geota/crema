@@ -48,6 +48,8 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     RelayedVerbSample("startShot", "startShot", "") { it.startShot() },
     RelayedVerbSample("cancelMaintenance", "cancelMaintenance", "") { it.cancelMaintenance() },
     RelayedVerbSample("tareScale", "tareScale", "") { it.tareScale() },
+    // #667: the hub's dose scale, tared from a remote.
+    RelayedVerbSample("tareDoseScale", "tareDoseScale", "") { it.tareDoseScale() },
     // Session config (MachineCommand.Config): applied locally, reverted on refusal.
     RelayedVerbSample("setActiveProfile", "setActiveProfile", SAMPLE_PROFILE_ID) { it.setActiveProfile(SAMPLE_PROFILE_ID) },
     RelayedVerbSample("setActiveBean", "setActiveBean", "bean-1") { it.setActiveBean("bean-1") },

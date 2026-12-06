@@ -137,6 +137,8 @@ internal class RemoteConfigController(
                 steamPurge = ui.steamPurge,
                 idleSleepMin = ui.idleSleepMin,
                 grinder = grinderSnapshot(ui, grinderReading()),
+                doseFollow = ui.doseFollow,
+                doseScale = doseScaleSnapshot(ui),
                 machineSchedule = ui.machineSchedule,
             ),
         )
@@ -148,6 +150,17 @@ internal class RemoteConfigController(
     fun grinderUpdateJson(): String = runCatching {
         val rev = configRev++
         json.encodeToString(GrinderUpdate.serializer(), GrinderUpdate(rev = rev, grinder = grinderSnapshot(uiState(), grinderReading())))
+    }.getOrDefault("")
+
+    /** The hub's dose follow on its own, for a `Frame.DoseFollow` (#667):
+     *  numbered from the snapshots' counter, on Main like them. */
+    fun doseFollowUpdateJson(): String = runCatching {
+        val rev = configRev++
+        val ui = uiState()
+        json.encodeToString(
+            coffee.crema.settings.DoseFollowUpdate.serializer(),
+            coffee.crema.settings.DoseFollowUpdate(rev = rev, doseFollow = ui.doseFollow, doseScale = doseScaleSnapshot(ui)),
+        )
     }.getOrDefault("")
 
     /** The next config snapshot's (or grinder update's) `rev`: a plain counter from 0 (Main only). */
@@ -209,6 +222,25 @@ internal class RemoteConfigController(
         updateUi { s ->
             val m = s.mirror?.takeUnless { it.frozen } ?: return@updateUi s
             s.copy(mirror = m.grinderApplied(update))
+        }
+    }
+
+    /**
+     * Apply a hub's dose follow sent between snapshots ([doseFollowUpdateJson],
+     * #667): only the slice's dose follow changes. Dropped like a grinder
+     * block when this device isn't a remote, is leaving the role, or already
+     * shows a newer view.
+     */
+    fun applyRemoteDoseFollow(jsonStr: String) {
+        val mirror = uiState().mirror
+        if (mirror == null || mirror.frozen) return
+        val update = runCatching { json.decodeFromString(coffee.crema.settings.DoseFollowUpdate.serializer(), jsonStr) }.getOrElse {
+            appendLog("Dose follow update parse failed: ${it.javaClass.simpleName}")
+            return
+        }
+        updateUi { s ->
+            val m = s.mirror?.takeUnless { it.frozen } ?: return@updateUi s
+            s.copy(mirror = m.doseFollowApplied(update))
         }
     }
 
@@ -420,6 +452,17 @@ internal class RemoteConfigController(
  * or connected. Only display fields: never the serial, the Wi-Fi name or the
  * Bluetooth address (the same rule the relay keeps for the grinder's GATT).
  */
+/** The hub's dose scale for a snapshot (#667), from its core's dose follow:
+ *  connected while the view isn't Off or Stale; null with no dose scale. */
+internal fun doseScaleSnapshot(ui: MainUiState): coffee.crema.settings.DoseScaleSnapshot? {
+    val view = ui.doseFollow ?: return null
+    if (view.status == coffee.crema.core.DoseFollowStatus.Off && view.scaleName == null) return null
+    return coffee.crema.settings.DoseScaleSnapshot(
+        connected = view.status != coffee.crema.core.DoseFollowStatus.Off && view.status != coffee.crema.core.DoseFollowStatus.Stale,
+        name = view.scaleName,
+    )
+}
+
 internal fun grinderSnapshot(ui: MainUiState, reading: coffee.crema.core.GrinderReading?): coffee.crema.settings.GrinderSnapshot? {
     val g = ui.connectedGrinder
     val f = ui.grinderFollow

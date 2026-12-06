@@ -506,6 +506,16 @@ internal class ScaleController(
         lane.deliver(raw)
     }
 
+    /** Tare the dose scale (#667) on the device holding the machine: the
+     *  core's `tare_dose_scale`, whether this device's Tare or a remote's. */
+    fun applyTareDoseScale() {
+        val raw = runCatching { bridge.tareDoseScale() }.getOrElse {
+            appendLog("Dose scale tare failed: ${it.message}")
+            return
+        }
+        lane.deliver(raw)
+    }
+
     /**
      * Beep the connected scale (locate / test tone). Capability-gated — the
      * core only emits a command for a scale that supports it; it throws

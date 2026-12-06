@@ -411,6 +411,11 @@ internal class MachineSessionController(
                 pushConfig()
             }
         }
+        // The dose follow (#667): what the dose card shows, and what a hub
+        // sends its remotes. A remote shows the hub's instead.
+        lane.on<Event.DoseFollowChanged> { e ->
+            if (uiState().mirror == null) updateUi { it.copy(doseFollow = e.content.follow) }
+        }
         lane.on<Event.CupEnded> { e ->
             refreshCupOnLane()
             // Only a pick's own end (a profile this device sent), not a set-aside

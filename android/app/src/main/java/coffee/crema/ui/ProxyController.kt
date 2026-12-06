@@ -160,6 +160,9 @@ class ProxyController(
     private val snapshotGrinder: () -> String = { "" },
     /** Apply a hub's grinder block sent between snapshots, on this secondary. */
     private val applyGrinder: (String) -> Unit = {},
+    /** The hub's dose follow on its own (#667), and a remote's apply of it. */
+    private val snapshotDoseFollow: () -> String = { "" },
+    private val applyDoseFollow: (String) -> Unit = {},
     /** The devices this primary holds (DE1 + scale) for the relay roster. */
     private val roster: () -> List<DeviceInfo>,
     /** Whether (service, char) is snapshot-on-attach vs a counted live stream. */
@@ -1480,6 +1483,7 @@ class ProxyController(
             onConfig = { applyConfig(it) },
             // The hub's grinder block between snapshots (grinder-ble §6.2).
             onGrinder = { applyGrinder(it) },
+            onDoseFollow = { applyDoseFollow(it) },
             // Reflect the granted scope: view-only remotes can't control. The
             // hub's name labels the status line from now on ("Connected
             // through" only now, on Welcome, spec §2.6).
@@ -1786,6 +1790,11 @@ class ProxyController(
      *  the grinder alone changed (grinder-ble §6.2). No-op off-primary. */
     fun pushGrinder() {
         relayHub?.pushGrinder(snapshotGrinder())
+    }
+
+    /** Push only the hub's dose follow to attached mirrors (#667). No-op off-primary. */
+    fun pushDoseFollow() {
+        relayHub?.pushDoseFollow(snapshotDoseFollow())
     }
 
     // ── Persisted proxy config ────────────────────────────────────────────────
