@@ -4882,6 +4882,29 @@ export interface DialInShot {
 	autoTare?: boolean;
 }
 
+/**
+ * The Done card (§3.12): what the cup was, shown on the next cup's armed
+ * view until it fades. Every line is the core's.
+ */
+export interface DoneCard {
+	/** The run it closed. */
+	runId: string;
+	/** One line per step ("Bloom · 45 g · 0:45", "Shot skipped"). */
+	lines: string[];
+	/**
+	 * "Back to … for next cup", from the cup the run ended; `None` when no
+	 * one-off ended (filled where the cup lives).
+	 */
+	resetLine?: string;
+	/**
+	 * An unsaved grind ("Grind 13.5 not saved to the bag"), filled where the
+	 * grind lives.
+	 */
+	grindLine?: string;
+	/** Wall-clock ms the card fades at. */
+	fadesAtMs: number;
+}
+
 /** Where the dose follow is. */
 export enum DoseFollowStatus {
 	/** No dose scale. */
@@ -7902,6 +7925,8 @@ export enum StepStatus {
 	Current = "current",
 	Done = "done",
 	Skipped = "skipped",
+	/** The run ended before the step ran. */
+	NotRun = "notRun",
 }
 
 /** The run actions a step allows now. */
@@ -8182,9 +8207,9 @@ export interface RunHolds {
 }
 
 /**
- * A run as both shells and the relay draw it (§3.2). The runner fills it
- * (PR 4, which adds the Done card and the detach offer); before a run it is
- * the armed view of the recipe, from [`recipe_armed_view`].
+ * A run as both shells and the relay draw it (§3.2). The runner
+ * (`recipe_run`) fills it; before a run it is the armed view of the recipe,
+ * from [`recipe_armed_view`]. The detach offer comes with the machine steps.
  */
 export interface RecipeRunView {
 	/** `run:<uuid-v7>`, minted at arm; `None` for a preview. */
@@ -8199,7 +8224,10 @@ export interface RecipeRunView {
 	clock: RunClock;
 	stepClock?: StepClock;
 	holds: RunHolds;
+	/** When the core wants its next tick, on its monotonic clock. */
 	nextWakeMs?: number;
+	/** The last cup's card, on the next cup's armed view. */
+	done?: DoneCard;
 }
 
 /** A recipe's estimated run time ([`BrewRecipe::estimated_duration`]). */
@@ -8749,6 +8777,48 @@ export interface RpmEditGrind {
 	 * as the shot's grind.
 	 */
 	clearBeanGrind: boolean;
+}
+
+/** What a run action asks. */
+export enum RunActionKind {
+	/** Start the clock (an armed run). */
+	Start = "start",
+	Pause = "pause",
+	Resume = "resume",
+	/** End the current hand step. */
+	Next = "next",
+	/** Skip the current step. */
+	Skip = "skip",
+	/** Go back to the previous step; its result stays until it is redone. */
+	Back = "back",
+	/** Go back to the previous done step, and replace its result. */
+	Redo = "redo",
+	/** End the run as Partial. */
+	End = "end",
+}
+
+/**
+ * A run action (§3.10): a compare-and-set on the run and, for a step
+ * action, on the step it names.
+ */
+export interface RunAction {
+	runId: string;
+	/**
+	 * The step the action means: the current one for Next, Skip and Back,
+	 * the done step for Redo. Run actions (Start, Pause, Resume, End) don't
+	 * need one.
+	 */
+	stepId?: string;
+	action: RunActionKind;
+}
+
+/**
+ * Now, on both clocks: the core's monotonic ms (deadlines, the session
+ * clock) and the wall clock (what the view's anchors and the record carry).
+ */
+export interface RunNow {
+	monoMs: number;
+	wallMs: number;
 }
 
 /**

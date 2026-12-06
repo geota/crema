@@ -56,6 +56,13 @@ pub fn new_recipe_id() -> String {
     format!("recipe:{}", Uuid::now_v7())
 }
 
+/// Mint a fresh run ID (recipes-unified §2.10) — same UUID v7 scheme, `run:`
+/// prefix. Minted at arm, and again when Done arms the next cup.
+#[must_use]
+pub fn new_run_id() -> String {
+    format!("run:{}", Uuid::now_v7())
+}
+
 /// Mint a fresh container ID (#668) — same UUID v7 scheme, `container:`
 /// prefix. Containers are bean-library records next to the grinders.
 #[must_use]
