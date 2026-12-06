@@ -210,6 +210,7 @@ fn coerce_bag_grind(raw: &Value) -> Option<BagGrind> {
         grinder_name: str_field(obj, "grinderName").unwrap_or_default(),
         grind,
         starred: obj.get("starred").and_then(Value::as_bool).unwrap_or(false),
+        family: str_field(obj, "family"),
     })
 }
 

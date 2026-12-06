@@ -56,4 +56,18 @@ describe('Brew grinder lookups through the core', () => {
 			{ grinderId: 'grinder:a', grinder: 'A', grind: '11', completedAt: 2 }
 		]);
 	});
+
+	it('keeps a Brew Log row\'s grind in its own family: the newest V60 is never the espresso grind', () => {
+		const niche = beans.addGrinder('', 'niche-zero')!;
+		const rows = [
+			{ id: 'e1', completedAt: 1, grinderId: niche.id, grinderModel: 'Niche Zero', metadata: { grinderSetting: '14' } },
+			{ id: 'v1', completedAt: 2, grinderId: niche.id, grinderModel: 'Niche Zero', brewMethod: 'pourover', metadata: { grinderSetting: '22' } }
+		];
+		const last = lastGrindsFromRows(rows);
+		expect(last.map((l) => [l.family ?? null, l.grind])).toEqual([
+			['pourover', '22'],
+			[null, '14']
+		]);
+		expect(newestShotGrind(last, niche)?.grind).toBe('14');
+	});
 });

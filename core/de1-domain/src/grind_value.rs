@@ -357,6 +357,9 @@ pub struct BrewGrindInput {
     pub grinder: Option<Grinder>,
     /// Brew's grind (the per-device session value); `None` = not set.
     pub brew_grind: Option<String>,
+    /// The grind family the saved grind is read from
+    /// ([`crate::bag_grind::grind_family`]); `None` is espresso, Brew's.
+    pub family: Option<String>,
 }
 
 /// The unsaved-grind marker.
@@ -425,7 +428,7 @@ pub fn brew_grind_view(input: &BrewGrindInput) -> BrewGrindView {
     let saved = input
         .bag
         .as_ref()
-        .and_then(|bag| saved_grind(bag, grinder_id))
+        .and_then(|bag| saved_grind(bag, grinder_id, input.family.as_deref()))
         .map(|row| row.grind.trim())
         .filter(|g| !g.is_empty())
         .map(str::to_owned);
@@ -805,6 +808,7 @@ mod tests {
                 ..Grinder::default()
             }),
             brew_grind: Some(" 4⅓ ".into()),
+            family: None,
         });
         assert_eq!(
             (view.value.as_deref(), view.display.as_str(), view.dial),
@@ -895,6 +899,7 @@ mod tests {
                     grinder_name: String::new(),
                     grind: (*g).into(),
                     starred: false,
+                    family: None,
                 })
                 .collect(),
         );
@@ -906,6 +911,7 @@ mod tests {
             bag,
             grinder,
             brew_grind: grind.map(str::to_owned),
+            family: None,
         })
     }
 
@@ -1035,7 +1041,7 @@ mod tests {
         let nz = grinder("grinder:nz", GrindScale::default());
         // Saving 15 over a stored "15.0" is no change: the spelling stays.
         let b = bag(&[("grinder:nz", "15.0")]);
-        let save = save_bag_grind(&b, Some(&nz), "15", 1);
+        let save = save_bag_grind(&b, Some(&nz), None, "15", 1);
         assert!(!save.changed);
         assert_eq!(save.bean.grinds.unwrap()[0].grind, "15.0");
         // Selecting a bag whose saved 14 Brew already holds as "14.0".
