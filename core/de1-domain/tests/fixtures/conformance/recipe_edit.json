@@ -1,0 +1,7705 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"doc": {
+					"brew": {
+						"doseG": 14.0,
+						"method": "aeropress",
+						"tempC": 90.0,
+						"water": {
+							"mode": "grams",
+							"value": 220.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 220.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"brew": null,
+							"steps": []
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": {
+						"doseG": 14.0,
+						"method": "aeropress",
+						"tempC": 90.0,
+						"water": {
+							"mode": "grams",
+							"value": 220.0
+						},
+						"waterG": 220.0
+					},
+					"chain": [
+						{
+							"glyph": "pour",
+							"stepId": "s_wpnkwjjb",
+							"text": "to 220 g"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"issues": [],
+					"name": "",
+					"needs": [
+						"cupScale"
+					],
+					"page": "manual",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "pour",
+									"target": {
+										"g": 220.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"weight": {
+											"g": 220.0,
+											"mode": "total",
+											"on": "cupScale"
+										}
+									},
+									"type": "weight"
+								},
+								"stopPouring": null
+							},
+							"glyph": "pour",
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"issues": [],
+							"kind": "pour",
+							"label": "Pour",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": "to 220 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 220.0,
+								"mode": "total",
+								"on": "cupScale",
+								"scaled": false,
+								"storedG": 220.0,
+								"weighedOn": "cupScale"
+							}
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"method": "aeropress"
+						},
+						"type": "method"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"at": null,
+						"kind": "pour",
+						"method": "aeropress",
+						"profile": null
+					},
+					"type": "addStep"
+				}
+			},
+			"name": "the first Pour adds the hand brew, seeded from the method"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 180,
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"kind": "steep",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"steps": []
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": null,
+					"chain": [
+						{
+							"glyph": "steep",
+							"stepId": "s_wpnkwjjb",
+							"text": "3:00"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"issues": [],
+					"name": "",
+					"needs": [],
+					"page": "espresso",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": 180,
+									"kind": "steep",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"s": 180
+									},
+									"type": "timer"
+								},
+								"stopPouring": null
+							},
+							"glyph": "steep",
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"issues": [],
+							"kind": "steep",
+							"label": "Steep",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": "3:00",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"name": "New recipe"
+						},
+						"type": "text"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"at": null,
+						"kind": "steep",
+						"method": null,
+						"profile": null
+					},
+					"type": "addStep"
+				}
+			},
+			"name": "a Steep adds no hand brew"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 94.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 45,
+							"group": "hand",
+							"id": "s_t89zvicj",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 30.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"steps": [
+								{
+									"advance": "auto",
+									"body": null,
+									"contents": null,
+									"durationS": null,
+									"group": "hand",
+									"id": "s_pour0001",
+									"kind": "pour",
+									"label": null,
+									"prep": null,
+									"requires": [],
+									"target": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								}
+							]
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 94.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						},
+						"waterG": 250.0
+					},
+					"chain": [
+						{
+							"glyph": "bloom",
+							"stepId": "s_t89zvicj",
+							"text": "to 30 g · 0:45"
+						},
+						{
+							"glyph": "pour",
+							"stepId": "s_pour0001",
+							"text": "to 250 g"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"issues": [],
+					"name": "Pour-over",
+					"needs": [
+						"cupScale"
+					],
+					"page": "manual",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": 45,
+									"kind": "bloom",
+									"target": {
+										"g": 30.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"s": 45
+									},
+									"type": "timer"
+								},
+								"stopPouring": {
+									"g": 30.0,
+									"mode": "total",
+									"on": "cupScale"
+								}
+							},
+							"glyph": "bloom",
+							"group": "hand",
+							"id": "s_t89zvicj",
+							"issues": [],
+							"kind": "bloom",
+							"label": "Bloom",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": "to 30 g · 0:45",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 30.0,
+								"mode": "total",
+								"on": "cupScale",
+								"scaled": false,
+								"storedG": 30.0,
+								"weighedOn": "cupScale"
+							}
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "pour",
+									"target": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"weight": {
+											"g": 250.0,
+											"mode": "total",
+											"on": "cupScale"
+										}
+									},
+									"type": "weight"
+								},
+								"stopPouring": null
+							},
+							"glyph": "pour",
+							"group": "hand",
+							"id": "s_pour0001",
+							"issues": [],
+							"kind": "pour",
+							"label": "Pour",
+							"labelIsDefault": true,
+							"number": 2,
+							"prep": null,
+							"primary": "to 250 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale",
+								"scaled": false,
+								"storedG": 250.0,
+								"weighedOn": "cupScale"
+							}
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"method": "pourover"
+						},
+						"type": "method"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"at": 0,
+						"kind": "bloom",
+						"method": null,
+						"profile": null
+					},
+					"type": "addStep"
+				}
+			},
+			"name": "a Bloom on a hand brew gets a Total target"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 94.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_t89zvicj",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"steps": [
+								{
+									"advance": "auto",
+									"body": null,
+									"contents": null,
+									"durationS": null,
+									"group": "hand",
+									"id": "s_pour0001",
+									"kind": "pour",
+									"label": null,
+									"prep": null,
+									"requires": [],
+									"target": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								}
+							]
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 94.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						},
+						"waterG": 250.0
+					},
+					"chain": [
+						{
+							"glyph": "pour",
+							"stepId": "s_pour0001",
+							"text": "to 250 g"
+						},
+						{
+							"glyph": "add",
+							"stepId": "s_t89zvicj",
+							"text": null
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"issues": [],
+					"name": "Pour-over",
+					"needs": [
+						"cupScale"
+					],
+					"page": "manual",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "pour",
+									"target": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"weight": {
+											"g": 250.0,
+											"mode": "total",
+											"on": "cupScale"
+										}
+									},
+									"type": "weight"
+								},
+								"stopPouring": null
+							},
+							"glyph": "pour",
+							"group": "hand",
+							"id": "s_pour0001",
+							"issues": [],
+							"kind": "pour",
+							"label": "Pour",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": "to 250 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale",
+								"scaled": false,
+								"storedG": 250.0,
+								"weighedOn": "cupScale"
+							}
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "add",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "add",
+							"group": "hand",
+							"id": "s_t89zvicj",
+							"issues": [],
+							"kind": "add",
+							"label": "Add",
+							"labelIsDefault": true,
+							"number": 2,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"method": "pourover"
+						},
+						"type": "method"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"at": null,
+						"kind": "add",
+						"method": null,
+						"profile": null
+					},
+					"type": "addStep"
+				}
+			},
+			"name": "an Add step starts with no target (Add when one is set)"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e5",
+					"lastUsedAt": null,
+					"name": "Espresso",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"amount": {
+								"mode": "timesShot",
+								"value": 3.0
+							},
+							"group": "machine",
+							"id": "s_tvh3ckj7",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"steps": [
+								{
+									"doseG": null,
+									"group": "machine",
+									"id": "s_shot0001",
+									"kind": "shot",
+									"label": null,
+									"preinfS": null,
+									"prep": null,
+									"profile": {
+										"id": "p-adaptive",
+										"name": "Adaptive v2",
+										"type": "profile"
+									},
+									"requires": [],
+									"tempOffsetC": null,
+									"yieldTarget": null
+								}
+							]
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": null,
+					"chain": [
+						{
+							"glyph": "shot",
+							"stepId": "s_shot0001",
+							"text": null
+						},
+						{
+							"glyph": "water",
+							"stepId": "s_tvh3ckj7",
+							"text": "× 3 the shot"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e5",
+					"issues": [],
+					"name": "Espresso",
+					"needs": [
+						"de1"
+					],
+					"page": "espresso",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"beanProfile": false,
+									"doseG": null,
+									"preinfS": null,
+									"profileId": "p-adaptive",
+									"profileName": "Adaptive v2",
+									"tempOffsetC": null,
+									"yieldTarget": null
+								},
+								"type": "shot"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"minS": null,
+										"session": "shot"
+									},
+									"type": "machineSession"
+								},
+								"stopPouring": null
+							},
+							"glyph": "shot",
+							"group": "machine",
+							"id": "s_shot0001",
+							"issues": [],
+							"kind": "shot",
+							"label": "Shot",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": "Adaptive v2",
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"mode": "timesShot",
+									"tempC": null,
+									"value": 3.0,
+									"vesselId": null
+								},
+								"type": "water"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"minS": null,
+										"session": "water"
+									},
+									"type": "machineSession"
+								},
+								"stopPouring": null
+							},
+							"glyph": "water",
+							"group": "machine",
+							"id": "s_tvh3ckj7",
+							"issues": [],
+							"kind": "water",
+							"label": "Hot water",
+							"labelIsDefault": true,
+							"number": 2,
+							"prep": null,
+							"primary": "× 3 the shot",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"name": "Americano"
+						},
+						"type": "text"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e5",
+					"lastUsedAt": null,
+					"name": "Espresso",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"at": null,
+						"kind": "water",
+						"method": null,
+						"profile": null
+					},
+					"type": "addStep"
+				}
+			},
+			"name": "Hot water after a shot is × 3 the shot"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 94.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"steps": [
+								{
+									"advance": "auto",
+									"body": null,
+									"contents": null,
+									"durationS": null,
+									"group": "hand",
+									"id": "s_pour0001",
+									"kind": "pour",
+									"label": null,
+									"prep": null,
+									"requires": [],
+									"target": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								}
+							]
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": true,
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 94.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						},
+						"waterG": 250.0
+					},
+					"chain": [],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"issues": [
+						{
+							"code": "noSteps",
+							"stepId": null,
+							"text": "Add a step to save",
+							"tier": "blocksSave"
+						},
+						{
+							"code": "handBrewNoPours",
+							"stepId": null,
+							"text": "Hand brew with no pours",
+							"tier": "info"
+						}
+					],
+					"name": "Pour-over",
+					"needs": [],
+					"page": "manual",
+					"readOnly": false,
+					"steps": [],
+					"suggestedName": {
+						"content": {
+							"method": "pourover"
+						},
+						"type": "method"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"id": "s_pour0001"
+					},
+					"type": "removeStep"
+				}
+			},
+			"name": "removing the last pour keeps the hand brew"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
+					"lastUsedAt": null,
+					"name": "Twenty",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0000",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0001",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0002",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0003",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0004",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0005",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0006",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0007",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0008",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0009",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0010",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0011",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0012",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0013",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0014",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0015",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0016",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0017",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0018",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0019",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": "stepCap",
+				"undo": null,
+				"view": {
+					"addStep": {
+						"enabled": false,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": "20 steps is the most"
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": null,
+					"chain": [
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0000",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0001",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0002",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0003",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0004",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0005",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0006",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0007",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0008",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0009",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0010",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0011",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0012",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0013",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0014",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0015",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0016",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0017",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0018",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0019",
+							"text": null
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
+					"issues": [],
+					"name": "Twenty",
+					"needs": [],
+					"page": "espresso",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0000",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0001",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 2,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0002",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 3,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0003",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 4,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0004",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 5,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0005",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 6,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0006",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 7,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0007",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 8,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0008",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 9,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0009",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 10,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0010",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 11,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0011",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 12,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0012",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 13,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0013",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 14,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0014",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 15,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0015",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 16,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0016",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 17,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0017",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 18,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0018",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 19,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0019",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 20,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"name": "New recipe"
+						},
+						"type": "text"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
+					"lastUsedAt": null,
+					"name": "Twenty",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0000",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0001",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0002",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0003",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0004",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0005",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0006",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0007",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0008",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0009",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0010",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0011",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0012",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0013",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0014",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0015",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0016",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0017",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0018",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0019",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"at": null,
+						"kind": "stir",
+						"method": null,
+						"profile": null
+					},
+					"type": "addStep"
+				}
+			},
+			"name": "the 21st step is refused"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
+					"lastUsedAt": null,
+					"name": "Imported",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0000",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0001",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0002",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0003",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0004",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0005",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0006",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0007",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0008",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0009",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0010",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0011",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0012",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0013",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0014",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0015",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0016",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0017",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0018",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0019",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0020",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"name": "Imported, 21 steps"
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": false,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": "20 steps is the most"
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": null,
+					"chain": [
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0000",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0001",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0002",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0003",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0004",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0005",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0006",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0007",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0008",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0009",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0010",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0011",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0012",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0013",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0014",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0015",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0016",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0017",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0018",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0019",
+							"text": null
+						},
+						{
+							"glyph": "stir",
+							"stepId": "s_stir0020",
+							"text": null
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
+					"issues": [
+						{
+							"code": "overStepCap",
+							"stepId": null,
+							"text": "21 steps: more than the editor adds (20). It runs as it is.",
+							"tier": "info"
+						}
+					],
+					"name": "Imported",
+					"needs": [],
+					"page": "espresso",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0000",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0001",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 2,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0002",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 3,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0003",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 4,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0004",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 5,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0005",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 6,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0006",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 7,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0007",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 8,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0008",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 9,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0009",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 10,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0010",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 11,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0011",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 12,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0012",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 13,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0013",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 14,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0014",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 15,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0015",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 16,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0016",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 17,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0017",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 18,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0018",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 19,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0019",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 20,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "stir",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "stir",
+							"group": "hand",
+							"id": "s_stir0020",
+							"issues": [],
+							"kind": "stir",
+							"label": "Stir",
+							"labelIsDefault": true,
+							"number": 21,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"name": "New recipe"
+						},
+						"type": "text"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
+					"lastUsedAt": null,
+					"name": "Imported, 21 steps",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0000",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0001",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0002",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0003",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0004",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0005",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0006",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0007",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0008",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0009",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0010",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0011",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0012",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0013",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0014",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0015",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0016",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0017",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0018",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0019",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_stir0020",
+							"kind": "stir",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"name": "Imported"
+					},
+					"type": "setName"
+				}
+			},
+			"name": "an imported 21-step recipe saves whole"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 94.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e4",
+					"lastUsedAt": null,
+					"name": "V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "manual",
+							"body": null,
+							"contents": null,
+							"durationS": 60,
+							"group": "hand",
+							"id": "s_drawdn01",
+							"kind": "drawdown",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 40,
+							"group": "hand",
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 45.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"steps": [
+								{
+									"advance": "auto",
+									"body": null,
+									"contents": null,
+									"durationS": 40,
+									"group": "hand",
+									"id": "s_bloom001",
+									"kind": "bloom",
+									"label": null,
+									"prep": null,
+									"requires": [],
+									"target": {
+										"g": 45.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								{
+									"advance": "auto",
+									"body": null,
+									"contents": null,
+									"durationS": null,
+									"group": "hand",
+									"id": "s_pour0001",
+									"kind": "pour",
+									"label": null,
+									"prep": null,
+									"requires": [],
+									"target": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								{
+									"advance": "manual",
+									"body": null,
+									"contents": null,
+									"durationS": 60,
+									"group": "hand",
+									"id": "s_drawdn01",
+									"kind": "drawdown",
+									"label": null,
+									"prep": null,
+									"requires": [],
+									"target": null,
+									"vesselId": null
+								}
+							]
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": {
+						"doseG": 15.0,
+						"method": "pourover",
+						"tempC": 94.0,
+						"water": {
+							"mode": "grams",
+							"value": 250.0
+						},
+						"waterG": 250.0
+					},
+					"chain": [
+						{
+							"glyph": "drawdown",
+							"stepId": "s_drawdn01",
+							"text": "about 1:00"
+						},
+						{
+							"glyph": "bloom",
+							"stepId": "s_bloom001",
+							"text": "to 45 g · 0:40"
+						},
+						{
+							"glyph": "pour",
+							"stepId": "s_pour0001",
+							"text": "to 250 g"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e4",
+					"issues": [],
+					"name": "V60",
+					"needs": [
+						"cupScale"
+					],
+					"page": "manual",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "manual",
+									"contents": null,
+									"durationS": 60,
+									"kind": "drawdown",
+									"target": null,
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": 60,
+								"holdsForTap": true,
+								"rule": {
+									"type": "tap"
+								},
+								"stopPouring": null
+							},
+							"glyph": "drawdown",
+							"group": "hand",
+							"id": "s_drawdn01",
+							"issues": [],
+							"kind": "drawdown",
+							"label": "Drawdown",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": "about 1:00",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": 40,
+									"kind": "bloom",
+									"target": {
+										"g": 45.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"s": 40
+									},
+									"type": "timer"
+								},
+								"stopPouring": {
+									"g": 45.0,
+									"mode": "total",
+									"on": "cupScale"
+								}
+							},
+							"glyph": "bloom",
+							"group": "hand",
+							"id": "s_bloom001",
+							"issues": [],
+							"kind": "bloom",
+							"label": "Bloom",
+							"labelIsDefault": true,
+							"number": 2,
+							"prep": null,
+							"primary": "to 45 g · 0:40",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 45.0,
+								"mode": "total",
+								"on": "cupScale",
+								"scaled": false,
+								"storedG": 45.0,
+								"weighedOn": "cupScale"
+							}
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "pour",
+									"target": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"weight": {
+											"g": 250.0,
+											"mode": "total",
+											"on": "cupScale"
+										}
+									},
+									"type": "weight"
+								},
+								"stopPouring": null
+							},
+							"glyph": "pour",
+							"group": "hand",
+							"id": "s_pour0001",
+							"issues": [],
+							"kind": "pour",
+							"label": "Pour",
+							"labelIsDefault": true,
+							"number": 3,
+							"prep": null,
+							"primary": "to 250 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale",
+								"scaled": false,
+								"storedG": 250.0,
+								"weighedOn": "cupScale"
+							}
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"method": "pourover"
+						},
+						"type": "method"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e4",
+					"lastUsedAt": null,
+					"name": "V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 40,
+							"group": "hand",
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 45,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "manual",
+							"body": null,
+							"contents": null,
+							"durationS": 60,
+							"group": "hand",
+							"id": "s_drawdn01",
+							"kind": "drawdown",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"id": "s_drawdn01",
+						"to": 0
+					},
+					"type": "moveStep"
+				}
+			},
+			"name": "a move keeps every id"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:corpus-01",
+					"lastUsedAt": null,
+					"name": "Americano with a flush",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"group": "machine",
+							"id": "s_flush001",
+							"kind": "flush",
+							"label": "Flush",
+							"prep": null,
+							"requires": [],
+							"seconds": 3.0
+						},
+						{
+							"doseG": 18.0,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "8e1b7f3a-0000-7000-8000-000000000001",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "ratio",
+								"value": 2.0
+							}
+						},
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 120.0
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": 85.0,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": "unknownStep",
+				"undo": null,
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": null,
+					"chain": [
+						{
+							"glyph": "unknown",
+							"stepId": "s_flush001",
+							"text": null
+						},
+						{
+							"glyph": "shot",
+							"stepId": "s_shot0001",
+							"text": "18 → 36 g"
+						},
+						{
+							"glyph": "water",
+							"stepId": "s_water001",
+							"text": "120 g"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:corpus-01",
+					"issues": [
+						{
+							"code": "unknownStep",
+							"stepId": "s_flush001",
+							"text": "Made on a newer Crema. Kept as it is, skipped when run here.",
+							"tier": "info"
+						}
+					],
+					"name": "Americano with a flush",
+					"needs": [
+						"de1"
+					],
+					"page": "espresso",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": null,
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"type": "skipped"
+								},
+								"stopPouring": null
+							},
+							"glyph": "unknown",
+							"group": "machine",
+							"id": "s_flush001",
+							"issues": [
+								{
+									"code": "unknownStep",
+									"stepId": "s_flush001",
+									"text": "Made on a newer Crema. Kept as it is, skipped when run here.",
+									"tier": "info"
+								}
+							],
+							"kind": null,
+							"label": "Flush",
+							"labelIsDefault": false,
+							"number": 1,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": "Made on a newer Crema",
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"beanProfile": false,
+									"doseG": 18.0,
+									"preinfS": null,
+									"profileId": "8e1b7f3a-0000-7000-8000-000000000001",
+									"profileName": "Adaptive v2",
+									"tempOffsetC": null,
+									"yieldTarget": {
+										"mode": "ratio",
+										"value": 2.0
+									}
+								},
+								"type": "shot"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"minS": null,
+										"session": "shot"
+									},
+									"type": "machineSession"
+								},
+								"stopPouring": null
+							},
+							"glyph": "shot",
+							"group": "machine",
+							"id": "s_shot0001",
+							"issues": [],
+							"kind": "shot",
+							"label": "Shot",
+							"labelIsDefault": true,
+							"number": 2,
+							"prep": null,
+							"primary": "18 → 36 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": "Adaptive v2",
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"mode": "grams",
+									"tempC": 85.0,
+									"value": 120.0,
+									"vesselId": null
+								},
+								"type": "water"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"minS": null,
+										"session": "water"
+									},
+									"type": "machineSession"
+								},
+								"stopPouring": null
+							},
+							"glyph": "water",
+							"group": "machine",
+							"id": "s_water001",
+							"issues": [],
+							"kind": "water",
+							"label": "Hot water",
+							"labelIsDefault": true,
+							"number": 3,
+							"prep": null,
+							"primary": "120 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": "85 °C",
+							"status": "pending",
+							"target": null
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"name": "Americano"
+						},
+						"type": "text"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:corpus-01",
+					"lastUsedAt": null,
+					"name": "Americano with a flush",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"group": "machine",
+							"id": "s_flush001",
+							"kind": "flush",
+							"label": "Flush",
+							"prep": null,
+							"requires": [],
+							"seconds": 3.0
+						},
+						{
+							"doseG": 18.0,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "8e1b7f3a-0000-7000-8000-000000000001",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "ratio",
+								"value": 2.0
+							}
+						},
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 120.0
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": 85.0,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"id": "s_flush001",
+						"label": "Rinse"
+					},
+					"type": "setStepLabel"
+				}
+			},
+			"name": "an Unknown step can't be edited"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:corpus-01",
+					"lastUsedAt": null,
+					"name": "Americano with a flush",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"doseG": 18.0,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "8e1b7f3a-0000-7000-8000-000000000001",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "ratio",
+								"value": 2.0
+							}
+						},
+						{
+							"group": "machine",
+							"id": "s_flush001",
+							"kind": "flush",
+							"label": "Flush",
+							"prep": null,
+							"requires": [],
+							"seconds": 3.0
+						},
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 120.0
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": 85.0,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"steps": [
+								{
+									"group": "machine",
+									"id": "s_flush001",
+									"kind": "flush",
+									"label": "Flush",
+									"prep": null,
+									"requires": [],
+									"seconds": 3.0
+								},
+								{
+									"doseG": 18.0,
+									"group": "machine",
+									"id": "s_shot0001",
+									"kind": "shot",
+									"label": null,
+									"preinfS": null,
+									"prep": null,
+									"profile": {
+										"id": "8e1b7f3a-0000-7000-8000-000000000001",
+										"name": "Adaptive v2",
+										"type": "profile"
+									},
+									"requires": [],
+									"tempOffsetC": null,
+									"yieldTarget": {
+										"mode": "ratio",
+										"value": 2.0
+									}
+								},
+								{
+									"amount": {
+										"mode": "grams",
+										"value": 120.0
+									},
+									"group": "machine",
+									"id": "s_water001",
+									"kind": "water",
+									"label": null,
+									"prep": null,
+									"requires": [],
+									"tempC": 85.0,
+									"vesselId": null
+								}
+							]
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": null,
+					"chain": [
+						{
+							"glyph": "shot",
+							"stepId": "s_shot0001",
+							"text": "18 → 36 g"
+						},
+						{
+							"glyph": "unknown",
+							"stepId": "s_flush001",
+							"text": null
+						},
+						{
+							"glyph": "water",
+							"stepId": "s_water001",
+							"text": "120 g"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:corpus-01",
+					"issues": [
+						{
+							"code": "unknownStep",
+							"stepId": "s_flush001",
+							"text": "Made on a newer Crema. Kept as it is, skipped when run here.",
+							"tier": "info"
+						}
+					],
+					"name": "Americano with a flush",
+					"needs": [
+						"de1"
+					],
+					"page": "espresso",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"beanProfile": false,
+									"doseG": 18.0,
+									"preinfS": null,
+									"profileId": "8e1b7f3a-0000-7000-8000-000000000001",
+									"profileName": "Adaptive v2",
+									"tempOffsetC": null,
+									"yieldTarget": {
+										"mode": "ratio",
+										"value": 2.0
+									}
+								},
+								"type": "shot"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"minS": null,
+										"session": "shot"
+									},
+									"type": "machineSession"
+								},
+								"stopPouring": null
+							},
+							"glyph": "shot",
+							"group": "machine",
+							"id": "s_shot0001",
+							"issues": [],
+							"kind": "shot",
+							"label": "Shot",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": "18 → 36 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": "Adaptive v2",
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": null,
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"type": "skipped"
+								},
+								"stopPouring": null
+							},
+							"glyph": "unknown",
+							"group": "machine",
+							"id": "s_flush001",
+							"issues": [
+								{
+									"code": "unknownStep",
+									"stepId": "s_flush001",
+									"text": "Made on a newer Crema. Kept as it is, skipped when run here.",
+									"tier": "info"
+								}
+							],
+							"kind": null,
+							"label": "Flush",
+							"labelIsDefault": false,
+							"number": 2,
+							"prep": null,
+							"primary": null,
+							"progress": null,
+							"refusalNote": null,
+							"secondary": "Made on a newer Crema",
+							"status": "pending",
+							"target": null
+						},
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"mode": "grams",
+									"tempC": 85.0,
+									"value": 120.0,
+									"vesselId": null
+								},
+								"type": "water"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"minS": null,
+										"session": "water"
+									},
+									"type": "machineSession"
+								},
+								"stopPouring": null
+							},
+							"glyph": "water",
+							"group": "machine",
+							"id": "s_water001",
+							"issues": [],
+							"kind": "water",
+							"label": "Hot water",
+							"labelIsDefault": true,
+							"number": 3,
+							"prep": null,
+							"primary": "120 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": "85 °C",
+							"status": "pending",
+							"target": null
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"name": "Americano"
+						},
+						"type": "text"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:corpus-01",
+					"lastUsedAt": null,
+					"name": "Americano with a flush",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"group": "machine",
+							"id": "s_flush001",
+							"kind": "flush",
+							"label": "Flush",
+							"prep": null,
+							"requires": [],
+							"seconds": 3.0
+						},
+						{
+							"doseG": 18.0,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "8e1b7f3a-0000-7000-8000-000000000001",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": {
+								"mode": "ratio",
+								"value": 2.0
+							}
+						},
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 120.0
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": 85.0,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"id": "s_flush001",
+						"to": 1
+					},
+					"type": "moveStep"
+				}
+			},
+			"name": "an Unknown step can be moved"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Was",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": null,
+				"undo": {
+					"content": {
+						"fields": {
+							"brew": {
+								"doseG": 15.0,
+								"method": "pourover",
+								"tempC": 94.0,
+								"water": {
+									"mode": "grams",
+									"value": 250.0
+								}
+							},
+							"name": "Pour-over"
+						}
+					},
+					"type": "restoreFields"
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": null,
+					"chain": [
+						{
+							"glyph": "pour",
+							"stepId": "s_pour0001",
+							"text": "to 250 g"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinderModels": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"issues": [],
+					"name": "Was",
+					"needs": [
+						"cupScale"
+					],
+					"page": "espresso",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "pour",
+									"target": {
+										"g": 250.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"weight": {
+											"g": 250.0,
+											"mode": "total",
+											"on": "cupScale"
+										}
+									},
+									"type": "weight"
+								},
+								"stopPouring": null
+							},
+							"glyph": "pour",
+							"group": "hand",
+							"id": "s_pour0001",
+							"issues": [],
+							"kind": "pour",
+							"label": "Pour",
+							"labelIsDefault": true,
+							"number": 1,
+							"prep": null,
+							"primary": "to 250 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale",
+								"scaled": false,
+								"storedG": 250.0,
+								"weighedOn": "cupScale"
+							}
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"name": "New recipe"
+						},
+						"type": "text"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					}
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"content": {
+						"fields": {
+							"brew": null,
+							"name": "Was"
+						}
+					},
+					"type": "restoreFields"
+				}
+			},
+			"name": "the undo puts the fields back"
+		}
+	],
+	"fn": "recipe_edit"
+}

@@ -16,6 +16,111 @@ import kotlinx.serialization.SerialName
 /// in any case is that kind ("Milk" is milk).
 typealias Contents = String
 
+/// Every step kind this build runs, as the `kind` string a step is written
+/// with. The key of [`step_kind_info`].
+@Serializable
+enum class StepKindName(val string: String) {
+	@SerialName("shot")
+	Shot("shot"),
+	@SerialName("steam")
+	Steam("steam"),
+	@SerialName("water")
+	Water("water"),
+	@SerialName("bloom")
+	Bloom("bloom"),
+	@SerialName("pour")
+	Pour("pour"),
+	@SerialName("add")
+	Add("add"),
+	@SerialName("wait")
+	Wait("wait"),
+	@SerialName("steep")
+	Steep("steep"),
+	@SerialName("stir")
+	Stir("stir"),
+	@SerialName("press")
+	Press("press"),
+	@SerialName("drawdown")
+	Drawdown("drawdown"),
+	@SerialName("instruction")
+	Instruction("instruction"),
+}
+
+/// The group a step kind belongs to (§2.4): what the editor's Add a step
+/// lists it under, and how an Unknown step of that group runs (§2.6).
+@Serializable
+enum class StepGroup(val string: String) {
+	/// Runs on the DE1.
+	@SerialName("machine")
+	Machine("machine"),
+	/// Runs on another device. Empty in v1 (§9).
+	@SerialName("device")
+	Device("device"),
+	/// Followed by a person.
+	@SerialName("hand")
+	Hand("hand"),
+}
+
+/// The device a target weighs on, by role. Shared with recipe steps.
+@Serializable
+enum class DeviceRole(val string: String) {
+	@SerialName("de1")
+	De1("de1"),
+	@SerialName("cupScale")
+	CupScale("cupScale"),
+	@SerialName("doseScale")
+	DoseScale("doseScale"),
+	@SerialName("grinder")
+	Grinder("grinder"),
+	@SerialName("thermometer")
+	Thermometer("thermometer"),
+	@SerialName("refractometer")
+	Refractometer("refractometer"),
+}
+
+/// Whether a target counts what the step adds, or the vessel's running total.
+@Serializable
+enum class TargetMode(val string: String) {
+	/// What the step adds ("Add 100 g ice").
+	@SerialName("add")
+	Add("add"),
+	/// The running total ("Pour to 250 g").
+	@SerialName("total")
+	Total("total"),
+}
+
+/// One row of the step-kind table (§2.4, Ext E1): what any reader needs to
+/// list, draw and default a kind. The Rust enum stays closed, so adding a
+/// kind makes the compiler find every `match`.
+@Serializable
+data class StepKindInfo (
+	val kind: StepKindName,
+	val group: StepGroup,
+	/// The devices it needs; the editor's "The machine" group is the kinds
+	/// that need the De1.
+	val needs: List<DeviceRole>,
+	/// The label when the step has none. The Shot step's label follows the
+	/// profile's drink type in the views ("Shot" or "DE1 brew", §1.1).
+	val defaultLabel: String,
+	/// The glyph id (designs/recipes `K.STEP`).
+	val glyph: String,
+	/// Whether adding it adds the hand brew when the recipe has none (§2.8).
+	val suggestsHandBrew: Boolean,
+	/// The target mode a new target of this kind starts in.
+	val defaultTargetMode: TargetMode? = null
+)
+
+/// Add a step (§6.2): The machine and By hand, from the kind table.
+@Serializable
+data class AddStepView (
+	val machine: List<StepKindInfo>,
+	val hand: List<StepKindInfo>,
+	/// False at the cap.
+	val enabled: Boolean,
+	/// "20 steps is the most" at the cap.
+	val note: String? = null
+)
+
 /// One bag's photo entry in an archive.
 @Serializable
 data class ArchiveEntry (
@@ -2114,6 +2219,15 @@ data class CatalogueRoasterPage (
 	val page: UInt,
 	/// Total page count (`paging.pages`; `1` when absent).
 	val pages: UInt
+)
+
+/// A link of the library chain: a step's glyph and its key numbers
+/// ("☕ 18 → 36 g › ♨ 130 g").
+@Serializable
+data class ChainLink (
+	val stepId: String,
+	val glyph: String,
+	val text: String? = null
 )
 
 /// One wake time.
@@ -4728,6 +4842,16 @@ data class DeletingShot (
 	val beanName: String? = null
 )
 
+/// The Details group.
+@Serializable
+data class DetailsView (
+	val drinker: String? = null,
+	val notes: String? = null,
+	val credit: String? = null,
+	val sourceUrl: String? = null,
+	val pinRank: UInt? = null
+)
+
 /// Structured detector outputs — the typed values behind the prose lines,
 /// mirroring Decenza's `DetectorResults` (`shotanalysis.h:479-600`).
 /// `*_checked == false` means the detector was suppressed (pour-truncated
@@ -6683,6 +6807,18 @@ data class GuardedVisualizerPrefs (
 	val held: List<String>
 )
 
+/// The Hand brew group (§6.2).
+@Serializable
+data class HandBrewView (
+	val method: String,
+	val doseG: Float,
+	/// As stored: grams or 1:x.
+	val water: YieldTarget,
+	/// This cup's grams.
+	val waterG: Float,
+	val tempC: Float? = null
+)
+
 /// A backup's webhook settings that a restore holds for the user's OK.
 @Serializable
 data class HeldWebhook (
@@ -7142,34 +7278,6 @@ data class MaintenanceState (
 	/// its burrs or interval set). Empty on a save from before the field.
 	val burrs: List<BurrWear>? = null
 )
-
-/// Whether a target counts what the step adds, or the vessel's running total.
-@Serializable
-enum class TargetMode(val string: String) {
-	/// What the step adds ("Add 100 g ice").
-	@SerialName("add")
-	Add("add"),
-	/// The running total ("Pour to 250 g").
-	@SerialName("total")
-	Total("total"),
-}
-
-/// The device a target weighs on, by role. Shared with recipe steps.
-@Serializable
-enum class DeviceRole(val string: String) {
-	@SerialName("de1")
-	De1("de1"),
-	@SerialName("cupScale")
-	CupScale("cupScale"),
-	@SerialName("doseScale")
-	DoseScale("doseScale"),
-	@SerialName("grinder")
-	Grinder("grinder"),
-	@SerialName("thermometer")
-	Thermometer("thermometer"),
-	@SerialName("refractometer")
-	Refractometer("refractometer"),
-}
 
 /// A step's weight target. Shared with recipe steps.
 @Serializable
@@ -8014,6 +8122,389 @@ data class RangeCapability (
 	val max: UByte
 )
 
+/// What the core holds about the devices.
+@Serializable
+data class RecipeDeviceFacts (
+	/// The scale roles with a scale assigned.
+	val scales: List<DeviceRole>,
+	/// A steam calibration exists.
+	val steamCalibrated: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `Text` of the `SuggestedName` Rust enum
+@Serializable
+data class SuggestedNameTextInner (
+	val name: String
+)
+
+/// Generated type representing the anonymous struct variant `Method` of the `SuggestedName` Rust enum
+@Serializable
+data class SuggestedNameMethodInner (
+	val method: String
+)
+
+/// The name the editor suggests from the steps (§6.1, drinks/30 §3.2): a
+/// cleared name goes back to it, so a name is never empty.
+@Serializable
+sealed class SuggestedName {
+	/// A name in words ("Americano").
+	@Serializable
+	@SerialName("text")
+	data class Text(val content: SuggestedNameTextInner): SuggestedName()
+	/// A hand brew: the shell's label for this method (a custom method's
+	/// own name), as it labels methods everywhere.
+	@Serializable
+	@SerialName("method")
+	data class Method(val content: SuggestedNameMethodInner): SuggestedName()
+}
+
+/// Which Brew page a recipe shows (§3.3): the Manual page with a hand brew,
+/// else the espresso page with the step card. Read from `brew`, never from
+/// the current step, so it never flips mid-run.
+@Serializable
+enum class RecipePage(val string: String) {
+	@SerialName("manual")
+	Manual("manual"),
+	@SerialName("espresso")
+	Espresso("espresso"),
+}
+
+/// A weight target for this cup.
+@Serializable
+data class ResolvedTarget (
+	val mode: TargetMode,
+	/// Grams for this cup: scaled and rounded to the gram, or as stored.
+	val g: Float,
+	/// As stored on the step.
+	val storedG: Float,
+	/// Whether it follows this cup's dose (ratio mode, a Bloom or Pour total).
+	val scaled: Boolean,
+	/// The scale's role, as the step names it.
+	val on: DeviceRole,
+	/// The scale it is weighed on now: its role, else the cup scale; `None`
+	/// = no scale, so the step waits for a tap. Its role when the scales
+	/// aren't known.
+	val weighedOn: DeviceRole? = null
+)
+
+/// Generated type representing the anonymous struct variant `Timer` of the `EndRule` Rust enum
+@Serializable
+data class EndRuleTimerInner (
+	val s: UInt
+)
+
+/// Generated type representing the anonymous struct variant `Weight` of the `EndRule` Rust enum
+@Serializable
+data class EndRuleWeightInner (
+	val weight: WeightRule
+)
+
+/// Generated type representing the anonymous struct variant `MachineSession` of the `EndRule` Rust enum
+@Serializable
+data class EndRuleMachineSessionInner (
+	val session: MachineSession,
+	/// A shorter session doesn't count (Steam's purges).
+	val minS: UInt? = null
+)
+
+/// What ends a step by itself (§2.6). Any step also ends by Skip.
+@Serializable
+sealed class EndRule {
+	/// Only a tap: Next, Skip or the scale's Next step.
+	@Serializable
+	@SerialName("tap")
+	object Tap: EndRule()
+	/// A countdown of this many seconds.
+	@Serializable
+	@SerialName("timer")
+	data class Timer(val content: EndRuleTimerInner): EndRule()
+	/// The weight reaching its target. With no scale for its role (and no
+	/// cup scale to fall back to), or once the scale is stale, it waits for a
+	/// tap instead; it never ends by itself without a reading.
+	@Serializable
+	@SerialName("weight")
+	data class Weight(val content: EndRuleWeightInner): EndRule()
+	/// The machine's session ending.
+	@Serializable
+	@SerialName("machineSession")
+	data class MachineSession(val content: EndRuleMachineSessionInner): EndRule()
+	/// Never runs here: an Unknown machine or device step, shown as skipped.
+	@Serializable
+	@SerialName("skipped")
+	object Skipped: EndRule()
+}
+
+/// A weight a step watches: grams on a scale, counted as what the step adds
+/// or as the vessel's running total.
+@Serializable
+data class WeightRule (
+	val mode: TargetMode,
+	val g: Float,
+	/// The scale's role, as the step names it.
+	val on: DeviceRole
+)
+
+/// How a step ends: the rule, plus what the step shows on the way.
+@Serializable
+data class StepEnd (
+	val rule: EndRule,
+	/// A weight that says "stop pouring" while the timer runs on (Bloom: a
+	/// target and a time). It cues; it doesn't end the step.
+	val stopPouring: WeightRule? = null,
+	/// A time shown as guidance only, never counted down (an open
+	/// Drawdown's "finishes around 3:00", `has_expected_duration`).
+	val expectedS: UInt? = null,
+	/// After its own end (or from the start, for [`EndRule::Tap`]) it holds
+	/// for a tap, with a Boundary cue: `advance: Manual`, or tap-only.
+	val holdsForTap: Boolean
+)
+
+/// Where a step is in a run.
+@Serializable
+enum class StepStatus(val string: String) {
+	@SerialName("pending")
+	Pending("pending"),
+	@SerialName("current")
+	Current("current"),
+	@SerialName("done")
+	Done("done"),
+	@SerialName("skipped")
+	Skipped("skipped"),
+}
+
+/// The run actions a step allows now.
+@Serializable
+data class StepActions (
+	val next: Boolean,
+	val skip: Boolean,
+	val back: Boolean,
+	val redo: Boolean
+)
+
+/// How much an issue stops.
+@Serializable
+enum class IssueTier(val string: String) {
+	/// It can't be saved.
+	@SerialName("blocksSave")
+	BlocksSave("blocksSave"),
+	/// It saves, but can't run (amber, on the row).
+	@SerialName("blocksRun")
+	BlocksRun("blocksRun"),
+	/// It runs; this says how (grey).
+	@SerialName("info")
+	Info("info"),
+}
+
+/// What the issue is about: one per row of §2.11.
+@Serializable
+enum class IssueCode(val string: String) {
+	@SerialName("noSteps")
+	NoSteps("noSteps"),
+	@SerialName("profileMissing")
+	ProfileMissing("profileMissing"),
+	@SerialName("waterTimesShotWithNoShot")
+	WaterTimesShotWithNoShot("waterTimesShotWithNoShot"),
+	@SerialName("tooManyShots")
+	TooManyShots("tooManyShots"),
+	@SerialName("waterOverMax")
+	WaterOverMax("waterOverMax"),
+	@SerialName("totalBelowPrevious")
+	TotalBelowPrevious("totalBelowPrevious"),
+	@SerialName("onlyUnknownSteps")
+	OnlyUnknownSteps("onlyUnknownSteps"),
+	@SerialName("unknownStep")
+	UnknownStep("unknownStep"),
+	@SerialName("noScaleForTarget")
+	NoScaleForTarget("noScaleForTarget"),
+	@SerialName("steamNotCalibrated")
+	SteamNotCalibrated("steamNotCalibrated"),
+	@SerialName("usualCoffeeNoBag")
+	UsualCoffeeNoBag("usualCoffeeNoBag"),
+	@SerialName("usualGrinderRemoved")
+	UsualGrinderRemoved("usualGrinderRemoved"),
+	@SerialName("grinderSettingsOtherModel")
+	GrinderSettingsOtherModel("grinderSettingsOtherModel"),
+	@SerialName("totalAboveWater")
+	TotalAboveWater("totalAboveWater"),
+	@SerialName("handBrewNoPours")
+	HandBrewNoPours("handBrewNoPours"),
+	@SerialName("overStepCap")
+	OverStepCap("overStepCap"),
+}
+
+/// One issue: its tier, the step it sits on (`None` = the recipe), and the
+/// words both shells show.
+@Serializable
+data class RecipeIssue (
+	val tier: IssueTier,
+	val code: IssueCode,
+	val stepId: String? = null,
+	val text: String
+)
+
+/// Generated type representing the anonymous struct variant `Shot` of the `StepDetail` Rust enum
+@Serializable
+data class StepDetailShotInner (
+	/// The profile's id: the pinned one, or the bean profile's fallback.
+	val profileId: String,
+	/// The name snapshot.
+	val profileName: String,
+	/// "The bean's profile": the active bag's link, else the fallback.
+	val beanProfile: Boolean,
+	val doseG: Float? = null,
+	val yieldTarget: YieldTarget? = null,
+	val tempOffsetC: Float? = null,
+	val preinfS: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `Steam` of the `StepDetail` Rust enum
+@Serializable
+data class StepDetailSteamInner (
+	val milkG: Float? = null,
+	val steamS: Float? = null,
+	val steamTempC: Float? = null,
+	/// The milk kind's wire name; `None` = dairy.
+	val milk: String? = null,
+	val finishC: Float? = null,
+	val texture: Texture? = null,
+	val vesselId: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `Water` of the `StepDetail` Rust enum
+@Serializable
+data class StepDetailWaterInner (
+	val mode: WaterMode,
+	/// Grams, or the × of the shot.
+	val value: Float,
+	val tempC: Float? = null,
+	val vesselId: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `Hand` of the `StepDetail` Rust enum
+@Serializable
+data class StepDetailHandInner (
+	val kind: ManualKind,
+	/// As stored.
+	val target: Target? = null,
+	val contents: Contents? = null,
+	val durationS: UInt? = null,
+	val advance: StepAdvance,
+	val vesselId: String? = null
+)
+
+/// A step's kind-specific values, for its sheet.
+@Serializable
+sealed class StepDetail {
+	@Serializable
+	@SerialName("shot")
+	data class Shot(val content: StepDetailShotInner): StepDetail()
+	@Serializable
+	@SerialName("steam")
+	data class Steam(val content: StepDetailSteamInner): StepDetail()
+	@Serializable
+	@SerialName("water")
+	data class Water(val content: StepDetailWaterInner): StepDetail()
+	@Serializable
+	@SerialName("hand")
+	data class Hand(val content: StepDetailHandInner): StepDetail()
+}
+
+/// One step, as any shell draws it (§3.2, Ext F6).
+@Serializable
+data class StepView (
+	val id: String,
+	/// 1-based, for the kind tile.
+	val number: UInt,
+	val group: StepGroup,
+	/// The kind; `None` = Unknown (made on a newer Crema).
+	val kind: StepKindName? = null,
+	/// The glyph id (designs/recipes `K.STEP`); [`UNKNOWN_GLYPH`] for an
+	/// Unknown step.
+	val glyph: String,
+	/// The step's label, else its kind's default label.
+	val label: String,
+	/// Whether [`Self::label`] is the kind's default (grey in the editor).
+	val labelIsDefault: Boolean,
+	val prep: String? = null,
+	/// Words for a follower (a hand step's body).
+	val body: String? = null,
+	/// The main value: "18 → 36 g", "to 250 g · 0:45", "100 g", "× 3 the shot".
+	val primary: String? = null,
+	/// A second value: the profile, a temperature, "Made on a newer Crema".
+	val secondary: String? = null,
+	/// This cup's target (§2.7).
+	val target: ResolvedTarget? = null,
+	val ends: StepEnd,
+	/// Live progress 0..=1 in a run.
+	val progress: Float? = null,
+	val status: StepStatus,
+	val actions: StepActions,
+	/// Why the last action on it was refused.
+	val refusalNote: String? = null,
+	/// Its issues, in tier order (the editor's row).
+	val issues: List<RecipeIssue>,
+	val detail: StepDetail? = null
+)
+
+/// The Usually with group (A18).
+@Serializable
+data class UsuallyView (
+	val coffeeKey: String? = null,
+	val coffeeName: String? = null,
+	val roaster: String? = null,
+	val grinderId: String? = null
+)
+
+/// The editor page (§6.2): every row the shell draws, with its values,
+/// issues and enabled actions.
+@Serializable
+data class RecipeEditorView (
+	val id: String,
+	/// As stored; the shell shows [`Self::suggested_name`] grey when empty.
+	val name: String,
+	val suggestedName: SuggestedName,
+	/// A built-in: read-only, Duplicate to edit.
+	val readOnly: Boolean,
+	val icon: String? = null,
+	val chain: List<ChainLink>,
+	val needs: List<DeviceRole>,
+	val page: RecipePage,
+	val brew: HandBrewView? = null,
+	val steps: List<StepView>,
+	val addStep: AddStepView,
+	val usually: UsuallyView,
+	/// The models the recipe holds grinder settings for.
+	val grinderModels: List<String>,
+	val details: DetailsView,
+	/// Every issue, recipe-level first.
+	val issues: List<RecipeIssue>,
+	/// Some issue blocks Save.
+	val blocksSave: Boolean,
+	/// How many issues block running ("1 thing to fix before it can run").
+	val blocksRun: UInt
+)
+
+/// The household's library, as ids the shell holds.
+@Serializable
+data class RecipeLibraryFacts (
+	/// Every profile id present, hidden built-ins included (a hidden
+	/// built-in counts as present).
+	val profileIds: List<String>,
+	/// The `coffee_key` of every open (not finished, not archived) bag.
+	val openCoffeeKeys: List<String>,
+	/// Every grinder id in Devices.
+	val grinderIds: List<String>,
+	/// The model (preset id) of every grinder in Devices.
+	val grinderModels: List<String>
+)
+
+/// The facts [`validate_recipe`] checks against; each part only when given.
+@Serializable
+data class RecipeFacts (
+	val library: RecipeLibraryFacts? = null,
+	val device: RecipeDeviceFacts? = null
+)
+
 /// A shell's stored recipe library: its recipes plus the per-method
 /// default pointer (web `lastUsed`, Android `lastUsedByMethod`).
 @Serializable
@@ -8045,6 +8536,92 @@ data class RecipeMetaPlan (
 	val hiddenBuiltins: List<String>
 )
 
+/// A run's phase.
+@Serializable
+enum class RunPhase(val string: String) {
+	/// Selected and ready; nothing has run.
+	@SerialName("armed")
+	Armed("armed"),
+	@SerialName("running")
+	Running("running"),
+	@SerialName("paused")
+	Paused("paused"),
+	/// Every step done or skipped; the Done card.
+	@SerialName("done")
+	Done("done"),
+	/// Ended early (End, a pick, the timeout).
+	@SerialName("ended")
+	Ended("ended"),
+}
+
+/// A clock as an anchor (§3.2): the shell's only arithmetic is
+/// `elapsed_ms + (now − at_ms)` while `running`.
+@Serializable
+data class RunClock (
+	val elapsedMs: Long,
+	/// Wall-clock ms the anchor was taken at.
+	val atMs: Long,
+	val running: Boolean
+)
+
+/// Which way a step clock counts.
+@Serializable
+enum class ClockCounts(val string: String) {
+	@SerialName("up")
+	Up("up"),
+	@SerialName("down")
+	Down("down"),
+}
+
+/// The current step's clock, as an anchor.
+@Serializable
+data class StepClock (
+	/// Remaining (counting down) or elapsed (counting up), ms at `at_ms`.
+	val remainingMs: Long,
+	val atMs: Long,
+	val running: Boolean,
+	val counts: ClockCounts
+)
+
+/// What a run holds, one field per surface (§3.13).
+@Serializable
+data class RunHolds (
+	/// Feeds `idle_sleep_busy` inside the core.
+	val de1Awake: Boolean,
+	/// Both savers.
+	val saver: Boolean,
+	/// Web wake lock, Android `FLAG_KEEP_SCREEN_ON`.
+	val screen: Boolean,
+	/// A timed screen hold (Q1's armed start-on-first-pour).
+	val screenUntilMs: Long? = null,
+	/// Android's background link.
+	val keepAlive: Boolean,
+	/// Firmware flash, both shells.
+	val flashBlocked: Boolean,
+	/// Web reload, update and restore.
+	val reloadWaits: Boolean
+)
+
+/// A run as both shells and the relay draw it (§3.2). The runner fills it
+/// (PR 4, which adds the Done card and the detach offer); before a run it is
+/// the armed view of the recipe, from [`recipe_armed_view`].
+@Serializable
+data class RecipeRunView (
+	/// `run:<uuid-v7>`, minted at arm; `None` for a preview.
+	val runId: String? = null,
+	val recipeId: String,
+	val recipeName: String,
+	val phase: RunPhase,
+	val page: RecipePage,
+	/// The current step's id.
+	val current: String? = null,
+	val steps: List<StepView>,
+	val clock: RunClock,
+	val stepClock: StepClock? = null,
+	val holds: RunHolds,
+	val nextWakeMs: Long? = null
+)
+
 /// A recipe's estimated run time ([`BrewRecipe::estimated_duration`]).
 @Serializable
 data class RecipeTimeEstimate (
@@ -8069,7 +8646,27 @@ data class RecipeSummary (
 	val tempC: Float? = null,
 	/// [`BrewRecipe::estimated_duration`]; `None` = show no time.
 	val estimated: RecipeTimeEstimate? = null,
-	val stepCount: UInt
+	val stepCount: UInt,
+	/// The picked icon (A29); `None` = drawn from the steps or the
+	/// method's brewer.
+	val icon: String? = null,
+	/// The step chain with key numbers ("☕ 18 → 36 g › ♨ 130 g").
+	val chain: List<ChainLink>? = null,
+	/// The devices it needs (§2.5).
+	val needs: List<DeviceRole>? = null
+)
+
+/// A template in the New recipe sheet: its slug, name, cup and chain.
+@Serializable
+data class RecipeTemplateInfo (
+	/// `template:<slug>` is its provenance; it is never a recipe id.
+	val slug: String,
+	val name: String,
+	val icon: String? = null,
+	/// Its step kinds' wire names, in order.
+	val kinds: List<String>,
+	/// Checked with a barista.
+	val checked: Boolean
 )
 
 /// [`record_deleted_shots`]' input. Every field is required.
@@ -8188,6 +8785,64 @@ data class ReplayMeta (
 	/// `grind` key; a capture from before it carries the grind only in the
 	/// bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	val grind: String? = null
+)
+
+/// Where this cup's dose came from.
+@Serializable
+enum class CupDoseFrom(val string: String) {
+	/// The recipe's `brew.dose_g` (nothing weighed or typed).
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// Weighed on a scale this cup.
+	@SerialName("scale")
+	Scale("scale"),
+	/// Typed for this cup.
+	@SerialName("typed")
+	Typed("typed"),
+}
+
+/// The hand brew for this cup.
+@Serializable
+data class ResolvedBrew (
+	val method: String,
+	/// The dose this cup uses.
+	val doseG: Float,
+	val doseFrom: CupDoseFrom,
+	/// The water for this cup, grams: as stored in grams mode, dose × ratio
+	/// rounded to the gram in ratio mode.
+	val waterG: Float,
+	/// The ratio, in ratio mode.
+	val ratio: Float? = null,
+	/// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
+	/// recipe's in ratio mode, else 1.
+	val factor: Float,
+	val tempC: Float? = null
+)
+
+/// One step for this cup.
+@Serializable
+data class ResolvedStep (
+	val id: String,
+	/// The kind, or `None` for an Unknown step.
+	val kind: StepKindName? = null,
+	val group: StepGroup,
+	val target: ResolvedTarget? = null,
+	/// A Water step's grams: as stored, or × the shot as poured (else its
+	/// target), rounded to the gram; `None` when × the shot has no shot.
+	val waterG: Float? = null,
+	/// A Shot step's grams out: as poured, else its grams target, else its
+	/// ratio × its dose (or this cup's); `None` = the profile's.
+	val shotOutG: Float? = null,
+	val durationS: UInt? = null,
+	/// How it ends, with this cup's target.
+	val end: StepEnd
+)
+
+/// What [`resolve_steps`] returns.
+@Serializable
+data class ResolvedRecipe (
+	val brew: ResolvedBrew? = null,
+	val steps: List<ResolvedStep>
 )
 
 /// What the user chose in the report.
@@ -9284,6 +9939,15 @@ data class ShotPeaks (
 	val peakTemp: Float
 )
 
+/// The profile a Shot step pins.
+@Serializable
+data class ShotProfile (
+	val id: String,
+	val name: String,
+	/// "The bean's profile": the active bag's link at arm, else this one.
+	val beanProfile: Boolean
+)
+
 /// Everything [`analyze_shot`] needs — the port of `ShotAnalysis::analyzeShot`'s
 /// parameter list (`shotanalysis.cpp:731-747`), minus the conductance
 /// derivative (computed internally from pressure + flow) and the expert band
@@ -9686,72 +10350,6 @@ data class SteamHotWaterTargets (
 	val hotWater: HotWaterDose
 )
 
-/// Every step kind this build runs, as the `kind` string a step is written
-/// with. The key of [`step_kind_info`].
-@Serializable
-enum class StepKindName(val string: String) {
-	@SerialName("shot")
-	Shot("shot"),
-	@SerialName("steam")
-	Steam("steam"),
-	@SerialName("water")
-	Water("water"),
-	@SerialName("bloom")
-	Bloom("bloom"),
-	@SerialName("pour")
-	Pour("pour"),
-	@SerialName("add")
-	Add("add"),
-	@SerialName("wait")
-	Wait("wait"),
-	@SerialName("steep")
-	Steep("steep"),
-	@SerialName("stir")
-	Stir("stir"),
-	@SerialName("press")
-	Press("press"),
-	@SerialName("drawdown")
-	Drawdown("drawdown"),
-	@SerialName("instruction")
-	Instruction("instruction"),
-}
-
-/// The group a step kind belongs to (§2.4): what the editor's Add a step
-/// lists it under, and how an Unknown step of that group runs (§2.6).
-@Serializable
-enum class StepGroup(val string: String) {
-	/// Runs on the DE1.
-	@SerialName("machine")
-	Machine("machine"),
-	/// Runs on another device. Empty in v1 (§9).
-	@SerialName("device")
-	Device("device"),
-	/// Followed by a person.
-	@SerialName("hand")
-	Hand("hand"),
-}
-
-/// One row of the step-kind table (§2.4, Ext E1): what any reader needs to
-/// list, draw and default a kind. The Rust enum stays closed, so adding a
-/// kind makes the compiler find every `match`.
-@Serializable
-data class StepKindInfo (
-	val kind: StepKindName,
-	val group: StepGroup,
-	/// The devices it needs; the editor's "The machine" group is the kinds
-	/// that need the De1.
-	val needs: List<DeviceRole>,
-	/// The label when the step has none. The Shot step's label follows the
-	/// profile's drink type in the views ("Shot" or "DE1 brew", §1.1).
-	val defaultLabel: String,
-	/// The glyph id (designs/recipes `K.STEP`).
-	val glyph: String,
-	/// Whether adding it adds the hand brew when the recipe has none (§2.8).
-	val suggestsHandBrew: Boolean,
-	/// The target mode a new target of this kind starts in.
-	val defaultTargetMode: TargetMode? = null
-)
-
 /// What a load did, for the "Your 3 guided brews are recipes now" notice.
 @Serializable
 data class StoreLoadNotes (
@@ -9787,6 +10385,16 @@ data class TagMarks (
 	val add: List<String>? = null,
 	/// Tags removed here.
 	val remove: List<String>? = null
+)
+
+/// What a template's Shot is pinned to.
+@Serializable
+data class TemplateCtx (
+	/// The active bag links a profile: the Shot takes "the bean's profile",
+	/// with Brew's current profile as its fallback.
+	val bagProfileLink: Boolean,
+	/// Brew's current profile.
+	val currentProfile: ShotProfile
 )
 
 /// Where the time to ready stands.
@@ -9940,6 +10548,22 @@ data class TtrCopy (
 	/// Whether a value is shown: the saver's "ready about 7:42" line and the
 	/// progress bar.
 	val hasEta: Boolean
+)
+
+/// The usual coffee, as [`RecipeEditOp::SetUsually`] sets it.
+@Serializable
+data class UsualCoffee (
+	val coffeeKey: String,
+	val name: String,
+	val roaster: String? = null
+)
+
+/// The units the words are in: the user's weight (`g` or `oz`) and
+/// temperature (`C` or `F`).
+@Serializable
+data class ViewUnits (
+	val weight: String,
+	val temp: String
 )
 
 /// The water constants the shells' settings UI needs, in one place.
@@ -10259,6 +10883,59 @@ enum class BlockReason(val string: String) {
 	/// The signed-in account isn't known yet, so nothing is sent to it.
 	@SerialName("IdentityUnknown")
 	IdentityUnknown("IdentityUnknown"),
+}
+
+/// Generated type representing the anonymous struct variant `Method` of the `BrewChange` Rust enum
+@Serializable
+data class BrewChangeMethodInner (
+	val method: String
+)
+
+/// Generated type representing the anonymous struct variant `DoseG` of the `BrewChange` Rust enum
+@Serializable
+data class BrewChangeDoseGInner (
+	val g: Float
+)
+
+/// Generated type representing the anonymous struct variant `Water` of the `BrewChange` Rust enum
+@Serializable
+data class BrewChangeWaterInner (
+	val water: YieldTarget
+)
+
+/// Generated type representing the anonymous struct variant `WaterMode` of the `BrewChange` Rust enum
+@Serializable
+data class BrewChangeWaterModeInner (
+	val mode: YieldMode
+)
+
+/// Generated type representing the anonymous struct variant `TempC` of the `BrewChange` Rust enum
+@Serializable
+data class BrewChangeTempCInner (
+	val c: Float? = null
+)
+
+/// One change to the hand brew.
+@Serializable
+sealed class BrewChange {
+	@Serializable
+	@SerialName("method")
+	data class Method(val content: BrewChangeMethodInner): BrewChange()
+	@Serializable
+	@SerialName("doseG")
+	data class DoseG(val content: BrewChangeDoseGInner): BrewChange()
+	/// The water as typed, in its mode.
+	@Serializable
+	@SerialName("water")
+	data class Water(val content: BrewChangeWaterInner): BrewChange()
+	/// The `g | 1:x` toggle: the same water in the other mode (grams ÷ dose,
+	/// or dose × ratio rounded to the gram).
+	@Serializable
+	@SerialName("waterMode")
+	data class WaterMode(val content: BrewChangeWaterModeInner): BrewChange()
+	@Serializable
+	@SerialName("tempC")
+	data class TempC(val content: BrewChangeTempCInner): BrewChange()
 }
 
 /// A cue the shell renders as sound/haptic.
@@ -10666,6 +11343,33 @@ enum class DoseSource(val string: String) {
 	Profile("profile"),
 }
 
+/// Why an op changed nothing.
+@Serializable
+enum class EditRefusal(val string: String) {
+	/// [`RECIPE_STEP_CAP`] steps already.
+	@SerialName("stepCap")
+	StepCap("stepCap"),
+	/// No step has that id.
+	@SerialName("noSuchStep")
+	NoSuchStep("noSuchStep"),
+	/// An Unknown step can only move or be removed.
+	@SerialName("unknownStep")
+	UnknownStep("unknownStep"),
+	/// The field isn't one this step's kind has.
+	@SerialName("notThisKind")
+	NotThisKind("notThisKind"),
+	/// There is no hand brew to change.
+	@SerialName("noHandBrew")
+	NoHandBrew("noHandBrew"),
+	/// A Shot step needs a profile.
+	@SerialName("needsProfile")
+	NeedsProfile("needsProfile"),
+	/// A number that isn't finite, or below zero; a target of 0 g; settings
+	/// that aren't an object; fields that don't make a recipe.
+	@SerialName("badValue")
+	BadValue("badValue"),
+}
+
 /// The metric an exit condition watches. Lowercase wire spelling
 /// (`"pressure"` / `"flow"`) per the v2 contract.
 @Serializable
@@ -11014,6 +11718,20 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("MachineStateUnknown")
 	object MachineStateUnknown: MachineRequestRefusal()
+}
+
+/// The machine session that ends a machine step.
+@Serializable
+enum class MachineSession(val string: String) {
+	/// `ShotCompleted`, and the shot is kept, whoever started it (§3.9).
+	@SerialName("shot")
+	Shot("shot"),
+	/// `SteamSessionCompleted` with at least [`STEAM_STEP_MIN_S`] of steam.
+	@SerialName("steam")
+	Steam("steam"),
+	/// `WaterSessionCompleted`.
+	@SerialName("water")
+	Water("water"),
 }
 
 /// Generated type representing the anonymous struct variant `ShotRecorded` of the `MaintenanceAction` Rust enum
@@ -11496,6 +12214,152 @@ enum class QueueOp(val string: String) {
 	/// Delete a remote row.
 	@SerialName("Delete")
 	Delete("Delete"),
+}
+
+/// Generated type representing the anonymous struct variant `SetName` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetNameInner (
+	val name: String
+)
+
+/// Generated type representing the anonymous struct variant `SetDetails` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetDetailsInner (
+	val drinker: String? = null,
+	val notes: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetPinned` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetPinnedInner (
+	val rank: UInt? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetIcon` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetIconInner (
+	val glyph: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetUsually` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetUsuallyInner (
+	val coffee: UsualCoffee? = null,
+	val grinderId: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetGrinderSettings` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetGrinderSettingsInner (
+	val model: String,
+	val settingsJson: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetBrew` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetBrewInner (
+	val change: BrewChange
+)
+
+/// Generated type representing the anonymous struct variant `AddStep` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpAddStepInner (
+	val kind: StepKindName,
+	val at: UInt? = null,
+	val method: String? = null,
+	val profile: ShotProfile? = null
+)
+
+/// Generated type representing the anonymous struct variant `RemoveStep` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpRemoveStepInner (
+	val id: String
+)
+
+/// Generated type representing the anonymous struct variant `MoveStep` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpMoveStepInner (
+	val id: String,
+	val to: UInt
+)
+
+/// Generated type representing the anonymous struct variant `SetStepLabel` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetStepLabelInner (
+	val id: String,
+	val label: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetStepField` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetStepFieldInner (
+	val id: String,
+	val field: StepField
+)
+
+/// Generated type representing the anonymous struct variant `RestoreFields` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpRestoreFieldsInner (
+	val fields: kotlinx.serialization.json.JsonElement
+)
+
+/// An edit (§6.3).
+@Serializable
+sealed class RecipeEditOp {
+	/// The name as typed; a cleared name is stored empty and shown as the
+	/// suggestion.
+	@Serializable
+	@SerialName("setName")
+	data class SetName(val content: RecipeEditOpSetNameInner): RecipeEditOp()
+	@Serializable
+	@SerialName("setDetails")
+	data class SetDetails(val content: RecipeEditOpSetDetailsInner): RecipeEditOp()
+	/// The user's order among pins; `None` = not pinned.
+	@Serializable
+	@SerialName("setPinned")
+	data class SetPinned(val content: RecipeEditOpSetPinnedInner): RecipeEditOp()
+	/// A cup, a brewer or a glyph; `None` = drawn from the steps.
+	@Serializable
+	@SerialName("setIcon")
+	data class SetIcon(val content: RecipeEditOpSetIconInner): RecipeEditOp()
+	@Serializable
+	@SerialName("setUsually")
+	data class SetUsually(val content: RecipeEditOpSetUsuallyInner): RecipeEditOp()
+	/// One grinder model's settings, a JSON object; `None` removes them.
+	@Serializable
+	@SerialName("setGrinderSettings")
+	data class SetGrinderSettings(val content: RecipeEditOpSetGrinderSettingsInner): RecipeEditOp()
+	@Serializable
+	@SerialName("setBrew")
+	data class SetBrew(val content: RecipeEditOpSetBrewInner): RecipeEditOp()
+	@Serializable
+	@SerialName("removeHandBrew")
+	object RemoveHandBrew: RecipeEditOp()
+	/// Add a step of `kind` at `at` (the end when `None`). A kind that
+	/// suggests a hand brew adds one when there is none, for `method` (else
+	/// a pour-over). A Shot needs its `profile`.
+	@Serializable
+	@SerialName("addStep")
+	data class AddStep(val content: RecipeEditOpAddStepInner): RecipeEditOp()
+	@Serializable
+	@SerialName("removeStep")
+	data class RemoveStep(val content: RecipeEditOpRemoveStepInner): RecipeEditOp()
+	/// Move a step to index `to`; ids are kept.
+	@Serializable
+	@SerialName("moveStep")
+	data class MoveStep(val content: RecipeEditOpMoveStepInner): RecipeEditOp()
+	/// The label; `None` or blank = the kind's default.
+	@Serializable
+	@SerialName("setStepLabel")
+	data class SetStepLabel(val content: RecipeEditOpSetStepLabelInner): RecipeEditOp()
+	@Serializable
+	@SerialName("setStepField")
+	data class SetStepField(val content: RecipeEditOpSetStepFieldInner): RecipeEditOp()
+	/// Put top-level fields back as they were: the undo of every other op.
+	/// `fields` is an object of the stored keys and their values.
+	@Serializable
+	@SerialName("restoreFields")
+	data class RestoreFields(val content: RecipeEditOpRestoreFieldsInner): RecipeEditOp()
 }
 
 /// What a failed OAuth refresh means for the session (both shells; web
@@ -12083,6 +12947,203 @@ enum class SteamClogReason(val string: String) {
 	OverTemperature("OverTemperature"),
 }
 
+/// Generated type representing the anonymous struct variant `Prep` of the `StepField` Rust enum
+@Serializable
+data class StepFieldPrepInner (
+	val text: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `HandKind` of the `StepField` Rust enum
+@Serializable
+data class StepFieldHandKindInner (
+	val kind: ManualKind
+)
+
+/// Generated type representing the anonymous struct variant `Body` of the `StepField` Rust enum
+@Serializable
+data class StepFieldBodyInner (
+	val text: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `Target` of the `StepField` Rust enum
+@Serializable
+data class StepFieldTargetInner (
+	val target: Target? = null
+)
+
+/// Generated type representing the anonymous struct variant `Contents` of the `StepField` Rust enum
+@Serializable
+data class StepFieldContentsInner (
+	val contents: Contents? = null
+)
+
+/// Generated type representing the anonymous struct variant `DurationS` of the `StepField` Rust enum
+@Serializable
+data class StepFieldDurationSInner (
+	val s: UInt? = null
+)
+
+/// Generated type representing the anonymous struct variant `Advance` of the `StepField` Rust enum
+@Serializable
+data class StepFieldAdvanceInner (
+	val advance: StepAdvance
+)
+
+/// Generated type representing the anonymous struct variant `VesselId` of the `StepField` Rust enum
+@Serializable
+data class StepFieldVesselIdInner (
+	val id: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `Profile` of the `StepField` Rust enum
+@Serializable
+data class StepFieldProfileInner (
+	val profile: ShotProfile
+)
+
+/// Generated type representing the anonymous struct variant `ShotDoseG` of the `StepField` Rust enum
+@Serializable
+data class StepFieldShotDoseGInner (
+	val g: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `ShotYield` of the `StepField` Rust enum
+@Serializable
+data class StepFieldShotYieldInner (
+	val yieldTarget: YieldTarget? = null
+)
+
+/// Generated type representing the anonymous struct variant `TempOffsetC` of the `StepField` Rust enum
+@Serializable
+data class StepFieldTempOffsetCInner (
+	val c: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `PreinfS` of the `StepField` Rust enum
+@Serializable
+data class StepFieldPreinfSInner (
+	val s: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `WaterAmount` of the `StepField` Rust enum
+@Serializable
+data class StepFieldWaterAmountInner (
+	val mode: WaterMode,
+	val value: Float
+)
+
+/// Generated type representing the anonymous struct variant `WaterTempC` of the `StepField` Rust enum
+@Serializable
+data class StepFieldWaterTempCInner (
+	val c: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `MilkG` of the `StepField` Rust enum
+@Serializable
+data class StepFieldMilkGInner (
+	val g: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `SteamS` of the `StepField` Rust enum
+@Serializable
+data class StepFieldSteamSInner (
+	val s: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `SteamTempC` of the `StepField` Rust enum
+@Serializable
+data class StepFieldSteamTempCInner (
+	val c: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `Milk` of the `StepField` Rust enum
+@Serializable
+data class StepFieldMilkInner (
+	val milk: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `FinishC` of the `StepField` Rust enum
+@Serializable
+data class StepFieldFinishCInner (
+	val c: Float? = null
+)
+
+/// Generated type representing the anonymous struct variant `Texture` of the `StepField` Rust enum
+@Serializable
+data class StepFieldTextureInner (
+	val texture: Texture? = null
+)
+
+/// One field of one step.
+@Serializable
+sealed class StepField {
+	@Serializable
+	@SerialName("prep")
+	data class Prep(val content: StepFieldPrepInner): StepField()
+	@Serializable
+	@SerialName("handKind")
+	data class HandKind(val content: StepFieldHandKindInner): StepField()
+	@Serializable
+	@SerialName("body")
+	data class Body(val content: StepFieldBodyInner): StepField()
+	@Serializable
+	@SerialName("target")
+	data class Target(val content: StepFieldTargetInner): StepField()
+	@Serializable
+	@SerialName("contents")
+	data class Contents(val content: StepFieldContentsInner): StepField()
+	@Serializable
+	@SerialName("durationS")
+	data class DurationS(val content: StepFieldDurationSInner): StepField()
+	@Serializable
+	@SerialName("advance")
+	data class Advance(val content: StepFieldAdvanceInner): StepField()
+	/// A hand, Water or Steam step's vessel.
+	@Serializable
+	@SerialName("vesselId")
+	data class VesselId(val content: StepFieldVesselIdInner): StepField()
+	@Serializable
+	@SerialName("profile")
+	data class Profile(val content: StepFieldProfileInner): StepField()
+	@Serializable
+	@SerialName("shotDoseG")
+	data class ShotDoseG(val content: StepFieldShotDoseGInner): StepField()
+	@Serializable
+	@SerialName("shotYield")
+	data class ShotYield(val content: StepFieldShotYieldInner): StepField()
+	@Serializable
+	@SerialName("tempOffsetC")
+	data class TempOffsetC(val content: StepFieldTempOffsetCInner): StepField()
+	@Serializable
+	@SerialName("preinfS")
+	data class PreinfS(val content: StepFieldPreinfSInner): StepField()
+	@Serializable
+	@SerialName("waterAmount")
+	data class WaterAmount(val content: StepFieldWaterAmountInner): StepField()
+	@Serializable
+	@SerialName("waterTempC")
+	data class WaterTempC(val content: StepFieldWaterTempCInner): StepField()
+	@Serializable
+	@SerialName("milkG")
+	data class MilkG(val content: StepFieldMilkGInner): StepField()
+	@Serializable
+	@SerialName("steamS")
+	data class SteamS(val content: StepFieldSteamSInner): StepField()
+	@Serializable
+	@SerialName("steamTempC")
+	data class SteamTempC(val content: StepFieldSteamTempCInner): StepField()
+	/// The milk kind's wire name; `None` = dairy.
+	@Serializable
+	@SerialName("milk")
+	data class Milk(val content: StepFieldMilkInner): StepField()
+	@Serializable
+	@SerialName("finishC")
+	data class FinishC(val content: StepFieldFinishCInner): StepField()
+	@Serializable
+	@SerialName("texture")
+	data class Texture(val content: StepFieldTextureInner): StepField()
+}
+
 /// Why [`AutoStop`] decided to end the shot.
 /// 
 /// `#[non_exhaustive]` so further stop reasons (e.g. a future puck-collapse
@@ -12413,6 +13474,17 @@ enum class TempSensor(val string: String) {
 	Water("water"),
 }
 
+/// The milk texture a Steam step aims for (milk/02 decision 8).
+@Serializable
+enum class Texture(val string: String) {
+	@SerialName("silky")
+	Silky("silky"),
+	@SerialName("smooth")
+	Smooth("smooth"),
+	@SerialName("foamy")
+	Foamy("foamy"),
+}
+
 /// How a step moves to its target value. Serializes as lowercase
 /// `"fast"` / `"smooth"` to match the community v2 profile JSON contract
 /// shared with the legacy de1app TCL and reaprime.
@@ -12455,6 +13527,15 @@ enum class WaitReason(val string: String) {
 	/// The server asked it to slow down.
 	@SerialName("RateLimited")
 	RateLimited("RateLimited"),
+}
+
+/// A Water step's amount, as the sheet edits it.
+@Serializable
+enum class WaterMode(val string: String) {
+	@SerialName("grams")
+	Grams("grams"),
+	@SerialName("timesShot")
+	TimesShot("timesShot"),
 }
 
 /// Which kind of water-dispensing session the DE1 is running.

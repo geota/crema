@@ -15,10 +15,32 @@
 //! checks the two agree), and a vector file
 //! `tests/fixtures/conformance/<fn>.json`. No bridge or runner changes.
 
+use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
+use crate::recipe_rules::{resolve_steps_json, step_end_json};
 use crate::recipe_store::recipe_store_load_json;
+use crate::recipe_templates::{recipe_from_template_json, recipe_templates_json};
+use crate::recipe_validate::validate_recipe_json;
+use crate::recipe_view::{recipe_armed_view_json, recipe_doc_summary_json};
 
 /// Every function [`recipe_call`] answers.
-pub const RECIPE_CALL_FNS: &[&str] = &["recipe_store_load"];
+///
+/// `resolve_steps` and `step_end` are core-internal (§12): the shells read
+/// their answers in views. They are listed so their conformance vectors run
+/// on every bridge.
+pub const RECIPE_CALL_FNS: &[&str] = &[
+    "recipe_store_load",
+    "recipe_edit",
+    "recipe_editor_view",
+    "recipe_dirty",
+    "recipe_summary",
+    "recipe_armed_view",
+    "validate_recipe",
+    "builtin_recipes",
+    "recipe_templates",
+    "recipe_from_template",
+    "resolve_steps",
+    "step_end",
+];
 
 /// Call the recipe function `fn_name` with a JSON input; its JSON output.
 ///
@@ -27,8 +49,26 @@ pub const RECIPE_CALL_FNS: &[&str] = &["recipe_store_load"];
 pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
     match fn_name {
         "recipe_store_load" => recipe_store_load_json(input_json),
+        "recipe_edit" => recipe_edit_json(input_json),
+        "recipe_editor_view" => recipe_editor_view_json(input_json),
+        "recipe_dirty" => recipe_dirty_json(input_json),
+        "recipe_summary" => recipe_doc_summary_json(input_json),
+        "recipe_armed_view" => recipe_armed_view_json(input_json),
+        "validate_recipe" => validate_recipe_json(input_json),
+        // No input: the core's own files.
+        "builtin_recipes" => no_input(input_json, crate::builtin_recipes_json),
+        "recipe_templates" => no_input(input_json, recipe_templates_json),
+        "recipe_from_template" => recipe_from_template_json(input_json),
+        "resolve_steps" => resolve_steps_json(input_json),
+        "step_end" => step_end_json(input_json),
         _ => Err(format!("recipe_call: no function `{fn_name}`")),
     }
+}
+
+/// A function that takes nothing: any JSON input (`{}` or `null`).
+fn no_input(input_json: &str, f: fn() -> String) -> Result<String, String> {
+    serde_json::from_str::<serde_json::Value>(input_json).map_err(|e| e.to_string())?;
+    Ok(f())
 }
 
 /// The functions [`recipe_call`] answers, as a JSON list of names.
