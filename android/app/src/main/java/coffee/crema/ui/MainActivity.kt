@@ -122,7 +122,8 @@ class MainActivity : ComponentActivity() {
      *  store: a destroy that isn't a quit (system reclaim, "Don't keep
      *  activities") must not end it. Built lazily, as `by viewModels()` was. */
     private val sessions: SessionOwner get() = application as SessionOwner
-    private val viewModel: MainViewModel by lazy(LazyThreadSafetyMode.NONE) { sessions.session(SessionMode.Activity) }
+    @get:androidx.annotation.VisibleForTesting
+    internal val viewModel: MainViewModel by lazy(LazyThreadSafetyMode.NONE) { sessions.session(SessionMode.Activity) }
 
     /** Only a real finish (a swipe from recents; back on the root activity
      *  only moves the task back on API 31+, our minimum) quits: it ends the

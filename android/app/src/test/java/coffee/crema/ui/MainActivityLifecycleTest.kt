@@ -17,6 +17,7 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -57,7 +58,8 @@ class MainActivityLifecycleTest {
     private fun launch(): ActivityController<MainActivity> =
         Robolectric.buildActivity(MainActivity::class.java).setup().also { VmHarness.idle() }
 
-    private fun assertSessionKept(why: String) {
+    private fun assertSessionKept(why: String, activity: MainActivity) {
+        assertSame(vm, activity.viewModel, "$why: the activity's view model is the session")
         assertSame(vm, app.session(SessionMode.Activity), "$why: same session")
         assertTrue(vm.viewModelScope.isActive, "$why: the session is still running")
         assertEquals(0, quitFires, "$why: no sleep-on-quit")
@@ -82,7 +84,7 @@ class MainActivityLifecycleTest {
         VmHarness.idle()
 
         assertSame(activity, controller.get(), "no recreate")
-        assertSessionKept("rotate and uiMode")
+        assertSessionKept("rotate and uiMode", activity)
     }
 
     /** Row 2: a font scale or locale change recreates the activity, not finishing. */
@@ -101,7 +103,7 @@ class MainActivityLifecycleTest {
         VmHarness.idle()
 
         assertTrue(first.isDestroyed)
-        assertSessionKept("font scale and locale")
+        assertSessionKept("font scale and locale", controller.get())
     }
 
     /** Row 3: Home, then back to Crema. */
@@ -113,7 +115,7 @@ class MainActivityLifecycleTest {
         controller.restart().start().resume()
         VmHarness.idle()
 
-        assertSessionKept("home and back")
+        assertSessionKept("home and back", controller.get())
     }
 
     /** Row 4: back on the root activity. On API 31+ (our minimum) the system
@@ -130,17 +132,18 @@ class MainActivityLifecycleTest {
         VmHarness.idle()
 
         assertFalse(controller.get().isFinishing)
-        assertSessionKept("back on the root")
+        assertSessionKept("back on the root", controller.get())
 
         controller.restart().start().resume()
         VmHarness.idle()
-        assertSessionKept("back to Crema")
+        assertSessionKept("back to Crema", controller.get())
     }
 
     /** Row 5: a swipe from recents finishes the activity: a real quit. */
     @Test
     fun aSwipeFromRecentsEndsTheSessionAndRunsSleepOnQuitOnce() {
         val controller = launch()
+        assertSame(vm, controller.get().viewModel, "the activity's view model is the session")
         controller.get().finish()
         controller.pause().stop().destroy()
         VmHarness.idle()
@@ -168,12 +171,59 @@ class MainActivityLifecycleTest {
         VmHarness.idle()
 
         assertFalse(controller.get().isFinishing)
-        assertSessionKept("destroyed without finishing")
+        assertSessionKept("destroyed without finishing", controller.get())
 
         // Coming back builds a new activity on the same session.
         val back = launch()
-        assertSessionKept("the next activity")
+        assertSessionKept("the next activity", back.get())
         back.pause().stop()
         VmHarness.idle()
+    }
+
+    /** Row 6, then a swipe: no activity is left to finish, so the task removal
+     *  itself ends the session (review F1). Through the sleep-on-quit watcher. */
+    @Test
+    fun aSwipeAfterADestroyWithoutFinishingEndsTheSessionThroughTheQuitWatcher() {
+        launch().pause().stop().destroy()
+        VmHarness.idle()
+        assertEquals(0, quitFires)
+
+        Robolectric.buildService(QuitSleepService::class.java).create().get().onTaskRemoved(null)
+        VmHarness.idle()
+
+        assertEquals(1, quitFires, "sleep-on-quit fires once")
+        assertFalse(vm.viewModelScope.isActive, "the session was cleared")
+    }
+
+    /** The same through the keep-alive, the service that is sure to be running
+     *  when the process outlives the swipe (Keep connected on a charger). */
+    @Test
+    fun aSwipeAfterADestroyWithoutFinishingEndsTheSessionThroughTheKeepAlive() {
+        launch().pause().stop().destroy()
+        VmHarness.idle()
+
+        Robolectric.buildService(coffee.crema.ble.De1ConnectionService::class.java).create().get().onTaskRemoved(null)
+        VmHarness.idle()
+
+        assertEquals(1, quitFires, "sleep-on-quit fires once")
+        assertFalse(vm.viewModelScope.isActive, "the session was cleared")
+    }
+
+    /** A normal swipe: the finish ends the session first, and the task removal
+     *  that follows changes nothing. */
+    @Test
+    fun theTaskRemovalAfterANormalSwipeIsANoOp() {
+        val controller = launch()
+        controller.get().finish()
+        controller.pause().stop().destroy()
+        VmHarness.idle()
+        assertEquals(1, quitFires)
+
+        Robolectric.buildService(QuitSleepService::class.java).create().get().onTaskRemoved(null)
+        Robolectric.buildService(coffee.crema.ble.De1ConnectionService::class.java).create().get().onTaskRemoved(null)
+        VmHarness.idle()
+
+        assertEquals(1, quitFires, "still once")
+        assertNull(app.sessions.mode, "no session was built by the removal")
     }
 }

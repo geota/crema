@@ -12,6 +12,8 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import coffee.crema.R
+import coffee.crema.SessionEnd
+import coffee.crema.SessionOwner
 
 /**
  * A `connectedDevice` foreground service that keeps Crema's process — and thus
@@ -73,9 +75,14 @@ class De1ConnectionService : Service() {
         return START_NOT_STICKY
     }
 
-    /** The user swiped Crema out of recents → quit means quit: stop keeping the
-     *  process alive (and let START_NOT_STICKY prevent any restart). */
+    /** The user swiped Crema out of recents → quit means quit: end the session
+     *  and stop keeping the process alive (START_NOT_STICKY prevents any
+     *  restart). Ending the session is a no-op on a normal swipe, whose
+     *  activity finish already ended it; it matters after a destroy without
+     *  finishing ("Don't keep activities", reclaim), when no activity is left
+     *  to finish and this service keeps the process alive past the swipe. */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        (application as? SessionOwner)?.endSession(SessionEnd.Quit)
         stopSelf()
     }
 
