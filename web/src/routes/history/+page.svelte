@@ -78,6 +78,7 @@
 		type SelectionPin
 	} from '#lib/history/index.js';
 	import type { AnyShot, ManualBrewPatch, ShotRow as Row, StoredShot } from '#lib/history/index.js';
+	import { saveShotDose } from '#lib/history/dose-edit.js';
 	import { ShotRow, ShotDetail, CompareOverlay } from '#lib/components/history/index.js';
 	import PhoneShotRow from '#lib/components/history/PhoneShotRow.svelte';
 	import VirtualShotList from '#lib/components/history/VirtualShotList.svelte';
@@ -2182,6 +2183,8 @@
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}
 						onManualBrewEdit={saveManualBrew}
+						onShotDoseEdit={(id, doseG) =>
+							saveShotDose(id, doseG, { history: store, beans: beanLibrary })}
 					/>
 				{/key}
 			{:else if !phoneLayout.current}

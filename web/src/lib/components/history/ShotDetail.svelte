@@ -83,6 +83,8 @@
 	import BeanPicker from './BeanPicker.svelte';
 	import HeaderBlock from '#lib/components/brew/HeaderBlock.svelte';
 	import QuickStepper from '#lib/components/brew/QuickStepper.svelte';
+	import { doseProvenanceLine } from '#lib/history/dose-edit.js';
+	import { quickControlBounds } from '#lib/core/bounds.js';
 	import { requestDialIn } from '#lib/components/brew/dial-in.svelte.js';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -129,6 +131,7 @@
 		onUpload = null,
 		onLogAgain = null,
 		onManualBrewEdit = null,
+		onShotDoseEdit = null,
 		onPinnedChange = null,
 		phoneMenuOpen = $bindable(false),
 		loadShot = (id: string) => getHistoryStore().loadShot(id)
@@ -231,6 +234,12 @@
 		 * renders the facts read-only.
 		 */
 		onManualBrewEdit?: ((id: string, patch: ManualBrewPatch) => void) | null;
+		/**
+		 * A machine shot's dose edit (#666): the page saves it through the
+		 * core's `edit_shot_dose` (the source becomes typed, the weighed
+		 * capture stays) and re-settles the bag. `null` keeps it read-only.
+		 */
+		onShotDoseEdit?: ((id: string, doseG: number) => void) | null;
 		/** The phone arrangement's ⋮ sheet. The top bar's button opens it. */
 		phoneMenuOpen?: boolean;
 	} = $props();
@@ -486,6 +495,13 @@
 	});
 	/** Peak weight in the chosen weight unit. */
 	const peakWeightM = $derived(convertWeight(peaks.peakWeight, settings.current.weightUnit));
+
+	// ── The dose and where it came from (#666) ─────────────────────────
+	/** "18.1 g · weighed on Lunar", "18.4 g · typed (weighed 18.1 g)", or null with no dose. */
+	const doseLine = $derived(doseProvenanceLine(shot.metadata, settings.current.weightUnit));
+	/** The dose stepper is open. */
+	let editingDose = $state(false);
+	const doseBounds = quickControlBounds().doseG;
 	/** Peak pressure in the chosen pressure unit. */
 	const peakPressureM = $derived(convertPressure(peaks.peakPressure, settings.current.pressureUnit));
 	/** Peak temperature in the chosen temperature unit. */
@@ -1078,6 +1094,30 @@
 	{/if}
 {/snippet}
 
+{#snippet doseFact(cls: string)}
+	<!-- A machine shot's dose and its source (#666); the edit makes it typed. -->
+	<div class={['hi-dose', cls]} data-testid="dose-provenance">
+		<span class="hi-dose-line">Dose {doseLine ?? '—'}</span>
+		{#if onShotDoseEdit}
+			{#if editingDose}
+				<QuickStepper
+					value={shot.metadata.dose ?? null}
+					blankStart={shot.metadata.doseWeighed?.grams ?? 18}
+					name="Dose"
+					unit="g"
+					min={doseBounds.min}
+					max={doseBounds.max}
+					step={doseBounds.step}
+					onChange={(n) => onShotDoseEdit?.(shotId, n)}
+				/>
+				<button type="button" class="hi-dose-btn" onclick={() => (editingDose = false)}>Done</button>
+			{:else}
+				<button type="button" class="hi-dose-btn" onclick={() => (editingDose = true)}>Edit dose</button>
+			{/if}
+		{/if}
+	</div>
+{/snippet}
+
 {#snippet brewFacts()}
 		<div class="hi-metrics hi-metrics-brew" class:is-editable={factsEditable}>
 			<div class="hi-metric">
@@ -1389,6 +1429,7 @@
 				<p class="pshot-more">
 					Peak weight {peakWeightM.value} {peakWeightM.unit} · Ratio {ratioLabel(shot)} · {sampleCountOf(shot) ?? '—'} samples
 				</p>
+				{@render doseFact('is-phone')}
 				{#if pourAverageLine}
 					<p class="pshot-more" data-testid="pour-averages">Pour average {pourAverageLine}</p>
 				{/if}
@@ -1790,6 +1831,7 @@
 			<div class="hi-metric-v">{sampleCountOf(shot) ?? '—'}</div>
 		</div>
 	</div>
+	{@render doseFact('')}
 	{#if pourAverageLine}
 		<!-- The pour's averages (#299), beside the peaks above. -->
 		<p class="hi-pour-avg" data-testid="pour-averages">Pour average {pourAverageLine}</p>
@@ -2085,6 +2127,29 @@
 		display: grid;
 		grid-template-columns: repeat(7, minmax(0, 1fr));
 		gap: 6px;
+	}
+	.hi-dose {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--fg-2, var(--fg-1));
+	}
+	.hi-dose.is-phone {
+		justify-content: center;
+	}
+	.hi-dose-btn {
+		min-height: 32px;
+		padding: 0 12px;
+		border: 1px solid rgba(var(--tint-rgb), 0.16);
+		border-radius: 999px;
+		background: transparent;
+		color: var(--fg-1);
+		font-family: var(--font-sans);
+		font-size: 12px;
+		cursor: pointer;
 	}
 	.hi-pour-avg {
 		margin: -4px 0 0;
