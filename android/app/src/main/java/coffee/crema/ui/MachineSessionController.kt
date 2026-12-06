@@ -1045,6 +1045,8 @@ internal class MachineSessionController(
     private fun refreshCupOnLane() {
         val s = effectiveState()
         val mirror = uiState().mirror
+        // An accepted cup edit whose snapshot hasn't come yet: the cup shown stays (#806).
+        if (mirror != null && mirror.cupHeld && coffee.crema.settings.Setting.BREW_PARAMS !in mirror.pending) return
         if (mirror != null && coffee.crema.settings.Setting.BREW_PARAMS !in mirror.pending) {
             mirror.snapshot?.cup?.resolved?.let { hub ->
                 updateUi { it.copy(resolvedCup = hub) }

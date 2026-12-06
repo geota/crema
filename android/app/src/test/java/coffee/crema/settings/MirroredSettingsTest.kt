@@ -71,6 +71,23 @@ class MirroredSettingsTest {
         assertEquals("15", own.copy(mirror = stale.settled(Setting.QC_GRIND, gen2, CommandOutcome.Accepted)).effective().qcGrind)
     }
 
+    /** #881: a cup edit accepted before its snapshot holds the cup shown until
+     *  that snapshot; one whose snapshot came first (a v4 hub's order) holds
+     *  nothing, and no other setting is held. */
+    @Test
+    fun `an accepted cup edit holds the cup only when its reply beats the snapshot`() {
+        val cupEdit = MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 20.5f))
+        val (slice, gen) = MirroredSettings(snapshot = snap).withPending(cupEdit)
+        val replyFirst = slice.settled(Setting.BREW_PARAMS, gen, CommandOutcome.Accepted)
+        assertTrue(replyFirst.cupHeld, "the reply came first: the cup stays")
+        assertTrue(!replyFirst.applied(snap, null, null).cupHeld, "the next snapshot ends the hold")
+        val snapshotFirst = slice.applied(snap, null, null).settled(Setting.BREW_PARAMS, gen, CommandOutcome.Accepted)
+        assertTrue(!snapshotFirst.cupHeld, "the snapshot came first: it already shows the hub's cup")
+        assertTrue(!slice.settled(Setting.BREW_PARAMS, gen, CommandOutcome.Refused("no")).cupHeld, "refused: nothing held")
+        val (grind, g2) = MirroredSettings(snapshot = snap).withPending(MachineCommand.SetGrind("18"))
+        assertTrue(!grind.settled(Setting.QC_GRIND, g2, CommandOutcome.Accepted).cupHeld)
+    }
+
     @Test
     fun `an unanswered edit stays as unconfirmed until the next snapshot`() {
         val (slice, gen) = MirroredSettings(snapshot = snap).withPending(MachineCommand.SetStopOnWeight(false))

@@ -1371,7 +1371,8 @@ class ProxyController(
             },
             // The single-owner session config a mirror snaps to on attach (T2).
             // Built on Main (the command lane), like every push (§6.1).
-            configSource = { withContext(commandLane) { snapshotConfig() } },
+            // Numbered under the push lock, so it takes its place among the pushes.
+            configSource = { withContext(commandLane) { synchronized(relayPushLock) { snapshotConfig() } } },
             // Keep the Remotes list live as remotes come and go.
             onClientsChanged = { refreshRemotes() },
         )
@@ -1780,21 +1781,31 @@ class ProxyController(
         relayHub?.pushRoster()
     }
 
+    /**
+     * Read, number and send a snapshot (or a grinder or dose-follow update,
+     * which share its `rev`) as one step. Most pushes run on Main, but a
+     * restore's comes from its own thread: two pushes could each read and
+     * number, then send in the other order, so a remote dropped the newer one
+     * as stale or applied an older read under a newer rev (#881's relay
+     * flake). One lock makes each push's rev its place in the stream.
+     */
+    private val relayPushLock = Any()
+
     /** Push the primary's session config to attached mirrors — called when the
      *  single-owner config changes (T2). No-op off-primary. */
     fun pushConfig() {
-        relayHub?.pushConfig(snapshotConfig())
+        synchronized(relayPushLock) { relayHub?.pushConfig(snapshotConfig()) }
     }
 
     /** Push only the hub's grinder block to attached mirrors — called when
      *  the grinder alone changed (grinder-ble §6.2). No-op off-primary. */
     fun pushGrinder() {
-        relayHub?.pushGrinder(snapshotGrinder())
+        synchronized(relayPushLock) { relayHub?.pushGrinder(snapshotGrinder()) }
     }
 
     /** Push only the hub's dose follow to attached mirrors (#667). No-op off-primary. */
     fun pushDoseFollow() {
-        relayHub?.pushDoseFollow(snapshotDoseFollow())
+        synchronized(relayPushLock) { relayHub?.pushDoseFollow(snapshotDoseFollow()) }
     }
 
     // ── Persisted proxy config ────────────────────────────────────────────────
