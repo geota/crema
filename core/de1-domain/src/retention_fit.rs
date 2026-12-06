@@ -312,7 +312,8 @@ impl BlindBound {
 /// in a regime never weighed, or a dose typed under the real one. No ledger
 /// can see it, since every row it holds predates the change, and the rows
 /// agree with each other, so the spread check passes. The margin (5 g, or
-/// 5 % of the water) and I13's 6 g tolerance absorb about 10 ml of extra
+/// 5 % of the water) and the 6 g a stop may land short of the target absorb
+/// about 10 ml of extra
 /// headspace, which the model draws; more needs a same-dose basket change
 /// and a blind shot before any weighed shot on the new basket. The first
 /// weighed shots after the change close it: they widen the spread past
