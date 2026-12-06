@@ -486,6 +486,7 @@ type ImportedRecord =
 	| { line: 'bean'; bean: unknown }
 	| { line: 'roaster'; roaster: unknown }
 	| { line: 'grinder'; grinder: unknown }
+	| { line: 'container'; container: unknown }
 	| { line: 'recipe'; recipe: unknown }
 	| { line: 'brewMethod'; method: unknown }
 	| { line: 'profile'; profile: unknown }
@@ -549,6 +550,10 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 					break;
 				case 'grinder':
 					out.grinders.push(one(r.grinder, 'grinder', coerceGrinder));
+					break;
+				case 'container':
+					// Containers (#668) have no store on this shell until #670: a
+					// backup's container lines are read past, not refused.
 					break;
 				case 'recipe':
 					out.recipes.push(one(r.recipe, 'recipe', withId<BrewRecipe>));
