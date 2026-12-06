@@ -22,9 +22,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Two quit signals feed one latched handler, because neither alone is
  * reliable (verified on an API-36 emulator):
  *
- *  1. **[MainViewModel.onCleared]** — a swipe destroys the activity
- *     gracefully ~400 ms before the OS kills the process, so the VM's
- *     teardown is the PRIMARY hook. `viewModelScope` is ALREADY cancelled
+ *  1. **[MainViewModel.onCleared]** — a swipe finishes the activity
+ *     gracefully ~400 ms before the OS kills the process, and that finish
+ *     ends the Application-owned session ([coffee.crema.SessionEnd.Quit]),
+ *     so the VM's teardown is the PRIMARY hook. A destroy without a finish
+ *     (system reclaim, "Don't keep activities") doesn't clear the VM, so it
+ *     doesn't fire. `viewModelScope` is ALREADY cancelled
  *     when `onCleared` runs (lifecycle 2.x closes it first), so the Sleep
  *     write goes out on [coffee.crema.ProcessScope] instead, bounded by
  *     [QUIT_WRITE_BUDGET_MS], and the VM defers its BLE teardown until the
