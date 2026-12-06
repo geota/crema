@@ -409,6 +409,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onShotSynced = { localId, visualizerId -> library.markShotSynced(localId, visualizerId) },
         onPulledShots = { stubs -> library.insertPulledShots(stubs) },
         onApplyRemote = { localId, patch, pulled -> library.applyRemoteShot(localId, patch, pulled) },
+        onAddRemoteTags = { localId, tags -> library.addRemoteTags(localId, tags) },
         onSignedIn = { sharing.offerCatchUp(UploadTargetId.Visualizer) },
         // What sync reads is the store's, never the view (#310 A3a): the row by id,
         // and every row for the pull's planners and the upload backlog.

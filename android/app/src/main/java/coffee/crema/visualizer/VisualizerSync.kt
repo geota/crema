@@ -102,6 +102,10 @@ class VisualizerSync(
      * one, the curve or recipe when the row has none, then the remote version.
      */
     private val onApplyRemote: (localId: String, patch: ShotPatch, pulled: PulledParts) -> Unit = { _, _, _ -> },
+    /** Add [tags] to the local shot's own, as they stand when it runs: a tag
+     *  push's website tags (#626). Never a whole list, so an edit made while
+     *  the push settled stays. */
+    private val onAddRemoteTags: (localId: String, tags: List<String>) -> Unit = { _, _ -> },
     /** Core `merge_remote_shot_json` (injected so a JVM test can watch it). */
     private val mergeRemote: (payloadJson: String) -> String = { coffee.crema.core.mergeRemoteShot(it) },
     /** Core `pull_run_call`: the pull run's rules by name, JSON in and out. */
@@ -199,6 +203,10 @@ class VisualizerSync(
         /** Test seam: holds [load] until completed. Null in the app. */
         @androidx.annotation.VisibleForTesting
         @Volatile internal var holdLoadForTest: kotlinx.coroutines.Deferred<Unit>? = null
+
+        /** Runs before each store of the pending edits: a test holds the write there. */
+        @androidx.annotation.VisibleForTesting
+        @Volatile internal var beforePendingStoreForTest: (suspend () -> Unit)? = null
 
         /** Backstop on the pull walk — mirrors the web's maxPages default. */
         const val MAX_PULL_PAGES = 500
@@ -1261,15 +1269,25 @@ class VisualizerSync(
                 backOff(localId, e, fromEdit)
                 return e
             }
-            pushed = runCatching {
-                json.decodeFromString(
-                    ListSerializer(String.serializer()),
-                    coffee.crema.core.tagPushList(
-                        json.encodeToString(ListSerializer(String.serializer()), tagsOf(remote)),
-                        json.encodeToString(coffee.crema.core.TagMarks.serializer(), sentTags),
-                    ),
-                )
-            }.getOrNull()
+            // A detail with no `tags` array isn't an empty list: read as one,
+            // the push would send only the local adds and wipe the website's
+            // tags. The tag marks wait instead (review-759).
+            if ((remote as? JsonObject)?.get("tags") !is kotlinx.serialization.json.JsonArray) {
+                if (!edit.annotations && !edit.barista) {
+                    backOff(localId, VisualizerError.Network("The shot's detail carried no tags"), fromEdit)
+                    return null
+                }
+            } else {
+                pushed = runCatching {
+                    json.decodeFromString(
+                        ListSerializer(String.serializer()),
+                        coffee.crema.core.tagPushList(
+                            json.encodeToString(ListSerializer(String.serializer()), tagsOf(remote)),
+                            json.encodeToString(coffee.crema.core.TagMarks.serializer(), sentTags),
+                        ),
+                    )
+                }.getOrNull()
+            }
         }
         val inputs = editInputs(shot, edit).copy(tagList = pushed)
         // Fitted to the account tier in core: a free account — or one whose tier
@@ -1401,7 +1419,7 @@ class VisualizerSync(
         reply: JsonElement? = null,
     ) {
         val now = currentShot(localId)
-        var repair: Pair<ShotRow, coffee.crema.core.TagMarks>? = null
+        var repair = false
         pendingEdits.computeIfPresent(localId) { _, cur ->
             val current = now?.let { editInputs(it, sent) }
             val journalSame = current == null || current.copy(barista = null, tagList = null) == sentInputs.copy(barista = null, tagList = null)
@@ -1427,7 +1445,7 @@ class VisualizerSync(
                     val marks = json.decodeFromString(coffee.crema.core.TagMarks.serializer(), settled)
                     tags = marks.takeIf { it.hasMarks() }
                     tierSignal = false
-                    if (now != null) repair = now to marks
+                    repair = true
                 }
             }
             cur.copy(
@@ -1440,7 +1458,9 @@ class VisualizerSync(
             ).takeIf { it.owes }
         }
         storePendingEdits()
-        repair?.let { (row, marks) -> repairTags(row, tagsOf(reply), marks) }
+        // After the store's write, which suspends: the row and marks as they
+        // stand now, not as the settle began (review-759).
+        if (repair) repairTags(localId, tagsOf(reply))
     }
 
     /**
@@ -1448,12 +1468,14 @@ class VisualizerSync(
      * besides its own, so a tag added on the website arrives too; a tag removed
      * here since stays removed (web `repairTags`).
      */
-    private fun repairTags(row: ShotRow, confirmed: List<String>, marks: coffee.crema.core.TagMarks) {
-        val have = normalizeTags(row.tags + marks.remove.orEmpty()).toMutableSet()
+    private fun repairTags(localId: String, confirmed: List<String>) {
+        val row = currentShot(localId) ?: return
+        val removed = pendingEdits[localId]?.tags?.remove.orEmpty()
+        val have = normalizeTags(row.tags + removed).toMutableSet()
         val extra = confirmed.filter { t -> normalizeTags(listOf(t)).firstOrNull()?.let { have.add(it) } == true }
-        if (extra.isNotEmpty()) {
-            onApplyRemote(row.id, ShotPatch(tags = row.tags + extra), PulledParts(emptyList(), 0L, null))
-        }
+        // Added to the row as it stands when the library applies it: a tag
+        // the user removed meanwhile is never put back.
+        if (extra.isNotEmpty()) onAddRemoteTags(localId, extra)
     }
 
     /** The core's tag normalization (`normalize_tags`): trimmed, de-duplicated keys. */
@@ -1565,6 +1587,7 @@ class VisualizerSync(
      * made before it.
      */
     private suspend fun storePendingEdits() {
+        beforePendingStoreForTest?.invoke()
         if (!ownState.settled) return
         persist { it.copy(pendingEdits = pendingEdits.toMap(), baristaPending = emptySet()) }
     }

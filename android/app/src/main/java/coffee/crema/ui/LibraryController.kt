@@ -4470,6 +4470,27 @@ class LibraryController(
         schedulePatchEdited(id)
     }
 
+    /**
+     * Add a tag push's website tags to a shot's own (#626): to the row as it
+     * stands now, never a whole list, so a tag edit made while the push
+     * settled stays. Normalised as [setShotTags] does; a tag already there is
+     * kept once.
+     */
+    fun addRemoteTags(id: String, tags: List<String>) {
+        val strings = kotlinx.serialization.builtins.ListSerializer(String.serializer())
+        val before = findShot(id) ?: return
+        val after = historyStore.update(id) { row ->
+            val merged = runCatching {
+                kotlinx.serialization.json.Json.decodeFromString(
+                    strings,
+                    coffee.crema.core.normalizeTags(kotlinx.serialization.json.Json.encodeToString(strings, row.tags + tags)),
+                )
+            }.getOrDefault(row.tags)
+            row.copy(tags = merged)
+        } ?: return
+        if (after.tags != before.tags) saveHistory()
+    }
+
     fun setShotGrind(id: String, grind: String?) {
         val marked = markForVisualizer(id, annotations = true)
         // A grind typed with its speed ("15 1300rpm") is the shot's speed too,

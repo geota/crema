@@ -135,6 +135,7 @@ class VisualizerEditSyncTest {
     private val history = mutableMapOf<String, StoredShot>()
     private val fills = mutableListOf<Pair<String, String>>()
     private val tagFills = mutableListOf<Pair<String, List<String>>>()
+    private val tagAdds = mutableListOf<Pair<String, List<String>>>()
 
     private fun sync() = VisualizerSync(
         currentShot = { history[it]?.row() },
@@ -142,6 +143,11 @@ class VisualizerEditSyncTest {
         onApplyRemote = { id, patch, _ ->
             patch.barista?.let { fills += id to it }
             patch.tags?.let { tagFills += id to it }
+        },
+        // As the library does: added to the row as it stands now.
+        onAddRemoteTags = { id, tags ->
+            tagAdds += id to tags
+            history[id]?.let { row -> history[id] = row.copy(tags = row.tags + tags.filter { it !in row.tags }) }
         },
         store = store,
         client = client,
@@ -696,7 +702,54 @@ class VisualizerEditSyncTest {
         val sent = shotBody()["tag_list"]!!.toString()
         assertEquals("""["dial-in","from-website","kenya"]""", sent)
         assertFalse("settled", s.hasPendingEdit(tagged.id))
-        assertEquals(listOf(tagged.id to listOf("dial-in", "kenya", "from-website")), tagFills)
+        assertEquals(listOf(tagged.id to listOf("from-website")), tagAdds)
+        assertEquals(listOf("dial-in", "kenya", "from-website"), history.getValue(tagged.id).tags)
+    }
+
+    @Test
+    fun `a tag removed while the push settles stays removed (review-759)`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailBody = """{"id":"v-1","tags":["dial-in","from-website"]}"""
+        patchBody = """{"id":"v-1","tags":["dial-in","from-website","kenya"]}"""
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        // The settle's store write is held; meanwhile the user removes "kenya".
+        val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var once = true
+        VisualizerSync.beforePendingStoreForTest = {
+            if (once) {
+                once = false
+                reached.complete(Unit)
+                release.await()
+            }
+        }
+        try {
+            s.patchEditedShot(tagged.row())
+            runBlocking { kotlinx.coroutines.withTimeout(10_000) { reached.await() } }
+            history[tagged.id] = history.getValue(tagged.id).copy(tags = listOf("dial-in"))
+            s.markTagEdited(tagged.id, listOf("dial-in", "kenya"), listOf("dial-in"))
+            release.complete(Unit)
+            settle()
+        } finally {
+            VisualizerSync.beforePendingStoreForTest = null
+        }
+        assertEquals("kenya stays removed; the website's tag arrives", listOf("dial-in", "from-website"), history.getValue(tagged.id).tags)
+        assertTrue("the remove still owes Visualizer", s.hasPendingEdit(tagged.id))
+    }
+
+    @Test
+    fun `a detail with no tags array sends no tags, and the marks wait`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailBody = """{"id":"v-1"}"""
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        s.patchEditedShot(tagged.row())
+        settle()
+        assertTrue("no PATCH that could wipe the website's tags: $requests", patches().isEmpty())
+        assertTrue("the marks wait", s.hasPendingEdit(tagged.id))
     }
 
     @Test
