@@ -1593,3 +1593,37 @@ fn used_at_is_none_without_a_wall_clock() {
     assert_eq!(view.status, DoseFollowStatus::Used);
     assert_eq!(view.used_at_ms, None);
 }
+
+/// review-735 / the lead (#878): after a shot, lifting the tared cup (it
+/// reads −80 g) and putting the drink back is no return to zero, and a
+/// re-tare with the drink still on proves nothing either.
+#[test]
+fn lifting_the_tared_cup_and_putting_the_drink_back_is_never_offered() {
+    let mut core = cup_scale_only(&grams("a", 36.0));
+    cup_weigh(&mut core, 0.0, 100);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    for t in (2_100..14_000u64).step_by(100) {
+        core.on_notification(Source::ScaleWeight, &bookoo((t - 2_000) as f32 / 545.0), t);
+    }
+    core.on_notification(Source::De1State, &[2, 0], 14_000);
+    core.take_stored_shot(ShotCaptureContext::default());
+    cup_weigh(&mut core, 22.0, 20_000);
+    cup_weigh(&mut core, -80.0, 22_000);
+    cup_weigh(&mut core, 22.0, 24_000);
+    assert_eq!(core.dose_follow().cup_offer_g, None, "the drink, put back");
+    // Re-tared with the drink on: zero, but nothing came off.
+    core.tare_scale();
+    cup_weigh(&mut core, 0.0, 26_000);
+    cup_weigh(&mut core, 20.0, 28_000);
+    assert_eq!(
+        core.dose_follow().cup_offer_g,
+        None,
+        "20 g of milk on the drink"
+    );
+    // Lifted, tared empty, a dose placed: offered.
+    cup_weigh(&mut core, -102.0, 30_000);
+    core.tare_scale();
+    cup_weigh(&mut core, 0.0, 32_000);
+    cup_weigh(&mut core, 18.2, 34_000);
+    assert_eq!(core.dose_follow().cup_offer_g, Some(18.2));
+}

@@ -1249,7 +1249,7 @@ pub struct CremaCore {
 /// promptly once the tare lands). The same number decides that a settled
 /// preheat reading isn't at zero and gets Decenza's re-tare (X31): one
 /// meaning of "at zero" everywhere, so a landed tare never asks for another.
-const TARE_SETTLE_G: f32 = 0.3;
+const TARE_SETTLE_G: f32 = de1_domain::AT_ZERO_G;
 /// A reading this near 0 while the scale is too slow is still the zero
 /// (#762): a scale's noise, never a load or coffee.
 const SLOW_ZERO_BAND_G: f32 = 1.0;
@@ -1791,7 +1791,7 @@ impl CremaCore {
             self.preheat_link_lost = true;
         }
         self.scale.disconnect();
-        self.cup_offer.clear();
+        self.cup_offer.relinked();
         self.scale_buttons.scale_changed();
         self.tare_watch = None;
         self.timer_check = None;
@@ -3178,9 +3178,6 @@ impl CremaCore {
             return out;
         }
         self.push_tare_command(&mut out);
-        // A tare starts the one-scale dose offer over; its zero is the
-        // reading that follows (#665).
-        self.cup_offer.clear();
         // Watch for the landing, so a tare that didn't zero the scale gets
         // its fallback (#654). The watch never holds the weight.
         if self.scale.codec.is_some() {
@@ -3357,6 +3354,9 @@ impl CremaCore {
         self.pre_shot_zero_offset_g = 0.0;
         // And supersedes a manual tare's watch.
         self.tare_watch = None;
+        // The one-scale dose offer: the zero this tare lands on isn't a
+        // removal (#665). State only; the tare's bytes are unchanged.
+        self.cup_offer.tared();
         let Some(scale) = &mut self.scale.codec else {
             return false;
         };

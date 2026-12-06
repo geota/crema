@@ -75,15 +75,57 @@ fn tenth(g: f32) -> f32 {
     (g * 10.0).round() / 10.0
 }
 
+/// "At zero", grams: the core's one meaning of it, the band a landed tare
+/// sits in (de1-app's tare watch reads the same number).
+pub const AT_ZERO_G: f32 = 0.3;
+
 /// The cup scale's steady weight as a dose offer, with no dose scale (#665).
-#[derive(Debug, Clone, Default)]
+///
+/// What's on the scale after a session is the drink, so a weight is offered
+/// only after the scale *returned to zero by a removal*: a reading at zero
+/// reached by lifting something off, or a tare after the session's container
+/// came off. A tared cup lifted reads below zero, which counts as that
+/// container coming off, never as a zero; a tare with the drink still on
+/// reads zero but proves nothing.
+#[derive(Debug, Clone)]
 pub struct CupDoseOffer {
     detector: SteadyDetector,
-    /// The cup scale read below the dose range (lifted, or tared) since the
-    /// last session: what's on it now was put there afterwards.
+    /// Something came off the scale since the last session: a reading below
+    /// zero (a tared container lifted) or a drop to zero from a load.
+    lifted: bool,
+    /// The scale returned to zero after that removal: what's on it now was
+    /// put there afterwards.
     zeroed: bool,
+    /// A tare was sent and hasn't landed: its zero is the tare's, not a removal.
+    tare_pending: bool,
+    /// The last reading, grams.
+    last_g: Option<f32>,
+    /// The last reading came in a session.
+    in_session: bool,
+    /// The last steady load, grams: what a removal took off.
+    last_load_g: Option<f32>,
+    /// What came off at the last removal: the same weight steady again is
+    /// it put back (the drink, after a look), not something new.
+    removed_g: Option<f32>,
     /// The steady weight, grams (tenths).
     steady_g: Option<f32>,
+}
+
+impl Default for CupDoseOffer {
+    /// No session yet: nothing on the scale is known to be a drink.
+    fn default() -> Self {
+        CupDoseOffer {
+            detector: SteadyDetector::default(),
+            lifted: true,
+            zeroed: false,
+            tare_pending: false,
+            last_g: None,
+            in_session: false,
+            last_load_g: None,
+            removed_g: None,
+            steady_g: None,
+        }
+    }
 }
 
 /// What a cup-scale reading arrives with.
@@ -99,31 +141,106 @@ pub struct CupOfferContext {
 }
 
 impl CupDoseOffer {
-    /// Start over (a tare, the scale going): the next offer needs a fresh zero.
-    pub fn clear(&mut self) {
+    /// A session started: what goes on the scale now is a drink. The next
+    /// offer needs a removal and a zero. (The session flag is the reading's
+    /// to set.)
+    pub fn reset(&mut self) {
         self.detector.clear();
+        self.lifted = false;
+        self.zeroed = false;
+        self.tare_pending = false;
+        self.last_g = None;
+        self.last_load_g = None;
+        self.removed_g = None;
+        self.steady_g = None;
+    }
+
+    /// A new link (a connect, or a gap in the readings): as at launch, no
+    /// session's drink is known to be on the scale, but no zero either.
+    pub fn relinked(&mut self) {
+        *self = CupDoseOffer::default();
+    }
+
+    /// A tare was sent, the user's or a session's auto-tare: the steady
+    /// weight goes, and the zero it lands on counts only after a removal.
+    pub fn tared(&mut self) {
+        self.detector.clear();
+        self.zeroed = false;
+        self.tare_pending = true;
+        self.steady_g = None;
+    }
+
+    /// Taken as the dose: not offered again until something comes off.
+    pub fn taken(&mut self) {
+        self.detector.clear();
+        self.lifted = false;
         self.zeroed = false;
         self.steady_g = None;
     }
 
     /// One cup-scale reading of `g` grams at `at_ms`.
     pub fn reading(&mut self, g: f32, at_ms: u64, ctx: CupOfferContext) {
-        if ctx.session_open || ctx.dose_scale || !ctx.trusted {
-            // A drink poured in a session, or a load moved in a gap, is no
-            // dose: the next offer needs a fresh zero.
-            self.clear();
+        if ctx.dose_scale || !ctx.trusted || !g.is_finite() {
+            // A gap or a dose scale: start over as on a fresh link.
+            self.relinked();
+            self.in_session = ctx.session_open;
             return;
         }
-        if g < quick_control_bounds().dose_g.min {
-            self.zeroed = true;
+        // A session starts: what goes on the scale now is a drink. Its
+        // readings still count removals (a drink lifted off mid-session
+        // empties the scale), never a steady weight.
+        if ctx.session_open && !self.in_session {
+            self.reset();
         }
-        self.steady_g = self.detector.push(at_ms, g).map(tenth);
+        self.in_session = ctx.session_open;
+        if g < -AT_ZERO_G {
+            // A tared container came off.
+            if !self.lifted || self.removed_g.is_none() {
+                self.removed_g = self.last_load_g;
+            }
+            self.lifted = true;
+            self.zeroed = false;
+            self.tare_pending = false;
+        } else if g.abs() <= AT_ZERO_G {
+            if std::mem::take(&mut self.tare_pending) {
+                // The tare landed: a zero only after a removal.
+                self.zeroed = self.lifted;
+            } else if self.lifted || self.last_g.is_some_and(|l| l > AT_ZERO_G) {
+                // Emptied by lifting the load off.
+                if !self.lifted {
+                    self.removed_g = self.last_load_g;
+                }
+                self.lifted = true;
+                self.zeroed = true;
+            }
+        }
+        self.last_g = Some(g);
+        let steady = if ctx.session_open {
+            self.detector.clear();
+            None
+        } else {
+            self.detector.push(at_ms, g)
+        };
+        if let Some(load) = steady.filter(|s| *s > AT_ZERO_G) {
+            // The same weight back is what came off, put back: no removal,
+            // no zero (the drink after a look at it).
+            if self
+                .removed_g
+                .is_some_and(|r| (load - r).abs() <= crate::AUTO_TARE_SETTLE_BAND_G)
+            {
+                self.lifted = false;
+                self.zeroed = false;
+            }
+            self.removed_g = None;
+            self.last_load_g = Some(load);
+        }
+        self.steady_g = steady.map(tenth);
     }
 
     /// The weight on offer as the dose, when the rules hold for what this
-    /// offer has seen: a zero since the last session, and a steady weight
-    /// inside the Quick Controls dose range. The caller adds what holds
-    /// *now* (no session, no dose scale, a fresh link).
+    /// offer has seen: a zero after a removal since the last session, and a
+    /// steady weight inside the Quick Controls dose range. The caller adds
+    /// what holds *now* (no session, no dose scale, a fresh link).
     #[must_use]
     pub fn offered(&self) -> Option<f32> {
         let range = quick_control_bounds().dose_g;
@@ -148,8 +265,10 @@ enum OfferStep {
         #[serde(default)]
         ctx: CupOfferContext,
     },
-    /// A tare, or the scale going.
-    Clear,
+    /// A tare.
+    Tare,
+    /// A session opened (what's on the scale becomes a drink).
+    Session,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -165,8 +284,9 @@ struct OfferOut {
 }
 
 /// [`CupDoseOffer`] over JSON, for the conformance suite: `{ steps: [ {kind:
-/// "reading", g, atMs, ctx?} | {kind: "clear"} ] }` in, `{ offerG }` (the
-/// offer after the last step) out.
+/// "reading", g, atMs, ctx?} | {kind: "tare"} | {kind: "session"} ] }` in,
+/// `{ offerG }` (the offer after the last step) out. A replay starts with no
+/// session seen, as the app does at launch.
 ///
 /// # Errors
 /// On malformed input.
@@ -176,7 +296,8 @@ pub fn cup_dose_offer_json(input_json: &str) -> Result<String, String> {
     for step in replay.steps {
         match step {
             OfferStep::Reading { g, at_ms, ctx } => offer.reading(g, at_ms, ctx),
-            OfferStep::Clear => offer.clear(),
+            OfferStep::Tare => offer.tared(),
+            OfferStep::Session => offer.reset(),
         }
     }
     serde_json::to_string(&OfferOut {

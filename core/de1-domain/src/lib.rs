@@ -377,8 +377,8 @@ pub use dial_in::{
     dial_in_from_shot_json,
 };
 pub use dose_steady::{
-    CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS, DOSE_STEADY_MS,
-    SteadyDetector, cup_dose_offer_json,
+    AT_ZERO_G, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS,
+    DOSE_STEADY_MS, SteadyDetector, cup_dose_offer_json,
 };
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,

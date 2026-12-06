@@ -668,8 +668,8 @@ impl CremaCore {
             return CoreOutput::default();
         };
         let mut out = self.set_cup_dose_reading(g, now, wall_ms);
-        // Taken: not offered again until a fresh zero.
-        self.cup_offer.clear();
+        // Taken: not offered again until something comes off.
+        self.cup_offer.taken();
         self.emit_dose_follow(&mut out);
         out
     }
