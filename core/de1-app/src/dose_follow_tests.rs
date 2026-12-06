@@ -1647,6 +1647,12 @@ fn the_dose_scales_battery_rides_its_reading_and_goes_with_the_link() {
     let out = core.on_notification(Source::DoseScaleWeight, &frame, 100);
     assert_eq!(battery(&out), Some(Some(64)));
     core.disconnect_dose_scale();
-    assert_eq!(core.connect_dose_scale("BOOKOO_SC", &[]).as_deref(), Some("Bookoo"));
-    assert_eq!(core.dose_scale.battery_percent, None, "a new link reports its own");
+    assert_eq!(
+        core.connect_dose_scale("BOOKOO_SC", &[]).as_deref(),
+        Some("Bookoo")
+    );
+    assert_eq!(
+        core.dose_scale.battery_percent, None,
+        "a new link reports its own"
+    );
 }
