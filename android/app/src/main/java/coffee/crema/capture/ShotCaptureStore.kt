@@ -37,8 +37,8 @@ class ShotCaptureStore(private val dir: File) {
 
     /** The shot ids with a capture. */
     fun ids(): Set<String> = synchronized(lock) {
-        dir.listFiles { f -> f.isFile && f.name.endsWith(SUFFIX) }.orEmpty()
-            .map { unsafeName(it.name.removeSuffix(SUFFIX)) }.toSet()
+        dir.listFiles { f -> f.isFile && f.name.endsWith(FILE_EXT) }.orEmpty()
+            .map { unsafeName(it.name.removeSuffix(FILE_EXT)) }.toSet()
     }
 
     /** Drop the captures of [ids] (rows that left the history, or past the limit). */
@@ -60,7 +60,7 @@ class ShotCaptureStore(private val dir: File) {
          *  history's delete hook and the library's writes and erase). */
         private val LOCK = Any()
         const val DIR = "shot-captures"
-        private const val SUFFIX = ".jsonl"
+        private const val FILE_EXT = ".jsonl"
 
         /** A shot id as a file name: `:` and `/` are escaped, reversibly. */
         internal fun safeName(id: String): String = id.replace("%", "%25").replace(":", "%3A").replace("/", "%2F")
