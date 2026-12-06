@@ -4108,18 +4108,15 @@ class LibraryController(
         val rows = historyRows()
         val have = shotCaptures.ids()
         val names = HashSet<String>()
-        val out = java.io.ByteArrayOutputStream()
-        var included = 0
-        java.util.zip.ZipOutputStream(out).use { zip ->
-            for (row in rows) {
-                if (row.id !in have) continue
-                val text = shotCaptures.read(row.id) ?: continue
-                zip.putNextEntry(java.util.zip.ZipEntry(uniqueName(captureEntryName(row.completedAtMs), names)))
-                zip.write(text.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-                included++
-            }
+        val entries = rows.mapNotNull { row ->
+            if (row.id !in have) return@mapNotNull null
+            val text = shotCaptures.read(row.id) ?: return@mapNotNull null
+            uniqueName(captureEntryName(row.completedAtMs), names) to text.toByteArray(Charsets.UTF_8)
         }
+        val included = entries.size
+        val out = java.io.ByteArrayOutputStream()
+        // Through the shell's one zip writer (#613).
+        if (included > 0) coffee.crema.persist.writeZip(out, entries)
         val skipped = rows.size - included
         if (included == 0) {
             withContext(Dispatchers.Main) {
