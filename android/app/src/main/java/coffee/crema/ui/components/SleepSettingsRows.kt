@@ -93,9 +93,13 @@ fun MachineScheduleRows(
      *  read-only on a remote: only the device holding the DE1 arms one, so a
      *  row that doesn't take edits collapses to one line. */
     gate: RowGate = RowGate.Open,
+    /** The hub's name, on a paired remote. */
+    hubLabel: String = "the machine's device",
 ) {
     if (!gate.editable) {
-        CremaSettingsRow("Wake and sleep on a schedule", "Set on the machine's device.") {}
+        // A remote shows the hub's schedule read-only (#678 item 5); it never
+        // arms one of its own. A hub before #678 sends none: unknown, not Off.
+        CremaSettingsRow("Wake and sleep on a schedule", remoteScheduleLine(schedule, gate.unknown, hubLabel)) {}
         return
     }
     val s = schedule ?: coffee.crema.core.MachineSchedule(enabled = false)
@@ -195,6 +199,21 @@ fun MachineScheduleRows(
             compact = true,
         )
     }
+}
+
+/** The read-only line a paired remote shows for the hub's schedule (#678). */
+internal fun remoteScheduleLine(schedule: coffee.crema.core.MachineSchedule?, unknown: Boolean, hub: String): String {
+    if (unknown || schedule == null) return "Set on $hub"
+    if (!schedule.enabled) return "Off \u00b7 set on $hub"
+    val names = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    fun days(d: List<UByte>?): String =
+        if (d.isNullOrEmpty() || d.size == 7) "every day" else d.sortedBy { it }.joinToString(", ") { names[(it.toInt() - 1).coerceIn(0, 6)] }
+    val wakes = schedule.wakes.orEmpty().filter { it.enabled }
+        .map { "wake ${fmt("%02d:%02d", it.hour.toInt(), it.minute.toInt())} ${days(it.days)}" }
+    val sleeps = schedule.sleeps.orEmpty().filter { it.enabled }
+        .map { "sleep ${fmt("%02d:%02d", it.hour.toInt(), it.minute.toInt())} ${days(it.days)}" }
+    val parts = (wakes + sleeps).ifEmpty { listOf("on, no times") }
+    return parts.joinToString(" \u00b7 ").replaceFirstChar(Char::uppercase) + " \u00b7 set on $hub"
 }
 
 private val planJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }

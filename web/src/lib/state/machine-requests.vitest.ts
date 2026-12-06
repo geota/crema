@@ -158,17 +158,23 @@ describe('the user hears about a held, dropped or refused request (F16a validati
 	});
 });
 
-describe('the start policy on web (#653)', () => {
-	it('a GHC-required machine refuses a steam request with the press prompt, writing nothing', async () => {
-		const error = vi.spyOn(toast, 'error');
+describe('the start policy on web (#653, #808, #811)', () => {
+	it('a GHC-required machine gets the steam request, a quiet hint at 5 s and no Try again', async () => {
+		const info = vi.spyOn(toast, 'info');
+		const action = vi.spyOn(toast, 'action');
 		const { app, core, internals, requests } = await setup();
 		internals.applyCoreOutput(await core.onNotification('De1MmrRead', ghcInfoReply(3), performance.now()));
 		expect(app.state.current.startPolicy).toBe('GroupHeadOnly');
 		requests.length = 0;
 		await app.requestMachineState('Steam' as never);
-		await vi.advanceTimersByTimeAsync(10_000);
-		expect(requests).toEqual([]);
-		expect(error).toHaveBeenCalledWith('Press Steam on the group head');
+		expect(requests, 'the request goes out and lights Steam on the group head').toEqual([STEAM]);
+		await vi.advanceTimersByTimeAsync(5_100);
+		expect(info).toHaveBeenCalledWith('Confirm Steam on the group head', 6000);
+		// The wait goes on to 60 s and ends with nothing to show or retry.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(action).not.toHaveBeenCalled();
+		expect(info).toHaveBeenCalledOnce();
+		expect(requests).toEqual([STEAM]);
 	});
 
 	for (const [name, late] of [

@@ -4,7 +4,6 @@ import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.UNKNOWN_VALUE
 import coffee.crema.ui.awaitingHubValues
 import coffee.crema.ui.gate
-import coffee.crema.settings.Setting
 import coffee.crema.ui.fmt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -242,18 +241,13 @@ private fun ConnectedBody(
                 strokeCap = StrokeCap.Round,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
+            // No dose nudge here (owner, 2026-12-05): the dose is set where
+            // the cup is, in Quick Controls.
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Nudges this cup's dose by +0.5 g through the same setter
-                // Quick Controls uses (#662): one value, not a profile edit.
-                TextButton(enabled = ui.gate(Setting.BREW_PARAMS).editable, onClick = {
-                    vm.setCupValue(coffee.crema.core.CupField.Dose, ui.effectiveBrew().dose + 0.5)
-                }) {
-                    PhIcon("plus", sizeDp = 16); Spacer(Modifier.width(4.dp)); Text("Add 0.5 g")
-                }
                 Text(
                     if (known) fmt("Target %.1f g",  target) else "Target $UNKNOWN_VALUE",
                     style = MaterialTheme.typography.labelMedium,

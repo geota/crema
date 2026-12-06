@@ -327,12 +327,10 @@ data class MainUiState(
      */
     val shotStarting: Boolean = false,
     /**
-     * Whether the app may start a flow on this DE1 (#653), as the core
-     * reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).
-     * Anything but `AppStart` — `Unknown` before the read included — draws
-     * "Press … on the group head" where Start was ([pressPromptFor]); the
-     * core refuses the start anyway. A remote keeps its buttons (its hub's
-     * core decides).
+     * Whether this DE1 starts flows only from its group head (#653), as the
+     * core reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).
+     * Settings shows it; Brew looks the same on every machine and every tap
+     * sends its request (#808, #811).
      */
     val startPolicy: coffee.crema.core.StartPolicy = coffee.crema.core.StartPolicy.Unknown,
     /** A steam / hot water / flush that never began, offering Try again (#653). */

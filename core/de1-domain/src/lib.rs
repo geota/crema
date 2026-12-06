@@ -530,10 +530,10 @@ pub use shot_merge::{
 };
 pub use shot_summary::{ShotSummary, Spark, decode_spark, shot_summary, shot_summary_json};
 pub use start_policy::{
-    CHECKING_MESSAGE, FLOW_NOT_ENTERED_MESSAGE, PressPrompt, PressPromptInput, ScaleRecovery,
-    ScaleRequiredInput, ScaleRequiredNotice, StartPolicy, StartPolicyInput, ghc_byte,
-    group_head_button, press_blocker, press_message, press_prompt, press_prompt_json,
-    scale_required_notice, scale_required_notice_json, start_policy, start_policy_json,
+    FLOW_NOT_ENTERED_MESSAGE, ScaleRecovery, ScaleRequiredInput, ScaleRequiredNotice,
+    StartHintInput, StartPolicy, StartPolicyInput, ghc_byte, group_head_button,
+    scale_required_notice, scale_required_notice_json, start_hint, start_hint_json, start_policy,
+    start_policy_json,
 };
 pub use steam::{
     MAX_STEAM_SAMPLES, STEAM_ECO_DELAY, STEAM_ECO_TEMPERATURE_C, SteamClogReason, SteamEvent,

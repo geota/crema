@@ -474,9 +474,9 @@
 		title="Group head controller (GHC)"
 		needsConnection={!connected}
 		sub={machine.startPolicy === StartPolicy.Unknown
-			? 'Reading the group head controller… Crema starts nothing until it knows.'
+			? 'Reading the group head controller…'
 			: machine.startPolicy === StartPolicy.GroupHeadOnly
-				? "Shots, steam, water and flush start at the group head — Crema can't start them remotely (a UL safety limit, set by the firmware)."
+				? 'Shots, steam, water and flush start at the group head: a tap in Crema lights the button there, then press it (a UL safety limit, set by the firmware).'
 				: machine.ghcPresent
 					? 'A group head controller is fitted. Crema can still start shots directly.'
 					: 'No group head controller is fitted to this machine.'}

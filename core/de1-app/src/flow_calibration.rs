@@ -65,7 +65,8 @@ pub(crate) struct FlowCal {
     pub(crate) check_read_sent: bool,
     /// A state request that enters a flow (or a maintenance cycle) went out
     /// and no report has shown the machine take it yet: the state asked
-    /// for, the state the machine was in, and when.
+    /// for, the state the machine was in, and when the hold lapses (set at
+    /// the request from the policy then, `CremaCore::request_hold`).
     pub(crate) requested: Option<(MachineState, Option<MachineState>, std::time::Duration)>,
     /// The newest write's read-back went missing or didn't match: read the
     /// register again at the next quiet moment.

@@ -312,6 +312,7 @@ fun SettingsScreen(
                                 isBengle = hasCupWarmerPlate(ui.de1MachineInfo),
                                 onChange = vm::setMachineSchedule,
                                 gate = ui.gate(Setting.MACHINE_SCHEDULE),
+                                hubLabel = ui.remoteHubLabel(),
                             )
                             // Quit ≠ background: the swipe-away signal rides a tiny
                             // service's onTaskRemoved (see QuitSleep) — best-effort,
@@ -419,7 +420,7 @@ fun SettingsScreen(
                                     onChange = { vm.setMaxShotDuration(it.toFloat()) },
                                 )
                             }
-                            CremaSettingsRow("Group flush before each shot", "Stabilise the group temperature with a short flush.", last = true, gate = ui.gate(Setting.PRE_FLUSH)) { CremaSwitch(ui.preFlush, vm::setPreFlush) }
+                            CremaSettingsRow("Group flush before each shot", "Stabilise the group temperature with a short flush. Runs only on machines that take Crema's start.", last = true, gate = ui.gate(Setting.PRE_FLUSH)) { CremaSwitch(ui.preFlush, vm::setPreFlush) }
                         }
                         // Steam dials + behaviour in one place (issue 43: the QC
                         // sheet was the only surface for temp / time / flow). The
@@ -457,7 +458,7 @@ fun SettingsScreen(
                                     onChange = { vm.setQcSteamFlow(it.toFloat()) },
                                 )
                             }
-                            CremaSettingsRow("Group flush after steam", "Rinse the group head after steaming — keeps the brew path fresh if you steam before the shot. The wand's own quick purge is the machine's — see two-tap steam stop.", gate = ui.gate(Setting.STEAM_PURGE)) { CremaSwitch(ui.steamPurge, vm::setSteamPurge) }
+                            CremaSettingsRow("Group flush after steam", "Rinse the group head after steaming — keeps the brew path fresh if you steam before the shot. Runs only on machines that take Crema's start. The wand's own quick purge is the machine's — see two-tap steam stop.", gate = ui.gate(Setting.STEAM_PURGE)) { CremaSwitch(ui.steamPurge, vm::setSteamPurge) }
                             CremaSettingsRow("Two-tap steam stop", "First stop tap ends steaming without the wand's auto-purge; tap again to purge. Written to the machine.", gate = ui.gate(Setting.STEAM_TWO_TAP)) { CremaSwitch(ui.steamTwoTap, vm::setSteamTwoTap) }
                             CremaSettingsRow("Steam eco", steamEcoSub(ui.tempUnit), last = true, gate = ui.gate(Setting.STEAM_ECO)) { CremaSwitch(ui.steamEco, vm::setSteamEco) }
                         }
@@ -2112,9 +2113,9 @@ internal fun ghcStatus(ui: coffee.crema.ui.MainUiState): Pair<String, String> {
     val installed = ghcPresent(ui.de1MachineInfo) == true
     return when (ui.startPolicy) {
         coffee.crema.core.StartPolicy.Unknown ->
-            "Not read" to "Reading the group head controller… Crema starts nothing until it knows."
+            "Not read" to "Reading the group head controller…"
         coffee.crema.core.StartPolicy.GroupHeadOnly ->
-            "Required" to "Shots, steam, water and flush start at the group head — Crema can't start them remotely (a UL safety limit, set by the firmware)."
+            "Required" to "Shots, steam, water and flush start at the group head: a tap in Crema lights the button there, then press it (a UL safety limit, set by the firmware)."
         coffee.crema.core.StartPolicy.AppStart ->
             if (installed) "Installed" to "A group head controller is fitted. Crema can still start shots directly."
             else "Not installed" to "No group head controller is fitted to this machine."
