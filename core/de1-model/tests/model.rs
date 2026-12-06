@@ -1952,6 +1952,17 @@ fn sample_cases(count: u32) -> Vec<Case> {
         .collect()
 }
 
+/// A fixed-count sweep's size: `full`, or fewer when `SWEEP_CASES` caps it.
+/// CI's PR gate caps the sweeps at 2,000 so it stays short; pushes to main and
+/// the nightly run the full counts. Each sweep draws from a fixed seed, so a
+/// capped run checks the first cases of the full one.
+fn sweep_cases(full: u32) -> u32 {
+    std::env::var("SWEEP_CASES")
+        .ok()
+        .and_then(|n| n.parse::<u32>().ok())
+        .map_or(full, |cap| cap.min(full))
+}
+
 /// A model test that never reaches a stop proves nothing, so this pins that
 /// the generator gets to everything the invariants watch.
 #[test]
@@ -5368,13 +5379,14 @@ fn an_in_band_touch_at_5_hz_is_the_known_limit() {
 /// oracle, unable to call kept, judged it at the reading: an "early" Weight
 /// stop at a true 26 g of 33, or a "late" one. The oracle now takes the
 /// core's own verdict for that shot (I29 holds the core's spend to it) and
-/// judges the next one strictly. 20,000 dose cases, every unlisted violation.
+/// judges the next one strictly. 20,000 dose cases ([`sweep_cases`]), every
+/// unlisted violation.
 #[test]
 fn dose_weighs_keep_a_clean_shots_target_773() {
     let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[11; 32]);
     let mut runner = TestRunner::new_with_rng(Config::default(), rng);
     let strategy = realistic_case_with_dose();
-    let broken: Vec<String> = (0..20_000)
+    let broken: Vec<String> = (0..sweep_cases(20_000))
         .map(|_| strategy.new_tree(&mut runner).expect("a case").current())
         .flat_map(|case| unlisted(&case))
         .take(3)
@@ -5712,13 +5724,19 @@ fn the_shrunk_dose_cases_hold_773() {
 /// while the oracle didn't know which cup applied, and the switch cleared the
 /// doubt before it completed, so I28 judged a source recorded under it
 /// ("typed", the oracle's "profile"). A shot that opens under a doubt now
-/// records none. The realistic sample and the multi-fault one, with I28.
+/// records none. The realistic sample and the multi-fault one, with I28
+/// ([`sweep_cases`]).
 #[test]
 fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
-    let broken: Vec<String> = sample_real_trees(20_000)
+    let broken: Vec<String> = sample_real_trees(sweep_cases(20_000))
         .into_iter()
         .map(|tree| run_realistic(&tree.current()).0)
-        .chain(sample_cases(5_000).iter().map(run).collect::<Vec<_>>())
+        .chain(
+            sample_cases(sweep_cases(5_000))
+                .iter()
+                .map(run)
+                .collect::<Vec<_>>(),
+        )
         .flat_map(|world| world.violations)
         .filter(|v| v.invariant == Invariant::I28)
         .map(|v| v.to_string())

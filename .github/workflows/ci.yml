@@ -283,8 +283,15 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────
   # Machine-control model test: its own crate and lockfile, outside the core
-  # workspace, because proptest fails `cargo deny`. 256 cases on PRs with a fixed
-  # seed, 10k nightly with a random one.
+  # workspace, because proptest fails `cargo deny`. Optimised test builds
+  # (core/de1-model/Cargo.toml). Three tiers:
+  #   - PRs (blocking): 256 cases at a fixed seed, and the fixed-count sweeps
+  #     (#788's 20,000 dose cases and the like) capped at 2,000 (SWEEP_CASES),
+  #     the first 2,000 of the full sweep.
+  #   - Pushes to main: 256 cases at the fixed seed, the full sweeps.
+  #   - Nightly: 10k cases at a random seed, the full sweeps.
+  # On main and nightly the job doesn't fail the run (continue-on-error); a
+  # failure files an issue instead.
   # ─────────────────────────────────────────────────────────────────────
   model:
     name: model (de1-model)
@@ -295,11 +302,14 @@ jobs:
       !cancelled()
       && (github.event_name != 'schedule' || github.event.schedule == '30 3 * * *')
       && (needs.changes.result != 'success' || needs.changes.outputs.model == 'true')
+    continue-on-error: ${{ github.event_name != 'pull_request' }}
     permissions:
       contents: read
       issues: write
     env:
       PROPTEST_CASES: ${{ github.event_name == 'schedule' && '10000' || '256' }}
+      # Empty: the full counts.
+      SWEEP_CASES: ${{ github.event_name == 'pull_request' && '2000' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -325,27 +335,28 @@ jobs:
       # PRs and pushes replay a fixed seed (plus the checked-in
       # *.proptest-regressions cases), so an unrelated PR can't fail on a new
       # random counterexample. The nightly schedule searches with a fresh
-      # random seed at 10k cases, and files an issue when it finds one.
+      # random seed at 10k cases. Off PRs SWEEP_CASES is empty: full sweeps.
       - name: cargo test
         working-directory: core/de1-model
         run: |
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
           cargo test --locked
 
-      - name: File an issue for a nightly counterexample
-        if: failure() && github.event_name == 'schedule'
+      - name: File an issue for a main or nightly failure
+        if: failure() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          KIND: ${{ github.event_name == 'schedule' && 'Nightly' || 'Main' }}
         run: |
-          title="Nightly property test failed: model (de1-model)"
+          title="$KIND property test failed: model (de1-model)"
           if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
             n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
             gh issue comment "$n" --body "Failed again: $RUN_URL"
           else
-            gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
+            gh issue create --label bug --title "$title" --body "The model test failed ($KIND run, full counts): $RUN_URL
 
-          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
+          Read the job log for the failing test, and for a property test the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
           fi
 
   # ─────────────────────────────────────────────────────────────────────
