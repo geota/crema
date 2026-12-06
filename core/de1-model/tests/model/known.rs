@@ -117,7 +117,7 @@ pub(crate) fn blamed(case: &RealCase) -> Vec<Blame> {
 /// recorded ceiling, so a listed shape that gets worse fails too.
 ///
 /// A realistic case worth keeping is pinned by hand as a [`RealCase`], not
-/// as a seed in `model.proptest-regressions`: a seed replays only while
+/// as a seed in `properties.proptest-regressions`: a seed replays only while
 /// [`realistic_case`] draws the same cases, and any change to the generator
 /// turns it into another case (#784 did, to all three committed then).
 pub(crate) struct Known {
