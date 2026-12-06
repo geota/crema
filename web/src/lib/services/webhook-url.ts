@@ -25,3 +25,36 @@ export function webhookUrlVerdict(raw: string): WebhookUrlVerdict {
 export function isAllowedWebhookUrl(raw: string): boolean {
   return webhookUrlVerdict(raw).allowed;
 }
+
+/** Anything URL-shaped in a message: a scheme, then up to whitespace or a quote. */
+const URL_IN_MESSAGE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>[\],]+/g;
+
+/** `url`'s origin, `scheme://host[:port]`: no path, query, fragment or user info. */
+export function webhookOrigin(url: string): string {
+	const at = url.indexOf('://');
+	const scheme = at >= 0 ? url.slice(0, at) : '';
+	const rest = at >= 0 ? url.slice(at + 3) : url;
+	const end = rest.search(/[/?#]/);
+	const authority = end >= 0 ? rest.slice(0, end) : rest;
+	const host = authority.slice(authority.lastIndexOf('@') + 1);
+	return scheme ? `${scheme}://${host}` : host;
+}
+
+/**
+ * `message` with every URL cut to its origin, and `url`'s path and query
+ * (should the message quote them bare) replaced by `…`. A webhook URL often
+ * carries a secret (a Home Assistant webhook id, a token), and logs leave the
+ * device: no log or result line prints a URL past its origin.
+ */
+export function scrubWebhookUrls(message: string, url: string): string {
+	let m = message.replace(URL_IN_MESSAGE, (u) => webhookOrigin(u));
+	const at = url.indexOf('://');
+	const rest = at >= 0 ? url.slice(at + 3) : url;
+	const end = rest.search(/[/?#]/);
+	const tail = end >= 0 ? rest.slice(end) : '';
+	const parts = [tail, tail.split(/[?#]/)[0], tail.includes('?') ? tail.slice(tail.indexOf('?') + 1).split('#')[0] : ''];
+	for (const part of parts.filter((p) => p.length > 1).sort((a, b) => b.length - a.length)) {
+		m = m.split(part).join('…');
+	}
+	return m;
+}

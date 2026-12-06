@@ -142,3 +142,54 @@ describe('Webhooks.sendTest — CORS then opaque fallback', () => {
 		expect(calls).toHaveLength(0);
 	});
 });
+
+// A webhook URL often carries a secret (a Home Assistant webhook id, a token),
+// and logs leave the device: no log or result line prints it past its origin.
+describe('a token in the URL stays out of logs and results', () => {
+	const SECRET = 'SECRET-TOKEN-123';
+	const URL_WITH_TOKEN = `https://hook.example/api/webhook/${SECRET}?key=abc456`;
+
+	function failingHttp(message: string) {
+		return Layer.succeed(
+			HttpClient,
+			HttpClient.of({
+				request: (req) => Effect.fail(new NetworkError({ cause: new Error(message), url: req.url }))
+			})
+		);
+	}
+
+	it('fire logs only the origin; sendTest reports no path or query', async () => {
+		state.prefs.webhookUrl = URL_WITH_TOKEN;
+		const lines: string[] = [];
+		const capture = (...args: unknown[]) =>
+			void lines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+		const spies = (['log', 'error', 'warn', 'info', 'debug'] as const).map((k) =>
+			vi.spyOn(console, k).mockImplementation(capture)
+		);
+		try {
+			for (const message of [
+				`request to ${URL_WITH_TOKEN} failed`,
+				`unexpected end of stream on /api/webhook/${SECRET}?key=abc456`,
+				'bad query key=abc456'
+			]) {
+				await run(
+					Effect.gen(function* () {
+						const w = yield* Webhooks;
+						yield* w.fire('shotCompleted', {});
+						const r = yield* w.sendTest(URL_WITH_TOKEN);
+						lines.push(r.message);
+					}),
+					failingHttp(message)
+				);
+			}
+		} finally {
+			for (const s of spies) s.mockRestore();
+		}
+		expect(lines.some((l) => l.includes('https://hook.example'))).toBe(true);
+		for (const l of lines) {
+			expect(l).not.toContain(SECRET);
+			expect(l).not.toContain('abc456');
+			expect(l).not.toContain('/api/webhook');
+		}
+	});
+});

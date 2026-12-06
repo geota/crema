@@ -105,7 +105,13 @@ class WebhookSenderTest {
         fail = IOException("no route")
         sender().fire("machineError", payload)
         advanceUntilIdle()
-        assertEquals(listOf("Webhook machineError: the server answered 500", "Webhook machineError failed: no route"), log)
+        assertEquals(
+            listOf(
+                "Webhook machineError to https://hooks.example.com: the server answered 500",
+                "Webhook machineError to https://hooks.example.com failed: IOException: no route",
+            ),
+            log,
+        )
         assertEquals(2, requests.size)
     }
 
@@ -139,5 +145,44 @@ class WebhookSenderTest {
         assertEquals(setOf("deviceName", "deviceId"), scaleConnectedPayload(null).keys)
         assertEquals(setOf("firmwareVersion", "model", "deviceId", "deviceName"), de1ConnectedPayload(null, null, null, null).keys)
         assertTrue(shot["profileId"]!!.jsonPrimitive.content == "p1")
+    }
+
+    // A webhook URL often carries a secret (a Home Assistant webhook id, a
+    // token), and logs leave the device: no line prints it past its origin.
+    @Test
+    fun `a token in the URL never reaches the log or the result line`() = runTest {
+        val secret = "SECRET-TOKEN-123"
+        val url = "https://hooks.example.com/api/webhook/$secret?key=abc456"
+        settings = settings.copy(url = url)
+        val s = sender()
+        status = HttpStatusCode.BadGateway
+        s.fire("shotCompleted", payload)
+        advanceUntilIdle()
+        status = HttpStatusCode.OK
+        val messages = listOf(
+            "Request timeout has expired [url=$url, request_timeout=5000 ms]",
+            "unexpected end of stream on /api/webhook/$secret?key=abc456",
+            "failed to connect to hooks.example.com/203.0.113.9 (port 443) for /api/webhook/$secret",
+            "bad query key=abc456",
+        )
+        val results = mutableListOf<String>()
+        for (m in messages) {
+            fail = IOException(m)
+            s.fire("shotCompleted", payload)
+            advanceUntilIdle()
+            results += s.sendTest(url)
+        }
+        assertEquals(1 + messages.size, log.size)
+        for (line in log + results) {
+            assertTrue(secret !in line && "abc456" !in line && "/api/webhook" !in line, line)
+        }
+        assertTrue(log.all { "https://hooks.example.com" in it }, log.toString())
+        assertEquals("Failed: Request timeout has expired [url=https://hooks.example.com, request_timeout=5000 ms]", results[0])
+    }
+
+    @Test
+    fun `the origin drops the path, query and any user info`() {
+        assertEquals("https://h.example:8443", urlOrigin("https://u:p@h.example:8443/a/b?c=d#e"))
+        assertEquals("http://localhost", urlOrigin("http://localhost?token=x"))
     }
 }

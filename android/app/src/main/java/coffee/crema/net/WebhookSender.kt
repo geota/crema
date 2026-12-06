@@ -34,6 +34,12 @@ import kotlinx.serialization.json.put
  *
  * No retry beyond the shared client's resend of a request that provably
  * never left; a failure is a log line, never shown (a test send says why).
+ *
+ * A webhook URL often carries a secret in its path or query (a Home
+ * Assistant webhook id, a token), and logs leave the device in diagnostics
+ * exports. So no log line or result line prints a URL past its origin
+ * (`scheme://host[:port]`): exception messages, which often quote the URL,
+ * go through [scrubUrls] first.
  */
 
 internal class WebhookSender(
@@ -54,14 +60,15 @@ internal class WebhookSender(
         if (!sends()) return
         val url = target(settings(), eventType) ?: return
         val body = body(eventType, payload)
+        val origin = urlOrigin(url)
         scope.launch(io) {
             try {
                 val status = post(url, body)
-                if (status !in 200..299) log("Webhook $eventType: the server answered $status")
+                if (status !in 200..299) log("Webhook $eventType to $origin: the server answered $status")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                log("Webhook $eventType failed: ${e.message ?: e.javaClass.simpleName}")
+                log("Webhook $eventType to $origin failed: ${e.javaClass.simpleName}: ${scrubUrls(e.message, url)}")
             }
         }
     }
@@ -78,7 +85,7 @@ internal class WebhookSender(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                "Failed: ${e.message ?: e.javaClass.simpleName}"
+                "Failed: ${e.message?.let { scrubUrls(it, target) } ?: e.javaClass.simpleName}"
             }
         }
     }
@@ -113,3 +120,30 @@ internal class WebhookSender(
 internal fun webhookUrlVerdict(url: String, json: Json): WebhookUrlVerdict = runCatching {
     json.decodeFromString(WebhookUrlVerdict.serializer(), webhookUrlVerdictJson(buildJsonObject { put("url", url) }.toString()))
 }.getOrElse { WebhookUrlVerdict(allowed = false) }
+
+/** Anything URL-shaped in a message: a scheme, then up to whitespace or a quote. */
+private val URL_IN_TEXT = Regex("""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>\]\[,]+""")
+
+/** [url]'s origin, `scheme://host[:port]`, with no path, query, fragment or user info. */
+internal fun urlOrigin(url: String): String {
+    val scheme = url.substringBefore("://", missingDelimiterValue = "")
+    val rest = url.substringAfter("://")
+    val authority = rest.substring(0, rest.indexOfAny(charArrayOf('/', '?', '#')).takeIf { it >= 0 } ?: rest.length)
+    val host = authority.substringAfterLast('@')
+    return if (scheme.isEmpty()) host else "$scheme://$host"
+}
+
+/**
+ * [message] with every URL cut to its origin, and [url]'s path and query
+ * (should the message quote them bare) replaced by `…`: what a log or result
+ * line may print. Null reads as "".
+ */
+internal fun scrubUrls(message: String?, url: String): String {
+    var m = URL_IN_TEXT.replace(message.orEmpty()) { urlOrigin(it.value) }
+    val rest = url.substringAfter("://")
+    val tail = rest.indexOfAny(charArrayOf('/', '?', '#')).takeIf { it >= 0 }?.let { rest.substring(it) }.orEmpty()
+    // The whole tail first, then the path alone, then the query alone.
+    val parts = listOf(tail, tail.substringBefore('?').substringBefore('#'), tail.substringAfter('?', "").substringBefore('#'))
+    for (part in parts.filter { it.length > 1 }.sortedByDescending { it.length }) m = m.replace(part, "…")
+    return m
+}
