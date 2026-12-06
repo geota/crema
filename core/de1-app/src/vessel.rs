@@ -315,6 +315,7 @@ impl VesselSlot {
         out: &mut Vec<crate::Event>,
     ) {
         let steady = self.steady(now);
+        let peak = self.peak_before(now);
         let Some(a) = self.active.as_mut() else {
             return;
         };
@@ -358,6 +359,11 @@ impl VesselSlot {
             // Off the scale (an untared vessel reads about 0; a tared one
             // reads its own weight below 0).
             a.lifted_at = Some(now);
+            // A return matches what stood there just before, even if it
+            // wasn't steady (a drip still landing, review-cw2).
+            if let Some(g) = peak {
+                a.last_steady_gross = g + a.scale_zero_g;
+            }
             self.zero_ready = false;
             self.unrecognised_sent = false;
             return;
@@ -535,7 +541,10 @@ impl VesselSlot {
             return;
         }
         self.commit_open(now);
-        if let Some(raw) = self.last_raw {
+        if self.active.as_ref().is_some_and(|a| a.lifted_at.is_some()) {
+            // Off the scale: the next reading back reports the ledger.
+            self.last_view = None;
+        } else if let Some(raw) = self.last_raw {
             self.update_measure(raw, now, ctx, out);
         }
     }
@@ -574,6 +583,15 @@ impl VesselSlot {
             self.open = None;
             return;
         };
+        if let Some(lifted) = self.active.as_ref().and_then(|a| a.lifted_at) {
+            // Off the scale: a reading says nothing about what's in the
+            // vessel. The measure holds, re-decided and re-read when it's
+            // back, and keeps what it read on the scale (review-cw2).
+            if lifted == now {
+                self.hold_lifted_measure(now);
+            }
+            return;
+        }
         let (contents, target) = if let Some(m) = ctx.machine {
             (
                 Some(match m {
@@ -634,6 +652,32 @@ impl VesselSlot {
         if changed {
             self.last_view = Some(view.clone());
             out.push(crate::Event::MeasureChanged { measure: view });
+        }
+    }
+
+    /// The most the scale read, raw, over the last [`STEADY_SPAN`] before
+    /// `now` and since the last tare or placement: what stood on it before a
+    /// lift, a reading part-way through the lift not counted.
+    fn peak_before(&self, now: Duration) -> Option<f32> {
+        let from = now.saturating_sub(STEADY_SPAN).max(self.floor);
+        self.recent
+            .iter()
+            .filter(|(at, _)| *at >= from && *at < now)
+            .map(|(_, g)| *g)
+            .reduce(f32::max)
+    }
+
+    /// The vessel just went off the scale at `now`: the open measure keeps
+    /// the most it read over the last [`STEADY_SPAN`] before this reading
+    /// (since the last tare or placement), so a reading taken part-way
+    /// through the lift doesn't count. What's added to a vessel only grows
+    /// while it stands there: a shot's drip, a pour.
+    fn hold_lifted_measure(&mut self, now: Duration) {
+        let peak_net = self.peak_before(now).and_then(|g| self.net(g));
+        if let Some(open) = self.open.as_mut()
+            && let Some(n) = peak_net
+        {
+            open.step_g = open.step_g.max(n - open.baseline_g);
         }
     }
 

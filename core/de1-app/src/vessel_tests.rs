@@ -761,3 +761,75 @@ fn a_refused_shot_commits_the_vessel_measure_not_the_gross() {
     let m = last_measure(&out).expect("a measure");
     assert_eq!(ledger_g(&m), [(Contents::Beverage, 35.0)]);
 }
+
+/// Probe 1's shot up to the idle: the glass with 61 g of ice cream carried
+/// by the shot's tare, the pump stopping at 35 g raw; the DE1 idle at 17.1 s.
+fn shot_to_idle_at_35g() -> CremaCore {
+    let mut core = core_with(vec![glass()], true);
+    place(&mut core, 180.0, 0);
+    core.set_step_measure(
+        ScaleRole::Cup,
+        Some(add(60.0, Contents::Other("ice cream".into()))),
+    );
+    hold(&mut core, 241.0, 2_800, 4_200);
+    core.set_step_measure(ScaleRole::Cup, None);
+    core.on_notification(Source::De1State, &[2, 0], 4_250);
+    core.on_notification(Source::De1State, &[4, 2], 4_300);
+    hold(&mut core, 241.0, 4_400, 5_000);
+    hold(&mut core, 0.0, 5_100, 6_500);
+    core.on_notification(Source::De1State, &[4, 5], 6_550);
+    for (i, t) in (6_600..=17_000).step_by(100).enumerate() {
+        let g = (i as f32 * 0.35).min(35.0);
+        core.on_notification(Source::ScaleWeight, &bookoo(g), t);
+    }
+    core.on_notification(Source::De1State, &[2, 0], 17_100);
+    core
+}
+
+/// The Beverage entries of the cup vessel's ledger, as the next measure
+/// view after `out` reports them.
+fn beverages(m: &MeasureView) -> Vec<f32> {
+    m.ledger
+        .iter()
+        .filter(|e| e.contents == Contents::Beverage)
+        .map(|e| e.grams)
+        .collect()
+}
+
+/// Review-cw2 re-check probe: the cup lifted during the drip settle. The
+/// readings with it off say nothing about the shot: the ledger keeps what
+/// the measure read on the scale, once, and shows it when the cup is back.
+#[test]
+fn a_cup_lifted_in_the_drip_settle_keeps_the_shot() {
+    // Lifted 200 ms after the idle, one drip reading at 35.5 g first.
+    let mut core = shot_to_idle_at_35g();
+    let mut out = hold(&mut core, 35.5, 17_200, 17_200);
+    out.events
+        .extend(hold(&mut core, -241.0, 17_300, 19_000).events);
+    out.events.extend(core.on_tick(22_000).events);
+    assert_eq!(
+        out.events
+            .iter()
+            .filter(|e| matches!(e, Event::ShotCompleted { .. }))
+            .count(),
+        1
+    );
+    let back = hold(&mut core, 35.5, 23_000, 25_000);
+    assert_eq!(
+        vessel_changes(&back),
+        [(Some("container:glass".into()), VesselSource::Returned)]
+    );
+    let m = last_measure(&back).expect("a measure when it's back");
+    let b = beverages(&m);
+    assert_eq!(b.len(), 1, "{:?}", m.ledger);
+    assert!((b[0] - 35.5).abs() < 0.2, "the shot: {b:?}");
+    // Lifted at once on the idle: the 35 g it read before.
+    let mut core = shot_to_idle_at_35g();
+    hold(&mut core, -241.0, 17_200, 19_000);
+    core.on_tick(22_000);
+    let back = hold(&mut core, 35.0, 23_000, 25_000);
+    let m = last_measure(&back).expect("a measure when it's back");
+    let b = beverages(&m);
+    assert_eq!(b.len(), 1, "{:?}", m.ledger);
+    assert!((b[0] - 35.0).abs() < 0.2, "the shot: {b:?}");
+}
