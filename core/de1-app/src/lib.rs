@@ -658,6 +658,10 @@ pub struct CremaCore {
     /// had a still sample: the tail of a flow just before it (a flush, the
     /// last shot) is not its pour.
     sample_flow_run: Option<u32>,
+    /// An espresso's water that lost state reports hid from the flow estimate
+    /// (#897): proven flow while the last heard state is still rest or a
+    /// pre-flow substate. Added to the estimate once a session is open.
+    hidden_pour: de1_domain::flow_weight::HiddenPour,
     /// This shot's flow began on an unknown substate, and no named flowing
     /// one has come since: the first that does re-anchors the clock.
     flow_began_on_unknown: bool,
@@ -1504,6 +1508,7 @@ impl CremaCore {
             flow_started: None,
             sample_flow_at: None,
             sample_flow_run: None,
+            hidden_pour: de1_domain::flow_weight::HiddenPour::default(),
             flow_began_on_unknown: false,
             limit_from_ml: 0.0,
             scale: scale_slot::ScaleSlot::default(),
@@ -4401,6 +4406,7 @@ impl CremaCore {
         {
             self.pre_flow_unwatched = true;
         }
+        self.hidden_pour.forget();
         self.tank_level.reset();
         // The tank may be refilled while the link is down: warn afresh.
         self.low_water.rearm();
@@ -4948,6 +4954,9 @@ impl CremaCore {
                 return;
             }
         };
+        let continuous = self
+            .last_sample_at
+            .is_none_or(|then| now.saturating_sub(then).as_secs_f32() <= MAX_COUNTED_GAP_S);
         self.last_sample_at = Some(now);
         self.ask_after_quiet_flow(sample.group_flow, now, out);
         // Proof of flow counts before anything this sample sends.
@@ -5064,6 +5073,33 @@ impl CremaCore {
             // phantom water into the cup.
             let ml = increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S);
             estimator.add(ml, counts_toward_cup(info.state, info.substate));
+        }
+        // Water lost reports hid (#897): counted toward the session that
+        // opens on a later report, or once proven within one still on a
+        // pre-flow substate.
+        let heard = match self.last_state {
+            Some(s) if counts_toward_cup(s.state, s.substate) => {
+                de1_domain::flow_weight::Heard::Counted
+            }
+            Some(s)
+                if matches!(s.state, MachineState::Idle | MachineState::Sleep)
+                    || (s.state == MachineState::Espresso
+                        && de1_domain::session::is_pre_flow(s.substate)) =>
+            {
+                de1_domain::flow_weight::Heard::PreFlow
+            }
+            _ => de1_domain::flow_weight::Heard::Other,
+        };
+        self.hidden_pour.on_sample(
+            increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S),
+            flowing,
+            continuous,
+            heard,
+        );
+        if self.shot_started.is_some()
+            && let Some(estimator) = self.flow_weight.as_mut()
+        {
+            estimator.add(self.hidden_pour.take(), true);
         }
         if self.shot_started.is_some() {
             self.flow_cal_sample(increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S));
@@ -7385,6 +7421,11 @@ impl CremaCore {
                 self.flow_weight = estimates_cup_weight(self.active_beverage_type)
                     .then(|| FlowWeightEstimator::new(self.shot_dose_g(), retention))
                     .flatten();
+                // Hidden water goes only to the estimate of the espresso
+                // session its run opens into (#897): none here, none kept.
+                if self.flow_weight.is_none() {
+                    self.hidden_pour.forget();
+                }
                 // The blind water leg counts the same water as the estimate:
                 // with no estimate (no dose, not espresso), the backstop alone.
                 self.blind_bound = self
