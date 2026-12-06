@@ -2303,9 +2303,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * pick while a report is open or a restore runs can't clear the first's
      * (REVIEW-395 nit 4). A stage is deleted when nothing holds it: its
      * prepare, the open report, or its run. The counts are Main thread only;
-     * the deletes run on IO.
+     * the deletes run on [stageCleanup].
      */
     private val stageHolds = HashMap<java.io.File, Int>()
+
+    /**
+     * Stage deletes, one at a time on IO. A released stage, still on disk
+     * while its delete waits, is an orphan to the next prepare's sweep, and
+     * prepares close together each sweep the same orphans: run at once, those
+     * deletes walked one tree together (CI run 47668765610). In order, a later
+     * delete finds the tree gone; [coffee.crema.restore.deleteTree] doesn't
+     * throw if one vanishes anyway.
+     */
+    private val stageCleanup = Dispatchers.IO.limitedParallelism(1)
 
     private fun holdStage(stage: java.io.File) {
         stageHolds[stage] = (stageHolds[stage] ?: 0) + 1
@@ -2317,7 +2327,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             stageHolds[stage] = n
         } else {
             stageHolds.remove(stage)
-            viewModelScope.launch(Dispatchers.IO) { stage.deleteRecursively() }
+            viewModelScope.launch(stageCleanup) { coffee.crema.restore.deleteTree(stage) }
         }
     }
 
@@ -2325,19 +2335,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * A new stage, held once; any other stage nothing holds (one a kill left)
      * goes. Listed, made and held in one Main-thread step, so another prepare
      * never sees it unheld and takes it for an orphan; only the deletes run on
-     * IO. Internal for tests.
+     * [stageCleanup]. Internal for tests.
      */
     internal fun newRestoreStage(): java.io.File {
         val root = restoreStageRoot().apply { mkdirs() }
         val orphans = root.listFiles()?.filter { it !in stageHolds }.orEmpty()
         val stage = java.nio.file.Files.createTempDirectory(root.toPath(), "stage-").toFile()
         holdStage(stage)
-        viewModelScope.launch(Dispatchers.IO) {
-            orphans.forEach { it.deleteRecursively() }
+        viewModelScope.launch(stageCleanup) {
+            orphans.forEach { coffee.crema.restore.deleteTree(it) }
             // Before #410 the stage was in the cache, which the system may clear while a report waits;
             // before #413 every pick of a source shared one incoming file there.
             val cache = getApplication<Application>().cacheDir
-            java.io.File(cache, "restore-photos").deleteRecursively()
+            coffee.crema.restore.deleteTree(java.io.File(cache, "restore-photos"))
             java.io.File(cache, "restore-picked.crema").delete()
             java.io.File(cache, "restore-drive.crema").delete()
         }
