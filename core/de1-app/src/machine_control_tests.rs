@@ -1047,7 +1047,8 @@ fn a_replaced_shot_forgets_the_old_shots_frame() {
     assert_eq!(core.auto_stop_view().map(|v| v.started), Some(started));
 }
 
-/// #427, the model's I20: an espresso on frame 2, then the link drops and the
+/// #427 (the model's check that a new session starts fresh): an espresso
+/// on frame 2, then the link drops and the
 /// shot ends. The link comes back with its states lost, so a hot-water pour is
 /// heard only as samples, on frame 0, and the user's Stop lands on it. The
 /// link drops again and a new espresso runs. The hot water's samples came

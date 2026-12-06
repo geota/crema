@@ -379,7 +379,7 @@ fn a_sleeping_hds_in_a_flowing_shot_reaches_the_dead_timeout() {
 /// nothing, as a blip does, and only a tick judges it: the tick after the
 /// connect asks for one at the dead timeout, and that one refuses weight with
 /// a reason. On the regular 1 s tick alone it came up to a second late, past
-/// I4's 6.5 s.
+/// the 6.5 s by which a flowing shot must show a live leg or a reason.
 #[test]
 fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
     let mut core = CremaCore::new();
