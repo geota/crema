@@ -1411,3 +1411,60 @@ fn weighs_before_the_wall_clock_keep_no_time_and_stay_weighed_after_a_relaunch()
             .is_some_and(|r| r.g == 18.0 && !r.spent)
     );
 }
+
+// ---- #665 (b): Typed over a weigh, and which shot used it ------------------
+
+/// A dose typed after the capture is the cup's dose: the card says Typed
+/// ("the next steady weigh replaces it"), the capture stays unspent, and the
+/// next steady weigh is Captured again.
+#[test]
+fn a_dose_typed_after_the_weigh_is_typed_until_the_next_weigh() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    weigh(&mut core, 18.0, 100);
+    assert_eq!(core.dose_follow().status, DoseFollowStatus::Captured);
+    core.set_cup_value(CupField::Dose, Some(19.0), ms(1_500), wall(1_500));
+    let view = core.dose_follow();
+    assert_eq!(view.status, DoseFollowStatus::Typed);
+    assert_eq!(view.dose_g, Some(18.0), "the capture stays");
+    assert!(!core.cup().dose_reading.unwrap().spent);
+    // The next steady weigh replaces it.
+    weigh(&mut core, 0.0, 3_000);
+    weigh(&mut core, 18.4, 5_000);
+    assert_eq!(core.dose_follow().status, DoseFollowStatus::Captured);
+    assert_eq!(core.dose_follow().dose_g, Some(18.4));
+    // A dose typed before the weigh never shows Typed: the weigh is newer.
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    core.set_cup_value(CupField::Dose, Some(19.0), ms(50), wall(50));
+    weigh(&mut core, 18.0, 100);
+    assert_eq!(core.dose_follow().status, DoseFollowStatus::Captured);
+}
+
+/// Used names the shot that used the capture by its start, on the shell's
+/// wall clock; a discard puts the capture back with no time.
+#[test]
+fn used_says_which_shot_used_the_capture() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    weigh(&mut core, 18.0, 100);
+    assert_eq!(core.dose_follow().used_at_ms, None);
+    shot(&mut core, 2_000, 14_000);
+    let view = core.dose_follow();
+    assert_eq!(view.status, DoseFollowStatus::Used);
+    assert_eq!(view.used_at_ms, Some(wall(2_000)));
+    // A kept shot the shell then discarded: the capture is back, no time.
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    weigh(&mut core, 18.6, 100);
+    core.hold_test_desired();
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    for t in (2_100..14_000u64).step_by(100) {
+        core.on_notification(Source::De1ShotSample, &sample((t / 8) as u16), t);
+    }
+    core.on_notification(Source::De1State, &[2, 0], 14_000);
+    let taken = core
+        .take_stored_shot(ShotCaptureContext::default())
+        .expect("a stored shot");
+    assert_eq!(core.dose_follow().used_at_ms, Some(wall(2_000)));
+    core.release_shot_dose(&taken.id, 14_600);
+    let view = core.dose_follow();
+    assert_eq!(view.status, DoseFollowStatus::Captured);
+    assert_eq!(view.used_at_ms, None);
+}

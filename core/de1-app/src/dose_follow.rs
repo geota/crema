@@ -78,8 +78,12 @@ pub enum DoseFollowStatus {
     Weighing,
     /// An unused capture is this cup's dose.
     Captured,
-    /// The capture was used by a shot ("last weighed 18.1 g").
+    /// The capture was used by a shot ("used by the 7:41 shot · weigh
+    /// again"; [`DoseFollowView::used_at_ms`] says which).
     Used,
+    /// A dose typed after the capture is this cup's dose: "the next steady
+    /// weigh replaces it" (#665). The capture stays, unspent.
+    Typed,
     /// Captured during a shot: for the next one, applied when it ends.
     Held,
     /// The user paused following for this session.
@@ -115,6 +119,14 @@ pub struct DoseFollowView {
     /// wasn't tared ("Tare with the cup on").
     #[serde(default)]
     pub above_range: bool,
+    /// While [`DoseFollowStatus::Used`]: when the shot that used the capture
+    /// started, Unix ms (the shell's wall clock), for "used by the 7:41
+    /// shot". `None` once the core restarted, or before the shell said its
+    /// wall clock. (While [`DoseFollowStatus::Held`], [`Self::dose_g`] is
+    /// already the next shot's weigh.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[typeshare(serialized_as = "Option<U64>")]
+    pub used_at_ms: Option<u64>,
 }
 
 impl Default for DoseFollowView {
@@ -126,6 +138,7 @@ impl Default for DoseFollowView {
             scale_name: None,
             captured_at_ms: None,
             above_range: false,
+            used_at_ms: None,
         }
     }
 }
@@ -195,6 +208,8 @@ struct Claim {
     seq: u64,
     /// The claim before it, restored by a discard.
     before: Option<u64>,
+    /// The claim before it's shot start (wall ms), restored with it.
+    before_wall_ms: Option<u64>,
     /// The stored shot, once taken.
     shot_id: Option<String>,
 }
@@ -215,6 +230,8 @@ pub(crate) struct DoseFollow {
     held: Option<Capture>,
     /// The cup reading the last shot start claimed.
     claimed_seq: Option<u64>,
+    /// When that shot started, on the shell's wall clock (Unix ms).
+    claimed_wall_ms: Option<u64>,
     claim: Option<Claim>,
     /// A capture the window turned into a typed dose.
     expired_seq: Option<u64>,
@@ -241,6 +258,7 @@ impl Default for DoseFollow {
             capture: None,
             held: None,
             claimed_seq: None,
+            claimed_wall_ms: None,
             claim: None,
             expired_seq: None,
             episode_captured: false,
@@ -613,6 +631,7 @@ impl CremaCore {
         } else {
             match f.capture {
                 Some(c) if self.capture_used(&c) => DoseFollowStatus::Used,
+                Some(c) if self.typed_over(&c) => DoseFollowStatus::Typed,
                 Some(_) => DoseFollowStatus::Captured,
                 None => DoseFollowStatus::Waiting,
             }
@@ -632,6 +651,11 @@ impl CremaCore {
             scale_name: self.dose_scale.codec.as_ref().map(|s| s.label().to_owned()),
             captured_at_ms: shown_at.filter(|ms| *ms > 0),
             above_range: live.is_some_and(|(g, _)| g > range.max),
+            used_at_ms: f
+                .capture
+                .and_then(|c| c.seq)
+                .filter(|seq| status == DoseFollowStatus::Used && f.claimed_seq == Some(*seq))
+                .and(f.claimed_wall_ms),
         }
     }
 
@@ -792,6 +816,15 @@ impl CremaCore {
 
     /// The capture was used: claimed by a shot, spent by a kept one, turned
     /// typed by the window, or no longer the cup's reading.
+    /// A dose typed after `c` is this cup's dose: the newer of the two wins
+    /// ([`de1_domain::cup_dose`]), and here it is the typing.
+    fn typed_over(&self, c: &Capture) -> bool {
+        self.cup.changes.dose.is_some()
+            && c.seq
+                .zip(self.cup.dose_typed_seq)
+                .is_some_and(|(capture, typed)| typed > capture)
+    }
+
     fn capture_used(&self, c: &Capture) -> bool {
         let f = &self.dose_follow;
         let reading = self.cup.dose_reading;
@@ -883,12 +916,15 @@ impl CremaCore {
         if lock.source == DoseSource::Scale
             && let Some(seq) = self.cup.dose_reading.map(|r| r.seq)
         {
+            let wall = self.wall_ms_at(self.clock);
             self.dose_follow.claim = Some(Claim {
                 seq,
                 before: self.dose_follow.claimed_seq,
+                before_wall_ms: self.dose_follow.claimed_wall_ms,
                 shot_id: None,
             });
             self.dose_follow.claimed_seq = Some(seq);
+            self.dose_follow.claimed_wall_ms = Some(wall).filter(|ms| *ms > 0);
         }
         self.shot_dose = Some(lock);
     }
@@ -1010,6 +1046,7 @@ impl CremaCore {
         };
         if self.dose_follow.claimed_seq == Some(claim.seq) {
             self.dose_follow.claimed_seq = claim.before;
+            self.dose_follow.claimed_wall_ms = claim.before_wall_ms;
         }
         let o = self.cup_unspend_reading(claim.seq, crate::ms_to_duration(now_ms));
         out.events.extend(o.events);
