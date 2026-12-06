@@ -11,11 +11,21 @@
 #
 # The main jobs (`rust`, `web` and `android`) run in parallel for shorter
 # wall-clock time. The required checks (`rust`, `web`, `deny`) run on every
-# PR: the web shell depends on the Rust core (via wasm) and they share a cargo
-# cache. On a PR, the slow jobs that read only part of the tree (`model`,
-# `android`, `history-browser`) run only when their paths change: the
-# `changes` job decides. Skipped, they report as skipped; pushes to main and
-# the nightly run them regardless.
+# PR: the web shell depends on the Rust core (via wasm). `web (svelte)` passes
+# only when both halves of the web gate, `web (build)` and `web (unit)`, pass.
+# On a PR, the slow jobs that read only part of the tree (`model`, `android`,
+# `history-browser`) run only when their paths change: the `changes` job
+# decides. Skipped, they report as skipped; pushes to main and the nightly run
+# them regardless.
+#
+# Cargo caches (Swatinem/rust-cache): one key per set of builds, so jobs that
+# build different things never race to save one key and lose the rest
+# (`rust-core` host debug, `rust-web` wasm32, `rust-release-symbols` host
+# release, `history-wasm` wasm32 tests). Only pushes to main save them; PRs
+# restore main's and save nothing, since a PR's cache serves only that PR and
+# pushes main's out of the repository's 10 GB. The keys hash Cargo.lock and the
+# member manifests, not core/Cargo.toml's [profile.*] tables, so a profile
+# change there bumps `prefix-key` (an exact hit never saves again).
 
 name: ci
 
@@ -151,6 +161,8 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: rust-core
+          prefix-key: v1-rust # bump with core/Cargo.toml's [profile.*]: the key hashes only lockfiles and member manifests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo fmt --check
         working-directory: core
@@ -236,9 +248,10 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────
   # AC-54: the release artifacts carry no deterministic relay test
-  # constructors. Builds the release de1-ffi library (`-p de1-ffi --lib`),
-  # its Kotlin bindings and the production wasm bundle and checks each, with
-  # positive controls on test-seeds builds so the check can't pass vacuously.
+  # constructors. Builds the release de1-ffi library (`-p de1-ffi --lib`) and
+  # its Kotlin bindings and checks each, with a positive control on a
+  # test-seeds build so the check can't pass vacuously. The production wasm
+  # bundle's half runs in `web (unit)`, on the bundles that job builds anyway.
   # The release and nightly workflows also check the real APK.
   # ─────────────────────────────────────────────────────────────────────
   release-symbols-check:
@@ -249,30 +262,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Rust toolchain (stable + wasm32)
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
-        with:
-          targets: wasm32-unknown-unknown
 
-      - name: Cache cargo + target (shared with rust job)
+      # Its own key: the release (fat LTO) and test-seeds de1-ffi builds.
+      - name: Cache cargo + target (release de1-ffi)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core -> target
-          shared-key: rust-core
-
-      - name: Install wasm-pack
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: wasm-pack@0.15.1
-          fallback: none # unknown version: fail, don't binstall
+          shared-key: rust-release-symbols
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
 
-      - name: Check release artifacts for test constructors
-        run: scripts/relay-release-symbols-check.sh ci
+      - name: Check the release de1-ffi library and bindings for test constructors
+        run: scripts/relay-release-symbols-check.sh ffi
 
   # ─────────────────────────────────────────────────────────────────────
   # Machine-control model test: its own crate and lockfile, outside the core
@@ -556,17 +563,26 @@ jobs:
             --bench history -- --ignored --nocapture --test-threads=1
 
   # ─────────────────────────────────────────────────────────────────────
-  # Web shell gates: install, build wasm bundle, svelte-check, build, and
-  # the built service worker in Playwright.
-  # Depends on the Rust core indirectly (`pnpm wasm` rebuilds de1-wasm).
+  # Web shell gates, in two jobs on two runners, so the unit tests run beside
+  # the build and the service-worker tests (each half builds the wasm it
+  # needs; `pnpm wasm` rebuilds de1-wasm from the Rust core):
+  #   - web (build): the greps and guards, svelte-check, the build, and the
+  #     built service worker in Playwright;
+  #   - web (unit): the test wasm bundles, the production wasm's half of
+  #     AC-54, vitest, and the relay wasm vectors.
+  # `web (svelte)`, the required check, passes only when both pass.
+  # Both use the `rust-web` cargo cache; `web (unit)` builds a superset of
+  # what `web (build)` does, so it alone saves it.
   # ─────────────────────────────────────────────────────────────────────
-  web:
-    name: web (svelte)
+  web-build:
+    name: web (build)
     runs-on: ubuntu-26.04
     if: github.event_name != 'schedule'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # #602 G5: typed confirm words only in each shell's confirm adapter
       # (web and Android sources; a grep, so it runs first).
@@ -583,11 +599,12 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Cache cargo + target (shared with rust job)
+      - name: Cache cargo + target (wasm32, saved by web (unit))
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core -> target
-          shared-key: rust-core
+          shared-key: rust-web
+          save-if: false
 
       # Prebuilt wasm-pack binary — saves ~3 min over `cargo install`.
       - name: Install wasm-pack
@@ -653,24 +670,6 @@ jobs:
         working-directory: web
         run: pnpm check
 
-      # The test wasm bundles (web/.wasm-test, outside src/; the app never
-      # loads them): de1-wasm's, with the relay's test seeds and the history
-      # dev oracle (#310 W2), whose reference rules every History index answer
-      # in the vitest suite is checked against; and the history store's Node
-      # bundle (#310 R1w), `memory-truth`, for the backup seam's SQLite tests.
-      - name: Build the test wasm bundle (relay seeds, history dev oracle)
-        working-directory: web
-        run: pnpm wasm:test
-
-      - name: Build the history wasm test bundle
-        working-directory: web
-        run: pnpm wasm:history:test
-
-      # Unit tests (vitest). They import the wasm bundles built above.
-      - name: Unit tests (vitest)
-        working-directory: web
-        run: pnpm test
-
       - name: Build (adapter-static)
         working-directory: web
         run: pnpm build
@@ -687,6 +686,83 @@ jobs:
         working-directory: web
         run: pnpm test:pwa
 
+  web-unit:
+    name: web (unit)
+    runs-on: ubuntu-26.04
+    if: github.event_name != 'schedule'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain (stable + wasm32)
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo + target (wasm32)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core -> target
+          shared-key: rust-web
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: wasm-pack@0.15.1
+          fallback: none # unknown version: fail, don't binstall
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: pnpm install
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      # vitest loads both production bundles (vitest.setup.ts, node-engine.ts).
+      - name: Build wasm bundle
+        working-directory: web
+        run: pnpm wasm
+
+      - name: Build the history wasm
+        working-directory: web
+        run: pnpm wasm:history
+
+      # The test wasm bundles (web/.wasm-test, outside src/; the app never
+      # loads them): de1-wasm's, with the relay's test seeds and the history
+      # dev oracle (#310 W2), whose reference rules every History index answer
+      # in the vitest suite is checked against; and the history store's Node
+      # bundle (#310 R1w), `memory-truth`, for the backup seam's SQLite tests.
+      - name: Build the test wasm bundle (relay seeds, history dev oracle)
+        working-directory: web
+        run: pnpm wasm:test
+
+      - name: Build the history wasm test bundle
+        working-directory: web
+        run: pnpm wasm:history:test
+
+      # AC-54, the wasm half (release-symbols-check has the de1-ffi half): the
+      # production bundle carries no relay test constructors, and the
+      # test-seeds bundle, as positive control, does.
+      - name: Check the production wasm bundle for test constructors
+        run: scripts/relay-release-symbols-check.sh wasm web/src/lib/wasm web/.wasm-test
+
+      # Unit tests (vitest). They import the wasm bundles built above.
+      - name: Unit tests (vitest)
+        working-directory: web
+        run: pnpm test
+
       # AC-23: the relay wasm bridge reproduces core/de1-relay's seeded vectors
       # byte for byte. Its deterministic constructors exist only in the separate
       # test bundle built above (web/.wasm-test, outside src/); RELAY_WASM_TEST=1
@@ -695,12 +771,31 @@ jobs:
         working-directory: web
         run: RELAY_WASM_TEST=1 pnpm vitest run src/lib/relay
 
+  # The required check: both halves of the web gate passed. `always()` so a
+  # failed or cancelled half fails it rather than skipping it (a skipped
+  # required check counts as passing).
+  web:
+    name: web (svelte)
+    runs-on: ubuntu-26.04
+    needs: [web-build, web-unit]
+    if: always() && github.event_name != 'schedule'
+    steps:
+      - name: web (build) and web (unit) passed
+        env:
+          BUILD: ${{ needs.web-build.result }}
+          UNIT: ${{ needs.web-unit.result }}
+        run: |
+          echo "web (build): $BUILD, web (unit): $UNIT"
+          [ "$BUILD" = success ] && [ "$UNIT" = success ]
+
   # ─────────────────────────────────────────────────────────────────────
   # The SQLite history's wasm (#310 PLAN C4): de1-history's store suite on
   # wasm32 in Node, de1-history-wasm's surface in Node and its pools in
-  # headless Chrome (dedicated Worker, real OPFS), the production build and
-  # its size cap. sqlite-wasm-rs compiles SQLite's C, so the job needs a clang
-  # with a wasm32 backend: the runner image's, recorded in the step summary.
+  # headless Chrome (dedicated Worker, real OPFS). The production build and
+  # its size cap are `history wasm (build)`, below, so the browser tests wait
+  # for the build only. sqlite-wasm-rs compiles SQLite's C, so the job needs a
+  # clang with a wasm32 backend: the runner image's, recorded in the step
+  # summary.
   # The native half (the SQLite version, the no-deleting-calls check) runs in
   # the rust job's `cargo test --workspace`.
   # ─────────────────────────────────────────────────────────────────────
@@ -723,6 +818,8 @@ jobs:
         with:
           workspaces: core -> target
           shared-key: history-wasm
+          prefix-key: v1-rust # bump with core/Cargo.toml's [profile.*]: the key hashes only lockfiles and member manifests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The C build's compiler: the newest clang on the image that has an
       # llvm-ar beside it and compiles for wasm32.
@@ -759,10 +856,10 @@ jobs:
           : "${v:?no wasm-bindgen in Cargo.lock}"
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - name: Install wasm-bindgen-cli and wasm-pack
+      - name: Install wasm-bindgen-cli
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }},wasm-pack@0.15.1
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
           fallback: none # unknown version: fail, don't binstall
 
       - name: Install Node.js
@@ -793,10 +890,50 @@ jobs:
           export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
           cargo test -p de1-history-wasm --target wasm32-unknown-unknown
 
+  # ─────────────────────────────────────────────────────────────────────
+  # The history store's production wasm (PLAN C4), alone so the browser tests
+  # (history-browser, below) start as soon as it is built: the build, its size
+  # cap, and the artifact they load. scripts/history-wasm-build.sh finds the
+  # runner's clang. The `rust-web` cache holds this profile's dependencies
+  # (web (unit) builds it too and saves the cache).
+  # ─────────────────────────────────────────────────────────────────────
+  history-wasm-build:
+    name: history wasm (build)
+    runs-on: ubuntu-26.04
+    if: github.event_name != 'schedule'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain (stable + wasm32)
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo + target (wasm32, saved by web (unit))
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core -> target
+          shared-key: rust-web
+          save-if: false
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: wasm-pack@0.15.1
+          fallback: none # unknown version: fail, don't binstall
+
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: web/package.json
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
 
       # The production build, and its size: under 1 MB gzip (PLAN C4).
       - name: pnpm wasm:history and its size
@@ -814,25 +951,39 @@ jobs:
           retention-days: 3
 
   # ─────────────────────────────────────────────────────────────────────
-  # The SQLite history's web gate (#310 PLAN W0): the history-wasm job's build
+  # The SQLite history's web gate (#310 PLAN W0): the history-wasm-build job's build
   # in a dedicated Worker on real OPFS (sahpool), in Playwright's Chromium
   # (desktop Chrome) and WebKit (Safari): durability under 200 tab kills per
   # journal mode, ownership and handover, a frozen owner, failed starts and
   # their health states, connections and the SQLite floor (3.54), capacity,
   # the wasm's size, and B1's browser bench at 5,000, 20,000 and 100,000 rows,
   # whose tables go to the run's summary. web/tests/browser/README.md.
+  #
+  # Two runners in parallel: Chromium alone (its two 200-kill durability runs
+  # take over 8 minutes each), and WebKit, then the bench alone after it
+  # (W0_BENCH_AFTER, playwright.config.ts).
   # ─────────────────────────────────────────────────────────────────────
   history-browser:
-    name: history browser (W0, Playwright)
+    name: history browser (W0, ${{ matrix.shard }})
     runs-on: ubuntu-26.04
-    needs: [history-wasm, changes]
+    needs: [history-wasm-build, changes]
     if: >-
       !cancelled()
       && github.event_name != 'schedule'
-      && needs.history-wasm.result == 'success'
+      && needs.history-wasm-build.result == 'success'
       && (needs.changes.result != 'success' || needs.changes.outputs.history-browser == 'true')
     # 60 (#766): room for a cold Playwright install on a slow mirror.
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: chromium
+            projects: --project=chromium
+            bench_after: ''
+          - shard: webkit + bench
+            projects: --project=webkit --project=bench
+            bench_after: webkit
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -863,15 +1014,20 @@ jobs:
       - name: Install Playwright's Chromium and WebKit
         uses: ./.github/actions/playwright
 
-      - name: pnpm test:browser
+      - name: pnpm test:browser (${{ matrix.shard }})
         working-directory: web
-        run: pnpm test:browser
+        env:
+          PROJECTS: ${{ matrix.projects }}
+          W0_BENCH_AFTER: ${{ matrix.bench_after }}
+        run: |
+          read -ra projects <<< "$PROJECTS"
+          pnpm test:browser "${projects[@]}"
 
       - name: Upload the browser test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: history-browser-results
+          name: history-browser-results-${{ matrix.shard == 'chromium' && 'chromium' || 'webkit-bench' }}
           path: web/test-results/
           retention-days: 7
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Crema pre-push hook — mirrors .github/workflows/ci.yml so failures surface
-# locally before the push lands on GitHub. Mirrors the `rust` and `web` jobs;
-# skips the `audit` job (advisory-only in CI; runs slow tooling installs).
+# locally before the push lands on GitHub. Mirrors the `rust` job and the
+# `web (build)` half of `web (svelte)` (vitest and the Playwright runs stay in
+# CI); skips the `audit` job (advisory-only in CI; runs slow tooling installs).
 #
 # Install once per clone:
 #   scripts/install-hooks.sh
@@ -89,28 +90,23 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────
-# Web gates (mirrors `web (svelte)` job in ci.yml)
+# Web gates (mirrors the `web (build)` job in ci.yml, without Playwright)
 # ─────────────────────────────────────────────────────────────────────
 if [[ "${SKIP_WEB:-0}" != "1" ]]; then
 	step "pnpm install --frozen-lockfile"
 	( cd web && pnpm install --frozen-lockfile ) \
 		|| fail "pnpm install failed — pnpm-lock.yaml drift?"
 
-	step "pnpm wasm (rebuild de1-wasm bundle)"
-	( cd web && pnpm wasm ) \
-		|| fail "wasm-pack build failed"
-
-	step "pnpm wasm:history (the history Worker's wasm; needs a clang for wasm32)"
-	( cd web && pnpm wasm:history ) \
-		|| fail "pnpm wasm:history failed — see core/de1-history-wasm/README.md for the clang"
+	# `pnpm build` builds both wasm bundles first (`pnpm wasm`, then `pnpm
+	# wasm:history`), which `pnpm check` needs, so it runs first and each
+	# wasm-pack build runs once.
+	step "pnpm build (de1-wasm, the history wasm, adapter-static)"
+	( cd web && pnpm build ) \
+		|| fail "pnpm build failed — wasm-pack, the history wasm (needs a clang for wasm32: core/de1-history-wasm/README.md) or vite"
 
 	step "pnpm check (svelte-kit sync + svelte-check)"
 	( cd web && pnpm check ) \
 		|| fail "svelte-check errors — fix type / a11y issues"
-
-	step "pnpm build (adapter-static)"
-	( cd web && pnpm build ) \
-		|| fail "vite build failed"
 else
 	echo "pre-push: SKIP_WEB=1 — skipping web gates."
 fi

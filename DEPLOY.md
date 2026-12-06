@@ -100,7 +100,7 @@ CI quality gates live in `.github/workflows/ci.yml` (Rust core + SvelteKit web s
 
 Branch-protection rules are not in YAML; they're configured in GitHub Settings → Branches. Recommended rules for `main`:
 
-- **Require status checks**: `rust (core)` and `web (svelte)` (both jobs from `ci.yml`).
+- **Require status checks**: `rust (core)` and `web (svelte)` (both jobs from `ci.yml`; `web (svelte)` passes only when its two halves, `web (build)` and `web (unit)`, pass).
 - **Require branches to be up to date before merging.**
 - **Require linear history** (no merge commits via UI — squash or rebase only).
 - **Disable force-push and deletion** of `main`.
