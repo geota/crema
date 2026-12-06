@@ -92,8 +92,7 @@ internal class ScaleController(
                 scaleVolume = r.device_volume?.toInt() ?: it.scaleVolume,
                 scaleStandbyMinutes = r.device_standby?.toInt()
                     ?: it.scaleStandbyMinutes,
-                scaleBatteryPercent = r.device_battery?.toInt()
-                    ?: it.scaleBatteryPercent,
+                cupScale = it.cupScale.copy(batteryPercent = r.device_battery?.toInt() ?: it.scaleBatteryPercent),
                 scaleFlowSmoothing = r.device_flow_smoothing
                     ?: it.scaleFlowSmoothing,
                 scaleAutoStop = r.device_auto_stop?.toInt()
@@ -145,11 +144,11 @@ internal class ScaleController(
             // A Decent Scale reports its buttons only after its first press:
             // read the capabilities again so the Scale buttons section shows.
             if (uiState().scaleCapabilities != null && uiState().scaleCapabilities?.buttons == null) {
-                readScaleCapabilities()?.let { caps -> updateUi { it.copy(scaleCapabilities = caps) } }
+                readScaleCapabilities()?.let { caps -> updateUi { it.copy(cupScale = it.cupScale.copy(capabilities = caps)) } }
             }
             // Press-to-find and the rail dot's pulse.
             val press = ScaleButtonPress(button, ++pressSeq)
-            updateUi { it.copy(scaleButtonPress = press) }
+            updateUi { it.copy(cupScale = it.cupScale.copy(buttonPress = press)) }
         }
         lane.on<Event.ScaleButtonAction> { event -> onButtonAction(event.content) }
         // The dose scale's presses: press-to-find in its Buttons rows (#665 a4).
@@ -174,14 +173,13 @@ internal class ScaleController(
                 // The `03 0c` serial response carries firmware + serial;
                 // the `03 0e` settings response leaves both null — fold in
                 // whatever is present and keep the last value otherwise.
-                scaleFirmware = c.firmware ?: it.scaleFirmware,
-                scaleSerial = c.serial ?: it.scaleSerial,
+                cupScale = it.cupScale.copy(firmware = c.firmware ?: it.scaleFirmware, serial = c.serial ?: it.scaleSerial),
             ) }
             // Some capabilities (a Bookoo's auto-stop, power-off and
             // keep-awake) depend on the firmware just reported: read them
             // again. The heartbeat loop picks up a new cadence on its own.
             if (c.firmware != null && uiState().scaleCapabilities != null) {
-                readScaleCapabilities()?.let { caps -> updateUi { it.copy(scaleCapabilities = caps) } }
+                readScaleCapabilities()?.let { caps -> updateUi { it.copy(cupScale = it.cupScale.copy(capabilities = caps)) } }
             }
             when {
                 c.anti_mistouch != null ->
@@ -233,7 +231,7 @@ internal class ScaleController(
         pillSeq = pill.seq
         val nudge = pill.action == ScaleButtonPillAction.SetUp
         updateUi { it.copy(
-            scaleButtonPill = pill,
+            cupScale = it.cupScale.copy(buttonPill = pill),
             scaleButtonsNudged = if (nudge && pill.model != null) it.scaleButtonsNudged + pill.model else it.scaleButtonsNudged,
         ) }
         if (nudge) persistPrefs()
@@ -241,7 +239,7 @@ internal class ScaleController(
 
     /** The pill [seq] went (its time ran out, or it was dismissed). */
     fun dismissScaleButtonPill(seq: Long) {
-        updateUi { if (it.scaleButtonPill?.seq == seq) it.copy(scaleButtonPill = null) else it }
+        updateUi { if (it.scaleButtonPill?.seq == seq) it.copy(cupScale = it.cupScale.copy(buttonPill = null)) else it }
     }
 
     /** Run [edit] unless this device is a remote ([refusesOwnEdit]). */
@@ -268,8 +266,6 @@ internal class ScaleController(
         lane.post { scaleLowBatteryWarned = false }
         refreshStopTargets()
         updateUi { it.copy(
-            // Drop the capabilities so the config UI hides until the next scale.
-            scaleCapabilities = null,
             scaleVolume = DEFAULT_SCALE_VOLUME,
             scaleStandbyMinutes = DEFAULT_SCALE_STANDBY_MINUTES,
             scaleFlowSmoothing = false,
@@ -278,13 +274,17 @@ internal class ScaleController(
             scaleAntiMistouch = false,
             scaleActiveMode = null,
             scaleEchoed = emptySet(),
-            // Drop the scale's identity so the card clears for the next scale.
-            scaleBatteryPercent = null,
-            scaleName = null,
-            scaleModel = null,
-            scaleButtonPress = null,
-            scaleFirmware = null,
-            scaleSerial = null,
+            // Drop the capabilities so the config UI hides until the next
+            // scale, and the scale's identity so the card clears for it.
+            cupScale = it.cupScale.copy(
+                capabilities = null,
+                batteryPercent = null,
+                name = null,
+                model = null,
+                buttonPress = null,
+                firmware = null,
+                serial = null,
+            ),
         ) }
         updateLive { it.copy(
             scaleWeightG = null,
@@ -330,9 +330,7 @@ internal class ScaleController(
     private fun refreshScaleCapabilitiesOnCoreLane(advertisedName: String, model: String?) {
         val caps = readScaleCapabilities()
         updateUi { it.copy(
-            scaleCapabilities = caps,
-            scaleName = advertisedName,
-            scaleModel = model,
+            cupScale = it.cupScale.copy(capabilities = caps, name = advertisedName, model = model),
         ) }
 
         val queryRaw = runCatching { bridge.queryScaleSettings() }.getOrElse {
