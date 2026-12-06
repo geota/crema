@@ -27,6 +27,10 @@ class CremaApplication : Application(), SessionOwner {
 
     override fun session(mode: SessionMode): MainViewModel = sessions.session(mode)
 
+    override fun liveSession(): MainViewModel? = sessions.liveSession()
+
+    override fun startHeadless(): MainViewModel? = sessions.startHeadless()
+
     override fun endSession(reason: SessionEnd) = sessions.endSession(reason)
 
     override fun onCreate() {

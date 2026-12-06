@@ -123,11 +123,35 @@ const val DISCONNECT_WHILE_POURING = "The machine is pouring. Disconnect, and Cr
 /** The least time between two grinder-driven snapshot pushes (§6.2: at most 2 Hz). */
 private const val GRINDER_SNAPSHOT_MIN_MS = 500L
 
-class MainViewModel(app: Application) : AndroidViewModel(app) {
+class MainViewModel @JvmOverloads constructor(
+    app: Application,
+    /** How the session owner started this session ([coffee.crema.SessionOwner]):
+     *  for the activity, or headless (a wake with no screen, session-holder
+     *  deep dive §7.2). Tests and the activity get [coffee.crema.SessionMode.Activity]. */
+    private val startMode: coffee.crema.SessionMode = coffee.crema.SessionMode.Activity,
+) : AndroidViewModel(app) {
 
     /** First of all: the process can outlive a ViewModel, and this one starts
      *  from defaults, so no store may take a save until it has loaded here. */
     private val saveSession = SafeFile.startSession()
+
+    /**
+     * UI-only startup work waiting for the first [setAppForeground]`(true)`:
+     * a list while a headless session has not been in the foreground yet,
+     * null once it has, and null from the start for an activity session, so
+     * an app launch runs everything in place, in today's order (deep dive
+     * §7.2). Main thread. See [afterFirstForeground].
+     */
+    private var awaitingForeground: MutableList<() -> Unit>? =
+        if (startMode == coffee.crema.SessionMode.Headless) mutableListOf() else null
+
+    /** Run [work] now, or at the first foreground of a headless session. */
+    private fun afterFirstForeground(work: () -> Unit) {
+        awaitingForeground?.add(work) ?: work()
+    }
+
+    /** True while a headless session has not been in the foreground yet. */
+    private val headlessBeforeForeground: Boolean get() = awaitingForeground != null
 
     // See [coreJson]: lenient enums, and the core enums tagged `kind`.
     private val json = coreJson
@@ -138,6 +162,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Test seam: the core bridge, to look at core-held state (the flow-calibration ledger). */
     @get:androidx.annotation.VisibleForTesting
     internal val bridgeForTest: CremaBridge get() = bridge
+
+    /** Test seam: the foreground flags the start mode set, presence's and the
+     *  keep-alive's, as seen now. */
+    @get:androidx.annotation.VisibleForTesting
+    internal val foregroundFlagsForTest: Pair<Boolean, Boolean>
+        get() = presence.appInForeground to bgConnection.isForeground
+
+    /** Test seam: UI-only startup still waits for the first foreground. */
+    @get:androidx.annotation.VisibleForTesting
+    internal val uiStartupWaitingForTest: Boolean get() = headlessBeforeForeground
 
 
     /**
@@ -899,6 +933,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         publish = { access -> _ui.update { it.copy(localNetwork = access) } },
         notify = { notifyUser(it) },
         onGranted = { proxy.onLocalNetworkGranted() },
+        // Headless, nobody can answer the dialog: never ask, run nothing.
+        mayAsk = { !headlessBeforeForeground },
     )
 
     /**
@@ -963,7 +999,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      *  while the screen is off (geota/crema#65). Gated on the user's pref AND
      *  charging by [BackgroundConnectionController]; fed the live DE1 state,
      *  effective setting, and foreground state below. */
-    private val bgConnection = coffee.crema.ble.BackgroundConnectionController(app)
+    private val bgConnection = coffee.crema.ble.BackgroundConnectionController(
+        app,
+        foreground = startMode == coffee.crema.SessionMode.Activity,
+    )
 
     /**
      * Firmware updates (alpha, [FirmwareController]): the flash driver's scope,
@@ -1289,6 +1328,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         connectTo = { connection.connectTo(it) },
         disconnect = { disconnect() },
         setBackgroundStartAllowed = { bgConnection.setBackgroundStartAllowed(it) },
+        appInForeground = startMode == coffee.crema.SessionMode.Activity,
         scheduleJson = {
             json.encodeToString(
                 coffee.crema.core.MachineSchedule.serializer(),
@@ -1339,7 +1379,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         proxy.start()
         // Already a hub or remote (API 37+): it needs local network access
         // now. No dialog when Nearby devices is already allowed.
-        if (proxy.state.value.role != "normal") localNetwork.ask()
+        afterFirstForeground { if (proxy.state.value.role != "normal") localNetwork.ask() }
         // Seed the recipe library from disk and keep the custom-method labels current.
         guided.load()
         // Temporary backup files a killed process left (#310 P2a).
@@ -1825,9 +1865,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         // The stage-1 index (#310 A1) once the rows are in: its boot check, and
         // a full diff on a miss, a batch at a time. Nothing reads it yet.
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            historyLoad.join()
-            library.syncHistoryIndex()
+        afterFirstForeground {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                historyLoad.join()
+                library.syncHistoryIndex()
+            }
         }
         // The live libraries into the index as they change (#310 A2): its coffee scope,
         // effective tags and custom method labels read them. History reads the index
@@ -1867,11 +1909,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // The learned warm-ups (#671); an unparsable blob loads empty.
             runCatching { warmupModelStore.load().let { bridge.loadWarmupModelJson(it) } }
                 .onFailure { appendLog("Warm-up model seed failed: ${it.message}") }
-            // This cup (#662), persisted until it ends: seeded after the
-            // library so the desired profile follows it.
-            runCatching { cupStore.load() }
-                .onSuccess { session.loadCup(it) }
-                .onFailure { appendLog("This cup's seed failed: ${it.message}") }
             library.loadProfileMeta()
             library.loadCustomProfiles()
             // Seed the core's stop targets from the profile just restored.
@@ -1887,22 +1924,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(interruptedRestore = name) }
                 notifyUser("Your last restore from $name didn't finish. Run it again to complete it.")
             }
-            // Uploads that failed last time retry now (F17).
-            visualizer.drainSoon()
-            // Daily Visualizer Premium check (gates the edit sync's Premium-only fields).
-            visualizer.refreshPremiumIfStale()
-            sharing.start()
-            // Daily automatic Drive backup (issue #36) — after the prefs (the
-            // toggle); it waits for the Drive tokens itself, and for the rows.
-            // The rows land whatever the store's health: what holds the backup
-            // back from a store that came up lost or unavailable is
-            // `Stores.unhealthy()`, which the store's health is recorded in.
-            viewModelScope.launch {
-                library.awaitRows()
-                drive.autoBackupIfDue(_ui.value.autoDriveBackup, _ui.value.driveBackupWeekly, _ui.value.driveBackupWifiOnly)
+            // UI-only work: a headless session runs it at its first foreground.
+            afterFirstForeground {
+                // Uploads that failed last time retry now (F17).
+                visualizer.drainSoon()
+                // Daily Visualizer Premium check (gates the edit sync's Premium-only fields).
+                visualizer.refreshPremiumIfStale()
+                sharing.start()
+                // Daily automatic Drive backup (issue #36) — after the prefs (the
+                // toggle); it waits for the Drive tokens itself, and for the rows.
+                // The rows land whatever the store's health: what holds the backup
+                // back from a store that came up lost or unavailable is
+                // `Stores.unhealthy()`, which the store's health is recorded in.
+                viewModelScope.launch {
+                    library.awaitRows()
+                    drive.autoBackupIfDue(_ui.value.autoDriveBackup, _ui.value.driveBackupWeekly, _ui.value.driveBackupWifiOnly)
+                }
+                // Daily automatic release check (opt-in, default off).
+                maybeAutoUpdateCheck()
             }
-            // Daily automatic release check (opt-in, default off).
-            maybeAutoUpdateCheck()
         }
         startupLoad.invokeOnCompletion {
             // A load that failed before the prefs still lets a hub serve.
@@ -3926,6 +3966,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ── App settings ──────────────────────────────────────────────────────────
 
     /** Load persisted app preferences at startup. */
+    /**
+     * The resume hook (session-holder deep dive §7.2): restore the core state
+     * a session carries across launches, after the library and the prefs and
+     * before connect. For now that is this cup (#662), persisted until it
+     * ends, seeded after the library so the desired profile follows it; the
+     * recipes work points this at the core's session resume. The seed is
+     * queued on the core lane, ahead of anything the connect brings.
+     */
+    private suspend fun resumeCoreState() {
+        runCatching { cupStore.load() }
+            .onSuccess { session.loadCup(it) }
+            .onFailure { appendLog("This cup's seed failed: ${it.message}") }
+    }
+
     private suspend fun loadPrefs() {
         val p = settings.read()
         settings.hydratePrefs(p)
@@ -3939,6 +3993,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         machineConfig.pushCoreInputs(effectiveState())
         // The Brew setup opens on the most recent method, now it's known.
         guided.resolveGuidedSetup()
+        // Core state comes back before anything connects (deep dive §7.2), so
+        // the connect sweep sees it.
+        resumeCoreState()
         // Hydrate the remembered addresses, arm each manager's reconnect loop,
         // and cold-start auto-connect to each remembered device.
         connection.hydrateRemembered(p.de1Address, p.scaleAddress, p.scaleName)
@@ -4047,6 +4104,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // screen turning off after (#65).
         bgConnection.setForeground(foreground)
         if (foreground) {
+            // A headless session's first foreground: the UI-only startup it held back.
+            awaitingForeground?.let { work ->
+                awaitingForeground = null
+                work.forEach { it() }
+            }
             presence.noteForegroundReturn()
             // Coming back is when a slow reconnect hurts: interrupt any
             // remembered device's backoff / 60 s lurk wait and try NOW (the

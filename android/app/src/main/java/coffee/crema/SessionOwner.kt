@@ -2,15 +2,26 @@ package coffee.crema
 
 import android.app.Application
 import android.util.Log
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import coffee.crema.diag.CrashReporter
+import coffee.crema.diag.SafeMode
 import coffee.crema.ui.MainViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-/** How a session was started. Only [Activity] exists in practice today; a
- *  later change makes the [MainViewModel] read it (session-holder deep dive
- *  §7.2). */
-enum class SessionMode { Activity, Headless }
+/** How a session was started; the [MainViewModel] reads it when it is built
+ *  (session-holder deep dive §7.2). */
+enum class SessionMode {
+    /** For the activity: an app launch. */
+    Activity,
+
+    /** With no screen (a wake): foreground flags start false, the local
+     *  network gate never asks, UI-only startup waits for the first foreground. */
+    Headless,
+}
 
 /** Why a session ends ([SessionOwner.endSession]). */
 enum class SessionEnd {
@@ -30,6 +41,18 @@ enum class SessionEnd {
 interface SessionOwner : ViewModelStoreOwner {
     /** The live session, built on first use. */
     fun session(mode: SessionMode): MainViewModel
+
+    /** The live session, or null; never builds one. */
+    fun liveSession(): MainViewModel?
+
+    /**
+     * The entry for a wake with no screen: the live session if there is one,
+     * else a new [SessionMode.Headless] one. Null when the safe-mode gate
+     * holds it back (a pending crash report, or a boot that didn't
+     * stabilise): then no session is built and a notification says to open
+     * Crema, so a start that crashes can't retry in the background.
+     */
+    fun startHeadless(): MainViewModel?
 
     /** End the live session, if there is one: its view model is cleared and
      *  the next [session] builds a new one. */
@@ -55,11 +78,35 @@ class SessionHolder(private val app: Application) : SessionOwner {
 
     override fun session(mode: SessionMode): MainViewModel {
         current?.let { return it }
-        val vm = ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = MainViewModel(app, mode) as T
+        }
+        val vm = ViewModelProvider(this, factory)[MainViewModel::class.java]
         current = vm
         this.mode = mode
         // Logcat only: the in-app log lives in the session itself.
         Log.i(TAG, "session started ($mode)")
+        return vm
+    }
+
+    override fun liveSession(): MainViewModel? = current
+
+    override fun startHeadless(): MainViewModel? {
+        current?.let { return it }
+        // The activity's gate, read the same way (MainActivity.onCreate).
+        if (CrashReporter.pending(app) != null || SafeMode.beginBoot(app)) {
+            Log.i(TAG, "headless start held back: a crash report or a stalled boot")
+            WakeNotices.couldNotWake(app)
+            return null
+        }
+        val vm = session(SessionMode.Headless)
+        // As the activity does: a start that ran this long without crashing
+        // clears the boot marker.
+        ProcessScope.main.launch {
+            delay(BOOT_STABLE_MS)
+            if (current === vm) SafeMode.bootStable(app)
+        }
         return vm
     }
 
@@ -74,5 +121,9 @@ class SessionHolder(private val app: Application) : SessionOwner {
 
     private companion object {
         const val TAG = "CremaSession"
+
+        /** How long a start runs before its boot counts as stable (the same
+         *  8 s as the activity's). */
+        const val BOOT_STABLE_MS = 8_000L
     }
 }

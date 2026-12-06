@@ -13,12 +13,46 @@ class LocalNetworkGateTest {
     private val messages = mutableListOf<String>()
     private var grantedCalls = 0
 
+    private var mayAsk = true
+
     private fun gate() = LocalNetworkGate(
         isGranted = { granted },
         publish = { published += it },
         notify = { messages += it },
         onGranted = { grantedCalls++ },
+        mayAsk = { mayAsk },
     )
+
+    @Test
+    fun `headless, it never asks and runs nothing (fails closed)`() {
+        mayAsk = false
+        val g = gate()
+        var ran = 0
+        g.withAccess { ran++ }
+        g.ask()
+        assertEquals(0, ran)
+        assertFalse(g.requests.value, "nobody could answer a dialog")
+        assertEquals(LocalNetworkAccess.NOT_ASKED, g.access)
+        assertTrue(messages.isEmpty())
+
+        // Once the activity is in front, the next action asks as usual; the
+        // dropped one never runs.
+        mayAsk = true
+        g.withAccess { ran += 10 }
+        assertTrue(g.requests.value)
+        granted = true
+        g.onResult(granted = true, canAskAgain = false)
+        assertEquals(10, ran)
+    }
+
+    @Test
+    fun `headless with access already allowed still runs the action`() {
+        mayAsk = false
+        granted = true
+        var ran = 0
+        gate().withAccess { ran++ }
+        assertEquals(1, ran)
+    }
 
     @Test
     fun `only API 37 and up needs the permission`() {

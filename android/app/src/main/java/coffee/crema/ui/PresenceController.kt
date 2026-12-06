@@ -55,6 +55,9 @@ internal class PresenceController(
     private val disconnect: () -> Unit,
     /** The keep-alive's CDM background-start exemption. */
     private val setBackgroundStartAllowed: (Boolean) -> Unit,
+    /** Whether the session starts with the activity in front: false for a
+     *  headless start (session-holder deep dive §7.2). */
+    appInForeground: Boolean = true,
     /** The user's wake / sleep schedule as the core's `MachineSchedule` JSON. */
     private val scheduleJson: () -> String = { """{"enabled":false}""" },
 ) {
@@ -85,7 +88,7 @@ internal class PresenceController(
 
     /** Whether the activity is started (visible). */
     @Volatile
-    var appInForeground = true
+    var appInForeground = appInForeground
 
     /** Monotonic ms of the last sleep the app itself asked for (the Brew power
      *  button, the phone menu, a mirrored peer), or 0 once consumed. */

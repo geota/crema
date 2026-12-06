@@ -42,6 +42,12 @@ object SafeMode {
         return wasStalled
     }
 
+    /** Test-only: forget this process's evaluation, as a new process would. */
+    internal fun resetForTest() {
+        bootEvaluated = false
+        wasStalled = false
+    }
+
     /** Call once the app has run stably (a few seconds past the first frame). */
     fun bootStable(ctx: Context) {
         runCatching { marker(ctx).delete() }

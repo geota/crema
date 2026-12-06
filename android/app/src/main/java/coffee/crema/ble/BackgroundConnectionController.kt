@@ -34,13 +34,16 @@ class BackgroundConnectionController(
     private val context: Context,
     /** The service seam — the real [De1ConnectionService] by default; a fake in tests. */
     private val service: KeepAliveService = AndroidKeepAliveService(context),
+    /** Whether the session starts with the activity in front: false for a
+     *  headless start (session-holder deep dive §7.2). */
+    foreground: Boolean = true,
 ) {
 
     private var enabled = false
     private var de1Active = false
     private var brewSessionActive = false
     private var firmwareFlashActive = false
-    private var foreground = true
+    private var foreground = foreground
     private var backgroundStartAllowed = false
     private var plugged = isPluggedIn(context)
     private var running = false
@@ -124,6 +127,9 @@ class BackgroundConnectionController(
             reconcile()
         }
     }
+
+    /** Whether the activity is in front, as last told. */
+    val isForeground: Boolean get() = foreground
 
     fun setForeground(value: Boolean) {
         if (foreground != value) { foreground = value; reconcile() }

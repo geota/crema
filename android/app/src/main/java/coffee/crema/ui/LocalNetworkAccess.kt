@@ -86,6 +86,10 @@ internal class LocalNetworkGate(
     private val notify: (String) -> Unit,
     /** Access was just allowed: start what waited for it (NSD browse/advertise). */
     private val onGranted: () -> Unit,
+    /** Whether a dialog could be shown now. False in a headless session
+     *  before the activity has been in front: then the gate fails closed
+     *  (it neither asks nor runs the action). */
+    private val mayAsk: () -> Boolean = { true },
 ) {
     private val _requests = MutableStateFlow(false)
 
@@ -112,6 +116,8 @@ internal class LocalNetworkGate(
             action()
             return
         }
+        // Nobody to answer a dialog (headless): fail closed.
+        if (!mayAsk()) return
         pending = action
         // One dialog at a time: a second tap only replaces the waiting action.
         if (!inFlight) {
