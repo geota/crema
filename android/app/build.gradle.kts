@@ -671,7 +671,7 @@ val hostCoreLibrary: Provider<RegularFile> =
         commandLine(cargoExecutable, "metadata", "--format-version", "1", "--no-deps")
     }.standardOutput.asText.map { json ->
         val targetDir = (groovy.json.JsonSlurper().parseText(json) as Map<*, *>)["target_directory"] as String
-        layout.projectDirectory.file("$targetDir/debug/${System.mapLibraryName("de1_ffi")}")
+        layout.projectDirectory.file("$targetDir/host-test/${System.mapLibraryName("de1_ffi")}")
     }
 // It is built with the `test-seeds` feature (relay v4 spec §2.11), which adds the
 // deterministic `*_for_tests` relay constructors for the vector round trip
@@ -683,7 +683,8 @@ val cargoBuildHostCore: TaskProvider<Exec> =
         description = "Build de1-ffi for the host (with test-seeds), for JVM unit tests."
         group = "rust"
         workingDir = coreDir.asFile
-        commandLine(cargoExecutable, "build", "--package", "de1-ffi", "--lib", "--features", "test-seeds")
+        // The `host-test` profile (core/Cargo.toml): dev's checks, optimised code (#881).
+        commandLine(cargoExecutable, "build", "--package", "de1-ffi", "--lib", "--features", "test-seeds", "--profile", "host-test")
         outputs.file(hostCoreLibrary).withPropertyName("hostCoreLibrary")
         // Cargo knows what is stale; Gradle has no view of the Rust sources.
         outputs.upToDateWhen { false }
@@ -705,6 +706,9 @@ tasks.withType<Test>().configureEach {
     }
     // A save refused by the load floor fails the test that made it (SaveFloor).
     systemProperty("crema.strictSaves", "true")
+    // The size and timing reports run their full sweeps only when asked (#881):
+    // `./gradlew … -Pcrema.measure`.
+    if (providers.gradleProperty("crema.measure").isPresent) systemProperty("crema.measure", "true")
     // A failure prints its whole exception, causes and suppressed ones
     // included, so CI's log names what leaked into an UncaughtExceptionsBeforeTest
     // (#530, #532: the leak sits in a suppressed exception of another class).

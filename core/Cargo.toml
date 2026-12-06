@@ -78,6 +78,15 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# The host core the Android JVM unit tests load (`cargoBuildHostCore`, #881):
+# dev's checks (debug assertions, overflow checks) with the code optimised.
+# Unoptimised, the tests spent most of their time in the core's JSON and the
+# bundled SQLite: the history and backup classes took 44% of the suite.
+[profile.host-test]
+inherits = "dev"
+opt-level = 2
+debug = "line-tables-only"
+
 # The history store's wasm (`de1-history-wasm`, PLAN C4), and nothing else:
 # `pnpm wasm:history` builds with `--profile history-wasm`. Size first, since
 # it is a store and not the per-frame path; dependencies too, SQLite's C

@@ -91,7 +91,10 @@ class HistoryFallbackVmTest {
         val library = VmHarness.library(vm)
         val legacyShot = made("made-on-legacy", rows.first().completedAtMs + 1_000, 3)
         library.insertPulledShots(listOf(legacyShot))
-        VmHarness.idleUntil("the legacy save") { shotsJson.readText().contains(legacyShot.id) }
+        // The save moves the old file to its backup, then renames the new one in
+        // (SafeFile), so a poll can land in the instant neither is there: that's
+        // "not yet", not a failure.
+        VmHarness.idleUntil("the legacy save") { runCatching { shotsJson.readText() }.getOrDefault("").contains(legacyShot.id) }
 
         // Space is back: Settings ▸ Try again, mid-session.
         HistoryStore.freeSpaceForTest = null
