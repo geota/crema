@@ -263,3 +263,50 @@ describe('webhook hold over the common block', () => {
 		expect(held?.webhook?.enabled).toBe(true);
 	});
 });
+
+// #896: the webhook lines say only what would change.
+describe('held webhook lines over this device', () => {
+	beforeEach(deviceDefaults);
+
+	const events = {
+		shotCompleted: true,
+		machineError: true,
+		profileUploaded: false,
+		scaleConnected: false,
+		de1Connected: false
+	};
+
+	it('only the events changing names them and no address', () => {
+		const settings = getSettingsStore();
+		settings.set('webhookEnabled', true);
+		settings.set('webhookUrl', 'HTTPS://Mine.Example/h');
+		const text = describeHeldRestoreChanges({
+			webhook: {
+				enabled: true,
+				url: 'https://mine.example/h',
+				events: { ...events, machineError: false, scaleConnected: true },
+				host: 'mine.example'
+			},
+			visualizer: null
+		});
+		expect(text).toBe('• Send these events: Shot completed, Scale connected');
+	});
+
+	it('the switch turning on with the same URL names the host', () => {
+		getSettingsStore().set('webhookUrl', 'https://mine.example/h');
+		const lines = describeHeldRestoreChanges({
+			webhook: { enabled: true, url: 'https://mine.example/h', events, host: 'mine.example' },
+			visualizer: null
+		}).split('\n');
+		expect(lines).toEqual(['• Turn webhooks on, sending to:', '    mine.example', '    Full address: https://mine.example/h']);
+	});
+
+	it('clearing the URL says when the switch changes too', () => {
+		const settings = getSettingsStore();
+		settings.set('webhookEnabled', true);
+		settings.set('webhookUrl', 'https://mine.example/h');
+		expect(
+			describeHeldRestoreChanges({ webhook: { enabled: false, url: '', events }, visualizer: null })
+		).toBe('• Clear the webhook URL\n• Turn webhooks off');
+	});
+});

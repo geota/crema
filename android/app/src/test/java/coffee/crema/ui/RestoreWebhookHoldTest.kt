@@ -112,5 +112,21 @@ class RestoreWebhookHoldTest {
         assertTrue(vm.ui.value.webhooks.enabled)
         assertEquals("https://mine.example/h", vm.ui.value.webhooks.url)
     }
-}
 
+    @Test
+    fun aPre661WebBackupsPlatformWebhooksAreOfferedToo() {
+        val vm = started()
+        val before = vm.ui.value.userMessages.count { it.startsWith("Restored ") }
+        val bundle = listOf(
+            """{"kind":"crema-backup/v1","createdAt":1,"beanCount":0}""",
+            """{"kind":"settings","_shell":"web","common":{"maxShotDurationS":45},"webhookEnabled":true,"webhookUrl":"https://old.example/h"}""",
+        ).joinToString("\n")
+        vm.restoreBackupFromText(bundle, MainViewModel.RestoreMode.WIPE)
+        VmHarness.idleUntil("the restore") { vm.ui.value.userMessages.count { it.startsWith("Restored ") } > before }
+        VmHarness.idle()
+        assertFalse(vm.ui.value.webhooks.enabled)
+        val held = assertNotNull(vm.restoreWebhookHold.value)
+        assertTrue(held.enabled)
+        assertEquals("old.example", held.host)
+    }
+}
