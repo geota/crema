@@ -141,7 +141,7 @@ fun lastGrindsForBag(
     core: (String) -> String = ::lastGrindsFromRowsJson,
 ): List<LastGrind> {
     val rows = shots.filter { it.bean?.beanId == beanId }.map { s ->
-        LastGrindRow(completedAt = s.completedAtMs, id = s.id, grinderId = s.grinderId, grinderModel = s.grinderModel, grind = s.grindSetting)
+        LastGrindRow(completedAt = s.completedAtMs, id = s.id, grinderId = s.grinderId, grinderModel = s.grinderModel, grind = s.grindSetting, brewMethod = s.brewMethod)
     }
     if (rows.isEmpty()) return emptyList()
     return grinderJson.decodeFromString(lastGrindList, core(grinderJson.encodeToString(ListSerializer(LastGrindRow.serializer()), rows)))

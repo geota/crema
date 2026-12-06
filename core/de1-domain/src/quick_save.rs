@@ -162,6 +162,7 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
         bag: input.bag.clone(),
         grinder: input.grinder.clone(),
         brew_grind: input.brew_grind.clone(),
+        family: None,
     });
     let profile = input
         .profile
@@ -240,19 +241,24 @@ pub struct QuickSaveGrindUndo {
     /// it (closing check, PLAN 63).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grinds_were_none: Option<bool>,
+    /// The row's grind family ([`crate::grind_family`]); `None` (absent on
+    /// an older Undo record) is espresso, Brew's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
 }
 
 impl QuickSaveGrindUndo {
     /// The grind half for a Save that turned `before` into `after` for
-    /// `grinder_id`.
+    /// `grinder_id` in `family` (`None` = espresso).
     #[must_use]
-    pub fn of(before: &Bean, after: &Bean, grinder_id: &str) -> Self {
+    pub fn of(before: &Bean, after: &Bean, grinder_id: &str, family: Option<&str>) -> Self {
         Self {
             bean_id: after.id.clone(),
             grinder_id: grinder_id.to_owned(),
-            before: saved_grind(before, grinder_id).cloned(),
-            written: saved_grind(after, grinder_id).cloned(),
+            before: saved_grind(before, grinder_id, family).cloned(),
+            written: saved_grind(after, grinder_id, family).cloned(),
             grinds_were_none: Some(before.grinds.is_none()),
+            family: crate::grind_family(family),
         }
     }
 }
@@ -332,13 +338,14 @@ pub fn quick_save_undo(input: &QuickSaveUndoInput, now_ms: i64) -> QuickSaveUndo
     let restore_bean = undo.grind.as_ref().and_then(|g| {
         let bag = input.now_bag.as_ref().filter(|b| b.id == g.bean_id)?;
         let written = g.written.as_ref()?;
-        if saved_grind(bag, &g.grinder_id) != Some(written) {
+        let family = g.family.as_deref();
+        if saved_grind(bag, &g.grinder_id, family) != Some(written) {
             return None;
         }
         let mut out = bag.clone();
         let rows = out.grinds.get_or_insert_with(Vec::new);
         match (
-            rows.iter().position(|r| r.grinder_id == g.grinder_id),
+            rows.iter().position(|r| r.is_for(&g.grinder_id, family)),
             &g.before,
         ) {
             (Some(i), Some(before)) => rows[i].clone_from(before),
@@ -417,6 +424,7 @@ mod tests {
             grinder_name: id.into(),
             grind: grind.into(),
             starred: false,
+            family: None,
         }
     }
 
@@ -604,12 +612,12 @@ mod tests {
 
     fn undo_after_save(before: &Bean, grinder_id: &str, grind: &str) -> (Bean, QuickSaveUndo) {
         let g = grinder(grinder_id, grinder_id);
-        let after = save_bag_grind(before, Some(&g), grind, NOW).bean;
+        let after = save_bag_grind(before, Some(&g), None, grind, NOW).bean;
         let undo = QuickSaveUndo {
             profile_id: "profile:1".into(),
             profile_name: "Blooming".into(),
             written_profile: json!({ "id": "profile:1", "dose": 19 }),
-            grind: Some(QuickSaveGrindUndo::of(before, &after, grinder_id)),
+            grind: Some(QuickSaveGrindUndo::of(before, &after, grinder_id, None)),
         };
         (after, undo)
     }
@@ -646,7 +654,14 @@ mod tests {
         assert_eq!(renamed.outcome, QuickSaveUndoOutcome::GrindOnly);
         assert!(!renamed.restore_profile && renamed.restore_bean.is_some());
         // A new grind since on that row: it stands.
-        let regrind = save_bag_grind(&after, Some(&grinder("grinder:ek", "EK43")), "10", NOW).bean;
+        let regrind = save_bag_grind(
+            &after,
+            Some(&grinder("grinder:ek", "EK43")),
+            None,
+            "10",
+            NOW,
+        )
+        .bean;
         let p = run(
             json!({ "id": "profile:1", "dose": 19 }),
             Some(regrind.clone()),
@@ -668,7 +683,14 @@ mod tests {
         // REVIEW-CORE M2: web compared the whole list, Android the row.
         let before = bag(vec![row("grinder:ek", "8")]);
         let (after, undo) = undo_after_save(&before, "grinder:ek", "9");
-        let auto = save_bag_grind(&after, Some(&grinder("grinder:c40", "C40")), "22", NOW).bean;
+        let auto = save_bag_grind(
+            &after,
+            Some(&grinder("grinder:c40", "C40")),
+            None,
+            "22",
+            NOW,
+        )
+        .bean;
         let plan = quick_save_undo(
             &QuickSaveUndoInput {
                 undo,
@@ -716,6 +738,28 @@ mod tests {
         assert!(plan.restore_bean.is_none());
     }
 
+    /// recipes-unified §3.5: the Undo of Brew's Save puts back the espresso
+    /// row only; a V60 row on the same grinder stays as it is.
+    #[test]
+    fn undo_touches_only_the_espresso_row() {
+        let v60 = BagGrind {
+            family: Some("pourover".into()),
+            ..row("grinder:ek", "22")
+        };
+        let before = bag(vec![v60.clone()]);
+        let (after, undo) = undo_after_save(&before, "grinder:ek", "9");
+        assert_eq!(after.grinds.as_ref().unwrap().len(), 2);
+        let plan = quick_save_undo(
+            &QuickSaveUndoInput {
+                undo: undo.clone(),
+                now_profile: undo.written_profile.clone(),
+                now_bag: Some(after),
+            },
+            NOW,
+        );
+        assert_eq!(plan.restore_bean.unwrap().grinds, Some(vec![v60]));
+    }
+
     /// #488 follow-up 44: a bag whose grinds were `None` gets `None` back.
     #[test]
     fn undo_puts_back_no_grinds_list_when_the_bag_had_none() {
@@ -744,7 +788,14 @@ mod tests {
             "exactly as before the Save"
         );
         // A row for another grinder added since stays, so the list does too.
-        let auto = save_bag_grind(&after, Some(&grinder("grinder:c40", "C40")), "22", NOW).bean;
+        let auto = save_bag_grind(
+            &after,
+            Some(&grinder("grinder:c40", "C40")),
+            None,
+            "22",
+            NOW,
+        )
+        .bean;
         let kept_bag = run(auto).restore_bean.unwrap();
         assert_eq!(kept_bag.legacy_grind_pending, Some(true), "still waiting");
         let kept = kept_bag.grinds.unwrap();
@@ -756,7 +807,7 @@ mod tests {
         let old: QuickSaveGrindUndo =
             serde_json::from_value(json!({ "beanId": "bean:1", "grinderId": "g" })).unwrap();
         assert_eq!(old.grinds_were_none, None, "absent: read as false");
-        let migrated = QuickSaveGrindUndo::of(&bag(Vec::new()), &after, "grinder:ek");
+        let migrated = QuickSaveGrindUndo::of(&bag(Vec::new()), &after, "grinder:ek", None);
         assert_eq!(
             migrated.grinds_were_none,
             Some(false),

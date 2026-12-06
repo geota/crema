@@ -502,8 +502,9 @@ fn parse_grind(raw: Option<&str>) -> Option<f32> {
 ///    belongs to the seeded method;
 /// 2. the **last brew of this method** — on this bag first, else on any
 ///    bag (rows are newest first);
-/// 3. for grind only, the **bag's saved grind for the active grinder**
-///    ([`crate::bag_grind::pick_grind`]; never the bag's legacy field);
+/// 3. for grind only, the **bag's saved grind for the active grinder** in
+///    this method's grind family ([`crate::bag_grind::pick_grind`]; never
+///    the bag's legacy field, never another family's grind);
 /// 4. the **method preset** seed ([`brew_method_presets`], or a custom
 ///    method's seeds / style defaults from
 ///    [`custom_methods`](BrewLogSeedInput::custom_methods)), then a
@@ -584,7 +585,11 @@ pub fn brew_log_seeds(input: &BrewLogSeedInput) -> BrewLogSeeds {
         .or_else(|| parse_grind(last.and_then(|r| r.grinder_setting.as_deref())))
         .or_else(|| {
             let bag = input.bag.as_ref()?;
-            parse_grind(crate::bag_grind::pick_grind(bag, input.grinder.as_ref(), &[]).as_deref())
+            let family = crate::bag_grind::grind_family(Some(&method));
+            parse_grind(
+                crate::bag_grind::pick_grind(bag, input.grinder.as_ref(), family.as_deref(), &[])
+                    .as_deref(),
+            )
         });
     let temp_c = positive(prefill.and_then(|p| p.temp_c))
         .or_else(|| positive(last.and_then(|r| r.temp_c)))
@@ -1415,6 +1420,23 @@ mod tests {
         bag
     }
 
+    /// A bag with saved rows of (grinder id, family, grind).
+    fn bag_with_families(grinds: &[(&str, Option<&str>, &str)]) -> Bean {
+        let mut bag = bag_with(&[], "14");
+        bag.grinds = Some(
+            grinds
+                .iter()
+                .map(|(id, family, grind)| crate::bag_grind::BagGrind {
+                    grinder_id: (*id).to_owned(),
+                    grind: (*grind).to_owned(),
+                    family: family.map(str::to_owned),
+                    ..crate::bag_grind::BagGrind::default()
+                })
+                .collect(),
+        );
+        bag
+    }
+
     fn grinder(id: &str) -> Grinder {
         Grinder {
             id: id.to_owned(),
@@ -1427,13 +1449,23 @@ mod tests {
     fn grind_falls_back_to_the_bags_saved_grind_for_the_active_grinder() {
         // Drift bug 2: Android fell back to 0. REVIEW-FINAL S4: the bag's
         // saved grind for the active grinder, never its legacy field.
+        // recipes-unified §3.5: in this method's family, never espresso's.
         let mut input = BrewLogSeedInput {
             method: Some("pourover".to_owned()),
-            bag: Some(bag_with(&[("grinder:niche", "22 clicks"), ("", "9")], "14")),
+            bag: Some(bag_with_families(&[
+                ("grinder:niche", None, "14"),
+                ("grinder:niche", Some("pourover"), "22 clicks"),
+                ("", None, "5"),
+                ("", Some("pourover"), "9"),
+            ])),
             grinder: Some(grinder("grinder:niche")),
             ..BrewLogSeedInput::default()
         };
         assert_eq!(brew_log_seeds(&input).grind, Some(22.0));
+        // Espresso reads the espresso row on the same grinder.
+        input.method = Some("espresso".to_owned());
+        assert_eq!(brew_log_seeds(&input).grind, Some(14.0));
+        input.method = Some("pourover".to_owned());
         // The last brew's own grind wins over the bag's.
         let mut r = row(Some("pourover"), None, 15.0, Some(250.0));
         r.grinder_setting = Some("18.5".to_owned());
@@ -1447,6 +1479,10 @@ mod tests {
         assert_eq!(brew_log_seeds(&input).grind, Some(9.0));
         // Another grinder with nothing saved: the legacy "14" isn't read.
         input.grinder = Some(grinder("grinder:ek43"));
+        assert_eq!(brew_log_seeds(&input).grind, None);
+        // An AeroPress with only espresso and pourover rows: nothing.
+        input.grinder = Some(grinder("grinder:niche"));
+        input.method = Some("aeropress".to_owned());
         assert_eq!(brew_log_seeds(&input).grind, None);
         // Nothing numeric anywhere → None, never an invented 0.
         input.bag = None;
@@ -1613,7 +1649,8 @@ mod tests {
         });
         assert_eq!(s.method, "other");
         assert_eq!((s.dose, s.water, s.temp_c), (15.0, 250.0, None));
-        assert_eq!(s.grind, Some(12.0));
+        // Not espresso, so the bag's espresso grind isn't offered (§3.5).
+        assert_eq!(s.grind, None);
         assert_eq!(s.duration_ms, None);
     }
 

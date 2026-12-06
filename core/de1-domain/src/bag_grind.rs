@@ -3,8 +3,13 @@
 //! Saved grinds on a bag, the star, and how Brew picks the grind (#488, "Bag
 //! grinds", 2026-11-21).
 //!
-//! **The model.** [`Bean::grinds`] holds at most one [`BagGrind`] per grinder
-//! id and at most one starred ("this bag's grinder"). `None` = not migrated
+//! **The model.** [`Bean::grinds`] holds at most one [`BagGrind`] per
+//! (grinder id, grind family) and at most one starred ("this bag's
+//! grinder"). The family (recipes-unified §3.5) keeps a V60's grind apart
+//! from the espresso grind on the same grinder: `espresso` for every DE1 shot,
+//! the normalised hand method (`pourover`, `custom:<uuid>`) for a hand brew
+//! ([`grind_family`]). A row's `family` of `None` reads as espresso, so every
+//! row stored before families keeps its meaning. `None` = not migrated
 //! yet ([`migrate_bag_grinds`]). A row for an unknown or archived grinder is
 //! kept, never dropped. The "no grinder" slot is the row whose `grinder_id`
 //! is [`NO_GRINDER_ID`] (Brew with no active grinder saves there).
@@ -15,9 +20,10 @@
 //! ([`auto_save_shot_grind`]). Nothing else does.
 //!
 //! **How Brew picks the grind** on selecting a bag or switching grinder
-//! ([`pick_grind`]): the bag's saved grind for the active grinder, else the
-//! newest shot on that bag with that grinder (by `grinder_id`; rows without
-//! one matched by name, read-only), else the grind stays as it is. A bag
+//! ([`pick_grind`]): the bag's saved grind for the active grinder and the
+//! family, else the newest shot of that family on that bag with that grinder
+//! (by `grinder_id`; rows without one matched by name, read-only), else the
+//! grind stays as it is. A bag
 //! selection is one change with one inverse for Undo
 //! ([`resolve_bag_selection`], review F6), and its Undo reverts only what
 //! still holds what the selection set ([`bag_selection_undo`]).
@@ -31,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::bean::Bean;
+use crate::brew::{is_espresso_method, normalize_brew_method};
 use crate::grind_value::same_grind;
 use crate::grinder::{
     Grinder, GrinderAddKind, GrinderMatchKind, active_grinder, add_grinder, grinder_named,
@@ -41,6 +48,21 @@ use crate::history::StoredShot;
 
 /// The `grinder_id` of the "no grinder" slot.
 pub const NO_GRINDER_ID: &str = "";
+
+/// The grind family for a brew method (recipes-unified §3.5): `None`
+/// (espresso) for no method, a blank one or `espresso`, as
+/// [`is_espresso_method`] reads it; else the method as
+/// [`normalize_brew_method`] stores it (`"Pour Over"` → `"pour_over"`, a
+/// `custom:<uuid>` id lowercased). The same rule as the history's `family`
+/// column, so a bag's rows and its shots name a family the same way. A DE1
+/// profile that isn't espresso (Filter3) still brews in the espresso family.
+#[must_use]
+pub fn grind_family(method: Option<&str>) -> Option<String> {
+    if is_espresso_method(method) {
+        return None;
+    }
+    method.and_then(normalize_brew_method)
+}
 
 /// A grind saved on a bag for one grinder.
 #[typeshare]
@@ -58,6 +80,31 @@ pub struct BagGrind {
     pub grind: String,
     /// "This bag's grinder": at most one row per bag.
     pub starred: bool,
+    /// The grind family ([`grind_family`]): `None` is espresso, which every
+    /// row from before families is. Not written when `None`, so an espresso
+    /// row is stored as it always was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+}
+
+impl BagGrind {
+    /// The row's family, normalised ([`grind_family`]).
+    #[must_use]
+    pub fn family_key(&self) -> Option<String> {
+        grind_family(self.family.as_deref())
+    }
+
+    /// The row is the one for `grinder_id` in `family` (normalised).
+    #[must_use]
+    pub fn is_for(&self, grinder_id: &str, family: Option<&str>) -> bool {
+        self.grinder_id == grinder_id && self.family_key() == grind_family(family)
+    }
+
+    /// Both rows are for the same (grinder, family).
+    #[must_use]
+    pub fn same_slot(&self, other: &Self) -> bool {
+        self.is_for(&other.grinder_id, other.family.as_deref())
+    }
 }
 
 /// The newest grind recorded on one bag with one grinder: what the history
@@ -76,9 +123,14 @@ pub struct LastGrind {
     /// When that shot completed, Unix epoch ms.
     #[typeshare(serialized_as = "I64")]
     pub completed_at: i64,
+    /// The shot's grind family ([`grind_family`]); `None` is espresso. Not
+    /// written when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
 }
 
-/// The newest shot grind among `last_grinds` for `grinder`: a row stamped
+/// The newest shot grind among `last_grinds` for `grinder` in `family`
+/// (`None` = espresso; normalised by [`grind_family`]): a row stamped
 /// with its id, or a row with no id whose name is the grinder's own or a
 /// catalogue alias of that model ([`crate::grinder::shot_names_grinder`]),
 /// never a numbered second unit's ("Niche Zero 2"). Blank grinds don't count.
@@ -86,10 +138,13 @@ pub struct LastGrind {
 pub fn newest_shot_grind<'a>(
     last_grinds: &'a [LastGrind],
     grinder: &Grinder,
+    family: Option<&str>,
 ) -> Option<&'a LastGrind> {
+    let family = grind_family(family);
     last_grinds
         .iter()
         .filter(|l| !l.grind.trim().is_empty())
+        .filter(|l| grind_family(l.family.as_deref()) == family)
         .filter(
             |l| match l.grinder_id.as_deref().filter(|id| !id.is_empty()) {
                 Some(id) => id == grinder.id,
@@ -99,30 +154,39 @@ pub fn newest_shot_grind<'a>(
         .max_by_key(|l| l.completed_at)
 }
 
-/// The bag's saved row for `grinder_id`, if any.
+/// The bag's saved row for `grinder_id` in `family` (`None` = espresso), if
+/// any.
 #[must_use]
-pub fn saved_grind<'a>(bag: &'a Bean, grinder_id: &str) -> Option<&'a BagGrind> {
+pub fn saved_grind<'a>(
+    bag: &'a Bean,
+    grinder_id: &str,
+    family: Option<&str>,
+) -> Option<&'a BagGrind> {
     bag.grinds
         .as_deref()?
         .iter()
-        .find(|g| g.grinder_id == grinder_id)
+        .find(|g| g.is_for(grinder_id, family))
 }
 
 /// How Brew picks the grind for `bag` with `grinder` active (`None` = no
-/// grinder): the saved grind for it, else the newest shot on the bag with it,
-/// else `None` (the grind stays as it is). As stored, never clamped.
+/// grinder) in `family` (`None` = espresso): the saved grind for that
+/// grinder and family, else the newest shot of that family on the bag with
+/// it, else `None` (the grind stays as it is). Another family's grind is
+/// never used: a V60 never shows the espresso grind. As stored, never
+/// clamped.
 #[must_use]
 pub fn pick_grind(
     bag: &Bean,
     grinder: Option<&Grinder>,
+    family: Option<&str>,
     last_grinds: &[LastGrind],
 ) -> Option<String> {
     let id = grinder.map_or(NO_GRINDER_ID, |g| g.id.as_str());
-    if let Some(saved) = saved_grind(bag, id).filter(|s| !s.grind.trim().is_empty()) {
+    if let Some(saved) = saved_grind(bag, id, family).filter(|s| !s.grind.trim().is_empty()) {
         return Some(saved.grind.clone());
     }
     grinder
-        .and_then(|g| newest_shot_grind(last_grinds, g))
+        .and_then(|g| newest_shot_grind(last_grinds, g, family))
         .map(|l| l.grind.clone())
 }
 
@@ -138,15 +202,17 @@ pub struct GrindSave {
     pub changed: bool,
 }
 
-/// Brew's Save of the grind (and auto-save's): the (bag, grinder) row takes
-/// `grind`, or is added (not starred). The star never changes. `grinder` is
-/// `None` for the "no grinder" slot. A blank grind changes nothing. The row's
-/// name snapshot follows the grinder's name. `updated_at` moves only when the
-/// value changed.
+/// Brew's Save of the grind (and auto-save's): the (bag, grinder, family)
+/// row takes `grind`, or is added (not starred). Another family's row on the
+/// same grinder is left alone. The star never changes. `grinder` is `None`
+/// for the "no grinder" slot; `family` `None` is espresso. A blank grind
+/// changes nothing. The row's name snapshot follows the grinder's name.
+/// `updated_at` moves only when the value changed.
 #[must_use]
 pub fn save_bag_grind(
     bag: &Bean,
     grinder: Option<&Grinder>,
+    family: Option<&str>,
     grind: &str,
     now_ms: i64,
 ) -> GrindSave {
@@ -161,7 +227,7 @@ pub fn save_bag_grind(
     let mut bean = bag.clone();
     mark_legacy_grind_pending(bag, &mut bean);
     let rows = bean.grinds.get_or_insert_with(Vec::new);
-    match rows.iter_mut().find(|r| r.grinder_id == id) {
+    match rows.iter_mut().find(|r| r.is_for(id, family)) {
         Some(row) if same_grind(&row.grind, grind) => return unchanged(),
         Some(row) => {
             row.grind = grind.to_owned();
@@ -174,6 +240,7 @@ pub fn save_bag_grind(
             grinder_name: name.to_owned(),
             grind: grind.to_owned(),
             starred: false,
+            family: grind_family(family),
         }),
     }
     bean.updated_at = now_ms.max(bag.updated_at);
@@ -208,11 +275,11 @@ pub fn bag_grinds_to_fix(bag: &Bean) -> Vec<String> {
 
 /// The bag editor's grind rows (`edited` against `base`, the rows the editor
 /// opened on) applied onto `current`, the rows as stored now, row by row by
-/// grinder id: an edited or added row takes the editor's grind and name, a
-/// removed row goes, and a changed star moves to the editor's starred row
-/// (or off). Rows the editor didn't touch, and rows added elsewhere
-/// meanwhile (auto-save), keep `current`'s values. At most one row per id and
-/// one star come out.
+/// (grinder id, family): an edited or added row takes the editor's grind and
+/// name, a removed row goes, and a changed star moves to the editor's starred
+/// row (or off). Rows the editor didn't touch, and rows added elsewhere
+/// meanwhile (auto-save, another family's save), keep `current`'s values. At
+/// most one row per (id, family) and one star come out.
 #[must_use]
 pub(crate) fn merge_bag_grinds(
     base: Option<&[BagGrind]>,
@@ -226,20 +293,20 @@ pub(crate) fn merge_bag_grinds(
     let edited = edited.unwrap_or_default();
     let mut out: Vec<BagGrind> = Vec::new();
     for row in current.unwrap_or_default() {
-        if !out.iter().any(|r| r.grinder_id == row.grinder_id) {
+        if !out.iter().any(|r| r.same_slot(row)) {
             out.push(row.clone());
         }
     }
-    let in_edited = |id: &str| edited.iter().any(|r| r.grinder_id == id);
-    out.retain(|r| !base.iter().any(|b| b.grinder_id == r.grinder_id) || in_edited(&r.grinder_id));
+    let in_edited = |r: &BagGrind| edited.iter().any(|e| e.same_slot(r));
+    out.retain(|r| !base.iter().any(|b| b.same_slot(r)) || in_edited(r));
     for row in edited {
-        let was = base.iter().find(|b| b.grinder_id == row.grinder_id);
+        let was = base.iter().find(|b| b.same_slot(row));
         let touched =
             was.is_none_or(|b| b.grind != row.grind || b.grinder_name != row.grinder_name);
         if !touched {
             continue;
         }
-        match out.iter_mut().find(|r| r.grinder_id == row.grinder_id) {
+        match out.iter_mut().find(|r| r.same_slot(row)) {
             Some(r) => {
                 r.grind.clone_from(&row.grind);
                 r.grinder_name.clone_from(&row.grinder_name);
@@ -253,12 +320,18 @@ pub(crate) fn merge_bag_grinds(
     let starred = |rows: &[BagGrind]| {
         rows.iter()
             .find(|r| r.starred)
-            .map(|r| r.grinder_id.clone())
+            .map(|r| (r.grinder_id.clone(), r.family_key()))
     };
     let edited_star = starred(edited);
     if edited_star != starred(base) {
+        let mut seen = false;
         for r in &mut out {
-            r.starred = edited_star.as_deref() == Some(r.grinder_id.as_str());
+            let star = !seen
+                && edited_star
+                    .as_ref()
+                    .is_some_and(|(id, family)| r.is_for(id, family.as_deref()));
+            r.starred = star;
+            seen |= star;
         }
     } else {
         // Keep current's star, at most one.
@@ -277,11 +350,12 @@ pub(crate) fn merge_bag_grinds(
 /// becomes a saved grind, when `grinds` is `None` or the old grind is still
 /// waiting ([`Bean::legacy_grind_pending`]: a save made the list first); else
 /// the bag comes back unchanged. Folded into a list, the row is added only
-/// when the list has none for that grinder (a saved row is never
+/// when the list has no espresso row for that grinder (a saved row is never
 /// overwritten), starred only when no row is, and the mark is cleared. The setting (when not blank) is saved for the grinder the bag's
 /// `grinder` names, or, when that is blank, the one `grinder_model` names
 /// (today's Save writes the setting without a bag grinder); no name at all →
-/// the "no grinder" slot. A name with no record among `grinders` gets one,
+/// the "no grinder" slot. The old grind was an espresso grind, so the row is
+/// in the espresso family. A name with no record among `grinders` gets one,
 /// returned second. The row is starred when the bag's own `grinder` was set
 /// (the user tied the bag to that grinder; with one row, it's the only one).
 /// `grinds` becomes `Some` either way; the old fields and `updated_at` stay
@@ -316,6 +390,7 @@ pub fn migrate_bag_grinds(
             grinder_name: String::new(),
             grind: bean.grinder_setting.clone(),
             starred: false,
+            family: None,
         }
     } else {
         let found = grinder_named(grinders, name).cloned().or_else(|| {
@@ -332,11 +407,12 @@ pub fn migrate_bag_grinds(
             grinder_id: id,
             grinder_name: gname,
             grind: bean.grinder_setting.clone(),
+            family: None,
         }
     };
     match out.grinds.as_mut() {
         None => out.grinds = Some(vec![row]),
-        Some(rows) if rows.iter().any(|r| r.grinder_id == row.grinder_id) => {}
+        Some(rows) if rows.iter().any(|r| r.same_slot(&row)) => {}
         Some(rows) => {
             let starred = row.starred && !rows.iter().any(|r| r.starred);
             rows.push(BagGrind { starred, ..row });
@@ -418,6 +494,9 @@ pub struct BagSelectInput {
     /// collar sets it): the bag's grind becomes a target in the message,
     /// and stays out of the change and its Undo (§5.3).
     pub followed_grinder_id: Option<String>,
+    /// The grind family the pick is for ([`grind_family`]): `None` (or
+    /// `espresso`) on Brew, the hand method when a hand brew is armed.
+    pub family: Option<String>,
 }
 
 /// Why a bag pick left something out, for a passing notice.
@@ -490,8 +569,8 @@ fn non_blank(s: Option<&str>) -> Option<&str> {
 /// 2. **Grinder:** the bag's starred grinder, when it's still on Devices
 ///    (live) and not active. No star, or a starred grinder that was removed:
 ///    the active grinder stays.
-/// 3. **Grind:** [`pick_grind`] with the grinder active after step 2, when it
-///    differs from Brew's grind now.
+/// 3. **Grind:** [`pick_grind`] with the grinder active after step 2, in the
+///    input's family, when it differs from Brew's grind now.
 ///
 /// The inverse restores the previous value of each part that changes. The
 /// message reads "‹bag›: ‹profile› profile, ‹grinder› at ‹grind›", the grind
@@ -566,11 +645,15 @@ pub fn resolve_bag_selection(input: &BagSelectInput) -> BagSelection {
         non_blank(input.followed_grinder_id.as_deref()).is_some_and(|f| f == a.id)
     });
     let mut collar_target = None;
-    if let Some(grind) = pick_grind(bag, active_after, &input.last_grinds)
-        && input
-            .grind
-            .as_deref()
-            .is_none_or(|now| !same_grind(now, &grind))
+    if let Some(grind) = pick_grind(
+        bag,
+        active_after,
+        input.family.as_deref(),
+        &input.last_grinds,
+    ) && input
+        .grind
+        .as_deref()
+        .is_none_or(|now| !same_grind(now, &grind))
     {
         if followed {
             collar_target = Some(grind);
@@ -714,10 +797,12 @@ pub struct GrinderSwitchInput {
     /// [`BagSelectInput::followed_grinder_id`]): switching to it leaves
     /// Brew's grind to the collar.
     pub followed_grinder_id: Option<String>,
+    /// The grind family ([`BagSelectInput::family`]); `None` is espresso.
+    pub family: Option<String>,
 }
 
 /// The grind Brew takes on switching grinder: [`pick_grind`] for the selected
-/// bag and the new grinder. `None` (no bag, or nothing found) = the grind
+/// bag, the new grinder and the family. `None` (no bag, or nothing found) = the grind
 /// stays as it is.
 #[must_use]
 pub fn resolve_grinder_switch(input: &GrinderSwitchInput) -> Option<String> {
@@ -728,7 +813,7 @@ pub fn resolve_grinder_switch(input: &GrinderSwitchInput) -> Option<String> {
     {
         return None;
     }
-    pick_grind(bag, grinder, &input.last_grinds)
+    pick_grind(bag, grinder, input.family.as_deref(), &input.last_grinds)
 }
 
 /// What [`auto_save_shot_grind`] reads.
@@ -755,13 +840,18 @@ pub struct AutoSaveInput {
     pub shot_grind: Option<String>,
     /// The shot's bag, as stored now.
     pub bag: Option<Bean>,
+    /// The shot's brew method (`brewMethod`): `None` for a DE1 shot. Its
+    /// [`grind_family`] is the row the grind saves to.
+    pub shot_brew_method: Option<String>,
 }
 
 /// Auto-save (#488): after a kept shot on the device that recorded it, with
 /// the setting on, the shot's grind is saved for its bag and grinder as
 /// Brew's Save would ([`save_bag_grind`]: adds a row if missing, never
 /// changes the star). The grinder is the shot's (`grinder_id` and name
-/// snapshot); a shot with none saves to the "no grinder" slot. `None` when
+/// snapshot); a shot with none saves to the "no grinder" slot. The family is
+/// the shot's ([`grind_family`] of its brew method), so a V60 never
+/// overwrites the espresso grind. `None` when
 /// it doesn't apply: setting off, a mirror copy, no bag, a shot on another
 /// bag, or no grind.
 #[must_use]
@@ -779,7 +869,14 @@ pub fn auto_save_shot_grind(input: &AutoSaveInput, now_ms: i64) -> Option<GrindS
         name: input.shot_grinder_name.clone().unwrap_or_default(),
         ..Grinder::default()
     });
-    Some(save_bag_grind(bag, grinder.as_ref(), grind, now_ms))
+    let family = grind_family(input.shot_brew_method.as_deref());
+    Some(save_bag_grind(
+        bag,
+        grinder.as_ref(),
+        family.as_deref(),
+        grind,
+        now_ms,
+    ))
 }
 
 // ── Adding a grinder from the bag editor (FINAL S7) ──
@@ -975,6 +1072,9 @@ pub struct LastGrindRow {
     /// The grind it recorded, as stored; a number reads as its text.
     #[serde(deserialize_with = "grind_or_number")]
     pub grind: Option<String>,
+    /// The row's brew method (`brewMethod`, or the history's `family`
+    /// column): `None` for a DE1 shot. Grouped by its [`grind_family`].
+    pub brew_method: Option<String>,
 }
 
 /// A stored grind that may be a number (old Android rows): its text.
@@ -988,12 +1088,12 @@ fn grind_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Stri
     })
 }
 
-/// The newest grind per grinder on a bag, newest first, from its shot rows:
-/// the grouping the history's `last_grinds_for_bag` applies, for shells
-/// that hold rows in memory (web's fallback, Android). Rows without a grind
-/// (or a blank one), and rows that name no grinder (no id and no name), are
-/// skipped. One entry per grinder id; rows without an id are grouped by
-/// name (trimmed, any case), and a blank name names no grinder.
+/// The newest grind per (grinder, family) on a bag, newest first, from its
+/// shot rows: the grouping the history's `last_grinds_for_bag` applies, for
+/// shells that hold rows in memory (web's fallback, Android). Rows without a
+/// grind (or a blank one), and rows that name no grinder (no id and no name),
+/// are skipped. One entry per grinder id and family; rows without an id are
+/// grouped by name (trimmed, any case), and a blank name names no grinder.
 #[must_use]
 pub fn last_grinds_from_rows(rows: &[LastGrindRow]) -> Vec<LastGrind> {
     let mut sorted: Vec<&LastGrindRow> = rows.iter().collect();
@@ -1019,11 +1119,13 @@ pub fn last_grinds_from_rows(rows: &[LastGrindRow]) -> Vec<LastGrind> {
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
         let grinder = row.grinder_model.clone().unwrap_or_default();
+        let family = grind_family(row.brew_method.as_deref());
+        let mut same_family = out.iter().filter(|l| l.family == family);
         let seen = match grinder_id.as_deref() {
-            Some(id) => out.iter().any(|l| l.grinder_id.as_deref() == Some(id)),
+            Some(id) => same_family.any(|l| l.grinder_id.as_deref() == Some(id)),
             None => {
                 crate::grinder::grinder_key(&grinder).is_empty()
-                    || out.iter().any(|l| {
+                    || same_family.any(|l| {
                         l.grinder_id.is_none() && crate::grinder::same_grinder(&l.grinder, &grinder)
                     })
             }
@@ -1036,6 +1138,7 @@ pub fn last_grinds_from_rows(rows: &[LastGrindRow]) -> Vec<LastGrind> {
             grinder,
             grind: grind.to_owned(),
             completed_at: row.completed_at,
+            family,
         });
     }
     out
@@ -1063,26 +1166,28 @@ pub struct GrinderPickRow {
 }
 
 /// The pickers' rows for `grinders` (the live ones, as listed) with `bag`
-/// selected (`None` = no bag: every row empty), from the bag's
+/// selected (`None` = no bag: every row empty) in `family` (`None` =
+/// espresso), from the bag's
 /// `last_grinds` (REVIEW-CORE M1: the same lookups as [`pick_grind`], so a
 /// row never says "Nothing saved" where selecting the bag loads a grind).
 #[must_use]
 pub fn grinder_pick_rows(
     grinders: &[Grinder],
     bag: Option<&Bean>,
+    family: Option<&str>,
     last_grinds: &[LastGrind],
 ) -> Vec<GrinderPickRow> {
     grinders
         .iter()
         .map(|g| {
-            let row = bag.and_then(|b| saved_grind(b, &g.id));
+            let row = bag.and_then(|b| saved_grind(b, &g.id, family));
             let saved = row
                 .map(|r| r.grind.trim())
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned);
             let last_shot = match (bag, &saved) {
                 (Some(_), None) => {
-                    newest_shot_grind(last_grinds, g).map(|l| l.grind.trim().to_owned())
+                    newest_shot_grind(last_grinds, g, family).map(|l| l.grind.trim().to_owned())
                 }
                 _ => None,
             };
@@ -1096,19 +1201,25 @@ pub fn grinder_pick_rows(
         .collect()
 }
 
-/// The row the bag editor adds for `grinder` (REVIEW-CORE M1, the editor
-/// seed): its grind starts as the newest shot grind on the bag with that
-/// grinder ([`newest_shot_grind`] over the bag's `last_grinds`), else empty
-/// (the editor asks for one). Not starred.
+/// The row the bag editor adds for `grinder` in `family` (`None` =
+/// espresso; REVIEW-CORE M1, the editor seed): its grind starts as the
+/// newest shot grind of that family on the bag with that grinder
+/// ([`newest_shot_grind`] over the bag's `last_grinds`), else empty (the
+/// editor asks for one). Not starred.
 #[must_use]
-pub fn new_bag_grind_row(grinder: &Grinder, last_grinds: &[LastGrind]) -> BagGrind {
+pub fn new_bag_grind_row(
+    grinder: &Grinder,
+    family: Option<&str>,
+    last_grinds: &[LastGrind],
+) -> BagGrind {
     BagGrind {
         grinder_id: grinder.id.clone(),
         grinder_name: grinder.name.clone(),
-        grind: newest_shot_grind(last_grinds, grinder)
+        grind: newest_shot_grind(last_grinds, grinder, family)
             .map(|l| l.grind.trim().to_owned())
             .unwrap_or_default(),
         starred: false,
+        family: grind_family(family),
     }
 }
 
@@ -1122,9 +1233,10 @@ fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
     serde_json::to_string(value).map_err(|e| e.to_string())
 }
 
-/// JSON-bridged [`save_bag_grind`]: a `Bean` JSON, the grinder (a `Grinder`
-/// JSON, or `null` for the "no grinder" slot), the grind and now in, a
-/// [`GrindSave`] out.
+/// JSON-bridged [`save_bag_grind`] in the espresso family, Brew's Save: a
+/// `Bean` JSON, the grinder (a `Grinder` JSON, or `null` for the "no grinder"
+/// slot), the grind and now in, a [`GrindSave`] out. A hand brew's save gets
+/// its own bridge with the runner that makes one.
 ///
 /// # Errors
 /// The JSON parse error string on a malformed bag or grinder.
@@ -1136,7 +1248,7 @@ pub fn save_bag_grind_json(
 ) -> Result<String, String> {
     let bag: Bean = parse(bean_json)?;
     let grinder: Option<Grinder> = parse(grinder_json)?;
-    to_json(&save_bag_grind(&bag, grinder.as_ref(), grind, now_ms))
+    to_json(&save_bag_grind(&bag, grinder.as_ref(), None, grind, now_ms))
 }
 
 /// JSON-bridged [`bag_grinds_to_fix`]: a `Bean` JSON in, the grinder ids
@@ -1220,10 +1332,12 @@ pub fn auto_save_shot_grind_json(input_json: &str, now_ms: i64) -> Result<String
 }
 
 /// What the history-lookup bridges read: a bag's `lastGrinds` and a grinder
-/// or the grinders, and the bag.
+/// or the grinders, the bag, and the grind family (`None` = espresso).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LookupIn {
+    #[serde(default)]
+    family: Option<String>,
     #[serde(default)]
     last_grinds: Vec<LastGrind>,
     #[serde(default)]
@@ -1235,14 +1349,19 @@ struct LookupIn {
 }
 
 /// JSON-bridged [`newest_shot_grind`]: `{"lastGrinds": LastGrind[],
-/// "grinder": Grinder}` in, a `LastGrind` JSON or `null` out.
+/// "grinder": Grinder, "family"?: string}` in, a `LastGrind` JSON or `null`
+/// out.
 ///
 /// # Errors
 /// The JSON parse error string on malformed input, or a missing grinder.
 pub fn newest_shot_grind_json(input_json: &str) -> Result<String, String> {
     let inp: LookupIn = parse(input_json)?;
     let grinder = inp.grinder.ok_or("missing grinder")?;
-    to_json(&newest_shot_grind(&inp.last_grinds, &grinder))
+    to_json(&newest_shot_grind(
+        &inp.last_grinds,
+        &grinder,
+        inp.family.as_deref(),
+    ))
 }
 
 /// JSON-bridged [`last_grinds_from_rows`]: a `LastGrindRow` array in, a
@@ -1256,8 +1375,8 @@ pub fn last_grinds_from_rows_json(rows_json: &str) -> Result<String, String> {
 }
 
 /// JSON-bridged [`grinder_pick_rows`]: `{"grinders": Grinder[], "bag":
-/// Bean | null, "lastGrinds": LastGrind[]}` in, a `GrinderPickRow` array
-/// out.
+/// Bean | null, "lastGrinds": LastGrind[], "family"?: string}` in, a
+/// `GrinderPickRow` array out.
 ///
 /// # Errors
 /// The JSON parse error string on malformed input.
@@ -1266,19 +1385,24 @@ pub fn grinder_pick_rows_json(input_json: &str) -> Result<String, String> {
     to_json(&grinder_pick_rows(
         &inp.grinders,
         inp.bag.as_ref(),
+        inp.family.as_deref(),
         &inp.last_grinds,
     ))
 }
 
 /// JSON-bridged [`new_bag_grind_row`]: `{"grinder": Grinder, "lastGrinds":
-/// LastGrind[]}` in, a `BagGrind` out.
+/// LastGrind[], "family"?: string}` in, a `BagGrind` out.
 ///
 /// # Errors
 /// The JSON parse error string on malformed input, or a missing grinder.
 pub fn new_bag_grind_row_json(input_json: &str) -> Result<String, String> {
     let inp: LookupIn = parse(input_json)?;
     let grinder = inp.grinder.ok_or("missing grinder")?;
-    to_json(&new_bag_grind_row(&grinder, &inp.last_grinds))
+    to_json(&new_bag_grind_row(
+        &grinder,
+        inp.family.as_deref(),
+        &inp.last_grinds,
+    ))
 }
 
 #[cfg(test)]
@@ -1306,6 +1430,7 @@ mod tests {
             grinder_name: id.trim_start_matches("grinder:").into(),
             grind: grind.into(),
             starred,
+            family: None,
         }
     }
 
@@ -1321,6 +1446,7 @@ mod tests {
             grinder: name.into(),
             grind: grind.into(),
             completed_at: at,
+            family: None,
         }
     }
 
@@ -1348,6 +1474,7 @@ mod tests {
                 grinder_name: "Niche Zero".into(),
                 grind: "14".into(),
                 starred: true,
+                family: None,
             }]
         );
     }
@@ -1457,7 +1584,10 @@ mod tests {
         let nz = g("grinder:nz", "Niche Zero");
         let bag = bag_with(vec![row("grinder:nz", "14", false)]);
         let lasts = vec![last(Some("grinder:nz"), "Niche Zero", "12", 99)];
-        assert_eq!(pick_grind(&bag, Some(&nz), &lasts).as_deref(), Some("14"));
+        assert_eq!(
+            pick_grind(&bag, Some(&nz), None, &lasts).as_deref(),
+            Some("14")
+        );
     }
 
     #[test]
@@ -1471,10 +1601,13 @@ mod tests {
             last(None, "EK43", "1", 50),
         ];
         // The old row named through the catalogue is newest.
-        assert_eq!(pick_grind(&bag, Some(&nz), &lasts).as_deref(), Some("13"));
+        assert_eq!(
+            pick_grind(&bag, Some(&nz), None, &lasts).as_deref(),
+            Some("13")
+        );
         // A row stamped with another id never counts, even with the name.
         let lasts = vec![last(Some("grinder:other"), "Niche Zero", "9", 40)];
-        assert_eq!(pick_grind(&bag, Some(&nz), &lasts), None);
+        assert_eq!(pick_grind(&bag, Some(&nz), None, &lasts), None);
     }
 
     #[test]
@@ -1482,20 +1615,31 @@ mod tests {
         let motto = add_grinder(&[], "", Some("bookoo-motto-80"), 1)
             .unwrap()
             .grinder;
-        assert_eq!(pick_grind(&bag_with(Vec::new()), Some(&motto), &[]), None);
+        assert_eq!(
+            pick_grind(&bag_with(Vec::new()), Some(&motto), None, &[]),
+            None
+        );
         let bag = bag_with(vec![row(&motto.id, "1200", false)]);
-        assert_eq!(pick_grind(&bag, Some(&motto), &[]).as_deref(), Some("1200"));
+        assert_eq!(
+            pick_grind(&bag, Some(&motto), None, &[]).as_deref(),
+            Some("1200")
+        );
     }
 
     #[test]
     fn with_no_grinder_the_no_grinder_slot_is_used() {
         let bag = bag_with(vec![row(NO_GRINDER_ID, "3.5", false)]);
         assert_eq!(
-            pick_grind(&bag, None, &[last(None, "EK43", "1", 1)]).as_deref(),
+            pick_grind(&bag, None, None, &[last(None, "EK43", "1", 1)]).as_deref(),
             Some("3.5")
         );
         assert_eq!(
-            pick_grind(&bag_with(Vec::new()), None, &[last(None, "EK43", "1", 1)]),
+            pick_grind(
+                &bag_with(Vec::new()),
+                None,
+                None,
+                &[last(None, "EK43", "1", 1)]
+            ),
             None
         );
     }
@@ -1507,9 +1651,9 @@ mod tests {
         let nz = g("grinder:nz", "Niche Zero");
         let ek = g("grinder:ek", "EK43");
         let bag = bag_with(vec![row("grinder:nz", "14", true)]);
-        let same = save_bag_grind(&bag, Some(&nz), "14", NOW);
+        let same = save_bag_grind(&bag, Some(&nz), None, "14", NOW);
         assert_eq!((same.changed, &same.bean), (false, &bag));
-        let edited = save_bag_grind(&bag, Some(&nz), "15", NOW);
+        let edited = save_bag_grind(&bag, Some(&nz), None, "15", NOW);
         assert!(edited.changed);
         assert_eq!(
             edited.bean.grinds.as_deref().unwrap(),
@@ -1519,7 +1663,7 @@ mod tests {
             }]
         );
         assert_eq!(edited.bean.updated_at, NOW);
-        let added = save_bag_grind(&bag, Some(&ek), "9", NOW).bean;
+        let added = save_bag_grind(&bag, Some(&ek), None, "9", NOW).bean;
         let rows = added.grinds.unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(
@@ -1528,10 +1672,13 @@ mod tests {
         );
         assert!(rows[0].starred, "the star stays");
         // A blank grind writes nothing; an unmigrated bag starts its list.
-        assert!(!save_bag_grind(&bag, Some(&nz), "  ", NOW).changed);
+        assert!(!save_bag_grind(&bag, Some(&nz), None, "  ", NOW).changed);
         let fresh = Bean::new("bean:2".into(), "x".into(), 1);
         assert_eq!(
-            save_bag_grind(&fresh, None, "4", NOW).bean.grinds.unwrap(),
+            save_bag_grind(&fresh, None, None, "4", NOW)
+                .bean
+                .grinds
+                .unwrap(),
             [row(NO_GRINDER_ID, "4", false)].map(|r| BagGrind {
                 grinder_name: String::new(),
                 ..r
@@ -1545,7 +1692,7 @@ mod tests {
             row("grinder:gone", "7", true),
             row("grinder:nz", "14", false),
         ]);
-        let out = save_bag_grind(&bag, Some(&g("grinder:nz", "Niche Zero")), "15", NOW).bean;
+        let out = save_bag_grind(&bag, Some(&g("grinder:nz", "Niche Zero")), None, "15", NOW).bean;
         assert_eq!(out.grinds.unwrap()[0], row("grinder:gone", "7", true));
     }
 
@@ -1756,6 +1903,7 @@ mod tests {
                 grinders: grinders.clone(),
                 last_grinds: Vec::new(),
                 followed_grinder_id: followed.map(str::to_owned),
+                family: None,
             })
         };
         assert_eq!(switch(Some("grinder:motto")), None);
@@ -2382,6 +2530,7 @@ mod tests {
                 grinders: grinders.clone(),
                 last_grinds: lasts,
                 followed_grinder_id: None,
+                family: None,
             })
         };
         assert_eq!(switch("grinder:nz", Vec::new()).as_deref(), Some("14"));
@@ -2473,6 +2622,7 @@ mod tests {
             grinder_id: gid.map(str::to_owned),
             grinder_model: model.map(str::to_owned),
             grind: grind.map(str::to_owned),
+            brew_method: None,
         }
     }
 
@@ -2483,8 +2633,11 @@ mod tests {
         let nz = niche_zero();
         let bag = bag_with(Vec::new());
         let lasts = vec![last(None, "Niche", "14", 10)];
-        assert_eq!(pick_grind(&bag, Some(&nz), &lasts).as_deref(), Some("14"));
-        let rows = grinder_pick_rows(std::slice::from_ref(&nz), Some(&bag), &lasts);
+        assert_eq!(
+            pick_grind(&bag, Some(&nz), None, &lasts).as_deref(),
+            Some("14")
+        );
+        let rows = grinder_pick_rows(std::slice::from_ref(&nz), Some(&bag), None, &lasts);
         assert_eq!(
             rows,
             vec![GrinderPickRow {
@@ -2495,10 +2648,10 @@ mod tests {
             }],
             "not \"Nothing saved\""
         );
-        assert_eq!(new_bag_grind_row(&nz, &lasts).grind, "14");
+        assert_eq!(new_bag_grind_row(&nz, None, &lasts).grind, "14");
         // A typo isn't an alias.
         let typo = vec![last(None, "Nich", "14", 10)];
-        assert_eq!(new_bag_grind_row(&nz, &typo).grind, "");
+        assert_eq!(new_bag_grind_row(&nz, None, &typo).grind, "");
     }
 
     /// #488 follow-up 43 (REVIEW-514 2, REVIEW-515 2): with two Niche Zeros,
@@ -2519,27 +2672,31 @@ mod tests {
         let bag = bag_with(Vec::new());
         for name in ["Niche Zero", "niche"] {
             let lasts = vec![last(None, name, "14", 10)];
-            assert_eq!(newest_shot_grind(&lasts, &first).unwrap().grind, "14");
-            assert_eq!(newest_shot_grind(&lasts, &second), None, "{name}");
-            let rows = grinder_pick_rows(&[first.clone(), second.clone()], Some(&bag), &lasts);
+            assert_eq!(newest_shot_grind(&lasts, &first, None).unwrap().grind, "14");
+            assert_eq!(newest_shot_grind(&lasts, &second, None), None, "{name}");
+            let rows =
+                grinder_pick_rows(&[first.clone(), second.clone()], Some(&bag), None, &lasts);
             assert_eq!(rows[0].last_shot.as_deref(), Some("14"));
             assert_eq!(rows[1].last_shot, None, "{name}: not on the second unit");
-            assert_eq!(new_bag_grind_row(&second, &lasts).grind, "");
-            assert_eq!(pick_grind(&bag, Some(&second), &lasts), None);
+            assert_eq!(new_bag_grind_row(&second, None, &lasts).grind, "");
+            assert_eq!(pick_grind(&bag, Some(&second), None, &lasts), None);
         }
         // Its own old rows, by its exact name, and every row with its id.
         let lasts = vec![
             last(None, "niche zero 2", "16", 10),
             last(Some(&first.id), "Niche Zero", "12", 20),
         ];
-        assert_eq!(newest_shot_grind(&lasts, &second).unwrap().grind, "16");
-        assert_eq!(newest_shot_grind(&lasts, &first).unwrap().grind, "12");
+        assert_eq!(
+            newest_shot_grind(&lasts, &second, None).unwrap().grind,
+            "16"
+        );
+        assert_eq!(newest_shot_grind(&lasts, &first, None).unwrap().grind, "12");
         // The catalogue link alone no longer counts: a renamed unit keeps
         // only the rows stamped with its id or its new name.
         let mut renamed = first.clone();
         renamed.name = "Office grinder".into();
         let lasts = vec![last(None, "Niche Zero", "14", 10)];
-        assert_eq!(newest_shot_grind(&lasts, &renamed), None);
+        assert_eq!(newest_shot_grind(&lasts, &renamed, None), None);
         assert!(
             crate::grinder::names_grinder(&renamed, "Niche Zero"),
             "imports still match"
@@ -2558,7 +2715,7 @@ mod tests {
             last(Some("grinder:ek"), "EK43", "9", 20),
             last(Some("grinder:c40"), "C40", "22", 10),
         ];
-        let rows = grinder_pick_rows(&[ek.clone(), c40.clone()], Some(&bag), &lasts);
+        let rows = grinder_pick_rows(&[ek.clone(), c40.clone()], Some(&bag), None, &lasts);
         assert_eq!(
             (
                 rows[0].starred,
@@ -2581,6 +2738,7 @@ mod tests {
             grinder_pick_rows(
                 std::slice::from_ref(&c40),
                 Some(&bag_with(Vec::new())),
+                None,
                 &lasts
             )[0]
             .last_shot
@@ -2588,7 +2746,7 @@ mod tests {
             Some("24")
         );
         // No bag: nothing.
-        let rows = grinder_pick_rows(&[ek], None, &lasts);
+        let rows = grinder_pick_rows(&[ek], None, None, &lasts);
         assert_eq!(
             (
                 rows[0].starred,
@@ -2653,5 +2811,284 @@ mod tests {
             serde_json::from_str(&grinder_pick_rows_json(&rows).unwrap()).unwrap();
         assert_eq!(rows[0].last_shot.as_deref(), Some("14"));
         assert!(newest_shot_grind_json("{}").is_err());
+    }
+
+    // ── Grind families (recipes-unified §3.5) ──
+
+    fn fam(id: &str, family: Option<&str>, grind: &str) -> BagGrind {
+        BagGrind {
+            family: family.map(str::to_owned),
+            ..row(id, grind, false)
+        }
+    }
+
+    fn last_fam(id: &str, family: Option<&str>, grind: &str, at: i64) -> LastGrind {
+        LastGrind {
+            family: family.map(str::to_owned),
+            ..last(Some(id), "Niche Zero", grind, at)
+        }
+    }
+
+    #[test]
+    fn the_family_is_espresso_for_no_method_and_the_normalised_method_otherwise() {
+        for espresso in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("espresso"),
+            Some(" Espresso "),
+        ] {
+            assert_eq!(grind_family(espresso), None, "{espresso:?}");
+        }
+        assert_eq!(grind_family(Some("pourover")).as_deref(), Some("pourover"));
+        assert_eq!(
+            grind_family(Some(" Pour Over ")).as_deref(),
+            Some("pour_over")
+        );
+        assert_eq!(
+            grind_family(Some("custom:0193A1B2-0000-7000-8000-0000000000C1")).as_deref(),
+            Some("custom:0193a1b2-0000-7000-8000-0000000000c1")
+        );
+        // A stored "espresso" reads as the espresso row.
+        assert!(fam("grinder:nz", Some("espresso"), "14").is_for("grinder:nz", None));
+        assert!(fam("grinder:nz", None, "14").is_for("grinder:nz", Some("Espresso")));
+        assert!(!fam("grinder:nz", Some("pourover"), "22").is_for("grinder:nz", None));
+    }
+
+    #[test]
+    fn a_v60_never_picks_the_espresso_grind() {
+        let nz = g("grinder:nz", "Niche Zero");
+        let bag = bag_with(vec![
+            fam("grinder:nz", None, "14"),
+            fam("grinder:nz", Some("pourover"), "22"),
+        ]);
+        assert_eq!(
+            pick_grind(&bag, Some(&nz), None, &[]).as_deref(),
+            Some("14")
+        );
+        assert_eq!(
+            pick_grind(&bag, Some(&nz), Some("pourover"), &[]).as_deref(),
+            Some("22")
+        );
+        assert_eq!(pick_grind(&bag, Some(&nz), Some("aeropress"), &[]), None);
+        // Only an espresso row: the V60 gets nothing, not the espresso grind.
+        let espresso_only = bag_with(vec![fam("grinder:nz", None, "14")]);
+        assert_eq!(
+            pick_grind(&espresso_only, Some(&nz), Some("pourover"), &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_history_fallback_reads_only_the_familys_shots() {
+        let nz = g("grinder:nz", "Niche Zero");
+        let bag = bag_with(Vec::new());
+        let lasts = [
+            last_fam("grinder:nz", Some("pourover"), "22", 30),
+            last_fam("grinder:nz", None, "14", 20),
+        ];
+        assert_eq!(
+            pick_grind(&bag, Some(&nz), None, &lasts).as_deref(),
+            Some("14")
+        );
+        assert_eq!(
+            pick_grind(&bag, Some(&nz), Some("pourover"), &lasts).as_deref(),
+            Some("22")
+        );
+        assert_eq!(pick_grind(&bag, Some(&nz), Some("aeropress"), &lasts), None);
+        let rows = grinder_pick_rows(
+            std::slice::from_ref(&nz),
+            Some(&bag),
+            Some("pourover"),
+            &lasts,
+        );
+        assert_eq!(rows[0].last_shot.as_deref(), Some("22"));
+        assert_eq!(new_bag_grind_row(&nz, None, &lasts).grind, "14");
+        let v60 = new_bag_grind_row(&nz, Some("pourover"), &lasts);
+        assert_eq!(
+            (v60.grind.as_str(), v60.family.as_deref()),
+            ("22", Some("pourover"))
+        );
+    }
+
+    #[test]
+    fn saving_a_v60_grind_leaves_the_espresso_grind_alone() {
+        let nz = g("grinder:nz", "Niche Zero");
+        let bag = bag_with(vec![BagGrind {
+            starred: true,
+            ..fam("grinder:nz", None, "14")
+        }]);
+        let v60 = save_bag_grind(&bag, Some(&nz), Some("pourover"), "22", NOW);
+        assert!(v60.changed);
+        let rows = v60.bean.grinds.clone().unwrap();
+        assert_eq!(
+            rows,
+            [
+                BagGrind {
+                    starred: true,
+                    ..fam("grinder:nz", None, "14")
+                },
+                BagGrind {
+                    grinder_name: "Niche Zero".into(),
+                    ..fam("grinder:nz", Some("pourover"), "22")
+                },
+            ]
+        );
+        // Saving the espresso grind again touches only its row.
+        let esp = save_bag_grind(&v60.bean, Some(&nz), None, "15", NOW);
+        let rows = esp.bean.grinds.unwrap();
+        assert_eq!(rows[0].grind, "15");
+        assert_eq!(rows[1].grind, "22");
+        // An espresso row is stored as it always was: no `family` key.
+        let json = serde_json::to_value(&rows[0]).unwrap();
+        assert!(json.get("family").is_none(), "{json}");
+        assert_eq!(
+            serde_json::to_value(&rows[1]).unwrap()["family"],
+            "pourover"
+        );
+    }
+
+    #[test]
+    fn auto_save_saves_to_the_shots_family() {
+        let bag = bag_with(vec![fam("grinder:nz", None, "14")]);
+        let input = AutoSaveInput {
+            enabled: true,
+            recorded_here: true,
+            shot_bean_id: Some(bag.id.clone()),
+            shot_grinder_id: Some("grinder:nz".into()),
+            shot_grinder_name: Some("Niche Zero".into()),
+            shot_grind: Some("22".into()),
+            bag: Some(bag.clone()),
+            shot_brew_method: Some("Pourover".into()),
+        };
+        let rows = auto_save_shot_grind(&input, NOW)
+            .unwrap()
+            .bean
+            .grinds
+            .unwrap();
+        assert_eq!(rows[0].grind, "14", "the espresso grind stands");
+        assert_eq!(
+            (rows[1].grind.as_str(), rows[1].family.as_deref()),
+            ("22", Some("pourover"))
+        );
+        // A DE1 shot (no brew method) saves to the espresso row.
+        let de1 = AutoSaveInput {
+            shot_brew_method: None,
+            ..input
+        };
+        let rows = auto_save_shot_grind(&de1, NOW)
+            .unwrap()
+            .bean
+            .grinds
+            .unwrap();
+        assert_eq!((rows.len(), rows[0].grind.as_str()), (1, "22"));
+    }
+
+    #[test]
+    fn the_bag_editor_merge_keeps_each_familys_row() {
+        let v60 = fam("grinder:nz", Some("pourover"), "22");
+        let base = vec![fam("grinder:nz", None, "14")];
+        let current = vec![fam("grinder:nz", None, "14"), v60.clone()];
+        // Editing the espresso row keeps the V60's row (added meanwhile).
+        let edited = vec![fam("grinder:nz", None, "15")];
+        let out = merge_bag_grinds(Some(&base), Some(&edited), Some(&current)).unwrap();
+        assert_eq!(out, [fam("grinder:nz", None, "15"), v60.clone()]);
+        // Removing the espresso row keeps the V60's row.
+        let out = merge_bag_grinds(Some(&base), Some(&[]), Some(&current)).unwrap();
+        assert_eq!(out, std::slice::from_ref(&v60));
+        // Starring the espresso row stars that row only.
+        let starred = vec![BagGrind {
+            starred: true,
+            ..fam("grinder:nz", None, "14")
+        }];
+        let out = merge_bag_grinds(Some(&base), Some(&starred), Some(&current)).unwrap();
+        assert_eq!(
+            out.iter().map(|r| r.starred).collect::<Vec<_>>(),
+            [true, false]
+        );
+        // With the V60's row first, an edit and a star still land on the
+        // espresso row, not the first row for the grinder.
+        let base = vec![v60.clone(), fam("grinder:nz", None, "14")];
+        let edited = vec![v60.clone(), fam("grinder:nz", None, "15")];
+        let out = merge_bag_grinds(Some(&base), Some(&edited), Some(&base)).unwrap();
+        assert_eq!(out, [v60.clone(), fam("grinder:nz", None, "15")]);
+        let starred = vec![
+            v60.clone(),
+            BagGrind {
+                starred: true,
+                ..fam("grinder:nz", None, "14")
+            },
+        ];
+        let out = merge_bag_grinds(Some(&base), Some(&starred), Some(&base)).unwrap();
+        assert_eq!(
+            out.iter().map(|r| r.starred).collect::<Vec<_>>(),
+            [false, true]
+        );
+    }
+
+    #[test]
+    fn the_legacy_grind_migrates_to_the_espresso_row_beside_a_v60_row() {
+        let mut bag = old_bag("b1", "Niche Zero", "14");
+        bag.grinds = Some(vec![fam("grinder:nz", Some("pourover"), "22")]);
+        bag.legacy_grind_pending = Some(true);
+        let (out, _) = migrate_bag_grinds(&bag, &[g("grinder:nz", "Niche Zero")], "", NOW);
+        let rows = out.grinds.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].is_for("grinder:nz", None));
+        assert_eq!(rows[1].grind, "14");
+    }
+
+    #[test]
+    fn the_history_rows_group_per_grinder_and_family() {
+        let r = |id: &str, at: i64, method: Option<&str>, grind: &str| LastGrindRow {
+            completed_at: at,
+            id: id.into(),
+            grinder_id: Some("grinder:nz".into()),
+            grinder_model: Some("Niche Zero".into()),
+            grind: Some(grind.into()),
+            brew_method: method.map(str::to_owned),
+        };
+        let got = last_grinds_from_rows(&[
+            r("a", 10, None, "14"),
+            r("b", 20, Some("Pour Over"), "22"),
+            r("c", 30, Some("espresso"), "13"),
+            r("d", 5, Some("pour_over"), "25"),
+        ]);
+        let got: Vec<_> = got
+            .iter()
+            .map(|l| (l.family.as_deref(), l.grind.as_str()))
+            .collect();
+        assert_eq!(got, [(None, "13"), (Some("pour_over"), "22")]);
+    }
+
+    #[test]
+    fn a_bag_pick_and_a_grinder_switch_read_the_family() {
+        let nz = g("grinder:nz", "Niche Zero");
+        let bag = bag_with(vec![
+            fam("grinder:nz", None, "14"),
+            fam("grinder:nz", Some("pourover"), "22"),
+        ]);
+        let pick = |family: Option<&str>| {
+            resolve_bag_selection(&BagSelectInput {
+                bag: Some(bag.clone()),
+                active_grinder_id: Some(nz.id.clone()),
+                grinders: vec![nz.clone()],
+                family: family.map(str::to_owned),
+                ..BagSelectInput::default()
+            })
+            .change
+            .grind
+            .and_then(|g| g.value)
+        };
+        assert_eq!(pick(None).as_deref(), Some("14"));
+        assert_eq!(pick(Some("pourover")).as_deref(), Some("22"));
+        let switch = resolve_grinder_switch(&GrinderSwitchInput {
+            bag: Some(bag.clone()),
+            grinder_id: Some(nz.id.clone()),
+            grinders: vec![nz.clone()],
+            family: Some("pourover".into()),
+            ..GrinderSwitchInput::default()
+        });
+        assert_eq!(switch.as_deref(), Some("22"));
     }
 }

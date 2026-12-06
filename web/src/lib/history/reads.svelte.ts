@@ -168,8 +168,9 @@ export function bagRows(beanId: string): Query<ShotRow[]> {
 }
 
 /**
- * The newest grind per grinder on a bag (#488), newest first: by grinder id,
- * and by name for rows from before grinder ids. Brew's pick order reads it
+ * The newest grind per (grinder, grind family) on a bag (#488,
+ * recipes-unified §3.5), newest first: by grinder id, and by name for rows
+ * from before grinder ids. Brew's pick order reads it
  * when no grind is saved for the active grinder.
  */
 export function lastGrinds(beanId: string): Query<LastGrind[]> {
@@ -178,7 +179,7 @@ export function lastGrinds(beanId: string): Query<LastGrind[]> {
 		p3: (rows) => lastGrindsFromRows(rows.live.filter((s) => s.bean?.beanId === beanId)),
 		index: (read) => read<LastGrind[]>('lastGrindsForBag', beanId),
 		differ: (a, b) => {
-			const of = (l: readonly LastGrind[]) => l.map((g) => `${g.grinderId ?? ''}|${g.grinder.trim().toLowerCase()}|${g.grind}`);
+			const of = (l: readonly LastGrind[]) => l.map((g) => `${g.grinderId ?? ''}|${g.grinder.trim().toLowerCase()}|${g.grind}|${g.family ?? ''}`);
 			const x = of(a).join(';');
 			const y = of(b).join(';');
 			return x === y ? null : `${x} vs ${y}`;

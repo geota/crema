@@ -248,10 +248,11 @@ pub fn merge_library_import(
 }
 
 /// A bag's incoming rows with grinder ids repointed through `remap`, one
-/// row per id (PLAN follow-up 16): when a repointed row lands on an id the
-/// bag already has a row for, the row that had that id is kept (it was saved
-/// for this library's grinder) and is starred if either was. Otherwise the
-/// first row per id wins. At most one star comes out.
+/// row per (id, grind family) (PLAN follow-up 16, recipes-unified §3.5):
+/// when a repointed row lands on an (id, family) the bag already has a row
+/// for, the row that had that id is kept (it was saved for this library's
+/// grinder) and is starred if either was. Otherwise the first row per (id,
+/// family) wins. At most one star comes out.
 fn remap_grinds(rows: &[BagGrind], remap: &HashMap<String, String>) -> Vec<BagGrind> {
     let mut out: Vec<BagGrind> = Vec::new();
     let mut from_remap: Vec<bool> = Vec::new();
@@ -261,7 +262,7 @@ fn remap_grinds(rows: &[BagGrind], remap: &HashMap<String, String>) -> Vec<BagGr
         if let Some(to) = to {
             row.grinder_id.clone_from(to);
         }
-        match out.iter().position(|r| r.grinder_id == row.grinder_id) {
+        match out.iter().position(|r| r.same_slot(&row)) {
             Some(i) => {
                 let starred = out[i].starred || row.starred;
                 if from_remap[i] && to.is_none() {
@@ -292,7 +293,7 @@ fn one_star(rows: &mut [BagGrind]) {
 }
 
 /// A newer incoming bag's saved grinds merged onto the library's (PLAN
-/// follow-up 17): by grinder id, incoming rows win, rows only the library
+/// follow-up 17): by (grinder id, grind family), incoming rows win, rows only the library
 /// has are kept (after the incoming ones). The incoming star wins when it
 /// has one; else the library's stays, on a row the incoming bag doesn't
 /// have (an incoming row that names the library's starred grinder without a
@@ -301,7 +302,7 @@ fn merge_imported_grinds(incoming: &[BagGrind], here: &[BagGrind]) -> Vec<BagGri
     let incoming_star = incoming.iter().any(|r| r.starred);
     let mut out = incoming.to_vec();
     for row in here {
-        if out.iter().any(|r| r.grinder_id == row.grinder_id) {
+        if out.iter().any(|r| r.same_slot(row)) {
             continue;
         }
         out.push(BagGrind {
@@ -482,6 +483,7 @@ mod tests {
             grinder_name: "Niche Zero".into(),
             grind: grind.into(),
             starred: true,
+            family: None,
         }])
     }
 
@@ -508,7 +510,41 @@ mod tests {
             grinder_name: id.trim_start_matches("grinder:").into(),
             grind: grind.into(),
             starred,
+            family: None,
         }
+    }
+
+    /// recipes-unified §3.5: a V60 row and an espresso row on one grinder are
+    /// two rows through an import's remap and merge; neither is dropped.
+    #[test]
+    fn an_import_keeps_each_familys_row_on_a_grinder() {
+        let v60 = |id: &str, grind: &str| BagGrind {
+            family: Some("pourover".into()),
+            ..row(id, grind, false)
+        };
+        let remap = HashMap::from([("grinder:theirs".to_owned(), "grinder:nz".to_owned())]);
+        let out = remap_grinds(
+            &[
+                row("grinder:theirs", "14", true),
+                v60("grinder:theirs", "22"),
+            ],
+            &remap,
+        );
+        assert_eq!(
+            out,
+            [row("grinder:nz", "14", true), v60("grinder:nz", "22")].map(|mut r| {
+                r.grinder_name = "theirs".into();
+                r
+            })
+        );
+        let merged = merge_imported_grinds(
+            &[row("grinder:nz", "15", false)],
+            &[row("grinder:nz", "14", true), v60("grinder:nz", "22")],
+        );
+        assert_eq!(
+            merged,
+            [row("grinder:nz", "15", false), v60("grinder:nz", "22")]
+        );
     }
 
     #[test]

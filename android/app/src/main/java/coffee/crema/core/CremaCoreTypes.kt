@@ -346,7 +346,11 @@ data class BagGrind (
 	/// The grind, as typed or recorded; never clamped or rewritten.
 	val grind: String,
 	/// "This bag's grinder": at most one row per bag.
-	val starred: Boolean
+	val starred: Boolean,
+	/// The grind family ([`grind_family`]): `None` is espresso, which every
+	/// row from before families is. Not written when `None`, so an espresso
+	/// row is stored as it always was.
+	val family: String? = null
 )
 
 /// One bag of coffee — a row in the bean library. This is
@@ -519,7 +523,10 @@ data class AutoSaveInput (
 	/// `grindSetting` as text).
 	val shotGrind: String? = null,
 	/// The shot's bag, as stored now.
-	val bag: Bean? = null
+	val bag: Bean? = null,
+	/// The shot's brew method (`brewMethod`): `None` for a DE1 shot. Its
+	/// [`grind_family`] is the row the grind saves to.
+	val shotBrewMethod: String? = null
 )
 
 /// How many shots a backup holds, and how many of those have curves.
@@ -697,7 +704,10 @@ data class LastGrind (
 	/// The grind it recorded, as stored.
 	val grind: String,
 	/// When that shot completed, Unix epoch ms.
-	val completedAt: Long
+	val completedAt: Long,
+	/// The shot's grind family ([`grind_family`]); `None` is espresso. Not
+	/// written when `None`.
+	val family: String? = null
 )
 
 /// What [`resolve_bag_selection`] reads.
@@ -739,7 +749,10 @@ data class BagSelectInput (
 	/// that grinder active, the pick rule doesn't change Brew's grind (the
 	/// collar sets it): the bag's grind becomes a target in the message,
 	/// and stays out of the change and its Undo (§5.3).
-	val followedGrinderId: String? = null
+	val followedGrinderId: String? = null,
+	/// The grind family the pick is for ([`grind_family`]): `None` (or
+	/// `espresso`) on Brew, the hand method when a hand brew is armed.
+	val family: String? = null
 )
 
 /// Set a pointer or value to `value` (`None` clears it).
@@ -1181,7 +1194,10 @@ data class BrewGrindInput (
 	/// grinder (the default scale, the "no grinder" slot).
 	val grinder: Grinder? = null,
 	/// Brew's grind (the per-device session value); `None` = not set.
-	val brewGrind: String? = null
+	val brewGrind: String? = null,
+	/// The grind family the saved grind is read from
+	/// ([`crate::bag_grind::grind_family`]); `None` is espresso, Brew's.
+	val family: String? = null
 )
 
 /// The unsaved-grind marker.
@@ -6735,7 +6751,9 @@ data class GrinderSwitchInput (
 	/// The grinder record Brew's grind follows (see
 	/// [`BagSelectInput::followed_grinder_id`]): switching to it leaves
 	/// Brew's grind to the collar.
-	val followedGrinderId: String? = null
+	val followedGrinderId: String? = null,
+	/// The grind family ([`BagSelectInput::family`]); `None` is espresso.
+	val family: String? = null
 )
 
 /// The GATT UUIDs a shell needs for a connected grinder.
@@ -7013,7 +7031,10 @@ data class LastGrindRow (
 	/// The grinder name the shot was stamped with (`grinderModel`).
 	val grinderModel: String? = null,
 	/// The grind it recorded, as stored; a number reads as its text.
-	val grind: String? = null
+	val grind: String? = null,
+	/// The row's brew method (`brewMethod`, or the history's `family`
+	/// column): `None` for a DE1 shot. Grouped by its [`grind_family`].
+	val brewMethod: String? = null
 )
 
 /// One entry of a vessel's ledger.
@@ -7938,7 +7959,10 @@ data class QuickSaveGrindUndo (
 	/// (#488 follow-up 44). `None` (absent on an older Undo record) =
 	/// `false`; optional so the generated shell types decode JSON without
 	/// it (closing check, PLAN 63).
-	val grindsWereNone: Boolean? = null
+	val grindsWereNone: Boolean? = null,
+	/// The row's grind family ([`crate::grind_family`]); `None` (absent on
+	/// an older Undo record) is espresso, Brew's.
+	val family: String? = null
 )
 
 /// The kind of profile Save would write to.

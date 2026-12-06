@@ -629,9 +629,10 @@ impl Store {
         })
     }
 
-    /// The newest grind per grinder on a bag (#488): for each grinder the
-    /// bag's listed rows name, the grind of its newest row that recorded one,
-    /// newest first. A row stamped with a grinder id counts for that id; a
+    /// The newest grind per (grinder, family) on a bag (#488, recipes-unified
+    /// §3.5): for each grinder the bag's listed rows name, in each family,
+    /// the grind of its newest row that recorded one, newest first. The
+    /// family is the row's `family` column (`None` is espresso). A row stamped with a grinder id counts for that id; a
     /// row from before grinder ids counts for its grinder name (matched
     /// ignoring case and surrounding spaces, [`de1_domain::same_grinder`]),
     /// for the core to match by name ([`de1_domain::newest_shot_grind`]). A
@@ -649,6 +650,7 @@ impl Store {
                     grind_text(r.get_ref(1)?),
                     r.get::<_, i64>(2)?,
                     r.get::<_, Option<String>>(3).ok().flatten(),
+                    r.get::<_, Option<String>>(4).ok().flatten(),
                 ))
             })
         })?;
@@ -658,12 +660,13 @@ impl Store {
         let rows: Vec<de1_domain::LastGrindRow> = found
             .into_iter()
             .map(
-                |(grinder, grind, completed_at, grinder_id)| de1_domain::LastGrindRow {
+                |(grinder, grind, completed_at, grinder_id, family)| de1_domain::LastGrindRow {
                     completed_at,
                     id: String::new(),
                     grinder_id,
                     grinder_model: grinder,
                     grind,
+                    brew_method: family,
                 },
             )
             .collect();

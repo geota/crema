@@ -109,16 +109,21 @@ describe('core-backed brew-log rules', () => {
 	it('brewLogSeeds opens on the last-used method and keeps the preset table in core', () => {
 		localStorage.setItem('crema.brewlog.lastMethod.v1', 'aeropress');
 		// The bag's saved grind for the active grinder (none here: the "no
-		// grinder" slot), never its legacy grinderSetting (REVIEW-FINAL S4).
+		// grinder" slot) and this method's family, never its legacy
+		// grinderSetting (REVIEW-FINAL S4) and never the espresso row (#833).
+		const espresso = { grinderId: '', grinderName: '', grind: '9.5', starred: false };
 		const bag = {
 			...coerceBean({ id: 'b1', name: 'House', grinderSetting: '9' })!,
-			grinds: [{ grinderId: '', grinderName: '', grind: '20', starred: false }]
+			grinds: [espresso, { grinderId: '', grinderName: '', grind: '20', starred: false, family: 'aeropress' }]
 		};
 		const s = brewLogSeeds({ method: null, beanId: 'b1', bag, grinder: null, prefill: undefined, rows: [] });
 		expect(s.method).toBe('aeropress');
 		expect(s.dose).toBe(14);
 		expect(s.water).toBe(220);
 		expect(s.grind).toBe(20);
+		const espressoOnly = { ...bag, grinds: [espresso] };
+		const t = brewLogSeeds({ method: null, beanId: 'b1', bag: espressoOnly, grinder: null, prefill: undefined, rows: [] });
+		expect(t.grind).toBeNull();
 		expect(brewMethodPresets().map((p) => p.id)).not.toContain('other');
 		expect(brewMethodPresets()[0]).toMatchObject({ id: 'espresso', label: 'Espresso', seedYieldG: 36 });
 	});
