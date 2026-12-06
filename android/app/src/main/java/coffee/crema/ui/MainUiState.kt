@@ -35,8 +35,6 @@ private val DefaultPrefs = AppPrefs()
  *  does not re-emit this state to every screen. */
 data class MainUiState(
     val bleState: De1BleManager.State = De1BleManager.State.IDLE,
-    /** Coarse state of the scale connection. */
-    val scaleState: ScaleBleManager.State = ScaleBleManager.State.IDLE,
     /** Whether the phone's Bluetooth adapter is on. Drives the Devices sheet's
      *  "Bluetooth is off" banner + greyed Pair buttons; a transition to ON
      *  re-triggers auto-connect for remembered devices. */
@@ -154,11 +152,6 @@ data class MainUiState(
     /** Scale models whose first unmapped press already offered "Set up"
      *  (persisted, per device). */
     val scaleButtonsNudged: List<String> = emptyList(),
-    /** The scale-button pill on screen (drops from the top), or null. */
-    val scaleButtonPill: ScaleButtonPill? = null,
-    /** The last scale-button press, for press-to-find and the rail dot's
-     *  pulse; null until one. */
-    val scaleButtonPress: ScaleButtonPress? = null,
     /** A route the app asked the nav host to open (the pill's "Set up" →
      *  `scale`); the host navigates and clears it. */
     val navRequest: String? = null,
@@ -170,15 +163,11 @@ data class MainUiState(
     /** The DE1 is reconnecting (a remembered device between / during
      *  re-attempts) — the device rows show "Reconnecting…" and "Retry now". */
     val de1Reconnecting: Boolean = false,
-    /** The scale twin of [de1Reconnecting]. */
-    val scaleReconnecting: Boolean = false,
     // ── Companion-device presence (Android CDM) ──────────────────────────────
     /** The platform supports companion-device association (else the option is hidden). */
     val companionSupported: Boolean = false,
     /** The remembered DE1 has a companion association ("Reconnect when nearby" is on). */
     val de1Companion: Boolean = false,
-    /** The remembered scale has a companion association. */
-    val scaleCompanion: Boolean = false,
     /** Show the one-time "Reconnect automatically when it's nearby?" offer for this device. */
     /** The activity should launch the system association dialog for this device. */
     val companionRequest: coffee.crema.ble.companion.CompanionDevice? = null,
@@ -726,13 +715,6 @@ data class MainUiState(
      *  offers Allow while it is missing ([LocalNetworkGate]). */
     val localNetwork: LocalNetworkAccess = LocalNetworkAccess.GRANTED,
     /**
-     * What the connected scale can do beyond reporting a bare weight, or null
-     * before a scale is connected / identified. The UI gates configuration
-     * controls on this descriptor — Crema is capability-driven, never
-     * device-driven, so the UI never branches on the concrete scale model.
-     */
-    val scaleCapabilities: ScaleCapabilities? = null,
-    /**
      * The scale beeper-volume step (0..5) the UI currently shows.
      *
      * Two-way: it follows the scale's live value, decoded from every Bookoo
@@ -750,42 +732,12 @@ data class MainUiState(
      * optimistically on user change. Starts at [DEFAULT_SCALE_STANDBY_MINUTES].
      */
     val scaleStandbyMinutes: Int = DEFAULT_SCALE_STANDBY_MINUTES,
-    /**
-     * The scale's battery charge percentage, or null before the first reading
-     * (or for a scale that does not report it). Read-only — only the Bookoo
-     * reports a battery level, decoded from its weight notification.
-     */
-    val scaleBatteryPercent: Int? = null,
-    /**
-     * The connected scale's BLE advertised name (e.g. `"BOOKOO_SC 502158"`),
-     * or null when no scale is connected. Captured on connect from the name
-     * the scanner resolved off the peripheral's advertisement; cleared on
-     * [MainViewModel.disconnectScale]. Read-only — it is the device's BLE
-     * identity, not a configurable setting.
-     */
-    val scaleName: String? = null,
     /** The dose scale beside the grinder (#665). One field: this class is at
      *  the JVM's constructor-size limit. */
+    /** The cup scale's link and identity (#880: grouped, read through the
+     *  same-named getters below or [cupScale]). */
+    val cupScale: CupScaleUi = CupScaleUi(),
     val doseScale: DoseScaleUi = DoseScaleUi(),
-    /** The connected scale's model as the core names it (`Scale::label()`,
-     *  "Skale II", "Decent Scale"): the scale-button map's key. Null when no
-     *  scale is connected. */
-    val scaleModel: String? = null,
-    /**
-     * The connected scale's firmware version, pre-formatted `"M.m.p"` (e.g.
-     * `"1.4.1"`), or null until the scale's `03 0c` serial response arrives
-     * (or for a scale that does not report it). Read-only — decoded from
-     * `Event.ScaleConfig.firmware_version`, the `u16` the Bookoo answers its
-     * connect-time `0x0a` query with, encoded `major × 100 + minor × 10 +
-     * patch`.
-     */
-    val scaleFirmware: String? = null,
-    /**
-     * The connected scale's serial number, or null until the scale's `03 0c`
-     * serial response arrives (or for a scale that does not report one).
-     * Read-only — taken straight from `Event.ScaleConfig.serial`.
-     */
-    val scaleSerial: String? = null,
     /**
      * Whether the scale's flow smoothing toggle is shown as on.
      *
@@ -838,7 +790,20 @@ data class MainUiState(
      * a mode, after which the response confirms it.
      */
     val scaleActiveMode: Int? = null,
-)
+) {
+    // ── The cup scale's fields, read as before (#880) ──
+    val scaleState get() = cupScale.state
+    val scaleButtonPill get() = cupScale.buttonPill
+    val scaleButtonPress get() = cupScale.buttonPress
+    val scaleReconnecting get() = cupScale.reconnecting
+    val scaleCompanion get() = cupScale.companion
+    val scaleCapabilities get() = cupScale.capabilities
+    val scaleBatteryPercent get() = cupScale.batteryPercent
+    val scaleName get() = cupScale.name
+    val scaleModel get() = cupScale.model
+    val scaleFirmware get() = cupScale.firmware
+    val scaleSerial get() = cupScale.serial
+}
 
 /** The restore report: what a restore will do, before it does it (restore-safety PR7a). */
 /** The webhook settings (#661, shared): see [coffee.crema.settings.AppPrefs.webhookEnabled]. */
@@ -891,6 +856,61 @@ data class RestoreReportUi(
     val offerBackUpFirst: Boolean,
     /** Its "Back up first" is running: Replace stays disarmed until it's done. */
     val backingUp: Boolean = false,
+)
+
+/** The cup scale's link and identity, one group of [MainUiState] (#880). */
+data class CupScaleUi(
+    /** Coarse state of the scale connection. */
+    val state: ScaleBleManager.State = ScaleBleManager.State.IDLE,
+    /** The scale-button pill on screen (drops from the top), or null. */
+    val buttonPill: ScaleButtonPill? = null,
+    /** The last scale-button press, for press-to-find and the rail dot's
+     *  pulse; null until one. */
+    val buttonPress: ScaleButtonPress? = null,
+    /** The scale twin of [MainUiState.de1Reconnecting]. */
+    val reconnecting: Boolean = false,
+    /** The remembered scale has a companion association. */
+    val companion: Boolean = false,
+    /**
+     * What the connected scale can do beyond reporting a bare weight, or null
+     * before a scale is connected / identified. The UI gates configuration
+     * controls on this descriptor — Crema is capability-driven, never
+     * device-driven, so the UI never branches on the concrete scale model.
+     */
+    val capabilities: ScaleCapabilities? = null,
+    /**
+     * The scale's battery charge percentage, or null before the first reading
+     * (or for a scale that does not report it). Read-only — only the Bookoo
+     * reports a battery level, decoded from its weight notification.
+     */
+    val batteryPercent: Int? = null,
+    /**
+     * The connected scale's BLE advertised name (e.g. `"BOOKOO_SC 502158"`),
+     * or null when no scale is connected. Captured on connect from the name
+     * the scanner resolved off the peripheral's advertisement; cleared on
+     * [MainViewModel.disconnectScale]. Read-only — it is the device's BLE
+     * identity, not a configurable setting.
+     */
+    val name: String? = null,
+    /** The connected scale's model as the core names it (`Scale::label()`,
+     *  "Skale II", "Decent Scale"): the scale-button map's key. Null when no
+     *  scale is connected. */
+    val model: String? = null,
+    /**
+     * The connected scale's firmware version, pre-formatted `"M.m.p"` (e.g.
+     * `"1.4.1"`), or null until the scale's `03 0c` serial response arrives
+     * (or for a scale that does not report it). Read-only — decoded from
+     * `Event.ScaleConfig.firmware_version`, the `u16` the Bookoo answers its
+     * connect-time `0x0a` query with, encoded `major × 100 + minor × 10 +
+     * patch`.
+     */
+    val firmware: String? = null,
+    /**
+     * The connected scale's serial number, or null until the scale's `03 0c`
+     * serial response arrives (or for a scale that does not report one).
+     * Read-only — taken straight from `Event.ScaleConfig.serial`.
+     */
+    val serial: String? = null,
 )
 
 /** The dose scale's slice of [MainUiState] (#665): its link, the remembered
