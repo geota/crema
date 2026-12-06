@@ -210,7 +210,7 @@ const fn row(
     }
 }
 
-use Exposure::{Absent, Placeholder, PlatformForced, Real};
+use Exposure::{Placeholder, PlatformForced, Real};
 use MirrorSource::{NoneAvailable, NotMirrored, ScaleEcho, Snapshot};
 use OnRemote::{Local, ReadOnly, Relayed};
 use SettingGroup::{Machine, Personal, Session};
@@ -1490,43 +1490,42 @@ pub const SETTINGS: &[SettingSpec] = &[
     )
     .android(Placeholder)
     .web(Placeholder),
-    // Webhooks move into the shared settings with #661 (X19).
+    // Webhooks (#661, X19): shared and backed up; only the device holding the
+    // DE1 sends, so a remote shows the hub's choice as "Set on <hub>". A
+    // restore holds them for the user's OK (`webhook::webhook_restore_hold`).
     row(
         "WEBHOOK_ENABLED",
-        Personal,
-        Local,
+        Session,
+        ReadOnly,
         AppPrefs,
-        NotMirrored,
+        NoneAvailable,
         None,
         &[],
     )
-    .android(Absent)
-    .web(Real)
-    .web_key("webhookEnabled"),
+    .common("webhookEnabled")
+    .web(Real),
     row(
         "WEBHOOK_URL",
-        Personal,
-        Local,
+        Session,
+        ReadOnly,
         AppPrefs,
-        NotMirrored,
+        NoneAvailable,
         None,
         &[],
     )
-    .android(Absent)
-    .web(Real)
-    .web_key("webhookUrl"),
+    .common("webhookUrl")
+    .web(Real),
     row(
         "WEBHOOK_EVENTS",
-        Personal,
-        Local,
+        Session,
+        ReadOnly,
         AppPrefs,
-        NotMirrored,
+        NoneAvailable,
         None,
         &[],
     )
-    .android(Absent)
-    .web(Real)
-    .web_key("webhookEvents"),
+    .common("webhookEvents")
+    .web(Real),
 ];
 
 /// [`SETTINGS`] as JSON, for the shells' registry tests.

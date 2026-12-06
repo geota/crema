@@ -1211,6 +1211,16 @@ pub fn edit_shot_dose_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::edit_shot_dose_json(&input_json).map_err(crema_err)
 }
 
+/// Brew's weight tile replayed over JSON (#666, the conformance suite): see
+/// [`de1_domain::weight_chip_json`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn weight_chip_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::weight_chip_json(&input_json).map_err(crema_err)
+}
+
 /// The one-scale dose offer replayed over JSON (#665, the conformance
 /// suite): see [`de1_domain::cup_dose_offer_json`].
 ///
@@ -2312,6 +2322,34 @@ pub fn forget_device_text_json(input_json: String) -> Result<String, CremaError>
 #[uniffi::export]
 pub fn scale_required_notice_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::scale_required_notice_json(&input_json).map_err(crema_err)
+}
+
+/// The webhook URL rule (#661). See `de1_domain::webhook_url_verdict`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn webhook_url_verdict_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::webhook_url_verdict_json(&input_json).map_err(crema_err)
+}
+
+/// Where an event's webhook goes, or null (#661). See `de1_domain::webhook_target`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn webhook_target_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::webhook_target_json(&input_json).map_err(crema_err)
+}
+
+/// A backup's shared settings with its webhook values held for the user's OK
+/// (#661). See `de1_domain::webhook_restore_hold`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn webhook_restore_hold_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::webhook_restore_hold_json(&input_json).map_err(crema_err)
 }
 
 /// The shot captures past the "Captures kept" limit (#645), newest kept and
@@ -4907,6 +4945,31 @@ impl CremaBridge {
         serde_json::to_string(&self.core().dose_follow()).unwrap_or_default()
     }
 
+    /// Brew's one weight tile with two scales at `now_ms` (#666, display
+    /// only), a `WeightChipView` JSON (`{"shows": "Dose"}`). `recipe_run`: a
+    /// recipe run is active. `relayed_dose_status`: on a remote, the hub's
+    /// relayed `DoseFollowView.status` (`"Stale"`); `None` reads this core's
+    /// own follow. See `CremaCore::weight_chip`.
+    ///
+    /// # Errors
+    /// On an unknown status name.
+    pub fn weight_chip(
+        &self,
+        now_ms: u64,
+        recipe_run: bool,
+        relayed_dose_status: Option<String>,
+    ) -> Result<String, CremaError> {
+        let relayed = match relayed_dose_status {
+            Some(name) => Some(
+                de1_app::DoseFollowStatus::from_name(&name)
+                    .ok_or_else(|| crema_err(format!("unknown dose follow status '{name}'")))?,
+            ),
+            None => None,
+        };
+        serde_json::to_string(&self.core().weight_chip(now_ms, recipe_run, relayed))
+            .map_err(crema_err)
+    }
+
     /// Swap the cup and dose roles: `false` while a shot runs; otherwise
     /// both slots disconnect for the shell to reconnect.
     pub fn swap_scale_roles(&self) -> bool {
@@ -7235,3 +7298,14 @@ mod history_oracle;
 // The SQLite history store (#310 C3; see history.rs). Declared after the
 // oracle for the same reason.
 mod history;
+
+/// Whether a live guided brew holds the screen awake on a step (#636): a
+/// `StepHoldsScreenInput` JSON (`{"durationS": 900}`) in, a JSON boolean
+/// out. See [`de1_domain::step_holds_screen`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::step_holds_screen_json(&input_json).map_err(crema_err)
+}

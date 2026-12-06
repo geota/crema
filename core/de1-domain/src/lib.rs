@@ -169,6 +169,8 @@ pub mod volume;
 pub mod wake_schedule;
 pub mod warmup;
 pub mod water;
+pub mod webhook;
+pub mod weight_chip;
 pub mod weight_gate;
 pub mod yield_target;
 
@@ -306,7 +308,8 @@ pub use brew_selection::{
 };
 pub use brew_session::{
     APPROACH_LEAD, BREW_SAMPLE_MIN_INTERVAL, BrewCue, BrewSessionEvent, BrewSessionMonitor,
-    BrewSessionPhase, BrewSessionSummary, MAX_BREW_SAMPLES, START_ON_POUR_THRESHOLD_G,
+    BrewSessionPhase, BrewSessionSummary, LONG_STEP_S, MAX_BREW_SAMPLES, START_ON_POUR_THRESHOLD_G,
+    StepHoldsScreenInput, step_holds_screen, step_holds_screen_json,
 };
 pub use builtin::{BUILTIN_PROFILE_COUNT, builtin_profiles};
 pub use calibration_copy::{
@@ -617,6 +620,15 @@ pub use warmup::{
     time_to_ready_copy_json,
 };
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
+pub use webhook::{
+    HeldWebhook, WebhookEvents, WebhookTargetInput, WebhookUrlVerdict, webhook_restore_hold,
+    webhook_restore_hold_json, webhook_target, webhook_target_json, webhook_url_verdict,
+    webhook_url_verdict_json,
+};
+pub use weight_chip::{
+    DosePresence, WEIGHT_CHIP_AFTER_SHOT_MS, WeightChip, WeightChipContext, WeightChipShows,
+    WeightChipView, weight_chip_json,
+};
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,

@@ -132,6 +132,7 @@ internal class SettingsController(
             scaleButtons = p.scaleButtons,
             showButtonFeedback = p.showButtonFeedback,
             smoothPressure = p.smoothPressure,
+            webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
             scaleButtonsNudged = p.scaleButtonsNudged,
         ) }
     }
@@ -175,6 +176,7 @@ internal class SettingsController(
             scaleButtons = p.scaleButtons,
             showButtonFeedback = p.showButtonFeedback,
             smoothPressure = p.smoothPressure,
+            webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
             grinderModel = p.grinderModel,
             baristaName = p.baristaName,
             showDebugPanel = p.showDebugPanel,
@@ -286,6 +288,9 @@ internal class SettingsController(
         scaleButtons = uiState().scaleButtons,
         showButtonFeedback = uiState().showButtonFeedback,
         smoothPressure = uiState().smoothPressure,
+        webhookEnabled = uiState().webhooks.enabled,
+        webhookUrl = uiState().webhooks.url,
+        webhookEvents = uiState().webhooks.events,
         scaleButtonsNudged = uiState().scaleButtonsNudged,
         de1CompanionId = companionIdFor(connectionState().rememberedDe1Address),
         scaleCompanionId = companionIdFor(connectionState().rememberedScaleAddress),
@@ -415,6 +420,12 @@ internal class SettingsController(
     /** "Show what a press did" (the scale-button pill). Shared, backed up. */
     fun setShowButtonFeedback(on: Boolean) {
         updateUi { it.copy(showButtonFeedback = on) }
+        persistPrefs()
+    }
+
+    /** A restored backup's webhook settings, after the user's OK (#661): applied and saved. */
+    fun applyHeldWebhook(held: coffee.crema.core.HeldWebhook) {
+        updateUi { it.copy(webhooks = WebhookSettingsUi(held.enabled, held.url, held.events)) }
         persistPrefs()
     }
 

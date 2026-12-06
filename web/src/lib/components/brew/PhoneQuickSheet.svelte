@@ -17,6 +17,7 @@
 	import { CHANNEL_GROUPS } from './channel-groups';
 	import DoseGrindStepper from './DoseGrindStepper.svelte';
 	import type { GrindView } from '#lib/brew/grind-view.js';
+	import type { DoseAction, DoseStepperView } from '#lib/brew/dose-brew.js';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
 	import SteamStepper from './SteamStepper.svelte';
 	import WaterStepper from './WaterStepper.svelte';
@@ -37,6 +38,8 @@
 		saveIncludesGrind = false,
 		saveLabel = 'Save',
 		grindInfo = null,
+		doseInfo = null,
+		onDoseAction,
 		onSaveAsNew
 	}: {
 		params: BrewParamState;
@@ -57,6 +60,9 @@
 		saveLabel?: string;
 		/** The active grinder's scale and the unsaved-grind marker (#488). */
 		grindInfo?: GrindView | null;
+		/** The dose scale's extras on the Dose stepper (#666). */
+		doseInfo?: DoseStepperView | null;
+		onDoseAction?: (kind: DoseAction) => void;
 		/** "Save as new…": set when Save would update a custom profile in place. */
 		onSaveAsNew?: () => void;
 	} = $props();
@@ -115,7 +121,7 @@
 
 		{#if tab === 'dial'}
 			<div class="pqs-grid">
-				<div class="pqs-cell"><DoseGrindStepper {params} grind={grindInfo} /></div>
+				<div class="pqs-cell"><DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} /></div>
 				<div class="pqs-cell">
 					<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={onToggleYieldTarget} />
 				</div>

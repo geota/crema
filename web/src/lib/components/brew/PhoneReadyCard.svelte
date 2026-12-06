@@ -19,6 +19,7 @@
 		dose,
 		yieldOut,
 		ratio,
+		doseFollow = null,
 		segments,
 		preinf,
 		temp,
@@ -41,6 +42,12 @@
 		dose: Measure;
 		yieldOut: Measure;
 		ratio: string;
+		/**
+		 * The dose scale's state on the dose (#666, the DoseStates board): the
+		 * live weight greyed while weighing, the badge, and the line. Null:
+		 * today's card.
+		 */
+		doseFollow?: { live: Measure | null; badge: string | null; line: string | null } | null;
 		segments: ProfileSegment[] | undefined;
 		/** The core's pre-infusion seconds for the plan curve. */
 		preinf: number | undefined;
@@ -78,11 +85,19 @@
 		<p class="pready-warmed">{ttr.warmed}</p>
 	{/if}
 	<div class="pready-target">
-		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
+		{#if doseFollow?.live}
+			<span class="pready-num is-live">{doseFollow.live.value}<em>{doseFollow.live.unit}</em></span>
+		{:else}
+			<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
+		{/if}
+		{#if doseFollow?.badge}<span class="pready-tag">{doseFollow.badge}</span>{/if}
 		<ArrowRightIcon aria-hidden="true" />
 		<span class="pready-num">{yieldOut.value}<em>{yieldOut.unit}</em></span>
 		<span class="pready-ratio">{ratio}</span>
 	</div>
+	{#if doseFollow?.line}
+		<p class="pready-dose" data-testid="ready-dose-line">{doseFollow.line}</p>
+	{/if}
 	<div class="pready-plan">
 		{#if segments && segments.length > 0}
 			<ProfilePreview {segments} {preinf} plan />
@@ -176,6 +191,25 @@
 		line-height: 1;
 		white-space: nowrap;
 		color: var(--fg-1);
+	}
+	.pready-num.is-live {
+		color: var(--fg-muted);
+	}
+	.pready-tag {
+		align-self: center;
+		padding: 1px 6px;
+		border-radius: 999px;
+		background: rgba(var(--copper-rgb), 0.16);
+		color: var(--fg-accent);
+		font-size: 10px;
+		font-weight: 700;
+		letter-spacing: var(--track-allcaps);
+		text-transform: uppercase;
+	}
+	.pready-dose {
+		margin: -4px 0 0;
+		font-size: 12px;
+		color: var(--fg-3);
 	}
 	.pready-num em {
 		margin-left: 1px;

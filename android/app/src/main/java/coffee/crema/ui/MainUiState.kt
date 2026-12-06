@@ -148,6 +148,9 @@ data class MainUiState(
     val showButtonFeedback: Boolean? = null,
     /** "Smooth pressure curve" (persisted, shared, X8); null = never set, read as on. */
     val smoothPressure: Boolean? = null,
+    /** The webhook settings (persisted, shared, #661). One field: this class
+     *  is at the JVM's limit on constructor arguments. */
+    val webhooks: WebhookSettingsUi = WebhookSettingsUi(),
     /** Scale models whose first unmapped press already offered "Set up"
      *  (persisted, per device). */
     val scaleButtonsNudged: List<String> = emptyList(),
@@ -838,6 +841,16 @@ data class MainUiState(
 )
 
 /** The restore report: what a restore will do, before it does it (restore-safety PR7a). */
+/** The webhook settings (#661, shared): see [coffee.crema.settings.AppPrefs.webhookEnabled]. */
+data class WebhookSettingsUi(
+    /** "Send webhooks"; only the device holding the DE1 sends. */
+    val enabled: Boolean = coffee.crema.settings.CommonDefaults.common.webhookEnabled!!,
+    /** The URL as typed; the send checks it again (the core's rule). */
+    val url: String = coffee.crema.settings.CommonDefaults.common.webhookUrl!!,
+    /** Which events send a webhook. */
+    val events: coffee.crema.core.WebhookEvents = coffee.crema.settings.CommonDefaults.common.webhookEvents!!,
+)
+
 data class RestoreReportUi(
     val title: String,
     val message: String,

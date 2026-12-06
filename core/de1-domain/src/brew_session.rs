@@ -464,6 +464,41 @@ impl BrewSessionMonitor {
     }
 }
 
+/// A step this long or longer (seconds) lets the screen sleep during a live
+/// guided brew (#636): a cold brew's 12 h steep needs no watching, the step
+/// waits for a tap, and holding the screen for hours drains the battery.
+pub const LONG_STEP_S: u64 = 15 * 60;
+
+/// Whether a live guided brew holds the screen awake on a step timed
+/// `duration_s` (`None`: untimed): yes, except on a step of [`LONG_STEP_S`]
+/// or longer. One rule for every shell (#636).
+#[must_use]
+pub const fn step_holds_screen(duration_s: Option<u64>) -> bool {
+    match duration_s {
+        Some(s) => s < LONG_STEP_S,
+        None => true,
+    }
+}
+
+/// [`step_holds_screen`]'s input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StepHoldsScreenInput {
+    /// The step's timed duration, seconds; `null` when untimed.
+    pub duration_s: Option<u64>,
+}
+
+/// JSON-bridged [`step_holds_screen`]: a [`StepHoldsScreenInput`] JSON in,
+/// a JSON boolean out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn step_holds_screen_json(input_json: &str) -> Result<String, String> {
+    let input: StepHoldsScreenInput =
+        serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&step_holds_screen(input.duration_s)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,5 +860,26 @@ mod tests {
         assert!(m.on_tick(ms(90_000)).is_empty());
         let ev = m.skip(ms(95_000));
         assert_eq!(ev, vec![BrewSessionEvent::StepChanged { step_index: 2 }]);
+    }
+
+    /// #636: a step of exactly 15 minutes lets the screen sleep, as one
+    /// rule for every shell (web's `>=`).
+    #[test]
+    fn a_long_step_lets_the_screen_sleep_from_15_minutes() {
+        assert!(step_holds_screen(None));
+        assert!(step_holds_screen(Some(45)));
+        assert!(step_holds_screen(Some(LONG_STEP_S - 1)));
+        assert!(!step_holds_screen(Some(LONG_STEP_S)));
+        assert!(!step_holds_screen(Some(12 * 3600)));
+        assert_eq!(
+            step_holds_screen_json(r#"{"durationS":900}"#).unwrap(),
+            "false"
+        );
+        assert_eq!(
+            step_holds_screen_json(r#"{"durationS":null}"#).unwrap(),
+            "true"
+        );
+        assert_eq!(step_holds_screen_json("{}").unwrap(), "true");
+        assert!(step_holds_screen_json(r#"{"duration":900}"#).is_err());
     }
 }

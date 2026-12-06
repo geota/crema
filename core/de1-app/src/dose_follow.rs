@@ -83,6 +83,26 @@ pub enum DoseFollowStatus {
     Stale,
 }
 
+impl DoseFollowStatus {
+    /// A status from its name (`"Stale"`), as a remote reads it from the
+    /// hub's relayed `DoseFollowView`; `None` for an unknown name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
+    }
+
+    /// Whether there is a dose scale, for Brew's weight tile: `Off` is none
+    /// (or none connected yet this launch), `Stale` one that dropped.
+    #[must_use]
+    pub fn presence(self) -> de1_domain::DosePresence {
+        match self {
+            DoseFollowStatus::Off => de1_domain::DosePresence::None,
+            DoseFollowStatus::Stale => de1_domain::DosePresence::Gone,
+            _ => de1_domain::DosePresence::Connected,
+        }
+    }
+}
+
 /// The dose follow as Brew's dose card shows it. Crosses the FFI as JSON.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -557,6 +577,30 @@ impl CremaCore {
         };
         let now_ms = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
         u64::try_from(now_ms.saturating_add(offset)).unwrap_or(0)
+    }
+
+    /// Brew's one weight tile with two scales at `now_ms` (#666; display
+    /// only): the dose scale before a shot, the cup scale during it, the
+    /// cup's result after it until the cup comes off or 30 s pass
+    /// ([`de1_domain::WeightChip`]). `recipe_run`: a recipe run is active
+    /// (its runner shows its own tiles). `relayed`: on a remote, the hub's
+    /// relayed dose follow status, which says whether there is a dose scale;
+    /// `None` reads this core's own.
+    #[must_use]
+    pub fn weight_chip(
+        &self,
+        now_ms: u64,
+        recipe_run: bool,
+        relayed: Option<DoseFollowStatus>,
+    ) -> de1_domain::WeightChipView {
+        let status = relayed.unwrap_or_else(|| self.dose_follow().status);
+        let ctx = de1_domain::WeightChipContext {
+            dose: status.presence(),
+            recipe_run,
+        };
+        de1_domain::WeightChipView {
+            shows: self.weight_chip.shows(now_ms, ctx),
+        }
     }
 
     /// The dose follow as Brew shows it.

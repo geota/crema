@@ -41,6 +41,11 @@ class CommonSettingsMappingTest {
         ),
         showButtonFeedback = false,
         smoothPressure = false,
+        webhookEnabled = true,
+        webhookUrl = "https://hooks.example/crema",
+        webhookEvents = coffee.crema.core.WebhookEvents(
+            shotCompleted = false, machineError = false, profileUploaded = true, scaleConnected = true, de1Connected = true,
+        ),
         machineSchedule = coffee.crema.core.MachineSchedule(
             enabled = true,
             wakes = listOf(
@@ -74,7 +79,10 @@ class CommonSettingsMappingTest {
                 else -> v
             }
         }
-        val ui = ctor.callBy(args)
+        // The webhook settings ride in one MainUiState field (#661).
+        val webhooks = ctor.parameters.first { it.name == "webhooks" } to
+            WebhookSettingsUi(nonDefault.webhookEnabled!!, nonDefault.webhookUrl!!, nonDefault.webhookEvents!!)
+        val ui = ctor.callBy(args + webhooks)
         assertEquals(nonDefault, ui.commonSettings())
     }
 }

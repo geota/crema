@@ -5,7 +5,7 @@
 //! This is the "common" half of the **common + per-shell extension** design: a
 //! backup's settings line carries [`CommonSettings`] (cross-shell, untagged) plus
 //! an `_shell`-tagged platform blob for each shell's device-specific extras (BLE
-//! addresses, LAN proxy, webhooks, density, …) which only re-apply on a matching
+//! addresses, LAN proxy, density, …) which only re-apply on a matching
 //! shell. See `.scratch/backup-restore/SETTINGS-UNIFICATION-DESIGN.md`.
 //!
 //! The canonical field set + names mirror Android's `AppPrefs` (so Android maps
@@ -19,8 +19,9 @@
 //! NOT here (per-device / per-shell platform extras, kept shell-local and
 //! `_shell`-tagged in a backup): BLE addresses, `activeProfileId`, LAN-proxy /
 //! paired-devices, `qcGrind` (Android-only), and web's `density` / `screensaver`
-//! / `lineFrequencyHz` / webhooks. `smoothPressure` was a web platform key
-//! until X8 (#630) made it common; "Telemetry rate" was removed then.
+//! / `lineFrequencyHz`. `smoothPressure` was a web platform key until X8
+//! (#630) made it common ("Telemetry rate" was removed then), and the
+//! webhooks were until #661 (X19).
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -234,6 +235,20 @@ pub struct CommonSettings {
     /// read as on. Was a web platform key; web migrates its stored value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smooth_pressure: Option<bool>,
+    /// "Send webhooks" (#661, X19). `None` = never set, read as off. Only the
+    /// device holding the DE1 sends. A restore never applies the webhook
+    /// fields without the user's OK ([`crate::webhook::webhook_restore_hold`]). Was a
+    /// web platform key; web migrates its stored value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_enabled: Option<bool>,
+    /// The webhook URL as typed; the send checks it again
+    /// ([`crate::webhook::webhook_target`]). `None` = never set, read as `""`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
+    /// Which events send a webhook. `None` = never set, read as
+    /// [`crate::webhook::WebhookEvents::default`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_events: Option<crate::webhook::WebhookEvents>,
 }
 
 impl Default for CommonSettings {
@@ -292,6 +307,9 @@ impl Default for CommonSettings {
             scale_buttons: Vec::new(),
             show_button_feedback: None,
             smooth_pressure: None,
+            webhook_enabled: None,
+            webhook_url: None,
+            webhook_events: None,
         }
     }
 }
@@ -511,6 +529,9 @@ impl CommonSettings {
                 positive_or(self.qc_flush_temp_c, d.qc_flush_temp_c),
                 d.qc_flush_temp_c,
             ),
+            webhook_enabled: Some(self.webhook_enabled.unwrap_or(false)),
+            webhook_url: Some(self.webhook_url.unwrap_or_default()),
+            webhook_events: Some(self.webhook_events.unwrap_or_default()),
             ..self
         }
     }
@@ -797,6 +818,9 @@ mod tests {
                 fan_threshold_c: Some(55.0),
                 water_level_unit: Some("ml".to_owned()),
                 usb_charging_mode: Some("alwaysOn".to_owned()),
+                webhook_enabled: Some(false),
+                webhook_url: Some(String::new()),
+                webhook_events: Some(crate::webhook::WebhookEvents::default()),
                 ..CommonSettings::default()
             }
         );

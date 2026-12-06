@@ -16,12 +16,23 @@
 	import { grindChips, grindInputMode, grindNumber, grindText } from '#lib/bean/grinder.js';
 	import type { GrindView } from '#lib/brew/grind-view.js';
 	import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
+	import type { DoseAction, DoseStepperView } from '#lib/brew/dose-brew.js';
 
 	let {
 		params,
-		grind = null
+		grind = null,
+		dose = null,
+		onDoseAction
 	}: {
 		params: BrewParamState;
+		/**
+		 * The dose scale's extras on the Dose side (#666, the DoseStates
+		 * board): the badge, the line under the stepper, the live weight while
+		 * weighing, and an action (Pause / Resume following, the one-scale
+		 * "Use 18.3 g as dose", "Use ‹name› as cup scale"). Null: today's card.
+		 */
+		dose?: DoseStepperView | null;
+		onDoseAction?: (kind: DoseAction) => void;
 		/**
 		 * The active grinder's scale and the unsaved-grind marker (#488). With
 		 * none, today's 0–20 range from the core's table.
@@ -85,6 +96,9 @@
 			value={p.doseGrindMode}
 			onChange={(v) => params.set('doseGrindMode', v as 'dose' | 'grind')}
 		/>
+		{#if p.doseGrindMode === 'dose' && dose?.badge}
+			<span class={['qdg-badge', { 'is-typed': dose.badge === 'Typed' }]}>{dose.badge}</span>
+		{/if}
 		{#if !follow?.suggest && !follow?.note}
 			{#if p.doseGrindMode === 'grind' && grind?.marker}
 				<span class="qcs-sup qdg-marker"><GrindMarker text={grind.marker} title={grind.markerTitle} /></span>
@@ -122,7 +136,19 @@
 			onChange={(v) => params.set('dose', v)}
 			overridden={doseOverridden}
 			overriddenTooltip="Overriding default {doseSeedLabel}"
+			live={dose?.live ?? null}
 		/>
+		{#if dose?.line || dose?.action}
+			<div class="qdg-dose" data-testid="dose-follow-line">
+				{#if dose.line}<span class="qdg-dose-line">{dose.line}</span>{/if}
+				{#if dose.action}
+					{@const action = dose.action}
+					<button type="button" class="qdg-follow-btn" onclick={() => onDoseAction?.(action.kind)}
+						>{action.label}</button
+					>
+				{/if}
+			</div>
+		{/if}
 		<div style="height:8px"></div>
 		<QuickChipRow
 			options={phoneLayout.current ? [16, 18, 19, 20] : [16, 17, 18, 19, 20]}
@@ -203,6 +229,31 @@
 	}
 	.qdg-follow-btn:hover {
 		background: rgba(var(--copper-rgb), 0.12);
+	}
+	.qdg-badge {
+		padding: 1px 6px;
+		border-radius: 999px;
+		background: rgba(var(--copper-rgb), 0.16);
+		color: var(--fg-accent);
+		font-size: 10px;
+		font-weight: 700;
+		letter-spacing: var(--track-allcaps);
+		text-transform: uppercase;
+	}
+	.qdg-badge.is-typed {
+		background: rgba(var(--tint-rgb), 0.08);
+		color: var(--fg-3);
+	}
+	.qdg-dose {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 8px;
+		margin-top: 6px;
+	}
+	.qdg-dose-line {
+		font-size: 11px;
+		color: var(--fg-3);
 	}
 	.qdg-warn {
 		color: var(--warning, #d9a54a);

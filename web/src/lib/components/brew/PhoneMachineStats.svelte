@@ -17,7 +17,9 @@
 		tank,
 		scale,
 		onTare,
-		tarePulse = false
+		tarePulse = false,
+		scaleLabel = 'Scale',
+		scaleNote = null
 	}: {
 		group: Stat;
 		steam: Stat;
@@ -26,15 +28,20 @@
 		/** Tap-to-tare: set only while a scale is connected and no shot pulls. */
 		onTare?: () => void;
 		tarePulse?: boolean;
+		/** The scale tile's label: "Dose" or "Cup" with a dose scale (#666). */
+		scaleLabel?: string;
+		/** A small line under the scale tile's value ("weighing…"), or null. */
+		scaleNote?: string | null;
 	} = $props();
 </script>
 
-{#snippet tile(label: string, Icon: typeof CloudIcon, stat: Stat)}
+{#snippet tile(label: string, Icon: typeof CloudIcon, stat: Stat, note: string | null = null)}
 	<span class="pmstat-l">{label}</span>
 	<span class="pmstat-v">
 		<span class={['pmstat-i', { 'is-ok': stat.ok }]}><Icon aria-hidden="true" /></span>
 		<span>{stat.value}</span>
 	</span>
+	{#if note}<span class="pmstat-n">{note}</span>{/if}
 {/snippet}
 
 <div class="pmstats">
@@ -45,17 +52,25 @@
 		<button
 			type="button"
 			class={['pmstat', { 'is-pulse': tarePulse }]}
-			aria-label="Tare scale, {scale.value}"
+			aria-label="Tare {scaleLabel === 'Dose' ? 'dose scale' : 'scale'}, {scale.value}"
 			onclick={onTare}
 		>
-			{@render tile('Scale', ScalesIcon, scale)}
+			{@render tile(scaleLabel, ScalesIcon, scale, scaleNote)}
 		</button>
 	{:else}
-		<div class="pmstat">{@render tile('Scale', ScalesIcon, scale)}</div>
+		<div class="pmstat">{@render tile(scaleLabel, ScalesIcon, scale, scaleNote)}</div>
 	{/if}
 </div>
 
 <style>
+	.pmstat-n {
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: 10px;
+		color: var(--fg-3);
+	}
 	.pmstats {
 		display: grid;
 		grid-template-columns: repeat(4, minmax(0, 1fr));

@@ -934,6 +934,16 @@ pub fn edit_shot_dose_json(input_json: &str) -> Result<String, String> {
     de1_domain::edit_shot_dose_json(input_json)
 }
 
+/// Brew's weight tile replayed over JSON (#666, the conformance suite). See
+/// `de1_domain::weight_chip_json`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = weightChipJson)]
+pub fn weight_chip_json(input_json: &str) -> Result<String, String> {
+    de1_domain::weight_chip_json(input_json)
+}
+
 /// The one-scale dose offer replayed over JSON (#665, the conformance
 /// suite). See `de1_domain::cup_dose_offer_json`.
 #[wasm_bindgen(js_name = cupDoseOfferJson)]
@@ -2769,6 +2779,34 @@ pub fn calibration_refusal_message_json(input_json: &str) -> Result<String, Stri
 #[wasm_bindgen(js_name = calibrationRowTextJson)]
 pub fn calibration_row_text_json(input_json: &str) -> Result<String, String> {
     de1_domain::calibration_row_text_json(input_json)
+}
+
+/// The webhook URL rule (#661). See `de1_domain::webhook_url_verdict`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = webhookUrlVerdictJson)]
+pub fn webhook_url_verdict_json(input_json: &str) -> Result<String, String> {
+    de1_domain::webhook_url_verdict_json(input_json)
+}
+
+/// Where an event's webhook goes, or null (#661). See `de1_domain::webhook_target`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = webhookTargetJson)]
+pub fn webhook_target_json(input_json: &str) -> Result<String, String> {
+    de1_domain::webhook_target_json(input_json)
+}
+
+/// A backup's shared settings with its webhook values held for the user's OK
+/// (#661). See `de1_domain::webhook_restore_hold`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = webhookRestoreHoldJson)]
+pub fn webhook_restore_hold_json(input_json: &str) -> Result<String, String> {
+    de1_domain::webhook_restore_hold_json(input_json)
 }
 
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
@@ -4649,6 +4687,35 @@ impl CremaBridge {
     /// The dose follow now, a `DoseFollowView` JSON.
     pub fn dose_follow(&self) -> String {
         serde_json::to_string(&self.state().core.dose_follow()).unwrap_or_default()
+    }
+
+    /// Brew's one weight tile with two scales at `now_ms` (#666, display
+    /// only), a `WeightChipView` JSON. `relayed_dose_status`: on a remote,
+    /// the hub's relayed follow status (`"Stale"`); `None` reads this core's
+    /// own. See `CremaCore::weight_chip`.
+    ///
+    /// # Errors
+    /// Throws on an unknown status name.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn weight_chip(
+        &self,
+        now_ms: f64,
+        recipe_run: bool,
+        relayed_dose_status: Option<String>,
+    ) -> Result<String, String> {
+        let relayed = match relayed_dose_status {
+            Some(name) => Some(
+                de1_app::DoseFollowStatus::from_name(&name)
+                    .ok_or_else(|| format!("unknown dose follow status '{name}'"))?,
+            ),
+            None => None,
+        };
+        serde_json::to_string(&self.state().core.weight_chip(
+            now_ms.max(0.0) as u64,
+            recipe_run,
+            relayed,
+        ))
+        .map_err(|e| e.to_string())
     }
 
     /// Swap the cup and dose roles: `false` while a shot runs; otherwise
@@ -7154,3 +7221,14 @@ mod tests {
 // carry this file's line numbers.
 #[cfg(feature = "dev-oracle")]
 mod history_oracle;
+
+/// Whether a live guided brew holds the screen awake on a step (#636): a
+/// `StepHoldsScreenInput` JSON (`{"durationS": 900}`) in, a JSON boolean
+/// out. See `de1_domain::step_holds_screen`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = stepHoldsScreenJson)]
+pub fn step_holds_screen_json(input_json: &str) -> Result<String, String> {
+    de1_domain::step_holds_screen_json(input_json)
+}

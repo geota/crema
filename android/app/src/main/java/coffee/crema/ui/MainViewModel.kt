@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -2596,6 +2597,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val held = coffee.crema.ui.heldSharingNotice(library.restoreHeldSharing)
         notifyUser(coffee.crema.restore.outcomeMessage(outcome) + (held?.let { " $it" } ?: ""))
+        // The backup's webhook settings wait for the user's OK (#661).
+        library.takeRestoreHeldWebhook()?.let { _restoreWebhookHold.value = it }
+    }
+
+    private val _restoreWebhookHold = MutableStateFlow<coffee.crema.core.HeldWebhook?>(null)
+
+    /** A restored backup's webhook settings, waiting for the user's OK (#661), or null. */
+    val restoreWebhookHold: StateFlow<coffee.crema.core.HeldWebhook?> = _restoreWebhookHold.asStateFlow()
+
+    /** The user OK'd the restored backup's webhook settings: apply them. */
+    fun applyRestoreWebhook() {
+        val held = _restoreWebhookHold.getAndUpdate { null } ?: return
+        settings.applyHeldWebhook(held)
+    }
+
+    /** The user kept this device's webhook settings: drop the held ones. */
+    fun keepRestoreWebhook() {
+        _restoreWebhookHold.value = null
     }
 
     /** [pending] is done with: unless another report has replaced it, nothing is pending now. */
@@ -4490,4 +4509,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     qcHotWaterRatio = qcHotWaterRatio,
     qcFlushTimeS = qcFlushTimeS,
     qcFlushTempC = qcFlushTempC,
+    webhookEnabled = webhooks.enabled,
+    webhookUrl = webhooks.url,
+    webhookEvents = webhooks.events,
 ).toCommonSettings()

@@ -26,7 +26,14 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import { FollowStatus, MachineState, MmrRegister, ScaleRecovery, WriteTarget } from '#lib/core/crema-core.js';
+import {
+	FollowStatus,
+	MachineState,
+	MmrRegister,
+	ScaleRecovery,
+	WeightChipShows,
+	WriteTarget
+} from '#lib/core/crema-core.js';
 import type {
 	BrewDefaults,
 	BrewRecipe,
@@ -74,7 +81,7 @@ import {
 	preinfusionSeconds,
 	type CremaProfile
 } from '#lib/profiles/index.js';
-import { writeJson } from '#lib/utils/storage.js';
+import { readJson, writeJson } from '#lib/utils/storage.js';
 import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
 import { SAW_MODEL_KEY, seedSawModel } from './saw-model-store';
@@ -159,6 +166,7 @@ import {
 	readLastDevices,
 	rememberDevice,
 	supportsLaunchReconnect,
+	swapRememberedScales,
 	type DeviceKind
 } from '#lib/ble/launch-reconnect.js';
 import { scaleRequiredNotice } from '#lib/ble/device-copy.js';
@@ -172,6 +180,7 @@ import { formatGrind, isLiveGrinder } from '#lib/bean/grinder.js';
 import { selectGrinder } from '#lib/bean/activate.js';
 import { getGrinderLinkStore, resolveGrinderLink } from '#lib/grinder/connected-link.svelte.js';
 import {
+	NO_DOSE_SCALE,
 	NO_GRINDER,
 	type ConnectedGrinderView,
 	type DoseScaleView
@@ -227,6 +236,23 @@ export class ProfileSyncFailedError extends Error {
 	constructor(message: string) {
 		super(message);
 		this.name = 'ProfileSyncFailedError';
+	}
+}
+
+/**
+ * localStorage key for "Fill Brew's dose" (#666): device-local, beside the
+ * remembered dose scale, so not in settings or backups.
+ */
+export const DOSE_FILL_KEY = 'crema.ble.doseScaleFill.v1';
+
+/** How long a swap waits for each scale's GATT link to let go, ms (Android's bound). */
+const SWAP_RELEASE_MS = 2_000;
+
+/** Resolve once `device`'s GATT link is down, or after {@link SWAP_RELEASE_MS}. */
+async function released(device: BluetoothDevice | null): Promise<void> {
+	const deadline = Date.now() + SWAP_RELEASE_MS;
+	while (device?.gatt?.connected === true && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 50));
 	}
 }
 
@@ -547,6 +573,13 @@ export class CremaApp {
 	/** The dose scale's keep-alive clock (its own cadence), or `null`. */
 	#doseScaleHeartbeatId: ReturnType<typeof setInterval> | null = null;
 
+	/**
+	 * Bumped by each Swap roles and by each user Connect / Disconnect of
+	 * either scale: a swap whose number moved while it waited for the links
+	 * to let go doesn't reconnect (the user took over; #882's review).
+	 */
+	#swapGen = 0;
+
 	/** The DE1 connect sweep + USB-charger minute check (`connect-sweep.ts`). */
 	private readonly sweep: ConnectSweepRunner;
 
@@ -833,7 +866,7 @@ export class CremaApp {
 				const gone = state === 'idle' || state === 'disconnected' || state === 'failed';
 				this.#patchDoseScale(
 					gone
-						? { state, deviceId: null, name: null, model: null, weight: null }
+						? { state, deviceId: null, name: null, model: null, weight: null, capabilities: null }
 						: { state, deviceId: this.doseScale.identity()?.id ?? null }
 				);
 				this.ticker.onDoseScaleState(state);
@@ -844,7 +877,7 @@ export class CremaApp {
 			},
 			onScaleIdentified: (advertisedName, label) => {
 				this.#patchDoseScale({ name: advertisedName, model: label });
-				void this.#armDoseScaleHeartbeat();
+				void this.#refreshDoseScaleCapabilities();
 			},
 			// No settings query on the dose scale: nothing to re-read.
 			onReconnected: () => undefined
@@ -855,7 +888,17 @@ export class CremaApp {
 				this.scale.identity()?.id ?? readLastDevices().scale?.id ?? null,
 			onRefused: (message) => toast.error(message)
 		});
-		this.#patchDoseScale({ remembered: hasRememberedDevice('dose-scale') });
+		// "Fill Brew's dose" is device-local: the core learns it at each launch.
+		const fillBrew = readJson<boolean>(DOSE_FILL_KEY, true, {
+			valid: (v): v is boolean => typeof v === 'boolean'
+		});
+		this.state.patch({
+			doseScale: { ...NO_DOSE_SCALE, remembered: hasRememberedDevice('dose-scale'), fillBrew }
+		});
+		void this.core
+			.setDoseFillEnabled(fillBrew)
+			.then((out) => this.applyCoreOutput(out))
+			.catch(() => undefined);
 		this.grinder = new GrinderManager(core, {
 			onCoreOutput: (output) => this.applyCoreOutput(output),
 			// Connect / reconnect diagnostics: the event log only. The status
@@ -1800,8 +1843,15 @@ export class CremaApp {
 						? this.doseScale.identity()
 						: this.grinder.identity();
 		if (id === null) return;
+		const last = readLastDevices();
 		rememberDevice(kind, id);
-		if (kind === 'dose-scale') this.#patchDoseScale({ remembered: true });
+		if (kind === 'dose-scale') {
+			// A new scale beside a remembered cup scale: ask which one weighs
+			// the dose (the role sheet; as Android's a2).
+			const isNew = last['dose-scale']?.id !== id.id;
+			const askRole = isNew && last.scale !== null;
+			this.#patchDoseScale(askRole ? { remembered: true, askRole } : { remembered: true });
+		}
 	}
 
 	/**
@@ -2058,6 +2108,7 @@ export class CremaApp {
 
 	/** Connect a Bookoo scale — call from a button handler. */
 	async connectScale(): Promise<void> {
+		this.#swapGen++;
 		if (refuseConnect()) return;
 		// Held while a firmware flash runs; the last scale reconnects after it.
 		if (this.#scaleFlashPause.holdConnect()) return;
@@ -2071,6 +2122,7 @@ export class CremaApp {
 	 * no reconnect this session; the next launch reconnects it (X11).
 	 */
 	async disconnectScale(): Promise<void> {
+		this.#swapGen++;
 		this.#launch.cancel('scale');
 		this.#userTookOver.scale = true;
 		// Tear down the scale-heartbeat clock before the GATT teardown,
@@ -2089,6 +2141,7 @@ export class CremaApp {
 	 * refused ("Already your cup scale").
 	 */
 	async connectDoseScale(): Promise<void> {
+		this.#swapGen++;
 		if (refuseConnect()) return;
 		if (this.#doseScaleFlashPause.holdConnect()) return;
 		this.#launch.cancel('dose-scale');
@@ -2102,6 +2155,7 @@ export class CremaApp {
 	 * reconnects it (X11, as the cup scale).
 	 */
 	async disconnectDoseScale(): Promise<void> {
+		this.#swapGen++;
 		this.#launch.cancel('dose-scale');
 		this.#userTookOver['dose-scale'] = true;
 		this.#clearDoseScaleHeartbeat();
@@ -2113,18 +2167,113 @@ export class CremaApp {
 		this.applyCoreOutput(await this.core.tareDoseScale());
 	}
 
+	/** Brew's "Pause following" / "Resume following" (for this session). */
+	async setDoseFollowPaused(paused: boolean): Promise<void> {
+		this.applyCoreOutput(await this.core.setDoseFollowPaused(paused));
+	}
+
+	/**
+	 * The one-scale offer's "Use 18.3 g as dose": the core takes the cup
+	 * scale's steady weight as this cup's dose, if the offer still holds.
+	 */
+	async useCupWeightAsDose(): Promise<void> {
+		this.applyCoreOutput(await this.core.useCupWeightAsDose(performance.now(), Date.now()));
+	}
+
+	/**
+	 * Which scale Brew's one weight tile follows now (the core's
+	 * `weight_chip`, display only). `recipeRun`: a recipe is selected or runs.
+	 */
+	weightChip(recipeRun: boolean): WeightChipShows {
+		try {
+			return this.core.weightChip(performance.now(), recipeRun).shows;
+		} catch {
+			return WeightChipShows.Scale;
+		}
+	}
+
+	/**
+	 * "Fill Brew's dose" on the Dose card: off, the dose scale only shows a
+	 * weight. Device-local (not a setting), re-applied at launch.
+	 */
+	async setDoseFillBrew(on: boolean): Promise<void> {
+		writeJson(DOSE_FILL_KEY, on);
+		this.#patchDoseScale({ fillBrew: on });
+		this.applyCoreOutput(await this.core.setDoseFillEnabled(on));
+	}
+
+	/**
+	 * The role sheet's answer: `doseIsNew` when the new scale weighs the dose
+	 * (as connected), else the old cup scale does and the roles swap.
+	 */
+	async confirmDoseRole(doseIsNew: boolean): Promise<void> {
+		this.#patchDoseScale({ askRole: false });
+		if (!doseIsNew) await this.swapScaleRoles();
+	}
+
+	/** The role sheet's "Not now": the new scale disconnects and nothing is remembered. */
+	async dismissDoseRole(): Promise<void> {
+		this.#patchDoseScale({ askRole: false });
+		await this.forgetDoseScale();
+	}
+
+	/**
+	 * Swap the cup and dose scales' roles (#666): the core refuses it while a
+	 * shot runs or starts. Both links drop and both GATT links let go first
+	 * (#879's review: else one role's connect raced the other's teardown);
+	 * then both connect in their new roles. The remembered devices trade
+	 * places at once, as the core's slots did. A user Connect or Disconnect
+	 * of either scale during the wait cancels the reconnect.
+	 */
+	async swapScaleRoles(): Promise<void> {
+		if (!this.core.swapScaleRoles()) {
+			toast.info('Finish the shot first');
+			return;
+		}
+		const gen = ++this.#swapGen;
+		const cupLive = this.scale.bluetoothDevice();
+		const doseLive = this.doseScale.bluetoothDevice();
+		this.#launch.cancel('scale');
+		this.#launch.cancel('dose-scale');
+		this.clearScaleHeartbeat();
+		this.#clearDoseScaleHeartbeat();
+		swapRememberedScales();
+		this.#patchDoseScale({ remembered: readLastDevices()['dose-scale'] !== null });
+		await Promise.all([this.scale.disconnect(), this.doseScale.disconnect()]);
+		this.#clearScaleReadout();
+		await Promise.all([released(cupLive), released(doseLive)]);
+		if (gen !== this.#swapGen) {
+			this.state.log('Scales: roles swapped — reconnect cancelled');
+			return;
+		}
+		// The swap is the user's: the in-session holds go, so both may connect.
+		this.#userTookOver.scale = false;
+		this.#userTookOver['dose-scale'] = false;
+		this.state.log('Scales: roles swapped — reconnecting both');
+		const bluetooth = currentBluetooth();
+		await Promise.all([
+			doseLive !== null
+				? this.scale.connectKnown(doseLive)
+				: this.reconnectLastOnLaunch(bluetooth, 'scale'),
+			cupLive !== null
+				? this.doseScale.connectKnown(cupLive)
+				: this.reconnectLastOnLaunch(bluetooth, 'dose-scale')
+		]);
+	}
+
 	#patchDoseScale(patch: Partial<DoseScaleView>): void {
 		this.state.patch({ doseScale: { ...this.state.current.doseScale, ...patch } });
 	}
 
 	/**
-	 * Start the dose scale's keep-alive at the cadence its capabilities give
-	 * (none for most scales), as the cup scale's. Writes go out only while it
-	 * is ready.
+	 * Read the dose scale's capabilities (its buttons, for the Dose card) and
+	 * start its keep-alive at the cadence they give (none for most scales),
+	 * as the cup scale's. Writes go out only while it is ready.
 	 */
-	async #armDoseScaleHeartbeat(): Promise<void> {
+	async #refreshDoseScaleCapabilities(): Promise<void> {
 		this.#clearDoseScaleHeartbeat();
 		const caps = await this.core.doseScaleCapabilities().catch(() => undefined);
+		this.#patchDoseScale({ capabilities: caps ?? null });
 		const intervalMs = caps?.heartbeat_interval_ms ?? null;
 		if (intervalMs == null || intervalMs <= 0) return;
 		this.#clearDoseScaleHeartbeat();

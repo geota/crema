@@ -25,7 +25,12 @@ import type {
 	ShotStatInput,
 	TimedSample
 } from '#lib/core/index.js';
-import type { ShotMachine as CoreShotMachine, ShotSummary } from '#lib/core/crema-core.js';
+import type {
+	DoseSource,
+	DoseWeighed,
+	ShotMachine as CoreShotMachine,
+	ShotSummary
+} from '#lib/core/crema-core.js';
 import type {
 	BrewHistoryStats,
 	BrewSeries,
@@ -228,6 +233,17 @@ export function toCoreShotMachine(m: ShotMachine): CoreShotMachine {
 export interface ShotMetadata {
 	/** Dry coffee dose, grams. */
 	dose?: number | null;
+	/**
+	 * Where {@link dose} came from (#664): the dose scale, typed, or the
+	 * profile. A shot-detail edit makes it `typed`. Absent on older shots,
+	 * imports and manual logs.
+	 */
+	doseSource?: DoseSource | null;
+	/**
+	 * The dose scale's capture the shot locked at its start (#664), kept
+	 * through a later edit ("18.4 g · typed (weighed 18.1 g)").
+	 */
+	doseWeighed?: DoseWeighed | null;
 	/** Weight in the cup, grams. */
 	yieldOut?: number | null;
 	/** Bean / roaster description (legacy single-line "brand · type"). */

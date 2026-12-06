@@ -46,6 +46,8 @@ describe('Brew in Manual mode (wide)', () => {
 			setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
 		setCupGrind: vi.fn(),
+		// Brew's weight tile (#666): one scale, today's tile.
+		weightChip: () => 'Scale',
 			state: getCremaUiState(),
 			brewSessionArm: vi.fn(async () => {}),
 			brewSessionBegin: vi.fn(async () => {})

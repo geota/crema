@@ -2259,6 +2259,18 @@ export enum HotWaterMode {
 }
 
 /**
+ * Which events send a webhook. Web's defaults: a completed shot and a
+ * machine error on, the rest off.
+ */
+export interface WebhookEvents {
+	shotCompleted: boolean;
+	machineError: boolean;
+	profileUploaded: boolean;
+	scaleConnected: boolean;
+	de1Connected: boolean;
+}
+
+/**
  * The portable, cross-shell app-preferences subset. `#[serde(default)]` on the
  * whole struct (via [`Default`]) so a partial blob — an older backup, or one
  * shell omitting a field it shares — fills gaps from the canonical defaults
@@ -2497,6 +2509,23 @@ export interface CommonSettings {
 	 * read as on. Was a web platform key; web migrates its stored value.
 	 */
 	smoothPressure?: boolean;
+	/**
+	 * "Send webhooks" (#661, X19). `None` = never set, read as off. Only the
+	 * device holding the DE1 sends. A restore never applies the webhook
+	 * fields without the user's OK ([`crate::webhook::webhook_restore_hold`]). Was a
+	 * web platform key; web migrates its stored value.
+	 */
+	webhookEnabled?: boolean;
+	/**
+	 * The webhook URL as typed; the send checks it again
+	 * ([`crate::webhook::webhook_target`]). `None` = never set, read as `""`.
+	 */
+	webhookUrl?: string;
+	/**
+	 * Which events send a webhook. `None` = never set, read as
+	 * [`crate::webhook::WebhookEvents::default`].
+	 */
+	webhookEvents?: WebhookEvents;
 }
 
 /**
@@ -6228,6 +6257,21 @@ export interface GuardedVisualizerPrefs {
 	held: string[];
 }
 
+/** A backup's webhook settings that a restore holds for the user's OK. */
+export interface HeldWebhook {
+	/** The send switch on OK. */
+	enabled: boolean;
+	/** The URL stored on OK: the normalized form, or `""` to clear it. */
+	url: string;
+	/** The event switches on OK. */
+	events: WebhookEvents;
+	/**
+	 * The host (with any port) the URL sends to, for the dialog. `None` when
+	 * the URL is blank.
+	 */
+	host?: string;
+}
+
 /**
  * Summary metrics over a (filter/range-scoped) set of shots — the
  * History page's stat strip. `None` means "no data" (render as "—").
@@ -9507,6 +9551,53 @@ export interface WaterConstants {
 	refillPointMinMm: number;
 	/** [`REFILL_POINT_MAX_MM`]. */
 	refillPointMaxMm: number;
+}
+
+/** [`webhook_target`]'s input: the user's webhook settings and the event. */
+export interface WebhookTargetInput {
+	enabled: boolean;
+	url: string;
+	events?: WebhookEvents;
+	eventType: string;
+}
+
+/** What the URL rule says about a typed or stored URL. */
+export interface WebhookUrlVerdict {
+	/** Crema will POST to it. */
+	allowed: boolean;
+	/** The URL to store and send to (scheme and host lowercased), when allowed. */
+	normalized?: string;
+	/**
+	 * Why not, in a sentence the Settings field shows. `None` when allowed
+	 * or blank.
+	 */
+	reason?: string;
+}
+
+/** Which scale Brew's weight tile follows, and why. */
+export enum WeightChipShows {
+	/**
+	 * Today's tile on the cup scale: one scale, the dose scale not
+	 * connected yet this launch, or a recipe run.
+	 */
+	Scale = "Scale",
+	/** The dose scale: the dose follow (weighing, weighed, used…). */
+	Dose = "Dose",
+	/** A shot is running: the cup scale ("↻ now the cup"). */
+	Cup = "Cup",
+	/**
+	 * The shot ended: the cup's result, until the cup comes off or
+	 * [`WEIGHT_CHIP_AFTER_SHOT_MS`] pass ("shot · then the dose").
+	 */
+	CupAfterShot = "CupAfterShot",
+	/** The dose scale dropped: the cup scale, "dose scale gone". */
+	DoseGone = "DoseGone",
+}
+
+/** Brew's weight tile now. Crosses the FFI as JSON. */
+export interface WeightChipView {
+	/** Which scale it follows, and why. */
+	shows: WeightChipShows;
 }
 
 /**

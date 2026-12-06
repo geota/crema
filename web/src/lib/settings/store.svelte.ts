@@ -19,36 +19,36 @@
  */
 
 import {
-	defaultBrewCueHaptics,
-	defaultBrewCueSound,
-	defaultCommonSettingsJson,
-	defaultIdleSleepMin,
-	initialHotWaterDose,
-	resetSettingsJson,
-	sanitizeCommonSettingsJson
-} from '#lib/wasm/de1_wasm.js';
+  defaultBrewCueHaptics,
+  defaultBrewCueSound,
+  defaultCommonSettingsJson,
+  defaultIdleSleepMin,
+  initialHotWaterDose,
+  resetSettingsJson,
+  sanitizeCommonSettingsJson,
+} from "#lib/wasm/de1_wasm.js";
 import {
-	followOtherTabs,
-	isJsonObject,
-	readJson,
-	readStore,
-	writeJson,
-	writeJsonChecked
-} from '#lib/utils/storage.js';
-import { onShotFinished, shotIsOpen } from '#lib/restore/tab-safety.js';
-import { readSyncConfig } from '#lib/visualizer/sync-config.js';
+  followOtherTabs,
+  isJsonObject,
+  readJson,
+  readStore,
+  writeJson,
+  writeJsonChecked,
+} from "#lib/utils/storage.js";
+import { onShotFinished, shotIsOpen } from "#lib/restore/tab-safety.js";
+import { readSyncConfig } from "#lib/visualizer/sync-config.js";
 import type {
-	ButtonMapEntry,
-	CommonSettings,
-	HotWaterDose,
-	HotWaterMode,
-	MachineSchedule,
-	SettingsReset,
-	StoredHotWater
-} from '#lib/core/crema-core.js';
+  ButtonMapEntry,
+  CommonSettings,
+  HotWaterDose,
+  HotWaterMode,
+  MachineSchedule,
+  SettingsReset,
+  StoredHotWater,
+} from "#lib/core/crema-core.js";
 
 /** localStorage key for the bundle of app preferences ({@link Settings}). */
-const SETTINGS_KEY = 'crema.settings.v1';
+const SETTINGS_KEY = "crema.settings.v1";
 
 /**
  * localStorage key for the device-local copy of the hot-water dose: the
@@ -57,7 +57,7 @@ const SETTINGS_KEY = 'crema.settings.v1';
  * deliberate volume-mode 150 ml from turning into ratio 1:3 when the user
  * upgrades again. Read only when the settings carry no mode.
  */
-const HOT_WATER_MARKER_KEY = 'crema.hotWater';
+const HOT_WATER_MARKER_KEY = "crema.hotWater";
 
 /**
  * The core's out-of-box brew defaults (`{doseG, ratio, brewTempC, preinfusionS}`),
@@ -74,26 +74,29 @@ const HOT_WATER_MARKER_KEY = 'crema.hotWater';
  * follows the device's `prefers-color-scheme` (a kitchen tablet that dims to
  * dark at night), the same value the Android shell stores (report 07 #19).
  */
-export type ThemePref = 'dark' | 'light' | 'system';
+export type ThemePref = "dark" | "light" | "system";
 
 /** The concrete theme for a preference, given whether the OS prefers light. */
-export function resolveTheme(pref: ThemePref, prefersLight: boolean): 'dark' | 'light' {
-	if (pref === 'system') return prefersLight ? 'light' : 'dark';
-	return pref;
+export function resolveTheme(
+  pref: ThemePref,
+  prefersLight: boolean,
+): "dark" | "light" {
+  if (pref === "system") return prefersLight ? "light" : "dark";
+  return pref;
 }
 
 /** Unit choices, one per measured quantity. */
-export type WeightUnit = 'g' | 'oz';
-export type TempUnit = 'C' | 'F';
-export type VolumeUnit = 'ml' | 'floz';
-export type PressureUnit = 'bar' | 'psi';
-export type WaterLevelUnit = 'ml' | 'percent';
+export type WeightUnit = "g" | "oz";
+export type TempUnit = "C" | "F";
+export type VolumeUnit = "ml" | "floz";
+export type PressureUnit = "bar" | "psi";
+export type WaterLevelUnit = "ml" | "percent";
 
 /** Display density — card padding / control sizing. */
-export type Density = 'compact' | 'comfortable' | 'spacious';
+export type Density = "compact" | "comfortable" | "spacious";
 
 /** Visualizer default privacy for uploaded shots. */
-export type SharingPrivacy = 'public' | 'unlisted' | 'private';
+export type SharingPrivacy = "public" | "unlisted" | "private";
 
 /**
  * The full, persisted preference bundle. A flat record so a partial update is
@@ -102,400 +105,396 @@ export type SharingPrivacy = 'public' | 'unlisted' | 'private';
  */
 /** The persisted spellings of the Tablet charging modes (Decenza
  * `BatteryManager` Off / On / Night). */
-export type UsbChargingModePref = 'smart' | 'smartHigh' | 'alwaysOn';
+export type UsbChargingModePref = "smart" | "smartHigh" | "alwaysOn";
 
 /** Read a persisted / backed-up mode; unset or unknown is `'alwaysOn'`. */
-export function parseUsbChargingMode(raw: string | null | undefined): UsbChargingModePref {
-	return raw === 'smart' || raw === 'smartHigh' ? raw : 'alwaysOn';
+export function parseUsbChargingMode(
+  raw: string | null | undefined,
+): UsbChargingModePref {
+  return raw === "smart" || raw === "smartHigh" ? raw : "alwaysOn";
 }
 
 export interface Settings {
-	// ── Display & units ──────────────────────────────────────────────────
-	/** Light/dark theme — drives `data-theme` on `<html>`. */
-	theme: ThemePref;
-	/** Card padding / stepper sizing. App preference (no live surface yet). */
-	density: Density;
-	/** Show the calm pour animation after a long idle. App preference. */
-	screensaver: boolean;
-	/** Weight display unit. */
-	weightUnit: WeightUnit;
-	/** Temperature display unit. */
-	tempUnit: TempUnit;
-	/** Volume display unit. */
-	volumeUnit: VolumeUnit;
-	/** Pressure display unit. */
-	pressureUnit: PressureUnit;
-	/** Water-tank readout style — ml or percent of a typical full fill. */
-	waterLevelUnit: WaterLevelUnit;
-	/**
-	 * Low-water warning threshold, canonical ml (geota/crema#33 follow-up).
-	 * `null` = unset → the 110 ml (~10%) default; `0` disables. The
-	 * Settings row dials it in {@link waterLevelUnit}.
-	 */
-	waterWarnMl: number | null;
-	/**
-	 * The machine's own refill threshold, RAW sensor mm — written to the DE1's
-	 * `WaterLevels` `StartFillLevel` at connect (geota/crema#47). Below it the
-	 * DE1 itself blinks for water and refuses to pour, whatever the app shows,
-	 * so a stale high value left in the firmware makes the machine demand a
-	 * refill on a half-full tank. `null` = unset → core's 5 mm default, which
-	 * is de1app's and Decenza's default too.
-	 */
-	waterRefillPointMm: number | null;
+  // ── Display & units ──────────────────────────────────────────────────
+  /** Light/dark theme — drives `data-theme` on `<html>`. */
+  theme: ThemePref;
+  /** Card padding / stepper sizing. App preference (no live surface yet). */
+  density: Density;
+  /** Show the calm pour animation after a long idle. App preference. */
+  screensaver: boolean;
+  /** Weight display unit. */
+  weightUnit: WeightUnit;
+  /** Temperature display unit. */
+  tempUnit: TempUnit;
+  /** Volume display unit. */
+  volumeUnit: VolumeUnit;
+  /** Pressure display unit. */
+  pressureUnit: PressureUnit;
+  /** Water-tank readout style — ml or percent of a typical full fill. */
+  waterLevelUnit: WaterLevelUnit;
+  /**
+   * Low-water warning threshold, canonical ml (geota/crema#33 follow-up).
+   * `null` = unset → the 110 ml (~10%) default; `0` disables. The
+   * Settings row dials it in {@link waterLevelUnit}.
+   */
+  waterWarnMl: number | null;
+  /**
+   * The machine's own refill threshold, RAW sensor mm — written to the DE1's
+   * `WaterLevels` `StartFillLevel` at connect (geota/crema#47). Below it the
+   * DE1 itself blinks for water and refuses to pour, whatever the app shows,
+   * so a stale high value left in the firmware makes the machine demand a
+   * refill on a half-full tank. `null` = unset → core's 5 mm default, which
+   * is de1app's and Decenza's default too.
+   */
+  waterRefillPointMm: number | null;
 
-	// ── Brew defaults ────────────────────────────────────────────────────
-	/** Default dose for new profiles, grams. */
-	defaultDoseG: number;
-	/** Default yield-to-dose ratio (the `x` in `1:x`). */
-	defaultRatio: number;
-	/** Default group temperature, °C. */
-	defaultBrewTempC: number;
-	/** Default pre-infusion time, seconds. */
-	defaultPreinfusionS: number;
-	/**
-	 * Run a short group flush after steaming (app-level; distinct from
-	 * the DE1 firmware's own steam-wand purge — see `steamTwoTapStop`).
-	 * Default off, matching core and Android.
-	 */
-	autoPurgeAfterSteam: boolean;
-	/** Flush the group before each shot. */
-	groupFlushBeforeShot: boolean;
-	/**
-	 * Steam eco mode — when on, the steam heater idles at the core's lower
-	 * eco temperature after the eco delay without steaming; steaming or
-	 * using Crema restores the steam temperature. Default off. Pushed to
-	 * the core via `enableSteamEcoMode`.
-	 */
-	steamEcoMode: boolean;
-	/**
-	 * Auto-tare the connected scale on shot start. Mirrors the legacy
-	 * de1app's always-on tare behaviour (and reaprime's), exposed here
-	 * as a user preference so dose-cup-mass pre-tare workflows can opt
-	 * out. Pushed to the core via `setAutoTare`; consulted on
-	 * `ShotEvent::Started` regardless of who initiated the shot.
-	 */
-	autoTareOnShotStart: boolean;
-	/**
-	 * Enable stop-at-weight. When off, SAW never arms even if a target
-	 * weight is configured (on the active profile or the QC dial).
-	 * Pushed to the core via `setStopOnWeight`.
-	 */
-	stopOnWeight: boolean;
-	/**
-	 * Opt-in: arm the profile's max-volume stop even while a scale is
-	 * connected. Default off — volume is a no-scale fallback, never a
-	 * competitor to stop-at-weight (reference-app consensus; the DE1's
-	 * own tail volume stop is never uploaded either way). Pushed to the
-	 * core via `setVolumeStopWithScale`.
-	 */
-	volumeStopWithScale: boolean;
-	/**
-	 * Opt-in: with no scale connected, stop at the weight target on the cup
-	 * weight the core estimates from the DE1's flow. Off by default. Shared
-	 * (`CommonSettings.flowEstimateStop`, unset when off). Pushed to the core
-	 * via `setFlowEstimateStop`.
-	 */
-	flowEstimateStop: boolean;
-	/**
-	 * Opt-in: refuse to start a shot when stop-at-weight would arm (a
-	 * weight target resolves) but no scale is connected — the de1app
-	 * `start_espresso_only_if_scale_connected` / reaprime `blockOnNoScale`
-	 * pattern, both also default-off. Off = warn non-blockingly instead.
-	 */
-	requireScale: boolean;
-	/**
-	 * Global maximum shot duration, seconds — a safety guardrail when
-	 * neither SAW nor SAV is configured. `0` means "no max", the default —
-	 * the profile dictates shot length (geota/crema#32). Pushed to the
-	 * core via `setMaxShotDuration`. Settings-only because neither de1app
-	 * nor reaprime carry this per-profile.
-	 */
-	maxShotDurationS: number;
+  // ── Brew defaults ────────────────────────────────────────────────────
+  /** Default dose for new profiles, grams. */
+  defaultDoseG: number;
+  /** Default yield-to-dose ratio (the `x` in `1:x`). */
+  defaultRatio: number;
+  /** Default group temperature, °C. */
+  defaultBrewTempC: number;
+  /** Default pre-infusion time, seconds. */
+  defaultPreinfusionS: number;
+  /**
+   * Run a short group flush after steaming (app-level; distinct from
+   * the DE1 firmware's own steam-wand purge — see `steamTwoTapStop`).
+   * Default off, matching core and Android.
+   */
+  autoPurgeAfterSteam: boolean;
+  /** Flush the group before each shot. */
+  groupFlushBeforeShot: boolean;
+  /**
+   * Steam eco mode — when on, the steam heater idles at the core's lower
+   * eco temperature after the eco delay without steaming; steaming or
+   * using Crema restores the steam temperature. Default off. Pushed to
+   * the core via `enableSteamEcoMode`.
+   */
+  steamEcoMode: boolean;
+  /**
+   * Auto-tare the connected scale on shot start. Mirrors the legacy
+   * de1app's always-on tare behaviour (and reaprime's), exposed here
+   * as a user preference so dose-cup-mass pre-tare workflows can opt
+   * out. Pushed to the core via `setAutoTare`; consulted on
+   * `ShotEvent::Started` regardless of who initiated the shot.
+   */
+  autoTareOnShotStart: boolean;
+  /**
+   * Enable stop-at-weight. When off, SAW never arms even if a target
+   * weight is configured (on the active profile or the QC dial).
+   * Pushed to the core via `setStopOnWeight`.
+   */
+  stopOnWeight: boolean;
+  /**
+   * Opt-in: arm the profile's max-volume stop even while a scale is
+   * connected. Default off — volume is a no-scale fallback, never a
+   * competitor to stop-at-weight (reference-app consensus; the DE1's
+   * own tail volume stop is never uploaded either way). Pushed to the
+   * core via `setVolumeStopWithScale`.
+   */
+  volumeStopWithScale: boolean;
+  /**
+   * Opt-in: with no scale connected, stop at the weight target on the cup
+   * weight the core estimates from the DE1's flow. Off by default. Shared
+   * (`CommonSettings.flowEstimateStop`, unset when off). Pushed to the core
+   * via `setFlowEstimateStop`.
+   */
+  flowEstimateStop: boolean;
+  /**
+   * Opt-in: refuse to start a shot when stop-at-weight would arm (a
+   * weight target resolves) but no scale is connected — the de1app
+   * `start_espresso_only_if_scale_connected` / reaprime `blockOnNoScale`
+   * pattern, both also default-off. Off = warn non-blockingly instead.
+   */
+  requireScale: boolean;
+  /**
+   * Global maximum shot duration, seconds — a safety guardrail when
+   * neither SAW nor SAV is configured. `0` means "no max", the default —
+   * the profile dictates shot length (geota/crema#32). Pushed to the
+   * core via `setMaxShotDuration`. Settings-only because neither de1app
+   * nor reaprime carry this per-profile.
+   */
+  maxShotDurationS: number;
 
-	// ── Machine ──────────────────────────────────────────────────────────
-	/**
-	 * AC mains frequency override for the DE1's flow → volume integrator.
-	 * `0` (default) means **auto-detect** from the live `sample_time`
-	 * stream; `50` / `60` pins the value. Sending the pin to the core
-	 * makes the integrator use it instead of the auto-detector's lock.
-	 */
-	lineFrequencyHz: 0 | 50 | 60;
-	/**
-	 * "Sleep after": idle minutes before Crema puts the DE1 to sleep —
-	 * one of the core's `idleSleepChoices()` (Never / 15 / 30 / 60 / 90 /
-	 * 120), `0` = Never, default 30 (decaid `sleepTimeoutMinutes`; de1app
-	 * `screen_saver_delay` and Decenza `autoSleepMinutes` are the same
-	 * setting, default 60). The core's idle-sleep timer owns the decision
-	 * (`state/idle-sleep.ts`); cross-shell as `CommonSettings.idleSleepMin`.
-	 * Replaces the retired `suppressDe1Sleep` heartbeat, whose premise — a
-	 * firmware sleep timer taking over when the pokes stop — doesn't hold on
-	 * a stock DE1.
-	 */
-	idleSleepMin: number;
-	/**
-	 * The scheduled wake / sleep (`CommonSettings.machineSchedule`, unset =
-	 * off). Pushed to the core via `applyMachineSchedule`. On the web it runs
-	 * only while the tab is open; a Bengle also keeps the wake times itself.
-	 */
-	machineSchedule: MachineSchedule | null;
-	/**
-	 * DE1 firmware two-tap steam stop (MMR `SteamTwoTapStop`): first stop
-	 * tap ends steam without the wand auto-purge; a second tap purges.
-	 * Written to the machine on change + re-seeded on connect
-	 * (geota/crema#34).
-	 */
-	steamTwoTapStop: boolean;
-	/**
-	 * Fan-on temperature threshold, °C (MMR `FanThreshold`, 0..=60 —
-	 * de1app/Decenza's range; default 55 splits their 60 and reaprime's
-	 * 50). Re-seeded on every connect — the DE1 boots with a low firmware
-	 * default and de1app rewrote it each connect, so without this the fan
-	 * runs near-constantly under Crema (geota/crema#31).
-	 */
-	fanThresholdC: number;
-	/**
-	 * Tablet charging from the DE1's USB port (Decenza `BatteryManager`
-	 * modes): `'alwaysOn'` never switches the port off (the default, as
-	 * decaid), `'smart'` keeps the tablet between 55 % and 65 %,
-	 * `'smartHigh'` between 90 % and 95 %. Asserted on connect and every
-	 * minute after (the core decides from the tablet battery).
-	 */
-	usbChargingMode: UsbChargingModePref;
+  // ── Machine ──────────────────────────────────────────────────────────
+  /**
+   * AC mains frequency override for the DE1's flow → volume integrator.
+   * `0` (default) means **auto-detect** from the live `sample_time`
+   * stream; `50` / `60` pins the value. Sending the pin to the core
+   * makes the integrator use it instead of the auto-detector's lock.
+   */
+  lineFrequencyHz: 0 | 50 | 60;
+  /**
+   * "Sleep after": idle minutes before Crema puts the DE1 to sleep —
+   * one of the core's `idleSleepChoices()` (Never / 15 / 30 / 60 / 90 /
+   * 120), `0` = Never, default 30 (decaid `sleepTimeoutMinutes`; de1app
+   * `screen_saver_delay` and Decenza `autoSleepMinutes` are the same
+   * setting, default 60). The core's idle-sleep timer owns the decision
+   * (`state/idle-sleep.ts`); cross-shell as `CommonSettings.idleSleepMin`.
+   * Replaces the retired `suppressDe1Sleep` heartbeat, whose premise — a
+   * firmware sleep timer taking over when the pokes stop — doesn't hold on
+   * a stock DE1.
+   */
+  idleSleepMin: number;
+  /**
+   * The scheduled wake / sleep (`CommonSettings.machineSchedule`, unset =
+   * off). Pushed to the core via `applyMachineSchedule`. On the web it runs
+   * only while the tab is open; a Bengle also keeps the wake times itself.
+   */
+  machineSchedule: MachineSchedule | null;
+  /**
+   * DE1 firmware two-tap steam stop (MMR `SteamTwoTapStop`): first stop
+   * tap ends steam without the wand auto-purge; a second tap purges.
+   * Written to the machine on change + re-seeded on connect
+   * (geota/crema#34).
+   */
+  steamTwoTapStop: boolean;
+  /**
+   * Fan-on temperature threshold, °C (MMR `FanThreshold`, 0..=60 —
+   * de1app/Decenza's range; default 55 splits their 60 and reaprime's
+   * 50). Re-seeded on every connect — the DE1 boots with a low firmware
+   * default and de1app rewrote it each connect, so without this the fan
+   * runs near-constantly under Crema (geota/crema#31).
+   */
+  fanThresholdC: number;
+  /**
+   * Tablet charging from the DE1's USB port (Decenza `BatteryManager`
+   * modes): `'alwaysOn'` never switches the port off (the default, as
+   * decaid), `'smart'` keeps the tablet between 55 % and 65 %,
+   * `'smartHigh'` between 90 % and 95 %. Asserted on connect and every
+   * minute after (the core decides from the tablet battery).
+   */
+  usbChargingMode: UsbChargingModePref;
 
-	// ── Equipment ────────────────────────────────────────────────────────
-	/**
-	 * The pre-#488 free-text grinder model (e.g. "Niche Zero"). Retired: it
-	 * can't be edited, and only the grinder migration reads it (it names the
-	 * grinder that becomes active). Shots take the active grinder's name at
-	 * shot start, and uploads never fall back to this (REVIEW-FINAL S3, N8).
-	 * Kept in the settings and backups so the migration still has it.
-	 */
-	grinderModel: string;
-	/**
-	 * Default barista name, stamped on each new shot and brew log at
-	 * completion (`metadata.barista`). Empty = none. Editable per shot.
-	 */
-	baristaName: string;
+  // ── Equipment ────────────────────────────────────────────────────────
+  /**
+   * The pre-#488 free-text grinder model (e.g. "Niche Zero"). Retired: it
+   * can't be edited, and only the grinder migration reads it (it names the
+   * grinder that becomes active). Shots take the active grinder's name at
+   * shot start, and uploads never fall back to this (REVIEW-FINAL S3, N8).
+   * Kept in the settings and backups so the migration still has it.
+   */
+  grinderModel: string;
+  /**
+   * Default barista name, stamped on each new shot and brew log at
+   * completion (`metadata.barista`). Empty = none. Editable per shot.
+   */
+  baristaName: string;
 
-	/**
-	 * "Keep screen on": hold a Screen Wake Lock while a shot, steam, hot
-	 * water or a flush runs (the core's `holds_screen`, #615). Consumed by
-	 * the shell layout's effect via `#lib/shell/wake-lock.js`; a no-op on
-	 * browsers without the API.
-	 */
-	keepScreenOnBrew: boolean;
+  /**
+   * "Keep screen on": hold a Screen Wake Lock while a shot, steam, hot
+   * water or a flush runs (the core's `holds_screen`, #615). Consumed by
+   * the shell layout's effect via `#lib/shell/wake-lock.js`; a no-op on
+   * browsers without the API.
+   */
+  keepScreenOnBrew: boolean;
 
-	/**
-	 * Guided-brew step cues as sound (issue #10) — short WebAudio blips
-	 * at approach / boundary / step-change. `null` = never touched, read
-	 * via {@link brewCueSoundOn} as OFF (the kitchen-safe default; the
-	 * step card's visual cues are always on). Only an explicit choice is
-	 * persisted, so an untouched user follows the default.
-	 */
-	brewCueSound: boolean | null;
-	/**
-	 * "Save each shot's grind to its bag" (#488, Devices → Grinder): a
-	 * personal, per-device setting. `null` = never set, read as off. Only the
-	 * device that records a shot auto-saves.
-	 */
-	grindAutoSave: boolean | null;
-	/** Guided-brew step cues as vibration, where the device supports it.
-	 *  `null` = never touched, read via {@link brewCueHapticsOn} as ON. */
-	brewCueHaptics: boolean | null;
+  /**
+   * Guided-brew step cues as sound (issue #10) — short WebAudio blips
+   * at approach / boundary / step-change. `null` = never touched, read
+   * via {@link brewCueSoundOn} as OFF (the kitchen-safe default; the
+   * step card's visual cues are always on). Only an explicit choice is
+   * persisted, so an untouched user follows the default.
+   */
+  brewCueSound: boolean | null;
+  /**
+   * "Save each shot's grind to its bag" (#488, Devices → Grinder): a
+   * personal, per-device setting. `null` = never set, read as off. Only the
+   * device that records a shot auto-saves.
+   */
+  grindAutoSave: boolean | null;
+  /** Guided-brew step cues as vibration, where the device supports it.
+   *  `null` = never touched, read via {@link brewCueHapticsOn} as ON. */
+  brewCueHaptics: boolean | null;
 
-	// ── Quick-Controls steam / hot-water / flush (issue 14) ──────────────────
-	// Persisted Quick Sheet values for the machine's steam / hot-water / flush
-	// params. Unlike most of this store these *are* machine settings — but they
-	// stick across reloads (so the Quick Sheet seeds from the user's last
-	// choice, not a hardcoded default) and take priority, and on change they're
-	// read-modify-written to the DE1 (steam temp/time + hot-water temp/vol share
-	// one cuuid_0B packet; steam flow + flush temp/time are separate MMR writes).
-	/** Steam duration, seconds. */
-	qcSteamTimeS: number;
-	/** Steam flow rate, ml/s. */
-	qcSteamFlowMlS: number;
-	/** Steam boiler target temperature, °C. */
-	qcSteamTempC: number;
-	/** Hot-water temperature, °C. */
-	qcHotWaterTempC: number;
-	/** Hot-water volume-mode value, ml. */
-	qcHotWaterVolumeMl: number;
-	/**
-	 * The hot-water dose mode, and the time / No limit / ratio values (the
-	 * volume is `qcHotWaterVolumeMl`). `null` in a record from before the
-	 * modes, until the start-up migration stores the core's answer: read the
-	 * dose through `SettingsStore.hotWaterDose()`, never these fields.
-	 */
-	qcHotWaterMode: HotWaterMode | null;
-	/** Hot-water time-mode seconds (see `qcHotWaterMode`). */
-	qcHotWaterTimeS: number | null;
-	/** Hot-water time mode pours until stopped (see `qcHotWaterMode`). */
-	qcHotWaterTimeNoLimit: boolean | null;
-	/** Hot-water ratio: water per gram of shot (see `qcHotWaterMode`). */
-	qcHotWaterRatio: number | null;
-	/** Group-flush duration, seconds. */
-	qcFlushTimeS: number;
-	/** Group-flush target temperature, °C. */
-	qcFlushTempC: number;
+  // ── Quick-Controls steam / hot-water / flush (issue 14) ──────────────────
+  // Persisted Quick Sheet values for the machine's steam / hot-water / flush
+  // params. Unlike most of this store these *are* machine settings — but they
+  // stick across reloads (so the Quick Sheet seeds from the user's last
+  // choice, not a hardcoded default) and take priority, and on change they're
+  // read-modify-written to the DE1 (steam temp/time + hot-water temp/vol share
+  // one cuuid_0B packet; steam flow + flush temp/time are separate MMR writes).
+  /** Steam duration, seconds. */
+  qcSteamTimeS: number;
+  /** Steam flow rate, ml/s. */
+  qcSteamFlowMlS: number;
+  /** Steam boiler target temperature, °C. */
+  qcSteamTempC: number;
+  /** Hot-water temperature, °C. */
+  qcHotWaterTempC: number;
+  /** Hot-water volume-mode value, ml. */
+  qcHotWaterVolumeMl: number;
+  /**
+   * The hot-water dose mode, and the time / No limit / ratio values (the
+   * volume is `qcHotWaterVolumeMl`). `null` in a record from before the
+   * modes, until the start-up migration stores the core's answer: read the
+   * dose through `SettingsStore.hotWaterDose()`, never these fields.
+   */
+  qcHotWaterMode: HotWaterMode | null;
+  /** Hot-water time-mode seconds (see `qcHotWaterMode`). */
+  qcHotWaterTimeS: number | null;
+  /** Hot-water time mode pours until stopped (see `qcHotWaterMode`). */
+  qcHotWaterTimeNoLimit: boolean | null;
+  /** Hot-water ratio: water per gram of shot (see `qcHotWaterMode`). */
+  qcHotWaterRatio: number | null;
+  /** Group-flush duration, seconds. */
+  qcFlushTimeS: number;
+  /** Group-flush target temperature, °C. */
+  qcFlushTempC: number;
 
-	// ── Live-chart channel toggles ───────────────────────────────────────
-	// The eight per-line on/off flags for the Brew dashboard's chart. The
-	// four "primary" channels default on; the four "secondary" channels
-	// (paired siblings — resistance pairs with pressure, volume with flow,
-	// mix temp with head temp, weight flow with weight) default off so the
-	// chart stays clean until the user opts in. The Quick Sheet's "Chart
-	// channels" section is the live UI; each pair shares the channel
-	// card's slot so both numbers are always visible regardless of which
-	// lines are plotted.
-	/** Plot the pressure line. */
-	showPressure: boolean;
-	/** Plot the puck-resistance line (paired with pressure). */
-	showResistance: boolean;
-	/** Plot the flow line. */
-	showFlow: boolean;
-	/** Plot the dispensed-volume line (paired with flow). */
-	showVolume: boolean;
-	/** Plot the group-head temperature line. */
-	showHeadTemp: boolean;
-	/** Plot the mix (group water) temperature line (paired with head). */
-	showMixTemp: boolean;
-	/** Plot the scale-weight line. */
-	showWeight: boolean;
-	/** Plot the mass-flow rate line in g/s (paired with weight). */
-	showWeightFlow: boolean;
+  // ── Live-chart channel toggles ───────────────────────────────────────
+  // The eight per-line on/off flags for the Brew dashboard's chart. The
+  // four "primary" channels default on; the four "secondary" channels
+  // (paired siblings — resistance pairs with pressure, volume with flow,
+  // mix temp with head temp, weight flow with weight) default off so the
+  // chart stays clean until the user opts in. The Quick Sheet's "Chart
+  // channels" section is the live UI; each pair shares the channel
+  // card's slot so both numbers are always visible regardless of which
+  // lines are plotted.
+  /** Plot the pressure line. */
+  showPressure: boolean;
+  /** Plot the puck-resistance line (paired with pressure). */
+  showResistance: boolean;
+  /** Plot the flow line. */
+  showFlow: boolean;
+  /** Plot the dispensed-volume line (paired with flow). */
+  showVolume: boolean;
+  /** Plot the group-head temperature line. */
+  showHeadTemp: boolean;
+  /** Plot the mix (group water) temperature line (paired with head). */
+  showMixTemp: boolean;
+  /** Plot the scale-weight line. */
+  showWeight: boolean;
+  /** Plot the mass-flow rate line in g/s (paired with weight). */
+  showWeightFlow: boolean;
 
-	// ── Webhooks ─────────────────────────────────────────────────────────
-	// Outbound POSTs to a user-supplied URL when chosen events fire. The
-	// shell is a static, client-only PWA — there is no server hop, so the
-	// fetch goes straight from the browser to the user's endpoint. Subject
-	// to CORS on the receiving side. No retries, no auth — MVP.
-	/** Master switch for the webhook feature. */
-	webhookEnabled: boolean;
-	/** Destination URL — `https://…` (or `http://localhost…` for dev). */
-	webhookUrl: string;
-	/** Per-event toggles — independent of each other. */
-	webhookEvents: {
-		/** Fire when a shot finishes. */
-		shotCompleted: boolean;
-		/** Fire when the DE1 enters an `Error*` substate. */
-		machineError: boolean;
-		/** Fire when a profile upload completes successfully. */
-		profileUploaded: boolean;
-		/** Fire when a scale connects (reaches `ready`). */
-		scaleConnected: boolean;
-		/** Fire when the DE1 connects (reaches `ready`). */
-		de1Connected: boolean;
-	};
+  // ── Webhooks ─────────────────────────────────────────────────────────
+  // Outbound POSTs to a user-supplied URL when chosen events fire. The
+  // shell is a static, client-only PWA — there is no server hop, so the
+  // fetch goes straight from the browser to the user's endpoint. Subject
+  // to CORS on the receiving side. No retries, no auth — MVP.
+  /** Master switch for the webhook feature. */
+  webhookEnabled: boolean;
+  /** Destination URL — `https://…` (or `http://localhost…` for dev). */
+  webhookUrl: string;
+  /** Per-event toggles — independent of each other. */
+  webhookEvents: {
+    /** Fire when a shot finishes. */
+    shotCompleted: boolean;
+    /** Fire when the DE1 enters an `Error*` substate. */
+    machineError: boolean;
+    /** Fire when a profile upload completes successfully. */
+    profileUploaded: boolean;
+    /** Fire when a scale connects (reaches `ready`). */
+    scaleConnected: boolean;
+    /** Fire when the DE1 connects (reaches `ready`). */
+    de1Connected: boolean;
+  };
 
-	// ── Advanced ─────────────────────────────────────────────────────────
-	/**
-	 * "Smooth pressure curve" on the live chart (X8, #630): the core's
-	 * trailing mean. Shared with Android (`CommonSettings.smoothPressure`,
-	 * unset when on); a web platform key before, migrated on load.
-	 */
-	smoothPressure: boolean;
-	/**
-	 * Devices → Grinder's "Show in Devices and the rail" (beta): a grinder row
-	 * in the phone's Devices sheet and a grinder button on the rail, for a
-	 * grinder that connects over Bluetooth. Off by default; the grinder
-	 * connects and fills in the grind either way. Shared with Android
-	 * (`CommonSettings.grinderInDevices`, unset when off), so a backup
-	 * restores it on either shell.
-	 */
-	grinderInDevices: boolean;
-	/**
-	 * Devices → Scale → "Scale buttons" (`scale-buttons.md`, #672): what the
-	 * scale's own buttons do, per model. Empty = the defaults (circle / O =
-	 * Tare, square / [] = Nothing). Shared with Android
-	 * (`CommonSettings.scaleButtons`) and handed to the core, which
-	 * dispatches the presses.
-	 */
-	scaleButtons: ButtonMapEntry[];
-	/**
-	 * "Show what a press did": the pill a scale-button press drops from the
-	 * top. On by default (`CommonSettings.showButtonFeedback`, unset when
-	 * on). The activity log and the chart mark stay either way.
-	 */
-	showButtonFeedback: boolean;
-	/** Show a debug / event-log panel (BLE diagnostics). */
-	showDebugPanel: boolean;
+  // ── Advanced ─────────────────────────────────────────────────────────
+  /**
+   * "Smooth pressure curve" on the live chart (X8, #630): the core's
+   * trailing mean. Shared with Android (`CommonSettings.smoothPressure`,
+   * unset when on); a web platform key before, migrated on load.
+   */
+  smoothPressure: boolean;
+  /**
+   * Devices → Grinder's "Show in Devices and the rail" (beta): a grinder row
+   * in the phone's Devices sheet and a grinder button on the rail, for a
+   * grinder that connects over Bluetooth. Off by default; the grinder
+   * connects and fills in the grind either way. Shared with Android
+   * (`CommonSettings.grinderInDevices`, unset when off), so a backup
+   * restores it on either shell.
+   */
+  grinderInDevices: boolean;
+  /**
+   * Devices → Scale → "Scale buttons" (`scale-buttons.md`, #672): what the
+   * scale's own buttons do, per model. Empty = the defaults (circle / O =
+   * Tare, square / [] = Nothing). Shared with Android
+   * (`CommonSettings.scaleButtons`) and handed to the core, which
+   * dispatches the presses.
+   */
+  scaleButtons: ButtonMapEntry[];
+  /**
+   * "Show what a press did": the pill a scale-button press drops from the
+   * top. On by default (`CommonSettings.showButtonFeedback`, unset when
+   * on). The activity log and the chart mark stay either way.
+   */
+  showButtonFeedback: boolean;
+  /** Show a debug / event-log panel (BLE diagnostics). */
+  showDebugPanel: boolean;
 }
 
 /** The web-only settings' defaults — every field that isn't in the core's
  *  `CommonSettings` (see `PLATFORM_KEYS`). */
 const PLATFORM_DEFAULTS = {
-	density: 'comfortable',
-	screensaver: true,
-	lineFrequencyHz: 0,
-	webhookEnabled: false,
-	webhookUrl: '',
-	webhookEvents: {
-		shotCompleted: true,
-		machineError: true,
-		profileUploaded: false,
-		scaleConnected: false,
-		de1Connected: false
-	}
+  density: "comfortable",
+  screensaver: true,
+  lineFrequencyHz: 0,
 } as const satisfies Pick<Settings, (typeof PLATFORM_KEYS)[number]>;
 
 /** The web `Settings` fields that come from the core's `CommonSettings`. */
 const COMMON_KEYS = [
-	'theme',
-	'weightUnit',
-	'tempUnit',
-	'volumeUnit',
-	'pressureUnit',
-	'waterLevelUnit',
-	'waterWarnMl',
-	'waterRefillPointMm',
-	'defaultDoseG',
-	'defaultRatio',
-	'defaultBrewTempC',
-	'defaultPreinfusionS',
-	'autoPurgeAfterSteam',
-	'groupFlushBeforeShot',
-	'steamEcoMode',
-	'autoTareOnShotStart',
-	'stopOnWeight',
-	'volumeStopWithScale',
-	'flowEstimateStop',
-	'requireScale',
-	'maxShotDurationS',
-	'idleSleepMin',
-	'machineSchedule',
-	'steamTwoTapStop',
-	'fanThresholdC',
-	'usbChargingMode',
-	'grinderModel',
-	'baristaName',
-	'keepScreenOnBrew',
-	'brewCueSound',
-	'grindAutoSave',
-	'grinderInDevices',
-	'scaleButtons',
-	'showButtonFeedback',
-	'smoothPressure',
-	'brewCueHaptics',
-	'qcSteamTimeS',
-	'qcSteamFlowMlS',
-	'qcSteamTempC',
-	'qcHotWaterTempC',
-	'qcHotWaterVolumeMl',
-	'qcHotWaterMode',
-	'qcHotWaterTimeS',
-	'qcHotWaterTimeNoLimit',
-	'qcHotWaterRatio',
-	'qcFlushTimeS',
-	'qcFlushTempC',
-	'showPressure',
-	'showResistance',
-	'showFlow',
-	'showVolume',
-	'showHeadTemp',
-	'showMixTemp',
-	'showWeight',
-	'showWeightFlow',
-	'showDebugPanel'
+  "theme",
+  "weightUnit",
+  "tempUnit",
+  "volumeUnit",
+  "pressureUnit",
+  "waterLevelUnit",
+  "waterWarnMl",
+  "waterRefillPointMm",
+  "defaultDoseG",
+  "defaultRatio",
+  "defaultBrewTempC",
+  "defaultPreinfusionS",
+  "autoPurgeAfterSteam",
+  "groupFlushBeforeShot",
+  "steamEcoMode",
+  "autoTareOnShotStart",
+  "stopOnWeight",
+  "volumeStopWithScale",
+  "flowEstimateStop",
+  "requireScale",
+  "maxShotDurationS",
+  "idleSleepMin",
+  "machineSchedule",
+  "steamTwoTapStop",
+  "fanThresholdC",
+  "usbChargingMode",
+  "grinderModel",
+  "baristaName",
+  "keepScreenOnBrew",
+  "brewCueSound",
+  "grindAutoSave",
+  "grinderInDevices",
+  "scaleButtons",
+  "showButtonFeedback",
+  "smoothPressure",
+  "brewCueHaptics",
+  "qcSteamTimeS",
+  "qcSteamFlowMlS",
+  "qcSteamTempC",
+  "qcHotWaterTempC",
+  "qcHotWaterVolumeMl",
+  "qcHotWaterMode",
+  "qcHotWaterTimeS",
+  "qcHotWaterTimeNoLimit",
+  "qcHotWaterRatio",
+  "qcFlushTimeS",
+  "qcFlushTempC",
+  "showPressure",
+  "showResistance",
+  "showFlow",
+  "showVolume",
+  "showHeadTemp",
+  "showMixTemp",
+  "showWeight",
+  "showWeightFlow",
+  "showDebugPanel",
+  "webhookEnabled",
+  "webhookUrl",
+  "webhookEvents",
 ] as const satisfies ReadonlyArray<keyof Settings>;
 
 let coreDefaults: Settings | null = null;
@@ -503,11 +502,17 @@ let coreDefaults: Settings | null = null;
  *  shape, over the platform defaults. Parsed once, on first read (after the
  *  wasm has loaded). An unset idle timer reads as the core default. */
 function defaultsFromCore(): Settings {
-	if (!coreDefaults) {
-		const base = { ...PLATFORM_DEFAULTS, idleSleepMin: defaultIdleSleepMin() } as unknown as Settings;
-		coreDefaults = applyCommonToSettings(JSON.parse(defaultCommonSettingsJson()) as CommonSettings, base);
-	}
-	return coreDefaults;
+  if (!coreDefaults) {
+    const base = {
+      ...PLATFORM_DEFAULTS,
+      idleSleepMin: defaultIdleSleepMin(),
+    } as unknown as Settings;
+    coreDefaults = applyCommonToSettings(
+      JSON.parse(defaultCommonSettingsJson()) as CommonSettings,
+      base,
+    );
+  }
+  return coreDefaults;
 }
 
 /**
@@ -516,12 +521,14 @@ function defaultsFromCore(): Settings {
  * shells); only the web-only extras are literals here. The common fields are
  * getters, so spreading the object (`{ ...DEFAULT_SETTINGS }`) copies values.
  */
-export const DEFAULT_SETTINGS: Settings = { ...PLATFORM_DEFAULTS } as unknown as Settings;
+export const DEFAULT_SETTINGS: Settings = {
+  ...PLATFORM_DEFAULTS,
+} as unknown as Settings;
 for (const key of COMMON_KEYS) {
-	Object.defineProperty(DEFAULT_SETTINGS, key, {
-		enumerable: true,
-		get: () => defaultsFromCore()[key]
-	});
+  Object.defineProperty(DEFAULT_SETTINGS, key, {
+    enumerable: true,
+    get: () => defaultsFromCore()[key],
+  });
 }
 
 // ── Cross-shell common-settings mapping ──────────────────────────────────────
@@ -534,205 +541,225 @@ for (const key of COMMON_KEYS) {
 /** Web `show*` boolean ↔ canonical chart-channel key. Note `showVolume` maps to
  *  the canonical `dispensedVolume` (Android's key), not `volume`. */
 const CHART_FLAG_TO_KEY: ReadonlyArray<readonly [keyof Settings, string]> = [
-	['showPressure', 'pressure'],
-	['showResistance', 'resistance'],
-	['showFlow', 'flow'],
-	['showVolume', 'dispensedVolume'],
-	['showHeadTemp', 'headTemp'],
-	['showMixTemp', 'mixTemp'],
-	['showWeight', 'weight'],
-	['showWeightFlow', 'weightFlow']
+  ["showPressure", "pressure"],
+  ["showResistance", "resistance"],
+  ["showFlow", "flow"],
+  ["showVolume", "dispensedVolume"],
+  ["showHeadTemp", "headTemp"],
+  ["showMixTemp", "mixTemp"],
+  ["showWeight", "weight"],
+  ["showWeightFlow", "weightFlow"],
 ];
 
 /** The web-only settings that are NOT part of the cross-shell `CommonSettings` —
  *  persisted alongside `common` and `_shell:'web'`-tagged in a backup. */
 const PLATFORM_KEYS = [
-	'density',
-	'screensaver',
-	'lineFrequencyHz',
-	'webhookEnabled',
-	'webhookUrl',
-	'webhookEvents'
+  "density",
+  "screensaver",
+  "lineFrequencyHz",
 ] as const satisfies ReadonlyArray<keyof Settings>;
 
 /** The web-only settings (the non-`CommonSettings` extras) as a plain record —
  *  for the persisted nested shape + the backup's `_shell:'web'` platform blob. */
 export function settingsPlatformExtras(s: Settings): Record<string, unknown> {
-	const out: Record<string, unknown> = {};
-	for (const k of PLATFORM_KEYS) out[k] = s[k];
-	return out;
+  const out: Record<string, unknown> = {};
+  for (const k of PLATFORM_KEYS) out[k] = s[k];
+  return out;
 }
 
 /** Project the flat `Settings` onto the shared cross-shell {@link CommonSettings}. */
 export function settingsToCommon(s: Settings): CommonSettings {
-	return {
-		themeMode: s.theme,
-		maxShotDurationS: s.maxShotDurationS,
-		autoTare: s.autoTareOnShotStart,
-		stopOnWeight: s.stopOnWeight,
-		volumeStopWithScale: s.volumeStopWithScale,
-		// Unset when off, like a setting never chosen.
-		flowEstimateStop: s.flowEstimateStop ? true : undefined,
-		requireScale: s.requireScale,
-		steamEco: s.steamEcoMode,
-		steamTwoTap: s.steamTwoTapStop,
-		fanThresholdC: s.fanThresholdC,
-		usbChargingMode: s.usbChargingMode,
-		preFlush: s.groupFlushBeforeShot,
-		steamPurge: s.autoPurgeAfterSteam,
-		weightUnit: s.weightUnit,
-		tempUnit: s.tempUnit,
-		pressureUnit: s.pressureUnit,
-		volumeUnit: s.volumeUnit,
-		waterLevelUnit: s.waterLevelUnit,
-		waterWarnMl: s.waterWarnMl ?? undefined,
-		waterRefillPointMm: s.waterRefillPointMm ?? undefined,
-		chartChannels: CHART_FLAG_TO_KEY.filter(([flag]) => s[flag]).map(([, key]) => key),
-		keepScreenOnBrew: s.keepScreenOnBrew,
-		// Only an explicit choice travels — unset stays unset.
-		brewCueSound: s.brewCueSound ?? undefined,
-		grindAutoSave: s.grindAutoSave ?? undefined,
-		grinderInDevices: s.grinderInDevices ? true : undefined,
-		scaleButtons: Array.isArray(s.scaleButtons) ? s.scaleButtons : [],
-		// Unset when on, like a setting never chosen.
-		showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
-		smoothPressure: s.smoothPressure === false ? false : undefined,
-		brewCueHaptics: s.brewCueHaptics ?? undefined,
-		showDebugPanel: s.showDebugPanel,
-		defaultDoseG: s.defaultDoseG,
-		defaultRatio: s.defaultRatio,
-		defaultBrewTempC: s.defaultBrewTempC,
-		defaultPreinfuseS: s.defaultPreinfusionS,
-		grinderModel: s.grinderModel,
-		baristaName: (typeof s.baristaName === 'string' ? s.baristaName.trim() : '') || undefined,
-		idleSleepMin: s.idleSleepMin,
-		machineSchedule: s.machineSchedule ?? undefined,
-		qcSteamTimeS: s.qcSteamTimeS,
-		qcSteamFlowMlS: s.qcSteamFlowMlS,
-		qcSteamTempC: s.qcSteamTempC,
-		qcHotWaterTempC: s.qcHotWaterTempC,
-		qcHotWaterVolumeMl: s.qcHotWaterVolumeMl,
-		qcHotWaterMode: s.qcHotWaterMode ?? undefined,
-		qcHotWaterTimeS: s.qcHotWaterTimeS ?? undefined,
-		qcHotWaterTimeNoLimit: s.qcHotWaterTimeNoLimit ?? undefined,
-		qcHotWaterRatio: s.qcHotWaterRatio ?? undefined,
-		qcFlushTimeS: s.qcFlushTimeS,
-		qcFlushTempC: s.qcFlushTempC
-	};
+  return {
+    themeMode: s.theme,
+    maxShotDurationS: s.maxShotDurationS,
+    autoTare: s.autoTareOnShotStart,
+    stopOnWeight: s.stopOnWeight,
+    volumeStopWithScale: s.volumeStopWithScale,
+    // Unset when off, like a setting never chosen.
+    flowEstimateStop: s.flowEstimateStop ? true : undefined,
+    requireScale: s.requireScale,
+    steamEco: s.steamEcoMode,
+    steamTwoTap: s.steamTwoTapStop,
+    fanThresholdC: s.fanThresholdC,
+    usbChargingMode: s.usbChargingMode,
+    preFlush: s.groupFlushBeforeShot,
+    steamPurge: s.autoPurgeAfterSteam,
+    weightUnit: s.weightUnit,
+    tempUnit: s.tempUnit,
+    pressureUnit: s.pressureUnit,
+    volumeUnit: s.volumeUnit,
+    waterLevelUnit: s.waterLevelUnit,
+    waterWarnMl: s.waterWarnMl ?? undefined,
+    waterRefillPointMm: s.waterRefillPointMm ?? undefined,
+    chartChannels: CHART_FLAG_TO_KEY.filter(([flag]) => s[flag]).map(
+      ([, key]) => key,
+    ),
+    keepScreenOnBrew: s.keepScreenOnBrew,
+    // Only an explicit choice travels — unset stays unset.
+    brewCueSound: s.brewCueSound ?? undefined,
+    grindAutoSave: s.grindAutoSave ?? undefined,
+    grinderInDevices: s.grinderInDevices ? true : undefined,
+    scaleButtons: Array.isArray(s.scaleButtons) ? s.scaleButtons : [],
+    // Unset when on, like a setting never chosen.
+    showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
+    smoothPressure: s.smoothPressure === false ? false : undefined,
+    brewCueHaptics: s.brewCueHaptics ?? undefined,
+    showDebugPanel: s.showDebugPanel,
+    defaultDoseG: s.defaultDoseG,
+    defaultRatio: s.defaultRatio,
+    defaultBrewTempC: s.defaultBrewTempC,
+    defaultPreinfuseS: s.defaultPreinfusionS,
+    grinderModel: s.grinderModel,
+    baristaName:
+      (typeof s.baristaName === "string" ? s.baristaName.trim() : "") ||
+      undefined,
+    idleSleepMin: s.idleSleepMin,
+    machineSchedule: s.machineSchedule ?? undefined,
+    qcSteamTimeS: s.qcSteamTimeS,
+    qcSteamFlowMlS: s.qcSteamFlowMlS,
+    qcSteamTempC: s.qcSteamTempC,
+    qcHotWaterTempC: s.qcHotWaterTempC,
+    qcHotWaterVolumeMl: s.qcHotWaterVolumeMl,
+    qcHotWaterMode: s.qcHotWaterMode ?? undefined,
+    qcHotWaterTimeS: s.qcHotWaterTimeS ?? undefined,
+    qcHotWaterTimeNoLimit: s.qcHotWaterTimeNoLimit ?? undefined,
+    qcHotWaterRatio: s.qcHotWaterRatio ?? undefined,
+    qcFlushTimeS: s.qcFlushTimeS,
+    qcFlushTempC: s.qcFlushTempC,
+    webhookEnabled: s.webhookEnabled,
+    webhookUrl: s.webhookUrl,
+    webhookEvents: s.webhookEvents,
+  };
 }
 
 /** A flat `Settings` (a pre-unification file or backup line) with its
  *  `CommonSettings` half read through the core's sanitize. */
 export function sanitizeFlat(flat: Settings): Settings {
-	return applyCommonToSettings(settingsToCommon(flat), flat);
+  return applyCommonToSettings(settingsToCommon(flat), flat);
 }
 
 /** A {@link CommonSettings} after the core's sanitize: the "unset reads as"
  *  fields are always present. */
 type SanitizedCommon = CommonSettings &
-	Required<
-		Pick<
-			CommonSettings,
-			| 'volumeStopWithScale'
-			| 'requireScale'
-			| 'steamTwoTap'
-			| 'fanThresholdC'
-			| 'waterLevelUnit'
-			| 'usbChargingMode'
-		>
-	>;
+  Required<
+    Pick<
+      CommonSettings,
+      | "volumeStopWithScale"
+      | "requireScale"
+      | "steamTwoTap"
+      | "fanThresholdC"
+      | "waterLevelUnit"
+      | "usbChargingMode"
+      | "webhookEnabled"
+      | "webhookUrl"
+      | "webhookEvents"
+    >
+  >;
 
 /** Read any settings blob through the core's `sanitize_common_settings`. */
 export function sanitizeCommon(blob: unknown): SanitizedCommon {
-	return JSON.parse(sanitizeCommonSettingsJson(JSON.stringify(blob ?? null))) as SanitizedCommon;
+  return JSON.parse(
+    sanitizeCommonSettingsJson(JSON.stringify(blob ?? null)),
+  ) as SanitizedCommon;
 }
 
 /** Overlay a restored {@link CommonSettings} onto a flat `Settings`, preserving
  *  the web-only platform fields. `themeMode` keeps `light` / `system`; anything
  *  else reads as the default `dark`. */
-export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Settings {
-	// The core's sanitize (`sanitize_common_settings`): a partial blob (an older
-	// backup predating a field) fills from the default bundle, a wrong-typed
-	// field falls back on its own, and bad values are repaired. It also
-	// resolves the "unset reads as" fields, so none are defaulted here.
-	const c = sanitizeCommon(cIn);
-	const on = new Set(c.chartChannels);
-	return {
-		...s,
-		theme: c.themeMode === 'light' || c.themeMode === 'system' ? c.themeMode : 'dark',
-		maxShotDurationS: c.maxShotDurationS,
-		autoTareOnShotStart: c.autoTare,
-		stopOnWeight: c.stopOnWeight,
-		volumeStopWithScale: c.volumeStopWithScale,
-		flowEstimateStop: c.flowEstimateStop === true,
-		steamEcoMode: c.steamEco,
-		requireScale: c.requireScale,
-		steamTwoTapStop: c.steamTwoTap,
-		fanThresholdC: c.fanThresholdC,
-		usbChargingMode: parseUsbChargingMode(c.usbChargingMode),
-		groupFlushBeforeShot: c.preFlush,
-		autoPurgeAfterSteam: c.steamPurge,
-		weightUnit: c.weightUnit as WeightUnit,
-		tempUnit: c.tempUnit as TempUnit,
-		pressureUnit: c.pressureUnit as PressureUnit,
-		volumeUnit: c.volumeUnit as VolumeUnit,
-		waterLevelUnit: c.waterLevelUnit as WaterLevelUnit,
-		waterWarnMl: c.waterWarnMl ?? null,
-		waterRefillPointMm: c.waterRefillPointMm ?? null,
-		showPressure: on.has('pressure'),
-		showResistance: on.has('resistance'),
-		showFlow: on.has('flow'),
-		showVolume: on.has('dispensedVolume'),
-		showHeadTemp: on.has('headTemp'),
-		showMixTemp: on.has('mixTemp'),
-		showWeight: on.has('weight'),
-		showWeightFlow: on.has('weightFlow'),
-		keepScreenOnBrew: c.keepScreenOnBrew,
-		brewCueSound: c.brewCueSound ?? null,
-		grindAutoSave: c.grindAutoSave ?? null,
-		grinderInDevices: c.grinderInDevices === true,
-		scaleButtons: c.scaleButtons ?? [],
-		showButtonFeedback: c.showButtonFeedback !== false,
-		smoothPressure: c.smoothPressure !== false,
-		brewCueHaptics: c.brewCueHaptics ?? null,
-		showDebugPanel: c.showDebugPanel,
-		defaultDoseG: c.defaultDoseG,
-		defaultRatio: c.defaultRatio,
-		defaultBrewTempC: c.defaultBrewTempC,
-		defaultPreinfusionS: c.defaultPreinfuseS,
-		grinderModel: c.grinderModel,
-		baristaName: c.baristaName ?? '',
-		// A blob from before the idle timer carries none: keep this device's.
-		idleSleepMin: c.idleSleepMin ?? s.idleSleepMin,
-		machineSchedule: c.machineSchedule ?? null,
-		qcSteamTimeS: c.qcSteamTimeS,
-		qcSteamFlowMlS: c.qcSteamFlowMlS,
-		qcSteamTempC: c.qcSteamTempC,
-		qcHotWaterTempC: c.qcHotWaterTempC,
-		qcHotWaterVolumeMl: c.qcHotWaterVolumeMl,
-		qcHotWaterMode: c.qcHotWaterMode ?? null,
-		qcHotWaterTimeS: c.qcHotWaterTimeS ?? null,
-		qcHotWaterTimeNoLimit: c.qcHotWaterTimeNoLimit ?? null,
-		qcHotWaterRatio: c.qcHotWaterRatio ?? null,
-		qcFlushTimeS: c.qcFlushTimeS,
-		qcFlushTempC: c.qcFlushTempC
-	};
+export function applyCommonToSettings(
+  cIn: CommonSettings,
+  s: Settings,
+): Settings {
+  // The core's sanitize (`sanitize_common_settings`): a partial blob (an older
+  // backup predating a field) fills from the default bundle, a wrong-typed
+  // field falls back on its own, and bad values are repaired. It also
+  // resolves the "unset reads as" fields, so none are defaulted here.
+  const c = sanitizeCommon(cIn);
+  const on = new Set(c.chartChannels);
+  return {
+    ...s,
+    theme:
+      c.themeMode === "light" || c.themeMode === "system"
+        ? c.themeMode
+        : "dark",
+    maxShotDurationS: c.maxShotDurationS,
+    autoTareOnShotStart: c.autoTare,
+    stopOnWeight: c.stopOnWeight,
+    volumeStopWithScale: c.volumeStopWithScale,
+    flowEstimateStop: c.flowEstimateStop === true,
+    steamEcoMode: c.steamEco,
+    requireScale: c.requireScale,
+    steamTwoTapStop: c.steamTwoTap,
+    fanThresholdC: c.fanThresholdC,
+    usbChargingMode: parseUsbChargingMode(c.usbChargingMode),
+    groupFlushBeforeShot: c.preFlush,
+    autoPurgeAfterSteam: c.steamPurge,
+    weightUnit: c.weightUnit as WeightUnit,
+    tempUnit: c.tempUnit as TempUnit,
+    pressureUnit: c.pressureUnit as PressureUnit,
+    volumeUnit: c.volumeUnit as VolumeUnit,
+    waterLevelUnit: c.waterLevelUnit as WaterLevelUnit,
+    waterWarnMl: c.waterWarnMl ?? null,
+    waterRefillPointMm: c.waterRefillPointMm ?? null,
+    showPressure: on.has("pressure"),
+    showResistance: on.has("resistance"),
+    showFlow: on.has("flow"),
+    showVolume: on.has("dispensedVolume"),
+    showHeadTemp: on.has("headTemp"),
+    showMixTemp: on.has("mixTemp"),
+    showWeight: on.has("weight"),
+    showWeightFlow: on.has("weightFlow"),
+    keepScreenOnBrew: c.keepScreenOnBrew,
+    brewCueSound: c.brewCueSound ?? null,
+    grindAutoSave: c.grindAutoSave ?? null,
+    grinderInDevices: c.grinderInDevices === true,
+    scaleButtons: c.scaleButtons ?? [],
+    showButtonFeedback: c.showButtonFeedback !== false,
+    smoothPressure: c.smoothPressure !== false,
+    brewCueHaptics: c.brewCueHaptics ?? null,
+    showDebugPanel: c.showDebugPanel,
+    defaultDoseG: c.defaultDoseG,
+    defaultRatio: c.defaultRatio,
+    defaultBrewTempC: c.defaultBrewTempC,
+    defaultPreinfusionS: c.defaultPreinfuseS,
+    grinderModel: c.grinderModel,
+    baristaName: c.baristaName ?? "",
+    // A blob from before the idle timer carries none: keep this device's.
+    idleSleepMin: c.idleSleepMin ?? s.idleSleepMin,
+    machineSchedule: c.machineSchedule ?? null,
+    qcSteamTimeS: c.qcSteamTimeS,
+    qcSteamFlowMlS: c.qcSteamFlowMlS,
+    qcSteamTempC: c.qcSteamTempC,
+    qcHotWaterTempC: c.qcHotWaterTempC,
+    qcHotWaterVolumeMl: c.qcHotWaterVolumeMl,
+    qcHotWaterMode: c.qcHotWaterMode ?? null,
+    qcHotWaterTimeS: c.qcHotWaterTimeS ?? null,
+    qcHotWaterTimeNoLimit: c.qcHotWaterTimeNoLimit ?? null,
+    qcHotWaterRatio: c.qcHotWaterRatio ?? null,
+    qcFlushTimeS: c.qcFlushTimeS,
+    qcFlushTempC: c.qcFlushTempC,
+    webhookEnabled: c.webhookEnabled,
+    webhookUrl: c.webhookUrl,
+    webhookEvents: c.webhookEvents,
+  };
 }
 
 /** The stored hot-water fields of `s`, for the core's migration rule. */
 function storedHotWater(s: Settings): StoredHotWater {
-	return {
-		mode: s.qcHotWaterMode ?? undefined,
-		volumeMl: s.qcHotWaterVolumeMl,
-		timeS: s.qcHotWaterTimeS ?? undefined,
-		timeNoLimit: s.qcHotWaterTimeNoLimit ?? undefined,
-		ratio: s.qcHotWaterRatio ?? undefined
-	};
+  return {
+    mode: s.qcHotWaterMode ?? undefined,
+    volumeMl: s.qcHotWaterVolumeMl,
+    timeS: s.qcHotWaterTimeS ?? undefined,
+    timeNoLimit: s.qcHotWaterTimeNoLimit ?? undefined,
+    ratio: s.qcHotWaterRatio ?? undefined,
+  };
 }
 
 /** The downgrade marker (see {@link HOT_WATER_MARKER_KEY}), or `null`. */
 function readHotWaterMarker(): StoredHotWater | null {
-	return readJson<StoredHotWater | null>(HOT_WATER_MARKER_KEY, null, { valid: isJsonObject });
+  return readJson<StoredHotWater | null>(HOT_WATER_MARKER_KEY, null, {
+    valid: isJsonObject,
+  });
 }
 
 /**
@@ -741,9 +768,15 @@ function readHotWaterMarker(): StoredHotWater | null {
  * given; else never-changed (no volume, or the old 150 ml default) gives
  * ratio 1:3 and any other volume gives volume mode. Pure: nothing is written.
  */
-export function hotWaterDoseOf(s: Settings, marker: StoredHotWater | null = null): HotWaterDose {
-	const markerJson = s.qcHotWaterMode == null && marker ? JSON.stringify(marker) : undefined;
-	return JSON.parse(initialHotWaterDose(JSON.stringify(storedHotWater(s)), markerJson)) as HotWaterDose;
+export function hotWaterDoseOf(
+  s: Settings,
+  marker: StoredHotWater | null = null,
+): HotWaterDose {
+  const markerJson =
+    s.qcHotWaterMode == null && marker ? JSON.stringify(marker) : undefined;
+  return JSON.parse(
+    initialHotWaterDose(JSON.stringify(storedHotWater(s)), markerJson),
+  ) as HotWaterDose;
 }
 
 /**
@@ -752,19 +785,22 @@ export function hotWaterDoseOf(s: Settings, marker: StoredHotWater | null = null
  * readers that hold a `Settings` (the connect sweep).
  */
 export function settingsHotWaterDose(s: Settings): HotWaterDose {
-	return hotWaterDoseOf(s, s.qcHotWaterMode == null ? readHotWaterMarker() : null);
+  return hotWaterDoseOf(
+    s,
+    s.qcHotWaterMode == null ? readHotWaterMarker() : null,
+  );
 }
 
 /** `s` holding `dose` (its mode stored). */
 function withHotWaterDose(s: Settings, dose: HotWaterDose): Settings {
-	return {
-		...s,
-		qcHotWaterMode: dose.mode,
-		qcHotWaterTimeS: dose.timeS,
-		qcHotWaterTimeNoLimit: dose.timeNoLimit,
-		qcHotWaterVolumeMl: dose.volumeMl,
-		qcHotWaterRatio: dose.ratio
-	};
+  return {
+    ...s,
+    qcHotWaterMode: dose.mode,
+    qcHotWaterTimeS: dose.timeS,
+    qcHotWaterTimeNoLimit: dose.timeNoLimit,
+    qcHotWaterVolumeMl: dose.volumeMl,
+    qcHotWaterRatio: dose.ratio,
+  };
 }
 
 /**
@@ -772,14 +808,14 @@ function withHotWaterDose(s: Settings, dose: HotWaterDose): Settings {
  * never-chosen default (`DEFAULT_BREW_CUE_SOUND`, off). Call after
  * `loadCore()` (the cue surfaces only render once it has run).
  */
-export function brewCueSoundOn(s: Pick<Settings, 'brewCueSound'>): boolean {
-	return s.brewCueSound ?? defaultBrewCueSound();
+export function brewCueSoundOn(s: Pick<Settings, "brewCueSound">): boolean {
+  return s.brewCueSound ?? defaultBrewCueSound();
 }
 
 /** Effective guided-brew cue haptics — the explicit choice, else the core's
  *  never-chosen default (`DEFAULT_BREW_CUE_HAPTICS`, on). */
-export function brewCueHapticsOn(s: Pick<Settings, 'brewCueHaptics'>): boolean {
-	return s.brewCueHaptics ?? defaultBrewCueHaptics();
+export function brewCueHapticsOn(s: Pick<Settings, "brewCueHaptics">): boolean {
+  return s.brewCueHaptics ?? defaultBrewCueHaptics();
 }
 
 /**
@@ -789,47 +825,74 @@ export function brewCueHapticsOn(s: Pick<Settings, 'brewCueHaptics'>): boolean {
  * rewritten nested on the next persist.
  */
 function loadSettings(): Settings {
-	const read = readStore<Record<string, unknown>>(SETTINGS_KEY, {
-		what: 'settings',
-		valid: isJsonObject
-	});
-	return settingsOf(read.kind === 'loaded' ? read.value : null);
+  const read = readStore<Record<string, unknown>>(SETTINGS_KEY, {
+    what: "settings",
+    valid: isJsonObject,
+  });
+  return settingsOf(read.kind === "loaded" ? read.value : null);
 }
 
+/** The webhook settings, web platform keys until #661 (X19) made them shared. */
+const LEGACY_WEBHOOK_KEYS = [
+  "webhookEnabled",
+  "webhookUrl",
+  "webhookEvents",
+] as const;
+
 /**
- * `common` with a pre-X8 (#630) web platform `smoothPressure: false` folded
- * in, when `common` hasn't one of its own: the switch moved into the shared
- * settings, and a stored file or an old backup keeps the user's choice.
+ * `common` with the settings that were web platform keys folded in, when
+ * `common` hasn't its own: a pre-X8 (#630) `smoothPressure: false`, and the
+ * pre-#661 webhook settings. They moved into the shared settings, and a stored
+ * file or an old backup keeps the user's choice. (A restore still holds a
+ * backup's webhook values for the user's OK.)
  */
-export function withLegacySmoothPressure(common: CommonSettings, platform: Record<string, unknown>): CommonSettings {
-	if (common.smoothPressure != null || platform.smoothPressure !== false) return common;
-	return { ...common, smoothPressure: false };
+export function withLegacyPlatformKeys(
+  common: CommonSettings,
+  platform: Record<string, unknown>,
+): CommonSettings {
+  const out: Record<string, unknown> = { ...common };
+  if (common.smoothPressure == null && platform.smoothPressure === false)
+    out.smoothPressure = false;
+  for (const k of LEGACY_WEBHOOK_KEYS) {
+    if (common[k] == null && platform[k] != null) out[k] = platform[k];
+  }
+  return out as unknown as CommonSettings;
 }
 
 /** The flat `Settings` from a stored bundle, nested or flat, or the defaults. */
 function settingsOf(stored: Record<string, unknown> | null): Settings {
-	if (stored && typeof stored === 'object' && stored.common) {
-		const platform: Partial<Settings> = {};
-		for (const k of PLATFORM_KEYS) {
-			if (k in stored) (platform as Record<string, unknown>)[k] = stored[k];
-		}
-		return applyCommonToSettings(withLegacySmoothPressure(stored.common as CommonSettings, stored), {
-			...DEFAULT_SETTINGS,
-			...platform
-		});
-	}
-	// Pre-unification FLAT blob (no `common`). The next persist() rewrites this key
-	// into the nested shape, which DROPS the legacy Visualizer upload options that
-	// used to live here (`visualizerAutoUpload` / `visualizerPrivacy` / …). The
-	// Visualizer-prefs migration reads them straight from this same localStorage key
-	// — so trigger it now (idempotent), before the rewrite, so a user's upload prefs
-	// can't be lost to a settings write that happens before the first sync read.
-	if (stored && typeof stored === 'object' && 'visualizerAutoUpload' in stored) {
-		readSyncConfig();
-	}
-	// Through the core's sanitize too, so an old flat file with a bad value
-	// reads like a nested one.
-	return sanitizeFlat({ ...DEFAULT_SETTINGS, ...((stored as Partial<Settings> | null) ?? {}) });
+  if (stored && typeof stored === "object" && stored.common) {
+    const platform: Partial<Settings> = {};
+    for (const k of PLATFORM_KEYS) {
+      if (k in stored) (platform as Record<string, unknown>)[k] = stored[k];
+    }
+    return applyCommonToSettings(
+      withLegacyPlatformKeys(stored.common as CommonSettings, stored),
+      {
+        ...DEFAULT_SETTINGS,
+        ...platform,
+      },
+    );
+  }
+  // Pre-unification FLAT blob (no `common`). The next persist() rewrites this key
+  // into the nested shape, which DROPS the legacy Visualizer upload options that
+  // used to live here (`visualizerAutoUpload` / `visualizerPrivacy` / …). The
+  // Visualizer-prefs migration reads them straight from this same localStorage key
+  // — so trigger it now (idempotent), before the rewrite, so a user's upload prefs
+  // can't be lost to a settings write that happens before the first sync read.
+  if (
+    stored &&
+    typeof stored === "object" &&
+    "visualizerAutoUpload" in stored
+  ) {
+    readSyncConfig();
+  }
+  // Through the core's sanitize too, so an old flat file with a bad value
+  // reads like a nested one.
+  return sanitizeFlat({
+    ...DEFAULT_SETTINGS,
+    ...((stored as Partial<Settings> | null) ?? {}),
+  });
 }
 
 /**
@@ -837,10 +900,10 @@ function settingsOf(stored: Record<string, unknown> | null): Settings {
  * leaves) `data-theme` on `<html>`. Called once at module load so a reload
  * paints the right theme before the first frame, and again on every change.
  */
-const PREFERS_LIGHT = '(prefers-color-scheme: light)';
+const PREFERS_LIGHT = "(prefers-color-scheme: light)";
 
 function prefersLight(): boolean {
-	return typeof matchMedia === 'function' && matchMedia(PREFERS_LIGHT).matches;
+  return typeof matchMedia === "function" && matchMedia(PREFERS_LIGHT).matches;
 }
 
 /**
@@ -848,13 +911,15 @@ function prefersLight(): boolean {
  * status bar) per resolved theme. `static/theme-boot.js` applies the same
  * values before first paint (final cohort review 07 N11).
  */
-export const THEME_COLOR = { dark: '#1e1b16', light: '#faf7f1' } as const;
+export const THEME_COLOR = { dark: "#1e1b16", light: "#faf7f1" } as const;
 
 function applyTheme(theme: ThemePref): void {
-	if (typeof document === 'undefined') return;
-	const resolved = resolveTheme(theme, prefersLight());
-	document.documentElement.setAttribute('data-theme', resolved);
-	document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOR[resolved]);
+  if (typeof document === "undefined") return;
+  const resolved = resolveTheme(theme, prefersLight());
+  document.documentElement.setAttribute("data-theme", resolved);
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", THEME_COLOR[resolved]);
 }
 
 /**
@@ -862,149 +927,155 @@ function applyTheme(theme: ThemePref): void {
  * {@link getSettingsStore}.
  */
 export class SettingsStore {
-	/**
-	 * The current preferences — reactive; assigning a field re-renders readers.
-	 * Loaded from localStorage, with {@link DEFAULT_SETTINGS} filling any field
-	 * a stored older bundle is missing (forward-compatible merge).
-	 */
-	current = $state.raw<Settings>(loadSettings());
+  /**
+   * The current preferences — reactive; assigning a field re-renders readers.
+   * Loaded from localStorage, with {@link DEFAULT_SETTINGS} filling any field
+   * a stored older bundle is missing (forward-compatible merge).
+   */
+  current = $state.raw<Settings>(loadSettings());
 
-	constructor() {
-		// Paint the persisted theme straight away — the store is created the
-		// first time any page reads it, which on `/settings` is at module init.
-		applyTheme(this.current.theme);
-		// `system` follows the OS live: re-apply when the device flips between
-		// light and dark (the store is an app-lifetime singleton).
-		if (typeof matchMedia === 'function') {
-			matchMedia(PREFERS_LIGHT).addEventListener('change', () => {
-				if (this.current.theme === 'system') applyTheme('system');
-			});
-		}
-		// Another tab's preferences are taken, not written back over (#333),
-		// and pushed as a whole-bundle change is (`onReplaced`, the app's
-		// `pushSettings`), so the core's stop rules and the steam and hot-water
-		// packet match what this tab shows (#380 review S2). Not while a shot
-		// runs here: the push re-targets its auto-stop. Once it ends, once.
-		followOtherTabs(SETTINGS_KEY, isJsonObject, (v) => {
-			this.current = settingsOf(v as Record<string, unknown>);
-			applyTheme(this.current.theme);
-			this.pushAdopted();
-		});
-	}
+  constructor() {
+    // Paint the persisted theme straight away — the store is created the
+    // first time any page reads it, which on `/settings` is at module init.
+    applyTheme(this.current.theme);
+    // `system` follows the OS live: re-apply when the device flips between
+    // light and dark (the store is an app-lifetime singleton).
+    if (typeof matchMedia === "function") {
+      matchMedia(PREFERS_LIGHT).addEventListener("change", () => {
+        if (this.current.theme === "system") applyTheme("system");
+      });
+    }
+    // Another tab's preferences are taken, not written back over (#333),
+    // and pushed as a whole-bundle change is (`onReplaced`, the app's
+    // `pushSettings`), so the core's stop rules and the steam and hot-water
+    // packet match what this tab shows (#380 review S2). Not while a shot
+    // runs here: the push re-targets its auto-stop. Once it ends, once.
+    followOtherTabs(SETTINGS_KEY, isJsonObject, (v) => {
+      this.current = settingsOf(v as Record<string, unknown>);
+      applyTheme(this.current.theme);
+      this.pushAdopted();
+    });
+  }
 
-	/** An adopt's push waits for the shot running here. */
-	private adoptPushHeld = false;
+  /** An adopt's push waits for the shot running here. */
+  private adoptPushHeld = false;
 
-	/** Push adopted settings, after the shot if one runs here. */
-	private pushAdopted(): void {
-		if (!shotIsOpen()) {
-			this.onReplaced?.();
-			return;
-		}
-		if (this.adoptPushHeld) return;
-		this.adoptPushHeld = true;
-		const stop = onShotFinished(() => {
-			stop();
-			this.adoptPushHeld = false;
-			this.onReplaced?.();
-		});
-	}
+  /** Push adopted settings, after the shot if one runs here. */
+  private pushAdopted(): void {
+    if (!shotIsOpen()) {
+      this.onReplaced?.();
+      return;
+    }
+    if (this.adoptPushHeld) return;
+    this.adoptPushHeld = true;
+    const stop = onShotFinished(() => {
+      stop();
+      this.adoptPushHeld = false;
+      this.onReplaced?.();
+    });
+  }
 
-	/** Persist the preference bundle to localStorage in the nested cross-shell
-	 *  shape: the shared `common` block + the web-only platform extras. */
-	private persist(): boolean {
-		const stored = writeJsonChecked(SETTINGS_KEY, {
-			common: settingsToCommon(this.current),
-			...settingsPlatformExtras(this.current)
-		});
-		// Every save of a stored dose rewrites the downgrade marker.
-		if (this.current.qcHotWaterMode != null) {
-			writeJson(HOT_WATER_MARKER_KEY, storedHotWater(this.current));
-		}
-		return stored;
-	}
+  /** Persist the preference bundle to localStorage in the nested cross-shell
+   *  shape: the shared `common` block + the web-only platform extras. */
+  private persist(): boolean {
+    const stored = writeJsonChecked(SETTINGS_KEY, {
+      common: settingsToCommon(this.current),
+      ...settingsPlatformExtras(this.current),
+    });
+    // Every save of a stored dose rewrites the downgrade marker.
+    if (this.current.qcHotWaterMode != null) {
+      writeJson(HOT_WATER_MARKER_KEY, storedHotWater(this.current));
+    }
+    return stored;
+  }
 
-	/**
-	 * The hot-water dose — the only way to read it (the card, the push, the
-	 * connect sweep, the backup export). Before the start-up migration a
-	 * record without a mode reads through the marker and the core's rule;
-	 * nothing is written here, so this is safe from a render.
-	 */
-	hotWaterDose(): HotWaterDose {
-		return settingsHotWaterDose(this.current);
-	}
+  /**
+   * The hot-water dose — the only way to read it (the card, the push, the
+   * connect sweep, the backup export). Before the start-up migration a
+   * record without a mode reads through the marker and the core's rule;
+   * nothing is written here, so this is safe from a render.
+   */
+  hotWaterDose(): HotWaterDose {
+    return settingsHotWaterDose(this.current);
+  }
 
-	/**
-	 * Store the core's answer for a record without a hot-water mode, once:
-	 * afterwards a stored mode always exists, so the never-changed rule never
-	 * runs again (a later volume-mode 150 ml is a choice and is kept). Call at
-	 * start-up right after the wasm core loads — never from a render, where
-	 * the write would be a state mutation Svelte refuses.
-	 */
-	migrateHotWater(): void {
-		if (this.current.qcHotWaterMode != null) return;
-		this.current = withHotWaterDose(this.current, this.hotWaterDose());
-		this.persist();
-	}
+  /**
+   * Store the core's answer for a record without a hot-water mode, once:
+   * afterwards a stored mode always exists, so the never-changed rule never
+   * runs again (a later volume-mode 150 ml is a choice and is kept). Call at
+   * start-up right after the wasm core loads — never from a render, where
+   * the write would be a state mutation Svelte refuses.
+   */
+  migrateHotWater(): void {
+    if (this.current.qcHotWaterMode != null) return;
+    this.current = withHotWaterDose(this.current, this.hotWaterDose());
+    this.persist();
+  }
 
-	/** Store a new hot-water dose (mode and every mode's value) in one write. */
-	setHotWaterDose(dose: HotWaterDose): void {
-		this.current = withHotWaterDose(this.current, dose);
-		this.persist();
-	}
+  /** Store a new hot-water dose (mode and every mode's value) in one write. */
+  setHotWaterDose(dose: HotWaterDose): void {
+    this.current = withHotWaterDose(this.current, dose);
+    this.persist();
+  }
 
-	/**
-	 * Update one preference and persist. The theme key additionally re-applies
-	 * `data-theme` on `<html>` so the switch is immediate and end-to-end.
-	 */
-	set<K extends keyof Settings>(key: K, value: Settings[K]): void {
-		this.current = { ...this.current, [key]: value };
-		if (key === 'theme') applyTheme(this.current.theme);
-		this.persist();
-	}
+  /**
+   * Update one preference and persist. The theme key additionally re-applies
+   * `data-theme` on `<html>` so the switch is immediate and end-to-end.
+   */
+  set<K extends keyof Settings>(key: K, value: Settings[K]): void {
+    this.current = { ...this.current, [key]: value };
+    if (key === "theme") applyTheme(this.current.theme);
+    this.persist();
+  }
 
-	/**
-	 * Replace the whole preference bundle in a single write — for a backup restore
-	 * that has already assembled the full target {@link Settings}. Avoids the
-	 * per-key `set()` fan-out (one `persist()` instead of ~30 localStorage writes).
-	 */
-	replaceAll(next: Settings): boolean {
-		// A backup with no hot-water mode goes through the core's rule — its
-		// own fields, never this device's marker.
-		this.current = next.qcHotWaterMode == null ? withHotWaterDose(next, hotWaterDoseOf(next)) : next;
-		applyTheme(this.current.theme);
-		const stored = this.persist();
-		this.onReplaced?.();
-		return stored;
-	}
+  /**
+   * Replace the whole preference bundle in a single write — for a backup restore
+   * that has already assembled the full target {@link Settings}. Avoids the
+   * per-key `set()` fan-out (one `persist()` instead of ~30 localStorage writes).
+   */
+  replaceAll(next: Settings): boolean {
+    // A backup with no hot-water mode goes through the core's rule — its
+    // own fields, never this device's marker.
+    this.current =
+      next.qcHotWaterMode == null
+        ? withHotWaterDose(next, hotWaterDoseOf(next))
+        : next;
+    applyTheme(this.current.theme);
+    const stored = this.persist();
+    this.onReplaced?.();
+    return stored;
+  }
 
-	/**
-	 * Called after the whole bundle changes ({@link replaceAll}, {@link reset}):
-	 * a backup restore, a held change applied, Restore defaults. The app
-	 * registers its settings push here (`CremaApp.pushSettings`), so every
-	 * bundle write reaches the core without each caller knowing the app.
-	 */
-	onReplaced: (() => void) | null = null;
+  /**
+   * Called after the whole bundle changes ({@link replaceAll}, {@link reset}):
+   * a backup restore, a held change applied, Restore defaults. The app
+   * registers its settings push here (`CremaApp.pushSettings`), so every
+   * bundle write reaches the core without each caller knowing the app.
+   */
+  onReplaced: (() => void) | null = null;
 
-	/**
-	 * Restore every preference to its default and persist — the core's rule
-	 * (`reset_settings`): the weight unit and the mains line frequency are
-	 * facts about the user's setup and stay. Profiles and shot history live in
-	 * their own stores and are untouched.
-	 */
-	reset(): void {
-		const kept = JSON.parse(
-			resetSettingsJson(JSON.stringify(settingsToCommon(this.current)), this.current.lineFrequencyHz)
-		) as SettingsReset;
-		const hz = kept.lineFrequencyHz;
-		this.current = applyCommonToSettings(kept.common, {
-			...DEFAULT_SETTINGS,
-			lineFrequencyHz: hz === 50 || hz === 60 ? hz : 0
-		});
-		applyTheme(this.current.theme);
-		this.persist();
-		this.onReplaced?.();
-	}
+  /**
+   * Restore every preference to its default and persist — the core's rule
+   * (`reset_settings`): the weight unit and the mains line frequency are
+   * facts about the user's setup and stay. Profiles and shot history live in
+   * their own stores and are untouched.
+   */
+  reset(): void {
+    const kept = JSON.parse(
+      resetSettingsJson(
+        JSON.stringify(settingsToCommon(this.current)),
+        this.current.lineFrequencyHz,
+      ),
+    ) as SettingsReset;
+    const hz = kept.lineFrequencyHz;
+    this.current = applyCommonToSettings(kept.common, {
+      ...DEFAULT_SETTINGS,
+      lineFrequencyHz: hz === 50 || hz === 60 ? hz : 0,
+    });
+    applyTheme(this.current.theme);
+    this.persist();
+    this.onReplaced?.();
+  }
 }
 
 /** The process-wide singleton — one preference bundle shared by every route. */
@@ -1012,6 +1083,6 @@ let store: SettingsStore | undefined;
 
 /** Get the shared {@link SettingsStore}, creating it on first call. */
 export function getSettingsStore(): SettingsStore {
-	if (!store) store = new SettingsStore();
-	return store;
+  if (!store) store = new SettingsStore();
+  return store;
 }

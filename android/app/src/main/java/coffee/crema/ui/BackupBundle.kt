@@ -266,6 +266,9 @@ data class ParsedBackup(
     val grinders: List<coffee.crema.core.Grinder> = emptyList(),
     val prefs: AppPrefs?,
     val common: CommonSettings?,
+    /** The backup's `common` block as written, before sanitize: what the
+     *  webhook hold reads, so a field the backup lacks reads as this device's. */
+    val commonRaw: JsonObject? = null,
     val qcGrind: String?,
     /** The Android backup's mains pin (#651), or null (none, or another shell's). */
     val lineFrequencyHz: Float? = null,
@@ -307,6 +310,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
 
     var prefs: AppPrefs? = null
     var common: CommonSettings? = null
+    var commonRaw: JsonObject? = null
     var qcGrind: String? = null
     var lineFrequencyHz: Float? = null
     obj("settings")?.let { settings ->
@@ -317,6 +321,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
             // from any shell); `qcGrind` is Android-only.
             // The core's sanitize: a wrong-typed field falls back on its own.
             common = coffee.crema.settings.sanitizeCommonSettings(commonObj)
+            commonRaw = commonObj
             if (shell == null || shell == "android") {
                 qcGrind = coffee.crema.beans.grindTextOf(settings["qcGrind"] as? JsonPrimitive)
                 lineFrequencyHz = (settings["lineFrequencyHz"] as? JsonPrimitive)?.content?.toFloatOrNull()
@@ -335,6 +340,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         shots = array("shots").map { row -> storedShotFromBackupJson(row, json) ?: throw BackupDecodeError("shot", idOf(row)) },
         prefs = prefs,
         common = common,
+        commonRaw = commonRaw,
         qcGrind = qcGrind,
         lineFrequencyHz = lineFrequencyHz,
         profileMeta = obj("profileMeta"),
