@@ -61,6 +61,9 @@ class BleScanner(
     fun scanFor(
         label: String,
         matches: (name: String) -> Boolean,
+        /** A matching device this want passes over (#665: the other scale
+         *  role's remembered device), read at each match. */
+        skip: (address: String) -> Boolean = { false },
         onFound: (device: BleTransport.DeviceHandle, name: String) -> Unit,
     ) {
         val want = Want(label)
@@ -72,6 +75,7 @@ class BleScanner(
         // only name-matching advertisements; act on the first one.
         want.job = transport.scan(matches)
             .onEach { match ->
+                if (skip(match.device.address)) return@onEach
                 val fire: Boolean
                 synchronized(this) {
                     // Drop the want before firing, so a re-entrant

@@ -115,6 +115,9 @@ class ConnectionController(
     /** A device was just remembered (auto-remember on its first READY) — the
      *  VM may offer "Reconnect automatically when it's nearby". */
     private val onDeviceRemembered: (CompanionDevice, String) -> Unit = { _, _ -> },
+    /** The dose scale's device (#665): the cup scale's scan passes over it,
+     *  so one scale never holds both roles. */
+    private val doseScaleAddress: () -> String? = { null },
 ) {
 
     /** The connection slice of the UI snapshot — the VM mirrors this into
@@ -425,9 +428,11 @@ class ConnectionController(
         // scan-match — e.g. "eCompass" vs "ECOMPASS").
         val prefixes = scale.supportedScaleNamePrefixes()
         scaleScanSinceMs = nowMs()
-        bleScanner.scanFor(SCAN_LABEL_SCALE, { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } }) { device, name ->
-            scale.connect(device, name)
-        }
+        bleScanner.scanFor(
+            SCAN_LABEL_SCALE,
+            { name -> prefixes.any { name.startsWith(it, ignoreCase = true) } },
+            skip = { addr -> doseScaleAddress()?.equals(addr, ignoreCase = true) == true },
+        ) { device, name -> scale.connect(device, name) }
     }
 
     fun disconnectScale() {
@@ -435,6 +440,21 @@ class ConnectionController(
         scale.disconnect()
         _state.update { it.copy(scale = ScaleBleManager.State.DISCONNECTED) }
         onScaleSessionClosed()
+    }
+
+    /** Swap roles (#665): the remembered cup scale becomes [address] /
+     *  [name] (the old dose scale). The caller asked the core's
+     *  `swap_scale_roles` first, which refuses mid-shot, and dropped both
+     *  links ([disconnectScale]); [connectRememberedScale] brings it up. */
+    fun takeOverScale(address: String?, name: String?) {
+        _state.update { it.copy(rememberedScaleAddress = address, rememberedScaleName = name) }
+        scale.autoReconnectEnabled = address != null
+        persistPrefs()
+    }
+
+    /** Connect the remembered cup scale now, if there is one. */
+    fun connectRememberedScale() {
+        if (_state.value.rememberedScaleAddress != null) directOrScanScale()
     }
 
     // ── Auto-connect (per device) ─────────────────────────────────────────────

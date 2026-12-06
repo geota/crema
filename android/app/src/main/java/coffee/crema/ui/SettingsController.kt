@@ -25,6 +25,8 @@ internal class SettingsController(
     val isTablet: Boolean,
     /** The remembered addresses live on the connection controller. */
     private val connectionState: () -> ConnectionController.State,
+    /** The dose scale's link and remembered device (#665). */
+    private val doseScaleState: () -> DoseScaleConnection.State = { DoseScaleConnection.State() },
     private val companionIdFor: (String?) -> Int?,
     /** Push the hub's config snapshot to its remotes (a no-op elsewhere). */
     private val pushConfig: () -> Unit,
@@ -272,6 +274,9 @@ internal class SettingsController(
         de1Address = connectionState().rememberedDe1Address,
         scaleAddress = connectionState().rememberedScaleAddress,
         scaleName = connectionState().rememberedScaleName,
+        doseScaleAddress = doseScaleState().rememberedAddress,
+        doseScaleName = doseScaleState().rememberedName,
+        doseScaleFillBrew = uiState().doseScale.fillBrew,
         // The grinder's identity lives in the UI state (GrinderController).
         grinderAddress = uiState().rememberedGrinderAddress,
         grinderName = uiState().rememberedGrinderName,

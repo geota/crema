@@ -761,6 +761,9 @@ data class MainUiState(
      * identity, not a configurable setting.
      */
     val scaleName: String? = null,
+    /** The dose scale beside the grinder (#665). One field: this class is at
+     *  the JVM's constructor-size limit. */
+    val doseScale: DoseScaleUi = DoseScaleUi(),
     /** The connected scale's model as the core names it (`Scale::label()`,
      *  "Skale II", "Decent Scale"): the scale-button map's key. Null when no
      *  scale is connected. */
@@ -846,4 +849,14 @@ data class RestoreReportUi(
     val offerBackUpFirst: Boolean,
     /** Its "Back up first" is running: Replace stays disarmed until it's done. */
     val backingUp: Boolean = false,
+)
+
+/** The dose scale's slice of [MainUiState] (#665): its link, the remembered
+ *  device, and "Fill Brew's dose". */
+data class DoseScaleUi(
+    val link: coffee.crema.ble.ScaleBleManager.State = coffee.crema.ble.ScaleBleManager.State.IDLE,
+    val rememberedAddress: String? = null,
+    val rememberedName: String? = null,
+    /** "Fill Brew's dose" (default on): off, the dose scale only shows a weight. */
+    val fillBrew: Boolean = true,
 )

@@ -107,6 +107,8 @@ class ScaleBleManager(
     /** Debug-build fault injection (DESIGN.md §7): whether to drop a weight
      *  frame. [coffee.crema.faults.NoFaults] in a shipped build. */
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
+    /** The core slot this scale feeds: the cup scale, or the dose scale (#665). */
+    val slot: ScaleSlot = ScaleSlot.CUP,
 ) {
     enum class State { IDLE, SCANNING, CONNECTING, DISCOVERING, SUBSCRIBING, READY, DISCONNECTED }
 
@@ -351,7 +353,7 @@ class ScaleBleManager(
                 commandUuid = null
                 commandWriteNoResponse = false
                 buttonNotifyUuid = null
-                bridge.disconnectScale()
+                slot.disconnect(bridge)?.let(onCoreOutput)
                 _state.value = State.DISCONNECTED
             },
         )
@@ -368,12 +370,12 @@ class ScaleBleManager(
     ) {
         _state.value = State.CONNECTING
         onStatus(if (firstConnect) "Connecting to scale…" else "Reconnecting to scale…")
-        if (!pending) timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.GATT_CONNECT)
+        if (!pending) timeline?.mark(slot.timelineDevice, ReconnectPhase.GATT_CONNECT)
         // BleTransport.connect suspends until connected AND services discovered;
         // onLinkUp splits the GATT connect from discovery for the timeline.
         val onLinkUp: () -> Unit = {
             _state.value = State.DISCOVERING
-            timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.DISCOVER)
+            timeline?.mark(slot.timelineDevice, ReconnectPhase.DISCOVER)
         }
         if (pending) transport.connectWhenAvailable(device, onLinkUp) else transport.connect(device, onLinkUp)
         _state.value = State.DISCOVERING
@@ -397,7 +399,7 @@ class ScaleBleManager(
         // advertised name is ambiguous (Acaia generation) or mixed-case — a
         // distinctive service names the codec; empty falls back to the name.
         val services = runCatching { transport.discoveredServices(device) }.getOrDefault(emptyList())
-        val label = runCatching { bridge.connectScale(advertisedName, services) }.getOrNull()
+        val label = runCatching { slot.connect(bridge, advertisedName, services) }.getOrNull()
             ?: error("Core did not recognise scale '$advertisedName'")
         onStatus("Core recognised scale: $label")
 
@@ -406,7 +408,7 @@ class ScaleBleManager(
         // whatever scale the core identified. (The web shell does the same.)
         val coreUuids = json.decodeFromString(
             CoreScaleUuids.serializer(),
-            bridge.scaleUuids() ?: error("Core reported no UUIDs for '$label'"),
+            slot.uuids(bridge) ?: error("Core reported no UUIDs for '$label'"),
         )
         // Build the UUIDs into locals, then publish them to the fields. The
         // observe below subscribes with the LOCALS, so a concurrent disconnect()
@@ -426,7 +428,7 @@ class ScaleBleManager(
 
         _state.value = State.SUBSCRIBING
         onStatus("Subscribing to scale weight…")
-        timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.SUBSCRIBE)
+        timeline?.mark(slot.timelineDevice, ReconnectPhase.SUBSCRIBE)
         // Observe the weight-notify characteristic, plus the command
         // characteristic ONLY when the core says it also notifies — the Bookoo's
         // ff12 pushes serial / settings responses (→ SCALE_COMMAND, see
@@ -465,7 +467,7 @@ class ScaleBleManager(
         // Mark intentional BEFORE cancelling so the session loop knows not to
         // reconnect.
         userInitiated = true
-        timeline?.end(TIMELINE_DEVICE, ReconnectOutcome.CANCELLED)
+        timeline?.end(slot.timelineDevice, ReconnectOutcome.CANCELLED)
         sessionJob?.cancel()
         sessionJob = null
         val d = device
@@ -488,7 +490,7 @@ class ScaleBleManager(
         // Reset the core's scale slice so a vanished scale leaves no stale
         // weight and a reconnect starts clean (AND4). The De1 manager resets
         // the whole core on its disconnect; this is the scale-only equivalent.
-        bridge.disconnectScale()
+        slot.disconnect(bridge)?.let(onCoreOutput)
         if (d != null) {
             scope.launch { transport.disconnect(d) }
         }
@@ -577,7 +579,7 @@ class ScaleBleManager(
      * same detector on GATT op timeouts.
      */
     private fun reportWriteResult(ok: Boolean) {
-        runCatching { onCoreOutput(bridge.onScaleWriteResult(ok)) }
+        runCatching { onCoreOutput(slot.writeResult(bridge, ok)) }
             .onFailure { Log.w(TAG, "Scale write result not reported", it) }
     }
 
@@ -663,8 +665,8 @@ class ScaleBleManager(
      *  which decodes the press into an `Event.ScaleButtonPressed`. */
     private fun handleButtonNotification(notification: BleTransport.Notification) {
         val tMs = notification.atMs
-        recorder.recordInbound(NotificationSource.SCALE_BUTTON, notification.data, tMs)
-        feedCore(NotificationSource.SCALE_BUTTON, notification.data, tMs, "Scale button")
+        recorder.recordInbound(slot.buttonSource, notification.data, tMs)
+        feedCore(slot.buttonSource, notification.data, tMs, "Scale button")
     }
 
     /** Weight-notify (`ff11`) path: record as `SCALE_WEIGHT` and drive the core. */
@@ -677,8 +679,8 @@ class ScaleBleManager(
         // A debug build's armed fault drops the frame as if it never came:
         // not recorded, not fed to the core (logged).
         if (faults.dropWeightFrame(tMs)) return
-        recorder.recordInbound(NotificationSource.SCALE_WEIGHT, notification.data, tMs)
-        feedCore(NotificationSource.SCALE_WEIGHT, notification.data, tMs, "Scale weight")
+        recorder.recordInbound(slot.weightSource, notification.data, tMs)
+        feedCore(slot.weightSource, notification.data, tMs, "Scale weight")
     }
 
     /**
@@ -700,7 +702,7 @@ class ScaleBleManager(
         val tMs = notification.atMs
         recorder.recordInbound(FF12_SRC, notification.data, tMs)
         Log.d(TAG, "$FF12_SRC notification: ${Hex.encode(notification.data)}")
-        feedCore(NotificationSource.SCALE_COMMAND, notification.data, tMs, "Scale command")
+        feedCore(slot.commandSource, notification.data, tMs, "Scale command")
     }
 
     /**
