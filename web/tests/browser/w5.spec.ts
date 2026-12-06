@@ -12,6 +12,7 @@
  */
 import type { BrowserContext, Page } from '@playwright/test';
 import { BASE, expect, test } from './fixtures.ts';
+import { STAGE_LOCK } from '../../src/lib/history-db/names.ts';
 
 type Boot = { stage: 1 | 2; reason: string; flip: { outcome: string; reason?: string } | null; file: string; ms: number };
 
@@ -99,17 +100,21 @@ test(`a ${N.toLocaleString('en')}-row P3 store flips: the same rows, search and 
 for (const step of ['diff', 'copy', 'copied', 'fts', 'verify', 'done', 'doneRecord']) {
 	test(`the tab killed at the flip's "${step}" step: the next boot is on history.db with every row`, async ({ profile }) => {
 		test.setTimeout(120_000);
-		let killed = false;
+		let closed: Promise<void> | null = null;
 		const page = await w5(profile, (p, s) => {
-			if (s === step && !killed) {
-				killed = true;
-				void p.close().catch(() => {});
-			}
+			if (s === step && !closed) closed = p.close().catch(() => {});
 		});
 		await page.evaluate(() => window.h5.seed(600));
 		await page.evaluate(() => window.h5.boot()).catch(() => null);
-		await expect.poll(() => killed).toBe(true);
+		await expect.poll(() => closed !== null).toBe(true);
+		// The kill is over only once the tab is gone and its stage lock with
+		// it: a boot while it still holds the lock waits for it and stays on
+		// stage 1 ("waiting:otherTab", #908).
+		await closed;
 		const next = await w5(profile);
+		await expect
+			.poll(() => next.evaluate(async (name) => (await navigator.locks.query()).held?.some((l) => l.name === name) ?? false, STAGE_LOCK))
+			.toBe(false);
 		const boot = await next.evaluate(() => window.h5.boot());
 		expect(boot.stage, JSON.stringify(boot)).toBe(2);
 		expect(['flipped', 'found', 'doneRecord', 'doneRecordUnreadable']).toContain(boot.reason);
