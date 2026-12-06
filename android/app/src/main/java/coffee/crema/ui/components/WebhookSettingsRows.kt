@@ -16,17 +16,19 @@ import coffee.crema.settings.Setting
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.SettingAvailability
+import coffee.crema.ui.WEBHOOK_EVENT_TITLES
+import coffee.crema.ui.on
 import coffee.crema.ui.availability
 import coffee.crema.ui.remoteHubLabel
 import kotlinx.coroutines.launch
 
-/** The event switches, by wire name: title and when it sends. */
-private val WEBHOOK_EVENT_ROWS = listOf(
-    Triple("shotCompleted", "Shot completed", "Sends after each shot ends."),
-    Triple("machineError", "Machine error", "Sends when the DE1 reports a fault."),
-    Triple("profileUploaded", "Profile uploaded", "Sends after a profile loads on the DE1."),
-    Triple("scaleConnected", "Scale connected", "Sends when the scale connects."),
-    Triple("de1Connected", "DE1 connected", "Sends when the DE1 connects."),
+/** When each event sends, by wire name. */
+private val WEBHOOK_EVENT_SUBS = mapOf(
+    "shotCompleted" to "Sends after each shot ends.",
+    "machineError" to "Sends when the DE1 reports a fault.",
+    "profileUploaded" to "Sends after a profile loads on the DE1.",
+    "scaleConnected" to "Sends when the scale connects.",
+    "de1Connected" to "Sends when the DE1 connects.",
 )
 
 /**
@@ -60,9 +62,9 @@ fun WebhookSettingsRows(ui: MainUiState, vm: MainViewModel, stacked: Boolean) {
             modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.width(320.dp),
         )
     }
-    for ((event, title, sub) in WEBHOOK_EVENT_ROWS) {
-        CremaSettingsRow(title, sub) {
-            CremaSwitch(eventOn(w.events, event), { vm.setWebhookEvent(event, it) }, enabled = w.enabled)
+    for ((event, title) in WEBHOOK_EVENT_TITLES) {
+        CremaSettingsRow(title, WEBHOOK_EVENT_SUBS[event]) {
+            CremaSwitch(w.events.on(event), { vm.setWebhookEvent(event, it) }, enabled = w.enabled)
         }
     }
     val scope = rememberCoroutineScope()
@@ -86,13 +88,4 @@ fun WebhookSettingsRows(ui: MainUiState, vm: MainViewModel, stacked: Boolean) {
             label = if (busy) "Sending…" else "Send test",
         )
     }
-}
-
-private fun eventOn(e: coffee.crema.core.WebhookEvents, event: String): Boolean = when (event) {
-    "shotCompleted" -> e.shotCompleted
-    "machineError" -> e.machineError
-    "profileUploaded" -> e.profileUploaded
-    "scaleConnected" -> e.scaleConnected
-    "de1Connected" -> e.de1Connected
-    else -> false
 }

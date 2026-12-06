@@ -89,12 +89,25 @@ internal fun heldWebhook(current: CommonSettings, incoming: JsonObject?, json: J
 internal fun AppPrefs.keepingWebhook(from: AppPrefs): AppPrefs =
     copy(webhookEnabled = from.webhookEnabled, webhookUrl = from.webhookUrl, webhookEvents = from.webhookEvents)
 
-/** The confirm dialog's body for [held]: the parsed host on its own line, then the full address. */
-internal fun heldWebhookMessage(held: HeldWebhook): String {
-    val change = when {
-        held.host == null -> "• Clear the webhook URL"
-        held.enabled -> "• Send shot and machine events to a webhook at:\n    ${held.host}\n    Full address: ${held.url}"
-        else -> "• Set the webhook address to ${held.host} (left switched off)\n    Full address: ${held.url}"
+/**
+ * The confirm dialog's body for [held] over this device's [current] settings:
+ * only what would change. A new address shows its parsed host on its own
+ * line, then the full address; changed events are named.
+ */
+internal fun heldWebhookMessage(held: HeldWebhook, current: WebhookSettingsUi): String {
+    val lines = mutableListOf<String>()
+    val address = "\n    ${held.host}\n    Full address: ${held.url}"
+    val newUrl = held.url != current.url
+    when {
+        newUrl && held.host == null -> lines += "• Clear the webhook URL"
+        newUrl && held.enabled -> lines += "• Send events to a webhook at:$address"
+        newUrl -> lines += "• Set the webhook address to ${held.host} (left switched off)\n    Full address: ${held.url}"
+        held.enabled && !current.enabled -> lines += "• Turn webhooks on, sending to:$address"
+        !held.enabled && current.enabled -> lines += "• Turn webhooks off"
     }
-    return "The backup also wants to:\n$change\n\nOnly apply this if the backup is yours. Your data was restored either way."
+    if (held.events != current.events) {
+        val on = WEBHOOK_EVENT_TITLES.filter { held.events.on(it.first) }.map { it.second }
+        lines += if (on.isEmpty()) "• Send no events" else "• Send these events: ${on.joinToString(", ")}"
+    }
+    return "The backup also wants to:\n${lines.joinToString("\n")}\n\nOnly apply this if the backup is yours. Your data was restored either way."
 }

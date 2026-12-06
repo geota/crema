@@ -269,7 +269,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     webhookHold?.let { held ->
         CremaConfirmDialog(
             title = "Apply the webhook from this backup?",
-            body = coffee.crema.ui.heldWebhookMessage(held),
+            body = coffee.crema.ui.heldWebhookMessage(held, ui.webhooks),
             confirmLabel = "Apply",
             cancelLabel = "Keep mine",
             onConfirm = vm::applyRestoreWebhook,

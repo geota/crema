@@ -62,7 +62,7 @@ class RestoreWebhookHoldTest {
         val held = assertNotNull(vm.restoreWebhookHold.value)
         assertTrue(held.enabled)
         assertEquals("hooks.example.com:8443", held.host)
-        val body = heldWebhookMessage(held)
+        val body = heldWebhookMessage(held, s.webhooks)
         assertEquals("    hooks.example.com:8443", body.lines()[2])
         assertTrue("Full address: https://hooks.example.com:8443/in" in body, body)
 
