@@ -43,14 +43,18 @@ internal object VmHarness {
 
     /** A new factory per call: `AndroidViewModelFactory.getInstance` caches the
      *  first test's Application, whose files dir a later test doesn't use. */
-    fun build(store: ViewModelStore): MainViewModel {
+    fun build(store: ViewModelStore): MainViewModel =
+        buildWith { ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app()))[MainViewModel::class.java] }
+
+    /** [build], with the ViewModel made by [make] (the session owner's own
+     *  provider, say): the same set-up before and the same tracking after. */
+    fun buildWith(make: () -> MainViewModel): MainViewModel {
         val owner = recordOwner()
         RelayKeyStore.backendForTests = keystore
         // One restore per process: a test's last one never outlives it.
         coffee.crema.restore.RestoreEngine.resetForTest()
         settleEnded()
-        return ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app()))[MainViewModel::class.java]
-            .also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
+        return make().also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
     }
 
     /** The ViewModels built and not yet settled by [settleEnded]. */
@@ -66,6 +70,10 @@ internal object VmHarness {
      * history store's writes take its lock as [kotlinx.coroutines.NonCancellable]
      * work, and one that lands after the next test opened its stores is
      * refused by the strict save floor, which throws into that test.
+     * Every test ends its ViewModels here, not with `store.clear()` alone:
+     * work still in flight then never finishes (Robolectric resets the main
+     * looper between tests, so its next Main step is lost), and the next
+     * [build] waits 10 s for it, moving the main looper's clock 10 s on.
      */
     fun end(store: ViewModelStore) {
         store.clear()

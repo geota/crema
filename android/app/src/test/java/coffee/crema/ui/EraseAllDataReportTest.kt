@@ -53,8 +53,7 @@ class EraseAllDataReportTest {
         } finally {
             held.setWritable(true)
             sqliteDir.deleteRecursively()
-            store.clear()
-            shadowOf(Looper.getMainLooper()).idle()
+            VmHarness.end(store)
         }
     }
 

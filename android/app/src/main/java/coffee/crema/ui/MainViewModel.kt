@@ -4449,16 +4449,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _live.update { it.copy(eventLog = prependLogLine(it.eventLog, stamped, MAX_LOG_LINES)) }
     }
 
+    /** Set by the session owner just before it clears this VM at the end of
+     *  a headless window ([coffee.crema.SessionEnd.HeadlessDone]): nobody
+     *  quit, so [onCleared] skips sleep-on-quit. Main thread. */
+    private var quitSleepSkipped = false
+
+    /** See [quitSleepSkipped]. */
+    internal fun skipQuitSleepOnClear() {
+        quitSleepSkipped = true
+    }
+
     override fun onCleared() {
-        // Quit path (sleep-on-quit): a swipe-away destroys the activity —
-        // and clears this VM — ~400 ms before the OS kills the process, so
-        // this is the reliable place to fire. viewModelScope is ALREADY
-        // cancelled here (lifecycle 2.x closes it before calling onCleared),
-        // so the handler's write runs on ProcessScope, and the BLE teardown
-        // below waits (bounded) for it: closing the link first would drop it.
+        // Quit path (sleep-on-quit): a swipe-away finishes the activity, which
+        // ends the session (CremaApplication.endSession(Quit)) and clears this
+        // VM ~400 ms before the OS kills the process, so this is the reliable
+        // place to fire. A destroy that isn't a finish no longer clears it.
+        // viewModelScope is ALREADY cancelled here (lifecycle 2.x closes it
+        // before calling onCleared), so the handler's write runs on
+        // ProcessScope, and the BLE teardown below waits (bounded) for it:
+        // closing the link first would drop it.
         // If the service's onTaskRemoved fired first, fire() hands back the
         // write it started, so the wait covers that one too.
-        val quitWrite = QuitSleep.fire()
+        val quitWrite = if (quitSleepSkipped) null else QuitSleep.fire()
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {

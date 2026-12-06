@@ -93,7 +93,6 @@ class EraseAllDataTest {
         assertEquals("""{"machines":{}}""", vm.bridgeForTest.flowCalibrationJson(), "the ledger left in memory")
         assertTrue(vm.ui.value.beans.isEmpty())
 
-        store.clear()
-        shadowOf(Looper.getMainLooper()).idle()
+        VmHarness.end(store)
     }
 }

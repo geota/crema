@@ -1793,6 +1793,10 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// `ResolvedCup`. A dose-scale button press has no web action yet (#672).
 		case 'FollowDose':
 		case 'DoseScaleButtonPressed':
+		// Vessels on the scales (#669): the Containers screens and chips come
+		// with #670.
+		case 'VesselChanged':
+		case 'MeasureChanged':
 		// Follow mode (grinder-ble G3): the core API lands first; the web
 		// shell's Brew follow-mode UI and grind application come with G3 shells.
 		case 'GrinderFollowChanged':

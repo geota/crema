@@ -22,22 +22,35 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Two quit signals feed one latched handler, because neither alone is
  * reliable (verified on an API-36 emulator):
  *
- *  1. **[MainViewModel.onCleared]** — a swipe destroys the activity
- *     gracefully ~400 ms before the OS kills the process, so the VM's
- *     teardown is the PRIMARY hook. `viewModelScope` is ALREADY cancelled
+ *  1. **[MainViewModel.onCleared]** — a swipe finishes the activity
+ *     gracefully ~400 ms before the OS kills the process, and that finish
+ *     ends the Application-owned session ([coffee.crema.SessionEnd.Quit]),
+ *     so the VM's teardown is the PRIMARY hook. A destroy without a finish
+ *     (system reclaim, "Don't keep activities") doesn't clear the VM, so it
+ *     doesn't fire. `viewModelScope` is ALREADY cancelled
  *     when `onCleared` runs (lifecycle 2.x closes it first), so the Sleep
  *     write goes out on [coffee.crema.ProcessScope] instead, bounded by
  *     [QUIT_WRITE_BUDGET_MS], and the VM defers its BLE teardown until the
  *     write settles ([teardownAfterQuitWrite]). (Until the 2026-10-25 cohort
  *     review this path launched on the dead scope and never wrote anything.)
  *  2. **[QuitSleepService.onTaskRemoved]** — the fallback for devices that
- *     kill the task without destroying the activity. On the emulator the
+ *     kill the task without destroying the activity, and the only signal
+ *     after a destroy without finishing. It ends the session (so the VM's
+ *     teardown fires), and so does the keep-alive's own `onTaskRemoved`
+ *     ([coffee.crema.ble.De1ConnectionService]). On the emulator the
  *     process died 4 ms after this callback, so it is strictly a backup;
  *     [MainActivity] re-starts the service on every foreground entry
  *     because the system stops idle background services.
  *
  * Best-effort by design: a force-stop or OOM kill delivers nothing
- * anywhere, and a swipe long after backgrounding may miss both signals. A
+ * anywhere, and a swipe long after backgrounding may miss both signals.
+ * In particular, after a destroy without finishing ("Don't keep
+ * activities", reclaim) no activity is left to give signal 1. Without the
+ * keep-alive, the system stops this idle service about a minute after
+ * Crema leaves the foreground, so a swipe after that delivers no signal at
+ * all: nothing sleeps the DE1 unless the core's idle timer ("Sleep after")
+ * already has. Before the session moved to the Application, that destroy
+ * itself slept the DE1, which was the bug. A
  * stock DE1 has no sleep timer of its own to fall back on (with the presence
  * flag set it only drops to UserNotPresent), so once the process is gone
  * nothing sleeps it until it's next connected; a Bengle does fall back, on
@@ -193,6 +206,15 @@ class QuitSleepService : Service() {
         // The in-app event log dies with the task — logcat is the only
         // place this path can leave a trace for field debugging.
         android.util.Log.i(TAG, "task removed — firing sleep-on-quit")
+        // A task removal is a quit: end the session. After a normal swipe the
+        // activity's finish already ended it and this is a no-op; after a
+        // destroy without finishing no activity is left to finish, so this
+        // is what ends it (its teardown fires sleep-on-quit). Where the task
+        // is killed without destroying the activity, the session ends here
+        // too, and its teardown waits for the write as on a normal quit.
+        (application as? coffee.crema.SessionOwner)?.endSession(coffee.crema.SessionEnd.Quit)
+        // Already latched by the teardown above when a session was live;
+        // otherwise hands back a write still in flight, or does nothing.
         QuitSleep.fire()
         // The sleep request is an async GATT write on ProcessScope, bounded
         // by QUIT_WRITE_BUDGET_MS; the process survives while this service

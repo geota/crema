@@ -30,8 +30,9 @@ import kotlin.test.assertTrue
  * sends (a group-head machine lights the matching button and waits for the
  * press). Only the wording of a slow start follows the policy: a known
  * app-start machine offers Try again at 5 s; any other gets one quiet hint
- * and an ending with nothing to retry. Every clock here is the test's own
- * (the core's ticks), so nothing waits on wall time.
+ * and an ending with nothing to retry. The ticks are the test's own, so
+ * nothing waits on wall time, but they count on from the device's clock
+ * ([build]): the VM feeds the core that clock too.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w1280dp-h800dp-land")
@@ -40,16 +41,24 @@ class StartPolicyVmTest {
 
     private val store = ViewModelStore()
 
-    @After fun tearDown() { store.clear(); VmHarness.idle() }
+    @After fun tearDown() = VmHarness.end(store)
 
-    private var clock = 1_000uL
+    private var clock = 0uL
 
+    /**
+     * The VM, and [clock] a second past the device's clock (Robolectric's
+     * `elapsedRealtime`, which the VM gives the core too). A fixed start fell
+     * behind it once the main looper's clock had moved, as a wait in
+     * [VmHarness.build] moves it: the core then counted the 5 s watch from
+     * its own later time, and no Try again came (CI on #926).
+     */
     private fun build(): MainViewModel {
         val vm = VmHarness.build(store)
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idle()
+        clock = android.os.SystemClock.elapsedRealtime().toULong() + 1_000uL
         return vm
     }
 
@@ -220,6 +229,14 @@ class StartPolicyVmTest {
         // Had Steam gone out, the machine still in Refill would time it.
         tick(vm, clock + 20_000uL)
         assertNull(vm.ui.value.flowRetryOffer, "no steam was asked for")
+    }
+
+    @Test
+    fun `Try again is offered whatever the device's clock reads`() {
+        // The main looper's clock a minute on, as a long wait before the VM leaves it.
+        VmHarness.advance(60_000)
+        val vm = build()
+        assertEquals(MachineState.Steam, offered(vm).state)
     }
 
     @Test
