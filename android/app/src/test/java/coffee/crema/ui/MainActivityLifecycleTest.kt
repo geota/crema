@@ -118,12 +118,12 @@ class MainActivityLifecycleTest {
         assertSessionKept("home and back", controller.get())
     }
 
-    /** Row 4: back on the root activity. On API 31+ (our minimum) the system
-     *  moves the task back instead of finishing it ("Back navigation" in the
-     *  Android 12 behaviour changes), so the activity is stopped, not
-     *  destroyed. Robolectric doesn't model that (its back press finishes the
-     *  activity), so this drives the lifecycle the platform produces; the
-     *  device check covers the real back gesture. */
+    /** Row 4: back on the root activity, where the platform moves the task
+     *  back rather than finishing it (Android 12's documented behaviour):
+     *  the activity is stopped, not destroyed. Robolectric doesn't model the
+     *  move (its back press finishes), so this drives that lifecycle. Where
+     *  the platform finishes instead (an API 37 emulator did, for other
+     *  apps too), back is a real finish: row 5. */
     @Test
     fun backOnTheRootActivityKeepsTheSession() {
         val controller = launch()

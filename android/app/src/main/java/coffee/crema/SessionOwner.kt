@@ -1,6 +1,7 @@
 package coffee.crema
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -57,14 +58,21 @@ class SessionHolder(private val app: Application) : SessionOwner {
         val vm = ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
         current = vm
         this.mode = mode
+        // Logcat only: the in-app log lives in the session itself.
+        Log.i(TAG, "session started ($mode)")
         return vm
     }
 
     override fun endSession(reason: SessionEnd) {
         val vm = current ?: return
+        Log.i(TAG, "session ended ($reason)")
         if (reason == SessionEnd.HeadlessDone) vm.skipQuitSleepOnClear()
         current = null
         mode = null
         viewModelStore.clear()
+    }
+
+    private companion object {
+        const val TAG = "CremaSession"
     }
 }

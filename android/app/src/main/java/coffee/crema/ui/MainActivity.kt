@@ -125,9 +125,11 @@ class MainActivity : ComponentActivity() {
     @get:androidx.annotation.VisibleForTesting
     internal val viewModel: MainViewModel by lazy(LazyThreadSafetyMode.NONE) { sessions.session(SessionMode.Activity) }
 
-    /** Only a real finish (a swipe from recents; back on the root activity
-     *  only moves the task back on API 31+, our minimum) quits: it ends the
-     *  session, whose teardown runs sleep-on-quit. A destroy
+    /** Only a real finish quits: a swipe from recents, or back on the root
+     *  activity where the platform finishes it (it did on an API 37
+     *  emulator, as for other apps, though Android 12 documents moving the
+     *  task back). It ends the session, whose teardown runs sleep-on-quit,
+     *  as the activity's own store did before. A destroy
      *  without finishing (reclaim, "Don't keep activities") or for a
      *  configuration change leaves the session running. */
     override fun onDestroy() {
