@@ -174,8 +174,8 @@ enum class Setting(
     /** What the scale's own buttons do (#672). Only the hub's core dispatches
      *  presses; a remote keeps its own map for when it stands alone. */
     SCALE_BUTTONS(C, LOC, AP, "scaleButtons", NONE, null, false, listOf(
-        "$VM.setScaleButtonAction(String, Int, Boolean, ButtonContext, ButtonAction?)",
-        "$VM.resetScaleButtons(String)",
+        "$VM.setScaleButtonAction(String, Int, Boolean, ButtonContext, ButtonAction?, ScaleRole)",
+        "$VM.resetScaleButtons(String, ScaleRole)",
     )),
     SHOW_BUTTON_FEEDBACK(C, LOC, AP, "showButtonFeedback", NONE, null, false, listOf("$VM.setShowButtonFeedback(Boolean)")),
     /** "Smooth pressure curve" (X8, #630): how this device draws its chart. */
@@ -313,6 +313,7 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.setBuiltinRecipeHidden(String, Boolean)" to "library data (recipe organisation)",
     "$VM.setDefaultBrewRecipe(BrewRecipe)" to "library pointer (lastRecipeByMethod)",
     "$VM.setGuidedStartOnPour(Boolean)" to "guided-setup selection",
+    "$VM.setDoseFollowPaused(Boolean)" to "the core's dose follow for today (#665), not persisted",
     "$VM.setRecipeEditMethod(String)" to "screen-local draft",
     "$VM.setMethodEditStyle(BrewMethodStyle)" to "screen-local draft",
     "$VM.togglePinProfile(String)" to "library data",

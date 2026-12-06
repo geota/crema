@@ -1026,7 +1026,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         recorder = bleRecorder,
         onCoreOutput = lane::deliver,
         onStatus = { line -> appendLog("Dose scale: $line") },
-        onScaleIdentified = { _, _ -> refreshDoseScaleCapabilities() },
+        onScaleIdentified = { _, label -> refreshDoseScaleCapabilities(label) },
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         faults = faults,
         slot = coffee.crema.ble.ScaleSlot.DOSE,
@@ -1037,12 +1037,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Read the dose scale's capabilities: its keep-alive cadence, and
      *  whether its buttons reach Crema (the Dose card's Buttons row). */
-    private fun refreshDoseScaleCapabilities() {
+    private fun refreshDoseScaleCapabilities(model: String?) {
         val caps = runCatching {
             bridge.doseScaleCapabilities()?.let { json.decodeFromString(coffee.crema.core.ScaleCapabilities.serializer(), it) }
         }.getOrNull()
         doseScaleHeartbeatMs = caps?.heartbeat_interval_ms?.toLong()
-        _ui.update { it.copy(doseScale = it.doseScale.copy(buttons = caps?.buttons?.kind)) }
+        _ui.update { it.copy(doseScale = it.doseScale.copy(caps = caps, model = model)) }
     }
 
     private val doseConnection: DoseScaleConnection = DoseScaleConnection(
@@ -3818,14 +3818,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         long: Boolean,
         context: coffee.crema.core.ButtonContext,
         action: coffee.crema.core.ButtonAction?,
+        role: coffee.crema.core.ScaleRole = coffee.crema.core.ScaleRole.Cup,
     ) {
-        settings.setScaleButtonAction(model, button, long, context, action)
+        settings.setScaleButtonAction(model, button, long, context, action, role)
         machineConfig.pushScaleButtons(_ui.value)
     }
 
     /** Scale buttons "Reset to defaults": every entry for [model] cleared. */
-    fun resetScaleButtons(model: String) {
-        settings.resetScaleButtons(model)
+    fun resetScaleButtons(model: String, role: coffee.crema.core.ScaleRole = coffee.crema.core.ScaleRole.Cup) {
+        settings.resetScaleButtons(model, role)
         machineConfig.pushScaleButtons(_ui.value)
     }
 
@@ -4343,7 +4344,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Disconnect the dose scale and forget it (Devices' "Disconnect dose scale"). */
     fun disconnectDoseScale() {
         swapReconnect.cancel()
-        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false, buttons = null)) }
+        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false, caps = null, battery = null, model = null, lastPress = null)) }
         doseConnection.disconnect(forget = true)
     }
 

@@ -1628,3 +1628,25 @@ fn lifting_the_tared_cup_and_putting_the_drink_back_is_never_offered() {
     cup_weigh(&mut core, 18.2, 34_000);
     assert_eq!(core.dose_follow().cup_offer_g, Some(18.2));
 }
+
+/// #665 a4: the dose scale's battery rides its reading event for the
+/// Devices card, kept between the frames that carry it, and forgotten when
+/// the link drops.
+#[test]
+fn the_dose_scales_battery_rides_its_reading_and_goes_with_the_link() {
+    let battery = |out: &CoreOutput| {
+        out.events.iter().rev().find_map(|e| match e {
+            Event::DoseScaleReading { battery, .. } => Some(*battery),
+            _ => None,
+        })
+    };
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    let mut frame = bookoo(12.0);
+    frame[13] = 64;
+    frame[19] = frame[..19].iter().fold(0, |a, &b| a ^ b);
+    let out = core.on_notification(Source::DoseScaleWeight, &frame, 100);
+    assert_eq!(battery(&out), Some(Some(64)));
+    core.disconnect_dose_scale();
+    assert_eq!(core.connect_dose_scale("BOOKOO_SC", &[]).as_deref(), Some("Bookoo"));
+    assert_eq!(core.dose_scale.battery_percent, None, "a new link reports its own");
+}

@@ -175,6 +175,7 @@ fun ScaleScreen(
                             onTare = vm::tareDoseScale,
                             onFill = vm::setDoseScaleFillBrew,
                             onDisconnect = vm::disconnectDoseScale,
+                            buttonsRows = { DoseScaleButtonsRows(vm, ui, phone = false) },
                         )
                         if (ui.doseScale.askRole) {
                             coffee.crema.ui.components.DoseRoleSheet(
