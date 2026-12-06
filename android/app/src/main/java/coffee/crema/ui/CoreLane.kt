@@ -45,6 +45,8 @@ internal class CoreLane(
     /** One grinder write ([coffee.crema.ble.GrinderBleManager.writeCommand]);
      *  false when it failed (the rest of that output's writes are dropped). */
     private val writeGrinder: suspend (ByteArray) -> Boolean = { false },
+    /** A dose-scale write (#665), on the dose scale's own link. */
+    private val writeDoseScale: suspend (ByteArray) -> Boolean = { false },
     /** `Command.ReadState`: read StateInfo and feed it to the core
      *  ([coffee.crema.ble.De1BleManager.readState]). */
     private val readState: suspend () -> Unit = {},
@@ -160,13 +162,13 @@ internal class CoreLane(
                 // one ordered batch. No `else`: a new command must fail the
                 // build here, not be dropped.
                 is Command.WriteScale, is Command.WriteCharacteristic, is Command.WriteGrinder -> {}
-                // The dose scale (#664) has no Android manager until #665:
-                // nothing calls connectDoseScale, so the core never writes it.
-                is Command.WriteDoseScale -> log("Dose scale write with no dose scale manager (#665)")
+                // The dose scale's writes (#665) run below, on its own link.
+                is Command.WriteDoseScale -> {}
             }
         }
         val de1Writes = output.commands.filterIsInstance<Command.WriteCharacteristic>()
         output.commands.filterIsInstance<Command.WriteScale>().forEach(::executeCommand)
+        output.commands.filterIsInstance<Command.WriteDoseScale>().forEach(::executeCommand)
         // The grinder's writes are the fragments of one message: in order, one
         // coroutine, each awaited; a failed one drops the rest (the core's
         // first-reading deadline then reports the link dead).
@@ -267,8 +269,19 @@ internal class CoreLane(
             }
             is Command.WriteCharacteristic -> executeDe1Writes(listOf(command))
             is Command.WriteGrinder -> executeGrinderWrites(listOf(command))
-            // No dose scale manager until #665 (see `apply`).
-            is Command.WriteDoseScale -> {}
+            // The dose scale (#665): its own link, fire-and-forget like the cup scale's.
+            is Command.WriteDoseScale -> {
+                val bytes = command.content.data.map { it.toByte() }.toByteArray()
+                scope.launch {
+                    try {
+                        writeDoseScale(bytes)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        log("Dose scale write failed: ${e.message}")
+                    }
+                }
+            }
             Command.Stop -> executeStop()
             Command.CancelStop -> cancelStaleStop()
             Command.ReadState -> executeReadState()

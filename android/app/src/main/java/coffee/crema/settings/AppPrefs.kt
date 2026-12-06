@@ -326,6 +326,14 @@ data class AppPrefs(
      *  scans to zero with the screen off, reaprime #107) while still telling
      *  the core codec which scale it is. Additive → nullable. */
     val scaleName: String? = null,
+    /** Remembered dose scale (#665): a second scale beside the grinder whose
+     *  steady weight fills Brew's dose. Its address and advertised name, the
+     *  cup scale's rule; never the cup scale's device. */
+    val doseScaleAddress: String? = null,
+    val doseScaleName: String? = null,
+    /** "Fill Brew's dose" on the Dose card (default on): off, the dose scale
+     *  only shows a weight. */
+    val doseScaleFillBrew: Boolean = true,
     /** Remembered grinder Bluetooth address and advertised name: the same
      *  per-device auto-connect rule as the scale's (grinder-ble decision 7:
      *  a grinder's identity is stored like a scale's and the DE1's). */
@@ -586,6 +594,9 @@ private data class PersistedPrefs(
     val de1Address: String? = null,
     val scaleAddress: String? = null,
     val scaleName: String? = null,
+    val doseScaleAddress: String? = null,
+    val doseScaleName: String? = null,
+    val doseScaleFillBrew: Boolean = true,
     val grinderAddress: String? = null,
     val grinderName: String? = null,
     val grinderLinkedAddress: String? = null,
@@ -624,6 +635,9 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     de1Address = de1Address,
     scaleAddress = scaleAddress,
     scaleName = scaleName,
+    doseScaleAddress = doseScaleAddress,
+    doseScaleName = doseScaleName,
+    doseScaleFillBrew = doseScaleFillBrew,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
     grinderLinkedAddress = grinderLinkedAddress,
@@ -660,6 +674,9 @@ private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSetting
     de1Address = de1Address,
     scaleAddress = scaleAddress,
     scaleName = scaleName,
+    doseScaleAddress = doseScaleAddress,
+    doseScaleName = doseScaleName,
+    doseScaleFillBrew = doseScaleFillBrew,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
     grinderLinkedAddress = grinderLinkedAddress,
