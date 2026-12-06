@@ -116,6 +116,9 @@ import coffee.crema.diag.SafeMode
  * Phase-0 FFI/BLE proof-of-concept screen; future screens re-flow by window
  * size class (see README "Structure").
  */
+/** [MainActivity]'s saved flag: the crash-recovery gate was passed. */
+private const val KEY_GATE_PASSED = "coffee.crema.gatePassed"
+
 class MainActivity : ComponentActivity() {
 
     /** The session lives in the Application, not this activity's view model
@@ -142,14 +145,26 @@ class MainActivity : ComponentActivity() {
     // core's timer keeps counting in the background while the process lives.
     override fun onStart() {
         super.onStart()
-        viewModel.setAppForeground(true)
-        // Local network access may have been changed in Settings meanwhile.
-        viewModel.refreshLocalNetwork()
         // Revive the quit watcher on every foreground entry: only a RUNNING
         // service receives onTaskRemoved (the swipe-away signal sleep-on-quit
         // rides), and the system stops idle background services — so each
         // return to the foreground re-arms it. Cheap no-op when it's alive.
         runCatching { startService(android.content.Intent(this, QuitSleepService::class.java)) }
+        // Behind the crash-recovery screen nothing touches the session: the
+        // gate replays this once it opens ([passGate]).
+        if (gatePassed) enterForeground()
+    }
+
+    override fun onStop() {
+        if (gatePassed) leaveForeground()
+        super.onStop()
+    }
+
+    /** The activity is in front: what onStart tells the session. */
+    private fun enterForeground() {
+        viewModel.setAppForeground(true)
+        // Local network access may have been changed in Settings meanwhile.
+        viewModel.refreshLocalNetwork()
         // Returning from the Drive consent Custom Tab with the handshake still
         // pending means Google never redirected back — it showed an error page
         // in the browser instead. Say so, rather than leaving the tap silent
@@ -160,10 +175,43 @@ class MainActivity : ComponentActivity() {
         viewModel.drive.attachHost(driveSignInHost)
     }
 
-    override fun onStop() {
+    /** The activity left the front: what onStop tells the session. */
+    private fun leaveForeground() {
         viewModel.drive.detachHost(driveSignInHost)
         viewModel.setAppForeground(false)
-        super.onStop()
+    }
+
+    /**
+     * Past the crash-recovery gate: the session may be built. False while the
+     * recovery screen shows after a crash or a boot that didn't stabilise, so
+     * nothing builds the session (whose startup loads the prefs and
+     * auto-connects) before the user resets the device or continues. Compose
+     * state: the content switches on it. Saved, as the recovery screen's
+     * dismissal was.
+     */
+    private var gatePassed by mutableStateOf(false)
+
+    /** An OAuth redirect that arrived behind the recovery screen; handled at [passGate]. */
+    private var pendingCallback: Intent? = null
+
+    /** The user left the recovery screen: build the session, deliver what
+     *  waited, and, if the activity is already started, enter the foreground
+     *  as onStart would have. */
+    @androidx.annotation.VisibleForTesting
+    internal fun passGate() {
+        if (gatePassed) return
+        gatePassed = true
+        pendingCallback?.let { pending ->
+            pendingCallback = null
+            handleVisualizerCallback(pending)
+            handleDriveCallback(pending)
+        }
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) enterForeground()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_GATE_PASSED, gatePassed)
     }
 
     /** Google Play services' Drive consent screen (`play` builds); its result goes back to Drive sign-in. */
@@ -261,20 +309,28 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyImmersiveMode()
-        // A cold start can itself be the OAuth redirect (process died while
-        // the user was in the browser).
-        handleVisualizerCallback(intent)
-        handleDriveCallback(intent)
         // Crash-recovery / safe-mode gate. Read BEFORE the ViewModel is touched:
         // if the last launch crashed (report) or didn't stabilise (marker — which
         // also catches a native crash the JVM handler can't), show the recovery
         // screen first and DON'T construct the ViewModel, so its startup
-        // auto-connect can't re-crash the user into a loop.
+        // auto-connect can't re-crash the user into a loop. A live session
+        // (a recreate, or a headless window, which checked the same gate)
+        // is past it already.
         val crashReport = CrashReporter.pending(this)
         val bootStalled = SafeMode.beginBoot(this)
+        gatePassed = sessions.liveSession() != null ||
+            savedInstanceState?.getBoolean(KEY_GATE_PASSED) == true ||
+            (crashReport == null && !bootStalled)
+        // A cold start can itself be the OAuth redirect (process died while
+        // the user was in the browser).
+        if (gatePassed) {
+            handleVisualizerCallback(intent)
+            handleDriveCallback(intent)
+        } else {
+            pendingCallback = intent
+        }
         setContent {
-            var showRecovery by rememberSaveable { mutableStateOf(crashReport != null || bootStalled) }
-            if (showRecovery) {
+            if (!gatePassed) {
                 val recoveryScope = rememberCoroutineScope()
                 // Wrap in CremaTheme (defaults to the dark brand scheme) — the gate
                 // runs before the ViewModel, so without this the screen falls back
@@ -286,12 +342,12 @@ class MainActivity : ComponentActivity() {
                             recoveryScope.launch {
                                 SafeMode.resetDevices(this@MainActivity)
                                 CrashReporter.clear(this@MainActivity)
-                                showRecovery = false
+                                passGate()
                             }
                         },
                         onContinue = {
                             CrashReporter.clear(this@MainActivity)
-                            showRecovery = false
+                            passGate()
                         },
                     )
                 }
@@ -974,6 +1030,10 @@ class MainActivity : ComponentActivity() {
     /** singleTask re-entry — the Visualizer / Google Drive OAuth redirects land here. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!gatePassed) {
+            pendingCallback = intent
+            return
+        }
         handleVisualizerCallback(intent)
         handleDriveCallback(intent)
     }
