@@ -42,12 +42,14 @@ on:
     - cron: '0 7 * * 1'
     - cron: '30 3 * * *'
 
-# Cancel in-flight CI runs on the same PR when a new commit lands;
-# leave push-to-main runs alone so each merge gets a clean signal. The weekly
-# schedule gets its own group so it never queues behind (or bumps) a main push.
+# Cancel an in-flight run when a newer commit lands on the same PR, or on
+# main: several builders merge in quick succession, and the newest main run
+# checks every merge before it, so finishing the older ones only held
+# runners from the PRs queued behind them. The schedules get their own group
+# so they never queue behind (or bump) a main push.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 permissions:
   contents: read
@@ -61,6 +63,16 @@ jobs:
   #   - android: android/ and all of core/ (de1-ffi builds on nearly every
   #     crate, and the JVM tests replay the conformance vectors).
   #   - history-browser: web/ and de1-history-wasm's crates, as above.
+  #   - core: core/, and the shells' typeshare copies the rust job compares
+  #     (rust, deny, release-symbols-check).
+  #   - model-small: de1-history-model's and de1-relay-app-model's crates.
+  #   - web: what the wasm bundles, the web build and vitest read. The
+  #     repo-wide guards (confirm words, Android exports, the mirror ratchet,
+  #     the settings guard, changelog fragments) run in `web (svelte)` on
+  #     every PR instead, so an Android- or docs-only PR skips the web build.
+  #   - history-wasm: de1-history-wasm's crates and its build script.
+  # rust, deny and web are required checks: skipped by a filter, a required
+  # check counts as passing.
   # Every filter also matches this workflow and the local actions. A filtered
   # job runs when this job didn't succeed, so a broken filter runs everything
   # rather than nothing.
@@ -76,6 +88,10 @@ jobs:
       model: ${{ steps.filter.outputs.model }}
       android: ${{ steps.filter.outputs.android }}
       history-browser: ${{ steps.filter.outputs.history-browser }}
+      core: ${{ steps.filter.outputs.core }}
+      model-small: ${{ steps.filter.outputs.model-small }}
+      web: ${{ steps.filter.outputs.web }}
+      history-wasm: ${{ steps.filter.outputs.history-wasm }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,6 +137,33 @@ jobs:
             echo "  - 'core/Cargo.toml'"
             echo "  - 'core/Cargo.lock'"
             common
+            echo 'core:'
+            echo "  - 'core/**'"
+            echo "  - 'scripts/relay-release-symbols-check.sh'"
+            echo "  - 'web/src/lib/core/crema-core.ts'"
+            echo "  - 'android/app/src/main/java/coffee/crema/core/CremaCoreTypes.kt'"
+            common
+            echo 'model-small:'
+            { crates de1-history-model; crates de1-relay-app-model; } | sort -u
+            echo "  - 'core/Cargo.toml'"
+            common
+            echo 'web:'
+            echo "  - 'web/**'"
+            echo "  - '.nvmrc'"
+            echo "  - 'scripts/**'"
+            # Fixtures vitest reads from the Android tests.
+            echo "  - 'android/app/src/test/resources/**'"
+            { crates de1-wasm; crates de1-history-wasm; } | sort -u
+            echo "  - 'core/Cargo.toml'"
+            echo "  - 'core/Cargo.lock'"
+            common
+            echo 'history-wasm:'
+            echo "  - 'scripts/history-wasm-*'"
+            echo "  - 'web/package.json'"
+            crates de1-history-wasm
+            echo "  - 'core/Cargo.toml'"
+            echo "  - 'core/Cargo.lock'"
+            common
           )
           printf '%s\n' "$filters"
           {
@@ -141,7 +184,12 @@ jobs:
   rust:
     name: rust (core)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.core == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -228,7 +276,12 @@ jobs:
   deny:
     name: deny (supply chain)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.core == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -257,7 +310,12 @@ jobs:
   release-symbols-check:
     name: release-symbols-check (relay)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.core == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,15 +407,26 @@ jobs:
           fi
 
   # ─────────────────────────────────────────────────────────────────────
-  # The shot history's property tests (#310 C1): cursors, the search fold,
-  # derive_row on arbitrary JSON, and the stats combination. Their own crate and
-  # lockfile, as de1-model, because proptest fails `cargo deny`. 256 cases on
-  # PRs, 10k nightly.
+  # The two small model crates, one job (they took about a minute each):
+  #   - de1-history-model, the shot history's property tests (#310 C1):
+  #     cursors, the search fold, derive_row on arbitrary JSON, and the stats
+  #     combination;
+  #   - de1-relay-app-model, the relayed-command codec's (PLAN 65): every
+  #     sendable command round-trips, any control decodes, every double prints
+  #     and parses back.
+  # Their own crates and lockfiles, as de1-model, because proptest fails
+  # `cargo deny`. 256 cases on PRs, 10k nightly. Both crates run even when
+  # the first fails.
   # ─────────────────────────────────────────────────────────────────────
-  history-model:
-    name: model (de1-history-model)
+  model-small:
+    name: model (de1-history-model, de1-relay-app-model)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule' || github.event.schedule == '30 3 * * *'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && (github.event_name != 'schedule' || github.event.schedule == '30 3 * * *')
+      && (needs.changes.result != 'success' || needs.changes.outputs.model-small == 'true')
     permissions:
       contents: read
       issues: write
@@ -375,24 +444,29 @@ jobs:
       - name: Cache cargo + target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: core/de1-history-model -> target
-
-      - name: cargo fmt --check
-        working-directory: core/de1-history-model
-        run: cargo fmt -- --check
-
-      - name: cargo clippy (-D warnings)
-        working-directory: core/de1-history-model
-        run: cargo clippy --locked --all-targets -- -D warnings
+          workspaces: |
+            core/de1-history-model -> target
+            core/de1-relay-app-model -> target
 
       # PRs and pushes replay a fixed seed (plus the checked-in
       # *.proptest-regressions cases), so an unrelated PR can't fail on a new
       # random counterexample. The nightly schedule searches with a fresh
       # random seed at 10k cases, and files an issue when it finds one.
-      - name: cargo test
+      - name: de1-history-model (fmt, clippy, test)
         working-directory: core/de1-history-model
         run: |
           if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: de1-relay-app-model (fmt, clippy, test)
+        if: ${{ !cancelled() }}
+        working-directory: core/de1-relay-app-model
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
 
       - name: File an issue for a nightly counterexample
@@ -401,77 +475,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Nightly property test failed: model (de1-history-model)"
+          title="Nightly property test failed: model (de1-history-model, de1-relay-app-model)"
           if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
             n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
             gh issue comment "$n" --body "Failed again: $RUN_URL"
           else
             gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
 
-          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
-          fi
-
-  # ─────────────────────────────────────────────────────────────────────
-  # The relayed-command codec's property tests (PLAN 65): every sendable
-  # command round-trips, any control decodes, every double prints and parses
-  # back. Their own crate and lockfile, as de1-model, because proptest fails
-  # `cargo deny`. 256 cases on PRs, 10k nightly.
-  # ─────────────────────────────────────────────────────────────────────
-  relay-app-model:
-    name: model (de1-relay-app-model)
-    runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule' || github.event.schedule == '30 3 * * *'
-    permissions:
-      contents: read
-      issues: write
-    env:
-      PROPTEST_CASES: ${{ github.event_name == 'schedule' && '10000' || '256' }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain (rustfmt + clippy)
-        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache cargo + target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: core/de1-relay-app-model -> target
-
-      - name: cargo fmt --check
-        working-directory: core/de1-relay-app-model
-        run: cargo fmt -- --check
-
-      - name: cargo clippy (-D warnings)
-        working-directory: core/de1-relay-app-model
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      # PRs and pushes replay a fixed seed (plus the checked-in
-      # *.proptest-regressions cases), so an unrelated PR can't fail on a new
-      # random counterexample. The nightly schedule searches with a fresh
-      # random seed at 10k cases, and files an issue when it finds one.
-      - name: cargo test
-        working-directory: core/de1-relay-app-model
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != schedule ]; then export PROPTEST_RNG_SEED=20261203; fi
-          cargo test --locked
-
-      - name: File an issue for a nightly counterexample
-        if: failure() && github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          title="Nightly property test failed: model (de1-relay-app-model)"
-          if gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number' | grep -q .; then
-            n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
-            gh issue comment "$n" --body "Failed again: $RUN_URL"
-          else
-            gh issue create --label bug --title "$title" --body "The scheduled random search found a counterexample: $RUN_URL
-
-          Read the job log for the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
+          Read the job log for the crate, the shrunk case and seed (\`cc …\`). Pin it as a regression test, fix the root cause, then close this issue."
           fi
 
   # ─────────────────────────────────────────────────────────────────────
@@ -482,27 +493,23 @@ jobs:
   # inputs grow to full message sequences from the first second of a 60 s run.
   # ─────────────────────────────────────────────────────────────────────
   fuzz:
-    name: fuzz (de1-relay)
+    name: fuzz (${{ matrix.crate }})
     runs-on: ubuntu-26.04
     if: github.event_name == 'schedule' && github.event.schedule == '30 3 * * *'
+    # One job per cargo-fuzz project, its targets one after the other: one
+    # cargo-fuzz install and one build per project, not per target.
     strategy:
       fail-fast: false
       matrix:
-        target: [fuzz_hub_ws, fuzz_remote_ws, fuzz_transport_records, fuzz_client_hello]
-        crate: [de1-relay]
         include:
-          # The relayed-command codec (de1-relay-app): its own cargo-fuzz project.
-          - target: fuzz_decode_command
-            crate: de1-relay-app
-          - target: fuzz_number
-            crate: de1-relay-app
-          - target: fuzz_decode_frame
-            crate: de1-relay-app
-          # The Motto 80 grinder driver (de1-grinder): its own cargo-fuzz project.
-          - target: fuzz_motto_notifications
-            crate: de1-grinder
-          - target: fuzz_motto_round_trip
-            crate: de1-grinder
+          - crate: de1-relay
+            targets: fuzz_hub_ws fuzz_remote_ws fuzz_transport_records fuzz_client_hello
+          # The relayed-command codec: its own cargo-fuzz project.
+          - crate: de1-relay-app
+            targets: fuzz_decode_command fuzz_number fuzz_decode_frame
+          # The Motto 80 grinder driver: its own cargo-fuzz project.
+          - crate: de1-grinder
+            targets: fuzz_motto_notifications fuzz_motto_round_trip
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -516,20 +523,33 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install --locked cargo-fuzz@0.13.2
 
-      - name: cargo fuzz run ${{ matrix.target }} (60 s)
+      # Every target runs even when an earlier one crashes; the step fails if
+      # any did.
+      - name: cargo fuzz run each target (60 s each)
         working-directory: core/${{ matrix.crate }}/fuzz
+        env:
+          TARGETS: ${{ matrix.targets }}
         run: |
-          mkdir -p "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/artifacts"
-          # The target is explicit: cargo-fuzz defaults to the triple it was built
-          # for, and a musl build can't link ASan.
-          cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} "$RUNNER_TEMP/corpus" corpus/${{ matrix.target }} -- \
-            -max_total_time=60 -len_control=0 -max_len=4096 -artifact_prefix="$RUNNER_TEMP/artifacts/"
+          read -ra targets <<< "$TARGETS"
+          failed=()
+          for target in "${targets[@]}"; do
+            echo "::group::$target"
+            mkdir -p "$RUNNER_TEMP/corpus/$target" "$RUNNER_TEMP/artifacts/$target"
+            # The target is explicit: cargo-fuzz defaults to the triple it was built
+            # for, and a musl build can't link ASan.
+            if ! cargo fuzz run --target x86_64-unknown-linux-gnu "$target" "$RUNNER_TEMP/corpus/$target" "corpus/$target" -- \
+              -max_total_time=60 -len_control=0 -max_len=4096 -artifact_prefix="$RUNNER_TEMP/artifacts/$target/"; then
+              failed+=("$target")
+            fi
+            echo "::endgroup::"
+          done
+          if ((${#failed[@]})); then echo "::error::crashed: ${failed[*]}"; exit 1; fi
 
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-${{ matrix.target }}
+          name: fuzz-${{ matrix.crate }}
           path: ${{ runner.temp }}/artifacts
 
   # ─────────────────────────────────────────────────────────────────────
@@ -577,22 +597,17 @@ jobs:
   web-build:
     name: web (build)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # #602 G5: typed confirm words only in each shell's confirm adapter
-      # (web and Android sources; a grep, so it runs first).
-      - name: Typed confirms only in the confirm adapters
-        run: scripts/check-confirm-gates.sh
-
-      # #613: no file content in an Android share intent (EXTRA_TEXT only in
-      # the text-share helper) and one Android zip writer (a grep).
-      - name: Android exports keep to the share helper and one zip writer
-        run: scripts/check-android-exports.sh
 
       - name: Install Rust toolchain (stable + wasm32)
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
@@ -624,29 +639,6 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-
-      # #652: rules hand-copied between the shells may only go down ("mirrors
-      # the web" comments, constants defined in both); move one into the core
-      # with a conformance vector instead. The unit check runs first.
-      - name: Mirror ratchet
-        run: |
-          node --test scripts/mirror-ratchet.test.mjs
-          node scripts/mirror-ratchet.mjs
-
-      # #610: no global settings writes from Brew, History, Beans or Profiles
-      # on web, or AppPrefs setters outside Settings on Android, beyond the
-      # listed Quick Controls toggles. A next-shot change uses the overrides.
-      - name: Settings write guard
-        run: |
-          node --test scripts/settings-write-guard.test.mjs
-          node scripts/settings-write-guard.mjs
-
-      # #765: changelog fragments (changelog.d/) are named <slug>.<type>.md
-      # and hold bullets only, so the release can fold them in.
-      - name: Changelog fragments
-        run: |
-          node --test scripts/changelog.test.mjs
-          node scripts/changelog.mjs check
 
       - name: pnpm install
         working-directory: web
@@ -689,7 +681,12 @@ jobs:
   web-unit:
     name: web (unit)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -771,21 +768,69 @@ jobs:
         working-directory: web
         run: RELAY_WASM_TEST=1 pnpm vitest run src/lib/relay
 
-  # The required check: both halves of the web gate passed. `always()` so a
-  # failed or cancelled half fails it rather than skipping it (a skipped
-  # required check counts as passing).
+  # The required check, on every PR: the repo-wide guards (greps and Node
+  # scripts over the web and Android sources and changelog.d/, seconds), and
+  # both halves of the web gate passed. `always()` so a failed or cancelled
+  # half fails it rather than skipping it (a skipped required check counts as
+  # passing). The halves may be skipped only when the path filter skipped
+  # them: an Android- or docs-only PR.
   web:
     name: web (svelte)
     runs-on: ubuntu-26.04
-    needs: [web-build, web-unit]
+    needs: [changes, web-build, web-unit]
     if: always() && github.event_name != 'schedule'
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      # #602 G5: typed confirm words only in each shell's confirm adapter
+      # (web and Android sources; a grep).
+      - name: Typed confirms only in the confirm adapters
+        run: scripts/check-confirm-gates.sh
+
+      # #613: no file content in an Android share intent (EXTRA_TEXT only in
+      # the text-share helper) and one Android zip writer (a grep).
+      - name: Android exports keep to the share helper and one zip writer
+        run: scripts/check-android-exports.sh
+
+      # #652: rules hand-copied between the shells may only go down ("mirrors
+      # the web" comments, constants defined in both); move one into the core
+      # with a conformance vector instead. The unit check runs first.
+      - name: Mirror ratchet
+        run: |
+          node --test scripts/mirror-ratchet.test.mjs
+          node scripts/mirror-ratchet.mjs
+
+      # #610: no global settings writes from Brew, History, Beans or Profiles
+      # on web, or AppPrefs setters outside Settings on Android, beyond the
+      # listed Quick Controls toggles. A next-shot change uses the overrides.
+      - name: Settings write guard
+        run: |
+          node --test scripts/settings-write-guard.test.mjs
+          node scripts/settings-write-guard.mjs
+
+      # #765: changelog fragments (changelog.d/) are named <slug>.<type>.md
+      # and hold bullets only, so the release can fold them in.
+      - name: Changelog fragments
+        run: |
+          node --test scripts/changelog.test.mjs
+          node scripts/changelog.mjs check
+
       - name: web (build) and web (unit) passed
         env:
           BUILD: ${{ needs.web-build.result }}
           UNIT: ${{ needs.web-unit.result }}
+          FILTERED: ${{ needs.changes.result == 'success' && needs.changes.outputs.web != 'true' }}
         run: |
-          echo "web (build): $BUILD, web (unit): $UNIT"
+          echo "web (build): $BUILD, web (unit): $UNIT, filtered out: $FILTERED"
+          if [ "$FILTERED" = true ] && [ "$BUILD" = skipped ] && [ "$UNIT" = skipped ]; then exit 0; fi
           [ "$BUILD" = success ] && [ "$UNIT" = success ]
 
   # ─────────────────────────────────────────────────────────────────────
@@ -802,7 +847,12 @@ jobs:
   history-wasm:
     name: history wasm (de1-history-wasm)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # `!cancelled()`: run although `changes` was skipped (not a PR).
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success' || needs.changes.outputs.history-wasm == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -900,7 +950,14 @@ jobs:
   history-wasm-build:
     name: history wasm (build)
     runs-on: ubuntu-26.04
-    if: github.event_name != 'schedule'
+    needs: changes
+    # For the browser tests and the size cap: when either filter matched.
+    if: >-
+      !cancelled()
+      && github.event_name != 'schedule'
+      && (needs.changes.result != 'success'
+          || needs.changes.outputs.history-browser == 'true'
+          || needs.changes.outputs.history-wasm == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
