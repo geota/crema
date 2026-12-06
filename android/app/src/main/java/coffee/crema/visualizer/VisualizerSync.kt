@@ -1,6 +1,7 @@
 package coffee.crema.visualizer
 
 import coffee.crema.core.CallbackOutcome
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import coffee.crema.core.RemoteDeleteInput
 import coffee.crema.core.ShotPushInput
@@ -1249,7 +1250,28 @@ class VisualizerSync(
         val vid = shot.visualizerId ?: return null
         if (persisted.tokens == null || persisted.accountUnconfirmed) return null
         if (!directionPushes(persisted.prefs.shotsDirection)) return null
-        val inputs = editInputs(shot, edit)
+        // Tags go on Premium only, from the server's own list (`tag_push_list`,
+        // a GET first) so a change made on the website isn't undone (web
+        // `pushPendingEdit`, #626). On a Free or unknown tier, or after
+        // Visualizer didn't keep them, the marks wait.
+        val sentTags = edit.tags.takeIf { it.hasMarks() && persisted.premium == true && !edit.tierSignal }
+        var pushed: List<String>? = null
+        if (sentTags != null) {
+            val remote = runCatchingCancellable { withFreshToken { t -> client.fetchShotDetail(t, vid) } }.getOrElse { e ->
+                backOff(localId, e, fromEdit)
+                return e
+            }
+            pushed = runCatching {
+                json.decodeFromString(
+                    ListSerializer(String.serializer()),
+                    coffee.crema.core.tagPushList(
+                        json.encodeToString(ListSerializer(String.serializer()), tagsOf(remote)),
+                        json.encodeToString(coffee.crema.core.TagMarks.serializer(), sentTags),
+                    ),
+                )
+            }.getOrNull()
+        }
+        val inputs = editInputs(shot, edit).copy(tagList = pushed)
         // Fitted to the account tier in core: a free account — or one whose tier
         // isn't probed yet — silently loses the Premium-only fields
         // (private_notes, the tasting scores incl. flavor, coffee_bag_id …);
@@ -1261,11 +1283,12 @@ class VisualizerSync(
             if (fromEdit) notify("Visualizer update failed: ${it.message}")
             return it
         }
+        var reply: JsonElement? = null
         val failure = body?.let {
-            runCatchingCancellable { withFreshToken { t -> client.patchShot(t, vid, it) } }.exceptionOrNull()
+            runCatchingCancellable { withFreshToken { t -> reply = client.patchShot(t, vid, it) } }.exceptionOrNull()
         }
         if (failure == null) {
-            settleSentEdit(localId, edit, inputs)
+            settleSentEdit(localId, edit, inputs, sentTags, pushed, reply)
             return null
         }
         val tier = if (failure is VisualizerError.PremiumGated) checkTierFor(localId) else null
@@ -1280,16 +1303,27 @@ class VisualizerSync(
             storePendingEdits()
             nextDrainAt()?.let(::scheduleDrain)
         } else {
-            pendingEdits.computeIfPresent(localId) { _, cur ->
-                val made = cur.attempts + 1
-                cur.copy(attempts = made, nextAttemptAt = now() + uploadPolicy.backoffMs((failure as? VisualizerError.Http)?.status, made - 1))
-            }
-            storePendingEdits()
-            if (fromEdit) notify("Visualizer update failed: ${failure.message}")
-            nextDrainAt()?.let(::scheduleDrain)
+            backOff(localId, failure, fromEdit)
         }
         return failure
     }
+
+    /** A failed push of [localId]'s edit that may still land: the mark stays, backed off on the core's schedule. */
+    private suspend fun backOff(localId: String, failure: Throwable, fromEdit: Boolean) {
+        pendingEdits.computeIfPresent(localId) { _, cur ->
+            val made = cur.attempts + 1
+            cur.copy(attempts = made, nextAttemptAt = now() + uploadPolicy.backoffMs((failure as? VisualizerError.Http)?.status, made - 1))
+        }
+        storePendingEdits()
+        if (fromEdit) notify("Visualizer update failed: ${failure.message}")
+        nextDrainAt()?.let(::scheduleDrain)
+    }
+
+    /** The tags of a PATCH reply or a detail: empty when it carries none. */
+    private fun tagsOf(body: JsonElement?): List<String> =
+        ((body as? JsonObject)?.get("tags") as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+            .orEmpty()
 
     /**
      * A Premium refusal on [localId]'s edit: the cached tier was wrong. Probe it
@@ -1309,6 +1343,41 @@ class VisualizerSync(
         return refreshPremium()
     }
 
+    /**
+     * Whether [localId]'s tier signal may be checked now (web
+     * `settleTierSignal`): at most once a day per signal, stamped before the
+     * probe goes so one that gets no answer waits a day too, and never in a
+     * 429 cooldown.
+     */
+    private suspend fun settleTierDue(localId: String): Boolean {
+        val cur = pendingEdits[localId] ?: return false
+        if (cur.tierProbedAt > 0 && now() - cur.tierProbedAt < PREMIUM_REFRESH_INTERVAL_MS) return false
+        if (pacer.coolingDown()) return false
+        pendingEdits.computeIfPresent(localId) { _, c -> c.copy(tierProbedAt = now()) }
+        storePendingEdits()
+        return true
+    }
+
+    /**
+     * Settle [localId]'s tier signal on the probe's answer: Free leaves the tag
+     * marks for an upgrade; Premium, still not kept, means they never take, so
+     * they clear and the log says so; no answer leaves everything.
+     */
+    private suspend fun settleTierSignal(localId: String, premium: Boolean?) {
+        val cur = pendingEdits[localId] ?: return
+        if (!cur.tierSignal || premium == null) return
+        if (!premium) {
+            pendingEdits[localId] = cur.copy(tierSignal = false, tierProbedAt = 0)
+        } else {
+            val next = cur.copy(tierSignal = false, tierProbedAt = 0, tags = null)
+            if (next.owes) pendingEdits[localId] = next else pendingEdits.remove(localId)
+            if (cur.tags.hasMarks()) {
+                logSync("skip", localId, currentShot(localId)?.profileName ?: "Shot", "Visualizer didn't keep this shot's tags, so Crema stopped sending them.")
+            }
+        }
+        storePendingEdits()
+    }
+
     /** The PATCH inputs for [edit] on [shot]: only the marked fields. */
     private fun editInputs(shot: ShotRow, edit: PendingEdit) = shotPatchInputs(
         shot,
@@ -1323,19 +1392,77 @@ class VisualizerSync(
      * each mark whose field is still what was sent. One edited again meanwhile
      * stays, for the drain.
      */
-    private suspend fun settleSentEdit(localId: String, sent: PendingEdit, sentInputs: ShotPatchInputs) {
+    private suspend fun settleSentEdit(
+        localId: String,
+        sent: PendingEdit,
+        sentInputs: ShotPatchInputs,
+        sentTags: coffee.crema.core.TagMarks? = null,
+        pushed: List<String>? = null,
+        reply: JsonElement? = null,
+    ) {
         val now = currentShot(localId)
+        var repair: Pair<ShotRow, coffee.crema.core.TagMarks>? = null
         pendingEdits.computeIfPresent(localId) { _, cur ->
             val current = now?.let { editInputs(it, sent) }
-            val journalSame = current == null || current.copy(barista = null) == sentInputs.copy(barista = null)
+            val journalSame = current == null || current.copy(barista = null, tagList = null) == sentInputs.copy(barista = null, tagList = null)
             val baristaSame = current == null || current.barista == sentInputs.barista
-            PendingEdit(
+            var tags = cur.tags
+            var tierSignal = cur.tierSignal
+            if (sentTags != null && pushed != null) {
+                // The core's settle: a mark made since stays; null means
+                // Visualizer didn't keep what was sent, a tier signal.
+                val settled = runCatching {
+                    coffee.crema.core.settleTagPush(
+                        json.encodeToString(coffee.crema.core.TagMarks.serializer(), cur.tags ?: coffee.crema.core.TagMarks()),
+                        json.encodeToString(coffee.crema.core.TagMarks.serializer(), sentTags),
+                        json.encodeToString(ListSerializer(String.serializer()), pushed),
+                        json.encodeToString(ListSerializer(String.serializer()), tagsOf(reply)),
+                    )
+                }.getOrNull()
+                if (settled == null) {
+                    // The core couldn't read it (never expected): the marks stay as they were.
+                } else if (settled.trim() == "null") {
+                    tierSignal = true
+                } else {
+                    val marks = json.decodeFromString(coffee.crema.core.TagMarks.serializer(), settled)
+                    tags = marks.takeIf { it.hasMarks() }
+                    tierSignal = false
+                    if (now != null) repair = now to marks
+                }
+            }
+            cur.copy(
                 annotations = cur.annotations && !(sent.annotations && journalSame),
                 barista = cur.barista && !(sent.barista && baristaSame),
+                tags = tags,
+                tierSignal = tierSignal,
+                attempts = 0,
+                nextAttemptAt = 0,
             ).takeIf { it.owes }
         }
         storePendingEdits()
+        repair?.let { (row, marks) -> repairTags(row, tagsOf(reply), marks) }
     }
+
+    /**
+     * After a tag push landed, the row takes what the confirmed reply holds
+     * besides its own, so a tag added on the website arrives too; a tag removed
+     * here since stays removed (web `repairTags`).
+     */
+    private fun repairTags(row: ShotRow, confirmed: List<String>, marks: coffee.crema.core.TagMarks) {
+        val have = normalizeTags(row.tags + marks.remove.orEmpty()).toMutableSet()
+        val extra = confirmed.filter { t -> normalizeTags(listOf(t)).firstOrNull()?.let { have.add(it) } == true }
+        if (extra.isNotEmpty()) {
+            onApplyRemote(row.id, ShotPatch(tags = row.tags + extra), PulledParts(emptyList(), 0L, null))
+        }
+    }
+
+    /** The core's tag normalization (`normalize_tags`): trimmed, de-duplicated keys. */
+    private fun normalizeTags(list: List<String>): List<String> = runCatching {
+        json.decodeFromString(
+            ListSerializer(String.serializer()),
+            coffee.crema.core.normalizeTags(json.encodeToString(ListSerializer(String.serializer()), list)),
+        )
+    }.getOrDefault(list)
 
     /**
      * Edits of uploaded shots that haven't reached Visualizer yet: only these
@@ -1406,6 +1533,33 @@ class VisualizerSync(
     }
 
     /**
+     * Mark a tag edit of [localId] from [before] to [after] (#626), through the
+     * core's `mark_tag_edit` onto the marks already pending: the latest edit of
+     * a tag wins. As [markShotEdited]: in memory at once; true when the stored
+     * set must change ([storeMarks] before the row's save).
+     */
+    fun markTagEdited(localId: String, before: List<String>, after: List<String>): Boolean {
+        var changed = false
+        pendingEdits.compute(localId) { _, cur ->
+            val marks = runCatching {
+                json.decodeFromString(
+                    coffee.crema.core.TagMarks.serializer(),
+                    coffee.crema.core.markTagEdit(
+                        json.encodeToString(coffee.crema.core.TagMarks.serializer(), cur?.tags ?: coffee.crema.core.TagMarks()),
+                        json.encodeToString(ListSerializer(String.serializer()), before),
+                        json.encodeToString(ListSerializer(String.serializer()), after),
+                    ),
+                )
+            }.getOrNull() ?: return@compute cur
+            val next = (cur ?: PendingEdit()).with(PendingEdit(tags = marks.takeIf { it.hasMarks() }))
+                .let { if (marks.hasMarks()) it else it.copy(tags = null) }
+            changed = next != cur
+            next.takeIf { it.owes || it.tierProbedAt > 0 }
+        }
+        return changed
+    }
+
+    /**
      * Store the live pending set (read under the persist lock, so the last write
      * wins with the latest set). Before [load], a no-op: [load] stores the marks
      * made before it.
@@ -1419,14 +1573,26 @@ class VisualizerSync(
      * The PATCH retry list: every due edit, sent from the row as it stands. A
      * shot no longer in the history owes nothing; a 429 leaves the rest.
      */
+    /** One pass of the edit drain, for the JVM tests. */
+    internal suspend fun drainForTest() = drainPendingEdits()
+
     private suspend fun drainPendingEdits() {
         if (!directionPushes(persisted.prefs.shotsDirection)) return
+        var probe: Boolean? = null
+        var probed = false
         for ((id, edit) in pendingEdits.toMap()) {
             if (edit.nextAttemptAt > now()) continue
             if (currentShot(id) == null) {
                 pendingEdits.remove(id)
                 storePendingEdits()
                 continue
+            }
+            if (edit.tierSignal) {
+                if (!probed && settleTierDue(id)) {
+                    probed = true
+                    probe = refreshPremium()
+                }
+                if (probed) settleTierSignal(id, probe)
             }
             val failure = pushPendingEdit(id)
             if (failure != null && uploadPolicy.isRateLimited(failure)) break
@@ -2109,11 +2275,12 @@ class VisualizerSync(
 
     /**
      * What the merge reads of a local row (core `ShotMergeInput`), with its
-     * pending barista edit. Android marks no tags.
+     * pending barista and tag edits: a pull never merges tags into a row whose
+     * tag edit hasn't landed (#626).
      */
     private fun mergeInputOf(shot: ShotRow, baristaPending: Boolean) = ShotMergeInput(
         tags = shot.tags,
-        tagsPending = false,
+        tagsPending = pendingEdits[shot.id]?.tags.hasMarks(),
         barista = shot.barista?.trim()?.ifEmpty { null },
         baristaPending = baristaPending,
         hasSeries = hasSeries(shot),
@@ -2462,8 +2629,9 @@ internal fun shotPatchInputs(
     notes = if (includeNotes && sendJournal) (shot.notes ?: "") else null,
     privacy = (shot.privacy ?: defaultPrivacy)?.takeIf { sendJournal },
     grinderModel = resolveGrinderModel(shot)?.takeIf { sendJournal },
-    // Android has no tag editor, so it never sends tags: null omits
-    // `tag_list`, which is an absolute list, and `[]` would clear the remote tags.
+    // Tags ride only a tag push, built from the server's list (`tag_push_list`)
+    // by the caller: null omits `tag_list`, which is an absolute list, and `[]`
+    // would clear the remote tags.
     tagList = null,
     // Inline bean from the structured snapshot frozen at shot time (issue 06).
     beanBrand = shot.bean?.roasterName?.takeIf { sendJournal },

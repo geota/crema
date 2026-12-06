@@ -4447,6 +4447,29 @@ class LibraryController(
      * #16 follow-up: dialing-in spans shots, so the log needs fixing up after
      * the fact). Persisted; mirrors to the uploaded copy like [updateShot].
      */
+    /**
+     * Replace a shot's tags (#626, web `saveTags`): normalised as Visualizer
+     * stores them (core `normalize_tags`), marked for an uploaded shot through
+     * the core's `mark_tag_edit` before the row changes, then pushed. Tags
+     * aren't in the Decent copy, so it isn't re-sent.
+     */
+    fun setShotTags(id: String, tags: List<String>) {
+        val row = findShot(id) ?: return
+        val strings = kotlinx.serialization.builtins.ListSerializer(String.serializer())
+        val after = runCatching {
+            kotlinx.serialization.json.Json.decodeFromString(
+                strings,
+                coffee.crema.core.normalizeTags(kotlinx.serialization.json.Json.encodeToString(strings, tags)),
+            )
+        }.getOrDefault(tags)
+        val before = row.tags
+        if (after == before) return
+        val marked = row.visualizerId != null && visualizer.markTagEdited(id, before, after)
+        historyStore.update(id) { it.copy(tags = after) }
+        saveMarkedEdit(marked)
+        schedulePatchEdited(id)
+    }
+
     fun setShotGrind(id: String, grind: String?) {
         val marked = markForVisualizer(id, annotations = true)
         // A grind typed with its speed ("15 1300rpm") is the shot's speed too,

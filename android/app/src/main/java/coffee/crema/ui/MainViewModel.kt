@@ -2828,6 +2828,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Set a shot's forward-looking "next time" plan (local-only). */
     fun setShotNextPlan(id: String, nextPlan: String) = library.setShotNextPlan(id, nextPlan)
+    /** A shot's tags (#626): saved and pushed to Visualizer as web's are. */
+    fun setShotTags(id: String, tags: List<String>) = library.setShotTags(id, tags)
     fun setShotPinned(id: String, pinned: Boolean) = library.setShotPinned(id, pinned)
     fun setShotPerson(id: String, field: String, name: String?) = library.setShotPerson(id, field, name)
 

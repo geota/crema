@@ -137,9 +137,11 @@ data class UnboundTombstone(
  */
 /**
  * What a History edit changed on a shot already on Visualizer, until a PATCH
- * carrying it lands. A PATCH sends only what is marked: the journal fields for
- * [annotations], `barista` for [barista]. Android has no tag editor, so it never
- * marks tags. The set is also the PATCH retry list, walked by the drain.
+ * carrying it lands (web `PendingEdit`). A PATCH sends only what is marked:
+ * the journal fields for [annotations], `barista` for [barista], and for
+ * [tags] a list built from the server's own (`tag_push_list`), so a change
+ * made on the website isn't undone. The set is also the PATCH retry list,
+ * walked by the drain.
  */
 @Serializable
 data class PendingEdit(
@@ -147,6 +149,10 @@ data class PendingEdit(
     val annotations: Boolean = false,
     /** The barista changed. */
     val barista: Boolean = false,
+    /** What a tag edit added and removed (core `mark_tag_edit`, #626); null = none. */
+    val tags: coffee.crema.core.TagMarks? = null,
+    /** Visualizer didn't keep the tags sent: the tier is checked (once a day) before they go again. */
+    val tierSignal: Boolean = false,
     /** Failed attempts since the last success. */
     val attempts: Int = 0,
     /** Unix ms before which the drain leaves this shot alone; 0 = due. */
@@ -155,15 +161,23 @@ data class PendingEdit(
     val tierProbedAt: Long = 0,
 ) {
     /** Whether this still owes Visualizer anything. */
-    val owes: Boolean get() = annotations || barista
+    val owes: Boolean get() = annotations || barista || tags.hasMarks()
 
-    /** This and [other] together, due at once (a new edit). A probe stamp stays: one a day. */
+    /** This and [other] together, due at once (a new edit). [other]'s tag
+     *  marks, when it has them, are the newer whole set. A probe stamp and a
+     *  tier signal stay: one probe a day. */
     fun with(other: PendingEdit) = PendingEdit(
         annotations = annotations || other.annotations,
         barista = barista || other.barista,
+        tags = other.tags ?: tags,
+        tierSignal = tierSignal || other.tierSignal,
         tierProbedAt = maxOf(tierProbedAt, other.tierProbedAt),
     )
 }
+
+/** Whether these marks hold anything to send. */
+fun coffee.crema.core.TagMarks?.hasMarks(): Boolean =
+    this != null && (!add.isNullOrEmpty() || !remove.isNullOrEmpty())
 
 @Serializable
 data class QueuedUpload(

@@ -325,15 +325,15 @@ class VisualizerClient(
         request("GET", "/shots/$id", accessToken)
             ?: throw VisualizerError.Network("Empty shot detail")
 
-    /** `PATCH /api/shots/{id}` with a `{"shot": {…}}` envelope. */
-    suspend fun patchShot(accessToken: String, visualizerId: String, shotBody: JsonObject) {
+    /** `PATCH /api/shots/{id}` with a `{"shot": {…}}` envelope; the reply
+     *  (its confirmed `tags`, which a tag push settles on), or null. */
+    suspend fun patchShot(accessToken: String, visualizerId: String, shotBody: JsonObject): JsonElement? =
         request(
             "PATCH",
             "/shots/$visualizerId",
             accessToken,
             kotlinx.serialization.json.buildJsonObject { put("shot", shotBody) },
         )
-    }
 }
 
 /** Name prefix of the sentinel roaster [VisualizerClient.probePremium] creates and deletes (the web's too). */
