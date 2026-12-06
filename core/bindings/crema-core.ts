@@ -4987,6 +4987,30 @@ export interface FirmwareImageCheck {
 	sha256: string;
 }
 
+/** One firmware wake window. */
+export interface FirmwareWakeWindow {
+	/** 0 = Sunday … 6 = Saturday. */
+	dow: number;
+	/** Start, minutes after local midnight. */
+	startMin: number;
+	/** End, minutes after local midnight, exclusive, at most 1440. */
+	endMin: number;
+}
+
+/**
+ * What a Bengle is sent and what it can't hold (#678): the first
+ * [`FIRMWARE_MAX_WAKE_WINDOWS`] firmware entries, and how many more the
+ * schedule makes. An entry is a window or a wake's after-midnight half, so a
+ * wake can be half kept.
+ */
+export interface FirmwareWakeWindowPlan {
+	windows: FirmwareWakeWindow[];
+	/** Entries past the cap, left out of the push. The editor says so. */
+	dropped: number;
+	/** How many entries a Bengle holds ([`FIRMWARE_MAX_WAKE_WINDOWS`]). */
+	cap: number;
+}
+
 /** What the shell knows that the core does not. */
 export interface FlashShellConditions {
 	/** A DE1 link is up. */

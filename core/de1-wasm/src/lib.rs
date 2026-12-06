@@ -2736,6 +2736,16 @@ pub fn scale_required_notice_json(input_json: &str) -> Result<String, String> {
     de1_domain::scale_required_notice_json(input_json)
 }
 
+/// A Bengle's wake windows and how many it can't hold (#678). See
+/// `de1_domain::firmware_wake_window_plan`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = firmwareWakeWindowPlanJson)]
+pub fn firmware_wake_window_plan_json(input_json: &str) -> Result<String, String> {
+    de1_domain::firmware_wake_window_plan_json(input_json)
+}
+
 /// A calibration refusal's sentence (#631). See `de1_domain::calibration_refusal_message`.
 ///
 /// # Errors

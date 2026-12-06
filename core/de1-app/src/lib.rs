@@ -1226,6 +1226,10 @@ pub struct CremaCore {
     schedule_activity_at: Option<Duration>,
     /// Someone used Crema since the last schedule tick, which stamps it.
     schedule_touched: bool,
+    /// The last schedule tick found the machine inside a scheduled wake
+    /// window (a classic wake's rule running, or today's Bengle window):
+    /// idle sleep holds off (X18, #678).
+    schedule_hold: bool,
     /// What this link's Bengle holds of the schedule, and a push in flight.
     bengle_schedule: crate::schedule::BengleScheduleSync,
 }
@@ -1626,6 +1630,7 @@ impl CremaCore {
             schedule_pending_sleep_until: None,
             schedule_activity_at: None,
             schedule_touched: false,
+            schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
     }

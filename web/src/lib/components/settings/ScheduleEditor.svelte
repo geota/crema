@@ -9,6 +9,8 @@
 	import { canToggleDay, dayOn, toggleDay } from '#lib/settings/schedule-days.js';
 	import StSelect from './StSelect.svelte';
 	import StToggle from './StToggle.svelte';
+	import { firmwareWakeWindowPlanJson } from '#lib/wasm/de1_wasm.js';
+	import type { FirmwareWakeWindowPlan } from '#lib/core/crema-core.js';
 
 	let {
 		schedule,
@@ -32,6 +34,20 @@
 			sleeps: (s.sleeps ?? []).map((x) => ({ ...x, days: x.days ?? [] }))
 		};
 	});
+
+	/**
+	 * Firmware entries past the Bengle's limit (#678), from the core's
+	 * `firmware_wake_window_plan`. Only on a Bengle: a classic DE1 has no limit.
+	 */
+	const wakePlan = $derived.by<FirmwareWakeWindowPlan | null>(() => {
+		if (!isBengle || !current.enabled) return null;
+		try {
+			return JSON.parse(firmwareWakeWindowPlanJson(JSON.stringify(current))) as FirmwareWakeWindowPlan;
+		} catch {
+			return null;
+		}
+	});
+	const droppedWakes = $derived(wakePlan?.dropped ?? 0);
 
 	/** ISO weekdays, Monday first. */
 	const DAYS: readonly { iso: number; label: string }[] = [
@@ -158,6 +174,13 @@
 			</button>
 		</div>
 	{/each}
+	{#if droppedWakes > 0}
+		<!-- #678: the core counts the firmware entries past the Bengle's 32;
+		     the push still sends the first 32, and saving is never blocked. -->
+		<p class="sched-note sched-dropped" role="status">
+			Your Bengle can hold {wakePlan?.cap} wake times. The last {droppedWakes} won't wake it.
+		</p>
+	{/if}
 	{#each current.sleeps as s, i (i)}
 		<div class="sched-entry" aria-label={`Sleep at ${hhmm(s)}`}>
 			<span class="sched-kind">Sleep</span>

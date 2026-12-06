@@ -1,0 +1,59 @@
+{
+  "fn": "firmware_wake_window_plan",
+  "cases": [
+    {
+      "name": "a wake past midnight splits into two entries; none dropped",
+      "input": {
+        "enabled": true,
+        "wakes": [
+          {
+            "hour": 23,
+            "minute": 0,
+            "days": [
+              1
+            ],
+            "enabled": true,
+            "keepAwakeMin": 120
+          }
+        ],
+        "sleeps": []
+      },
+      "expected": {
+        "windows": [
+          {
+            "dow": 1,
+            "startMin": 1380,
+            "endMin": 1440
+          },
+          {
+            "dow": 2,
+            "startMin": 0,
+            "endMin": 60
+          }
+        ],
+        "dropped": 0,
+        "cap": 32
+      }
+    },
+    {
+      "name": "a schedule that's off sends nothing",
+      "input": {
+        "enabled": false,
+        "wakes": [
+          {
+            "hour": 7,
+            "minute": 0,
+            "days": [],
+            "enabled": true
+          }
+        ],
+        "sleeps": []
+      },
+      "expected": {
+        "windows": [],
+        "dropped": 0,
+        "cap": 32
+      }
+    }
+  ]
+}

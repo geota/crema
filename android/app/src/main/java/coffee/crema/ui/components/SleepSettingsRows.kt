@@ -159,6 +159,17 @@ fun MachineScheduleRows(
             }
         }
     }
+    // #678: the firmware entries past what a Bengle holds, from the core;
+    // the push still sends the first ones, and saving is never blocked.
+    if (isBengle && s.enabled) {
+        val plan = androidx.compose.runtime.remember(s) { firmwareWakeWindowPlan(s) }
+        if (plan != null && plan.dropped > 0u) {
+            CremaSettingsRow(
+                "Your Bengle can hold ${plan.cap} wake times. The last ${plan.dropped} won't wake it.",
+                gate = gate,
+            ) {}
+        }
+    }
     sleeps.forEachIndexed { i, t ->
         fun set(next: coffee.crema.core.SleepTime) = onChange(s.copy(sleeps = sleeps.mapIndexed { j, x -> if (j == i) next else x }))
         CremaSettingsRow("Sleep at ${fmt("%02d:%02d", t.hour.toInt(), t.minute.toInt())}", stacked = true, gate = gate) {
@@ -204,3 +215,16 @@ internal fun remoteScheduleLine(schedule: coffee.crema.core.MachineSchedule?, un
     val parts = (wakes + sleeps).ifEmpty { listOf("on, no times") }
     return parts.joinToString(" \u00b7 ").replaceFirstChar(Char::uppercase) + " \u00b7 set on $hub"
 }
+
+private val planJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
+
+/** The core's `firmware_wake_window_plan` for [schedule] (#678), or null. */
+internal fun firmwareWakeWindowPlan(
+    schedule: coffee.crema.core.MachineSchedule,
+    core: (String) -> String = { coffee.crema.core.firmwareWakeWindowPlanJson(it) },
+): coffee.crema.core.FirmwareWakeWindowPlan? = runCatching {
+    planJson.decodeFromString(
+        coffee.crema.core.FirmwareWakeWindowPlan.serializer(),
+        core(planJson.encodeToString(coffee.crema.core.MachineSchedule.serializer(), schedule)),
+    )
+}.getOrNull()

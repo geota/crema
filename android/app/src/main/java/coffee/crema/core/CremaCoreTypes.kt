@@ -5156,6 +5156,30 @@ data class FirmwareImageCheck (
 	val sha256: String
 )
 
+/// One firmware wake window.
+@Serializable
+data class FirmwareWakeWindow (
+	/// 0 = Sunday … 6 = Saturday.
+	val dow: UByte,
+	/// Start, minutes after local midnight.
+	val startMin: UShort,
+	/// End, minutes after local midnight, exclusive, at most 1440.
+	val endMin: UShort
+)
+
+/// What a Bengle is sent and what it can't hold (#678): the first
+/// [`FIRMWARE_MAX_WAKE_WINDOWS`] firmware entries, and how many more the
+/// schedule makes. An entry is a window or a wake's after-midnight half, so a
+/// wake can be half kept.
+@Serializable
+data class FirmwareWakeWindowPlan (
+	val windows: List<FirmwareWakeWindow>,
+	/// Entries past the cap, left out of the push. The editor says so.
+	val dropped: UInt,
+	/// How many entries a Bengle holds ([`FIRMWARE_MAX_WAKE_WINDOWS`]).
+	val cap: UInt
+)
+
 /// What the shell knows that the core does not.
 @Serializable
 data class FlashShellConditions (

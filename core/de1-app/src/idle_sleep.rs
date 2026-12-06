@@ -80,7 +80,9 @@ impl CremaCore {
             IdleSleepInput::Link { ready } => self.idle_sleep.link(ready),
             IdleSleepInput::Tick => {
                 if !self.read_only {
-                    let busy = self.idle_sleep_busy();
+                    // A scheduled wake window pins the countdown like work
+                    // does (X18), without holding the schedule's own Sleep.
+                    let busy = self.idle_sleep_busy() || self.schedule_holds_idle_sleep();
                     let action = self.idle_sleep.tick(now_ms, busy);
                     self.apply_idle_sleep_action(action, &mut out);
                 }
