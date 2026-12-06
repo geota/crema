@@ -492,6 +492,27 @@ class StreamedRestoreVmTest {
     }
 
     @Test
+    fun stageCleanupsNeverWalkOneTreeAtOnce() = kotlinx.coroutines.test.runTest {
+        // CI run 47668765610: every prepare sweeps the unheld stages, on IO.
+        // Prepares close together each listed the same orphan, and their
+        // sweeps walked it at once. Kotlin's walk asserts that a directory it
+        // has just seen still is one, so a sweep that lost the race threw an
+        // AssertionError (assertions are on in tests) from the ViewModel's
+        // scope. In runTest, as here, that fails the test; outside one it
+        // failed the next runTest on the fork (UncaughtExceptionsBeforeTest).
+        val vm = vm()
+        repeat(5) { round ->
+            val orphan = File(stages, "stage-orphan-$round")
+            for (i in 0 until 30) for (j in 0 until 30) File(orphan, "d$i/e$j").mkdirs()
+            // Each lists the orphan and launches its own sweep, on Main, before any sweep runs.
+            repeat(8) { vm.newRestoreStage() }
+            VmHarness.idleUntil("the orphan goes") { !orphan.exists() }
+        }
+        // Every sweep run to its end, so one that threw has been counted.
+        VmHarness.end(store)
+    }
+
+    @Test
     fun aChangedReReportForAnOlderPickNeverReplacesANewerReport() {
         // #413: the newest pick wins. The first pick's run finds the device
         // changed after a second pick opened its report: that report stays,
