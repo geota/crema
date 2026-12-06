@@ -3241,6 +3241,11 @@ export type Event =
 	weight: number;
 	/** Steady for a second (`dose_follow::DOSE_STEADY_MS`). */
 	steady: boolean;
+	/**
+	 * The dose scale's last reported battery charge, percent, when it
+	 * reports one; `None` otherwise (the Devices card's level).
+	 */
+	battery?: number;
 }}
 	/**
 	 * The dose scale captured a dose for this cup (#664): it is already

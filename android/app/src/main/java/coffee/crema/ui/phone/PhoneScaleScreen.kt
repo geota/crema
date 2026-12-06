@@ -29,6 +29,7 @@ import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.*
 import coffee.crema.ui.screens.ScaleCapabilityRows
+import coffee.crema.ui.screens.DoseScaleButtonsRows
 import coffee.crema.ui.screens.ScaleSettingsFooter
 import coffee.crema.ui.screens.scaleMeta
 import coffee.crema.ui.theme.CremaTheme
@@ -170,6 +171,7 @@ fun PhoneScaleScreen(
                     onTare = vm::tareDoseScale,
                     onFill = vm::setDoseScaleFillBrew,
                     onDisconnect = vm::disconnectDoseScale,
+                    buttonsRows = { DoseScaleButtonsRows(vm, ui, phone = true) },
                 )
                 if (ui.doseScale.askRole) {
                     coffee.crema.ui.components.DoseRoleSheet(

@@ -31,6 +31,7 @@ import coffee.crema.core.DoseFollowView
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.convertWeight
 import coffee.crema.ui.fmt
+import coffee.crema.ui.mainAction
 import coffee.crema.ui.theme.CremaTheme
 
 /** A scale's short id (#665): the last four of its address ("…4F21"), so two
@@ -93,12 +94,18 @@ fun DoseScaleCard(
     onFill: (Boolean) -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The dose role's Scale buttons rows, under Buttons › Open (#665 a4). */
+    buttonsRows: @Composable () -> Unit = {},
 ) {
     if (!ui.showsDoseScale()) return
     val sp = CremaTheme.spacing
     val dose = ui.doseScale
     val connected = dose.link == ScaleBleManager.State.READY
-    val label = scaleLabel(dose.rememberedName, dose.rememberedAddress)
+    // "Skale II · …4F21 · 64%": the battery while connected and reported.
+    val label = listOfNotNull(
+        scaleLabel(dose.rememberedName, dose.rememberedAddress),
+        dose.battery?.takeIf { connected }?.let { "$it%" },
+    ).joinToString(" · ")
     CremaCard(modifier.fillMaxWidth(), border = if (connected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null) {
         Column(Modifier.padding(sp.s4), verticalArrangement = Arrangement.spacedBy(sp.s3)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -145,11 +152,24 @@ fun DoseScaleCard(
                 "Fill Brew's dose",
                 "Off: the scale just shows a weight. Pause for today from the Dose card.",
             ) { CremaSwitch(dose.fillBrew, onFill) }
-            // What its buttons do, for a scale whose buttons reach Crema: the
-            // core's defaults for the dose role (the first button tares,
-            // nothing reaches the shot). Changing them per role comes with
-            // the per-role Scale buttons section.
-            dose.buttons?.let { kind -> CremaSettingsRow("Buttons", doseButtonsSub(kind)) {} }
+            // What its buttons do, for a scale whose buttons reach Crema, and
+            // Open: its own Scale buttons rows (the dose role's map).
+            val kind = dose.caps?.buttons?.kind
+            val model = dose.model
+            if (kind != null && model != null) {
+                var open by remember { mutableStateOf(false) }
+                CremaSettingsRow(
+                    "Buttons",
+                    doseButtonsSub(
+                        kind,
+                        ui.scaleButtons.mainAction(model, 1, role = coffee.crema.core.ScaleRole.Dose),
+                        ui.scaleButtons.mainAction(model, 2, role = coffee.crema.core.ScaleRole.Dose),
+                    ),
+                ) {
+                    CremaButton(onClick = { open = !open }, variant = CremaButtonVariant.Text, label = if (open) "Close" else "Open")
+                }
+                if (open) buttonsRows()
+            }
             CremaButton(onClick = onDisconnect, variant = CremaButtonVariant.Text, danger = true, label = "Disconnect dose scale")
         }
     }
@@ -210,8 +230,18 @@ fun DoseRoleSheet(
 
 /** The dose card's Buttons row (the design's wording, the button named as
  *  the scale names it). */
-fun doseButtonsSub(kind: coffee.crema.core.ButtonKind): String =
-    "${coffee.crema.ui.scaleButtonTitle(kind, 1)} tares this scale. Start / stop shot isn't offered here."
+fun doseButtonsSub(
+    kind: coffee.crema.core.ButtonKind,
+    first: coffee.crema.core.ButtonAction = coffee.crema.core.ButtonAction.Tare,
+    second: coffee.crema.core.ButtonAction = coffee.crema.core.ButtonAction.Nothing,
+): String {
+    val tail = "Start / stop shot isn't offered here."
+    val one = coffee.crema.ui.scaleButtonTitle(kind, 1)
+    // The defaults in the design's words; a changed map says what each does.
+    if (first == coffee.crema.core.ButtonAction.Tare && second == coffee.crema.core.ButtonAction.Nothing) return "$one tares this scale. $tail"
+    val two = coffee.crema.ui.scaleButtonTitle(kind, 2)
+    return "$one: ${coffee.crema.ui.buttonActionLabel(first)} · $two: ${coffee.crema.ui.buttonActionLabel(second)}. $tail"
+}
 
 /** A weight change that says "something went on this one", grams. */
 private const val MOVED_G = 1f

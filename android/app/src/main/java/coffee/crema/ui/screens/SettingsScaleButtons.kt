@@ -72,8 +72,12 @@ fun showScaleButtonsSection(caps: ScaleCapabilities?, model: String?): Boolean =
 private val sameAsAbove: String by lazy { coffee.crema.core.scaleButtonSameAsAbove() }
 
 /** A row's under-line for a button's main row. */
-private fun buttonSub(button: Int): String =
-    if (button == 1) "de1app and decaid use it to tare." else "Starts as Nothing: starting shots from the scale is opt-in."
+private fun buttonSub(button: Int, cup: Boolean = true): String = when {
+    !cup && button == 1 -> "Starts as Tare: it tares the dose scale."
+    !cup -> "Starts as Nothing."
+    button == 1 -> "de1app and decaid use it to tare."
+    else -> "Starts as Nothing: starting shots from the scale is opt-in."
+}
 
 /**
  * The section's rows, for both shells. [phone] picks the bottom-sheet picker
@@ -91,8 +95,14 @@ fun ScaleButtonsRows(
     onSet: (button: Int, long: Boolean, context: ButtonContext, action: ButtonAction?) -> Unit,
     onShowFeedback: (Boolean) -> Unit,
     onReset: () -> Unit,
+    /** Whose buttons (#665 a4): the dose scale's rows offer only the dose
+     *  role's actions and have no recipe override or feedback switch (the
+     *  core maps a dose press with no context). */
+    role: coffee.crema.core.ScaleRole = coffee.crema.core.ScaleRole.Cup,
 ) {
     val layout = caps.buttons ?: return
+    val cup = role == coffee.crema.core.ScaleRole.Cup
+    val actions = coffee.crema.ui.scaleButtonActions(role)
     // Press-to-find: the pressed button's rows light up briefly. A press
     // from before the section opened doesn't.
     val seenSeq = remember { lastPress?.seq }
@@ -105,7 +115,11 @@ fun ScaleButtonsRows(
         lit = null
     }
     Text(
-        "What the buttons on this $model do in Crema. Saved for every $model you connect. Press one to find its row.",
+        if (cup) {
+            "What the buttons on this $model do in Crema. Saved for every $model you connect. Press one to find its row."
+        } else {
+            "What the buttons on this $model do as the dose scale. Saved for every $model you use as the dose scale. Press one to find its row."
+        },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = if (phone) 16.dp else 20.dp, vertical = 8.dp),
@@ -113,25 +127,25 @@ fun ScaleButtonsRows(
     for (button in 1..2) {
         val title = scaleButtonTitle(layout.kind, button)
         LitRows(lit == button, button) {
-            val main = map.mainAction(model, button)
-            CremaSettingsRow(title, buttonSub(button)) {
+            val main = map.mainAction(model, button, role = role)
+            CremaSettingsRow(title, buttonSub(button, cup)) {
                 ActionPicker(
                     title = "$title · press",
                     value = buttonActionLabel(main),
-                    options = SCALE_BUTTON_ACTIONS.map { it to buttonActionLabel(it) },
+                    options = actions.map { it to buttonActionLabel(it) },
                     selected = main,
                     phone = phone,
-                    tag = "scale-button-$button",
+                    tag = if (cup) "scale-button-$button" else "dose-button-$button",
                     onPick = { onSet(button, false, ButtonContext.Any, it) },
                 )
             }
             if (layout.long_press) {
-                val long = map.mainAction(model, button, long = true)
+                val long = map.mainAction(model, button, long = true, role = role)
                 CremaSettingsRow("Long press") {
                     ActionPicker(
                         title = "$title · long press",
                         value = buttonActionLabel(long),
-                        options = SCALE_BUTTON_ACTIONS.map { it to buttonActionLabel(it) },
+                        options = actions.map { it to buttonActionLabel(it) },
                         selected = long,
                         phone = phone,
                         tag = "scale-button-$button-long",
@@ -139,6 +153,7 @@ fun ScaleButtonsRows(
                     )
                 }
             }
+            if (cup) {
             val recipe = map.storedAction(model, button, false, ButtonContext.Manual)
             CremaSettingsRow("During a recipe") {
                 ActionPicker(
@@ -152,12 +167,15 @@ fun ScaleButtonsRows(
                     onPick = { onSet(button, false, ButtonContext.Manual, it) },
                 )
             }
+            }
         }
     }
-    CremaSettingsRow(
-        "Show what a press did",
-        "A short note on screen and on every remote. Off: presses still work, quietly.",
-    ) { CremaSwitch(showFeedback, onShowFeedback) }
+    if (cup) {
+        CremaSettingsRow(
+            "Show what a press did",
+            "A short note on screen and on every remote. Off: presses still work, quietly.",
+        ) { CremaSwitch(showFeedback, onShowFeedback) }
+    }
     Row(Modifier.fillMaxWidth().padding(horizontal = if (phone) 8.dp else 12.dp, vertical = 4.dp)) {
         CremaButton(onClick = onReset, variant = CremaButtonVariant.Text, icon = "arrow-counter-clockwise", label = "Reset to defaults")
     }
@@ -266,5 +284,26 @@ fun ScaleButtonsSection(vm: coffee.crema.ui.MainViewModel, ui: coffee.crema.ui.M
         onSet = { button, long, context, action -> vm.setScaleButtonAction(model, button, long, context, action) },
         onShowFeedback = vm::setShowButtonFeedback,
         onReset = { vm.resetScaleButtons(model) },
+    )
+}
+
+/** The dose scale's [ScaleButtonsRows] (#665 a4): the dose role's map for
+ *  its model, under its Devices card's Buttons › Open. */
+@Composable
+fun DoseScaleButtonsRows(vm: coffee.crema.ui.MainViewModel, ui: coffee.crema.ui.MainUiState, phone: Boolean) {
+    val caps = ui.doseScale.caps ?: return
+    val model = ui.doseScale.model ?: return
+    val role = coffee.crema.core.ScaleRole.Dose
+    ScaleButtonsRows(
+        model = model,
+        caps = caps,
+        map = ui.scaleButtons,
+        showFeedback = ui.showButtonFeedback != false,
+        lastPress = ui.doseScale.lastPress,
+        phone = phone,
+        onSet = { button, long, context, action -> vm.setScaleButtonAction(model, button, long, context, action, role) },
+        onShowFeedback = vm::setShowButtonFeedback,
+        onReset = { vm.resetScaleButtons(model, role) },
+        role = role,
     )
 }
