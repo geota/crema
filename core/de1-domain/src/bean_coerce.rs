@@ -350,11 +350,22 @@ mod tests {
                 { "grinderId": "grinder:nz", "grinderName": "Niche Zero", "grind": "14", "starred": true },
                 { "grinderId": "grinder:gone", "grind": 480, "starred": "yes" },
                 "not a row",
+                { "grinderId": "grinder:nz", "grind": "22", "family": "pourover" },
             ],
         });
         let b = coerce_bean(&raw, 0).unwrap();
-        let rows = b.grinds.unwrap();
-        assert_eq!(rows.len(), 2);
+        let rows = b.grinds.clone().unwrap();
+        assert_eq!(rows.len(), 3);
+        // The method family survives, and an espresso row stays without one
+        // (#833), through the coerce and back out.
+        assert_eq!(
+            rows.iter().map(|r| r.family.as_deref()).collect::<Vec<_>>(),
+            [None, None, Some("pourover")]
+        );
+        let back = serde_json::to_value(&b).unwrap();
+        assert_eq!(back["grinds"][2]["family"], "pourover");
+        assert!(back["grinds"][0].get("family").is_none());
+        assert_eq!(coerce_bean(&back, 0).unwrap().grinds, b.grinds);
         assert_eq!((rows[0].grind.as_str(), rows[0].starred), ("14", true));
         assert_eq!(
             (

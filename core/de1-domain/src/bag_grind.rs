@@ -3006,6 +3006,24 @@ mod tests {
             out.iter().map(|r| r.starred).collect::<Vec<_>>(),
             [true, false]
         );
+        // With the V60's row first, an edit and a star still land on the
+        // espresso row, not the first row for the grinder.
+        let base = vec![v60.clone(), fam("grinder:nz", None, "14")];
+        let edited = vec![v60.clone(), fam("grinder:nz", None, "15")];
+        let out = merge_bag_grinds(Some(&base), Some(&edited), Some(&base)).unwrap();
+        assert_eq!(out, [v60.clone(), fam("grinder:nz", None, "15")]);
+        let starred = vec![
+            v60.clone(),
+            BagGrind {
+                starred: true,
+                ..fam("grinder:nz", None, "14")
+            },
+        ];
+        let out = merge_bag_grinds(Some(&base), Some(&starred), Some(&base)).unwrap();
+        assert_eq!(
+            out.iter().map(|r| r.starred).collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[test]
