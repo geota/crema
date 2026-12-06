@@ -1306,3 +1306,68 @@ jobs:
           { echo "### pnpm audit --audit-level=high, all deps (exit $code)"; echo '```'; cat "$RUNNER_TEMP/audit-all.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
         continue-on-error: true
+
+  # ─────────────────────────────────────────────────────────────────────
+  # The PR gate: one check that every other job passed, for main's ruleset
+  # to require (it used to require only rust, web and deny, so a PR could
+  # merge with android red). `always()`, so it runs and reports when a job
+  # it needs failed or was cancelled, rather than being skipped (a skipped
+  # required check counts as passing). A job a path filter skipped passes.
+  # Every job of this workflow is in `needs` (the first step checks), so a
+  # new job can't be left out; the schedule- and push-only ones are skipped
+  # on a PR. Keep the name: the ruleset requires it by name.
+  # ─────────────────────────────────────────────────────────────────────
+  ci-ok:
+    name: CI ok
+    runs-on: ubuntu-26.04
+    needs:
+      - changes
+      - rust
+      - deny
+      - release-symbols-check
+      - model
+      - model-small
+      - fuzz
+      - history-bench
+      - web-build
+      - web-unit
+      - web
+      - history-wasm
+      - history-wasm-build
+      - history-browser
+      - android
+      - audit
+    if: always() && github.event_name == 'pull_request'
+    steps:
+      - name: Checkout (this workflow only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/ci.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Every job is in needs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          # The workflow's job ids: two-space keys under `jobs:`.
+          jobs=$(awk '/^jobs:/ { on = 1; next } on && /^[^ #]/ { on = 0 } on && /^  [a-z0-9_-]+:$/ { sub(/:$/, ""); print $1 }' .github/workflows/ci.yml | grep -vx ci-ok | sort)
+          needed=$(jq -r 'keys[]' <<< "$NEEDS" | sort)
+          if [ "$jobs" != "$needed" ]; then
+            echo "::error::CI ok's needs don't match the workflow's jobs:"
+            diff <(echo "$jobs") <(echo "$needed") || true
+            exit 1
+          fi
+
+      - name: No job failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<< "$NEEDS" | sort
+          bad=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key' <<< "$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "::error::failed or cancelled: $(paste -sd ' ' <<< "$bad")"
+            exit 1
+          fi
