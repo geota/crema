@@ -95,8 +95,9 @@ class HistoryFallbackVmTest {
 
         // Space is back: Settings ▸ Try again, mid-session.
         HistoryStore.freeSpaceForTest = null
-        vm.retryHistory()
-        VmHarness.idleUntil("the move") { vm.ui.value.historyHealth == HistoryHealth.OK }
+        // The whole retry: the health turns OK before the rows merge and are written.
+        VmHarness.awaitJob("the move", vm.retryHistory())
+        assertEquals(HistoryHealth.OK, vm.ui.value.historyHealth, "after Try again")
         val expected = rows + legacyShot
         assertHolds(vm, expected, "after Try again")
         assertHolds(relaunch(), expected, "after a relaunch")
@@ -126,8 +127,9 @@ class HistoryFallbackVmTest {
         VmHarness.library(vm).insertPulledShots(listOf(whileLost))
         VmHarness.idleUntil("the journal") { File(app.filesDir, HistoryStore.PENDING_NAME).exists() }
 
-        vm.resolveLostHistory(choice)
-        VmHarness.idleUntil("$choice") { vm.ui.value.historyHealth == HistoryHealth.OK }
+        // The whole rebuild: the health turns OK before the journal merges.
+        VmHarness.awaitJob("$choice", vm.resolveLostHistory(choice))
+        assertEquals(HistoryHealth.OK, vm.ui.value.historyHealth, "$choice")
         val want = expected(rows, since) + whileLost
         assertHolds(vm, want, "$choice")
         assertTrue(!File(app.filesDir, HistoryStore.PENDING_NAME).exists(), "$choice: the journal merged")

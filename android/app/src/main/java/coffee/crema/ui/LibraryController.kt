@@ -657,6 +657,7 @@ class LibraryController(
             }
         } finally {
             loaded.complete(Unit)
+            _rowsReadyFlow.value = rowsReady
         }
         return dropped
     }
@@ -689,6 +690,7 @@ class LibraryController(
      *  that reads a series waits for this load too. */
     suspend fun reloadHistory() {
         landed = CompletableDeferred()
+        _rowsReadyFlow.value = false
         val session = historyStore.rows()
         val load = historyStore.loadAll()
         val dropped = land(load, landed, merge = true, session = session)
@@ -710,6 +712,7 @@ class LibraryController(
             return
         }
         landed = CompletableDeferred()
+        _rowsReadyFlow.value = false
         land(load, landed, merge = true, session = session)
     }
 
@@ -726,6 +729,7 @@ class LibraryController(
             LostChoice.START_EMPTY -> historyStore.startEmpty()
         }
         landed = CompletableDeferred()
+        _rowsReadyFlow.value = false
         land(load, landed, merge = true, session = session)
         if (load.health == HistoryHealth.OK) notify("Shot history is back: ${historyStore.rows().size} shots")
     }
@@ -763,6 +767,15 @@ class LibraryController(
 
     /** Whether the rows have landed ([awaitRows]). */
     val rowsReady: Boolean get() = rowsLoaded.isCompleted && landed.isCompleted
+
+    private val _rowsReadyFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /**
+     * [rowsReady] as a flow, for what derives from it (Sharing's counts read it
+     * through the destinations' `shotsSettled`): set as each load lands, after
+     * [rowsLoaded] and [landed] complete, and cleared when a reload starts.
+     */
+    val rowsReadyFlow: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _rowsReadyFlow
 
     // ── The history's rows: the store's, never the UI state's (#310 A3a, A3b) ──
 

@@ -5,7 +5,12 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import { getBeanStore } from '#lib/bean/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
-import { NO_GRINDER, type ConnectedGrinderView } from '#lib/state/ui-state.svelte.js';
+import {
+	NO_DOSE_SCALE,
+	NO_GRINDER,
+	type ConnectedGrinderView,
+	type DoseScaleView
+} from '#lib/state/ui-state.svelte.js';
 import type { CremaApp } from '#lib/state/index.js';
 import RailDeviceButton from './RailDeviceButton.svelte';
 import RailDevices from './RailDevices.svelte';
@@ -180,11 +185,17 @@ describe('RailDevices', () => {
 		document.body.innerHTML = '';
 	});
 
-	function render(grinder: ConnectedGrinderView = NO_GRINDER) {
+	function render(
+		grinder: ConnectedGrinderView = NO_GRINDER,
+		doseScale: DoseScaleView = NO_DOSE_SCALE,
+		scaleState: BleConnectionState = 'idle'
+	) {
 		const app = {
 			state: {
-				current: { de1State: 'idle', scaleState: 'idle', de1Diagnostics: {}, grinder }
+				current: { de1State: 'idle', scaleState, de1Diagnostics: {}, grinder, doseScale }
 			},
+			connectDoseScale: vi.fn(),
+			disconnectDoseScale: vi.fn(),
 			connectGrinder: vi.fn(),
 			reconnectGrinder: vi.fn(),
 			disconnectGrinder: vi.fn(),
@@ -231,6 +242,34 @@ describe('RailDevices', () => {
 		expect(button.querySelector('.cside-status-dot')!.classList.contains('is-busy')).toBe(true);
 		button.click();
 		expect(app.retryReconnect).toHaveBeenCalledWith('grinder');
+	});
+
+	it('no dose scale: one scale dot, as before', () => {
+		expect(render().labels).toEqual(['DE1', 'Scale']);
+	});
+
+	it('two dots with a dose scale, each with its own state (#666)', () => {
+		const { app, target, labels } = render(
+			NO_GRINDER,
+			{ ...NO_DOSE_SCALE, remembered: true, state: 'reconnecting' },
+			'ready'
+		);
+		expect(labels).toEqual(['DE1', 'Cup', 'Dose']);
+		const cup = target.querySelector('[aria-label="Cup scale connected — click for options"]')!;
+		expect(cup.getAttribute('data-status')).toBe('connected');
+		expect(cup.querySelector('.cside-status-dot.off, .cside-status-dot.is-busy')).toBeNull();
+		const dose = target.querySelector<HTMLButtonElement>(
+			'[aria-label="Dose scale reconnecting — click to retry now"]'
+		)!;
+		expect(dose.querySelector('.cside-status-dot')!.classList.contains('is-busy')).toBe(true);
+		dose.click();
+		expect(app.retryReconnect).toHaveBeenCalledWith('dose-scale');
+	});
+
+	it("a remembered dose scale that's down: its dot is off and a tap connects the dose scale", () => {
+		const { app, target } = render(NO_GRINDER, { ...NO_DOSE_SCALE, remembered: true });
+		target.querySelector<HTMLButtonElement>('[aria-label="Click to connect dose scale"]')!.click();
+		expect(app.connectDoseScale).toHaveBeenCalledOnce();
 	});
 
 	it('a scale-button press pulses the scale dot only (#672)', () => {

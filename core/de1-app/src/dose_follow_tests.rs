@@ -1376,7 +1376,8 @@ fn a_weigh_after_a_relaunch_beats_the_held_one() {
     assert_eq!(next.effective_target_weight(), Some(40.0));
 }
 
-/// #788 (I28 at seed 61, review-750): two weighs before the shell told the
+/// #788 (the model's check that a shot's dose source is the one its start
+/// locked, at seed 61, review-750): two weighs before the shell told the
 /// wall clock, then a relaunch. The first capture's unknown time (0) used to
 /// set the wall offset to minus the core time, so the second got a made-up
 /// wall time, and the relaunched core, once told the real clock, read it as

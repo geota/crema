@@ -145,7 +145,13 @@ fun ScaleScreen(
             }
             // Weighing only (brew-modes §3): the guided brew moved to Brew,
             // where picking a recipe opens it (Manual).
-            ScaleHeader(connected, caps)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { ScaleHeader(connected, caps) }
+                // Both scales remembered: swap which weighs the dose (#665).
+                if (ui.showsSwapRoles()) {
+                    CremaButton(onClick = vm::swapScaleRoles, variant = CremaButtonVariant.Outlined, icon = "arrows-left-right", label = "Swap roles")
+                }
+            }
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(sp.s5)) {
                 // Left column — readout, dose helper, recent activity
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(sp.s4)) {
@@ -161,6 +167,24 @@ fun ScaleScreen(
                             onStartTimer = vm::startScaleTimer,
                         )
                         DoseHelper(connected, weight, target, ui.weightUnit)
+                        // The dose scale beside the grinder (#665).
+                        coffee.crema.ui.components.DoseScaleCard(
+                            ui = ui,
+                            liveDoseG = live.doseScaleWeightG,
+                            onAdd = vm::connectDoseScale,
+                            onTare = vm::tareDoseScale,
+                            onFill = vm::setDoseScaleFillBrew,
+                            onDisconnect = vm::disconnectDoseScale,
+                        )
+                        if (ui.doseScale.askRole) {
+                            coffee.crema.ui.components.DoseRoleSheet(
+                                ui = ui,
+                                liveCupG = live.scaleWeightG,
+                                liveDoseG = live.doseScaleWeightG,
+                                onConfirm = vm::confirmDoseRole,
+                                onNotNow = vm::disconnectDoseScale,
+                            )
+                        }
                     }
                     RecentActivity(connected, Modifier.weight(1f))
                 }

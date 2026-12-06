@@ -156,6 +156,7 @@ import {
 	LaunchReconnect,
 	forgetDevice,
 	hasRememberedDevice,
+	readLastDevices,
 	rememberDevice,
 	supportsLaunchReconnect,
 	type DeviceKind
@@ -170,7 +171,11 @@ import { getGrinderFollow } from '#lib/grinder/follow.svelte.js';
 import { formatGrind, isLiveGrinder } from '#lib/bean/grinder.js';
 import { selectGrinder } from '#lib/bean/activate.js';
 import { getGrinderLinkStore, resolveGrinderLink } from '#lib/grinder/connected-link.svelte.js';
-import { NO_GRINDER, type ConnectedGrinderView } from './ui-state.svelte';
+import {
+	NO_GRINDER,
+	type ConnectedGrinderView,
+	type DoseScaleView
+} from './ui-state.svelte';
 
 /** `navigator.bluetooth` as it is now (the iOS bridge may install it late). */
 function currentBluetooth(): Bluetooth | undefined {
@@ -223,6 +228,13 @@ export class ProfileSyncFailedError extends Error {
 		super(message);
 		this.name = 'ProfileSyncFailedError';
 	}
+}
+
+/** Whether a link state means the device is wanted: up, or on its way (back) up. */
+function linkWanted(state: string): boolean {
+	return (
+		state === 'connecting' || state === 'subscribing' || state === 'ready' || state === 'reconnecting'
+	);
 }
 
 /**
@@ -338,6 +350,8 @@ export class CremaApp {
 	private readonly ticker: CoreTicker;
 	private readonly de1: De1Manager;
 	private readonly scale: ScaleManager;
+	/** The dose scale beside the grinder (#666): fills Brew's dose, never the shot. */
+	private readonly doseScale: ScaleManager;
 	/** The connected grinder (Devices → Grinder). */
 	private readonly grinder: GrinderManager;
 	/** Reconnect the last DE1 / scale on launch; a user action cancels its wait. */
@@ -382,6 +396,41 @@ export class CremaApp {
 		},
 		log: (line) => this.state.log(line)
 	});
+	/** The dose scale a firmware flash dropped, to bring back when it ends. */
+	#doseScaleBeforeFlash: BluetoothDevice | null = null;
+	/** The dose scale stands down during a DE1 firmware flash too (as Android's). */
+	readonly #doseScaleFlashPause = new ScaleFlashPause(
+		{
+			scaleWanted: () =>
+				linkWanted(this.state.current.doseScale.state) || this.#launch.isPending('dose-scale'),
+			standDown: () => {
+				this.#launch.cancel('dose-scale');
+				this.doseScale.heldForFirmwareFlash = true;
+				const live = this.doseScale.bluetoothDevice();
+				if (live === null) return;
+				this.#doseScaleBeforeFlash = live;
+				// Not a user disconnect: the dose scale stays remembered.
+				this.#clearDoseScaleHeartbeat();
+				void this.doseScale.disconnect().catch((e: unknown) => {
+					this.state.log(`Dose scale: disconnect for the firmware update failed: ${describeError(e)}`);
+				});
+			},
+			bringBack: () => {
+				const device = this.#doseScaleBeforeFlash;
+				this.#doseScaleBeforeFlash = null;
+				const reconnect =
+					device !== null
+						? this.doseScale.connectKnown(device)
+						: this.reconnectLastOnLaunch(currentBluetooth(), 'dose-scale');
+				void reconnect.catch((e: unknown) => {
+					this.state.log(`Dose scale: reconnect after the firmware update failed: ${describeError(e)}`);
+				});
+			},
+			log: (line) => this.state.log(line)
+		},
+		'Dose scale',
+		true
+	);
 	/** The grinder a firmware flash dropped, to bring back when it ends. */
 	#grinderBeforeFlash: BluetoothDevice | null = null;
 	/** The grinder stands down during a DE1 firmware flash too (spec §2.6.8). */
@@ -444,7 +493,12 @@ export class CremaApp {
 	 * reconnects at launch even after a Disconnect (decision X11, as
 	 * Android's in-memory `userInitiated`).
 	 */
-	readonly #userTookOver: Record<DeviceKind, boolean> = { de1: false, scale: false, grinder: false };
+	readonly #userTookOver: Record<DeviceKind, boolean> = {
+		de1: false,
+		scale: false,
+		'dose-scale': false,
+		grinder: false
+	};
 
 	/**
 	 * The fiber running an in-progress capture replay, or `null` when none is
@@ -489,6 +543,9 @@ export class CremaApp {
 	 * at that cadence; the core owns both the device gate and the cadence).
 	 */
 	private scaleHeartbeatId: ReturnType<typeof setInterval> | null = null;
+
+	/** The dose scale's keep-alive clock (its own cadence), or `null`. */
+	#doseScaleHeartbeatId: ReturnType<typeof setInterval> | null = null;
 
 	/** The DE1 connect sweep + USB-charger minute check (`connect-sweep.ts`). */
 	private readonly sweep: ConnectSweepRunner;
@@ -611,7 +668,10 @@ export class CremaApp {
 		this.ticker = new CoreTicker({
 			core,
 			apply: (out) => this.applyCoreOutput(out),
-			now: () => performance.now()
+			now: () => performance.now(),
+			// A dose capture's time is wall time (#664): the core learns the
+			// offset with each tick.
+			wallNow: () => Date.now()
 		});
 		this.idleSleep = new IdleSleepRunner({
 			core,
@@ -756,7 +816,46 @@ export class CremaApp {
 			onReconnected: () => {
 				void this.core.queryScaleSettings().then((output) => this.applyCoreOutput(output));
 			}
-		}, runtime);
+		}, runtime, {
+			role: 'cup',
+			// One scale, one role: never the dose scale's device.
+			otherRoleDeviceId: () =>
+				this.doseScale.identity()?.id ?? readLastDevices()['dose-scale']?.id ?? null,
+			onRefused: (message) => toast.error(message)
+		});
+		this.doseScale = new ScaleManager(core, {
+			onCoreOutput: (output) => this.applyCoreOutput(output),
+			// The event log only: the status line stays the DE1's and the cup
+			// scale's.
+			onStatus: (line) => this.state.log(line),
+			onState: (state) => {
+				const was = this.state.current.doseScale.state;
+				const gone = state === 'idle' || state === 'disconnected' || state === 'failed';
+				this.#patchDoseScale(
+					gone
+						? { state, deviceId: null, name: null, model: null, weight: null }
+						: { state, deviceId: this.doseScale.identity()?.id ?? null }
+				);
+				this.ticker.onDoseScaleState(state);
+				// A link that's gone ends its keep-alive; a recovering one keeps
+				// the clock, which skips writes until it is ready again.
+				if (gone) this.#clearDoseScaleHeartbeat();
+				if (state === 'ready' && was !== 'ready') this.#rememberConnected('dose-scale');
+			},
+			onScaleIdentified: (advertisedName, label) => {
+				this.#patchDoseScale({ name: advertisedName, model: label });
+				void this.#armDoseScaleHeartbeat();
+			},
+			// No settings query on the dose scale: nothing to re-read.
+			onReconnected: () => undefined
+		}, runtime, {
+			role: 'dose',
+			// One scale, one role: never the cup scale's device.
+			otherRoleDeviceId: () =>
+				this.scale.identity()?.id ?? readLastDevices().scale?.id ?? null,
+			onRefused: (message) => toast.error(message)
+		});
+		this.#patchDoseScale({ remembered: hasRememberedDevice('dose-scale') });
 		this.grinder = new GrinderManager(core, {
 			onCoreOutput: (output) => this.applyCoreOutput(output),
 			// Connect / reconnect diagnostics: the event log only. The status
@@ -808,6 +907,8 @@ export class CremaApp {
 					// The scale manager's hold lifts first, so the reconnect can run.
 					if (!active) this.scale.heldForFirmwareFlash = false;
 					this.#scaleFlashPause.onFlashActive(active);
+					if (!active) this.doseScale.heldForFirmwareFlash = false;
+					this.#doseScaleFlashPause.onFlashActive(active);
 					if (!active) this.grinder.heldForFirmwareFlash = false;
 					this.#grinderFlashPause.onFlashActive(active);
 				}
@@ -983,6 +1084,11 @@ export class CremaApp {
 				// No retry this session, until the user connects again.
 				this.#userTookOver.grinder = true;
 				this.grinder.unsupported(event.content.firmware, event.content.minimum);
+			}
+			if (event.type === 'DoseScaleLinkDead') {
+				// As the cup scale's: drop it at the transport so its reconnect
+				// loop recovers it.
+				this.doseScale.presumeDead(event.content.reason);
 			}
 			if (event.type === 'ScaleLinkDead') {
 				// The core presumed the scale link dead (silent past the grace,
@@ -1440,11 +1546,13 @@ export class CremaApp {
 				await this.scale.writeScale(data);
 				break;
 			}
-			case 'WriteDoseScale':
-				// The dose scale (#664) has no web manager until #666: nothing
-				// connects one, so the core never writes it.
-				this.state.log('Dose scale write with no dose scale manager (#666)');
+			case 'WriteDoseScale': {
+				const data = new Uint8Array(command.content.data);
+				const hex = [...data].map((b) => b.toString(16).padStart(2, '0')).join('');
+				this.state.log(`→ dose scale write ${hex}`);
+				await this.doseScale.writeScale(data);
 				break;
+			}
 			case 'WriteGrinder':
 				// The connect program writes the handshake itself; anything else
 				// the core sends goes to the grinder in order.
@@ -1688,8 +1796,12 @@ export class CremaApp {
 				? this.de1.identity()
 				: kind === 'scale'
 					? this.scale.identity()
-					: this.grinder.identity();
-		if (id !== null) rememberDevice(kind, id);
+					: kind === 'dose-scale'
+						? this.doseScale.identity()
+						: this.grinder.identity();
+		if (id === null) return;
+		rememberDevice(kind, id);
+		if (kind === 'dose-scale') this.#patchDoseScale({ remembered: true });
 	}
 
 	/**
@@ -1710,13 +1822,16 @@ export class CremaApp {
 				if (this.#userTookOver[kind]) return false;
 				// A firmware flash holds scale and grinder connects: they reconnect when it ends.
 				if (kind === 'scale' && this.#scaleFlashPause.holdConnect()) return false;
+				if (kind === 'dose-scale' && this.#doseScaleFlashPause.holdConnect()) return false;
 				if (kind === 'grinder' && this.#grinderFlashPause.holdConnect()) return false;
 				const s =
 					kind === 'de1'
 						? this.state.current.de1State
 						: kind === 'scale'
 							? this.state.current.scaleState
-							: this.state.current.grinder.state;
+							: kind === 'dose-scale'
+								? this.state.current.doseScale.state
+								: this.state.current.grinder.state;
 				return s === 'idle' || s === 'disconnected' || s === 'failed';
 			},
 			connect: async (kind, device) => {
@@ -1725,6 +1840,8 @@ export class CremaApp {
 					await this.de1.connectKnown(device);
 				} else if (kind === 'scale') {
 					await this.scale.connectKnown(device);
+				} else if (kind === 'dose-scale') {
+					await this.doseScale.connectKnown(device);
 				} else {
 					await this.grinder.connectKnown(device);
 				}
@@ -1745,9 +1862,11 @@ export class CremaApp {
 	kickReconnect(trigger: ReconnectTrigger): void {
 		const de1 = this.de1.kick(trigger);
 		const scale = this.scale.kick(trigger);
+		const doseScale = this.doseScale.kick(trigger);
 		const grinder = this.grinder.kick(trigger);
 		if (de1 === 'kicked') this.state.log(`DE1: reconnecting now (${trigger})`);
 		if (scale === 'kicked') this.state.log(`Scale: reconnecting now (${trigger})`);
+		if (doseScale === 'kicked') this.state.log(`Dose scale: reconnecting now (${trigger})`);
 		if (grinder === 'kicked') this.state.log(`Grinder: reconnecting now (${trigger})`);
 		// A launch reconnect that gave up (or whose advertisement watch the
 		// browser stopped while the page was hidden) gets another pass. It
@@ -1778,11 +1897,36 @@ export class CremaApp {
 		);
 	}
 
+	/** Forget the dose scale — see {@link forgetDe1}. */
+	async forgetDoseScale(): Promise<void> {
+		const live = this.doseScale.bluetoothDevice();
+		await this.disconnectDoseScale();
+		const revoked = await forgetDevice('dose-scale', live, currentBluetooth());
+		this.#patchDoseScale({ remembered: false });
+		this.state.log(
+			revoked ? 'Dose scale forgotten and its Bluetooth permission revoked' : 'Dose scale forgotten'
+		);
+	}
+
 	/** "Retry now" on a reconnecting device. */
 	retryReconnect(device: DeviceKind): void {
-		const manager = device === 'de1' ? this.de1 : device === 'scale' ? this.scale : this.grinder;
+		const manager =
+			device === 'de1'
+				? this.de1
+				: device === 'scale'
+					? this.scale
+					: device === 'dose-scale'
+						? this.doseScale
+						: this.grinder;
 		if (manager.kick('user-retry') === 'kicked') {
-			const label = device === 'de1' ? 'DE1' : device === 'scale' ? 'Scale' : 'Grinder';
+			const label =
+				device === 'de1'
+					? 'DE1'
+					: device === 'scale'
+						? 'Scale'
+						: device === 'dose-scale'
+							? 'Dose scale'
+							: 'Grinder';
 			this.state.log(`${label}: reconnecting now (user-retry)`);
 		}
 	}
@@ -1935,6 +2079,69 @@ export class CremaApp {
 		this.clearScaleHeartbeat();
 		await this.scale.disconnect();
 		this.#clearScaleReadout();
+	}
+
+	// ---- Dose scale actions (#666) -----------------------------------------
+
+	/**
+	 * Connect a dose scale — call from a button handler (its own chooser: a
+	 * first dose scale is a second chooser tap). The cup scale's device is
+	 * refused ("Already your cup scale").
+	 */
+	async connectDoseScale(): Promise<void> {
+		if (refuseConnect()) return;
+		if (this.#doseScaleFlashPause.holdConnect()) return;
+		this.#launch.cancel('dose-scale');
+		this.#userTookOver['dose-scale'] = true;
+		await this.doseScale.connect();
+	}
+
+	/**
+	 * Disconnect the dose scale. A user action for this kind only: it stays
+	 * remembered, nothing reconnects it this session, and the next launch
+	 * reconnects it (X11, as the cup scale).
+	 */
+	async disconnectDoseScale(): Promise<void> {
+		this.#launch.cancel('dose-scale');
+		this.#userTookOver['dose-scale'] = true;
+		this.#clearDoseScaleHeartbeat();
+		await this.doseScale.disconnect();
+	}
+
+	/** Tare the dose scale through the core (`tare_dose_scale`). */
+	async tareDoseScale(): Promise<void> {
+		this.applyCoreOutput(await this.core.tareDoseScale());
+	}
+
+	#patchDoseScale(patch: Partial<DoseScaleView>): void {
+		this.state.patch({ doseScale: { ...this.state.current.doseScale, ...patch } });
+	}
+
+	/**
+	 * Start the dose scale's keep-alive at the cadence its capabilities give
+	 * (none for most scales), as the cup scale's. Writes go out only while it
+	 * is ready.
+	 */
+	async #armDoseScaleHeartbeat(): Promise<void> {
+		this.#clearDoseScaleHeartbeat();
+		const caps = await this.core.doseScaleCapabilities().catch(() => undefined);
+		const intervalMs = caps?.heartbeat_interval_ms ?? null;
+		if (intervalMs == null || intervalMs <= 0) return;
+		this.#clearDoseScaleHeartbeat();
+		this.#doseScaleHeartbeatId = setInterval(() => {
+			if (this.state.current.doseScale.state !== 'ready') return;
+			void this.core
+				.doseScaleHeartbeat()
+				.then((output) => this.applyCoreOutput(output))
+				.catch(() => undefined);
+		}, intervalMs);
+	}
+
+	#clearDoseScaleHeartbeat(): void {
+		if (this.#doseScaleHeartbeatId !== null) {
+			clearInterval(this.#doseScaleHeartbeatId);
+			this.#doseScaleHeartbeatId = null;
+		}
 	}
 
 	/** Clear every scale-derived field (a disconnect). */

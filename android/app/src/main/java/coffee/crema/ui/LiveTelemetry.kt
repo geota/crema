@@ -52,6 +52,8 @@ data class LiveTelemetry(
     val buttonStopAtMs: Long? = null,
     /** Latest scale weight in grams, or null before the first reading. */
     val scaleWeightG: Float? = null,
+    /** The dose scale's live weight, grams (#665); null with no dose scale. */
+    val doseScaleWeightG: Float? = null,
     /**
      * The running shot's cup weight estimated from the DE1's flow, grams
      * (`Event.Telemetry.estimated_weight`): only while no scale speaks for the

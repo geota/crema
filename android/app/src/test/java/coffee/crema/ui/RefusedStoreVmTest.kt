@@ -95,8 +95,9 @@ class RefusedStoreVmTest {
         val vm = vm()
         library.setReadable(true)
 
-        vm.retryStore(vm.ui.value.refusedStores.single())
-        VmHarness.idleUntil("the reload") { vm.ui.value.activeBeanId == "bean-1" }
+        // The whole reload: the active bean lands before the store is marked read.
+        VmHarness.awaitJob("the reload", vm.retryStore(vm.ui.value.refusedStores.single()))
+        assertEquals("bean-1", vm.ui.value.activeBeanId)
         assertEquals(emptyList(), vm.refused())
         assertEquals(StoreHealth.OK, Stores.health(library))
     }
@@ -315,8 +316,8 @@ class RefusedStoreVmTest {
         val made = vm.logBrew()
         shots.setReadable(true)
 
-        vm.retryStore(vm.ui.value.refusedStores.single())
-        VmHarness.idleUntil("the reload") { VmHarness.rows(vm).size == 2 }
+        VmHarness.awaitJob("the reload", vm.retryStore(vm.ui.value.refusedStores.single()))
+        assertEquals(2, VmHarness.rows(vm).size)
         // A save renames the file to .bak and the .tmp over it: absent for a moment.
         VmHarness.idleUntil("the save") { made.id in runCatching { shots.readText() }.getOrDefault("") }
         assertEquals(setOf("shot-1", made.id), VmHarness.rows(vm).map { it.id }.toSet())

@@ -53,6 +53,32 @@ describe('CoreTicker', () => {
 		expect(t.running).toBe(false);
 	});
 
+	it('a dose scale alone keeps it ticking, and each tick tells the core the wall clock (#666)', async () => {
+		const ticks: number[] = [];
+		const walls: [number, number][] = [];
+		const t = new CoreTicker({
+			core: {
+				onTick: async (now) => {
+					ticks.push(now);
+					return { events: [], commands: [] };
+				},
+				setWallClock: (now, wall) => walls.push([now, wall])
+			},
+			apply: () => undefined,
+			now: () => 5_000,
+			wallNow: () => 1_800_000_000_000
+		});
+		t.onDoseScaleState('ready');
+		await vi.advanceTimersByTimeAsync(2 * CORE_TICK_MS);
+		expect(ticks).toHaveLength(2);
+		expect(walls).toEqual([
+			[5_000, 1_800_000_000_000],
+			[5_000, 1_800_000_000_000]
+		]);
+		t.onDoseScaleState('disconnected');
+		expect(t.running).toBe(false);
+	});
+
 	it('repeated ready reports keep one clock', async () => {
 		const { t, ticks } = ticker();
 		t.onDe1State('ready');

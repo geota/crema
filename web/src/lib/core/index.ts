@@ -27,6 +27,7 @@ import type {
 	GrinderUuids,
 	ScaleCapabilities,
 	ScaleUuids,
+	DoseFollowView,
 	TimedSample
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
@@ -312,7 +313,10 @@ export type NotificationSource =
 	| 'De1FrameAck'
 	| 'De1HeaderAck'
 	| 'ScaleButton'
-	| 'GrinderNotify';
+	| 'GrinderNotify'
+	| 'DoseScaleWeight'
+	| 'DoseScaleCommand'
+	| 'DoseScaleButton';
 
 /**
  * The async core facade. One instance owns one `CremaBridge`; obtain it from
@@ -521,6 +525,35 @@ export interface CremaCore {
 	 * characteristics to subscribe to.
 	 */
 	scaleUuids(): Promise<ScaleUuids | undefined>;
+	/**
+	 * Identify and connect the dose scale (#664): the second scale beside the
+	 * grinder, whose steady weight fills Brew's dose. Resolves to its label,
+	 * or `undefined` for an unknown scale. It never touches the shot.
+	 */
+	connectDoseScale(advertisedName: string, serviceUuids: readonly string[]): Promise<string | undefined>;
+	/** The dose scale's link dropped: its follow goes Stale, the capture stays. */
+	disconnectDoseScale(): Promise<CoreOutput>;
+	/** The dose scale's GATT UUIDs, or `undefined` with no dose scale. */
+	doseScaleUuids(): Promise<ScaleUuids | undefined>;
+	/** What the dose scale can do, or `undefined` with no dose scale. */
+	doseScaleCapabilities(): Promise<ScaleCapabilities | undefined>;
+	/** Tare the dose scale: a `CoreOutput` whose command writes it. */
+	tareDoseScale(): Promise<CoreOutput>;
+	/** One keep-alive to the dose scale (rejects when it needs none). */
+	doseScaleHeartbeat(): Promise<CoreOutput>;
+	/** How a dose-scale write went; may carry `DoseScaleLinkDead`. */
+	onDoseScaleWriteResult(ok: boolean): Promise<CoreOutput>;
+	/** "Fill Brew's dose" on or off (device-local, re-applied at launch). */
+	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
+	/** The dose follow now. Synchronous. */
+	doseFollow(): DoseFollowView;
+	/**
+	 * Swap the cup and dose roles: `false` while a shot runs; otherwise both
+	 * core slots disconnect for the shell to reconnect into their new roles.
+	 */
+	swapScaleRoles(): boolean;
+	/** The shell's wall clock (Unix ms) at core time `nowMs`, for capture times. */
+	setWallClock(nowMs: number, wallMs: number): void;
 	/**
 	 * Identify and connect a grinder from its BLE `advertisedName` and the
 	 * discovered GATT `serviceUuids`. Resolves to its model id (the grinder
@@ -1268,6 +1301,12 @@ async function createCore(): Promise<CremaCore> {
 				return wasm.NotificationSource.ScaleButton;
 			case 'GrinderNotify':
 				return wasm.NotificationSource.GrinderNotify;
+			case 'DoseScaleWeight':
+				return wasm.NotificationSource.DoseScaleWeight;
+			case 'DoseScaleCommand':
+				return wasm.NotificationSource.DoseScaleCommand;
+			case 'DoseScaleButton':
+				return wasm.NotificationSource.DoseScaleButton;
 		}
 	};
 
@@ -1438,6 +1477,41 @@ async function createCore(): Promise<CremaCore> {
 		async scaleUuids() {
 			const raw = bridge.scale_uuids();
 			return raw === undefined ? undefined : (JSON.parse(raw) as ScaleUuids);
+		},
+		async connectDoseScale(advertisedName, serviceUuids) {
+			return bridge.connect_dose_scale(advertisedName, [...serviceUuids]);
+		},
+		async disconnectDoseScale() {
+			return parseOutput(bridge.disconnect_dose_scale());
+		},
+		async doseScaleUuids() {
+			const raw = bridge.dose_scale_uuids();
+			return raw === undefined ? undefined : (JSON.parse(raw) as ScaleUuids);
+		},
+		async doseScaleCapabilities() {
+			const raw = bridge.dose_scale_capabilities();
+			return raw === undefined ? undefined : (JSON.parse(raw) as ScaleCapabilities);
+		},
+		async tareDoseScale() {
+			return parseOutput(bridge.tare_dose_scale());
+		},
+		async doseScaleHeartbeat() {
+			return parseOutput(bridge.dose_scale_heartbeat());
+		},
+		async onDoseScaleWriteResult(ok) {
+			return parseOutput(bridge.on_dose_scale_write_result(ok));
+		},
+		async setDoseFillEnabled(enabled) {
+			return parseOutput(bridge.set_dose_fill_enabled(enabled));
+		},
+		doseFollow() {
+			return JSON.parse(bridge.dose_follow()) as DoseFollowView;
+		},
+		swapScaleRoles() {
+			return bridge.swap_scale_roles();
+		},
+		setWallClock(nowMs, wallMs) {
+			bridge.set_wall_clock(BigInt(Math.max(0, Math.round(nowMs))), BigInt(Math.max(0, Math.round(wallMs))));
 		},
 		async connectGrinder(advertisedName, serviceUuids) {
 			return bridge.connect_grinder(advertisedName, [...serviceUuids]);

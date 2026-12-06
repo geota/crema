@@ -443,6 +443,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         notify = { notifyUser(it) },
         syncRows = { library.syncRows() },
         syncRowsVersion = { library.syncRowsVersion },
+        rowsSettled = { library.rowsReadyFlow },
     )
 
     /** Visualizer's auto-upload toggle; turning it on offers the backlog once. */
@@ -1010,13 +1011,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The dose scale's keep-alive cadence, ms, from its capabilities. */
     @Volatile private var doseScaleHeartbeatMs: Long? = null
 
-    /** Read the dose scale's capabilities (its keep-alive cadence). */
+    /** Read the dose scale's capabilities: its keep-alive cadence, and
+     *  whether its buttons reach Crema (the Dose card's Buttons row). */
     private fun refreshDoseScaleCapabilities() {
-        doseScaleHeartbeatMs = runCatching {
-            bridge.doseScaleCapabilities()?.let { raw ->
-                json.parseToJsonElement(raw).jsonObject["heartbeat_interval_ms"]?.jsonPrimitive?.longOrNull
-            }
+        val caps = runCatching {
+            bridge.doseScaleCapabilities()?.let { json.decodeFromString(coffee.crema.core.ScaleCapabilities.serializer(), it) }
         }.getOrNull()
+        doseScaleHeartbeatMs = caps?.heartbeat_interval_ms?.toLong()
+        _ui.update { it.copy(doseScale = it.doseScale.copy(buttons = caps?.buttons?.kind)) }
     }
 
     private val doseConnection: DoseScaleConnection = DoseScaleConnection(
@@ -1030,6 +1032,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         sendHeartbeat = { lane.deliver(bridge.doseScaleHeartbeat()) },
         appendLog = { appendLog(it) },
         persistPrefs = { persistPrefs() },
+        onReady = { newDevice ->
+            // A new scale beside a cup scale: ask which one weighs the dose.
+            if (newDevice && connection.state.value.rememberedScaleAddress != null) {
+                _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = true)) }
+            }
+        },
     )
 
     /** The scale session's UI, settings and verbs ([ScaleController]). */
@@ -4223,7 +4231,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun connectDoseScale() = doseConnection.connect()
 
     /** Disconnect the dose scale and forget it (Devices' "Disconnect dose scale"). */
-    fun disconnectDoseScale() = doseConnection.disconnect(forget = true)
+    fun disconnectDoseScale() {
+        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false, buttons = null)) }
+        doseConnection.disconnect(forget = true)
+    }
+
+    /**
+     * The role sheet's answer (#665): [doseIsNew] when the new scale weighs
+     * the dose (as connected), else the old cup scale does and the roles
+     * swap. "Not now" is [disconnectDoseScale].
+     */
+    fun confirmDoseRole(doseIsNew: Boolean) {
+        _ui.update { it.copy(doseScale = it.doseScale.copy(askRole = false)) }
+        if (!doseIsNew) swapScaleRoles()
+    }
 
     /** "Fill Brew's dose" on the Dose card: off, the dose scale only shows a weight. */
     fun setDoseScaleFillBrew(on: Boolean) {
@@ -4246,15 +4267,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val cup = connection.state.value.let { it.rememberedScaleAddress to it.rememberedScaleName }
         val dose = doseConnection.state.value.let { it.rememberedAddress to it.rememberedName }
-        // Both links drop first, so neither device is held by its old role
-        // when the other role connects it; then both connect.
+        // Both links drop first, and both transports let their device go
+        // (review-751: else the other role's connect races the teardown and
+        // retries once); then the remembered devices trade places and both
+        // connect.
         connection.disconnectScale()
         doseConnection.disconnect(forget = false)
         connection.takeOverScale(dose.first, dose.second)
         doseConnection.takeOver(cup.first, cup.second)
-        connection.connectRememberedScale()
-        doseConnection.connectRemembered()
+        swapJob?.cancel()
+        swapJob = viewModelScope.launch {
+            scale.awaitRelease()
+            doseScale.awaitRelease()
+            connection.connectRememberedScale()
+            doseConnection.connectRemembered()
+        }
     }
+
+    /** A swap's reconnect, waiting for both links' release. */
+    private var swapJob: kotlinx.coroutines.Job? = null
 
     /** Beep the connected scale (locate / test tone). */
     fun beepScale() = scaleController.beepScale()
