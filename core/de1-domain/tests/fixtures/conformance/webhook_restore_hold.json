@@ -1,0 +1,196 @@
+{
+  "fn": "webhook_restore_hold",
+  "cases": [
+    {
+      "name": "on in the backup, off on this device: held, with the parsed host",
+      "input": {
+        "current": {
+          "webhookEnabled": false,
+          "webhookUrl": ""
+        },
+        "incoming": {
+          "webhookEnabled": true,
+          "webhookUrl": "https://Hooks.Example.com:8443/in?k=1"
+        }
+      },
+      "expected": {
+        "enabled": true,
+        "url": "https://hooks.example.com:8443/in?k=1",
+        "events": {
+          "shotCompleted": true,
+          "machineError": true,
+          "profileUploaded": false,
+          "scaleConnected": false,
+          "de1Connected": false
+        },
+        "host": "hooks.example.com:8443"
+      }
+    },
+    {
+      "name": "on in the backup with this device's URL, off here: still held",
+      "input": {
+        "current": {
+          "webhookEnabled": false,
+          "webhookUrl": "https://e.com/h"
+        },
+        "incoming": {
+          "webhookEnabled": true,
+          "webhookUrl": "https://e.com/h"
+        }
+      },
+      "expected": {
+        "enabled": true,
+        "url": "https://e.com/h",
+        "events": {
+          "shotCompleted": true,
+          "machineError": true,
+          "profileUploaded": false,
+          "scaleConnected": false,
+          "de1Connected": false
+        },
+        "host": "e.com"
+      }
+    },
+    {
+      "name": "a URL with no switch in the backup keeps this device's switch (off): held, left off",
+      "input": {
+        "current": {},
+        "incoming": {
+          "webhookUrl": "https://e.com/h"
+        }
+      },
+      "expected": {
+        "enabled": false,
+        "url": "https://e.com/h",
+        "events": {
+          "shotCompleted": true,
+          "machineError": true,
+          "profileUploaded": false,
+          "scaleConnected": false,
+          "de1Connected": false
+        },
+        "host": "e.com"
+      }
+    },
+    {
+      "name": "a URL the rule refuses offers nothing, not even the switch",
+      "input": {
+        "current": {},
+        "incoming": {
+          "webhookEnabled": true,
+          "webhookUrl": "http://evil.example/x"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "a lookalike host offers nothing",
+      "input": {
+        "current": {},
+        "incoming": {
+          "webhookEnabled": true,
+          "webhookUrl": "https://еxample.com/h"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "a backup without the fields (older, or explicit nulls) holds nothing",
+      "input": {
+        "current": {
+          "webhookEnabled": true,
+          "webhookUrl": "https://e.com/h"
+        },
+        "incoming": {
+          "autoTare": false,
+          "webhookUrl": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "the same values hold nothing",
+      "input": {
+        "current": {
+          "webhookEnabled": true,
+          "webhookUrl": "https://e.com/h"
+        },
+        "incoming": {
+          "webhookEnabled": true,
+          "webhookUrl": "https://e.com/h"
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "both off with a blank URL hold nothing",
+      "input": {
+        "current": {},
+        "incoming": {
+          "webhookEnabled": false,
+          "webhookUrl": " ",
+          "webhookEvents": {
+            "scaleConnected": true
+          }
+        }
+      },
+      "expected": null
+    },
+    {
+      "name": "events only: merged over this device's, URL and switch kept",
+      "input": {
+        "current": {
+          "webhookEnabled": true,
+          "webhookUrl": "https://mine.example/h",
+          "webhookEvents": {
+            "shotCompleted": false,
+            "de1Connected": true
+          }
+        },
+        "incoming": {
+          "webhookEvents": {
+            "scaleConnected": true,
+            "machineError": "yes",
+            "bogus": true
+          }
+        }
+      },
+      "expected": {
+        "enabled": true,
+        "url": "https://mine.example/h",
+        "events": {
+          "shotCompleted": false,
+          "machineError": true,
+          "profileUploaded": false,
+          "scaleConnected": true,
+          "de1Connected": true
+        },
+        "host": "mine.example"
+      }
+    },
+    {
+      "name": "switching off and clearing is asked too, with no host",
+      "input": {
+        "current": {
+          "webhookEnabled": true,
+          "webhookUrl": "https://e.com/h"
+        },
+        "incoming": {
+          "webhookEnabled": false,
+          "webhookUrl": ""
+        }
+      },
+      "expected": {
+        "enabled": false,
+        "url": "",
+        "events": {
+          "shotCompleted": true,
+          "machineError": true,
+          "profileUploaded": false,
+          "scaleConnected": false,
+          "de1Connected": false
+        }
+      }
+    }
+  ]
+}

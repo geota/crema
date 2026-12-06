@@ -2172,6 +2172,17 @@ enum class HotWaterMode(val string: String) {
 	Ratio("ratio"),
 }
 
+/// Which events send a webhook. Web's defaults: a completed shot and a
+/// machine error on, the rest off.
+@Serializable
+data class WebhookEvents (
+	val shotCompleted: Boolean,
+	val machineError: Boolean,
+	val profileUploaded: Boolean,
+	val scaleConnected: Boolean,
+	val de1Connected: Boolean
+)
+
 /// The portable, cross-shell app-preferences subset. `#[serde(default)]` on the
 /// whole struct (via [`Default`]) so a partial blob — an older backup, or one
 /// shell omitting a field it shares — fills gaps from the canonical defaults
@@ -2359,7 +2370,18 @@ data class CommonSettings (
 	/// "Smooth pressure curve" on the live chart (X8, #630): a trailing mean
 	/// ([`crate::chart_transform::smooth_pressure`]). `None` = never set,
 	/// read as on. Was a web platform key; web migrates its stored value.
-	val smoothPressure: Boolean? = null
+	val smoothPressure: Boolean? = null,
+	/// "Send webhooks" (#661, X19). `None` = never set, read as off. Only the
+	/// device holding the DE1 sends. A restore never applies the webhook
+	/// fields without the user's OK ([`crate::webhook::webhook_restore_hold`]). Was a
+	/// web platform key; web migrates its stored value.
+	val webhookEnabled: Boolean? = null,
+	/// The webhook URL as typed; the send checks it again
+	/// ([`crate::webhook::webhook_target`]). `None` = never set, read as `""`.
+	val webhookUrl: String? = null,
+	/// Which events send a webhook. `None` = never set, read as
+	/// [`crate::webhook::WebhookEvents::default`].
+	val webhookEvents: WebhookEvents? = null
 )
 
 /// What the user set: the mode plus every mode's value, so switching modes
@@ -6546,6 +6568,20 @@ data class GuardedVisualizerPrefs (
 	val held: List<String>
 )
 
+/// A backup's webhook settings that a restore holds for the user's OK.
+@Serializable
+data class HeldWebhook (
+	/// The send switch on OK.
+	val enabled: Boolean,
+	/// The URL stored on OK: the normalized form, or `""` to clear it.
+	val url: String,
+	/// The event switches on OK.
+	val events: WebhookEvents,
+	/// The host (with any port) the URL sends to, for the dialog. `None` when
+	/// the URL is blank.
+	val host: String? = null
+)
+
 /// Summary metrics over a (filter/range-scoped) set of shots — the
 /// History page's stat strip. `None` means "no data" (render as "—").
 /// One derivation for every shell (review #41: Android ignored the
@@ -9643,6 +9679,27 @@ data class WaterConstants (
 	val refillPointMinMm: Float,
 	/// [`REFILL_POINT_MAX_MM`].
 	val refillPointMaxMm: Float
+)
+
+/// [`webhook_target`]'s input: the user's webhook settings and the event.
+@Serializable
+data class WebhookTargetInput (
+	val enabled: Boolean,
+	val url: String,
+	val events: WebhookEvents? = null,
+	val eventType: String
+)
+
+/// What the URL rule says about a typed or stored URL.
+@Serializable
+data class WebhookUrlVerdict (
+	/// Crema will POST to it.
+	val allowed: Boolean,
+	/// The URL to store and send to (scheme and host lowercased), when allowed.
+	val normalized: String? = null,
+	/// Why not, in a sentence the Settings field shows. `None` when allowed
+	/// or blank.
+	val reason: String? = null
 )
 
 /// The bean / grinder journal fields Visualizer's native detail flattens

@@ -191,6 +191,14 @@ data class AppPrefs(
     /** "Smooth pressure curve" on the live chart (X8, #630). Null = never
      *  set, read as on. Shared ([CommonSettings.smoothPressure]). */
     val smoothPressure: Boolean? = null,
+    /** "Send webhooks" (#661, X19). Shared ([CommonSettings.webhookEnabled]);
+     *  only the device holding the DE1 sends. A restore never applies the
+     *  backup's webhook values without the user's OK. */
+    val webhookEnabled: Boolean = CommonDefaults.common.webhookEnabled!!,
+    /** The webhook URL as typed; the send checks it again (the core's rule). */
+    val webhookUrl: String = CommonDefaults.common.webhookUrl!!,
+    /** Which events send a webhook. */
+    val webhookEvents: coffee.crema.core.WebhookEvents = CommonDefaults.common.webhookEvents!!,
     /** The scale models whose first unmapped press already showed "Set up"
      *  (once per model). Platform extra: per device, never backed up. */
     val scaleButtonsNudged: List<String> = emptyList(),
@@ -454,6 +462,9 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     qcHotWaterRatio = qcHotWaterRatio,
     qcFlushTimeS = qcFlushTimeS,
     qcFlushTempC = qcFlushTempC,
+    webhookEnabled = webhookEnabled,
+    webhookUrl = webhookUrl,
+    webhookEvents = webhookEvents,
 )
 
 /** Overlay a restored [CommonSettings] onto these prefs, keeping the platform
@@ -511,6 +522,9 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     qcHotWaterRatio = c.qcHotWaterRatio,
     qcFlushTimeS = c.qcFlushTimeS,
     qcFlushTempC = c.qcFlushTempC,
+    webhookEnabled = c.webhookEnabled!!,
+    webhookUrl = c.webhookUrl!!,
+    webhookEvents = c.webhookEvents!!,
 ) }
 
 /** These prefs' stored hot-water fields, for the core's migration rule.

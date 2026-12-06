@@ -2104,6 +2104,12 @@ class LibraryController(
     @Volatile var restoreHeldSharing: List<String> = emptyList()
         private set
 
+    /** The last restore's webhook settings, held for the user's OK (#661), or null. */
+    @Volatile private var restoreHeldWebhook: coffee.crema.core.HeldWebhook? = null
+
+    /** The last restore's held webhook settings, once: the confirm takes them. */
+    fun takeRestoreHeldWebhook(): coffee.crema.core.HeldWebhook? = restoreHeldWebhook.also { restoreHeldWebhook = null }
+
     /** Test seam: the history's store (#310 A5). */
     @get:androidx.annotation.VisibleForTesting
     internal val historyStoreForTest: HistoryStore get() = historyStore
@@ -2314,10 +2320,14 @@ class LibraryController(
         override suspend fun applySingletons(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
             val p = records.parsed
             var ok = true
+            restoreHeldWebhook = null
             if (plan.settings.common == coffee.crema.core.PlanAction.Apply) {
                 val extras = plan.settings.extras == coffee.crema.core.PlanAction.Apply
+                // What this device sends now: kept unless the user OKs the backup's (#661).
+                val now = currentPrefs()
                 val target = p.common?.let { c ->
-                    val withCommon = currentPrefs().withCommonSettings(c)
+                    restoreHeldWebhook = heldWebhook(now.toCommonSettings(), p.commonRaw, json)
+                    val withCommon = now.withCommonSettings(c)
                     if (!extras) {
                         withCommon
                     } else {
@@ -2327,7 +2337,7 @@ class LibraryController(
                         )
                     }
                 } ?: p.prefs?.takeIf { extras }
-                if (target != null) ok = deps.restoreSettings(target) && ok
+                if (target != null) ok = deps.restoreSettings(target.keepingWebhook(now)) && ok
             }
             if (plan.maintenance == coffee.crema.core.PlanAction.Apply) {
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }

@@ -2771,6 +2771,34 @@ pub fn calibration_row_text_json(input_json: &str) -> Result<String, String> {
     de1_domain::calibration_row_text_json(input_json)
 }
 
+/// The webhook URL rule (#661). See `de1_domain::webhook_url_verdict`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = webhookUrlVerdictJson)]
+pub fn webhook_url_verdict_json(input_json: &str) -> Result<String, String> {
+    de1_domain::webhook_url_verdict_json(input_json)
+}
+
+/// Where an event's webhook goes, or null (#661). See `de1_domain::webhook_target`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = webhookTargetJson)]
+pub fn webhook_target_json(input_json: &str) -> Result<String, String> {
+    de1_domain::webhook_target_json(input_json)
+}
+
+/// A backup's shared settings with its webhook values held for the user's OK
+/// (#661). See `de1_domain::webhook_restore_hold`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = webhookRestoreHoldJson)]
+pub fn webhook_restore_hold_json(input_json: &str) -> Result<String, String> {
+    de1_domain::webhook_restore_hold_json(input_json)
+}
+
 /// The rows of a bean picker (geota/crema#301): which bags it lists and in
 /// what order. `beans_json` is a `Bean[]`, `roasters_json` a `Roaster[]`,
 /// `query_json` a `BeanPickerQuery`; returns a `BeanPickerResult`. See
