@@ -168,15 +168,17 @@ internal class MachineConfigController(
             }
             // Grind never reaches the machine: it's recorded onto the next shot.
             is MachineCommand.SetGrind -> persistPrefs()
+            // Mirrors get the cup from the core's `CupChanged`, once it's read
+            // again (#751): a push here read the cup before the lane applied
+            // the edit, so the snapshot ahead of the reply carried the old one
+            // and a remote's cup hold never engaged (#915).
             is MachineCommand.AdjustCup -> {
                 // The new yield override becomes the live stop-at-weight target
                 // now; the core uploads the dialled profile once the dial rests.
                 pushStopTargets(effectiveState())
-                pushConfig() // mirrors track the primary's live override (issue 06)
             }
             is MachineCommand.ResetCup -> {
                 pushStopTargets(effectiveState()) // drop the per-shot override; the profile recipe target takes over
-                pushConfig() // mirrors drop their override too (issue 06)
             }
         }
         return picked

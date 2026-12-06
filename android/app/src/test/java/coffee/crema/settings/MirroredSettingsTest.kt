@@ -81,9 +81,19 @@ class MirroredSettingsTest {
         val replyFirst = slice.settled(Setting.BREW_PARAMS, gen, CommandOutcome.Accepted)
         assertTrue(replyFirst.cupHeld, "the reply came first: the cup stays")
         assertTrue(!replyFirst.applied(snap, null, null).cupHeld, "the next snapshot ends the hold")
-        val snapshotFirst = slice.applied(snap, null, null).settled(Setting.BREW_PARAMS, gen, CommandOutcome.Accepted)
+        val carrying = snap.copy(rev = 2, cup = coffee.crema.ui.RemoteFixture.hubCupWith(snap.cup, cupEdit.changes))
+        val snapshotFirst = slice.applied(carrying, null, null).settled(Setting.BREW_PARAMS, gen, CommandOutcome.Accepted)
         assertTrue(!snapshotFirst.cupHeld, "the snapshot came first: it already shows the hub's cup")
         assertTrue(!slice.settled(Setting.BREW_PARAMS, gen, CommandOutcome.Refused("no")).cupHeld, "refused: nothing held")
+        // #915: a snapshot without the edit (the hub's old cup) doesn't count.
+        val oldFirst = slice.applied(snap.copy(rev = 2), null, null).settled(Setting.BREW_PARAMS, gen, CommandOutcome.Accepted)
+        assertTrue(oldFirst.cupHeld, "the old cup came first: the cup stays")
+        // A refusal of a later edit ends the hold: the hub's cup shows.
+        val (again, gen2) = oldFirst.withPending(MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 21f)))
+        assertTrue(!again.settled(Setting.BREW_PARAMS, gen2, CommandOutcome.Refused("no")).cupHeld)
+        // An edit the hub's cup already shows (normalised away) holds nothing.
+        val (noop, gen3) = MirroredSettings(snapshot = carrying).withPending(cupEdit)
+        assertTrue(!noop.settled(Setting.BREW_PARAMS, gen3, CommandOutcome.Accepted).cupHeld)
         val (grind, g2) = MirroredSettings(snapshot = snap).withPending(MachineCommand.SetGrind("18"))
         assertTrue(!grind.settled(Setting.QC_GRIND, g2, CommandOutcome.Accepted).cupHeld)
     }

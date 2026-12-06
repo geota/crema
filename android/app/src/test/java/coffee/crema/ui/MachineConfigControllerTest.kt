@@ -108,13 +108,14 @@ class MachineConfigControllerTest {
     @Test
     fun `the dial debounces the desired profile before mirrors hear of it`() {
         controller.commitConfig(MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 92f)))
-        assertEquals(listOf("pushStopTargets", "pushConfig"), calls)
+        // Mirrors hear of it from the core's CupChanged, not a read before the lane applied it (#915).
+        assertEquals(listOf("pushStopTargets"), calls)
     }
 
     @Test
     fun `resetting the brew override drops the debounce`() {
         controller.commitConfig(MachineCommand.ResetCup())
-        assertEquals(listOf("pushStopTargets", "pushConfig"), calls)
+        assertEquals(listOf("pushStopTargets"), calls)
     }
 
     @Test

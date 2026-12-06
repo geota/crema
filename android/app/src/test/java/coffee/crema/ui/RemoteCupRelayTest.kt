@@ -166,6 +166,30 @@ class RemoteCupRelayTest {
         assertEquals(listOf("adjustCup" to """{"dose":20.5}""", "adjustCup" to """{"dose":21.0}"""), brewSends(2))
     }
 
+    /** #915: a hub's snapshot ahead of the reply still has the old cup (a
+     *  time to ready push, or an earlier read). The accepted edit stays shown
+     *  through a re-read of the lane until the snapshot that carries it. */
+    @Test
+    fun `an old cup pushed before the reply doesn't bring the hub's old dose back`() {
+        val vm = fixture.start()
+        fixture.current = RemoteFixture.S
+        fixture.push()
+        fixture.echoEdits = true
+        fixture.staleBeforeReply = true
+        vm.setCupValue(CupField.Dose, 20.5)
+        assertEquals(listOf("adjustCup" to """{"dose":20.5}"""), brewSends(1))
+        VmHarness.idleUntil("the edit settled") { VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty() }
+        assertTrue(VmHarness.ownState(vm).mirror?.cupHeld == true, "the old cup's snapshot didn't count")
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(20.5, vm.ui.value.effectiveBrew().dose, 0.001, "not the hub's old 20 g")
+        fixture.pushApplied()
+        VmHarness.idleUntil("the hub's cup with the edit") {
+            VmHarness.ownState(vm).mirror?.cupHeld == false && vm.ui.value.resolvedCup == fixture.current.cup?.resolved
+        }
+        assertEquals(20.5, vm.ui.value.effectiveBrew().dose, 0.001)
+    }
+
     /** #816 review: the `g | 1:x` toggle works on a remote, relaying the
      *  switched yield; a ratio's ↺ has an Undo that relays the ratio. */
     @Test

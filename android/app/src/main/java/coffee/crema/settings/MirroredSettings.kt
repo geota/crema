@@ -5,10 +5,8 @@ import coffee.crema.machine.MachineCommand
 import coffee.crema.profiles.CremaProfile
 
 /** A relayed edit shown on a remote until the hub answers (spec §7.3).
- *  [generation] orders edits: an answer settles only the latest one.
- *  [snapshotSince]: a hub snapshot was applied after the edit went out (a v4
- *  hub pushes the one carrying it before its reply). */
-data class PendingEdit(val command: MachineCommand.Config, val generation: Long, val snapshotSince: Boolean = false)
+ *  [generation] orders edits: an answer settles only the latest one. */
+data class PendingEdit(val command: MachineCommand.Config, val generation: Long)
 
 /**
  * A remote's mirror slice (spec §7.2): the hub's values as last received,
@@ -66,7 +64,7 @@ data class MirroredSettings(
         profileOverlay = overlay,
         profileJson = overlay?.let { overlayJson },
         beanSummary = cfg.activeBeanSummary,
-        pending = (pending - unconfirmed).mapValues { (_, e) -> e.copy(snapshotSince = true) },
+        pending = pending - unconfirmed,
         unconfirmed = emptySet(),
         cupHeld = false,
         lastRev = cfg.rev,
@@ -116,8 +114,9 @@ data class MirroredSettings(
         val edit = pending[key]?.takeIf { it.generation == generation } ?: return this
         return when (outcome) {
             CommandOutcome.Accepted, is CommandOutcome.BagPicked ->
-                copy(pending = pending - key, cupHeld = cupHeld || (key == Setting.BREW_PARAMS && !edit.snapshotSince))
-            is CommandOutcome.Refused -> copy(pending = pending - key)
+                copy(pending = pending - key, cupHeld = cupHeld || (key == Setting.BREW_PARAMS && snapshot?.showsEdit(edit.command) != true))
+            // The hub's cup, as its snapshot has it, shows again (#915).
+            is CommandOutcome.Refused -> copy(pending = pending - key, cupHeld = cupHeld && key != Setting.BREW_PARAMS)
             is CommandOutcome.Unknown -> copy(unconfirmed = unconfirmed + key)
         }
     }
@@ -139,4 +138,29 @@ fun ConfigSnapshot.carries(setting: Setting): Boolean = when (setting) {
     Setting.MACHINE_SCHEDULE -> machineSchedule != null
     // For the rest a null value (no profile, no bean, no override) means "none".
     else -> setting.mirroredVia == MirrorSource.SNAPSHOT
+}
+
+/**
+ * Whether this snapshot already shows [cmd]'s effect, for the cup's hold
+ * (#915): an `AdjustCup`'s values in its changes, or a `ResetCup`'s field (or
+ * every field) gone from them. Any other edit counts as carried, as before.
+ */
+fun ConfigSnapshot.showsEdit(cmd: MachineCommand.Config): Boolean {
+    val changes = cup?.changes
+    fun same(want: Float?, have: Float?) = want == null || (have != null && kotlin.math.abs(want - have) < 0.001f)
+    return when (cmd) {
+        is MachineCommand.AdjustCup -> cmd.changes.let { c ->
+            same(c.dose, changes?.dose) && same(c.yield, changes?.yield) && same(c.brewTemp, changes?.brewTemp) &&
+                same(c.preinf, changes?.preinf) && same(c.ratio, changes?.ratio)
+        }
+        is MachineCommand.ResetCup -> when (cmd.field) {
+            null -> changes == null || changes == coffee.crema.core.CupChanges()
+            coffee.crema.core.CupField.Dose -> changes?.dose == null
+            coffee.crema.core.CupField.Yield -> changes?.yield == null
+            coffee.crema.core.CupField.Ratio -> changes?.ratio == null
+            coffee.crema.core.CupField.BrewTemp -> changes?.brewTemp == null
+            coffee.crema.core.CupField.Preinf -> changes?.preinf == null
+        }
+        else -> true
+    }
 }
