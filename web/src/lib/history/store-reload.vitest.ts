@@ -6,7 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ShotBean, ShotMetadata, StoredShot } from './model';
-import type { ShotMachine as CoreShotMachine } from '#lib/core/crema-core.js';
+import { DoseSource, type ShotMachine as CoreShotMachine } from '#lib/core/crema-core.js';
 
 vi.mock('./series-store', () => ({
 	putSeries: async () => {},
@@ -99,7 +99,9 @@ describe('HistoryStore reload', () => {
 			barista: 'Sam',
 			drinker: 'Alex',
 			yieldMode: 'ratio',
-			targetRatio: 2
+			targetRatio: 2,
+			doseSource: DoseSource.Typed,
+			doseWeighed: { grams: 18.1, atMs: 1_796_000_000_000, scale: 'Lunar' }
 		};
 		const bean: Required<ShotBean> = {
 			beanId: 'bean:1',

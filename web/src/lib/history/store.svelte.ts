@@ -61,7 +61,12 @@ import { excludedFromUpload, readSyncConfig } from '#lib/visualizer/sync-config.
 import { pendingEdits } from '#lib/visualizer/pending-edits.js';
 import { readDecentAccount } from '#lib/decent/account.js';
 import type { RustStoredShot, TimedSample } from '#lib/core/index.js';
-import type { BrewSeries, ShotPatch as RemoteShotPatch, ShotSummary } from '#lib/core/crema-core.js';
+import type {
+	BrewSeries,
+	DoseSource,
+	ShotPatch as RemoteShotPatch,
+	ShotSummary
+} from '#lib/core/crema-core.js';
 import { downsampleIndices } from '#lib/wasm/de1_wasm.js';
 import type { TelemetrySample } from '#lib/state/index.js';
 import { toWire } from './telemetry-wire';
@@ -3409,6 +3414,27 @@ export class HistoryStore {
 		this.pulled.delete(id);
 		this.shots = [...this.shots.slice(0, idx), next, ...this.shots.slice(idx + 1)];
 		this.persist();
+	}
+
+	/**
+	 * A machine shot's dose edit (#666): the core's new dose and source
+	 * (`edit_shot_dose`, see `#lib/history/dose-edit.js`). The weighed
+	 * capture, the yield and its target stay. A manual log edits its dose
+	 * through {@link updateManualBrew}.
+	 */
+	setShotDose(id: string, edit: { dose: number | null; doseSource: DoseSource | null }): void {
+		this.edit(id, (target) => {
+			if (isManualLog(this.rowOf(target))) return null;
+			const { dose: _dose, doseSource: _source, ...rest } = target.metadata;
+			return {
+				...target,
+				metadata: {
+					...rest,
+					...(edit.dose != null ? { dose: edit.dose } : {}),
+					...(edit.doseSource != null ? { doseSource: edit.doseSource } : {})
+				}
+			};
+		});
 	}
 
 	/** Update a shot's tasting notes and persist. */
