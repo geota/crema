@@ -133,8 +133,12 @@ pub mod profile_roast;
 pub mod profile_view;
 pub mod pull_run;
 pub mod quick_save;
+pub mod recipe;
+pub mod recipe_call;
+pub mod recipe_store;
 pub mod replay;
 pub mod retention_fit;
+pub mod run_record;
 pub mod saw_learning;
 pub mod scale_buttons;
 pub mod scale_trust;
@@ -510,7 +514,25 @@ pub use quick_save::{
     QuickSaveUndoPlan, quick_save_plan, quick_save_plan_json, quick_save_undo,
     quick_save_undo_json,
 };
+pub use recipe::{
+    CoffeeRef, DecodeError, GrinderSettingsFor, HandBrew, KNOWN_RECIPE_TAGS, KNOWN_STEP_TAGS,
+    ManualKind, ManualStep, MilkKind, ProfileChoice, Provenance, RECIPE_DOC_V, RecipeDoc,
+    RecipeEntry, RecipeIcon, RecipeStep, RecipeYield, ShotStep, SteamStep, StepGroup, StepKind,
+    StepKindInfo, StepKindName, StepTarget, Texture, Usually, WaterAmount, WaterAmountKind,
+    WaterStep, derived_step_id, json_value_eq, migrated_step_id, repair_step_ids, step_kind_info,
+    step_kind_table,
+};
+pub use recipe_call::{RECIPE_CALL_FNS, recipe_call, recipe_call_fns};
+pub use recipe_store::{
+    LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,
+    StoreLoadOutput, legacy_brew_recipe, migrate_recipe, migrate_step, recipe_store_load,
+    recipe_store_load_json,
+};
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
+pub use run_record::{
+    Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,
+    PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterBasis, WaterSource,
+};
 pub use scale_buttons::{
     BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,
     ButtonMapEntry, ResolvedAction, SAME_AS_ABOVE, ScaleRole, button_actions_for,

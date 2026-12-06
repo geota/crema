@@ -7,7 +7,8 @@
  *
  * - Each file's `fn` is answered by the real wasm export of the same name,
  *   `{camelFn}Json` (`save_load_plan` → `saveLoadPlanJson`), looked up on the
- *   module: there is no list here to edit when a rule is added.
+ *   module: there is no list here to edit when a rule is added. A recipe
+ *   function the core lists in `recipeCallFns()` goes through `recipeCall`.
  * - A file whose `fn` has no such export fails, naming the file and the
  *   function: adding a vector file makes every shell export the function.
  * - An empty folder, or a file with no cases, fails too.
@@ -32,9 +33,17 @@ function bridgeName(fn: string): string {
 
 const WASM_EXPORTS = wasm as unknown as Readonly<Record<string, unknown>>;
 
-/** The real wasm export for `fn`, found by name: no list to keep in step with the vector files. */
+/** The recipe functions the core answers through its one dispatcher, `recipeCall`. */
+const RECIPE_FNS: readonly string[] = wasm.recipeCallFns();
+
+/**
+ * The real wasm export for `fn`, found by name: no list to keep in step with
+ * the vector files. A recipe function goes through `recipeCall`, as the app
+ * calls it (recipes-unified §11).
+ */
 const dispatch: Dispatch = (fn) => {
 	if (!/^[a-z][a-z0-9_]*$/.test(fn)) return undefined;
+	if (RECIPE_FNS.includes(fn)) return (input) => wasm.recipeCall(fn, input);
 	const name = bridgeName(fn);
 	const f = Object.hasOwn(WASM_EXPORTS, name) ? WASM_EXPORTS[name] : undefined;
 	return typeof f === 'function' ? (f as Bridge) : undefined;

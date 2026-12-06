@@ -889,6 +889,25 @@ pub fn duplicate_recipe_json(
     de1_domain::duplicate_recipe_json(&recipe_json, &new_id, now_unix_ms).map_err(CremaError::from)
 }
 
+/// The one bridge to the core's pure recipe functions (`recipes-unified.md`
+/// §12): call `fn_name` with a JSON input, get its JSON output. See
+/// [`de1_domain::recipe_call`].
+///
+/// # Errors
+/// Returns a [`CremaError`] on an unknown `fn_name` or malformed input.
+#[uniffi::export]
+pub fn recipe_call(fn_name: String, input_json: String) -> Result<String, CremaError> {
+    de1_domain::recipe_call(&fn_name, &input_json).map_err(crema_err)
+}
+
+/// The functions [`recipe_call`] answers. The conformance runner sends a
+/// vector file through `recipeCall` when its `fn` is listed here.
+#[uniffi::export]
+#[must_use]
+pub fn recipe_call_fns() -> Vec<String> {
+    de1_domain::recipe_call_fns()
+}
+
 /// Clean a stored recipe library on load (`RecipeLibrary` JSON in,
 /// `RecipeLibraryMigration` JSON out). See
 /// [`de1_domain::migrate_recipe_library`].

@@ -1,0 +1,621 @@
+//! Unified recipes (`recipes-unified.md` §4): what one run of a recipe stores.
+//!
+//! Data only. The engine that fills these (`recipe_run`, PR 4) and the
+//! history table that keeps them (`run`, PR 5) come later; this module fixes
+//! the shape they share, with the same forward-compatibility rules as
+//! [`crate::recipe`]:
+//!
+//! - **Passthrough at every level:** every object keeps the keys this build
+//!   doesn't know and writes them back value-equal.
+//! - **A part or a measurement that won't decode** (a newer part kind, an
+//!   unknown status, role or basis) is kept whole as `Unknown` (Ext F5).
+//! - **A record that won't decode at all** is the caller's to keep opaque
+//!   ([`RunRecord::from_value`] says why).
+//!
+//! [`RunRef`] is the small, frozen link a history row carries. It sits on
+//! `StoredShot`, which the shells decode, so it is typeshare'd and has no
+//! passthrough.
+
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{Map, Value};
+use typeshare::typeshare;
+
+use crate::container::DeviceRole;
+use crate::recipe::{DecodeError, MilkKind, Obj, RecipeEntry, StepTarget, write_extra};
+
+type Decoded<T> = Result<T, DecodeError>;
+
+/// A history row's link to the run it was part of (§4.1), stamped by the
+/// core and never rewritten.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRef {
+    /// `run:<uuid-v7>`.
+    pub run_id: String,
+    pub step_id: String,
+    /// 1-based position of the step in the run.
+    pub step_no: u32,
+    pub step_count: u32,
+}
+
+/// How a run ended. A status this build doesn't know is kept as
+/// [`RunStatus::Other`], so the record still reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunStatus {
+    Complete,
+    Partial,
+    Other(String),
+}
+
+impl RunStatus {
+    fn wire(&self) -> &str {
+        match self {
+            Self::Complete => "complete",
+            Self::Partial => "partial",
+            Self::Other(s) => s,
+        }
+    }
+
+    fn from_wire(s: String) -> Self {
+        match s.as_str() {
+            "complete" => Self::Complete,
+            "partial" => Self::Partial,
+            _ => Self::Other(s),
+        }
+    }
+}
+
+impl Serialize for RunStatus {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.wire())
+    }
+}
+
+/// What happened to one step of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartStatus {
+    Done,
+    Skipped,
+    Redone,
+    /// The link to the machine's record was lost (`LinkLost`).
+    Unconfirmed,
+    NotRun,
+}
+
+/// Where a measurement's number came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MeasurementBasis {
+    Measured,
+    Estimated,
+    Typed,
+}
+
+/// The device a measurement came from, by role, with its model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasurementSource {
+    pub role: DeviceRole,
+    pub model: Option<String>,
+    pub extra: Map<String, Value>,
+}
+
+/// One reading about a part or the whole cup (§4.4), often after Done.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measurement {
+    /// An open tag (`"tds"`, `"ey"`, `"temp_c"`, `"g"`), so a new quantity
+    /// still reads on an older build.
+    pub quantity: String,
+    pub asked: Option<f32>,
+    pub value: f32,
+    pub source: MeasurementSource,
+    pub basis: MeasurementBasis,
+    /// Unix ms.
+    pub at_ms: i64,
+    pub extra: Map<String, Value>,
+}
+
+/// A measurement, or one this build can't read, kept whole.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MeasurementEntry {
+    Known(Measurement),
+    Unknown(Value),
+}
+
+impl Measurement {
+    const KEYS: &[&str] = &["quantity", "asked", "value", "source", "basis", "atMs"];
+
+    fn from_value(v: Value) -> Decoded<Self> {
+        let mut o = Obj::new(v, "measurement")?;
+        let mut src = Obj::new(
+            o.take("source")
+                .ok_or_else(|| DecodeError("source: missing".into()))?,
+            "source",
+        )?;
+        let source = MeasurementSource {
+            role: src
+                .opt_parse("role")?
+                .ok_or_else(|| DecodeError("source.role: missing".into()))?,
+            model: src.opt_str("model")?,
+            extra: src.rest(),
+        };
+        Ok(Self {
+            quantity: o.req_str("quantity")?,
+            asked: o.opt_f32("asked")?,
+            value: o.req_f32("value")?,
+            source,
+            basis: o
+                .opt_parse("basis")?
+                .ok_or_else(|| DecodeError("basis: missing".into()))?,
+            at_ms: o
+                .opt_i64("atMs")?
+                .ok_or_else(|| DecodeError("atMs: missing".into()))?,
+            extra: o.rest(),
+        })
+    }
+}
+
+impl MeasurementEntry {
+    #[must_use]
+    pub fn from_value(v: Value) -> Self {
+        Measurement::from_value(v.clone()).map_or(Self::Unknown(v), Self::Known)
+    }
+}
+
+struct SourceOut<'a>(&'a MeasurementSource);
+
+impl Serialize for SourceOut<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("role", &self.0.role)?;
+        m.serialize_entry("model", &self.0.model)?;
+        write_extra(&mut m, &self.0.extra, &["role", "model"])?;
+        m.end()
+    }
+}
+
+impl Serialize for MeasurementEntry {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let x = match self {
+            Self::Unknown(v) => return v.serialize(s),
+            Self::Known(x) => x,
+        };
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("quantity", &x.quantity)?;
+        m.serialize_entry("asked", &x.asked)?;
+        m.serialize_entry("value", &x.value)?;
+        m.serialize_entry("source", &SourceOut(&x.source))?;
+        m.serialize_entry("basis", &x.basis)?;
+        m.serialize_entry("atMs", &x.at_ms)?;
+        write_extra(&mut m, &x.extra, Measurement::KEYS)?;
+        m.end()
+    }
+}
+
+fn measured_list(o: &mut Obj) -> Decoded<Vec<MeasurementEntry>> {
+    match o.take("measured") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => Ok(items
+            .into_iter()
+            .map(MeasurementEntry::from_value)
+            .collect()),
+        Some(_) => Err(DecodeError("measured: not a list".into())),
+    }
+}
+
+/// How a Water part's amount was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaterBasis {
+    Grams,
+    TimesShot,
+}
+
+/// Where a Water part's measured amount came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaterSource {
+    Scale,
+    PumpEstimate,
+}
+
+/// A part's kind-specific record.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PartDetail {
+    /// The shot row has the numbers.
+    Shot { shot_id: Option<String> },
+    Steam {
+        target_g: Option<f32>,
+        weighed_g: Option<f32>,
+        set_s: Option<f32>,
+        ran_s: Option<f32>,
+        /// An open tag: milk weight, a set time, the machine's.
+        time_source: Option<String>,
+        milk: Option<MilkKind>,
+        finish_c: Option<f32>,
+        finish_measured_c: Option<f32>,
+        vessel_id: Option<String>,
+    },
+    Water {
+        asked_g: Option<f32>,
+        basis: Option<WaterBasis>,
+        measured_g: Option<f32>,
+        source: Option<WaterSource>,
+        temp_c: Option<f32>,
+    },
+    Manual {
+        title: Option<String>,
+        target: Option<StepTarget>,
+        reached_g: Option<f32>,
+        took_s: Option<f32>,
+    },
+}
+
+impl PartDetail {
+    fn keys(&self) -> &'static [&'static str] {
+        match self {
+            Self::Shot { .. } => &["shotId"],
+            Self::Steam { .. } => &[
+                "targetG",
+                "weighedG",
+                "setS",
+                "ranS",
+                "timeSource",
+                "milk",
+                "finishC",
+                "finishMeasuredC",
+                "vesselId",
+            ],
+            Self::Water { .. } => &["askedG", "basis", "measuredG", "source", "tempC"],
+            Self::Manual { .. } => &["title", "target", "reachedG", "tookS"],
+        }
+    }
+
+    fn wire(&self) -> &'static str {
+        match self {
+            Self::Shot { .. } => "shot",
+            Self::Steam { .. } => "steam",
+            Self::Water { .. } => "water",
+            Self::Manual { .. } => "manual",
+        }
+    }
+}
+
+/// One step's record in a run, in step order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartRecord {
+    pub step_id: String,
+    pub status: PartStatus,
+    pub measured: Vec<MeasurementEntry>,
+    pub detail: PartDetail,
+    pub extra: Map<String, Value>,
+}
+
+/// A run's part, or a newer build's part kept value-equal (Ext F5).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RunPart {
+    Known(PartRecord),
+    Unknown(Value),
+}
+
+const PART_COMMON: &[&str] = &["kind", "stepId", "status", "measured"];
+
+impl RunPart {
+    #[must_use]
+    pub fn from_value(v: Value) -> Self {
+        Self::typed(v.clone()).map_or(Self::Unknown(v), Self::Known)
+    }
+
+    fn typed(v: Value) -> Decoded<PartRecord> {
+        let mut o = Obj::new(v, "part")?;
+        let kind = o.req_str("kind")?;
+        let step_id = o.req_str("stepId")?;
+        let status = o
+            .opt_parse("status")?
+            .ok_or_else(|| DecodeError("status: missing".into()))?;
+        let measured = measured_list(&mut o)?;
+        let detail = match kind.as_str() {
+            "shot" => PartDetail::Shot {
+                shot_id: o.opt_str("shotId")?,
+            },
+            "steam" => PartDetail::Steam {
+                target_g: o.opt_f32("targetG")?,
+                weighed_g: o.opt_f32("weighedG")?,
+                set_s: o.opt_f32("setS")?,
+                ran_s: o.opt_f32("ranS")?,
+                time_source: o.opt_str("timeSource")?,
+                milk: o.opt_str("milk")?.map(MilkKind::from_wire),
+                finish_c: o.opt_f32("finishC")?,
+                finish_measured_c: o.opt_f32("finishMeasuredC")?,
+                vessel_id: o.opt_str("vesselId")?,
+            },
+            "water" => PartDetail::Water {
+                asked_g: o.opt_f32("askedG")?,
+                basis: o.opt_parse("basis")?,
+                measured_g: o.opt_f32("measuredG")?,
+                source: o.opt_parse("source")?,
+                temp_c: o.opt_f32("tempC")?,
+            },
+            "manual" => PartDetail::Manual {
+                title: o.opt_str("title")?,
+                target: o.take("target").map(StepTarget::from_value).transpose()?,
+                reached_g: o.opt_f32("reachedG")?,
+                took_s: o.opt_f32("tookS")?,
+            },
+            other => return Err(DecodeError(format!("part kind {other:?}"))),
+        };
+        Ok(PartRecord {
+            step_id,
+            status,
+            measured,
+            detail,
+            extra: o.rest(),
+        })
+    }
+}
+
+impl Serialize for RunPart {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let p = match self {
+            Self::Unknown(v) => return v.serialize(s),
+            Self::Known(p) => p,
+        };
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("kind", p.detail.wire())?;
+        m.serialize_entry("stepId", &p.step_id)?;
+        m.serialize_entry("status", &p.status)?;
+        m.serialize_entry("measured", &p.measured)?;
+        match &p.detail {
+            PartDetail::Shot { shot_id } => m.serialize_entry("shotId", shot_id)?,
+            PartDetail::Steam {
+                target_g,
+                weighed_g,
+                set_s,
+                ran_s,
+                time_source,
+                milk,
+                finish_c,
+                finish_measured_c,
+                vessel_id,
+            } => {
+                m.serialize_entry("targetG", target_g)?;
+                m.serialize_entry("weighedG", weighed_g)?;
+                m.serialize_entry("setS", set_s)?;
+                m.serialize_entry("ranS", ran_s)?;
+                m.serialize_entry("timeSource", time_source)?;
+                m.serialize_entry("milk", milk)?;
+                m.serialize_entry("finishC", finish_c)?;
+                m.serialize_entry("finishMeasuredC", finish_measured_c)?;
+                m.serialize_entry("vesselId", vessel_id)?;
+            }
+            PartDetail::Water {
+                asked_g,
+                basis,
+                measured_g,
+                source,
+                temp_c,
+            } => {
+                m.serialize_entry("askedG", asked_g)?;
+                m.serialize_entry("basis", basis)?;
+                m.serialize_entry("measuredG", measured_g)?;
+                m.serialize_entry("source", source)?;
+                m.serialize_entry("tempC", temp_c)?;
+            }
+            PartDetail::Manual {
+                title,
+                target,
+                reached_g,
+                took_s,
+            } => {
+                m.serialize_entry("title", title)?;
+                m.serialize_entry("target", target)?;
+                m.serialize_entry("reachedG", reached_g)?;
+                m.serialize_entry("tookS", took_s)?;
+            }
+        }
+        let keys = p.detail.keys();
+        for (k, v) in &p.extra {
+            if !PART_COMMON.contains(&k.as_str()) && !keys.contains(&k.as_str()) {
+                m.serialize_entry(k, v)?;
+            }
+        }
+        m.end()
+    }
+}
+
+/// One run of a recipe, stored in the history's `run` table (§4.1), keyed by
+/// its id and never listed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunRecord {
+    /// `run:<uuid-v7>`, minted at arm.
+    pub id: String,
+    pub recipe_id: String,
+    /// The recipe's name when it ran.
+    pub recipe_name: String,
+    /// A frozen copy of the resolved recipe, so Make again and Save as recipe
+    /// work after the recipe is edited or deleted. Kept opaque if this build
+    /// can't read it.
+    pub recipe: RecipeEntry,
+    pub drinker: Option<String>,
+    /// Unix ms.
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub status: RunStatus,
+    /// An open tag (done, ended, timed out…).
+    pub end_reason: Option<String>,
+    /// One per step, in step order.
+    pub parts: Vec<RunPart>,
+    /// Readings about the whole cup (§4.4).
+    pub measured: Vec<MeasurementEntry>,
+    /// A remote's copy of a run on the hub.
+    pub mirror: bool,
+    /// Bumped by every late change (a measurement, a rating), so a restore
+    /// can merge.
+    pub updated_at: i64,
+    pub extra: Map<String, Value>,
+}
+
+impl RunRecord {
+    const KEYS: &[&str] = &[
+        "id",
+        "recipeId",
+        "recipeName",
+        "recipe",
+        "drinker",
+        "startedAt",
+        "endedAt",
+        "status",
+        "endReason",
+        "parts",
+        "measured",
+        "mirror",
+        "updatedAt",
+    ];
+
+    /// Decode a stored run. `Err` means the caller keeps the row opaque and
+    /// writes it back unchanged (§4.1).
+    ///
+    /// # Errors
+    /// A [`DecodeError`] naming the broken field.
+    pub fn from_value(v: Value) -> Decoded<Self> {
+        let mut o = Obj::new(v, "run")?;
+        let parts = match o.take("parts") {
+            None => Vec::new(),
+            Some(Value::Array(items)) => items.into_iter().map(RunPart::from_value).collect(),
+            Some(_) => return Err(DecodeError("parts: not a list".into())),
+        };
+        let mirror = match o.take("mirror") {
+            None => false,
+            Some(Value::Bool(b)) => b,
+            Some(_) => return Err(DecodeError("mirror: not a bool".into())),
+        };
+        Ok(Self {
+            id: o.req_str("id")?,
+            recipe_id: o.req_str("recipeId")?,
+            recipe_name: o.req_str("recipeName")?,
+            recipe: RecipeEntry::from_value(
+                o.take("recipe")
+                    .ok_or_else(|| DecodeError("recipe: missing".into()))?,
+            ),
+            drinker: o.opt_str("drinker")?,
+            started_at: o
+                .opt_i64("startedAt")?
+                .ok_or_else(|| DecodeError("startedAt: missing".into()))?,
+            ended_at: o.opt_i64("endedAt")?,
+            status: RunStatus::from_wire(o.req_str("status")?),
+            end_reason: o.opt_str("endReason")?,
+            parts,
+            measured: measured_list(&mut o)?,
+            mirror,
+            updated_at: o.opt_i64("updatedAt")?.unwrap_or(0),
+            extra: o.rest(),
+        })
+    }
+}
+
+impl Serialize for RunRecord {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("id", &self.id)?;
+        m.serialize_entry("recipeId", &self.recipe_id)?;
+        m.serialize_entry("recipeName", &self.recipe_name)?;
+        m.serialize_entry("recipe", &self.recipe)?;
+        m.serialize_entry("drinker", &self.drinker)?;
+        m.serialize_entry("startedAt", &self.started_at)?;
+        m.serialize_entry("endedAt", &self.ended_at)?;
+        m.serialize_entry("status", &self.status)?;
+        m.serialize_entry("endReason", &self.end_reason)?;
+        m.serialize_entry("parts", &self.parts)?;
+        m.serialize_entry("measured", &self.measured)?;
+        m.serialize_entry("mirror", &self.mirror)?;
+        m.serialize_entry("updatedAt", &self.updated_at)?;
+        write_extra(&mut m, &self.extra, Self::KEYS)?;
+        m.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn written(v: &impl Serialize) -> Value {
+        serde_json::from_str(&serde_json::to_string(v).unwrap()).unwrap()
+    }
+
+    fn record() -> Value {
+        json!({
+            "id": "run:1", "recipeId": "recipe:a", "recipeName": "Flat white",
+            "recipe": {"v": 9, "id": "recipe:a", "name": "Flat white"},
+            "drinker": null, "startedAt": 10, "endedAt": 20, "status": "complete",
+            "endReason": "done",
+            "parts": [
+                {"kind": "shot", "stepId": "s_1", "status": "done", "measured": [], "shotId": "shot:1"},
+                {"kind": "water", "stepId": "s_2", "status": "skipped", "measured": [],
+                 "askedG": 120.5, "basis": "grams", "measuredG": null, "source": "pumpEstimate",
+                 "tempC": null, "nozzle": "x"},
+                {"kind": "manual", "stepId": "s_3", "status": "done",
+                 "measured": [{"quantity": "g", "asked": 100.0, "value": 98.4,
+                   "source": {"role": "cupScale", "model": "Lunar", "fw": 2},
+                   "basis": "measured", "atMs": 15}],
+                 "title": "Add ice", "target": {"mode": "add", "g": 100.0, "on": "cupScale"},
+                 "reachedG": 98.4, "tookS": 12.0},
+                {"kind": "grind", "stepId": "s_4", "status": "done"},
+                {"kind": "steam", "stepId": "s_5", "status": "later", "measured": []}
+            ],
+            "measured": [{"quantity": "tds", "value": 1.4, "source": {"role": "spectrometer"},
+              "basis": "measured", "atMs": 30}],
+            "mirror": false, "updatedAt": 30, "rating": 4
+        })
+    }
+
+    #[test]
+    fn a_run_round_trips_value_equal_and_keeps_what_it_cant_read() {
+        let r = RunRecord::from_value(record()).unwrap();
+        assert!(matches!(r.recipe, RecipeEntry::Opaque(_)));
+        assert!(matches!(r.parts[0], RunPart::Known(_)));
+        assert!(matches!(r.parts[1], RunPart::Known(_)));
+        assert!(
+            matches!(r.parts[3], RunPart::Unknown(_)),
+            "a newer part kind"
+        );
+        assert!(
+            matches!(r.parts[4], RunPart::Unknown(_)),
+            "an unknown status"
+        );
+        assert!(
+            matches!(r.measured[0], MeasurementEntry::Unknown(_)),
+            "an unknown role"
+        );
+        assert_eq!(r.status, RunStatus::Complete);
+        assert_eq!(written(&r), record());
+    }
+
+    #[test]
+    fn a_broken_record_says_why() {
+        let mut v = record();
+        v["startedAt"] = json!("soon");
+        assert!(RunRecord::from_value(v).is_err());
+        let mut v = record();
+        v["status"] = json!("abandoned");
+        let r = RunRecord::from_value(v.clone()).unwrap();
+        assert_eq!(r.status, RunStatus::Other("abandoned".into()));
+        assert_eq!(written(&r), v);
+    }
+
+    #[test]
+    fn run_ref_is_camel_case() {
+        let r = RunRef {
+            run_id: "run:1".into(),
+            step_id: "s_1".into(),
+            step_no: 1,
+            step_count: 3,
+        };
+        assert_eq!(
+            written(&r),
+            json!({"runId": "run:1", "stepId": "s_1", "stepNo": 1, "stepCount": 3})
+        );
+    }
+}

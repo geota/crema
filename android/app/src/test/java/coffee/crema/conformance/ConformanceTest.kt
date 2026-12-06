@@ -41,17 +41,27 @@ private fun bridgeName(fn: String): String = Regex("_([a-z0-9])").replace(fn) { 
  */
 private val conformanceDispatch: Dispatch = dispatch@{ fn ->
     if (!Regex("[a-z][a-z0-9_]*").matches(fn)) return@dispatch null
+    if (fn in recipeFns) return@dispatch { input: String -> invokeBinding(recipeCall, fn, input) }
     val method = runCatching { bindings.getMethod(bridgeName(fn), String::class.java) }.getOrNull()
         ?.takeIf { Modifier.isStatic(it.modifiers) && it.returnType == String::class.java }
         ?: return@dispatch null
-    return@dispatch { input: String ->
-        try {
-            method.invoke(null, input) as String
-        } catch (e: InvocationTargetException) {
-            throw e.targetException
-        }
-    }
+    return@dispatch { input: String -> invokeBinding(method, input) }
 }
+
+/** Call a static binding, rethrowing the binding's own error. */
+private fun invokeBinding(method: java.lang.reflect.Method, vararg args: String): String =
+    try {
+        method.invoke(null, *args) as String
+    } catch (e: InvocationTargetException) {
+        throw e.targetException
+    }
+
+/** The core's one recipe dispatcher, `recipeCall(fn, input)` (recipes-unified §11). */
+private val recipeCall by lazy { bindings.getMethod("recipeCall", String::class.java, String::class.java) }
+
+/** The recipe functions the core answers through [recipeCall]: those files go through it, as the app calls them. */
+@Suppress("UNCHECKED_CAST")
+private val recipeFns: List<String> by lazy { bindings.getMethod("recipeCallFns").invoke(null) as List<String> }
 
 /**
  * The shared conformance suite (#652), Android's runner: every vector file in
@@ -63,7 +73,9 @@ private val conformanceDispatch: Dispatch = dispatch@{ fn ->
  *
  * - Each file's `fn` is answered by the real UniFFI function of the same
  *   name, `{camelFn}Json` (`save_load_plan` → `saveLoadPlanJson`), looked up
- *   by reflection: there is no list here to edit when a rule is added.
+ *   by reflection: there is no list here to edit when a rule is added. A
+ *   recipe function the core lists in `recipeCallFns()` goes through
+ *   `recipeCall`.
  * - A file whose `fn` has no such binding fails, naming the file and the
  *   function: adding a vector file makes every shell export it.
  * - An empty folder, or a file with no cases, fails too.

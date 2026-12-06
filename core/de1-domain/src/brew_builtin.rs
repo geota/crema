@@ -2,10 +2,12 @@
 //!
 //! Mirrors the built-in DE1 profiles ([`builtin`](crate::builtin)):
 //!
-//! - **Bundled** as one JSON array of [`BrewRecipe`],
-//!   `de1-domain/recipes/builtin.json` (see the `README.md` there for the
-//!   sources), embedded at compile time with [`include_str!`] — a
+//! - **Bundled** as one JSON array of [`RecipeDoc`]s with committed step
+//!   ids, `de1-domain/recipes/builtin.json` (see the `README.md` there for
+//!   the sources), embedded at compile time with [`include_str!`] — a
 //!   build-time read, so the core stays sans-IO — parsed once and memoized.
+//!   Today's shells still read [`BrewRecipe`]s: [`builtin_brew_recipes`] is
+//!   the exact projection of the file ([`legacy_brew_recipe`]).
 //! - **Identified** by catalogue membership ([`is_builtin_recipe`]), the
 //!   way the shells' `isBuiltinProfile` checks the built-in profile set.
 //!   Built-in ids are stable, human-readable and live in the reserved
@@ -32,11 +34,18 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::brew::{BrewRecipe, BrewStep, BrewStepKind, StepAdvance, normalize_brew_method};
+use crate::recipe::RecipeDoc;
+use crate::recipe_store::legacy_brew_recipe;
 
-/// The built-in recipes, embedded at compile time.
+/// The built-in recipes, embedded at compile time: a JSON list of
+/// [`RecipeDoc`]s with committed step ids (`recipes-unified.md` §2.10).
 const BUILTIN_RECIPES_JSON: &str = include_str!("../recipes/builtin.json");
 
 /// The parsed catalogue, memoized on first access.
+static BUILTIN_DOCS: OnceLock<Vec<RecipeDoc>> = OnceLock::new();
+
+/// The catalogue as today's shells read it ([`legacy_brew_recipe`]),
+/// memoized.
 static BUILTIN_RECIPES: OnceLock<Vec<BrewRecipe>> = OnceLock::new();
 
 /// The reserved id namespace of the built-in recipes.
@@ -61,10 +70,31 @@ const DEFAULT_BUILTIN_BY_METHOD: [(&str, &str); 9] = [
     ("siphon", "builtin:hario-syphon"),
 ];
 
-fn catalogue() -> &'static [BrewRecipe] {
+/// The built-ins in the recipe shape, in catalogue order.
+fn docs() -> &'static [RecipeDoc] {
     // RS5/RS1, as `builtin_profiles`: never panic behind the bridges; the
     // `builtin_brew_recipes_all_load` test guarantees the asset parses.
-    BUILTIN_RECIPES.get_or_init(|| serde_json::from_str(BUILTIN_RECIPES_JSON).unwrap_or_default())
+    BUILTIN_DOCS.get_or_init(|| {
+        serde_json::from_str::<Vec<serde_json::Value>>(BUILTIN_RECIPES_JSON)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| RecipeDoc::from_value(v).ok())
+            .collect()
+    })
+}
+
+/// The built-ins as `BrewRecipe`s, for today's shells and the guided-brew
+/// session. Every built-in projects (tested), and the projection gives the
+/// catalogue as it was before the recipe shape exactly.
+fn catalogue() -> &'static [BrewRecipe] {
+    BUILTIN_RECIPES.get_or_init(|| docs().iter().filter_map(legacy_brew_recipe).collect())
+}
+
+/// Every built-in recipe in the recipe shape ([`RecipeDoc`]), in catalogue
+/// order, with its committed step ids.
+#[must_use]
+pub fn builtin_recipe_docs() -> &'static [RecipeDoc] {
+    docs()
 }
 
 /// Every built-in brew recipe, in catalogue order (grouped by method).
@@ -356,6 +386,76 @@ mod tests {
             !builtin_brew_recipes().is_empty(),
             "recipes/builtin.json failed to parse"
         );
+    }
+
+    /// The catalogue as it stood before the recipe shape, kept as a fixture.
+    const BUILTIN_V0: &str = include_str!("../tests/fixtures/recipes/builtin-v0.json");
+
+    #[test]
+    fn every_builtin_reads_and_projects() {
+        let raw: Vec<serde_json::Value> = serde_json::from_str(BUILTIN_RECIPES_JSON).unwrap();
+        assert_eq!(
+            builtin_recipe_docs().len(),
+            raw.len(),
+            "a built-in failed to decode"
+        );
+        assert_eq!(
+            builtin_brew_recipes().len(),
+            raw.len(),
+            "a built-in failed to project"
+        );
+        for d in builtin_recipe_docs() {
+            assert!(
+                d.steps
+                    .iter()
+                    .all(|s| !matches!(s.kind, crate::StepKind::Unknown(_))),
+                "{}",
+                d.id
+            );
+        }
+    }
+
+    #[test]
+    fn the_projection_is_the_old_catalogue_exactly() {
+        let v0: Vec<BrewRecipe> = serde_json::from_str(BUILTIN_V0).unwrap();
+        assert_eq!(builtin_brew_recipes(), v0);
+        // And as the shells read it: the same JSON, value for value.
+        let a: serde_json::Value = serde_json::from_str(&builtin_brew_recipes_json()).unwrap();
+        let b: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&v0).unwrap()).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn builtin_json_is_the_migration_of_the_old_catalogue() {
+        // The file was generated once by `migrate_recipe` over the old
+        // catalogue; its step ids are committed from then on (§2.10). If a
+        // built-in later changes, this test goes and the committed ids stay.
+        let v0: Vec<serde_json::Value> = serde_json::from_str(BUILTIN_V0).unwrap();
+        let migrated: Vec<RecipeDoc> = v0
+            .iter()
+            .map(|v| crate::migrate_recipe(v, crate::MigrateCtx::default()).unwrap())
+            .collect();
+        let file: serde_json::Value = serde_json::from_str(BUILTIN_RECIPES_JSON).unwrap();
+        let ours: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&migrated).unwrap()).unwrap();
+        assert_eq!(file, ours);
+    }
+
+    #[test]
+    fn builtin_step_ids_are_committed_and_unique() {
+        let mut all = std::collections::HashSet::new();
+        for d in builtin_recipe_docs() {
+            for s in &d.steps {
+                assert!(
+                    s.id.starts_with("s_") && s.id.len() == 10,
+                    "{}: {}",
+                    d.id,
+                    s.id
+                );
+                assert!(all.insert(s.id.clone()), "{}: {} repeats", d.id, s.id);
+            }
+        }
     }
 
     #[test]

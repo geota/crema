@@ -1,0 +1,608 @@
+{
+  "cases": [
+    {
+      "name": "an unknown machine step kind (Flush) is kept and skipped",
+      "recipe": {
+        "v": 1,
+        "requires": [],
+        "id": "recipe:corpus-01",
+        "name": "Americano with a flush",
+        "steps": [
+          {
+            "id": "s_flush001",
+            "group": "machine",
+            "label": "Flush",
+            "prep": null,
+            "requires": [],
+            "kind": "flush",
+            "seconds": 3.0
+          },
+          {
+            "id": "s_shot0001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "shot",
+            "profile": {
+              "type": "profile",
+              "id": "8e1b7f3a-0000-7000-8000-000000000001",
+              "name": "Adaptive v2"
+            },
+            "doseG": 18.0,
+            "yieldTarget": {
+              "mode": "ratio",
+              "value": 2.0
+            },
+            "tempOffsetC": null,
+            "preinfS": null
+          },
+          {
+            "id": "s_water001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "water",
+            "amount": {
+              "mode": "grams",
+              "value": 120.0
+            },
+            "tempC": 85.0,
+            "vesselId": null
+          }
+        ],
+        "brew": null,
+        "usually": {
+          "coffee": null,
+          "grinderId": null
+        },
+        "grinderSettings": [],
+        "icon": null,
+        "pinRank": null,
+        "drinker": null,
+        "notes": null,
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": null,
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": null,
+        "deletedAt": null
+      },
+      "expect": "doc",
+      "unknownSteps": [
+        0
+      ]
+    },
+    {
+      "name": "an unknown hand step kind is kept and shown as an instruction",
+      "recipe": {
+        "v": 1,
+        "requires": [],
+        "id": "recipe:corpus-02",
+        "name": "Shaken iced coffee",
+        "steps": [
+          {
+            "id": "s_shot0001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "shot",
+            "profile": {
+              "type": "profile",
+              "id": "8e1b7f3a-0000-7000-8000-000000000001",
+              "name": "Adaptive v2"
+            },
+            "doseG": 18.0,
+            "yieldTarget": {
+              "mode": "ratio",
+              "value": 2.0
+            },
+            "tempOffsetC": null,
+            "preinfS": null
+          },
+          {
+            "id": "s_shake001",
+            "group": "hand",
+            "label": "Shake",
+            "prep": null,
+            "requires": [],
+            "kind": "shake",
+            "body": "Shake hard for 10 s",
+            "times": 3
+          }
+        ],
+        "brew": null,
+        "usually": {
+          "coffee": null,
+          "grinderId": null
+        },
+        "grinderSettings": [],
+        "icon": null,
+        "pinRank": null,
+        "drinker": null,
+        "notes": null,
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": null,
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": null,
+        "deletedAt": null
+      },
+      "expect": "doc",
+      "unknownSteps": [
+        1
+      ]
+    },
+    {
+      "name": "an unknown Target mode makes that step Unknown",
+      "recipe": {
+        "v": 1,
+        "requires": [],
+        "id": "recipe:corpus-03",
+        "name": "Pour to a band",
+        "steps": [
+          {
+            "id": "s_band0001",
+            "group": "hand",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "pour",
+            "body": null,
+            "target": {
+              "mode": "band",
+              "g": 250.0,
+              "on": "cupScale"
+            },
+            "contents": "water",
+            "durationS": null,
+            "advance": "auto",
+            "vesselId": null
+          }
+        ],
+        "brew": {
+          "method": "pourover",
+          "doseG": 15.0,
+          "water": {
+            "mode": "grams",
+            "value": 250.0
+          },
+          "tempC": 96.0
+        },
+        "usually": {
+          "coffee": null,
+          "grinderId": null
+        },
+        "grinderSettings": [],
+        "icon": null,
+        "pinRank": null,
+        "drinker": null,
+        "notes": null,
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": null,
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": null,
+        "deletedAt": null
+      },
+      "expect": "doc",
+      "unknownSteps": [
+        0
+      ]
+    },
+    {
+      "name": "an unknown step requires tag makes that step Unknown",
+      "recipe": {
+        "v": 1,
+        "requires": [],
+        "id": "recipe:corpus-04",
+        "name": "Steep to 80 °C",
+        "steps": [
+          {
+            "id": "s_steep001",
+            "group": "hand",
+            "label": null,
+            "prep": null,
+            "requires": [
+              "end.temperature"
+            ],
+            "kind": "steep",
+            "body": null,
+            "target": null,
+            "contents": null,
+            "durationS": 240,
+            "advance": "auto",
+            "vesselId": null,
+            "until": {
+              "tempC": 80.0
+            }
+          }
+        ],
+        "brew": null,
+        "usually": {
+          "coffee": null,
+          "grinderId": null
+        },
+        "grinderSettings": [],
+        "icon": null,
+        "pinRank": null,
+        "drinker": null,
+        "notes": null,
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": null,
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": null,
+        "deletedAt": null
+      },
+      "expect": "doc",
+      "unknownSteps": [
+        0
+      ]
+    },
+    {
+      "name": "unknown keys at every depth survive, and every known step stays typed",
+      "recipe": {
+        "v": 1,
+        "requires": [],
+        "id": "recipe:corpus-05",
+        "name": "Every depth",
+        "steps": [
+          {
+            "id": "s_shot0001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "shot",
+            "profile": {
+              "type": "profile",
+              "id": "8e1b7f3a-0000-7000-8000-000000000001",
+              "name": "Adaptive v2",
+              "pinned": true
+            },
+            "doseG": 18.0,
+            "yieldTarget": {
+              "mode": "ratio",
+              "value": 2.0,
+              "round": "up"
+            },
+            "tempOffsetC": null,
+            "preinfS": null,
+            "futureShot": {
+              "a": 1
+            }
+          },
+          {
+            "id": "s_water001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "water",
+            "amount": {
+              "mode": "grams",
+              "value": 120.0,
+              "meter": "flow"
+            },
+            "tempC": 85.0,
+            "vesselId": null,
+            "nozzle": "spout"
+          },
+          {
+            "id": "s_add00001",
+            "group": "hand",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "add",
+            "body": null,
+            "target": {
+              "mode": "add",
+              "g": 100.0,
+              "on": "cupScale",
+              "tolerance": 2.0
+            },
+            "contents": "ice",
+            "durationS": null,
+            "advance": "auto",
+            "vesselId": null,
+            "ice": "cubes"
+          },
+          {
+            "id": "s_steam001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "steam",
+            "milkG": 130.0,
+            "steamS": null,
+            "steamTempC": null,
+            "milk": "pistachio",
+            "finishC": 60.0,
+            "texture": "silky",
+            "vesselId": null,
+            "probe": "thermo"
+          }
+        ],
+        "brew": {
+          "method": "custom:0193a1b2-0000-7000-8000-0000000000c1",
+          "doseG": 20.0,
+          "water": {
+            "mode": "ratio",
+            "value": 16.0,
+            "bypass": 0.0
+          },
+          "tempC": null,
+          "kettle": "Stagg"
+        },
+        "usually": {
+          "coffee": {
+            "coffeeKey": "onyx|geometry",
+            "name": "Geometry",
+            "roaster": "Onyx",
+            "bag": "250g"
+          },
+          "grinderId": "grinder:1",
+          "dial": "14"
+        },
+        "grinderSettings": [
+          {
+            "grinderModel": "motto",
+            "settings": {
+              "rpm": 80,
+              "feed": 3
+            },
+            "firmware": "2.1"
+          }
+        ],
+        "icon": {
+          "type": "glyph",
+          "name": "latte"
+        },
+        "pinRank": 2,
+        "drinker": "Naoko",
+        "notes": "Corpus",
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": {
+          "type": "template",
+          "slug": "flat-white"
+        },
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": 1790000005000,
+        "deletedAt": null,
+        "chain": {
+          "next": "recipe:corpus-01"
+        }
+      },
+      "expect": "doc",
+      "unknownSteps": []
+    },
+    {
+      "name": "an icon and a provenance this build can't read are kept",
+      "recipe": {
+        "v": 1,
+        "requires": [],
+        "id": "recipe:corpus-06",
+        "name": "From the cloud",
+        "steps": [
+          {
+            "id": "s_shot0001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "shot",
+            "profile": {
+              "type": "profile",
+              "id": "8e1b7f3a-0000-7000-8000-000000000001",
+              "name": "Adaptive v2"
+            },
+            "doseG": 18.0,
+            "yieldTarget": {
+              "mode": "ratio",
+              "value": 2.0
+            },
+            "tempOffsetC": null,
+            "preinfS": null
+          }
+        ],
+        "brew": null,
+        "usually": {
+          "coffee": null,
+          "grinderId": null
+        },
+        "grinderSettings": [],
+        "icon": {
+          "type": "photo",
+          "url": "https://example.com/x.png"
+        },
+        "pinRank": null,
+        "drinker": null,
+        "notes": null,
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": {
+          "type": "cloud",
+          "id": "c1"
+        },
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": null,
+        "deletedAt": null
+      },
+      "expect": "doc",
+      "unknownSteps": []
+    },
+    {
+      "name": "a recipe with v 2 is kept opaque",
+      "recipe": {
+        "v": 2,
+        "id": "recipe:corpus-07",
+        "name": "Next shape",
+        "parts": [
+          {
+            "what": "shot"
+          }
+        ]
+      },
+      "expect": "opaque",
+      "unknownSteps": []
+    },
+    {
+      "name": "an unknown recipe-level requires tag keeps the recipe opaque",
+      "recipe": {
+        "v": 1,
+        "requires": [
+          "chain"
+        ],
+        "id": "recipe:corpus-08",
+        "name": "Chained",
+        "steps": [
+          {
+            "id": "s_shot0001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "shot",
+            "profile": {
+              "type": "profile",
+              "id": "8e1b7f3a-0000-7000-8000-000000000001",
+              "name": "Adaptive v2"
+            },
+            "doseG": 18.0,
+            "yieldTarget": {
+              "mode": "ratio",
+              "value": 2.0
+            },
+            "tempOffsetC": null,
+            "preinfS": null
+          }
+        ],
+        "brew": null,
+        "usually": {
+          "coffee": null,
+          "grinderId": null
+        },
+        "grinderSettings": [],
+        "icon": null,
+        "pinRank": null,
+        "drinker": null,
+        "notes": null,
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": null,
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": null,
+        "deletedAt": null
+      },
+      "expect": "opaque",
+      "unknownSteps": []
+    },
+    {
+      "name": "a broken envelope keeps the recipe opaque",
+      "recipe": {
+        "v": 1,
+        "requires": [],
+        "id": "recipe:corpus-09",
+        "name": "Bad brew",
+        "steps": [
+          {
+            "id": "s_shot0001",
+            "group": "machine",
+            "label": null,
+            "prep": null,
+            "requires": [],
+            "kind": "shot",
+            "profile": {
+              "type": "profile",
+              "id": "8e1b7f3a-0000-7000-8000-000000000001",
+              "name": "Adaptive v2"
+            },
+            "doseG": 18.0,
+            "yieldTarget": {
+              "mode": "ratio",
+              "value": 2.0
+            },
+            "tempOffsetC": null,
+            "preinfS": null
+          }
+        ],
+        "brew": {
+          "method": "v60",
+          "doseG": "fifteen"
+        },
+        "usually": {
+          "coffee": null,
+          "grinderId": null
+        },
+        "grinderSettings": [],
+        "icon": null,
+        "pinRank": null,
+        "drinker": null,
+        "notes": null,
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": null,
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": null,
+        "deletedAt": null
+      },
+      "expect": "opaque",
+      "unknownSteps": []
+    },
+    {
+      "name": "a recipe of only unknown machine steps still loads (and can't run)",
+      "recipe": {
+        "v": 1,
+        "requires": [],
+        "id": "recipe:corpus-10",
+        "name": "Descale",
+        "steps": [
+          {
+            "id": "s_flush001",
+            "group": "machine",
+            "label": "Flush",
+            "prep": null,
+            "requires": [],
+            "kind": "flush",
+            "seconds": 3.0
+          }
+        ],
+        "brew": null,
+        "usually": {
+          "coffee": null,
+          "grinderId": null
+        },
+        "grinderSettings": [],
+        "icon": null,
+        "pinRank": null,
+        "drinker": null,
+        "notes": null,
+        "credit": null,
+        "sourceUrl": null,
+        "provenance": null,
+        "createdAt": 1790000000000,
+        "updatedAt": 1790000000000,
+        "lastUsedAt": null,
+        "deletedAt": null
+      },
+      "expect": "doc",
+      "unknownSteps": [
+        0
+      ]
+    }
+  ]
+}

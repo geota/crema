@@ -1,7 +1,8 @@
 # Built-in brew recipes
 
-`builtin.json` holds Crema's built-in guided-brew recipes: a JSON array of
-`BrewRecipe` (the `de1-domain` model, camelCase wire form). It is embedded
+`builtin.json` holds Crema's built-in hand-brew recipes: a JSON array of
+`RecipeDoc` (`src/recipe.rs`, `recipes-unified.md` §2), each a hand brew with
+hand steps. It is embedded
 into the `de1-domain` crate at compile time (`include_str!`) and exposed by
 the [`brew_builtin`](../src/brew_builtin.rs) module — the same approach as the
 built-in DE1 profiles in [`../profiles`](../profiles/README.md).
@@ -31,10 +32,17 @@ companies; the credit line is attribution only.
 
 - Ids are **stable**: shells persist them as per-method default pointers.
   Renaming or removing one needs a migration.
-- Steps follow the `BrewStep` shape; swirls, stirs, "break the crust" and
-  "flip" are `stir` steps with the action in `label`. Water targets are
-  cumulative and rise; the last pour equals `waterG`. The `brew_builtin`
-  tests enforce this shape.
+- **Step ids are committed** and never recomputed, so a run's `stepId` still
+  resolves after a built-in changes. The file was generated once by
+  `migrate_recipe` over the catalogue as it stood
+  (`tests/fixtures/recipes/builtin-v0.json`); a new step gets a new id.
+- Today's shells still read built-ins as `BrewRecipe`:
+  `builtin_brew_recipes()` projects this file (`legacy_brew_recipe`), and a
+  test proves the projection equals the old catalogue exactly.
+- Swirls, stirs, "break the crust" and "flip" are `stir` steps with the
+  action in `label`. Water targets are running totals (`mode: total`) on the
+  cup scale and rise; the last pour equals the hand brew's water. The
+  `brew_builtin` tests enforce this shape.
 - Built-ins are read-only. The shells never persist or back them up; editing
   goes through a copy (`duplicate_recipe`), credited "Adapted from …".
 - `createdAt` / `updatedAt` are `0`: the catalogue has no edit history.
