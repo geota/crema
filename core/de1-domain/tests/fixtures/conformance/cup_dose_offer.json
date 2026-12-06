@@ -1,0 +1,2765 @@
+{
+ "fn": "cup_dose_offer",
+ "cases": [
+  {
+   "name": "lifted to 0, then 18.2 g placed: offered",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.2,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": 18.2
+   }
+  },
+  {
+   "name": "a drink left on the scale after a shot (no zero since the session): no offer",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
+  },
+  {
+   "name": "then lifted to 0 and 18.0 g placed: offered",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 4900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 5000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 5100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 5200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 6900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 7000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 7100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 7200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": 18.0
+   }
+  },
+  {
+   "name": "4.9 g after a zero: outside the 5–30 g dose range, no offer",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 4.9,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
+  },
+  {
+   "name": "5.0 g after a zero: offered",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 5.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": 5.0
+   }
+  },
+  {
+   "name": "30.0 g after a zero: offered",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": 30.0
+   }
+  },
+  {
+   "name": "30.1 g after a zero: outside the 5–30 g dose range, no offer",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 30.1,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
+  },
+  {
+   "name": "a dose scale connected: its own follow fills the dose, no offer",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true,
+       "doseScale": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
+  },
+  {
+   "name": "a reading after a gap (untrusted) needs a fresh zero",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30000,
+      "ctx": {
+       "trusted": false
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 30900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 31000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 31100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 31200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 31300,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
+  },
+  {
+   "name": "a tare clears the steady weight",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "clear"
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
+  },
+  {
+   "name": "still moving: not steady, no offer",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 10.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 11.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 12.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 13.0,
+      "atMs": 2300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 14.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 15.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 16.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 17.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 18.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 19.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 20.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 21.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
+  }
+ ]
+}

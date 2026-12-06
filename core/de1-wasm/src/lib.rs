@@ -934,6 +934,13 @@ pub fn edit_shot_dose_json(input_json: &str) -> Result<String, String> {
     de1_domain::edit_shot_dose_json(input_json)
 }
 
+/// The one-scale dose offer replayed over JSON (#665, the conformance
+/// suite). See `de1_domain::cup_dose_offer_json`.
+#[wasm_bindgen(js_name = cupDoseOfferJson)]
+pub fn cup_dose_offer_json(input_json: &str) -> Result<String, String> {
+    de1_domain::cup_dose_offer_json(input_json)
+}
+
 /// The actions a scale role's buttons may be set to (#664): `{ role }` in,
 /// the `ButtonAction` array out. See `de1_domain::button_actions_for`.
 ///
@@ -4565,6 +4572,18 @@ impl CremaBridge {
     /// Tare the dose scale. A JSON [`CoreOutput`].
     pub fn tare_dose_scale(&self) -> String {
         json(self.state().core.tare_dose_scale())
+    }
+
+    /// Take the cup scale's steady weight as this cup's dose (#665's
+    /// one-scale offer); a no-op when the offer no longer holds. A JSON
+    /// [`CoreOutput`].
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn use_cup_weight_as_dose(&self, now_ms: f64, wall_ms: f64) -> String {
+        json(
+            self.state()
+                .core
+                .use_cup_weight_as_dose_json(now_ms as u64, wall_ms as u64),
+        )
     }
 
     /// The dose scale's UUIDs (a `ScaleUuids` JSON), or `None`.

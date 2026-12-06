@@ -16,9 +16,10 @@ use de1_domain::{
     DoseSource, ScaleRole, YieldMode,
 };
 
-use crate::dose_follow::{DoseFollowStatus, SteadyDetector};
+use crate::dose_follow::DoseFollowStatus;
 use crate::scale_trust_tests::{bookoo, sample, stop_reasons};
 use crate::*;
+use de1_domain::SteadyDetector;
 
 fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
@@ -1466,5 +1467,129 @@ fn used_says_which_shot_used_the_capture() {
     core.release_shot_dose(&taken.id, 14_600);
     let view = core.dose_follow();
     assert_eq!(view.status, DoseFollowStatus::Captured);
+    assert_eq!(view.used_at_ms, None);
+}
+
+// ---- #665 (b): the one-scale dose offer ------------------------------------
+
+/// A core on `profile` with only a cup scale, at core time 0.
+fn cup_scale_only(profile: &CremaProfile) -> CremaCore {
+    let mut core = CremaCore::new_app_start(1);
+    core.set_desired_profile(Some(profile), &CupChanges::default(), ms(0));
+    core.set_wall_clock(0, wall(0));
+    core.connect_scale("BOOKOO_SC", &[]);
+    core
+}
+
+/// Hold `g` on the cup scale at 10 Hz from `from` for 1.2 s.
+fn cup_weigh(core: &mut CremaCore, g: f32, from: u64) {
+    for i in 0..=12 {
+        core.on_notification(Source::ScaleWeight, &bookoo(g), from + i * 100);
+    }
+}
+
+/// Lifted to zero, then 18.2 g placed: offered, and taking it makes it this
+/// cup's dose as a weigh, for the next shot only.
+#[test]
+fn lifted_to_zero_then_a_dose_placed_is_offered() {
+    let mut core = cup_scale_only(&ratio("r", 18.0, 2.0));
+    cup_weigh(&mut core, 0.0, 100);
+    assert_eq!(core.dose_follow().cup_offer_g, None, "nothing on it yet");
+    cup_weigh(&mut core, 18.2, 2_000);
+    assert_eq!(core.dose_follow().cup_offer_g, Some(18.2));
+    assert_eq!(
+        core.dose_follow().status,
+        DoseFollowStatus::Off,
+        "no dose scale"
+    );
+    core.use_cup_weight_as_dose(ms(3_300), wall(3_300));
+    assert_eq!(core.cup().dose_reading.map(|r| r.g), Some(18.2));
+    assert_eq!(
+        core.effective_target_weight(),
+        Some(36.4),
+        "1:2 at the weighed 18.2 g"
+    );
+    assert_eq!(
+        core.dose_follow().cup_offer_g,
+        None,
+        "taken: not offered again"
+    );
+    // A second take does nothing.
+    let out = core.use_cup_weight_as_dose(ms(3_400), wall(3_400));
+    assert!(out.events.is_empty());
+    shot(&mut core, 5_000, 17_000);
+    assert_eq!(provenance(&core).source, DoseSource::Scale);
+}
+
+/// The realistic false offer (review-735): the drink left on the tared cup
+/// scale after a ristretto, steady at 22 g in the dose range. No zero since
+/// the session, so no offer, until the cup is lifted.
+#[test]
+fn a_drink_left_on_the_scale_after_a_shot_is_never_offered() {
+    let mut core = cup_scale_only(&grams("a", 36.0));
+    cup_weigh(&mut core, 0.0, 100);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    for t in (2_100..14_000u64).step_by(100) {
+        core.on_notification(Source::ScaleWeight, &bookoo((t - 2_000) as f32 / 545.0), t);
+    }
+    core.on_notification(Source::De1State, &[2, 0], 14_000);
+    core.take_stored_shot(ShotCaptureContext::default());
+    cup_weigh(&mut core, 22.0, 20_000);
+    assert_eq!(core.dose_follow().cup_offer_g, None, "the drink is no dose");
+    // Lifted, and a dose placed: offered.
+    cup_weigh(&mut core, 0.0, 22_000);
+    cup_weigh(&mut core, 18.0, 24_000);
+    assert_eq!(core.dose_follow().cup_offer_g, Some(18.0));
+}
+
+/// Only a realistic dose: the Quick Controls dose range, 5–30 g.
+#[test]
+fn the_offer_is_bounded_by_the_dose_range() {
+    for (g, offered) in [(4.9, false), (5.0, true), (30.0, true), (30.1, false)] {
+        let mut core = cup_scale_only(&grams("a", 36.0));
+        cup_weigh(&mut core, 0.0, 100);
+        cup_weigh(&mut core, g, 2_000);
+        assert_eq!(core.dose_follow().cup_offer_g.is_some(), offered, "{g} g");
+    }
+}
+
+/// A dose scale, a session, a tare or a gap: no offer.
+#[test]
+fn no_offer_with_a_dose_scale_a_session_a_tare_or_a_gap() {
+    // A dose scale paired: its own follow fills the dose.
+    let mut core = cup_scale_only(&grams("a", 36.0));
+    core.connect_dose_scale("BOOKOO_SC", &[]);
+    cup_weigh(&mut core, 0.0, 100);
+    cup_weigh(&mut core, 18.0, 2_000);
+    assert_eq!(core.dose_follow().cup_offer_g, None);
+    // A session open (Espresso), then over without a zero.
+    let mut core = cup_scale_only(&grams("a", 36.0));
+    cup_weigh(&mut core, 0.0, 100);
+    core.on_notification(Source::De1State, &[4, 5], 2_000);
+    cup_weigh(&mut core, 18.0, 2_100);
+    assert_eq!(core.dose_follow().cup_offer_g, None, "mid-session");
+    // A tare clears the steady episode.
+    let mut core = cup_scale_only(&grams("a", 36.0));
+    cup_weigh(&mut core, 0.0, 100);
+    cup_weigh(&mut core, 18.0, 2_000);
+    core.tare_scale();
+    assert_eq!(core.dose_follow().cup_offer_g, None, "tared");
+    // A gap on the link: what's on the scale moved unseen.
+    let mut core = cup_scale_only(&grams("a", 36.0));
+    cup_weigh(&mut core, 0.0, 100);
+    cup_weigh(&mut core, 18.0, 30_000);
+    assert_eq!(core.dose_follow().cup_offer_g, None, "after a gap");
+}
+
+/// `used_at_ms` is `None`, never `Some(0)`, with no wall clock (#788 seed 61).
+#[test]
+fn used_at_is_none_without_a_wall_clock() {
+    let mut core = CremaCore::new_app_start(1);
+    core.set_desired_profile(Some(&grams("a", 36.0)), &CupChanges::default(), ms(0));
+    core.connect_dose_scale("BOOKOO_SC", &[]);
+    weigh(&mut core, 18.0, 100);
+    shot(&mut core, 2_000, 14_000);
+    let view = core.dose_follow();
+    assert_eq!(view.status, DoseFollowStatus::Used);
     assert_eq!(view.used_at_ms, None);
 }

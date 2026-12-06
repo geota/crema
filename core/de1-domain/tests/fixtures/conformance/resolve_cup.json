@@ -245,6 +245,130 @@
       }
     },
     {
+      "name": "typed and weighed tie on order (seq 1 each): the weigh wins, 36.6 g (#665 b)",
+      "input": {
+        "profile": {
+          "id": "house",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "ratio",
+          "targetRatio": 2.0
+        },
+        "changes": {
+          "dose": 18.0
+        },
+        "doseReading": {
+          "g": 18.3,
+          "atMs": 1000,
+          "seq": 1
+        },
+        "defaults": {
+          "doseG": 18.0,
+          "ratio": 2.0,
+          "brewTempC": 93.0,
+          "preinfusionS": 8.0
+        },
+        "doseTypedSeq": 1
+      },
+      "expected": {
+        "dose": {
+          "value": 18.3,
+          "from": "cup",
+          "note": "weighed"
+        },
+        "yieldG": {
+          "value": 36.6,
+          "from": "profile",
+          "note": "derived"
+        },
+        "yieldTarget": {
+          "mode": "ratio",
+          "value": 2.0
+        },
+        "brewTemp": {
+          "value": 93.0,
+          "from": "profile"
+        },
+        "preinf": {
+          "value": 8.0,
+          "from": "profile"
+        }
+      }
+    },
+    {
       "name": "then a new weigh of 18.2 g wins again: 36.4 g",
       "input": {
         "profile": {

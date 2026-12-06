@@ -4707,6 +4707,15 @@ export interface DoseFollowView {
 	 * already the next shot's weigh.)
 	 */
 	usedAtMs?: number;
+	/**
+	 * With no dose scale (#665, owner): the cup scale's steady weight
+	 * offered as this cup's dose ("Use 18.3 g as dose"), grams. Only a
+	 * realistic dose (inside the Quick Controls dose range), only with no
+	 * session open, and only after the scale read below that range since
+	 * the last session, so a drink left on the scale is never offered.
+	 * [`CremaCore::use_cup_weight_as_dose`] takes it.
+	 */
+	cupOfferG?: number;
 }
 
 /** The dose-scale capture a shot locked at its start (#664). */

@@ -4824,7 +4824,14 @@ data class DoseFollowView (
 	/// shot". `None` once the core restarted, or before the shell said its
 	/// wall clock. (While [`DoseFollowStatus::Held`], [`Self::dose_g`] is
 	/// already the next shot's weigh.)
-	val usedAtMs: Long? = null
+	val usedAtMs: Long? = null,
+	/// With no dose scale (#665, owner): the cup scale's steady weight
+	/// offered as this cup's dose ("Use 18.3 g as dose"), grams. Only a
+	/// realistic dose (inside the Quick Controls dose range), only with no
+	/// session open, and only after the scale read below that range since
+	/// the last session, so a drink left on the scale is never offered.
+	/// [`CremaCore::use_cup_weight_as_dose`] takes it.
+	val cupOfferG: Float? = null
 )
 
 /// The dose-scale capture a shot locked at its start (#664).
