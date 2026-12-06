@@ -275,7 +275,7 @@
 	</StRow>
 	<StRow
 		title="Group flush after steam"
-		sub="Rinse the group head with a short flush after steaming — keeps the brew path fresh if you steam before pulling the shot. The steam wand's own quick purge is the machine's — see two-tap steam stop below."
+		sub="Rinse the group head with a short flush after steaming — keeps the brew path fresh if you steam before pulling the shot. Runs only on machines that take Crema's start. The steam wand's own quick purge is the machine's — see two-tap steam stop below."
 	>
 		{#snippet control()}
 			<StToggle
@@ -287,7 +287,7 @@
 	</StRow>
 	<StRow
 		title="Group flush before each shot"
-		sub="Adds 4–6s to each shot but stabilizes temp."
+		sub="Adds 4–6s to each shot but stabilizes temp. Runs only on machines that take Crema's start."
 	>
 		{#snippet control()}
 			<StToggle

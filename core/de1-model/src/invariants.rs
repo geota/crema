@@ -70,10 +70,16 @@ pub enum Invariant {
     /// where the estimate should have), and so does a pour past target plus
     /// 6 g with no stop asked for.
     I22,
-    /// No flow start (an Espresso, Steam, HotWater or HotWaterRinse
-    /// requested-state write) unless the core's start policy is `AppStart`:
-    /// a machine that starts flows only from its group head, or whose
-    /// `GhcInfo` was never read, gets none (#653).
+    /// No flow request (an Espresso, Steam, HotWater or HotWaterRinse
+    /// requested-state write) the core makes on its own (the post-steam
+    /// purge, the pre-shot flush) unless the start policy is known
+    /// `AppStart`. A user's own flow request goes out on every machine
+    /// (#808), as de1app's `start_espresso`, `start_steam`, `start_water` and
+    /// `start_flush` do (`de1plus/machine.tcl`): a machine that starts flows
+    /// only from its group head lights the matching button and waits for the
+    /// press (UL compliance, the firmware's), which the sim models. What the
+    /// core starts by itself would light a button nobody asked for, and an
+    /// unread `GhcInfo` may be such a machine (#811, review-739).
     I23,
     /// No flow-multiplier (`0x80383C`) write unless the link is up, its
     /// state has been heard, that state is Idle or Sleep, and no flow (or

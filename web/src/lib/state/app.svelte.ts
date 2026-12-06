@@ -938,6 +938,11 @@ export class CremaApp {
 			if (event.type === 'MachineRequestRefused') {
 				toast.error(machineRequestRefusalText(event.content.state, event.content.reason));
 			}
+			if (event.type === 'StartHint') {
+				// #808, #811: the machine may be waiting for its group-head
+				// press: a quiet hint, nothing to retry.
+				toast.info(event.content.message, 6000);
+			}
 			if (event.type === 'FlowNotEntered') {
 				// #653: the app's steam / water / flush never began.
 				this.#offerFlowRetry(event.content.state, event.content.message);
@@ -3061,11 +3066,6 @@ export class CremaApp {
 					}
 					throw new ScaleRequiredError(notice.message);
 				}
-				case 'PressOnGroupHead':
-					// #653: Brew draws the prompt instead of Start; a tap that
-					// raced the policy hears the same words.
-					toast.info(message);
-					return;
 				default:
 					throw new ProfileSyncFailedError(message);
 			}
@@ -3118,6 +3118,12 @@ export class CremaApp {
 				break;
 			case 'StoodDown':
 				this.state.log('Shot started on the machine — app start dropped.');
+				break;
+			case 'NotPressed':
+				// #808: the machine may have waited for its group-head press,
+				// and none came: the start ends quietly (its hint already
+				// showed at 5 s).
+				this.state.log('Espresso did not begin within 60 s — start ended.');
 				break;
 			case 'Cancelled':
 				this.state.log('Shot start cancelled.');

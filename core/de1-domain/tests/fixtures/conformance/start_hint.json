@@ -1,0 +1,125 @@
+{
+  "fn": "start_hint",
+  "cases": [
+    {
+      "name": "Espresso, group head only: confirm on the group head",
+      "input": {
+        "state": "Espresso",
+        "policy": "GroupHeadOnly"
+      },
+      "expected": "Confirm Espresso on the group head"
+    },
+    {
+      "name": "Espresso, not read yet: the conditional hint (#811)",
+      "input": {
+        "state": "Espresso",
+        "policy": "Unknown"
+      },
+      "expected": "Not started yet · if your DE1 has a group head controller, confirm Espresso there"
+    },
+    {
+      "name": "Espresso, app start: no hint (didn't start, with Try again)",
+      "input": {
+        "state": "Espresso",
+        "policy": "AppStart"
+      },
+      "expected": null
+    },
+    {
+      "name": "Steam, group head only: confirm on the group head",
+      "input": {
+        "state": "Steam",
+        "policy": "GroupHeadOnly"
+      },
+      "expected": "Confirm Steam on the group head"
+    },
+    {
+      "name": "Steam, not read yet: the conditional hint (#811)",
+      "input": {
+        "state": "Steam",
+        "policy": "Unknown"
+      },
+      "expected": "Not started yet · if your DE1 has a group head controller, confirm Steam there"
+    },
+    {
+      "name": "Steam, app start: no hint (didn't start, with Try again)",
+      "input": {
+        "state": "Steam",
+        "policy": "AppStart"
+      },
+      "expected": null
+    },
+    {
+      "name": "HotWater, group head only: confirm on the group head",
+      "input": {
+        "state": "HotWater",
+        "policy": "GroupHeadOnly"
+      },
+      "expected": "Confirm Water on the group head"
+    },
+    {
+      "name": "HotWater, not read yet: the conditional hint (#811)",
+      "input": {
+        "state": "HotWater",
+        "policy": "Unknown"
+      },
+      "expected": "Not started yet · if your DE1 has a group head controller, confirm Water there"
+    },
+    {
+      "name": "HotWater, app start: no hint (didn't start, with Try again)",
+      "input": {
+        "state": "HotWater",
+        "policy": "AppStart"
+      },
+      "expected": null
+    },
+    {
+      "name": "HotWaterRinse, group head only: confirm on the group head",
+      "input": {
+        "state": "HotWaterRinse",
+        "policy": "GroupHeadOnly"
+      },
+      "expected": "Confirm Flush on the group head"
+    },
+    {
+      "name": "HotWaterRinse, not read yet: the conditional hint (#811)",
+      "input": {
+        "state": "HotWaterRinse",
+        "policy": "Unknown"
+      },
+      "expected": "Not started yet · if your DE1 has a group head controller, confirm Flush there"
+    },
+    {
+      "name": "HotWaterRinse, app start: no hint (didn't start, with Try again)",
+      "input": {
+        "state": "HotWaterRinse",
+        "policy": "AppStart"
+      },
+      "expected": null
+    },
+    {
+      "name": "Idle: not an app-started flow, no hint",
+      "input": {
+        "state": "Idle",
+        "policy": "GroupHeadOnly"
+      },
+      "expected": null
+    },
+    {
+      "name": "Sleep: not an app-started flow, no hint",
+      "input": {
+        "state": "Sleep",
+        "policy": "GroupHeadOnly"
+      },
+      "expected": null
+    },
+    {
+      "name": "Descale: not an app-started flow, no hint",
+      "input": {
+        "state": "Descale",
+        "policy": "GroupHeadOnly"
+      },
+      "expected": null
+    }
+  ]
+}
