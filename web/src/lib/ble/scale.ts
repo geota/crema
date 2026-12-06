@@ -118,8 +118,77 @@ export interface ScaleManagerCallbacks {
 }
 
 /**
+ * Which core slot a {@link ScaleManager} feeds (#666, Android's `ScaleSlot`):
+ * the cup scale under the cup (drives the shot), or the dose scale beside the
+ * grinder (its steady weight fills Brew's dose, never the shot). One manager
+ * class serves both, and a scale only ever reaches the slot it connected to.
+ */
+export type ScaleRole = 'cup' | 'dose';
+
+/** The core calls and notification sources of one {@link ScaleRole}. */
+interface ScaleSlot {
+	/** The status-line / reconnect-timeline name. */
+	readonly name: 'Scale' | 'Dose scale';
+	readonly weight: NotificationSource;
+	readonly command: NotificationSource;
+	readonly button: NotificationSource;
+	connect(core: CremaCore, name: string, services: readonly string[]): Promise<string | undefined>;
+	uuids(core: CremaCore): Promise<ScaleUuids | undefined>;
+	/** The connect's settings query; the dose scale has none (no config UI). */
+	query(core: CremaCore): Promise<CoreOutput | null>;
+	/** Clear the slot: the dose slot's output (its follow going Stale), else null. */
+	disconnect(core: CremaCore): Promise<CoreOutput | null>;
+	writeResult(core: CremaCore, ok: boolean): Promise<CoreOutput>;
+}
+
+const SLOTS: Record<ScaleRole, ScaleSlot> = {
+	cup: {
+		name: 'Scale',
+		weight: 'ScaleWeight',
+		command: 'ScaleCommand',
+		button: 'ScaleButton',
+		connect: (core, name, services) => core.connectScale(name, services),
+		uuids: (core) => core.scaleUuids(),
+		query: (core) => core.queryScaleSettings(),
+		disconnect: (core) => core.disconnectScale().then(() => null),
+		writeResult: (core, ok) => core.onScaleWriteResult(ok)
+	},
+	dose: {
+		name: 'Dose scale',
+		weight: 'DoseScaleWeight',
+		command: 'DoseScaleCommand',
+		button: 'DoseScaleButton',
+		connect: (core, name, services) => core.connectDoseScale(name, services),
+		uuids: (core) => core.doseScaleUuids(),
+		query: async () => null,
+		disconnect: (core) => core.disconnectDoseScale(),
+		writeResult: (core, ok) => core.onDoseScaleWriteResult(ok)
+	}
+};
+
+/** The refusal when the chosen device already holds the other role. */
+export function roleRefusal(role: ScaleRole): string {
+	return role === 'dose' ? 'Already your cup scale' : 'Already your dose scale';
+}
+
+/** Options for a {@link ScaleManager} beyond the cup scale's defaults. */
+export interface ScaleManagerOptions {
+	/** The core slot this manager feeds (default `'cup'`). */
+	readonly role?: ScaleRole;
+	/**
+	 * The other role's device id (connected, else remembered), or null. One
+	 * scale, one role: a connect to that device is refused (#666). Web
+	 * Bluetooth's chooser can't hide a device by id, so the check runs after
+	 * the pick.
+	 */
+	readonly otherRoleDeviceId?: () => string | null;
+	/** A connect was refused because the device holds the other role. */
+	readonly onRefused?: (message: string) => void;
+}
+
+/**
  * Owns the scale connection, its notification observation, and the command
- * write path. One instance per app; driven by the orchestrator.
+ * write path. One instance per role; driven by the orchestrator.
  */
 export class ScaleManager {
 	private device: BleDevice | null = null;
@@ -154,13 +223,35 @@ export class ScaleManager {
 	/** The pending {@link RESYNC_DELAY_MS} wait before a re-query, if any. */
 	private resyncTimer: ReturnType<typeof setTimeout> | null = null;
 
+	/** The core slot this manager feeds. */
+	readonly role: ScaleRole;
+	readonly #slot: ScaleSlot;
+
 	constructor(
 		private readonly core: CremaCore,
 		private readonly callbacks: ScaleManagerCallbacks,
 		/** The app runtime the connect program runs on (T-19); `null` only on
 		 *  unsupported browsers — `connect()` then fails gracefully. */
-		private readonly runtime: AppRuntime | null = null
-	) {}
+		private readonly runtime: AppRuntime | null = null,
+		private readonly options: ScaleManagerOptions = {}
+	) {
+		this.role = options.role ?? 'cup';
+		this.#slot = SLOTS[this.role];
+	}
+
+	/**
+	 * Whether `device` holds the other role: refuse it, back to idle, and say
+	 * so ("Already your cup scale").
+	 */
+	#refuseForRole(device: BluetoothDevice): boolean {
+		const other = this.options.otherRoleDeviceId?.() ?? null;
+		if (other === null || other !== device.id) return false;
+		const message = roleRefusal(this.role);
+		this.setState('idle');
+		this.callbacks.onStatus(`${message} — not connected as the ${this.role} scale`);
+		this.options.onRefused?.(message);
+		return true;
+	}
 
 
 	/**
@@ -180,7 +271,9 @@ export class ScaleManager {
 		// characteristic value-change listener stay bound, and its auto-reconnect
 		// loop may still be armed.
 		this.dropDevice();
-		this.callbacks.onStatus('Requesting a scale…');
+		this.callbacks.onStatus(
+			this.role === 'dose' ? 'Requesting a dose scale…' : 'Requesting a scale…'
+		);
 
 		// ── Phase 1: gesture-bound discovery + lifecycle wiring (manager) ──
 		let device: BleDevice;
@@ -199,11 +292,11 @@ export class ScaleManager {
 			if (isChooserCancelled(error)) {
 				// Dismissing the chooser is a choice, not a failed connection.
 				this.setState('idle');
-				this.callbacks.onStatus('Scale chooser closed — not connected');
+				this.callbacks.onStatus(`${this.#slot.name} chooser closed — not connected`);
 				return;
 			}
 			this.setState('failed');
-			this.callbacks.onStatus(`Scale connection failed: ${describeError(error)}`);
+			this.callbacks.onStatus(`${this.#slot.name} connection failed: ${describeError(error)}`);
 			return;
 		}
 		// A firmware flash started while the chooser was open.
@@ -211,6 +304,7 @@ export class ScaleManager {
 			this.setState('idle');
 			return;
 		}
+		if (this.#refuseForRole(device.device)) return;
 		await this.attach(device);
 	}
 
@@ -220,15 +314,18 @@ export class ScaleManager {
 	 */
 	async connectKnown(known: BluetoothDevice): Promise<void> {
 		if (this.#refuseForFlash()) return;
+		if (this.#refuseForRole(known)) return;
 		this.setState('connecting');
 		this.dropDevice();
-		this.callbacks.onStatus(`Reconnecting to the last scale (${known.name ?? known.id})…`);
+		this.callbacks.onStatus(
+			`Reconnecting to the last ${this.#slot.name.toLowerCase()} (${known.name ?? known.id})…`
+		);
 		await this.attach(new BleDevice(known));
 	}
 
 	#refuseForFlash(): boolean {
 		if (!this.heldForFirmwareFlash) return false;
-		this.callbacks.onStatus('Scale waits for the firmware update');
+		this.callbacks.onStatus(`${this.#slot.name} waits for the firmware update`);
 		return true;
 	}
 
@@ -291,13 +388,20 @@ export class ScaleManager {
 		this.uuids = null;
 		if (device === null) return;
 		device.disconnect();
-		void this.core.disconnectScale().catch(() => undefined);
+		void this.#clearSlot().catch(() => undefined);
+	}
+
+	/** Clear this role's core slot, folding the dose slot's output in. */
+	async #clearSlot(): Promise<void> {
+		const out = await this.#slot.disconnect(this.core);
+		if (out !== null) this.callbacks.onCoreOutput(out);
 	}
 
 	/** Wire a chosen device and run the connect program (both connect paths). */
 	private async attach(device: BleDevice): Promise<void> {
 		this.device = device;
-		device.setReconnectTimeline('Scale');
+		const name = this.#slot.name;
+		device.setReconnectTimeline(name);
 		// Each callback counts only while this is still the current device: a
 		// replaced device's late events must not touch the new link (the same
 		// rule as the DE1 manager; `disconnect` reports its own teardown).
@@ -306,26 +410,26 @@ export class ScaleManager {
 		device.onDisconnected(() => {
 			if (!current()) return;
 			this.setState('disconnected');
-			this.callbacks.onStatus('Scale disconnected');
+			this.callbacks.onStatus(`${name} disconnected`);
 		});
 		// On recovery the manager re-fires a settings query (via onReconnected).
 		device.onReconnectAttempt((attempt) => {
 			if (!current()) return;
 			this.setState('reconnecting');
-			this.callbacks.onStatus(`Reconnecting to scale… (attempt ${attempt})`);
+			this.callbacks.onStatus(`Reconnecting to ${name.toLowerCase()}… (attempt ${attempt})`);
 		});
 		device.onAdvertisement((rssi) => {
 			if (!current()) return;
-			this.callbacks.onStatus(advertisingStatus('Scale', rssi));
+			this.callbacks.onStatus(advertisingStatus(name, rssi));
 		});
 		device.onNotificationOverflow((characteristic, evicted) => {
 			if (!current()) return;
-			this.callbacks.onStatus(droppedNotificationsStatus('Scale', characteristic, evicted));
+			this.callbacks.onStatus(droppedNotificationsStatus(name, characteristic, evicted));
 		});
 		device.onReconnected(() => {
 			if (!current()) return;
 			this.setState('ready');
-			this.callbacks.onStatus('Reconnected — receiving scale weight');
+			this.callbacks.onStatus(`Reconnected — receiving ${name.toLowerCase()} weight`);
 			// The app re-queries the settings here.
 			this.noteQuery();
 			this.callbacks.onReconnected();
@@ -334,7 +438,7 @@ export class ScaleManager {
 		if (this.runtime === null) {
 			this.dropDevice();
 			this.setState('failed');
-			this.callbacks.onStatus('Scale connection failed: app runtime unavailable');
+			this.callbacks.onStatus(`${name} connection failed: app runtime unavailable`);
 			return;
 		}
 
@@ -347,15 +451,20 @@ export class ScaleManager {
 		// already disconnected (a ghost scale arms stop-at-weight with no
 		// weight data; audit r13 L-1). `current()` is checked in the same
 		// synchronous turn as the call, and the wasm bridge runs it at once.
-		const stale = () => Promise.reject(new Error('Scale was disconnected'));
+		const stale = () => Promise.reject(new Error(`${name} was disconnected`));
+		const slot = this.#slot;
 		const exit = await this.runtime.runPromiseExit(
 			scaleConnectProgram({
 				device,
 				core: {
-					connectScale: (name, services) =>
-						current() ? this.core.connectScale(name, services) : stale(),
-					scaleUuids: () => (current() ? this.core.scaleUuids() : stale()),
-					queryScaleSettings: () => (current() ? this.core.queryScaleSettings() : stale())
+					connectScale: (advertised, services) =>
+						current() ? slot.connect(this.core, advertised, services) : stale(),
+					scaleUuids: () => (current() ? slot.uuids(this.core) : stale()),
+					// The dose slot has no settings query: an empty output.
+					queryScaleSettings: () =>
+						current()
+							? slot.query(this.core).then((out) => out ?? { events: [], commands: [] })
+							: stale()
 				},
 				advertisedName: device.name,
 				onStatus: (line) => {
@@ -385,7 +494,7 @@ export class ScaleManager {
 								// Logged once when the core stopped (V2 P3-2).
 								if (isCoreStopped(error)) return;
 								this.callbacks.onStatus(
-									`Scale notification processing failed: ${describeError(error)}`
+									`${name} notification processing failed: ${describeError(error)}`
 								);
 							});
 					});
@@ -406,12 +515,12 @@ export class ScaleManager {
 			this.dropDevice();
 			this.setState('failed');
 			this.callbacks.onStatus(
-				`Scale connection failed at "${outcome.step}": ${describeError(outcome.cause)}`
+				`${name} connection failed at "${outcome.step}": ${describeError(outcome.cause)}`
 			);
 			return;
 		}
 		this.setState('ready');
-		this.callbacks.onStatus('Ready — receiving scale weight');
+		this.callbacks.onStatus(`Ready — receiving ${name.toLowerCase()} weight`);
 		if (queryOutput !== null) {
 			this.noteQuery();
 			this.callbacks.onCoreOutput(queryOutput);
@@ -430,7 +539,7 @@ export class ScaleManager {
 		if (device === null || !this.ready) return;
 		const why =
 			reason === ScaleLinkDeadReason.Silent ? 'no readings' : 'writes keep failing';
-		this.callbacks.onStatus(`Scale unresponsive (${why}) — reconnecting…`);
+		this.callbacks.onStatus(`${this.#slot.name} unresponsive (${why}) — reconnecting…`);
 		this.setState('reconnecting');
 		device.recycle();
 	}
@@ -442,8 +551,8 @@ export class ScaleManager {
 	 */
 	private reportWrite(device: BleDevice, ok: boolean): void {
 		if (ok ? this.device !== device : !this.writable(device)) return;
-		void this.core
-			.onScaleWriteResult(ok)
+		void this.#slot
+			.writeResult(this.core, ok)
 			.then((out) => {
 				if (this.device === device) this.callbacks.onCoreOutput(out);
 			})
@@ -467,9 +576,9 @@ export class ScaleManager {
 		// Reset the core's scale slice so a vanished scale leaves no stale
 		// weight + a reconnect starts clean (the same gap AND4 closed for
 		// Android's ScaleBleManager). Best-effort — never blocks the teardown.
-		await this.core.disconnectScale();
+		await this.#clearSlot();
 		this.setState('disconnected');
-		this.callbacks.onStatus('Scale disconnected');
+		this.callbacks.onStatus(`${this.#slot.name} disconnected`);
 	}
 
 	/**
@@ -490,11 +599,13 @@ export class ScaleManager {
 		const device = this.device;
 		const uuids = this.uuids;
 		if (device === null || uuids === null) {
-			this.callbacks.onStatus('Cannot write scale command — scale not connected');
+			this.callbacks.onStatus(
+				`Cannot write ${this.#slot.name.toLowerCase()} command — not connected`
+			);
 			return;
 		}
 		if (!this.writable(device)) {
-			this.callbacks.onStatus('Scale command not sent — the scale is not ready');
+			this.callbacks.onStatus(`${this.#slot.name} command not sent — it is not ready`);
 			return;
 		}
 		try {
@@ -509,7 +620,9 @@ export class ScaleManager {
 			if (this.device === device) this.wroteSinceQuery = true;
 			this.reportWrite(device, true);
 		} catch (error) {
-			this.callbacks.onStatus(`Scale command write was rejected: ${describeError(error)}`);
+			this.callbacks.onStatus(
+				`${this.#slot.name} command write was rejected: ${describeError(error)}`
+			);
 			this.reportWrite(device, false);
 			// Let the app layer re-sync optimistic UI state — a rejected
 			// config write otherwise leaves the control showing a value the
@@ -537,16 +650,16 @@ export class ScaleManager {
 			return null;
 		}
 		if (characteristicUuid === uuids.weight_notify.toLowerCase()) {
-			return 'ScaleWeight';
+			return this.#slot.weight;
 		}
 		if (characteristicUuid === uuids.command_write.toLowerCase()) {
-			return 'ScaleCommand';
+			return this.#slot.command;
 		}
 		if (
 			uuids.button_notify !== undefined &&
 			characteristicUuid === uuids.button_notify.toLowerCase()
 		) {
-			return 'ScaleButton';
+			return this.#slot.button;
 		}
 		return null;
 	}
