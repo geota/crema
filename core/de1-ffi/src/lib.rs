@@ -5600,15 +5600,24 @@ impl CremaBridge {
 
     /// The headless window's one-way wake at the shell's monotonic `now_ms`:
     /// a write only to a DE1 that last reported Sleep or GoingToSleep on a
-    /// ready link. See `CremaCore::headless_wake`.
-    pub fn headless_wake(&self, now_ms: u64) -> HeadlessResult {
+    /// ready link. `unattended`: no Crema screen in front, so with "Sleep
+    /// after" set to Never this wake sleeps after the 2 h cap (X36). See
+    /// `CremaCore::headless_wake`.
+    pub fn headless_wake(&self, now_ms: u64, unattended: bool) -> HeadlessResult {
         let (outcome, out) = self
             .core()
-            .headless_wake(std::time::Duration::from_millis(now_ms));
+            .headless_wake(std::time::Duration::from_millis(now_ms), unattended);
         HeadlessResult {
             outcome: outcome.into(),
             output: self.emit(out),
         }
+    }
+
+    /// When the idle-sleep timer will next sleep the DE1, on the idle-sleep
+    /// clock (`elapsedRealtime`), or `None` with nothing due. See
+    /// `CremaCore::idle_sleep_due_ms`.
+    pub fn idle_sleep_due_ms(&self) -> Option<u64> {
+        self.core().idle_sleep_due_ms()
     }
 
     /// The widget's one-way sleep at the shell's monotonic `now_ms`: a write
