@@ -516,15 +516,28 @@ impl VesselSlot {
         self.step_set_net = self.last_raw.and_then(|r| self.net(r));
     }
 
-    /// The machine path's measure ended with `grams` in the cup (a shot's
-    /// settled yield): committed to the ledger.
-    pub(crate) fn commit_machine(&mut self, contents: Contents, grams: f32, now: Duration) {
-        if self.active.is_none() || !grams.is_finite() || grams < COMMIT_MIN_G {
-            self.open = None;
+    /// The shot completed (`ShotCompleted`, after the drip settle): its
+    /// `Beverage` measure, held open since the session closed, commits once
+    /// in the vessel's own frame (its net less the net when the shot
+    /// opened, the drip included), and the next measure opens from here.
+    /// The shot path's `final_weight` is never taken: it can be gross.
+    pub(crate) fn commit_shot(
+        &mut self,
+        now: Duration,
+        ctx: MeasureCtx,
+        out: &mut Vec<crate::Event>,
+    ) {
+        if !self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.contents == Some(Contents::Beverage))
+        {
             return;
         }
-        self.push_ledger(contents, grams, now);
-        self.open = None;
+        self.commit_open(now);
+        if let Some(raw) = self.last_raw {
+            self.update_measure(raw, now, ctx, out);
+        }
     }
 
     fn push_ledger(&mut self, contents: Contents, grams: f32, now: Duration) {
@@ -687,11 +700,29 @@ const DOSE_TARE_LANDING: Duration = Duration::from_millis(1500);
 
 impl crate::CremaCore {
     /// The machine path's measure on the cup scale: a shot or hot water.
-    fn cup_machine_measure(&self) -> Option<MachineMeasure> {
-        match self.session?.mode {
-            de1_domain::session::ActiveMode::Espresso => Some(MachineMeasure::Beverage),
-            de1_domain::session::ActiveMode::HotWater => Some(MachineMeasure::Water),
-            _ => None,
+    ///
+    /// A shot's `Beverage` stays the measure after its session closes, until
+    /// `ShotCompleted` commits it with the drip ([`vessel_shot_completed`](Self::vessel_shot_completed)).
+    /// A shot that ends without one (its metrics dropped) lets it go on the
+    /// next reading, committing what it read.
+    fn cup_machine_measure(&mut self) -> Option<MachineMeasure> {
+        match self.session.map(|s| s.mode) {
+            Some(de1_domain::session::ActiveMode::Espresso) => {
+                self.vessel_cup_shot = true;
+                Some(MachineMeasure::Beverage)
+            }
+            Some(de1_domain::session::ActiveMode::HotWater) => {
+                self.vessel_cup_shot = false;
+                Some(MachineMeasure::Water)
+            }
+            Some(_) => None,
+            None if self.vessel_cup_shot && self.shot_metrics_open() => {
+                Some(MachineMeasure::Beverage)
+            }
+            None => {
+                self.vessel_cup_shot = false;
+                None
+            }
         }
     }
 
@@ -868,13 +899,19 @@ impl crate::CremaCore {
         self.vessel_cup.zero_at_open(self.clock)
     }
 
-    /// The shot ended with `final_weight` in the cup: the ledger takes it as
-    /// the beverage.
-    pub(crate) fn vessel_shot_completed(&mut self, final_weight: Option<f32>) {
-        let now = self.clock;
-        if let Some(g) = final_weight {
-            self.vessel_cup.commit_machine(Contents::Beverage, g, now);
+    /// The shot completed: the ledger takes its beverage once, as the cup
+    /// vessel's measure read it ([`VesselSlot::commit_shot`]).
+    pub(crate) fn vessel_shot_completed(&mut self, out: &mut crate::CoreOutput) {
+        self.vessel_cup_shot = false;
+        if self.read_only {
+            return;
         }
+        let ctx = MeasureCtx {
+            machine: None,
+            dose_follow: false,
+        };
+        self.vessel_cup
+            .commit_shot(self.clock, ctx, &mut out.events);
     }
 
     /// The cup scale's link dropped: no vessel on it any more.

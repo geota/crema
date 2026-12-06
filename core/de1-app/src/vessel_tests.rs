@@ -667,3 +667,97 @@ fn the_net_rides_on_each_cup_reading_while_a_vessel_is_on() {
     );
     let _ = UsualScale::Any;
 }
+
+/// The ledger's entries, rounded to the gram.
+fn ledger_g(m: &MeasureView) -> Vec<(Contents, f32)> {
+    m.ledger
+        .iter()
+        .map(|e| (e.contents.clone(), e.grams.round()))
+        .collect()
+}
+
+/// After the pour: the DE1 goes idle at `idle_at`, the drips take the cup
+/// scale to `settled` raw, and the settle completes the shot (quiet, or its
+/// backstop).
+/// Every output from the idle on.
+fn finish_shot(core: &mut CremaCore, settled: f32, idle_at: u64) -> CoreOutput {
+    let mut out = core.on_notification(Source::De1State, &[2, 0], idle_at);
+    out.events
+        .extend(hold(core, settled, idle_at + 100, idle_at + 1_500).events);
+    out.events.extend(core.on_tick(idle_at + 5_000).events);
+    assert_eq!(
+        out.events
+            .iter()
+            .filter(|e| matches!(e, Event::ShotCompleted { .. }))
+            .count(),
+        1,
+        "the settle completes the shot"
+    );
+    out
+}
+
+/// Review-cw2 must-fix probe 1: auto-tare on, 61 g of ice cream carried by
+/// the shot's tare, the pump stopping at 35 g and the drip settling at 36 g.
+/// The shot goes into the ledger once, as the settled 36 g: the session's
+/// close doesn't commit it, `ShotCompleted` does.
+#[test]
+fn the_shot_commits_once_with_its_drip() {
+    let mut core = core_with(vec![glass()], true);
+    place(&mut core, 180.0, 0);
+    core.set_step_measure(
+        ScaleRole::Cup,
+        Some(add(60.0, Contents::Other("ice cream".into()))),
+    );
+    hold(&mut core, 241.0, 2_800, 4_200);
+    core.set_step_measure(ScaleRole::Cup, None);
+    core.on_notification(Source::De1State, &[2, 0], 4_250);
+    core.on_notification(Source::De1State, &[4, 2], 4_300);
+    hold(&mut core, 241.0, 4_400, 5_000);
+    hold(&mut core, 0.0, 5_100, 6_500);
+    core.on_notification(Source::De1State, &[4, 5], 6_550);
+    for (i, t) in (6_600..=17_000).step_by(100).enumerate() {
+        let g = (i as f32 * 0.35).min(35.0);
+        core.on_notification(Source::ScaleWeight, &bookoo(g), t);
+    }
+    let idle = core.on_notification(Source::De1State, &[2, 0], 17_100);
+    assert!(
+        last_measure(&idle).is_none_or(|m| m.ledger.len() == 1),
+        "the session's close commits nothing: {:?}",
+        last_measure(&idle)
+    );
+    let out = finish_shot(&mut core, 36.0, 17_200);
+    let m = last_measure(&out).expect("a measure");
+    assert_eq!(
+        ledger_g(&m),
+        [
+            (Contents::Other("ice cream".into()), 61.0),
+            (Contents::Beverage, 36.0)
+        ]
+    );
+    // And it stays that way: the next readings commit nothing more.
+    let later = hold(&mut core, 36.0, 22_300, 24_000);
+    if let Some(m) = last_measure(&later) {
+        assert_eq!(m.ledger.len(), 2, "{:?}", m.ledger);
+    }
+}
+
+/// Review-cw2 must-fix probe 2: auto-tare off with a 10 g spoon nothing
+/// measured, so the shot's weight is refused and `final_weight` is the gross
+/// reading. The ledger takes the coffee the vessel's measure read (35 g),
+/// once, never the gross 225 g.
+#[test]
+fn a_refused_shot_commits_the_vessel_measure_not_the_gross() {
+    let mut core = core_with(vec![glass()], false);
+    place(&mut core, 180.0, 0);
+    hold(&mut core, 190.0, 2_800, 4_400);
+    core.on_notification(Source::De1State, &[2, 0], 4_450);
+    core.on_notification(Source::De1State, &[4, 5], 4_500);
+    assert_eq!(core.weight_stop_blocked_by(), Some("scale-not-tared"));
+    for (i, t) in (4_600..=15_000).step_by(100).enumerate() {
+        let g = 190.0 + (i as f32 * 0.35).min(34.7);
+        core.on_notification(Source::ScaleWeight, &bookoo(g), t);
+    }
+    let out = finish_shot(&mut core, 225.0, 15_100);
+    let m = last_measure(&out).expect("a measure");
+    assert_eq!(ledger_g(&m), [(Contents::Beverage, 35.0)]);
+}

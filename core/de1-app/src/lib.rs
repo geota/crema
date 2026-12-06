@@ -693,6 +693,9 @@ pub struct CremaCore {
     /// The core saw a tare land on the cup scale's reading being handled:
     /// the vessel carries what was in it.
     cup_tare_landed_now: bool,
+    /// An espresso's `Beverage` measure on the cup vessel is open until its
+    /// `ShotCompleted` (the drip included), past the session's close.
+    vessel_cup_shot: bool,
     /// When the last dose-scale tare went out: a reading at zero soon after
     /// is its landing, and the dose vessel carries what was in it.
     dose_tare_sent_at: Option<Duration>,
@@ -1538,6 +1541,7 @@ impl CremaCore {
             vessel_cup: vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
             vessel_dose: vessel::VesselSlot::new(de1_domain::ScaleRole::Dose),
             cup_tare_landed_now: false,
+            vessel_cup_shot: false,
             dose_tare_sent_at: None,
             cup_offer: de1_domain::CupDoseOffer::default(),
             weight_chip: de1_domain::WeightChip::default(),
@@ -7262,7 +7266,7 @@ impl CremaCore {
         // Classified here so both shells act on the same rule (previously
         // each re-implemented the aborted thresholds + cleaning-profile lookup).
         let disposition = shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type);
-        self.vessel_shot_completed(final_weight);
+        self.vessel_shot_completed(out);
         out.events.push(Event::ShotCompleted {
             duration: duration_ms,
             sample_count,
