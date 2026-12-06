@@ -88,6 +88,8 @@ internal class MachineSessionController(
     private val setLinkPriority: suspend (Boolean) -> Unit,
     /** The library records a completed shot ([LibraryController.captureCompletedShot]). */
     private val captureCompletedShot: (Long, Float?, Float?, Float?, Long, String, ShotDisposition, Float?) -> Unit,
+    /** Keep a completed shot's replayable capture ([LibraryController.saveShotCapture], #645). */
+    private val saveShotCapture: (String, String) -> Unit = { _, _ -> },
     /** Show the core's hot-water target (a hub tells its remotes). */
     private val setHotWaterTarget: (HotWaterTarget?) -> Unit,
     /** Push the hub's config snapshot to its remotes (a no-op elsewhere). */
@@ -262,6 +264,9 @@ internal class MachineSessionController(
             )
         }
         lane.on<Event.ShotStarted> {
+            // The capture's span starts here (the notification clock), 15 s
+            // early, as web's capture lead (#645).
+            shotStartedAtElapsed = SystemClock.elapsedRealtime()
             // Entering a shot: flip the resting↔extracting flag and zero the
             // per-shot counters so the Brew timer / phase / volume restart.
             // The readouts first: nothing sees a running shot over the last
@@ -544,6 +549,16 @@ internal class MachineSessionController(
                 c.disposition ?: ShotDisposition.Record,
                 c.peak_weight, // peakWeightG
             )
+            // The shot's replayable capture (#645): the core's slice for its
+            // span, kept beside the row once the row's save has run.
+            shotStartedAtElapsed?.let { started ->
+                if ((c.disposition ?: ShotDisposition.Record) == ShotDisposition.Record) {
+                    val from = (started - LEAD_BEFORE_SHOT_MS).coerceAtLeast(0L).toULong()
+                    val slice = runCatching { bridge.captureSliceJsonl(from, SystemClock.elapsedRealtime().toULong()) }.getOrNull()
+                    if (!slice.isNullOrBlank()) saveShotCapture(shotId, slice)
+                }
+            }
+            shotStartedAtElapsed = null
             // The water flush is [MaintenanceController]'s own handler.
             // Freeze this shot's event trail to disk while it is still in
             // the rolling buffer. A "stop at weight didn't work" report
@@ -802,6 +817,9 @@ internal class MachineSessionController(
         BrewDefaults(doseG = s.defaultDoseG, ratio = s.defaultRatio, brewTempC = s.defaultBrewTempC, preinfusionS = s.defaultPreinfuseS)
 
     private fun nowMs(): ULong = SystemClock.elapsedRealtime().toULong()
+
+    /** When the running shot started, on the notification clock; null between shots. */
+    private var shotStartedAtElapsed: Long? = null
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
     /** Run a cup call on the lane, apply its output, and read the next cup. */
@@ -1408,3 +1426,6 @@ internal fun scaleRequiredNotice(
 }
 
 private val noticeJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/** How far before a shot's start its capture reaches, as web's capture lead. */
+private const val LEAD_BEFORE_SHOT_MS = 15_000L

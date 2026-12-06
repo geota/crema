@@ -159,6 +159,8 @@ class HistoryStore(
     indexVersionCode: Long = coffee.crema.BuildConfig.VERSION_CODE.toLong(),
 ) {
     private val file get() = File(context.filesDir, FILE_NAME)
+    /** The shots' replayable captures (#645): a row that leaves the store takes its capture. */
+    private val shotCaptures = coffee.crema.capture.ShotCaptureStore(context)
     private val markerFile get() = File(context.filesDir, MARKER_NAME)
     private val snapshotFile get() = File(context.filesDir, SNAPSHOT_NAME)
     /** The pending journal: P3a's `history-pending.jsonl`, or after the flip stage 2's `history-sqlite/pending.jsonl` (#310 A5). */
@@ -2104,6 +2106,12 @@ class HistoryStore(
                         journalDeletes(ids)
                     }
                     Mode.UNOPENED -> Unit
+                }
+                // A row that left the store takes its capture with it (#645,
+                // review-759): after the row's delete landed, in every mode
+                // that deletes now (a blocked store journals it for later).
+                if (mode == Mode.SQL || mode == Mode.AUTH || mode == Mode.LEGACY) {
+                    runCatching { shotCaptures.delete(ids) }.onFailure { persistLine("capture delete: ${it.message}") }
                 }
                 deleting.removeAll(ids.toSet())
                 bumpVersion()
