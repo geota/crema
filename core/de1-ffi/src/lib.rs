@@ -4931,6 +4931,28 @@ impl CremaBridge {
         self.emit(self.core().tare_dose_scale())
     }
 
+    /// The container library (#669), a `Container[]` JSON: recognition
+    /// matches against it. Call it whenever the library changes. A JSON
+    /// [`CoreOutput`].
+    pub fn set_containers(&self, containers_json: String) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .set_containers_json(&containers_json)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
+    }
+
+    /// Pick the vessel on `role`'s scale (`"cup"` / `"dose"`) by hand, or
+    /// none with `None` (#669). A JSON [`CoreOutput`].
+    pub fn pick_container(
+        &self,
+        role: String,
+        container_id: Option<String>,
+    ) -> Result<String, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.emit(self.core().pick_container(role, container_id.as_deref())))
+    }
+
     /// Take the cup scale's steady weight as this cup's dose (#665's
     /// one-scale offer); a no-op when the offer no longer holds. A JSON
     /// [`CoreOutput`]. See [`de1_app::CremaCore::use_cup_weight_as_dose`].

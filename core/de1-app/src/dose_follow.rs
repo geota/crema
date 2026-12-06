@@ -197,7 +197,7 @@ pub(crate) struct DoseFollow {
     paused: bool,
     /// "Fill Brew's dose" (default on): off, the weight shows and nothing
     /// is captured.
-    fill: bool,
+    pub(crate) fill: bool,
     /// The last capture that became the cup's reading.
     capture: Option<Capture>,
     /// The core time of the weigh the cup holds for the next shot
@@ -381,7 +381,9 @@ impl CremaCore {
                 self.dose_scale.decent_tare_counter = counter;
             }
         }
-        // The tare starts a new weigh.
+        // The tare starts a new weigh, and a vessel on the scale carries what
+        // was in it once it lands (#669).
+        self.dose_tare_sent_at = Some(self.clock);
         self.dose_follow.detector.clear();
         self.dose_follow.episode_captured = false;
         self.gate_read_only(out)
@@ -789,7 +791,18 @@ impl CremaCore {
             self.dose_scale.battery_percent = reading.battery_percent;
         }
         self.dose_follow.quiet = false;
-        self.on_dose_reading(reading.weight_g, now, out);
+        // The vessel on the dose scale first (#669): dose follow reads its net.
+        let raw = reading.weight_g;
+        let g = self.vessel_on_dose_reading(raw, now, out);
+        let first = out.events.len();
+        self.on_dose_reading(g, now, out);
+        let net = self.dose_vessel_net(raw);
+        for e in &mut out.events[first..] {
+            if let Event::DoseScaleReading { weight, net: n, .. } = e {
+                *weight = raw;
+                *n = net;
+            }
+        }
     }
 
     /// A dose-scale command notification: state only (the Bookoo's serial
@@ -816,6 +829,7 @@ impl CremaCore {
                 weight: g,
                 steady: steady.is_some(),
                 battery: self.dose_scale.battery_percent,
+                net: None,
             });
         }
         match steady {
@@ -836,7 +850,7 @@ impl CremaCore {
             self.dose_follow.episode_captured = false;
             return;
         }
-        if f.paused || !f.fill || f.episode_captured {
+        if f.paused || !f.fill || f.episode_captured || self.dose_follow_paused_by_vessel() {
             return;
         }
         // Under a tenth from the last unused capture (or the held one): noise.

@@ -77,6 +77,9 @@ mod stop_control;
 mod sweep;
 #[cfg(test)]
 mod unknown_substate_tests;
+pub mod vessel;
+#[cfg(test)]
+mod vessel_tests;
 mod warmup;
 #[cfg(test)]
 mod weight_chip_tests;
@@ -677,6 +680,22 @@ pub struct CremaCore {
     dose_scale: scale_slot::ScaleSlot,
     /// The dose follow: steadiness, the capture, its claim (#664).
     dose_follow: dose_follow::DoseFollow,
+    /// The user's container library, from the shell ([`set_containers`](Self::set_containers), #669).
+    containers: Vec<de1_domain::Container>,
+    /// When each container was last made active: recognition prefers the
+    /// most recent of several matches.
+    container_last_used: std::collections::HashMap<String, Duration>,
+    /// The vessel on the cup scale (#669): display, measures, the ledger, and
+    /// with auto-tare off the espresso's zero at open.
+    vessel_cup: vessel::VesselSlot,
+    /// The vessel on the dose scale (#669): dose follow reads its net.
+    vessel_dose: vessel::VesselSlot,
+    /// The core saw a tare land on the cup scale's reading being handled:
+    /// the vessel carries what was in it.
+    cup_tare_landed_now: bool,
+    /// When the last dose-scale tare went out: a reading at zero soon after
+    /// is its landing, and the dose vessel carries what was in it.
+    dose_tare_sent_at: Option<Duration>,
     /// The cup scale's steady weight offered as the dose with no dose scale (#665).
     cup_offer: de1_domain::CupDoseOffer,
     /// Brew's one weight tile with two scales (#666): its shot phases.
@@ -1514,6 +1533,12 @@ impl CremaCore {
             scale: scale_slot::ScaleSlot::default(),
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
+            containers: Vec::new(),
+            container_last_used: std::collections::HashMap::new(),
+            vessel_cup: vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
+            vessel_dose: vessel::VesselSlot::new(de1_domain::ScaleRole::Dose),
+            cup_tare_landed_now: false,
+            dose_tare_sent_at: None,
             cup_offer: de1_domain::CupDoseOffer::default(),
             weight_chip: de1_domain::WeightChip::default(),
             dose_buttons: scale_buttons::ScaleButtons::default(),
@@ -1802,6 +1827,8 @@ impl CremaCore {
             self.preheat_link_lost = true;
         }
         self.scale.disconnect();
+        // No readings, no vessel (#669): the shell knows the scale went.
+        let _ = self.vessel_cup_link_lost();
         self.cup_offer.relinked();
         self.scale_buttons.scale_changed();
         self.tare_watch = None;
@@ -3408,6 +3435,8 @@ impl CremaCore {
         };
         if weight_g.abs() <= TARE_SETTLE_G {
             self.tare_watch = None;
+            // Seen landing: a vessel on the scale carries what was in it (#669).
+            self.cup_tare_landed_now = true;
         } else if now.saturating_sub(watch.sent) >= TARE_SETTLE_TIMEOUT {
             self.tare_watch =
                 (!watch.fallback_sent && self.push_tare_fallback(out)).then_some(TareWatch {
@@ -4510,6 +4539,17 @@ impl CremaCore {
         // user's weigh, not DE1 state.
         let dose_scale = self.dose_scale.across_de1_reset(self.clock);
         let dose_follow = std::mem::take(&mut self.dose_follow);
+        // The vessels are on the scales, which outlive the DE1 link (#669).
+        let containers = std::mem::take(&mut self.containers);
+        let container_last_used = std::mem::take(&mut self.container_last_used);
+        let vessel_cup = std::mem::replace(
+            &mut self.vessel_cup,
+            vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
+        );
+        let vessel_dose = std::mem::replace(
+            &mut self.vessel_dose,
+            vessel::VesselSlot::new(de1_domain::ScaleRole::Dose),
+        );
         // Brew's weight tile keeps its phase: the scales outlive the DE1 link,
         // and a shot cut off by the drop leaves it on the next idle state.
         let weight_chip = std::mem::take(&mut self.weight_chip);
@@ -4628,6 +4668,10 @@ impl CremaCore {
         self.scale = scale;
         self.dose_scale = dose_scale;
         self.dose_follow = dose_follow;
+        self.containers = containers;
+        self.container_last_used = container_last_used;
+        self.vessel_cup = vessel_cup;
+        self.vessel_dose = vessel_dose;
         self.weight_chip = weight_chip;
         self.dose_buttons = dose_buttons;
         self.wall_offset_ms = wall_offset_ms;
@@ -5272,6 +5316,22 @@ impl CremaCore {
             }
             return;
         };
+        let raw = reading.weight_g;
+        let first_event = out.events.len();
+        self.cup_tare_landed_now = false;
+        self.handle_cup_reading(&reading, now, out);
+        self.vessel_after_cup_reading(raw, first_event, now, out);
+    }
+
+    /// A cup-scale reading through the shot path. The vessel step runs after
+    /// it ([`vessel_after_cup_reading`](Self::vessel_after_cup_reading)), so
+    /// the shot path reads the vessel as it stood before this reading.
+    fn handle_cup_reading(
+        &mut self,
+        reading: &de1_scale::ScaleReading,
+        now: Duration,
+        out: &mut CoreOutput,
+    ) {
         // A session that opened before the scale's first reading takes the
         // user's zero on it, with auto-tare off. Before flow nothing pours,
         // so the reading is the zero. After it the cup has coffee in it, and
@@ -5279,7 +5339,7 @@ impl CremaCore {
         // limit for a load that moved with no readings).
         if std::mem::take(&mut self.users_zero_pending) {
             if self.weighing_mode().is_none() && self.sample_flow_at.is_none() {
-                self.take_users_zero();
+                self.take_users_zero(false);
             } else if let Some(session) = self.session.as_mut() {
                 session.tared();
             }
@@ -5314,7 +5374,7 @@ impl CremaCore {
         {
             let fired = self.evaluate_auto_tare(reading.weight_g, now, out);
             if fired || self.auto_tare_pending {
-                self.push_suppressed_reading(&reading, now, out);
+                self.push_suppressed_reading(reading, now, out);
                 return;
             }
         }
@@ -5385,7 +5445,7 @@ impl CremaCore {
                 // from a gap is back now, not when the wait ends.
                 self.scale_returning = false;
                 self.pre_gate_gap = false;
-                self.push_suppressed_reading(&reading, now, out);
+                self.push_suppressed_reading(reading, now, out);
                 return;
             }
         } else if self.tare_unlanded && self.shows_tare_landed(reading.weight_g, true) {
@@ -5408,7 +5468,7 @@ impl CremaCore {
         let Some(net_weight) = self.untared_guard(raw_g, now, out) else {
             // Mid-settle: show the raw reading (the user should see the cup
             // land) but keep the estimator / metrics / auto-stop out of it.
-            Self::push_settling_reading(&mut self.last_scale_estimate, &reading, raw_g, now, out);
+            Self::push_settling_reading(&mut self.last_scale_estimate, reading, raw_g, now, out);
             return;
         };
         // Spike gate (Decenza weightprocessor parity, their issue #610): a
@@ -5461,7 +5521,7 @@ impl CremaCore {
             WeightVerdict::Disturbed if self.on_disturbed(from_net, raw_g, since_ml, now) => {
                 Self::push_settling_reading(
                     &mut self.last_scale_estimate,
-                    &reading,
+                    reading,
                     raw_g,
                     now,
                     out,
@@ -5563,6 +5623,7 @@ impl CremaCore {
             device_battery: reading.battery_percent,
             device_flow_smoothing: reading.flow_smoothing,
             device_auto_stop: reading.auto_stop,
+            net: None,
         });
         // The guided brew session rides the same smoothed estimate the
         // ScaleReading event carries (issue #10). No DE1 coupling: this
@@ -5606,6 +5667,7 @@ impl CremaCore {
             device_battery: reading.battery_percent,
             device_flow_smoothing: reading.flow_smoothing,
             device_auto_stop: reading.auto_stop,
+            net: None,
         });
     }
 
@@ -5634,6 +5696,7 @@ impl CremaCore {
             device_battery: reading.battery_percent,
             device_flow_smoothing: reading.flow_smoothing,
             device_auto_stop: reading.auto_stop,
+            net: None,
         });
     }
 
@@ -5752,6 +5815,8 @@ impl CremaCore {
     /// The shot-start tare was seen landing at `now`: start the post-tare
     /// series clean from this reading.
     fn tare_landed(&mut self, now: Duration) {
+        // A vessel on the scale carries what this tare zeroed (#669).
+        self.cup_tare_landed_now = true;
         // Weight refused while the tare went unseen comes back, its stop's
         // estimate started again: the readings it took through the refusal
         // (a bump on a return that wasn't the landing) aren't the cup, and
@@ -7197,6 +7262,7 @@ impl CremaCore {
         // Classified here so both shells act on the same rule (previously
         // each re-implemented the aborted thresholds + cleaning-profile lookup).
         let disposition = shot_disposition(duration_ms, final_weight, stop_target_g, beverage_type);
+        self.vessel_shot_completed(final_weight);
         out.events.push(Event::ShotCompleted {
             duration: duration_ms,
             sample_count,
@@ -7482,7 +7548,7 @@ impl CremaCore {
                 // With auto-tare off the user's own zero stands, unless the
                 // scale reads a load when the shot opens (§3.5).
                 if !self.auto_tare {
-                    self.take_users_zero();
+                    self.take_users_zero(true);
                 }
                 self.auto_tare_window.reset();
                 self.last_auto_tare = None;
@@ -7721,7 +7787,7 @@ impl CremaCore {
                 // echo, which can carry the 250 ml backstop (review #25).
                 if kind == de1_domain::WaterSessionKind::HotWater {
                     if !self.auto_tare {
-                        self.take_users_zero();
+                        self.take_users_zero(false);
                     }
                     // The pour's stop exists from its start (`DESIGN.md`
                     // §3.3), with its weight target and its V.
