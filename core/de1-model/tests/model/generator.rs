@@ -624,8 +624,9 @@ pub(crate) enum Disturbance {
         at_ms: u64,
         ms: u64,
         /// With the backlog: the share of it that arrives, percent, and the
-        /// spacing of its readings, ms (Decenza's field log shows partial
-        /// catch-up).
+        /// spacing of its readings, 1 to 60 ms (Decenza's field log shows
+        /// partial catch-up; widened from 20 ms at review-750's request on
+        /// #781).
         backlog: Option<(u8, u64)>,
     },
     /// Quiet for 1.5 to 6 s, then resumes with nothing from the gap.
@@ -815,7 +816,7 @@ pub(crate) fn disturbance(
             3u64..=15,
             prop_oneof![
                 Just(None),
-                ((3u8..=10).prop_map(|p| p * 10), 1u64..=20).prop_map(Some),
+                ((3u8..=10).prop_map(|p| p * 10), 1u64..=60).prop_map(Some),
             ],
         )
             .prop_map(|(at_ms, t, backlog)| Disturbance::ShortStall { at_ms, ms: t * 100, backlog }),
