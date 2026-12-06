@@ -2606,6 +2606,8 @@ class LibraryController(
         withContext(Dispatchers.IO) {
             BeanImageStore.deleteAll(app)
             coffee.crema.diag.ShotDiag.clear(app)
+            // The shots' replayable captures, the whole directory (#645).
+            shotCaptures.erase()
         }
         return historyStayed
     }
@@ -4012,7 +4014,8 @@ class LibraryController(
             // The row goes on screen; its curve, profile and brew series wait for the save (#310 P4a).
             val row = staged(shot)
             addMade(row, cut)
-            saveHistory()
+            // Its capture waits for this save attempt (#645, review-759).
+            keptSave = scope.launch { persistHistory() }
             cut.say()
             kept(row, effects)
         }
@@ -4022,6 +4025,116 @@ class LibraryController(
         // And the flow-calibration ledger (#673): `takeStoredShot` above just
         // appended the shot's row.
         scope.launch { persistFlowCalibration() }
+    }
+
+    /** The shots' replayable captures (#645). */
+    private val shotCaptures = coffee.crema.capture.ShotCaptureStore(app)
+
+    /** The last kept shot's history save: its capture is written after it. */
+    private var keptSave: kotlinx.coroutines.Job? = null
+
+    /**
+     * Keep the shot [id]'s replayable capture [jsonl] (the core's slice for
+     * the shot's span, #645), on both shells: once the row's save attempt has
+     * finished, whatever its result (a failed save keeps the row in memory or
+     * the journal, and an orphan file is harmless). Nothing when "Captures
+     * kept" is Off, for a replay, or on a remote. Then the captures past the
+     * limit go, pinned shots spared.
+     */
+    fun saveShotCapture(id: String, jsonl: String) {
+        val s = uiState()
+        if (jsonl.isBlank() || s.bleSessionsKeep == coffee.crema.ble.BleSessionRecorder.SESSIONS_OFF || s.replayPrimary || s.mirror != null) return
+        val save = keptSave
+        scope.launch {
+            save?.join()
+            withContext(Dispatchers.IO) {
+                runCatching { shotCaptures.write(id, jsonl) }.onFailure { appendLog("Couldn't keep the shot's capture: ${it.message}") }
+            }
+            pruneShotCaptures()
+        }
+    }
+
+    /**
+     * Drop the captures past "Captures kept" (the core's `captures_to_drop`,
+     * review-759): only over shots that have a capture, pinned ones spared,
+     * and only ids the history names, never an orphan. Not until the history
+     * has loaded healthy, and checked again just before the delete.
+     */
+    suspend fun pruneShotCaptures(core: (String) -> String = { coffee.crema.core.capturesToDropJson(it) }) {
+        fun ready() = rowsReady && historySettled
+        if (!ready()) return
+        val keep = uiState().bleSessionsKeep
+        if (keep == coffee.crema.ble.BleSessionRecorder.SESSIONS_ALL) return
+        val ids = withContext(Dispatchers.IO) { shotCaptures.ids() }
+        if (ids.isEmpty()) return
+        val rows = historyRows().filter { it.id in ids }
+        val shots = kotlinx.serialization.json.buildJsonArray {
+            for (r in rows) add(kotlinx.serialization.json.buildJsonObject {
+                put("id", kotlinx.serialization.json.JsonPrimitive(r.id))
+                put("completedAtMs", kotlinx.serialization.json.JsonPrimitive(r.completedAtMs))
+                put("pinned", kotlinx.serialization.json.JsonPrimitive(r.pinned))
+            })
+        }
+        val keepJson = if (keep <= 0) """{"kind":"Off"}""" else """{"kind":"Newest","details":{"count":$keep}}"""
+        val drop = runCatching {
+            json.decodeFromString(ListSerializer(String.serializer()), core("""{"shots":$shots,"keep":$keepJson}"""))
+        }.getOrElse { appendLog("Capture retention failed: ${it.message}"); return }
+        if (drop.isEmpty() || !ready()) return
+        withContext(Dispatchers.IO) { shotCaptures.delete(drop) }
+    }
+
+    /** Whether the shot [id] has a replayable capture (#645). */
+    fun hasShotCapture(id: String): Boolean = shotCaptures.has(id)
+
+    /** The shot [id]'s replayable capture with the name web gives it
+     *  (`<shot stamp>.jsonl`), or null when it has none. */
+    suspend fun shotCaptureFile(id: String): Pair<String, String>? {
+        val row = historyRows().firstOrNull { it.id == id } ?: return null
+        val text = withContext(Dispatchers.IO) { shotCaptures.read(id) } ?: return null
+        return captureEntryName(row.completedAtMs) to text
+    }
+
+    /** What "Replayable captures (.zip)" made: the zip, and how many shots
+     *  went in and were skipped (no capture). */
+    class CaptureZip(val bytes: ByteArray, val included: Int, val skipped: Int)
+
+    /**
+     * Every live shot's capture in one zip, web's layout: `<shot stamp>.jsonl`
+     * per captured shot, the rest skipped. Two shots in one second get `-2`,
+     * `-3` … so none drops out (review-759). Null with no capture at all,
+     * after saying how many were skipped.
+     */
+    suspend fun shotCapturesZip(): CaptureZip? = withContext(Dispatchers.IO) {
+        val rows = historyRows()
+        val have = shotCaptures.ids()
+        val names = HashSet<String>()
+        val entries = rows.mapNotNull { row ->
+            if (row.id !in have) return@mapNotNull null
+            val text = shotCaptures.read(row.id) ?: return@mapNotNull null
+            uniqueName(captureEntryName(row.completedAtMs), names) to text.toByteArray(Charsets.UTF_8)
+        }
+        val included = entries.size
+        val out = java.io.ByteArrayOutputStream()
+        // Through the shell's one zip writer (#613).
+        if (included > 0) coffee.crema.persist.writeZip(out, entries)
+        val skipped = rows.size - included
+        if (included == 0) {
+            withContext(Dispatchers.Main) {
+                notify("No replayable captures found: $skipped shot(s) have no raw bytes. Use Community v2 for those.")
+            }
+            return@withContext null
+        }
+        CaptureZip(out.toByteArray(), included, skipped)
+    }
+
+    /** Write raw [bytes] (a captures zip) to the picked [uri]. */
+    fun writeBytesToUri(uri: Uri, bytes: ByteArray, done: String) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null }.getOrDefault(false)
+            }
+            notify(if (ok) done else "Export failed — couldn't write")
+        }
     }
 
     /** A kept shot's [row]: offered to the armed upload destinations and its
@@ -4720,4 +4833,18 @@ internal fun shotFileName(completedAtMs: Long): String {
         c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH),
         c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), c.get(java.util.Calendar.SECOND),
     )
+}
+
+/** A capture's file name, as web names it: the shot's stamp, `.jsonl`. */
+internal fun captureEntryName(completedAtMs: Long): String = shotFileName(completedAtMs).removeSuffix(".shot.json") + ".jsonl"
+
+/** [name], or `name-2.jsonl`, `-3` … the first not in [taken] (which it joins). */
+internal fun uniqueName(name: String, taken: MutableSet<String>): String {
+    var candidate = name
+    var n = 2
+    while (!taken.add(candidate)) {
+        candidate = name.removeSuffix(".jsonl") + "-$n.jsonl"
+        n++
+    }
+    return candidate
 }

@@ -227,6 +227,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG ->
             library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG)
         },
+        saveShotCapture = { id, jsonl -> library.saveShotCapture(id, jsonl) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
         pushConfig = { proxy.pushConfig() },
         armWake = { wake.arm(it) },
@@ -2113,6 +2114,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Export a stored shot as JSON via the system share sheet. */
     suspend fun shotFile(id: String): Pair<String, String>? = library.shotFile(id)
     fun shareShot(id: String) = library.shareShot(id)
+    fun hasShotCapture(id: String): Boolean = library.hasShotCapture(id)
+    suspend fun shotCaptureFile(id: String): Pair<String, String>? = library.shotCaptureFile(id)
+    suspend fun shotCapturesZip(): LibraryController.CaptureZip? = library.shotCapturesZip()
+    fun writeBytesToUri(uri: android.net.Uri, bytes: ByteArray, done: String) = library.writeBytesToUri(uri, bytes, done)
 
     /** The save picker's file name for the bean library in [format], or null when there's nothing to export. */
     fun beansArchiveFileName(format: coffee.crema.core.ArchiveFormat): String? = library.beansArchiveFileName(format)
