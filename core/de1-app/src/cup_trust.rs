@@ -314,8 +314,34 @@ impl CremaCore {
     /// the session stays `Unknown`, and its first reading, if it comes before
     /// flow, is checked the same way, or a load set down before it would read
     /// as coffee.
-    pub(crate) fn take_users_zero(&mut self) {
+    ///
+    /// With `vessel` (an espresso's open, never the pending first reading or
+    /// hot water), a vessel on the cup scale whose contents are known and
+    /// whose readings since it went on are steady at its expected gross
+    /// gives the zero instead: the window's maximum, what is actually on the
+    /// scale (review-750's design check for #669). A tare at the open, in
+    /// software: anything set down later goes to the preheat settle, and
+    /// anything lifted reads low, so it can only stop late.
+    pub(crate) fn take_users_zero(&mut self, vessel: bool) {
         let reading = self.scale.codec.as_ref().map(|_| self.scale.last_reading_g);
+        let vessel_zero = if vessel && reading.flatten().is_some() {
+            self.vessel_zero_at_open()
+        } else {
+            None
+        };
+        if let Some(zero) = vessel_zero {
+            self.saw_zero_offset_g = zero;
+            self.users_zero_pending = false;
+            // As the untared guard's latch: the net just stepped by the zero,
+            // which the flow trend and the spike gate would read as a pour or
+            // a disturbance.
+            self.flow.reset();
+            self.weight_gate.reset();
+            if let Some(session) = self.session.as_mut() {
+                session.tared();
+            }
+            return;
+        }
         let Some(session) = self.session.as_mut() else {
             return;
         };

@@ -2945,6 +2945,11 @@ export type Event =
 	 * selector reflect the real current mode.
 	 */
 	device_auto_stop?: number;
+	/**
+	 * The reading less the active vessel's zero (#669), grams: what's in
+	 * the vessel. `None` with no vessel on. `weight` stays as it was.
+	 */
+	net?: number;
 }}
 	/** The DE1 reported its water-tank level. */
 	| { type: "WaterLevel", content: {
@@ -3246,6 +3251,27 @@ export type Event =
 	 * reports one; `None` otherwise (the Devices card's level).
 	 */
 	battery?: number;
+	/**
+	 * The reading less the active vessel's zero (#669), grams. `None`
+	 * with no vessel on.
+	 */
+	net?: number;
+}}
+	/**
+	 * The vessel on a scale changed (#669): recognised, picked, put back,
+	 * gone, or one that matches nothing went on.
+	 */
+	| { type: "VesselChanged", content: {
+	scale: ScaleRole;
+	/** The active container; `None` when cleared or unrecognised. */
+	container_id?: string;
+	source: VesselSource;
+	/** Other containers the reading also matched, for the chip. */
+	others: string[];
+}}
+	/** What a scale's net weight means changed, or its value moved (#669). */
+	| { type: "MeasureChanged", content: {
+	measure: MeasureView;
 }}
 	/**
 	 * The dose scale captured a dose for this cup (#664): it is already
@@ -6532,6 +6558,15 @@ export interface LastGrindRow {
 	grind?: string;
 }
 
+/** One entry of a vessel's ledger. */
+export interface LedgerEntry {
+	contents: Contents;
+	/** Grams it added. */
+	grams: number;
+	/** Core time it was committed, ms (monotonic, this launch only). */
+	atMs: number;
+}
+
 /**
  * The Crema library archive: write `jsonl` as `jsonl_entry`, then each
  * image entry's bag photo, in this order.
@@ -6805,6 +6840,49 @@ export interface MaintenanceState {
 	 * its burrs or interval set). Empty on a save from before the field.
 	 */
 	burrs?: BurrWear[];
+}
+
+/** Whether a target counts what the step adds, or the vessel's running total. */
+export enum TargetMode {
+	/** What the step adds ("Add 100 g ice"). */
+	Add = "add",
+	/** The running total ("Pour to 250 g"). */
+	Total = "total",
+}
+
+/** The device a target weighs on, by role. Shared with recipe steps. */
+export enum DeviceRole {
+	De1 = "de1",
+	CupScale = "cupScale",
+	DoseScale = "doseScale",
+	Grinder = "grinder",
+	Thermometer = "thermometer",
+	Refractometer = "refractometer",
+}
+
+/** A step's weight target. Shared with recipe steps. */
+export interface Target {
+	mode: TargetMode;
+	/** Grams, greater than 0. */
+	g: number;
+	/** The scale it weighs on: the cup scale when omitted. */
+	on?: DeviceRole;
+}
+
+/** What a scale's net weight means now, for the shells. */
+export interface MeasureView {
+	scale: ScaleRole;
+	/** `None`: plain net grams, no meaning attached. */
+	contents?: Contents;
+	target?: Target;
+	/**
+	 * What the measure has read: the increment (`Add`) or the running total
+	 * (`Total`), grams.
+	 */
+	stepG: number;
+	/** What's in the vessel, grams; `None` when unknown (an unexplained drop). */
+	vesselTotalG?: number;
+	ledger: LedgerEntry[];
 }
 
 /**
@@ -9447,33 +9525,6 @@ export interface TagMarks {
 	remove?: string[];
 }
 
-/** Whether a target counts what the step adds, or the vessel's running total. */
-export enum TargetMode {
-	/** What the step adds ("Add 100 g ice"). */
-	Add = "add",
-	/** The running total ("Pour to 250 g"). */
-	Total = "total",
-}
-
-/** The device a target weighs on, by role. Shared with recipe steps. */
-export enum DeviceRole {
-	De1 = "de1",
-	CupScale = "cupScale",
-	DoseScale = "doseScale",
-	Grinder = "grinder",
-	Thermometer = "thermometer",
-	Refractometer = "refractometer",
-}
-
-/** A step's weight target. Shared with recipe steps. */
-export interface Target {
-	mode: TargetMode;
-	/** Grams, greater than 0. */
-	g: number;
-	/** The scale it weighs on: the cup scale when omitted. */
-	on?: DeviceRole;
-}
-
 /** Where the time to ready stands. */
 export enum TtrStatus {
 	/** Not heating after a wake (or a firmware flash, or a read-only core). */
@@ -11426,6 +11477,20 @@ export enum Transition {
 	Fast = "fast",
 	/** Ramp smoothly to the target. */
 	Smooth = "smooth",
+}
+
+/** How the active vessel came to be (or stopped being) active. */
+export enum VesselSource {
+	/** Recognised from its empty weight on placement. */
+	Recognised = "recognised",
+	/** Picked by hand. */
+	Picked = "picked",
+	/** Lifted and put back. */
+	Returned = "returned",
+	/** Gone: two minutes off the scale, a pick of none, or deleted. */
+	Cleared = "cleared",
+	/** A vessel went on that matches nothing: the "Which container?" chip. */
+	Unrecognised = "unrecognised",
 }
 
 /** Why a service is waiting by itself. */

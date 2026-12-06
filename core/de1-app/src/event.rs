@@ -319,6 +319,10 @@ pub enum Event {
         /// notification (the Bookoo does); `None` otherwise. Lets a settings
         /// selector reflect the real current mode.
         device_auto_stop: Option<u8>,
+        /// The reading less the active vessel's zero (#669), grams: what's in
+        /// the vessel. `None` with no vessel on. `weight` stays as it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<f32>,
     },
     /// The DE1 reported its water-tank level.
     WaterLevel {
@@ -563,7 +567,23 @@ pub enum Event {
         /// The dose scale's last reported battery charge, percent, when it
         /// reports one; `None` otherwise (the Devices card's level).
         battery: Option<u8>,
+        /// The reading less the active vessel's zero (#669), grams. `None`
+        /// with no vessel on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<f32>,
     },
+    /// The vessel on a scale changed (#669): recognised, picked, put back,
+    /// gone, or one that matches nothing went on.
+    VesselChanged {
+        scale: de1_domain::ScaleRole,
+        /// The active container; `None` when cleared or unrecognised.
+        container_id: Option<String>,
+        source: crate::vessel::VesselSource,
+        /// Other containers the reading also matched, for the chip.
+        others: Vec<String>,
+    },
+    /// What a scale's net weight means changed, or its value moved (#669).
+    MeasureChanged { measure: crate::vessel::MeasureView },
     /// The dose scale captured a dose for this cup (#664): it is already
     /// the cup's dose reading in the core, so the shell redraws from
     /// `ResolvedCup` and writes nothing.
