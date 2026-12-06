@@ -317,7 +317,7 @@ fn no_preheat_shape_stops_early() {
             run_preheat(shape, i as u64)
                 .violations
                 .into_iter()
-                .filter(|v| v.invariant == Invariant::I13)
+                .filter(|v| v.invariant == Invariant::NoEarlyStop)
                 .map(move |v| format!("{shape:?}: {v}"))
         })
         .take(5)
@@ -351,7 +351,7 @@ fn a_tare_not_seen_landing_never_lets_a_load_count_as_coffee() {
             let early: Vec<_> = world
                 .violations
                 .iter()
-                .filter(|v| v.invariant == Invariant::I13)
+                .filter(|v| v.invariant == Invariant::NoEarlyStop)
                 .collect();
             assert!(early.is_empty(), "{shape:?}, seed {seed}: {early:?}");
         }
@@ -431,7 +431,7 @@ fn report_preheat_grid() {
             world
                 .violations
                 .iter()
-                .filter(|v| v.invariant == Invariant::I13)
+                .filter(|v| v.invariant == Invariant::NoEarlyStop)
                 .map(|v| format!("{shape:?}: {v}")),
         );
         late += u32::from(world.stops.first().is_some_and(|(_, g)| *g > 42.0));

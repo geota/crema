@@ -32,8 +32,11 @@ proptest! {
 
 /// What the multi-fault property leaves to the realistic model and the
 /// stress report.
-pub(crate) const WEIGHT_INVARIANTS: [Invariant; 3] =
-    [Invariant::I13, Invariant::I13Late, Invariant::I22];
+pub(crate) const WEIGHT_INVARIANTS: [Invariant; 3] = [
+    Invariant::NoEarlyStop,
+    Invariant::StopsNearTargetWhenScaleRecovers,
+    Invariant::NoLateStopOnHonestShot,
+];
 
 /// The seeds the multi-fault property committed before the realistic model,
 /// replayed through its generator and oracle: each was a bug once, and each

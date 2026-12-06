@@ -412,7 +412,7 @@ fn a_typed_dose_and_a_profile_switch_keep_the_dose_source_774() {
                 .collect::<Vec<_>>(),
         )
         .flat_map(|world| world.violations)
-        .filter(|v| v.invariant == Invariant::I28)
+        .filter(|v| v.invariant == Invariant::DoseSourceIsTheLockedOne)
         .map(|v| v.to_string())
         .take(3)
         .collect();

@@ -31,7 +31,8 @@ const BAND_AMBIGUITY_G: f32 = 0.5;
 const SAMPLE_MS: u64 = 200;
 /// The shells' tick.
 const TICK_MS: u64 = 1_000;
-/// I13's tolerance to start with (`DESIGN.md` §7), and I22's.
+/// How far from the target a weight stop may land: the no-early-stop and
+/// no-late-stop tolerance (`INVARIANTS.md`).
 const WEIGHT_TOLERANCE_G: f32 = 6.0;
 /// I13-late judges a shot whose scale read the truth for this long before
 /// the true cup reached the target, ms.
@@ -1273,7 +1274,7 @@ impl World {
         let got = self.core.completed_dose_source();
         if got != Some(expected) {
             self.violate(
-                Invariant::I28,
+                Invariant::DoseSourceIsTheLockedOne,
                 format!("dose source {got:?}, the oracle's {expected:?}"),
             );
         }
@@ -1547,7 +1548,7 @@ impl World {
         };
         if !same {
             self.violate(
-                Invariant::I26,
+                Invariant::StopTargetMatchesResolvedCup,
                 format!("oracle target {own:?}, resolve_cup {resolved:?}"),
             );
         }
@@ -1687,7 +1688,7 @@ impl World {
         };
         if r.spent != kept {
             self.violate(
-                Invariant::I29,
+                Invariant::DoseReadingSpentOnlyByKeptShot,
                 format!(
                     "reading {seq} spent {}, the core's verdict kept {kept}",
                     r.spent
@@ -2590,7 +2591,7 @@ impl World {
         if core_unseen != self.unseen {
             let unseen = self.unseen;
             self.violate(
-                Invariant::I6,
+                Invariant::UnseenShotNeverWeighed,
                 format!("core says unseen {core_unseen}, oracle {unseen}"),
             );
         }
@@ -2713,7 +2714,7 @@ impl World {
             let after = self.core.cup().dose_reading;
             if after != before && self.oracle_shot.is_some() && self.core_shot_open {
                 self.violate(
-                    Invariant::I27,
+                    Invariant::MidShotWeighIsNextShots,
                     format!("a weigh during the shot became the dose: {before:?} -> {after:?}"),
                 );
             }
@@ -2887,13 +2888,13 @@ impl World {
         {
             self.late_failed = true;
             self.violate(
-                Invariant::I13Late,
+                Invariant::StopsNearTargetWhenScaleRecovers,
                 format!("weight refused ({why}), no stop with {pour_ml} ml poured past its {volume_ml} ml leg"),
             );
         } else if kept_nothing && legs.volume.is_none() && legs.max_time.is_none() {
             self.late_failed = true;
             self.violate(
-                Invariant::I13Late,
+                Invariant::StopsNearTargetWhenScaleRecovers,
                 format!("weight refused ({why}) with no volume or time leg to end the shot"),
             );
         } else if blind && legs.volume.is_none() {
@@ -2901,7 +2902,7 @@ impl World {
             // whatever else could end it.
             self.late_failed = true;
             self.violate(
-                Invariant::I13Late,
+                Invariant::StopsNearTargetWhenScaleRecovers,
                 format!("weight blind ({why}) with no volume leg to end the shot"),
             );
         }
@@ -2922,7 +2923,7 @@ impl World {
 
     /// I30: an espresso the realistic model judges, with no scale anomaly the
     /// core could see, is never refused as blind. The anomalies are
-    /// over-counted (see [`Invariant::I30`]), from first flow on.
+    /// over-counted (see [`Invariant::NeverBlindWithoutAnomaly`]), from first flow on.
     fn check_never_blind(&mut self) {
         if self.open_mode != Some(ActiveMode::Espresso) || !self.flowed {
             return;
@@ -2971,7 +2972,7 @@ impl World {
         {
             self.blind_failed = true;
             self.violate(
-                Invariant::I30,
+                Invariant::NeverBlindWithoutAnomaly,
                 format!("blind ({why}) with no scale anomaly the core could see"),
             );
         }
@@ -3081,7 +3082,7 @@ impl World {
         if grams > target + WEIGHT_TOLERANCE_G + margin {
             self.late_failed = true;
             self.violate(
-                Invariant::I13Late,
+                Invariant::StopsNearTargetWhenScaleRecovers,
                 format!("no stop with {grams} g poured of {target} g, the scale back on the truth"),
             );
         }
@@ -3115,7 +3116,7 @@ impl World {
                     && (armed - high).abs() > 0.05
                 {
                     self.violate(
-                        Invariant::I13,
+                        Invariant::NoEarlyStop,
                         format!("armed target {armed} g is neither {low} g nor {high} g"),
                     );
                 }
@@ -3125,7 +3126,7 @@ impl World {
         }
         if grams < low - WEIGHT_TOLERANCE_G {
             self.violate(
-                Invariant::I13,
+                Invariant::NoEarlyStop,
                 format!("{reason:?} stop at a true {grams} g of {low} g"),
             );
         }
@@ -3197,7 +3198,7 @@ impl World {
                 ""
             };
             self.violate(
-                Invariant::I22,
+                Invariant::NoLateStopOnHonestShot,
                 format!("no stop with {grams} g poured of {target} g, honest scale{lost}"),
             );
         }
@@ -3214,14 +3215,17 @@ impl World {
         self.coverage.replaced += 1;
         let pour = self.core.pour_ml();
         if pour > 0.001 {
-            self.violate(Invariant::I20, format!("new session has {pour} ml poured"));
+            self.violate(
+                Invariant::NewSessionStartsFresh,
+                format!("new session has {pour} ml poured"),
+            );
         }
         if let Some(view) = self.core.auto_stop_view()
             && view.started != Duration::from_millis(self.now)
         {
             let started = view.started;
             self.violate(
-                Invariant::I20,
+                Invariant::NewSessionStartsFresh,
                 format!("new session's auto-stop began at {started:?}"),
             );
         }
@@ -3253,7 +3257,7 @@ impl World {
         let has = self.core.auto_stop_view().map(|v| v.mode);
         if has != mode {
             self.violate(
-                Invariant::I21,
+                Invariant::FlowingSessionHasAutoStop,
                 format!("{mode:?} session flowing with auto-stop {has:?}"),
             );
         }
@@ -3313,11 +3317,11 @@ impl World {
                 .heard_sub
                 .is_some_and(de1_domain::session::is_wind_down);
         if mode.is_none() {
-            self.violate(Invariant::I2, "Stop with no session".into());
+            self.violate(Invariant::NoStrayStop, "Stop with no session".into());
         }
         if who == Who::Core && winding {
             self.violate(
-                Invariant::I2,
+                Invariant::NoStrayStop,
                 "Stop from the core while winding down".into(),
             );
         }
@@ -3352,7 +3356,10 @@ impl World {
         // check waits a second for its sample.
         if self.now.saturating_sub(last) > interval + TICK_MS + 1_100 {
             let gap = self.now - last;
-            self.violate(Invariant::I1, format!("no Stop for {gap} ms with one owed"));
+            self.violate(
+                Invariant::StopRetriedUntilHonoured,
+                format!("no Stop for {gap} ms with one owed"),
+            );
             self.owed_last = Some(self.now);
         }
     }
@@ -3376,7 +3383,7 @@ impl World {
         let (armed, targets) = self.core.stop_targets_projection();
         if armed && targets.weight.is_some() && !self.weight_trustable(TICK_MS + 100) {
             let detail = format!("weight leg live with scale {:?}", self.last_weight_ms);
-            self.violate(Invariant::I5, detail);
+            self.violate(Invariant::WeightLegOnlyOnTrustedWeight, detail);
         }
         let flowing = self.heard == Some(MachineState::Espresso)
             && self.de1.state == MachineState::Espresso
@@ -3402,7 +3409,7 @@ impl World {
         let since = *self.unguarded_since.get_or_insert(self.now);
         if self.now.saturating_sub(since) > 6_500 {
             self.violate(
-                Invariant::I4,
+                Invariant::FlowingShotHasLegOrReason,
                 format!("no leg and no reason since {since} ms"),
             );
             self.unguarded_since = None;
@@ -3422,7 +3429,7 @@ impl World {
                     self.coverage.flow_writes_in_shot += 1;
                     if let Some(c) = view.shot_multiplier {
                         self.violate(
-                            Invariant::I25,
+                            Invariant::ShotWithFlowWriteHasNoCShot,
                             format!("write of {raw} landed in a shot with C_shot {c}"),
                         );
                     }
@@ -3513,7 +3520,7 @@ impl World {
             let (down, heard, request) =
                 (self.link.down(self.now), self.heard, self.flow_request_at);
             self.violate(
-                Invariant::I24,
+                Invariant::FlowWriteOnlyWhenQuiet,
                 format!(
                     "flow write {raw}: link down {down}, heard on link {}, heard {heard:?}, \
                      request {request:?}",
@@ -3524,10 +3531,10 @@ impl World {
     }
 
     fn violate(&mut self, invariant: Invariant, detail: String) {
-        if invariant == Invariant::I13Late && !self.estimate_seen {
+        if invariant == Invariant::StopsNearTargetWhenScaleRecovers && !self.estimate_seen {
             self.late_without_water.push(self.now);
         }
-        if invariant == Invariant::I13Late && self.blind_due {
+        if invariant == Invariant::StopsNearTargetWhenScaleRecovers && self.blind_due {
             self.late_blind_due.push(self.now);
         }
         self.violations.push(Violation {
@@ -3554,7 +3561,7 @@ impl World {
             )
         });
         if self.read_only && (drives_machine || (who == Who::Core && !out.commands.is_empty())) {
-            self.violate(Invariant::I10, format!("{:?}", out.commands));
+            self.violate(Invariant::MirrorNeverWrites, format!("{:?}", out.commands));
         }
         for event in &out.events {
             self.watch_event(event);
@@ -3580,7 +3587,7 @@ impl World {
                     && self.user_flow != Some(flow)
                 {
                     self.violate(
-                        Invariant::I23,
+                        Invariant::CoreStartsFlowsOnlyOnAppStart,
                         format!(
                             "{flow:?} written under {policy:?}; the user asked for {:?}",
                             self.user_flow
@@ -3691,7 +3698,10 @@ impl World {
                 }
                 Command::WriteScale { data } => {
                     if weight_is_tare(&data) && self.unseen {
-                        self.violate(Invariant::I6, "tare while unseen".into());
+                        self.violate(
+                            Invariant::UnseenShotNeverWeighed,
+                            "tare while unseen".into(),
+                        );
                     }
                     if weight_is_tare(&data)
                         && !self.scale_link_down
@@ -3791,7 +3801,7 @@ impl World {
                 if *attempt > 30 && self.flow_samples_since_stop < 2 {
                     let samples = self.flow_samples_since_stop;
                     self.violate(
-                        Invariant::I17,
+                        Invariant::LateRetriesNeedFlowProof,
                         format!("retry {attempt} on {samples} samples at flow"),
                     );
                 }
@@ -3801,7 +3811,7 @@ impl World {
                 self.alerts += 1;
                 if self.alerts > 1 {
                     self.violate(
-                        Invariant::I11,
+                        Invariant::WatchdogEventsOncePerEpisode,
                         "StopNotHonoured twice in one episode".into(),
                     );
                 }
@@ -3818,19 +3828,28 @@ impl World {
             Event::ScaleStale => {
                 self.coverage.stale += 1;
                 if std::mem::replace(&mut self.stale_open, true) {
-                    self.violate(Invariant::I11, "ScaleStale twice in one episode".into());
+                    self.violate(
+                        Invariant::WatchdogEventsOncePerEpisode,
+                        "ScaleStale twice in one episode".into(),
+                    );
                 }
             }
             Event::ScaleLinkDead { .. } => {
                 self.coverage.dead += 1;
                 if std::mem::replace(&mut self.dead_open, true) {
-                    self.violate(Invariant::I11, "ScaleLinkDead twice in one episode".into());
+                    self.violate(
+                        Invariant::WatchdogEventsOncePerEpisode,
+                        "ScaleLinkDead twice in one episode".into(),
+                    );
                 }
             }
             Event::StopTriggered { reason } => {
                 self.coverage.stops += 1;
                 if std::mem::replace(&mut self.stopped_this_flow, true) {
-                    self.violate(Invariant::I11, "StopTriggered twice in one flow".into());
+                    self.violate(
+                        Invariant::WatchdogEventsOncePerEpisode,
+                        "StopTriggered twice in one flow".into(),
+                    );
                 }
                 // A leg firing makes the session owe its stop, even while the
                 // outage check holds the first write (`DESIGN.md` §3.3): an
@@ -3882,7 +3901,7 @@ impl World {
                 {
                     self.late_failed = true;
                     self.violate(
-                        Invariant::I13Late,
+                        Invariant::StopsNearTargetWhenScaleRecovers,
                         format!("{reason:?} stop at a true {grams} g of {target} g, the scale back on the truth"),
                     );
                 }
@@ -3903,7 +3922,10 @@ impl World {
                             self.coverage.estimated_stops += 1;
                         }
                         if self.unseen {
-                            self.violate(Invariant::I6, format!("{reason:?} stop while unseen"));
+                            self.violate(
+                                Invariant::UnseenShotNeverWeighed,
+                                format!("{reason:?} stop while unseen"),
+                            );
                         }
                         if judged_i13 {
                             self.check_early(*reason, grams);
@@ -3913,7 +3935,7 @@ impl World {
                             && grams > target + WEIGHT_TOLERANCE_G
                         {
                             self.violate(
-                                Invariant::I22,
+                                Invariant::NoLateStopOnHonestShot,
                                 format!(
                                     "{reason:?} stop at a true {grams} g of {target} g, honest scale{lost}"
                                 ),
@@ -3956,7 +3978,7 @@ impl World {
                             && poured < target - WEIGHT_TOLERANCE_G
                         {
                             self.violate(
-                                Invariant::I13,
+                                Invariant::NoEarlyStop,
                                 format!("blind Volume stop with {poured} g poured of {target} g"),
                             );
                         }
@@ -3973,7 +3995,7 @@ impl World {
                             && grams > target + WEIGHT_TOLERANCE_G + self.water_leg_margin()
                         {
                             self.violate(
-                                Invariant::I22,
+                                Invariant::NoLateStopOnHonestShot,
                                 format!(
                                     "Volume stop at a true {grams} g of {target} g, no limit set, honest scale{lost}"
                                 ),
@@ -3998,14 +4020,23 @@ impl World {
                 if byte == MachineState::SkipToNext as u8 {
                     self.coverage.skips += 1;
                     if !self.read_only && !self.weight_trustable(TICK_MS + 100) {
-                        self.violate(Invariant::I5, "SkipToNext on an untrusted weight".into());
+                        self.violate(
+                            Invariant::WeightLegOnlyOnTrustedWeight,
+                            "SkipToNext on an untrusted weight".into(),
+                        );
                     }
                     if self.unseen {
-                        self.violate(Invariant::I6, "SkipToNext while unseen".into());
+                        self.violate(
+                            Invariant::UnseenShotNeverWeighed,
+                            "SkipToNext while unseen".into(),
+                        );
                     }
                     self.skips_since_sample += 1;
                     if self.skips_since_sample > 1 {
-                        self.violate(Invariant::I7, "two skips with no sample between".into());
+                        self.violate(
+                            Invariant::OneSkipPerFrame,
+                            "two skips with no sample between".into(),
+                        );
                     }
                 }
                 let flow_request = [
@@ -4036,7 +4067,7 @@ impl World {
                     && heard as u8 != byte
                 {
                     self.violate(
-                        Invariant::I3,
+                        Invariant::NoRequestOverForeignFlow,
                         format!("request {byte} while the machine reported {heard:?}"),
                     );
                 }
@@ -4046,7 +4077,10 @@ impl World {
                     && packet.steam_temp_c > self.steam_target_c
                 {
                     let (sent, target) = (packet.steam_temp_c, self.steam_target_c);
-                    self.violate(Invariant::I9, format!("steam {sent} over target {target}"));
+                    self.violate(
+                        Invariant::SteamTempWithinTarget,
+                        format!("steam {sent} over target {target}"),
+                    );
                 }
             }
             _ => {}
@@ -4104,7 +4138,7 @@ mod tests {
         assert_eq!(world.coverage.ratio_i13_doubted, 1);
         world.check_early(StopReason::Weight, 20.0);
         assert_eq!(world.violations.len(), 1, "under 27 g less 6 g: early");
-        assert_eq!(world.violations[0].invariant, Invariant::I13);
+        assert_eq!(world.violations[0].invariant, Invariant::NoEarlyStop);
     }
 
     #[test]

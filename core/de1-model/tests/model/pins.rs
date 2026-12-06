@@ -23,7 +23,7 @@ fn an_attach_mid_pour_leaves_the_cup_alone() {
     let broken: Vec<_> = world
         .violations
         .iter()
-        .filter(|v| v.invariant == Invariant::I6)
+        .filter(|v| v.invariant == Invariant::UnseenShotNeverWeighed)
         .collect();
     assert!(broken.is_empty(), "{broken:?}");
 }
@@ -2682,7 +2682,7 @@ fn an_in_band_touch_at_5_hz_is_the_known_limit() {
         for blame in &blames {
             assert_eq!(
                 blame.violation.invariant,
-                Invariant::I13,
+                Invariant::NoEarlyStop,
                 "{}",
                 blame.violation
             );

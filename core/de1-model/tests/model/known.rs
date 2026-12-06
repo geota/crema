@@ -165,7 +165,7 @@ pub(crate) const KNOWN_FAILURES: &[Known] = &[
     // backlog's flow, which the flow estimator's same-reading rule fixed
     // (#763's burst rows): this fails as often with the rule as without, and
     // goes with the truth-return work.
-    known(Invariant::I13, "Bookoo tare episode @ burst", 0),
+    known(Invariant::NoEarlyStop, "Bookoo tare episode @ burst", 0),
     // Early, rarely, and only with two faults (a documented limit): a touch
     // on a shot whose pre-flow state reports were lost. Its shot-start tare
     // goes out at first flow, the touch lands before the weight is trusted,
@@ -174,7 +174,7 @@ pub(crate) const KNOWN_FAILURES: &[Known] = &[
     // main too). Excused only
     // where removing the lost reports clears it: a touch alone must hold.
     Known {
-        invariant: Invariant::I13,
+        invariant: Invariant::NoEarlyStop,
         shape: "touch mid-pour @ any",
         cause: Cause::LostStates,
         ceiling: 0,
@@ -185,19 +185,19 @@ pub(crate) const KNOWN_FAILURES: &[Known] = &[
     // in the committed sample; a grid of live loads and touches before and
     // after the gate (8,184 shapes) found 258 early stops, nearly all 6 to
     // 9 g at 2 Hz.
-    known(Invariant::I13, "load left on (in-band) @ 2 Hz", 0),
-    known(Invariant::I13, "load left on (in-band) @ 5 Hz", 0),
+    known(Invariant::NoEarlyStop, "load left on (in-band) @ 2 Hz", 0),
+    known(Invariant::NoEarlyStop, "load left on (in-band) @ 5 Hz", 0),
     // Early: the same limit for a live touch inside the band, a 5 g touch at
     // 5 Hz (band 5.4 g) reading as coffee, stopping at a true 28 to 30 g of
     // 36 (CP's and review-stop2's runs; main too). The shape names a touch
     // in-band only when its weight is at or under its pace's band, so a
     // heavier touch must still hold.
-    known(Invariant::I13, "touch mid-pour (in-band) @ 2 Hz", 0),
-    known(Invariant::I13, "touch mid-pour (in-band) @ 5 Hz", 0),
+    known(Invariant::NoEarlyStop, "touch mid-pour (in-band) @ 2 Hz", 0),
+    known(Invariant::NoEarlyStop, "touch mid-pour (in-band) @ 5 Hz", 0),
     // The same at burst pace, whose readings land 500 ms apart: its band is
     // 2 Hz's (9.5 g), and an 8 g load reads as coffee (the committed
     // sample's 7,299th, pinned by hand).
-    known(Invariant::I13, "load left on (in-band) @ burst", 0),
+    known(Invariant::NoEarlyStop, "load left on (in-band) @ burst", 0),
     // Late, on purpose: an anomaly before the gate made the shot blind
     // (#753 step 2), and with no water leg (no ledger to bound the water, or
     // no estimate to count it) the backstop ends it (X29's cost). Excused
@@ -206,7 +206,7 @@ pub(crate) const KNOWN_FAILURES: &[Known] = &[
     // outlasts a tare's wait is blind too (#802): one more sample case ends
     // on the backstop.
     Known {
-        invariant: Invariant::I13Late,
+        invariant: Invariant::StopsNearTargetWhenScaleRecovers,
         shape: "* @ any",
         cause: Cause::NoWaterLeg,
         ceiling: 38,
@@ -219,17 +219,57 @@ pub(crate) const KNOWN_FAILURES: &[Known] = &[
     // no stop yet. (#795 had it at 3 while #762's too-slow latch held the
     // refusal through a Bookoo episode's return; #793's slow-then-recovered
     // rule lifts it there.)
-    known(Invariant::I13Late, "Bookoo tare episode @ any", 1),
-    known(Invariant::I13Late, "garbage packet @ any", 0),
-    known(Invariant::I13Late, "late cup @ any", 0),
-    known(Invariant::I13Late, "long stall @ burst", 0),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "Bookoo tare episode @ any",
+        1,
+    ),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "garbage packet @ any",
+        0,
+    ),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "late cup @ any",
+        0,
+    ),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "long stall @ burst",
+        0,
+    ),
     // The burst-gap defect again, run late (#781 fixes the burst).
-    known(Invariant::I13Late, "short stall @ burst", 0),
-    known(Invariant::I13Late, "reconnect @ any", 0),
-    known(Invariant::I13Late, "slow tare @ any", 0),
-    known(Invariant::I13Late, "touch mid-pour @ any", 6),
-    known(Invariant::I13Late, "touch mid-pour (in-band) @ any", 0),
-    known(Invariant::I13Late, "touch through the tare @ any", 0),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "short stall @ burst",
+        0,
+    ),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "reconnect @ any",
+        0,
+    ),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "slow tare @ any",
+        0,
+    ),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "touch mid-pour @ any",
+        6,
+    ),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "touch mid-pour (in-band) @ any",
+        0,
+    ),
+    known(
+        Invariant::StopsNearTargetWhenScaleRecovers,
+        "touch through the tare @ any",
+        0,
+    ),
     // Not a row: a slow, late or lost tare, landing from either side of 0,
     // then a stall, then a load set down in it, inside the step band, is
     // three faults, the §3.5 limit for a load inside the band and
@@ -251,8 +291,12 @@ pub(crate) const KNOWN_FAILURES: &[Known] = &[
     // doesn't take over (`a_2_hz_scale_lost_for_good_is_the_known_i22_limit`,
     // with puck retention off as when it was found; with a puck the generator
     // draws today, that case no longer shows).
-    known(Invariant::I22, "slow tare @ any", 0),
-    known(Invariant::I22, "stall for good @ 2 Hz", 0),
+    known(Invariant::NoLateStopOnHonestShot, "slow tare @ any", 0),
+    known(
+        Invariant::NoLateStopOnHonestShot,
+        "stall for good @ 2 Hz",
+        0,
+    ),
 ];
 
 /// The listed entry that excuses `blame`, if one does.
