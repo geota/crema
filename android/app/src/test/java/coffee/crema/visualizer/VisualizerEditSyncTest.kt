@@ -75,6 +75,9 @@ class VisualizerEditSyncTest {
     private var patchStatus = HttpStatusCode.OK
     private var patchBody = "{}"
 
+    /** What `GET /shots/{id}` answers: the server's own tags. */
+    private var detailBody = "{}"
+
     /** Runs as a PATCH arrives: an edit made while it is out. */
     private var onPatch: () -> Unit = {}
     private val requests = mutableListOf<Pair<String, String>>()
@@ -93,6 +96,7 @@ class VisualizerEditSyncTest {
                 onPatch()
                 patchStatus to patchBody
             }
+            req.method.value == "GET" && path.matches(Regex(".*/shots/[^/]+$")) -> HttpStatusCode.OK to detailBody
             else -> HttpStatusCode.OK to "{}"
         }
         respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -117,6 +121,7 @@ class VisualizerEditSyncTest {
             str("privacy")?.let { put("privacy", it) }
             // Barista: absent (null) = omitted; blank = "" (a clear). A free field.
             (i["barista"] as? JsonPrimitive)?.contentOrNull?.let { put("barista", it.trim()) }
+            (i["tagList"] as? kotlinx.serialization.json.JsonArray)?.let { put("tag_list", it) }
         }.filterKeys { premium == true || it !in premiumOnly }
         val applies = body.keys.any {
             it == "grinder_model" || it == "barista" || (premium == true && it in premiumOnly)
@@ -129,11 +134,21 @@ class VisualizerEditSyncTest {
     /** The local history the pull's barista fill reads, and the fills it made. */
     private val history = mutableMapOf<String, StoredShot>()
     private val fills = mutableListOf<Pair<String, String>>()
+    private val tagFills = mutableListOf<Pair<String, List<String>>>()
+    private val tagAdds = mutableListOf<Pair<String, List<String>>>()
 
     private fun sync() = VisualizerSync(
         currentShot = { history[it]?.row() },
         loadShot = { history[it] },
-        onApplyRemote = { id, patch, _ -> patch.barista?.let { fills += id to it } },
+        onApplyRemote = { id, patch, _ ->
+            patch.barista?.let { fills += id to it }
+            patch.tags?.let { tagFills += id to it }
+        },
+        // As the library does: added to the row as it stands now.
+        onAddRemoteTags = { id, tags ->
+            tagAdds += id to tags
+            history[id]?.let { row -> history[id] = row.copy(tags = row.tags + tags.filter { it !in row.tags }) }
+        },
         store = store,
         client = client,
         json = json,
@@ -655,5 +670,135 @@ class VisualizerEditSyncTest {
         runBlocking { s.pushPendingEdit(edited.id, fallback = edited.row()) }
         assertEquals(0, probes())
         assertEquals(0L, runBlocking { store.load() }.pendingEdits.getValue(edited.id).tierProbedAt)
+    }
+
+    // ── Tags (#626, web `pushPendingEdit` / `settleTierSignal`) ─────────────
+
+    private val tagged = edited.copy(tags = listOf("dial-in", "kenya"))
+
+    @Test
+    fun `a tag edit marks through the core and keeps a pending journal edit`() {
+        seed(premium = true)
+        val s = sync().also { runBlocking { it.load() } }
+        s.markShotEdited(edited.id, annotations = true)
+        assertTrue(s.markTagEdited(edited.id, listOf("dial-in"), listOf("kenya")))
+        assertFalse("the same edit again changes nothing", s.markTagEdited(edited.id, listOf("dial-in"), listOf("kenya")))
+        assertTrue(s.hasPendingEdit(edited.id))
+        // Undone: the latest edit wins, and is still marked (never just cancelled).
+        assertTrue(s.markTagEdited(edited.id, listOf("kenya"), listOf("dial-in")))
+    }
+
+    @Test
+    fun `on Premium a tag push starts from the server's tags, settles and takes the website's`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailBody = """{"id":"v-1","tags":["dial-in","from-website"]}"""
+        patchBody = """{"id":"v-1","tags":["dial-in","from-website","kenya"]}"""
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        s.patchEditedShot(tagged.row())
+        settle()
+        assertEquals("GET first", "GET /api/shots/v-1", requests.first { it.first.startsWith("GET") }.first)
+        val sent = shotBody()["tag_list"]!!.toString()
+        assertEquals("""["dial-in","from-website","kenya"]""", sent)
+        assertFalse("settled", s.hasPendingEdit(tagged.id))
+        assertEquals(listOf(tagged.id to listOf("from-website")), tagAdds)
+        assertEquals(listOf("dial-in", "kenya", "from-website"), history.getValue(tagged.id).tags)
+    }
+
+    @Test
+    fun `a tag removed while the push settles stays removed (review-759)`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailBody = """{"id":"v-1","tags":["dial-in","from-website"]}"""
+        patchBody = """{"id":"v-1","tags":["dial-in","from-website","kenya"]}"""
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        // The settle's store write is held; meanwhile the user removes "kenya".
+        val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var once = true
+        VisualizerSync.beforePendingStoreForTest = {
+            if (once) {
+                once = false
+                reached.complete(Unit)
+                release.await()
+            }
+        }
+        try {
+            s.patchEditedShot(tagged.row())
+            runBlocking { kotlinx.coroutines.withTimeout(10_000) { reached.await() } }
+            history[tagged.id] = history.getValue(tagged.id).copy(tags = listOf("dial-in"))
+            s.markTagEdited(tagged.id, listOf("dial-in", "kenya"), listOf("dial-in"))
+            release.complete(Unit)
+            settle()
+        } finally {
+            VisualizerSync.beforePendingStoreForTest = null
+        }
+        assertEquals("kenya stays removed; the website's tag arrives", listOf("dial-in", "from-website"), history.getValue(tagged.id).tags)
+        assertTrue("the remove still owes Visualizer", s.hasPendingEdit(tagged.id))
+    }
+
+    @Test
+    fun `a detail with no tags array sends no tags, and the marks wait`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailBody = """{"id":"v-1"}"""
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        s.patchEditedShot(tagged.row())
+        settle()
+        assertTrue("no PATCH that could wipe the website's tags: $requests", patches().isEmpty())
+        assertTrue("the marks wait", s.hasPendingEdit(tagged.id))
+    }
+
+    @Test
+    fun `on a free or unknown tier the tag marks wait and nothing is sent`() {
+        for (tier in listOf(false, null)) {
+            requests.clear()
+            seed(premium = tier)
+            history[tagged.id] = tagged
+            val s = sync().also { runBlocking { it.load() } }
+            s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+            s.patchEditedShot(tagged.row())
+            settle()
+            assertTrue("$tier: $requests", requests.none { it.first.startsWith("PATCH") || it.first.startsWith("GET") })
+            assertTrue("$tier: the marks wait", s.hasPendingEdit(tagged.id))
+        }
+    }
+
+    @Test
+    fun `tags Visualizer didn't keep raise a tier signal, settled by one daily probe`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailBody = """{"id":"v-1","tags":["dial-in"]}"""
+        patchBody = """{"id":"v-1","tags":["dial-in"]}"""
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        s.patchEditedShot(tagged.row())
+        settle()
+        assertTrue("still owed", s.hasPendingEdit(tagged.id))
+        // The drain probes once: Premium confirmed and still not kept, so the
+        // marks clear and the log says so; nothing loops.
+        probeStatus = HttpStatusCode.Created
+        requests.clear()
+        runBlocking { s.drainForTest() }
+        assertEquals(1, probes())
+        assertFalse(s.hasPendingEdit(tagged.id))
+        assertTrue(requests.none { it.first.startsWith("PATCH") })
+    }
+
+    @Test
+    fun `a pull never merges tags into a row whose tag edit is pending`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        val remote = buildJsonObject {
+            put("id", "v-1"); put("clock", 1); put("duration_ms", 30_000)
+            put("tags", kotlinx.serialization.json.buildJsonArray { add(JsonPrimitive("website-only")) })
+        }
+        s.mergeAndApply(tagged.id, remote)
+        assertTrue("no tags merged while the edit is pending: $tagFills", tagFills.none { "website-only" in it.second })
     }
 }

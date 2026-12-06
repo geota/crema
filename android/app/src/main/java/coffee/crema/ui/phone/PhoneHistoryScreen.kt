@@ -220,6 +220,7 @@ fun PhoneHistoryScreen(
         PhoneShotDetail(
             vm = vm,
             shot = detail,
+            tagSuggestions = history.facets.tags.map { it.first },
             uploadTargets = ui.sharing.uploadTargets[detail.id].orEmpty(),
             syncing = detail.id in ui.sharing.uploadingShotIds,
             defaultPrivacy = ui.visualizer.privacy,
@@ -780,6 +781,8 @@ private fun RowMono(text: String) {
 private fun PhoneShotDetail(
     vm: MainViewModel,
     shot: HistoryRow,
+    /** Tags used on other shots, the tags field's suggestions (#626). */
+    tagSuggestions: List<String>,
     /** Cloud destinations + their state for this shot — one Upload row via [uploadMenuEntry]. */
     uploadTargets: List<UploadTarget>,
     syncing: Boolean,
@@ -1182,6 +1185,13 @@ private fun PhoneShotDetail(
                         singleLine = false,
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                    // The shot's own tags (#626), under the notes as on web.
+                    coffee.crema.ui.components.ShotTagsField(
+                        shot.tags,
+                        tagSuggestions,
+                        { t -> vm.setShotTags(shot.id, t) },
+                        Modifier.fillMaxWidth(),
                     )
                     // No override (privacy == null) highlights the chip matching
                     // the Settings → Sharing default — no duplicated "Default · x"

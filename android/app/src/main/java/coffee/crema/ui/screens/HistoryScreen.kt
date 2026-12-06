@@ -684,6 +684,8 @@ fun HistoryScreen(
                             pressureUnit = ui.pressureUnit,
                             onRate = { r, n -> vm.updateShot(selected.id, r, n) },
                             onNextPlanChange = { p -> vm.setShotNextPlan(selected.id, p) },
+                            tagSuggestions = history.facets.tags.map { it.first },
+                            onTagsChange = { t -> vm.setShotTags(selected.id, t) },
                             // Sorted once per history change, not per recomposition.
                             baristaNames = ui.history.baristaNames,
                             drinkerNames = ui.history.drinkerNames,
@@ -1073,6 +1075,10 @@ private fun ShotDetail(
     onBeanChange: (String?) -> Unit = {},
     /** Edit the forward-looking "next time" plan (local-only). */
     onNextPlanChange: (String) -> Unit = {},
+    /** Tags used on other shots, the tags field's suggestions (#626). */
+    tagSuggestions: List<String> = emptyList(),
+    /** A tag edit (#626); null hides the field. */
+    onTagsChange: ((List<String>) -> Unit)? = null,
     /** Barista / drinker names used before, most recent first. */
     baristaNames: List<String> = emptyList(),
     drinkerNames: List<String> = emptyList(),
@@ -1543,6 +1549,10 @@ private fun ShotDetail(
             minLines = 2,
             modifier = Modifier.fillMaxWidth(),
         )
+        // The shot's own tags (#626), under the notes as on web.
+        onTagsChange?.let { change ->
+            coffee.crema.ui.components.ShotTagsField(shot.tags, tagSuggestions, change, Modifier.fillMaxWidth())
+        }
         // Privacy moves BELOW the notes with its label restored (user
         // direction) — the per-shot Visualizer visibility override: with no
         // override the chip matching the Settings → Sharing default is
