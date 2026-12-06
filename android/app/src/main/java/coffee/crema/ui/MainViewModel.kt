@@ -259,7 +259,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         },
         postReadyNotification = { ReadyNotifier.post(app) },
+        fireWebhook = { type, payload -> webhooks.fire(type, payload) },
+        uploadedProfile = {
+            val s = effectiveState()
+            val p = s.profiles.firstOrNull { it.id == s.activeProfileId }
+            Triple(p?.id, p?.dose, p?.yieldOut)
+        },
     )
+
+    /** Whether this device sends webhooks: it holds the DE1 (not a remote, not a replay). */
+    internal fun webhooksSendHere(): Boolean = _ui.value.let { it.mirror == null && !it.replayPrimary }
+
+    /** Outgoing webhooks (#661): the core's rules; only the device holding the DE1 sends. */
+    private val webhooks: coffee.crema.net.WebhookSender by lazy {
+        coffee.crema.net.WebhookSender(
+            scope = viewModelScope,
+            settings = { effectiveState().webhooks },
+            sends = { webhooksSendHere() },
+            log = { appendLog(it) },
+            json = json,
+        )
+    }
 
     /**
      * The UI state the screens collect: the effective projection of [_ui]
@@ -542,6 +562,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         editRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
         appendLog = { appendLog(it) },
+        fireWebhook = { type, payload -> webhooks.fire(type, payload) },
         currentPrefs = { currentPrefs() },
         persistSawModel = {
             runCatching { sawModelStore.save(bridge.sawModelJson()) }
@@ -1182,6 +1203,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             doseConnection.kick(trigger)
         },
         onDe1Ready = {
+            // The `de1Connected` webhook (#661). The firmware label can land a moment later: null then.
+            effectiveState().let { s ->
+                webhooks.fire(
+                    "de1Connected",
+                    coffee.crema.net.de1ConnectedPayload(
+                        s.de1Firmware, s.de1MachineInfo[MmrRegister.MachineModel]?.toLong(), ble.connectedAddress, null,
+                    ),
+                )
+            }
             // Into a DE1 still in a flash / reboot window, nothing but the
             // flash's own build read (audit H2); [afterFirmwareRelease] runs
             // these once it lets go.
@@ -1741,7 +1771,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         grinderController.start()
         viewModelScope.launch {
+            var scaleWasReady = false
             connection.state.collect { cs ->
+                // The `scaleConnected` webhook (#661), on the way into READY.
+                val scaleReady = cs.scale == ScaleBleManager.State.READY
+                if (scaleReady && !scaleWasReady) {
+                    webhooks.fire("scaleConnected", coffee.crema.net.scaleConnectedPayload(_ui.value.scaleName ?: cs.rememberedScaleName))
+                }
+                scaleWasReady = scaleReady
                 _ui.update {
                     it.copy(
                         bleState = cs.de1,
@@ -3783,6 +3820,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** "Show what a press did": the scale-button pill on or off. */
     fun setShowButtonFeedback(on: Boolean) = settings.setShowButtonFeedback(on)
+
+    /** "Send webhooks" (#661). Shared; a remote shows the hub's choice, read-only. */
+    fun setWebhookEnabled(on: Boolean) = editOwnSetting(Setting.WEBHOOK_ENABLED) {
+        settings.updateWebhooks { it.copy(enabled = on) }
+    }
+
+    /** The webhook URL, as typed: the core's rule is checked at every send. */
+    fun setWebhookUrl(url: String) = editOwnSetting(Setting.WEBHOOK_URL) {
+        settings.updateWebhooks { it.copy(url = url) }
+    }
+
+    /** One event's switch ([event] is the wire name, `shotCompleted` …). */
+    fun setWebhookEvent(event: String, on: Boolean) = editOwnSetting(Setting.WEBHOOK_EVENTS) {
+        settings.updateWebhooks { it.copy(events = it.events.with(event, on)) }
+    }
+
+    /** Why the webhook URL field's value won't be sent to, or null (allowed, or blank). */
+    fun webhookUrlProblem(url: String): String? = coffee.crema.net.webhookUrlVerdict(url, json).reason
+
+    /** "Send test": a test event to the URL now, and the result line. */
+    suspend fun sendTestWebhook(): String = webhooks.sendTest(effectiveState().webhooks.url)
     fun setSmoothPressure(on: Boolean) = settings.setSmoothPressure(on)
 
     /** The scale-button pill [seq] timed out or was dismissed. */

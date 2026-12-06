@@ -119,6 +119,8 @@ class OwnStateReadsTest {
             // Own-state writers (§7.4).
             "hydratePrefs" to setOf("idleSleepMin", "activeProfileId", "withHotWaterDose()"),
             "restoreValues" to setOf("idleSleepMin", "withHotWaterDose()"),
+            // The webhook setters run only off a remote (editOwnSetting): own is the value (#661).
+            "updateWebhooks" to setOf("webhooks"),
         ),
         "RemoteConfigController.kt" to mapOf(
             // Hub only (the remote's slice replaces its snapshot).

@@ -423,6 +423,12 @@ internal class SettingsController(
         persistPrefs()
     }
 
+    /** Change the webhook settings (#661) and save. */
+    fun updateWebhooks(change: (WebhookSettingsUi) -> WebhookSettingsUi) {
+        updateUi { it.copy(webhooks = change(it.webhooks)) }
+        persistPrefs()
+    }
+
     /** A restored backup's webhook settings, after the user's OK (#661): applied and saved. */
     fun applyHeldWebhook(held: coffee.crema.core.HeldWebhook) {
         updateUi { it.copy(webhooks = WebhookSettingsUi(held.enabled, held.url, held.events)) }

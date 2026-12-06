@@ -133,9 +133,9 @@ enum class Setting(
     /** Webhooks (#661, X19): shared and backed up; only the device holding
      *  the DE1 sends, so its values are the ones that count. The snapshot
      *  doesn't carry them: a remote shows "Set on <hub>". */
-    WEBHOOK_ENABLED(B, RO, AP, "webhookEnabled", UNKNOWN, null, false, emptyList(), uiField = "webhooks"),
-    WEBHOOK_URL(B, RO, AP, "webhookUrl", UNKNOWN, null, false, emptyList(), uiField = "webhooks"),
-    WEBHOOK_EVENTS(B, RO, AP, "webhookEvents", UNKNOWN, null, false, emptyList(), uiField = "webhooks"),
+    WEBHOOK_ENABLED(B, RO, AP, "webhookEnabled", UNKNOWN, null, false, listOf("$VM.setWebhookEnabled(Boolean)"), uiField = "webhooks"),
+    WEBHOOK_URL(B, RO, AP, "webhookUrl", UNKNOWN, null, false, listOf("$VM.setWebhookUrl(String)"), uiField = "webhooks"),
+    WEBHOOK_EVENTS(B, RO, AP, "webhookEvents", UNKNOWN, null, false, listOf("$VM.setWebhookEvent(String, Boolean)"), uiField = "webhooks"),
     QC_GRIND(B, REL, AP, "qcGrind", SNAP, "qcGrind", true, listOf("$VM.setQcGrind(Float)", "$VM.setQcGrindText(String)")),
     ACTIVE_PROFILE(B, REL, AP, "activeProfileId", SNAP, "activeProfileId", true, listOf("$VM.setActiveProfile(String)")),
     ACTIVE_BEAN(B, REL, SettingStore.LIBRARY, null, SNAP, "activeBeanId", true, listOf("$VM.setActiveBean(String?)"), uiField = "activeBeanId"),

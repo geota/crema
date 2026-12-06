@@ -77,6 +77,8 @@ class RemoteEditFlowTest {
         "setQcHotWaterTemp" to listOf(85f), "setQcHotWaterVolume" to listOf(200f), "setQcFlushTime" to listOf(6f),
         "setQcFlushTemp" to listOf(93f),
         "setHotWaterDose" to listOf(HotWaterDose(HotWaterMode.Volume, 30f, false, 200f, 3f)),
+        "setWebhookEnabled" to listOf(true), "setWebhookUrl" to listOf("https://hooks.example/crema"),
+        "setWebhookEvent" to listOf("scaleConnected", true),
     )
 
     private fun call(vm: MainViewModel, signature: String) {
@@ -117,6 +119,15 @@ class RemoteEditFlowTest {
         val props = MainUiState::class.memberProperties.associateBy { it.name }
         return Setting.entries.filter { it.group != SettingGroup.C_PERSONAL }.mapNotNull { it.uiField }.plus("lineFreqHz")
             .distinct().associateWith { props.getValue(it).get(ui) }
+    }
+
+    /** #661: only the device holding the DE1 sends webhooks; a remote never does. */
+    @Test
+    fun `a remote sends no webhooks`() {
+        val vm = fixture.start()
+        fixture.push()
+        VmHarness.idleUntil("the mirror") { vm.ui.value.mirror != null }
+        assertTrue(!vm.webhooksSendHere(), "a remote must not send webhooks")
     }
 
     /** AC-23: a view-only remote sends nothing at all, Stop included. */

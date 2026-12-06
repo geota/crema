@@ -42,6 +42,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
@@ -123,6 +124,10 @@ internal class MachineSessionController(
     private val persistCup: () -> Unit = {},
     /** Post the remote's one "ready" notification (#671 "Tell me when ready"). */
     private val postReadyNotification: () -> Unit = {},
+    /** Send a webhook event (#661): the sender decides whether it goes out. */
+    private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
+    /** The library's profile (id, dose, yield) behind an uploaded title, for its webhook. */
+    private val uploadedProfile: () -> Triple<String?, Float?, Float?> = { Triple(null, null, null) },
 ) {
     /** Ticker driving [LiveTelemetry.modeElapsedMs] while a service mode runs. */
     private var modeTickerJob: Job? = null
@@ -257,7 +262,12 @@ internal class MachineSessionController(
             // it persists (firmware >= 1337, 6 s — Decenza 98215217 /
             // b8d625ba). A null message clears it.
             val c = event.content
+            val prior = uiState().machineError
             updateUi { it.copy(machineError = c.message) }
+            // Only the entry into a fault sends (#661); a persistent one doesn't re-send.
+            if (c.message != null && c.message != prior) {
+                fireWebhook("machineError", coffee.crema.net.machineErrorPayload(c.message, c.state.string, c.substate.string))
+            }
             appendLog(
                 if (c.message == null) "Machine fault cleared (${c.substate.string})"
                 else "Machine fault: ${c.substate.string} — ${c.message}",
@@ -727,6 +737,8 @@ internal class MachineSessionController(
         lane.on<Event.ProfileUploadCompleted> { event ->
             updateUi { it.copy(profileUploading = false, profileUploadProgress = null) }
             appendLog("Profile uploaded: ${event.content.title}")
+            val (id, dose, yieldG) = uploadedProfile()
+            fireWebhook("profileUploaded", coffee.crema.net.profileUploadedPayload(event.content.title, id, dose, yieldG))
         }
         // The core's shot start waits for its own (F16).
         // ProfileSyncHolds: nothing here — the core's shot start waits for its own (F16).
