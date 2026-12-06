@@ -19,11 +19,8 @@ import type {
 	BrewSessionSummary,
 	StageMark
 } from '#lib/core/crema-core.js';
-import { stageMarkForJson } from '#lib/wasm/de1_wasm.js';
+import { stageMarkForJson, stepHoldsScreenJson } from '#lib/wasm/de1_wasm.js';
 import type { BeanPick } from './bean-pick';
-
-/** A step at least this long (s) releases the screen wake lock. */
-export const LONG_STEP_S = 15 * 60;
 
 /** The live chart's sample cap — ~18 min at the 4 Hz session tick. */
 export const LIVE_SAMPLE_CAP = 4500;
@@ -82,8 +79,9 @@ export class GuidedBrewStore {
 		if (this.phase !== 'armed' && this.phase !== 'running' && this.phase !== 'paused') {
 			return false;
 		}
-		const step = this.recipe?.steps?.[this.stepIndex];
-		return !(step?.durationS != null && step.durationS >= LONG_STEP_S);
+		// The core's one rule (#636): a step of 15 min or more releases it.
+		const durationS = this.recipe?.steps?.[this.stepIndex]?.durationS ?? null;
+		return JSON.parse(stepHoldsScreenJson(JSON.stringify({ durationS }))) as boolean;
 	}
 
 	/** The live curve as a {@link BrewSeries} for the chart. */

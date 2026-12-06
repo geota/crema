@@ -84,18 +84,19 @@ object GuidedSetupRules {
      */
     fun initialMethod(lastMethod: String?): String = lastMethod?.takeIf { it.isNotBlank() } ?: "pourover"
 
-    /** Steps longer than this (seconds) don't hold the screen on. */
-    const val LONG_STEP_S = 15 * 60L
-
     /**
      * Whether a live session holds the display on at [stepIndex]: yes, except
-     * on a step timed longer than [LONG_STEP_S] (a cold brew's 12 h steep) —
+     * on a step of 15 minutes or longer (a cold brew's 12 h steep), the core's
+     * one rule for every shell (`de1_domain::step_holds_screen`, #636) —
      * nobody watches that countdown, and the session clock is timestamp-based
      * in the core, so a dark screen loses nothing; the step still ends on a tap.
      */
     fun holdsScreenOn(recipe: BrewRecipe?, stepIndex: Int): Boolean {
-        val d = recipe?.steps?.getOrNull(stepIndex)?.durationS ?: return true
-        return d <= LONG_STEP_S
+        val d = recipe?.steps?.getOrNull(stepIndex)?.durationS
+        val input = kotlinx.serialization.json.buildJsonObject {
+            put("durationS", d?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
+        }
+        return runCatching { coffee.crema.core.stepHoldsScreenJson(input.toString()).trim() == "true" }.getOrDefault(true)
     }
 
     /** [method]'s default-pointer recipe, if it still exists (user or built-in). */
