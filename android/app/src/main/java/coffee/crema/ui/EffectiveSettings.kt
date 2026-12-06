@@ -104,6 +104,9 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
         ),
         lineFreqHz = cfg.lineFrequencyHz ?: lineFreqHz,
         lineFreqOverride = cfg.lineFrequencyOverride,
+        // The hub's schedule (#678), shown read-only; unknown stays this
+        // device's own value behind the "Waiting for" gate.
+        machineSchedule = cfg.machineSchedule ?: machineSchedule,
     )
 }
 

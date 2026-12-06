@@ -2992,21 +2992,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (loadProfile(match.id)) notifyUser("Loaded \u201c${match.name}\u201d on Brew")
     }
 
-    /** Start steaming — unless the machine starts it only from its group
-     *  head (#653): Brew draws the press prompt instead, and nothing is sent. */
-    fun steam() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartSteam)
-    }
+    /** Start steaming. Every tap sends, on every machine (#808), as
+     *  de1app's `start_steam` does: a group-head machine lights Steam and
+     *  waits for the press. */
+    fun steam() = machine.execute(MachineCommand.StartSteam)
 
-    /** Start hot water (not on a group-head-only machine, #653). */
-    fun hotWater() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartHotWater)
-    }
+    /** Start hot water (see [steam]). */
+    fun hotWater() = machine.execute(MachineCommand.StartHotWater)
 
-    /** Start a group-head flush / rinse (not on a group-head-only machine, #653). */
-    fun flush() {
-        if (_ui.value.appMayStart) machine.execute(MachineCommand.StartFlush)
-    }
+    /** Start a group-head flush / rinse (see [steam]). */
+    fun flush() = machine.execute(MachineCommand.StartFlush)
 
     /** The "Try again" on a steam / hot water / flush that never began (#653):
      *  ask for the same flow again, through the same gate. */
@@ -3046,8 +3041,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * pre-shot flush (no settings store on Android yet) — both are later refinements.
      */
     fun startShot() {
-        // #653: a group-head-only machine shows the press prompt; nothing is sent.
-        if (!_ui.value.appMayStart) return
         // A new attempt replaces the last refusal (it sets a fresh one if
         // it's refused too).
         _ui.update { it.copy(shotStartError = null) }

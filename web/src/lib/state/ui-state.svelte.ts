@@ -426,11 +426,10 @@ export interface UiSnapshot {
 	 */
 	readonly shotStarting: boolean;
 	/**
-	 * Whether the app may start a flow on this DE1 (#653), as the core
-	 * reports it (`StartPolicyChanged`, on each GhcInfo read and on a reset).
-	 * Anything but `AppStart` — `Unknown` before the read included — draws
-	 * "Press … on the group head" where Start was; the core refuses the start
-	 * anyway.
+	 * Whether this DE1 starts flows only from its group head (#653), as the
+	 * core reports it (`StartPolicyChanged`, on each GhcInfo read and on a
+	 * reset). Settings shows it; Brew looks the same on every machine and
+	 * every tap sends its request (#808, #811).
 	 */
 	readonly startPolicy: StartPolicy;
 
@@ -1754,11 +1753,24 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'ShotStartProgress':
 		case 'ShotStartEnded':
 			return snapshot;
-		// #653: whether the app may start a flow — the Brew prompt reads it.
+		// #653: whether the DE1 starts flows only from its group head.
 		case 'StartPolicyChanged':
 			return { ...snapshot, startPolicy: event.content.policy };
 		// #653: the app's steam / water / flush never began — the app tells
 		// the user (with Try again); the log keeps it.
+		// #808, #811: a flow that may be waiting for its group-head press —
+		// the app shows the hint; the log keeps it.
+		case 'StartHint':
+			return {
+				...snapshot,
+				eventLog: appendLog(snapshot.eventLog, `${event.content.state}: ${event.content.message}`)
+			};
+		// #808: the wait for a group-head press ended with none; nothing failed.
+		case 'GroupHeadNotPressed':
+			return {
+				...snapshot,
+				eventLog: appendLog(snapshot.eventLog, `${event.content.state}: did not begin within 60 s`)
+			};
 		case 'FlowNotEntered':
 			return {
 				...snapshot,

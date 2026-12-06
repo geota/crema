@@ -191,13 +191,26 @@ fn fault_op() -> impl Strategy<Value = Op> {
             (1u64..30).prop_map(|t| Op::DelayWrite { ms: t * 100 }),
         ],
         1 => (1u64..300).prop_map(|t| Op::LinkDown { ms: t * 100 }),
+        // The firmware's lit button: lit until pressed, or out at 30 s
+        // (review-739); and #811's machine, which stops answering GhcInfo.
+        1 => prop_oneof![
+            Just(Op::FirmwareLitFor(None)),
+            Just(Op::FirmwareLitFor(Some(30_000))),
+            Just(Op::GhcReadSilent),
+        ],
     ]
 }
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         3 => (1u64..300).prop_map(|t| Op::Advance { ms: t * 100 }),
-        2 => user_op(),
+        2 => prop_oneof![
+            8 => user_op(),
+            // The button an app request lit on a group-head machine (#808):
+            // here, not in `user_op`, so the realistic model's committed
+            // sample keeps its cases.
+            1 => Just(Op::PressLit),
+        ],
         1 => fault_op(),
     ]
 }
@@ -453,7 +466,8 @@ fn case() -> impl Strategy<Value = Case> {
                 ghc_info,
                 (ledger, estimate_stop, estimate_headspace_ml, dose_ops),
             )| {
-                let mut ops = without_slow_scale_disturbances(pace.is_some(), ops);
+                let mut ops =
+                    with_lit_presses(without_slow_scale_disturbances(pace.is_some(), ops));
                 for (at, load) in loads {
                     let at = at.index(ops.len() + 1);
                     ops.insert(at, load);
@@ -506,6 +520,26 @@ fn case() -> impl Strategy<Value = Case> {
                 }
             },
         )
+}
+
+/// Every app request or start is followed, after the next wait, by a press
+/// of the button it lit (#808): a no-op unless a group-head machine lit one
+/// and it's still lit. Deterministic, so the drawn cases keep their draws.
+fn with_lit_presses(ops: Vec<Op>) -> Vec<Op> {
+    let mut out = Vec::with_capacity(ops.len());
+    let mut pending = false;
+    for op in ops {
+        let advance = matches!(op, Op::Advance { .. });
+        if matches!(op, Op::AppRequest(_) | Op::AppStart { .. }) {
+            pending = true;
+        }
+        out.push(op);
+        if advance && pending {
+            pending = false;
+            out.push(Op::PressLit);
+        }
+    }
+    out
 }
 
 /// A `GhcInfo` word: de1app's app-start values (0, 1, 2, 4; a high byte
@@ -1969,6 +2003,8 @@ fn the_generator_reaches_what_the_invariants_watch() {
         total.bookoo_episodes += c.bookoo_episodes;
         total.garbage_readings += c.garbage_readings;
         total.lost_tares += c.lost_tares;
+        total.group_head_arms += c.group_head_arms;
+        total.lit_presses += c.lit_presses;
         total.cups_ended += c.cups_ended;
     }
     println!("{total:#?}");
@@ -2008,6 +2044,8 @@ fn the_generator_reaches_what_the_invariants_watch() {
         ("Bookoo episodes", total.bookoo_episodes),
         ("garbage readings", total.garbage_readings),
         ("lost tares", total.lost_tares),
+        ("group-head arms", total.group_head_arms),
+        ("lit presses", total.lit_presses),
         ("cups ended by a kept shot", total.cups_ended),
     ] {
         assert!(count >= 5, "{name} reached only {count} times: {total:#?}");
@@ -4680,6 +4718,51 @@ fn an_honest_refit_moves_the_stop_to_the_true_cup() {
     // and past the target.
     assert!(learned.violations.is_empty(), "{:?}", learned.violations);
     assert!(default.violations.is_empty(), "{:?}", default.violations);
+}
+
+/// #808, review-739: on a group-head machine whose firmware keeps the button
+/// lit, Coffee's request lights Espresso; nobody presses within the core's
+/// 60 s, so the start ends quietly. A press after that opens an ordinary
+/// group-head shot on the synced profile, with no stale start. A firmware
+/// whose light went out at 30 s leaves the user's plain Espresso press, to
+/// the same end. Nothing the core starts by itself goes out (I23), and no
+/// flow-calibration write lands while the button may be lit (I24).
+#[test]
+fn a_press_after_the_cores_wait_is_an_ordinary_group_head_shot() {
+    for lit_for in [None, Some(30_000)] {
+        let mut world = World::new_with_ghc(De1Params::default(), 0.0, 5_000, false, true, Some(3));
+        world.set_tare_latency(200);
+        let mut ops = vec![
+            Op::FirmwareLitFor(lit_for),
+            Op::AppStart { yield_g: 36.0 },
+            Op::Advance { ms: 70_000 },
+            Op::PressLit,
+        ];
+        if lit_for.is_some() {
+            ops.push(Op::GroupHead(MachineState::Espresso));
+        }
+        ops.push(Op::Advance { ms: 90_000 });
+        for op in &ops {
+            world.apply(op);
+        }
+        assert!(
+            world.violations.is_empty(),
+            "{lit_for:?}: {:?}",
+            world.violations
+        );
+        let c = world.coverage;
+        assert!(
+            c.group_head_arms >= 1,
+            "{lit_for:?}: the request lit the button"
+        );
+        assert_eq!(
+            c.late_lit_presses,
+            u32::from(lit_for.is_none()),
+            "{lit_for:?}"
+        );
+        assert_eq!(c.started, 0, "{lit_for:?}: the app's start had ended");
+        assert_eq!(c.shots, 1, "{lit_for:?}: one ordinary group-head shot");
+    }
 }
 
 /// #743: a profile switch mid-shot holds that shot's target; when the shot

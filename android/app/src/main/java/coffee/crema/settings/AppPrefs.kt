@@ -788,6 +788,10 @@ data class ConfigSnapshot(
     val doseFollow: coffee.crema.core.DoseFollowView? = null,
     /** The hub's dose scale (#667): its link and name; null = none. */
     val doseScale: DoseScaleSnapshot? = null,
+    /** The hub's machine schedule (#678): a paired remote shows it read-only,
+     *  "Set on ‹hub›", and never arms one of its own. Absent from a hub before
+     *  #678, and then unknown on the remote, never "Off". */
+    val machineSchedule: coffee.crema.core.MachineSchedule? = null,
 )
 
 /**

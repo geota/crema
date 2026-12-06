@@ -122,6 +122,8 @@ fun ConfigSnapshot.carries(setting: Setting): Boolean = when (setting) {
     Setting.QC_HOT_WATER_TIME -> qcHotWaterTimeS != null
     Setting.QC_HOT_WATER_TIME_NO_LIMIT -> qcHotWaterTimeNoLimit != null
     Setting.QC_HOT_WATER_RATIO -> qcHotWaterRatio != null
+    // Unknown from a hub before #678, never read as "Off".
+    Setting.MACHINE_SCHEDULE -> machineSchedule != null
     // For the rest a null value (no profile, no bean, no override) means "none".
     else -> setting.mirroredVia == MirrorSource.SNAPSHOT
 }

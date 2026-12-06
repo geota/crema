@@ -128,7 +128,8 @@ enum class Setting(
     IDLE_SLEEP(B, RO, AP, "idleSleepMin", SNAP, "idleSleepMin", true, listOf("$VM.setIdleSleepMin(Int)")),
     /** The hub wakes and sleeps the machine, so its schedule is the one that
      *  counts; the snapshot doesn't carry it, so a remote can't show it. */
-    MACHINE_SCHEDULE(B, RO, AP, "machineSchedule", UNKNOWN, null, false, listOf("$VM.setMachineSchedule(MachineSchedule)")),
+    /** A remote shows the hub's, read-only (#678 item 5). */
+    MACHINE_SCHEDULE(B, RO, AP, "machineSchedule", SNAP, "machineSchedule", false, listOf("$VM.setMachineSchedule(MachineSchedule)")),
     QC_GRIND(B, REL, AP, "qcGrind", SNAP, "qcGrind", true, listOf("$VM.setQcGrind(Float)", "$VM.setQcGrindText(String)")),
     ACTIVE_PROFILE(B, REL, AP, "activeProfileId", SNAP, "activeProfileId", true, listOf("$VM.setActiveProfile(String)")),
     ACTIVE_BEAN(B, REL, SettingStore.LIBRARY, null, SNAP, "activeBeanId", true, listOf("$VM.setActiveBean(String?)"), uiField = "activeBeanId"),

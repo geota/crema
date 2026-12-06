@@ -120,8 +120,8 @@ pub use profile_sync::{
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
 pub use shot_start::{
-    FLOW_ENTRY_TIMEOUT, StartCheck, StartEnd, StartNoticeLine, StartPhase, StartRefusal,
-    StartShotResult,
+    FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, StartCheck, StartEnd, StartNoticeLine, StartPhase,
+    StartRefusal, StartShotResult,
 };
 pub use stop_control::AutoStopView;
 use stop_control::{FlowStop, NO_LEGS, StopLegs};
@@ -2234,13 +2234,16 @@ impl CremaCore {
     /// (descale, clean, air purge, steam rinse) is refused unless the machine
     /// is in Idle or Sleep ([`Event::MachineRequestRefused`]).
     ///
-    /// A flow start (Espresso / Steam / HotWater / HotWaterRinse) is refused
-    /// the same way — nothing written — unless
-    /// [`start_policy`](Self::start_policy) is
-    /// [`StartPolicy::AppStart`](de1_domain::StartPolicy::AppStart)
-    /// ([`MachineRequestRefusal::PressOnGroupHead`]). A steam, hot water or
-    /// flush that goes out but that the machine doesn't report within
-    /// [`FLOW_ENTRY_TIMEOUT`] ends in one [`Event::FlowNotEntered`].
+    /// A flow start (Espresso / Steam / HotWater / HotWaterRinse) goes out
+    /// under every [`start_policy`](Self::start_policy), as de1app's do
+    /// (#808): on a machine that starts flows only from its group head it
+    /// lights the matching button, and the machine waits for the press. On a
+    /// sleeping machine it wakes it (#811). A steam, hot water or flush that
+    /// goes out but that a known `AppStart` machine doesn't report within
+    /// [`FLOW_ENTRY_TIMEOUT`] ends in one [`Event::FlowNotEntered`]; on any
+    /// other machine it gets one quiet [`Event::StartHint`] then, and the wait is
+    /// [`GROUP_HEAD_PRESS_WAIT`] and ends quietly in
+    /// [`Event::GroupHeadNotPressed`].
     ///
     /// Waits out the firmware's profile-download guard: during a profile
     /// upload and for 500 ms after it, the request is held and goes out on a
@@ -2253,10 +2256,6 @@ impl CremaCore {
         }
         // A maintenance cycle only from Idle or Sleep (the Run-now gate).
         if let Some(out) = self.refuse_run_now(state) {
-            return out;
-        }
-        // A flow start only when the machine takes app starts (#653).
-        if let Some(out) = self.refuse_by_start_policy(state) {
             return out;
         }
         // The idle-sleep timer: an app Sleep (power button, sleep-on-quit) is
@@ -10701,6 +10700,43 @@ mod tests {
                 .commands
                 .is_empty()
         );
+    }
+
+    /// review-739: on a machine that may be waiting for its group-head press
+    /// (group-head only, or the word unread) the hold lasts the whole 60 s
+    /// wait, for calibration as for flow calibration.
+    #[test]
+    fn a_request_that_may_wait_for_the_press_holds_calibration_for_its_wait() {
+        for ghc in [Some(3), None] {
+            let mut core = CremaCore::new();
+            core.set_ghc_info_for_test(ghc);
+            core.on_notification(Source::De1State, &[2, 0], 0); // Idle
+            assert!(
+                !core
+                    .request_machine_state(MachineState::Steam)
+                    .commands
+                    .is_empty()
+            );
+            core.on_notification(Source::De1State, &[2, 0], 30_000); // still Idle
+            let busy = core.write_calibration(CalTarget::Pressure, 9.0, 9.1);
+            assert!(busy.commands.is_empty(), "{ghc:?}: held at 30 s");
+            assert_eq!(
+                busy.events,
+                vec![Event::CalibrationRefused {
+                    target: Some(CalTarget::Pressure),
+                    reason: CalibrationRefusal::MachineBusy,
+                }],
+                "{ghc:?}"
+            );
+            core.on_notification(Source::De1State, &[2, 0], 61_000);
+            assert!(
+                !core
+                    .write_calibration(CalTarget::Pressure, 9.0, 9.1)
+                    .commands
+                    .is_empty(),
+                "{ghc:?}: released after the wait"
+            );
+        }
     }
 
     #[test]

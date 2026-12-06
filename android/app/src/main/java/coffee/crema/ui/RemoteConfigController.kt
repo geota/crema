@@ -139,6 +139,7 @@ internal class RemoteConfigController(
                 grinder = grinderSnapshot(ui, grinderReading()),
                 doseFollow = ui.doseFollow,
                 doseScale = doseScaleSnapshot(ui),
+                machineSchedule = ui.machineSchedule,
             ),
         )
     }.getOrDefault("")
