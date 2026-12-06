@@ -653,11 +653,12 @@ pub fn doses_for_bag(bean_id: &str, limit: u32) -> Stmt {
 }
 
 /// The grinder and grind of every listed row on a bag that names a grinder,
-/// newest first, for the last grind per (bag, grinder) (#488): the shot's
-/// `grinderModel` (both shapes), its grind (`metadata.grinderSetting` on web,
-/// `grindSetting` on Android, text or number), `completed_at` and its
-/// `grinderId` (rows from before grinder ids have none). Rows without a grind
-/// are left for the caller to skip (a blank string is one).
+/// newest first, for the last grind per (bag, grinder, family) (#488,
+/// recipes-unified §3.5): the shot's `grinderModel` (both shapes), its grind
+/// (`metadata.grinderSetting` on web, `grindSetting` on Android, text or
+/// number), `completed_at`, its `grinderId` (rows from before grinder ids
+/// have none) and its stats `family` (`NULL` is espresso). Rows without a
+/// grind are left for the caller to skip (a blank string is one).
 #[must_use]
 pub fn grinds_for_bag(bean_id: &str) -> Stmt {
     let mut b = Builder::default();
@@ -665,7 +666,7 @@ pub fn grinds_for_bag(bean_id: &str) -> Stmt {
     let sql = format!(
         "SELECT json_extract(s.row_json, '$.grinderModel'), \
          coalesce(json_extract(s.row_json, '$.metadata.grinderSetting'), json_extract(s.row_json, '$.grindSetting')), \
-         s.completed_at, json_extract(s.row_json, '$.grinderId') FROM shot s \
+         s.completed_at, json_extract(s.row_json, '$.grinderId'), s.family FROM shot s \
          WHERE s.deleted_at IS NULL AND s.hold_delete = 0 AND s.bean_id = {p} \
          AND (json_type(s.row_json, '$.grinderModel') = 'text' OR json_type(s.row_json, '$.grinderId') = 'text') \
          ORDER BY s.completed_at DESC, s.id DESC"

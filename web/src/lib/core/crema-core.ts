@@ -312,6 +312,12 @@ export interface BagGrind {
 	grind: string;
 	/** "This bag's grinder": at most one row per bag. */
 	starred: boolean;
+	/**
+	 * The grind family ([`grind_family`]): `None` is espresso, which every
+	 * row from before families is. Not written when `None`, so an espresso
+	 * row is stored as it always was.
+	 */
+	family?: string;
 }
 
 /**
@@ -533,6 +539,11 @@ export interface AutoSaveInput {
 	shotGrind?: string;
 	/** The shot's bag, as stored now. */
 	bag?: Bean;
+	/**
+	 * The shot's brew method (`brewMethod`): `None` for a DE1 shot. Its
+	 * [`grind_family`] is the row the grind saves to.
+	 */
+	shotBrewMethod?: string;
 }
 
 /** How many shots a backup holds, and how many of those have curves. */
@@ -699,6 +710,11 @@ export interface LastGrind {
 	grind: string;
 	/** When that shot completed, Unix epoch ms. */
 	completedAt: number;
+	/**
+	 * The shot's grind family ([`grind_family`]); `None` is espresso. Not
+	 * written when `None`.
+	 */
+	family?: string;
 }
 
 /** What [`resolve_bag_selection`] reads. */
@@ -752,6 +768,11 @@ export interface BagSelectInput {
 	 * and stays out of the change and its Undo (§5.3).
 	 */
 	followedGrinderId?: string;
+	/**
+	 * The grind family the pick is for ([`grind_family`]): `None` (or
+	 * `espresso`) on Brew, the hand method when a hand brew is armed.
+	 */
+	family?: string;
 }
 
 /** Set a pointer or value to `value` (`None` clears it). */
@@ -1227,6 +1248,11 @@ export interface BrewGrindInput {
 	grinder?: Grinder;
 	/** Brew's grind (the per-device session value); `None` = not set. */
 	brewGrind?: string;
+	/**
+	 * The grind family the saved grind is read from
+	 * ([`crate::bag_grind::grind_family`]); `None` is espresso, Brew's.
+	 */
+	family?: string;
 }
 
 /** The unsaved-grind marker. */
@@ -6383,6 +6409,8 @@ export interface GrinderSwitchInput {
 	 * Brew's grind to the collar.
 	 */
 	followedGrinderId?: string;
+	/** The grind family ([`BagSelectInput::family`]); `None` is espresso. */
+	family?: string;
 }
 
 /** The GATT UUIDs a shell needs for a connected grinder. */
@@ -6672,6 +6700,11 @@ export interface LastGrindRow {
 	grinderModel?: string;
 	/** The grind it recorded, as stored; a number reads as its text. */
 	grind?: string;
+	/**
+	 * The row's brew method (`brewMethod`, or the history's `family`
+	 * column): `None` for a DE1 shot. Grouped by its [`grind_family`].
+	 */
+	brewMethod?: string;
 }
 
 /** One entry of a vessel's ledger. */
@@ -7599,6 +7632,11 @@ export interface QuickSaveGrindUndo {
 	 * it (closing check, PLAN 63).
 	 */
 	grindsWereNone?: boolean;
+	/**
+	 * The row's grind family ([`crate::grind_family`]); `None` (absent on
+	 * an older Undo record) is espresso, Brew's.
+	 */
+	family?: string;
 }
 
 /** The kind of profile Save would write to. */
