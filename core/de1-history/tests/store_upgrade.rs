@@ -316,9 +316,14 @@ fn a_build_that_may_not_write_reads_an_upgraded_file_and_leaves_it_alone() {
         [(SCHEMA_V + 1).to_string()],
     )
     .unwrap();
+    // And rules that aren't its own, as a v1 build sees `derive_v = 2`: it
+    // must not rewrite them to its own.
+    c.execute("UPDATE meta SET value = '99' WHERE key = 'derive_v'", [])
+        .unwrap();
     drop(c);
     let bytes = fs::read(&path).unwrap();
     let mut ro = open(&path, &FIXTURES[0]).expect("opens read-only");
+    assert!(ro.health().derive_pending);
     assert!(!ro.health().writable);
     assert_eq!(ro.count(&HistoryQuery::default()).expect("reads"), all);
     assert!(matches!(
