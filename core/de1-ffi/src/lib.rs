@@ -1211,6 +1211,16 @@ pub fn edit_shot_dose_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::edit_shot_dose_json(&input_json).map_err(crema_err)
 }
 
+/// Brew's weight tile replayed over JSON (#666, the conformance suite): see
+/// [`de1_domain::weight_chip_json`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn weight_chip_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::weight_chip_json(&input_json).map_err(crema_err)
+}
+
 /// The one-scale dose offer replayed over JSON (#665, the conformance
 /// suite): see [`de1_domain::cup_dose_offer_json`].
 ///
@@ -4933,6 +4943,31 @@ impl CremaBridge {
     /// The dose follow now, a `DoseFollowView` JSON.
     pub fn dose_follow(&self) -> String {
         serde_json::to_string(&self.core().dose_follow()).unwrap_or_default()
+    }
+
+    /// Brew's one weight tile with two scales at `now_ms` (#666, display
+    /// only), a `WeightChipView` JSON (`{"shows": "Dose"}`). `recipe_run`: a
+    /// recipe run is active. `relayed_dose_status`: on a remote, the hub's
+    /// relayed `DoseFollowView.status` (`"Stale"`); `None` reads this core's
+    /// own follow. See `CremaCore::weight_chip`.
+    ///
+    /// # Errors
+    /// On an unknown status name.
+    pub fn weight_chip(
+        &self,
+        now_ms: u64,
+        recipe_run: bool,
+        relayed_dose_status: Option<String>,
+    ) -> Result<String, CremaError> {
+        let relayed = match relayed_dose_status {
+            Some(name) => Some(
+                de1_app::DoseFollowStatus::from_name(&name)
+                    .ok_or_else(|| crema_err(format!("unknown dose follow status '{name}'")))?,
+            ),
+            None => None,
+        };
+        serde_json::to_string(&self.core().weight_chip(now_ms, recipe_run, relayed))
+            .map_err(crema_err)
     }
 
     /// Swap the cup and dose roles: `false` while a shot runs; otherwise
