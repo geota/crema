@@ -182,6 +182,9 @@ class RemoteCupRelayTest {
         VmHarness.idleUntil("the hub's ratio") { vm.ui.value.resolvedCup?.yieldTarget is coffee.crema.core.YieldTarget.Ratio }
         val item = assertNotNull(vm.cupView()).items.first { it.field == CupField.Ratio }
         vm.resetCupItem(item)
+        // `vm.ui` is the effective projection, collected on the VM's scope: it
+        // shows the Undo once that collection runs, not inside the call.
+        VmHarness.idleUntil("a ratio's reset has an Undo") { vm.ui.value.cupResetUndo != null }
         val notice = assertNotNull(vm.ui.value.cupResetUndo, "a ratio's reset has an Undo")
         VmHarness.idleUntil("the reset sent") { brewSends(2).size == 2 }
         VmHarness.idleUntil("settled") { VmHarness.ownState(vm).mirror?.pending.isNullOrEmpty() }

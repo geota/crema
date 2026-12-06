@@ -326,6 +326,8 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.setShotGrindRpm(String, Int?)" to "library data (a shot)",
     "$VM.setShotNextPlan(String, String)" to "library data (a shot)",
     "$VM.setShotTags(String, List)" to "library data (a shot)",
+    // #665: today's dose-follow pause, held in the core for the day, never a stored setting.
+    "$VM.setDoseFollowPaused(Boolean)" to "session state (today's dose follow, in the core)",
     "$VM.setShotPinned(String, Boolean)" to "library data (a shot)",
     "$VM.setShotPerson(String, String, String?)" to "library data (a shot)",
     "$VM.setAppForeground(Boolean)" to "app lifecycle",

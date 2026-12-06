@@ -5,8 +5,10 @@ import coffee.crema.machine.MachineCommand
 import coffee.crema.profiles.CremaProfile
 
 /** A relayed edit shown on a remote until the hub answers (spec §7.3).
- *  [generation] orders edits: an answer settles only the latest one. */
-data class PendingEdit(val command: MachineCommand.Config, val generation: Long)
+ *  [generation] orders edits: an answer settles only the latest one.
+ *  [snapshotSince]: a hub snapshot was applied after the edit went out (a v4
+ *  hub pushes the one carrying it before its reply). */
+data class PendingEdit(val command: MachineCommand.Config, val generation: Long, val snapshotSince: Boolean = false)
 
 /**
  * A remote's mirror slice (spec §7.2): the hub's values as last received,
@@ -27,6 +29,14 @@ data class MirroredSettings(
     val pending: Map<Setting, PendingEdit> = emptyMap(),
     /** Edits the hub never answered: kept on screen until the next snapshot. */
     val unconfirmed: Set<Setting> = emptySet(),
+    /**
+     * This cup's edit was accepted before any snapshot after it arrived: the
+     * cup it showed stays until the hub's next snapshot, which carries it
+     * (#806). Any re-read in that window showed the hub's old cup (#881's
+     * relay flake), not only the settle's. An edit whose snapshot came first,
+     * a v4 hub's order, holds nothing: that snapshot already shows the hub's.
+     */
+    val cupHeld: Boolean = false,
     /** The link to the hub is redialing. */
     val reconnecting: Boolean = false,
     /** The hub's name, from its Welcome. */
@@ -56,8 +66,9 @@ data class MirroredSettings(
         profileOverlay = overlay,
         profileJson = overlay?.let { overlayJson },
         beanSummary = cfg.activeBeanSummary,
-        pending = pending - unconfirmed,
+        pending = (pending - unconfirmed).mapValues { (_, e) -> e.copy(snapshotSince = true) },
         unconfirmed = emptySet(),
+        cupHeld = false,
         lastRev = cfg.rev,
     ).let { if (it.isGrinderStale(cfg.rev)) it else it.copy(grinder = cfg.grinder, grinderRev = cfg.rev) }
         .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }
@@ -102,9 +113,11 @@ data class MirroredSettings(
     /** The hub answered the edit of [key] made at [generation]. A later edit of
      *  the same key wins; an unknown outcome keeps the value as unconfirmed. */
     fun settled(key: Setting, generation: Long, outcome: CommandOutcome): MirroredSettings {
-        if (pending[key]?.generation != generation) return this
+        val edit = pending[key]?.takeIf { it.generation == generation } ?: return this
         return when (outcome) {
-            CommandOutcome.Accepted, is CommandOutcome.BagPicked, is CommandOutcome.Refused -> copy(pending = pending - key)
+            CommandOutcome.Accepted, is CommandOutcome.BagPicked ->
+                copy(pending = pending - key, cupHeld = cupHeld || (key == Setting.BREW_PARAMS && !edit.snapshotSince))
+            is CommandOutcome.Refused -> copy(pending = pending - key)
             is CommandOutcome.Unknown -> copy(unconfirmed = unconfirmed + key)
         }
     }
