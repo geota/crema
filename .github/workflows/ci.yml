@@ -1048,15 +1048,31 @@ jobs:
   # Rust target). Gradle itself builds what the tests need: the arm64 de1-ffi
   # library and its UniFFI bindings (cargoBuild, generateUniffiBindings) and
   # the host library the JVM tests load (cargoBuildHostCore).
+  #
+  # One job per distribution (#336), in parallel: they ran one after the other
+  # in a single job. Each compiles one variant, so the Kotlin compiler never
+  # holds both (compiling both at once ran it out of memory).
+  #   - PRs: `foss` runs the full suite, lint and the F-Droid guard; `play`
+  #     runs the Drive tests (its sign-in differs), which also compiles the
+  #     play-only sources.
+  #   - Pushes to main add the debug APKs of both and `play`'s lint. A debug
+  #     APK adds dexing and packaging to what the tests already build (the
+  #     merged manifest and resources, the arm64 library and its bindings);
+  #     debug has no R8. nightly.yml builds the R8-shrunk play APK on every
+  #     push to main, and release.yml both release APKs.
   # ─────────────────────────────────────────────────────────────────────
   android:
-    name: android (app)
+    name: android (${{ matrix.flavor }})
     runs-on: ubuntu-26.04
     needs: changes
     if: >-
       !cancelled()
       && github.event_name != 'schedule'
       && (needs.changes.result != 'success' || needs.changes.outputs.android == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [foss, play]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1117,35 +1133,44 @@ jobs:
           key: robolectric-${{ hashFiles('android/app/build.gradle.kts') }}
           restore-keys: robolectric-
 
-      # Two distributions (#336): the full suite, lint and an APK on `foss`; on
-      # `play`, the Drive tests (its sign-in differs), lint and an APK. Two
-      # invocations: compiling both variants at once ran the Kotlin compiler
-      # out of memory. Then the F-Droid guard: no Google Play services,
-      # Firebase or Play code in what `foss` ships or compiles
-      # (checkFossHasNoGoogle, app/build.gradle.kts).
-      - name: Unit tests + lint + debug APK (foss)
+      # The F-Droid guard: no Google Play services, Firebase or Play code in
+      # what `foss` ships or compiles (checkFossHasNoGoogle, app/build.gradle.kts).
+      # It resolves the foss release classpaths and reads the sources, so it
+      # needs no APK.
+      - name: Unit tests + lint (${{ matrix.flavor }})${{ github.event_name == 'push' && ' + debug APK' || '' }}
         working-directory: android
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+          EVENT: ${{ github.event_name }}
         run: |
-          ./gradlew :app:testFossDebugUnitTest :app:lintFossDebug :app:assembleFossDebug \
+          case "$FLAVOR" in
+            foss) tasks=(:app:testFossDebugUnitTest :app:lintFossDebug :app:checkFossHasNoGoogle)
+                  if [ "$EVENT" = push ]; then tasks+=(:app:assembleFossDebug); fi ;;
+            play) tasks=(:app:testPlayDebugUnitTest --tests 'coffee.crema.drive.*')
+                  if [ "$EVENT" = push ]; then tasks+=(:app:lintPlayDebug :app:assemblePlayDebug); fi ;;
+            *) echo "::error::unknown flavor $FLAVOR"; exit 1 ;;
+          esac
+          ./gradlew "${tasks[@]}" \
             -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64 \
             --no-daemon --stacktrace
 
-      - name: Drive tests + lint + debug APK (play) + F-Droid guard
-        working-directory: android
-        run: |
-          ./gradlew :app:testPlayDebugUnitTest --tests 'coffee.crema.drive.*' :app:lintPlayDebug :app:assemblePlayDebug \
-            :app:checkFossHasNoGoogle \
-            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64 \
-            --no-daemon --stacktrace
+      # The JUnit XML always (small; per-class times, for finding slow tests),
+      # the HTML and lint reports when a step failed.
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-test-results-${{ matrix.flavor }}
+          path: android/app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload test + lint reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-reports
-          path: |
-            android/app/build/reports/
-            android/app/build/test-results/
+          name: android-reports-${{ matrix.flavor }}
+          path: android/app/build/reports/
           if-no-files-found: ignore
 
   # ─────────────────────────────────────────────────────────────────────
