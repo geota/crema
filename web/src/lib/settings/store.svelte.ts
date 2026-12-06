@@ -37,6 +37,7 @@ import {
 } from '#lib/utils/storage.js';
 import { onShotFinished, shotIsOpen } from '#lib/restore/tab-safety.js';
 import { readSyncConfig } from '#lib/visualizer/sync-config.js';
+import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import type {
 	ButtonMapEntry,
 	CommonSettings,
@@ -793,7 +794,26 @@ function loadSettings(): Settings {
 		what: 'settings',
 		valid: isJsonObject
 	});
-	return settingsOf(read.kind === 'loaded' ? read.value : null);
+	return withAsciiWebhookHost(settingsOf(read.kind === 'loaded' ? read.value : null));
+}
+
+/**
+ * A stored webhook URL whose host isn't ASCII (allowed before #892, refused by
+ * the core's rule since) in its `xn--` form, so it keeps sending. Only that:
+ * a URL with whitespace, a hidden character, a backslash or user info stays
+ * as it is (and refused), as the parser would quietly rewrite those.
+ */
+export function withAsciiWebhookHost(s: Settings): Settings {
+	const url = s.webhookUrl.trim();
+	if (url === '' || !/[^\x00-\x7F]/.test(url) || /[\p{Cc}\p{Cf}\s\\@]/u.test(url)) return s;
+	if (webhookUrlVerdict(url).allowed) return s;
+	let href: string;
+	try {
+		href = new URL(url).href;
+	} catch {
+		return s;
+	}
+	return webhookUrlVerdict(href).allowed ? { ...s, webhookUrl: href } : s;
 }
 
 /** The webhook settings, web platform keys until #661 (X19) made them shared. */

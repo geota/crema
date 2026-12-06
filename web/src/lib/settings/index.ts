@@ -17,6 +17,7 @@ export {
 	sanitizeFlat,
 	settingsPlatformExtras,
 	withLegacyPlatformKeys,
+	withAsciiWebhookHost,
 	brewCueSoundOn,
 	brewCueHapticsOn,
 	resolveTheme,

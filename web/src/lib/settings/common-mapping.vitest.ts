@@ -13,6 +13,7 @@ import {
 	applyCommonToSettings,
 	settingsPlatformExtras,
 	withLegacyPlatformKeys,
+	withAsciiWebhookHost,
 	DEFAULT_SETTINGS,
 	brewCueSoundOn,
 	brewCueHapticsOn,
@@ -354,5 +355,16 @@ describe('pre-unification flat settings go through the core sanitize too (F15)',
 		expect(store.current.fanThresholdC).toBe(0);
 		store.set('tempUnit', 'C');
 		store.set('fanThresholdC', 55);
+	});
+});
+
+// #896: a stored non-ASCII host (allowed before #892) moves to its xn-- form.
+describe('withAsciiWebhookHost', () => {
+	it('rewrites only a non-ASCII host, and only to a URL the rule allows', () => {
+		const idn = withAsciiWebhookHost({ ...DEFAULT_SETTINGS, webhookUrl: 'https://bücher.example/hook' });
+		expect(idn.webhookUrl).toBe('https://xn--bcher-kva.example/hook');
+		for (const kept of ['https://ok.example/h', 'https://bücher.example/\tx', 'https://me@bücher.example/', '']) {
+			expect(withAsciiWebhookHost({ ...DEFAULT_SETTINGS, webhookUrl: kept }).webhookUrl).toBe(kept);
+		}
 	});
 });

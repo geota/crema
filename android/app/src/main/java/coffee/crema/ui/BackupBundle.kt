@@ -321,7 +321,9 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
             // from any shell); `qcGrind` is Android-only.
             // The core's sanitize: a wrong-typed field falls back on its own.
             common = coffee.crema.settings.sanitizeCommonSettings(commonObj)
-            commonRaw = commonObj
+            // A web backup from before #661 kept its webhooks beside `common`:
+            // folded in, the hold offers them too (it still asks).
+            commonRaw = if (shell == "web") withPre661WebWebhooks(commonObj, settings) else commonObj
             if (shell == null || shell == "android") {
                 qcGrind = coffee.crema.beans.grindTextOf(settings["qcGrind"] as? JsonPrimitive)
                 lineFrequencyHz = (settings["lineFrequencyHz"] as? JsonPrimitive)?.content?.toFloatOrNull()
@@ -366,3 +368,13 @@ internal fun <T> decodeFilled(json: Json, serializer: KSerializer<T>, defaults: 
         val merged = JsonObject(defObj + blob.filterKeys { it != "kind" })
         json.decodeFromString(serializer, json.encodeToString(JsonObject.serializer(), merged))
     }.getOrNull()
+
+/** The webhook keys a pre-#661 web backup kept in its platform blob. */
+private val PRE_661_WEB_WEBHOOK_KEYS = listOf("webhookEnabled", "webhookUrl", "webhookEvents")
+
+/** [common] with each webhook key it lacks taken from the web backup's platform blob [settings]. */
+internal fun withPre661WebWebhooks(common: JsonObject, settings: JsonObject): JsonObject {
+    val moved = PRE_661_WEB_WEBHOOK_KEYS.filter { common[it] == null || common[it] is JsonNull }
+        .mapNotNull { k -> settings[k]?.takeIf { it !is JsonNull }?.let { k to it } }
+    return if (moved.isEmpty()) common else JsonObject(common + moved)
+}

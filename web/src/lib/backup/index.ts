@@ -40,6 +40,7 @@ import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import { flowCalibrationForBackup, restoreFlowCalibration } from '#lib/state/flow-calibration-store.js';
 import { visualizerSyncPrefs, applyVisualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
+import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import { strToU8, strFromU8 } from 'fflate';
 import { writeZip } from '#lib/utils/zip.js';
 import { BackupCancelled, streamBackup, sweepBackupTemp, type BackupWalkOptions } from './stream';
@@ -626,18 +627,53 @@ const VISUALIZER_FIELD_LABELS: Record<string, (p: VisualizerSyncPrefs) => string
 	roastersDirection: (p) => `upload your roasters to Visualizer (roaster sync: ${p.roastersDirection})`
 };
 
-/** The webhook lines: the parsed host (the core's) on its own line first, then the full address. */
-function describeWebhook(webhook: HeldWebhook): string {
-	if (!webhook.host) return '• Clear the webhook URL';
-	return webhook.enabled
-		? `• Send shot and machine events to a webhook at:\n    ${webhook.host}\n    Full address: ${webhook.url}`
-		: `• Set the webhook address to ${webhook.host} (left switched off)\n    Full address: ${webhook.url}`;
+/**
+ * The webhook lines over this device's `current` settings: only what would
+ * change. A new address shows the parsed host (the core's) on its own line,
+ * then the full address; changed events are named.
+ */
+function describeWebhook(webhook: HeldWebhook, current: Settings): string {
+	const lines: string[] = [];
+	const address = `\n    ${webhook.host}\n    Full address: ${webhook.url}`;
+	// The held URL is normalized: compare it with this device's, normalized (blank if refused).
+	const currentUrl = webhookUrlVerdict(current.webhookUrl).normalized ?? '';
+	const newUrl = webhook.url !== currentUrl;
+	if (newUrl && !webhook.host) {
+		lines.push('• Clear the webhook URL');
+		if (webhook.enabled !== current.webhookEnabled) {
+			lines.push(webhook.enabled ? '• Turn webhooks on' : '• Turn webhooks off');
+		}
+	} else if (newUrl && webhook.enabled) {
+		lines.push(`• Send events to a webhook at:${address}`);
+	} else if (newUrl) {
+		lines.push(`• Set the webhook address to ${webhook.host} (left switched off)\n    Full address: ${webhook.url}`);
+	} else if (webhook.enabled && !current.webhookEnabled) {
+		lines.push(`• Turn webhooks on, sending to:${address}`);
+	} else if (!webhook.enabled && current.webhookEnabled) {
+		lines.push('• Turn webhooks off');
+	}
+	const events = webhook.events as unknown as Record<string, boolean>;
+	const mine = current.webhookEvents as unknown as Record<string, boolean>;
+	if (EVENT_TITLES.some(([key]) => events[key] !== mine[key])) {
+		const on = EVENT_TITLES.filter(([key]) => events[key]).map(([, title]) => title);
+		lines.push(on.length === 0 ? '• Send no events' : `• Send these events: ${on.join(', ')}`);
+	}
+	return lines.join('\n');
 }
+
+/** The webhook events by key, with the titles Settings shows, in its order. */
+const EVENT_TITLES: ReadonlyArray<readonly [string, string]> = [
+	['shotCompleted', 'Shot completed'],
+	['machineError', 'Machine error'],
+	['profileUploaded', 'Profile uploaded'],
+	['scaleConnected', 'Scale connected'],
+	['de1Connected', 'DE1 connected']
+];
 
 /** Plain-language list of what applying `held` would change, for a confirm dialog. */
 export function describeHeldRestoreChanges(held: HeldRestoreChanges): string {
 	const lines: string[] = [];
-	if (held.webhook) lines.push(describeWebhook(held.webhook));
+	if (held.webhook) lines.push(describeWebhook(held.webhook, getSettingsStore().current));
 	if (held.visualizer) {
 		for (const f of held.visualizer.fields) {
 			const label = VISUALIZER_FIELD_LABELS[f];
