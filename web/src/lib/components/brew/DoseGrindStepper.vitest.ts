@@ -193,7 +193,7 @@ describe('the Dose side with a dose scale (#666)', () => {
 	const cases: [DoseFollowStatus, Partial<DoseFollowView>, string, string | null][] = [
 		[DoseFollowStatus.Off, { cupOfferG: 18.3 }, 'cup scale reads a steady 18.3 g', null],
 		[DoseFollowStatus.Waiting, {}, 'Skale II · tare, then weigh', null],
-		[DoseFollowStatus.Weighing, { liveG: 14.2 }, 'weighing… holds when steady', null],
+		[DoseFollowStatus.Weighing, { liveG: 14.2 }, 'weighing… · 14.2 g · holds when steady', null],
 		[DoseFollowStatus.Captured, { doseG: 18 }, 'Skale II · ratio 1:2.0', 'Weighed'],
 		[DoseFollowStatus.Used, {}, 'used · weigh again', null],
 		[DoseFollowStatus.Typed, { doseG: 18 }, 'the next steady weigh replaces it', 'Typed'],
@@ -206,10 +206,8 @@ describe('the Dose side with a dose scale (#666)', () => {
 			const { target } = renderDose(view({ status, ...extra }));
 			expect(target.querySelector('[data-testid="dose-follow-line"]')!.textContent).toContain(line);
 			expect(target.querySelector('.qdg-badge')?.textContent ?? null).toBe(badge);
-			// While weighing the live weight shows greyed in place of the value.
-			const n = number(target);
-			expect(n.classList.contains('is-live')).toBe(status === DoseFollowStatus.Weighing);
-			expect(n.textContent?.trim()).toBe(status === DoseFollowStatus.Weighing ? '14.2' : '18.0');
+			// The stepper keeps its own value, weighing or not: ± steps from it.
+			expect(number(target).textContent?.trim()).toBe('18.0');
 		});
 	}
 

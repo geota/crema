@@ -11,7 +11,7 @@
 import { DoseSource } from '#lib/core/crema-core.js';
 import { editShotDoseJson } from '#lib/wasm/de1_wasm.js';
 import { convertWeight, type WeightUnit } from '#lib/settings/index.js';
-import type { ShotMetadata } from './model';
+import { isManualLog, type AnyShot, type ShotMetadata } from './model';
 
 /** What the dose edit reads of a shot (a full shot or its list row). */
 export interface DoseShot {
@@ -43,7 +43,8 @@ export function doseProvenanceLine(meta: ShotMetadata, unit: WeightUnit): string
 		case DoseSource.Scale:
 			return weighed?.scale ? `${shown} · weighed on ${weighed.scale}` : `${shown} · weighed`;
 		case DoseSource.Typed:
-			return weighed != null
+			// A malformed capture (an import, a hand edit) is no "weighed NaN g".
+			return weighed != null && typeof weighed.grams === 'number' && Number.isFinite(weighed.grams)
 				? `${shown} · typed (weighed ${grams(weighed.grams, unit)})`
 				: `${shown} · typed`;
 		case DoseSource.Profile:
@@ -96,7 +97,7 @@ export function editedShotDose(shot: DoseShot, doseG: number): ShotDoseEdit {
 /** What {@link saveShotDose} needs from the history and bean stores. */
 export interface ShotDoseStores {
 	readonly history: {
-		get(id: string): DoseShot | undefined;
+		get(id: string): (AnyShot & DoseShot) | undefined;
 		setShotDose(id: string, edit: ShotDoseEdit): void;
 		setBagDebit(id: string, grams: number | null): void;
 	};
@@ -118,6 +119,9 @@ export interface ShotDoseStores {
 export function saveShotDose(id: string, doseG: number, stores: ShotDoseStores): void {
 	const shot = stores.history.get(id);
 	if (!shot || shot.deletedAt != null) return;
+	// A manual log edits its dose through its own path (`updateManualBrew`):
+	// here the row wouldn't change, so the bag must not move (review-759).
+	if (isManualLog(shot)) return;
 	const edit = editedShotDose(shot, doseG);
 	const beanId = shot.bean?.beanId ?? null;
 	if (beanId) {

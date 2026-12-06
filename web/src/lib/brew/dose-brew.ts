@@ -109,10 +109,12 @@ export type DoseAction = 'pause' | 'resume' | 'offer' | 'use-as-cup';
 export interface DoseStepperView {
 	/** "Weighed" / "Typed" beside the label, or null. */
 	readonly badge: 'Weighed' | 'Typed' | null;
-	/** The line under the stepper, or null (today's card). */
+	/**
+	 * The line under the stepper, or null (today's card). While weighing it
+	 * carries the live weight; the stepper keeps its own value, so ± steps
+	 * from a stable number (owner, 2026-12-06, as Android).
+	 */
 	readonly line: string | null;
-	/** While weighing: the live weight, greyed in place of the value. */
-	readonly live: number | null;
 	/** The action button and its label, or null. */
 	readonly action: { readonly kind: DoseAction; readonly label: string } | null;
 }
@@ -128,28 +130,32 @@ export interface DoseStepperInput {
 }
 
 /** No dose scale and no offer: today's card. */
-const TODAY: DoseStepperView = { badge: null, line: null, live: null, action: null };
+const TODAY: DoseStepperView = { badge: null, line: null, action: null };
 
-/** The Dose stepper's badge, line, live weight and action for the dose follow. */
+/** The badge beside the Dose label for a follow status. */
+function badgeOf(status: DoseFollowStatus | undefined): DoseStepperView['badge'] {
+	if (status === DoseFollowStatus.Captured || status === DoseFollowStatus.Held) return 'Weighed';
+	if (status === DoseFollowStatus.Typed) return 'Typed';
+	return null;
+}
+
+/** The Dose stepper's badge, line and action for the dose follow. */
 export function doseStepperView(input: DoseStepperInput): DoseStepperView {
 	const { follow, doseName, unit, ratio } = input;
 	if (input.cupGone) {
 		return {
-			badge: null,
+			badge: badgeOf(follow?.status),
 			line: 'no cup scale: shot stops on time and volume',
-			live: null,
 			action: { kind: 'use-as-cup', label: `Use ${doseName} as cup scale` }
 		};
 	}
 	if (follow === null) return TODAY;
-	const pause = { kind: 'pause' as const, label: 'Pause following' };
 	switch (follow.status) {
 		case DoseFollowStatus.Off:
 			return follow.cupOfferG != null
 				? {
 						badge: null,
 						line: `cup scale reads a steady ${grams(follow.cupOfferG, unit)}`,
-						live: null,
 						action: { kind: 'offer', label: `Use ${grams(follow.cupOfferG, unit)} as dose` }
 					}
 				: TODAY;
@@ -160,33 +166,31 @@ export function doseStepperView(input: DoseStepperInput): DoseStepperView {
 					follow.aboveRange === true && follow.liveG != null
 						? `${grams(follow.liveG, unit)} on the scale · tare with the cup on`
 						: `${doseName} · tare, then weigh`,
-				live: null,
-				action: pause
+				action: null
 			};
-		case DoseFollowStatus.Weighing:
+		case DoseFollowStatus.Weighing: {
+			const live = follow.liveG != null ? grams(follow.liveG, unit) : null;
 			return {
 				badge: null,
-				line: 'weighing… holds when steady',
-				live: follow.liveG ?? null,
-				action: pause
+				line: ['weighing…', live, 'holds when steady'].filter((p) => p != null).join(' · '),
+				action: null
 			};
+		}
 		case DoseFollowStatus.Captured: {
 			const at = follow.capturedAtMs != null ? clock(follow.capturedAtMs) : null;
 			const parts = [doseName, at, ratio != null ? `ratio ${ratio}` : null];
 			return {
 				badge: 'Weighed',
 				line: parts.filter((p) => p != null).join(' · '),
-				live: null,
-				action: pause
+				action: { kind: 'pause', label: 'Pause following' }
 			};
 		}
 		case DoseFollowStatus.Typed:
-			return { badge: 'Typed', line: 'the next steady weigh replaces it', live: null, action: pause };
+			return { badge: 'Typed', line: 'the next steady weigh replaces it', action: null };
 		case DoseFollowStatus.Held:
 			return {
 				badge: 'Weighed',
 				line: follow.doseG != null ? `next shot: ${grams(follow.doseG, unit)} weighed` : 'held for the next shot',
-				live: null,
 				action: null
 			};
 		case DoseFollowStatus.Used:
@@ -196,14 +200,12 @@ export function doseStepperView(input: DoseStepperInput): DoseStepperView {
 					follow.usedAtMs != null
 						? `used by the ${clock(follow.usedAtMs)} shot · weigh again`
 						: 'used · weigh again',
-				live: null,
-				action: pause
+				action: null
 			};
 		case DoseFollowStatus.Paused:
 			return {
 				badge: null,
 				line: 'following paused for today',
-				live: null,
 				action: { kind: 'resume', label: 'Resume following' }
 			};
 		case DoseFollowStatus.Stale:
@@ -213,7 +215,6 @@ export function doseStepperView(input: DoseStepperInput): DoseStepperView {
 					follow.capturedAtMs != null
 						? `${doseName} disconnected · last weigh ${clock(follow.capturedAtMs)}`
 						: `${doseName} disconnected`,
-				live: null,
 				action: null
 			};
 	}
