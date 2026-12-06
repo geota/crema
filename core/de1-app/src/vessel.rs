@@ -34,6 +34,10 @@ pub(crate) const STEADY_SPAN: Duration = Duration::from_secs(1);
 pub(crate) const STEADY_MIN_READINGS: usize = 5;
 /// A steady reading: all within this band, grams.
 pub(crate) const STEADY_BAND_G: f32 = 0.2;
+/// Readings kept for the steady window: five at 1 Hz.
+const RECENT_KEEP: Duration = Duration::from_secs(5);
+/// And at most this many (5 s at 10 Hz).
+const RECENT_MAX: usize = 64;
 /// Before a placement, a steady reading within this of zero, grams.
 pub(crate) const ZERO_BAND_G: f32 = 1.0;
 /// A placement: a jump of at least this, grams.
@@ -56,7 +60,11 @@ pub enum VesselSource {
     Picked,
     /// Lifted and put back.
     Returned,
-    /// Gone: two minutes off the scale, a pick of none, or deleted.
+    /// Gone: two minutes off the scale, a pick of none, deleted, or its
+    /// scale disconnected or swapped. Its measure and ledger end with it (no
+    /// `MeasureChanged` follows). A disconnect or swap reports nothing, as
+    /// those calls return no output: the shell reads
+    /// [`active_vessel`](crate::CremaCore::active_vessel) after one.
     Cleared,
     /// A vessel went on that matches nothing: the "Which container?" chip.
     Unrecognised,
@@ -110,6 +118,11 @@ struct OpenMeasure {
     baseline_g: f32,
     /// The last value it read.
     step_g: f32,
+    /// The most it read: a shot's `Beverage` commits it, as coffee in a
+    /// cup only grows (a cup lifted before the idle reads low after).
+    peak_g: f32,
+    /// When it opened.
+    opened_at: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +137,8 @@ struct Active {
     total_known: bool,
     /// The last steady gross, grams: what a return must match.
     last_steady_gross: f32,
+    /// When `last_steady_gross` was taken.
+    steady_gross_at: Duration,
     /// Grams committed to the ledger or carried, attributed to what went in.
     attributed_g: f32,
     /// Lifted at, if it's off the scale now.
@@ -138,6 +153,10 @@ pub(crate) struct MeasureCtx {
     pub machine: Option<MachineMeasure>,
     /// The dose scale with dose follow on.
     pub dose_follow: bool,
+    /// A shot or hot water is open on this scale: no recognition or return
+    /// detection runs, so a vessel marked off the scale may be back on it,
+    /// and its measure reads on (review-cw2, #925 item 0).
+    pub session: bool,
 }
 
 /// What the machine path measures on the cup scale.
@@ -172,6 +191,9 @@ pub(crate) struct VesselSlot {
     /// The net when the step was set: the next measure change's baseline, so
     /// an `Add` counts from the moment its step became current.
     step_set_net: Option<f32>,
+    /// A step was set since its measure last opened: the measure opens
+    /// afresh even when it names the same contents and target (#925).
+    step_fresh: bool,
 }
 
 impl VesselSlot {
@@ -190,6 +212,7 @@ impl VesselSlot {
             last_view: None,
             last_raw: None,
             step_set_net: None,
+            step_fresh: false,
         }
     }
 
@@ -206,35 +229,31 @@ impl VesselSlot {
             .map(|a| raw + a.scale_zero_g - a.empty_g)
     }
 
-    /// The steady window, `(min, max, mean)` of the readings since the floor
-    /// in the last [`STEADY_SPAN`], when there are enough and they're inside
-    /// the band.
+    /// The steady window, `(min, max, mean)`: the newest readings since the
+    /// floor, back to the last one at or before `now` − [`STEADY_SPAN`] and
+    /// to at least [`STEADY_MIN_READINGS`] of them, when they span that and
+    /// are inside the band. A slow scale's window stretches: 2 Hz takes 2 s
+    /// for its five readings (#925 item c).
     fn steady(&self, now: Duration) -> Option<(f32, f32, f32)> {
-        let from = now.saturating_sub(STEADY_SPAN).max(self.floor);
-        let window: Vec<f32> = self
-            .recent
-            .iter()
-            .filter(|(at, _)| *at >= from)
-            .map(|(_, g)| *g)
-            .collect();
-        let first_at = self
-            .recent
-            .iter()
-            .find(|(at, _)| *at >= from)
-            .map(|(at, _)| *at)?;
-        if window.len() < STEADY_MIN_READINGS
-            || now.saturating_sub(first_at) + Duration::from_millis(1) < STEADY_SPAN.mul_f32(0.8)
-        {
-            return None;
+        let span_from = now.checked_sub(STEADY_SPAN)?;
+        let mut window = Vec::new();
+        for &(at, g) in self.recent.iter().rev() {
+            if at < self.floor {
+                break;
+            }
+            window.push(g);
+            if at <= span_from && window.len() >= STEADY_MIN_READINGS {
+                let min = window.iter().copied().fold(f32::INFINITY, f32::min);
+                let max = window.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                if max - min > STEADY_BAND_G {
+                    return None;
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let mean = window.iter().sum::<f32>() / window.len() as f32;
+                return Some((min, max, mean));
+            }
         }
-        let min = window.iter().copied().fold(f32::INFINITY, f32::min);
-        let max = window.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        if max - min > STEADY_BAND_G {
-            return None;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let mean = window.iter().sum::<f32>() / window.len() as f32;
-        Some((min, max, mean))
+        None
     }
 
     fn reset_window(&mut self, now: Duration) {
@@ -263,7 +282,8 @@ impl VesselSlot {
         while self
             .recent
             .front()
-            .is_some_and(|(at, _)| now.saturating_sub(*at) > STEADY_SPAN * 2)
+            .is_some_and(|(at, _)| now.saturating_sub(*at) > RECENT_KEEP)
+            || self.recent.len() > RECENT_MAX
         {
             self.recent.pop_front();
         }
@@ -283,6 +303,7 @@ impl VesselSlot {
                 && a.lifted_at.is_none()
             {
                 a.last_steady_gross = mean + a.scale_zero_g;
+                a.steady_gross_at = now;
             }
         } else if !session {
             self.track_empty(raw, now, library, last_used, out);
@@ -293,10 +314,16 @@ impl VesselSlot {
     /// A tare seen landing: the gross on the scale just before is zeroed,
     /// and the vessel carries it.
     fn on_tare_landed(&mut self, now: Duration) {
-        if let Some(a) = self.active.as_mut()
-            && a.lifted_at.is_none()
-        {
-            a.scale_zero_g = a.last_steady_gross;
+        let peak = self.peak_before(now);
+        if let Some(a) = self.active.as_mut() {
+            if a.lifted_at.is_none() {
+                a.scale_zero_g = a.last_steady_gross;
+            } else if let Some(g) = peak {
+                // Marked off the scale (back on unseen, in a session): the
+                // tare zeroed what stood there just before, the vessel or
+                // nothing (#925 item 0).
+                a.scale_zero_g += g;
+            }
         }
         self.reset_window(now);
         self.zero_ready = true;
@@ -341,9 +368,17 @@ impl VesselSlot {
             } else if gross_now.abs() <= ZERO_BAND_G {
                 self.zero_ready = true;
             } else if self.zero_ready && gross_now >= PLACEMENT_JUMP_G {
-                // Off, back to zero, and something else went on: switch.
+                // Off, back to zero, and something else went on: switch. It
+                // matches on the gross, and keeps the scale's zero: a tare
+                // with the old vessel on still stands (#925).
                 self.zero_ready = false;
-                self.recognise(mean, now, library, last_used, out);
+                let zero = a.scale_zero_g;
+                if self.recognise(gross_now, now, library, last_used, out)
+                    && let Some(n) = self.active.as_mut()
+                {
+                    n.scale_zero_g = zero;
+                    n.last_steady_gross += zero;
+                }
             } else if gross_now >= PLACEMENT_JUMP_G && !self.unrecognised_sent {
                 self.unrecognised_sent = true;
                 out.push(crate::Event::VesselChanged {
@@ -361,8 +396,11 @@ impl VesselSlot {
             a.lifted_at = Some(now);
             // A return matches what stood there just before, even if it
             // wasn't steady (a drip still landing, review-cw2).
-            if let Some(g) = peak {
-                a.last_steady_gross = g + a.scale_zero_g;
+            if let Some(g) = peak.map(|g| g + a.scale_zero_g)
+                && g >= ZERO_BAND_G
+            {
+                a.last_steady_gross = g;
+                a.steady_gross_at = now;
             }
             self.zero_ready = false;
             self.unrecognised_sent = false;
@@ -408,7 +446,7 @@ impl VesselSlot {
             && let Some((_, _, mean)) = steady
         {
             self.placing = false;
-            self.recognise(mean, now, library, last_used, out);
+            let _ = self.recognise(mean, now, library, last_used, out);
         }
     }
 
@@ -420,7 +458,7 @@ impl VesselSlot {
         library: &[Container],
         last_used: &HashMap<String, Duration>,
         out: &mut Vec<crate::Event>,
-    ) {
+    ) -> bool {
         let mut candidates: Vec<Container> = library.to_vec();
         // Most recently used first.
         candidates.sort_by_key(|c| std::cmp::Reverse(last_used.get(&c.id).copied()));
@@ -436,13 +474,16 @@ impl VesselSlot {
                         others: Vec::new(),
                     });
                 }
+                false
             }
             ContainerMatch::One(id) => {
-                self.activate(&id, library, VesselSource::Recognised, Vec::new(), now, out)
+                self.activate(&id, library, VesselSource::Recognised, Vec::new(), now, out);
+                true
             }
             ContainerMatch::Many(mut ids) => {
                 let first = ids.remove(0);
                 self.activate(&first, library, VesselSource::Recognised, ids, now, out);
+                true
             }
         }
     }
@@ -471,6 +512,7 @@ impl VesselSlot {
             scale_zero_g: 0.0,
             total_known: true,
             last_steady_gross: gross,
+            steady_gross_at: now,
             attributed_g: 0.0,
             lifted_at: None,
         });
@@ -492,6 +534,8 @@ impl VesselSlot {
         }
         self.open = None;
         self.ledger.clear();
+        // The next vessel's first view is always reported.
+        self.last_view = None;
         self.reset_window(now);
         self.zero_ready = false;
         out.push(crate::Event::VesselChanged {
@@ -518,6 +562,7 @@ impl VesselSlot {
 
     /// The step's measure (`None` ends it).
     pub(crate) fn set_step(&mut self, step: Option<StepMeasure>) {
+        self.step_fresh = step.is_some();
         self.step = step;
         self.step_set_net = self.last_raw.and_then(|r| self.net(r));
     }
@@ -540,9 +585,22 @@ impl VesselSlot {
         {
             return;
         }
-        self.commit_open(now);
-        if self.active.as_ref().is_some_and(|a| a.lifted_at.is_some()) {
-            // Off the scale: the next reading back reports the ledger.
+        let opened_at = self.open.as_ref().map(|o| o.opened_at);
+        let committed = self.commit_open(now);
+        if let Some(a) = self.active.as_mut()
+            && a.lifted_at.is_some()
+        {
+            // Off the scale, with a return reference from before the shot
+            // (it went back on unseen before the open, or came off before
+            // the drip settled): a return now matches with the coffee in it
+            // (#925 item 0).
+            if let Some(g) = committed
+                && opened_at.is_some_and(|at| a.steady_gross_at < at)
+            {
+                a.last_steady_gross += g;
+                a.steady_gross_at = now;
+            }
+            // The next reading back reports the ledger.
             self.last_view = None;
         } else if let Some(raw) = self.last_raw {
             self.update_measure(raw, now, ctx, out);
@@ -561,14 +619,21 @@ impl VesselSlot {
     }
 
     /// The open measure ends: what it read goes into the ledger.
-    fn commit_open(&mut self, now: Duration) {
-        if let Some(open) = self.open.take()
-            && let Some(contents) = open.contents
-            && open.step_g >= COMMIT_MIN_G
-            && open.target.is_none_or(|t| t.mode == TargetMode::Add)
-        {
-            self.push_ledger(contents, open.step_g, now);
+    fn commit_open(&mut self, now: Duration) -> Option<f32> {
+        let open = self.open.take()?;
+        let contents = open.contents?;
+        let grams = if contents == Contents::Beverage {
+            open.step_g.max(open.peak_g)
+        } else {
+            open.step_g
+        };
+        // A Total chain commits once, when it ends (consecutive Totals keep
+        // the first one's baseline and don't commit, #925).
+        if grams >= COMMIT_MIN_G {
+            self.push_ledger(contents, grams, now);
+            return Some(grams);
         }
+        None
     }
 
     /// Decide the measure, re-base it when it changed, and report it.
@@ -583,7 +648,8 @@ impl VesselSlot {
             self.open = None;
             return;
         };
-        if let Some(lifted) = self.active.as_ref().and_then(|a| a.lifted_at) {
+        let lifted_at = self.active.as_ref().and_then(|a| a.lifted_at);
+        if let Some(lifted) = lifted_at.filter(|_| !ctx.session) {
             // Off the scale: a reading says nothing about what's in the
             // vessel. The measure holds, re-decided and re-read when it's
             // back, and keeps what it read on the scale (review-cw2).
@@ -592,6 +658,7 @@ impl VesselSlot {
             }
             return;
         }
+        let mut fresh = false;
         let (contents, target) = if let Some(m) = ctx.machine {
             (
                 Some(match m {
@@ -601,6 +668,7 @@ impl VesselSlot {
                 None,
             )
         } else if let Some(step) = &self.step {
+            fresh = std::mem::take(&mut self.step_fresh);
             (Some(step.contents.clone()), step.target)
         } else if ctx.dose_follow {
             (Some(Contents::Dose), None)
@@ -610,10 +678,11 @@ impl VesselSlot {
                 None,
             )
         };
-        let same = self
-            .open
-            .as_ref()
-            .is_some_and(|o| o.contents == contents && o.target == target);
+        let same = !fresh
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|o| o.contents == contents && o.target == target);
         if !same {
             // Consecutive Total measures keep the first one's baseline.
             let keep_total = self
@@ -636,10 +705,13 @@ impl VesselSlot {
                 target,
                 baseline_g: baseline,
                 step_g: 0.0,
+                peak_g: 0.0,
+                opened_at: now,
             });
         }
         if let Some(open) = self.open.as_mut() {
             open.step_g = net - open.baseline_g;
+            open.peak_g = open.peak_g.max(open.step_g);
         }
         let view = self.view(net);
         let changed = self.last_view.as_ref().is_none_or(|v| {
@@ -701,10 +773,21 @@ impl VesselSlot {
             .is_some_and(|s| s.contents != Contents::Dose)
     }
 
+    /// The net a reading event carries: `None` with no vessel, or with it
+    /// off the scale (whatever is there now isn't in it).
+    pub(crate) fn shown_net(&self, raw: f32) -> Option<f32> {
+        self.active
+            .as_ref()
+            .filter(|a| a.lifted_at.is_none())
+            .and_then(|_| self.net(raw))
+    }
+
     /// What dose follow reads on this (dose) scale: the net while a vessel is
-    /// active, the raw reading otherwise.
+    /// on it, the raw reading otherwise. A vessel marked off the scale reads
+    /// raw: a tare from the scale's own button that the core didn't see
+    /// looks like a lift, and the beans then weigh as they are (#925 item a).
     pub(crate) fn dose_input(&self, raw: f32) -> f32 {
-        self.net(raw).unwrap_or(raw)
+        self.shown_net(raw).unwrap_or(raw)
     }
 
     /// With auto-tare off, the zero an espresso takes at its open from the
@@ -797,6 +880,7 @@ impl crate::CremaCore {
         let ctx = MeasureCtx {
             machine: self.cup_machine_measure(),
             dose_follow: false,
+            session,
         };
         let before = self.vessel_cup.active_id().map(str::to_owned);
         let mut events = Vec::new();
@@ -846,6 +930,7 @@ impl crate::CremaCore {
         let ctx = MeasureCtx {
             machine: None,
             dose_follow: self.dose_follow.fill,
+            session: false,
         };
         let before = self.vessel_dose.active_id().map(str::to_owned);
         let mut events = Vec::new();
@@ -867,7 +952,7 @@ impl crate::CremaCore {
 
     /// The dose scale's net for its reading event, while a vessel is on.
     pub(crate) fn dose_vessel_net(&self, raw: f32) -> Option<f32> {
-        self.vessel_dose.net(raw)
+        self.vessel_dose.shown_net(raw)
     }
 
     /// A step on the dose scale names other contents than the dose: dose
@@ -953,6 +1038,7 @@ impl crate::CremaCore {
         let ctx = MeasureCtx {
             machine: None,
             dose_follow: false,
+            session: false,
         };
         self.vessel_cup
             .commit_shot(self.clock, ctx, &mut out.events);
@@ -963,6 +1049,27 @@ impl crate::CremaCore {
         let mut out = Vec::new();
         self.vessel_cup.clear(self.clock, &mut out);
         out
+    }
+
+    /// The dose scale's link dropped (or the roles swapped): no vessel on it
+    /// any more.
+    pub(crate) fn vessel_dose_link_lost(&mut self) -> Vec<crate::Event> {
+        let mut out = Vec::new();
+        self.vessel_dose.clear(self.clock, &mut out);
+        out
+    }
+
+    /// The container active on `role`'s scale, if any: what the shell shows
+    /// after a call that returns no events (`disconnect_scale`,
+    /// `swap_scale_roles`), or on a rebuild.
+    #[must_use]
+    pub fn active_vessel(&self, role: ScaleRole) -> Option<String> {
+        match role {
+            ScaleRole::Dose => &self.vessel_dose,
+            _ => &self.vessel_cup,
+        }
+        .active_id()
+        .map(str::to_owned)
     }
 }
 

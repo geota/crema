@@ -334,6 +334,8 @@ impl CremaCore {
         follow.live = None;
         follow.dropped |= was;
         let mut out = CoreOutput::default();
+        // No readings, no vessel (#925 item b).
+        out.events.extend(self.vessel_dose_link_lost());
         self.emit_dose_follow(&mut out);
         out
     }
@@ -362,6 +364,9 @@ impl CremaCore {
         }
         self.disconnect_scale();
         self.dose_scale.disconnect();
+        // Each device comes back in the other slot: neither keeps its vessel
+        // (#925 item b; the shell reads `active_vessel`).
+        let _ = self.vessel_dose_link_lost();
         let follow = &mut self.dose_follow;
         follow.detector.clear();
         follow.live = None;
