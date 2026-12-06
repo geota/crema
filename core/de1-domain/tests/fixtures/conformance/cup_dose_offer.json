@@ -6284,6 +6284,973 @@
    "expected": {
     "offerG": null
    }
+  },
+  {
+   "name": "session, tare, the cup's 80 g before the tare lands, 0, 22 g poured, 22 g idle: no offer (a tare in flight across the session start, review-735)",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "session"
+     },
+     {
+      "kind": "tare"
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3300,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3400,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3500,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3600,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4300,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4400,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4500,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4600,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4700,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4800,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4900,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 7000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 7100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 7200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
+  },
+  {
+   "name": "tare sent before the session's first reading: its landing is no removal, the drink is no dose",
+   "input": {
+    "steps": [
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 0,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 1000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 1100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 1200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "tare"
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 2000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 2100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 80.0,
+      "atMs": 2200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2400,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2500,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2600,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2700,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2800,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 2900,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3300,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3400,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3500,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 0.0,
+      "atMs": 3600,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4300,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4400,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4500,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4600,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4700,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4800,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 4900,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5000,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5100,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 5200,
+      "ctx": {
+       "trusted": true,
+       "sessionOpen": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6200,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6300,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6400,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6500,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6600,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6700,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6800,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 6900,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 7000,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 7100,
+      "ctx": {
+       "trusted": true
+      }
+     },
+     {
+      "kind": "reading",
+      "g": 22.0,
+      "atMs": 7200,
+      "ctx": {
+       "trusted": true
+      }
+     }
+    ]
+   },
+   "expected": {
+    "offerG": null
+   }
   }
  ]
 }

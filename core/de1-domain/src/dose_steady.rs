@@ -142,13 +142,12 @@ pub struct CupOfferContext {
 
 impl CupDoseOffer {
     /// A session started: what goes on the scale now is a drink. The next
-    /// offer needs a removal and a zero. (The session flag is the reading's
-    /// to set.)
+    /// offer needs a removal and a zero. A tare in flight stays in flight:
+    /// sent as the session opened, its zero is still no removal (review-735).
     pub fn reset(&mut self) {
         self.detector.clear();
         self.lifted = false;
         self.zeroed = false;
-        self.tare_pending = false;
         self.last_g = None;
         self.last_load_g = None;
         self.removed_g = None;
@@ -297,7 +296,10 @@ pub fn cup_dose_offer_json(input_json: &str) -> Result<String, String> {
         match step {
             OfferStep::Reading { g, at_ms, ctx } => offer.reading(g, at_ms, ctx),
             OfferStep::Tare => offer.tared(),
-            OfferStep::Session => offer.reset(),
+            OfferStep::Session => {
+                offer.reset();
+                offer.in_session = true;
+            }
         }
     }
     serde_json::to_string(&OfferOut {
