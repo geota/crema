@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -161,7 +162,9 @@ fun PhoneBeansScreen(
     }
     // Beans → Export: the core's archive plans (#612, #613), saved through the
     // picker. octet-stream keeps the suggested name as given.
-    var pendingExport by remember { mutableStateOf<ArchiveFormat?>(null) }
+    // Saveable: the save picker can outlive this activity, and its answer then
+    // lands in a new one that must still know which archive to write (#704).
+    var pendingExport by rememberSaveable { mutableStateOf<ArchiveFormat?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val f = pendingExport; pendingExport = null
         if (uri != null && f != null) vm.exportBeansArchive(uri, f)

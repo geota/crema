@@ -239,6 +239,19 @@ class BeanArchiveTest {
         assertEquals(3, Shell().import(pickedArchiveName("export", zip), zip).first)
     }
 
+    @Test
+    fun `a picked crema jsonl whose name lost or gained an extension is read as one (#704)`() {
+        val text = File(fixtures, "beans/android-beans.crema.jsonl").readBytes()
+        assertEquals("export.jsonl", pickedArchiveName("export", text))
+        assertEquals("x.crema.jsonl", pickedArchiveName("x.crema.jsonl.json", text))
+        assertEquals("x.crema.jsonl", pickedArchiveName("x.crema.jsonl", text))
+        assertEquals("import.jsonl", pickedArchiveName(null, text))
+        assertEquals(2, Shell().import(pickedArchiveName("x.crema.jsonl.json", text), text).first)
+        // Anything else keeps its name: a Beanconqueror export, a backup.
+        assertEquals("Beanconqueror.json", pickedArchiveName("Beanconqueror.json", "{\"BEANS\":[]}".toByteArray()))
+        assertEquals("b", pickedArchiveName("b", "{\"kind\":\"crema-backup/v1\"}\n".toByteArray()))
+    }
+
     // ── A stashed photo name is never trusted (#704, security) ─────────
 
     @Test

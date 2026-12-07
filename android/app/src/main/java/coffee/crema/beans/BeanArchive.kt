@@ -225,13 +225,34 @@ private fun readPlanned(
  * A picked file's name as the core's read plan reads it: [shown] (the
  * provider's display name, else the Uri's last segment). A zip whose name
  * doesn't say so (some providers drop the extension) gets `.zip`, so the plan
- * opens it.
+ * opens it. A Crema library JSONL (its first line the `crema/v1` header)
+ * whose name doesn't end in `.jsonl` gets it (#704, from the #722 review): a
+ * name that lost its extension gains `.jsonl`, and the `.json` a provider
+ * appends to `x.crema.jsonl` comes off.
  */
 fun pickedArchiveName(shown: String?, bytes: ByteArray): String {
     val name = shown?.takeIf { it.isNotBlank() } ?: "import"
+    val lower = name.lowercase()
     val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
         bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
-    return if (isZip && !name.lowercase().endsWith(".zip")) "$name.zip" else name
+    return when {
+        isZip -> if (lower.endsWith(".zip")) name else "$name.zip"
+        lower.endsWith(".jsonl") || !startsWithLibraryHeader(bytes) -> name
+        lower.endsWith(".jsonl.json") -> name.dropLast(".json".length)
+        else -> "$name.jsonl"
+    }
+}
+
+/** The longest first line [startsWithLibraryHeader] reads: a header is short. */
+private const val HEADER_LINE_MAX = 64 * 1024
+
+/** Whether [bytes]' first line is a JSON object whose `kind` is `crema/v1`. */
+private fun startsWithLibraryHeader(bytes: ByteArray): Boolean {
+    val end = bytes.indexOfFirst { it == '\n'.code.toByte() }.let { if (it < 0) bytes.size else it }
+    if (end > HEADER_LINE_MAX) return false
+    val line = bytes.copyOfRange(0, end).toString(Charsets.UTF_8).removePrefix("\uFEFF")
+    val kind = runCatching { (archiveJson.parseToJsonElement(line).jsonObject["kind"] as? JsonPrimitive)?.content }.getOrNull()
+    return kind == "crema/v1"
 }
 
 /** A zip's entry names, without keeping any bytes. Throws on a damaged archive. */
