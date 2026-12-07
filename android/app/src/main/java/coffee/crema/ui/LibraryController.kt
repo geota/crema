@@ -126,6 +126,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import coffee.crema.history.deleting
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -1915,6 +1916,8 @@ class LibraryController(
             missingCurves = missingCurves,
             // The flow-calibration ledger (#673): the core's copy, seeded at startup.
             flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull(),
+            // The deleted-shots ledger (#944, X28); loaded before a backup is built.
+            deletedShots = deletedShots,
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
             // delete made during it (S6), each row read whole here, its missing curves counted.
             source = historyStore.backupSource(full),
@@ -1943,6 +1946,8 @@ class LibraryController(
             // startup auto-backup ran during the load). Each shot's curve is
             // read as the walk reaches it (#310 P4a).
             awaitRows()
+            // Nor before the deleted-shots ledger (#944): unloaded reads as empty.
+            deletedShotsLoaded.await()
             if (cancel.get()) {
                 notify("Backup cancelled: nothing was saved.")
                 return null
@@ -2061,7 +2066,7 @@ class LibraryController(
      * when there's nothing to back up, or before the rows are in.
      */
     suspend fun backupMark(): String? {
-        if (!rowsReady) return null
+        if (!rowsReady || !deletedShotsLoaded.isCompleted) return null
         val snap = backupSnapshot(quiet = true) ?: return null
         return withContext(Dispatchers.Default) {
             snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json, withShots = false), photosOf(snap)) }
@@ -2289,7 +2294,17 @@ class LibraryController(
             return ok
         }
 
-        override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
+        override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? =
+            applyShotRows(plan, records)
+
+        /** The deleted-shots ledger (#944, X28), after the history: the backup's
+         *  entries are added to this device's, in either mode. */
+        override suspend fun applyDeletedShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
+            val ledger = records.parsed.deletedShots ?: return true
+            return plan.deletedShots != coffee.crema.core.PlanAction.Apply || restoreDeletedShots(ledger)
+        }
+
+        private suspend fun applyShotRows(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
             val replace = plan.mode == coffee.crema.core.RestoreMode.Replace
             if (historyStore.usesSql) return applyShotsToStore(plan, records, replace)
             // Series first, with no change to memory.
@@ -2581,9 +2596,22 @@ class LibraryController(
         deletedShotsLoaded.complete(Unit)
     }
 
-    /** Write the ledger as it stands when the write runs. */
-    private suspend fun saveDeletedShots() {
-        deletedShotStore.save { deletedShots }
+    /** Write the ledger as it stands when the write runs; whether it landed. */
+    private suspend fun saveDeletedShots(): Boolean = deletedShotStore.save { deletedShots }
+
+    /**
+     * Add a backup's ledger to this device's (#944, X28): the core's rule over
+     * both, so each key keeps its newer delete and the cap holds; nothing here
+     * is dropped but what the cap leaves out. Whether the save landed.
+     */
+    private suspend fun restoreDeletedShots(entries: List<coffee.crema.core.DeletedShot>): Boolean {
+        deletedShotsLoaded.await()
+        val at = System.currentTimeMillis()
+        synchronized(ledgerLock) {
+            // As restored entries: a time past now is held to now (#956 review).
+            deletedShots = coffee.crema.history.recordDeletedShots(deletedShots, emptyList(), at, restored = entries)
+        }
+        return saveDeletedShots()
     }
 
     // ── Erase-all (the library/history/profile share of Settings ▸ Erase) ────
@@ -2821,12 +2849,20 @@ class LibraryController(
     }
 
     /** Every stored shot as the import's dedupe sees it. */
-    private fun shotKeys(): List<ShotKey> =
-        allShots().map { ShotKey(it.completedAtMs, it.bean?.name) } +
-            // And every deleted shot's (#723), so a re-import can't bring it
-            // back: the ledger's time is already down to the second, its name
-            // trimmed and lowercased, as the core's dedupe keys them.
-            deletedShots.map { ShotKey(it.completedAt, it.beanName) }
+    private fun shotKeys(): List<ShotKey> = allShots().map { ShotKey(it.completedAtMs, it.bean?.name) }
+
+    /** Every deleted shot's key (#723), so a re-import can't bring it back,
+     *  and the summary counts it apart (#729): the ledger's time is already
+     *  down to the second, its name trimmed and lowercased, as the core's
+     *  dedupe keys them. */
+    private fun deletedShotKeys(): List<ShotKey> = deletedShots.map { ShotKey(it.completedAt, it.beanName) }
+
+    /** What an import leaves out and says so: shots deleted here, and
+     *  Beanconqueror's barista-mode brews. */
+    private fun leftOutNotice(read: ReadArchive, deleted: Int): String = buildString {
+        if (deleted > 0) append(" · $deleted deleted shot${if (deleted == 1) "" else "s"} left out")
+        if (read.baristaModeSkipped) append(" · Beanconqueror barista-mode brews aren\u2019t imported")
+    }
 
     /**
      * Land a read archive: the bags, roasters and grinders (merged again on the
@@ -2842,9 +2878,10 @@ class LibraryController(
         // file (a failed write) takes the import's photo, so importing again
         // finishes it (#722 review).
         val hasPhoto: (Bean) -> Boolean = { it.imageRef != null && BeanImageStore.exists(app, it.id) }
+        val deletedKeys = deletedShotKeys()
         val plan: (List<Bean>, List<coffee.crema.core.Roaster>, List<coffee.crema.core.Grinder>, List<ShotKey>) -> ArchiveApplyPlan? =
             { beans, roasters, grinders, keys ->
-                runCatching { planArchiveApply(read, beans, roasters, grinders, keys, hasPhoto) }
+                runCatching { planArchiveApply(read, beans, roasters, grinders, keys, deletedKeys, hasPhoto) }
                     .onFailure { appendLog("Import: the core's plan failed: ${it.message}") }
                     .getOrNull()
             }
@@ -2860,7 +2897,13 @@ class LibraryController(
             m.updatedRoasters.isEmpty() && preview.shots.isEmpty() && preview.photoBinds.isEmpty() &&
             m.newGrinders.isEmpty() && m.updatedGrinders.isEmpty()
         ) {
-            notify(if (m.skipped > 0u || preview.shotDuplicates > 0) "Already imported — nothing new to add" else "No beans found in that file")
+            val nothing = when {
+                m.skipped > 0u || preview.shotDuplicates > 0 -> "Already imported — nothing new to add"
+                // Only shots deleted here: the file wasn't empty (#729).
+                preview.shotsDeleted > 0 -> "Nothing new to add"
+                else -> "No beans found in that file"
+            }
+            notify(nothing + leftOutNotice(read, preview.shotsDeleted))
             return
         }
         // Planned again on the rows as they stand (issue 11): an edit since the
@@ -2904,12 +2947,15 @@ class LibraryController(
         if (importedShots.isNotEmpty()) saveHistory()
         // The photos: a photo that fails leaves its bag without one; importing
         // the same file again finishes it (the core binds a photo to a bag that has none).
-        val stored = withContext(Dispatchers.IO) {
-            landed.photoBinds.mapNotNull { bind ->
-                val bytes = read.photoBytes[bind.source] ?: return@mapNotNull null
-                runCatching { BeanImageStore.put(app, bind.beanId, bytes) }.getOrNull()?.let { bind.beanId }
-            }.toHashSet()
-        }
+        // Each under the photo lock, and only onto a bag that still has none: a
+        // photo the user set meanwhile is never written over (#704).
+        val stored = landed.photoBinds.mapNotNull { bind ->
+            val bytes = read.photoBytes[bind.source] ?: return@mapNotNull null
+            photoWrites.withLock {
+                if (uiState().beans.any { it.id == bind.beanId && hasPhoto(it) }) return@withLock null
+                withContext(Dispatchers.IO) { runCatching { BeanImageStore.put(app, bind.beanId, bytes) }.getOrNull() }?.let { bind.beanId }
+            }
+        }.toHashSet()
         if (stored.isNotEmpty()) {
             val now = System.currentTimeMillis()
             editRows(
@@ -2932,6 +2978,7 @@ class LibraryController(
                 if (sn > 0) append(" · $sn shot${if (sn == 1) "" else "s"}")
                 if (pn > 0) append(" · $pn photo${if (pn == 1) "" else "s"}")
                 append(droppedNotice(mergedShots.dropped))
+                append(leftOutNotice(read, landed.shotsDeleted))
             },
         ) }
     }
@@ -3169,6 +3216,13 @@ class LibraryController(
     }.getOrNull()
 
     /**
+     * Held across a bag photo's file write and its `imageRef` (#704): the
+     * user's set and clear, and an import's photo writes, which check under it
+     * that the bag still has none.
+     */
+    private val photoWrites = kotlinx.coroutines.sync.Mutex()
+
+    /**
      * Store a captured / picked bag photo for [beanId]: read the [uri]'s bytes,
      * write them via [BeanImageStore], and mark the bean (`imageRef` + `updatedAt`)
      * so the library + editor show it without an app restart. Handles both a
@@ -3178,13 +3232,15 @@ class LibraryController(
         scope.launch {
             val bytes = readUriBytes(uri)
             if (bytes == null || bytes.isEmpty()) { notify(readFailure("Couldn't read that image")); return@launch }
-            withContext(Dispatchers.IO) { BeanImageStore.put(app, beanId, bytes) }
-            val ref = BeanImageStore.refForBean(beanId)
-            val now = System.currentTimeMillis()
-            editRows(
-                { rows -> rows.copy(beans = rows.beans.mapped { if (it.id == beanId) it.copy(imageRef = ref, updatedAt = now) else it }) },
-                { st -> st.copy(draftBean = st.draftBean?.let { if (it.id == beanId) it.copy(imageRef = ref, updatedAt = now) else it }) },
-            )
+            photoWrites.withLock {
+                withContext(Dispatchers.IO) { BeanImageStore.put(app, beanId, bytes) }
+                val ref = BeanImageStore.refForBean(beanId)
+                val now = System.currentTimeMillis()
+                editRows(
+                    { rows -> rows.copy(beans = rows.beans.mapped { if (it.id == beanId) it.copy(imageRef = ref, updatedAt = now) else it }) },
+                    { st -> st.copy(draftBean = st.draftBean?.let { if (it.id == beanId) it.copy(imageRef = ref, updatedAt = now) else it }) },
+                )
+            }
             persistLibrary()
         }
     }
@@ -3192,12 +3248,14 @@ class LibraryController(
     /** Remove a bean's bag photo — delete the file + clear `imageRef`. Persisted. */
     fun clearBeanImage(beanId: String) {
         scope.launch {
-            withContext(Dispatchers.IO) { BeanImageStore.delete(app, beanId) }
-            val now = System.currentTimeMillis()
-            editRows(
-                { rows -> rows.copy(beans = rows.beans.mapped { if (it.id == beanId) it.copy(imageRef = null, updatedAt = now) else it }) },
-                { st -> st.copy(draftBean = st.draftBean?.let { if (it.id == beanId) it.copy(imageRef = null, updatedAt = now) else it }) },
-            )
+            photoWrites.withLock {
+                withContext(Dispatchers.IO) { BeanImageStore.delete(app, beanId) }
+                val now = System.currentTimeMillis()
+                editRows(
+                    { rows -> rows.copy(beans = rows.beans.mapped { if (it.id == beanId) it.copy(imageRef = null, updatedAt = now) else it }) },
+                    { st -> st.copy(draftBean = st.draftBean?.let { if (it.id == beanId) it.copy(imageRef = null, updatedAt = now) else it }) },
+                )
+            }
             persistLibrary()
         }
     }

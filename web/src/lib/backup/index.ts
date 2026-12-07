@@ -38,6 +38,7 @@ import { getRecipeStore, type RecipeBackupMeta } from '#lib/brew/recipes.svelte.
 import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import { flowCalibrationForBackup, restoreFlowCalibration } from '#lib/state/flow-calibration-store.js';
+import { deletedShots } from '#lib/history/deleted-shots.js';
 import { visualizerSyncPrefs, applyVisualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
 import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
@@ -420,7 +421,10 @@ async function backupPartsAround(
 		visualizerPrefs: visualizerSyncPrefs(),
 		// The flow-calibration ledger (#673): the core's opaque blob, per DE1
 		// serial. Never synced anywhere else.
-		flowCalibration: flowCalibrationForBackup()
+		flowCalibration: flowCalibrationForBackup(),
+		// The deleted-shots ledger (#944, X28): a restored or new device won't
+		// re-import a shot deleted here.
+		deletedShots: { entries: deletedShots() }
 	};
 	// A snapshot: a shot saved during a long walk is in the next backup.
 	return { envelope, shots, customProfiles, beans: [...beans], roasters: [...roasters] };
@@ -527,17 +531,22 @@ export async function buildBackupZip(
 	const built = await buildBackupJsonl(cremaVersion);
 	if (!built) return null;
 	const entries: Record<string, Uint8Array> = { [archiveLayout().backupJsonlMember]: strToU8(built.jsonl) };
+	// The photos are stored, not deflated again (#704).
+	const stored = new Set<string>();
 	const imageStore = getBeanImageStore();
 	for (const bean of getBeanStore().beans) {
 		if (!bean.imageRef) continue;
 		try {
 			const blob = await imageStore.get(bean.imageRef);
-			if (blob) entries[photoMember(bean.id)] = new Uint8Array(await blob.arrayBuffer());
+			if (blob) {
+				entries[photoMember(bean.id)] = new Uint8Array(await blob.arrayBuffer());
+				stored.add(photoMember(bean.id));
+			}
 		} catch {
 			// IDB miss / read error — skip this bean's photo, don't fail the backup.
 		}
 	}
-	return { zip: await writeZip(entries), contents: built.contents };
+	return { zip: await writeZip(entries, stored), contents: built.contents };
 }
 
 /**

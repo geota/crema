@@ -140,6 +140,11 @@ export interface ArchiveLayout {
 	 * `/`: a photo is `<imagesDir><bean id>`.
 	 */
 	imagesDir: string;
+	/**
+	 * How many of a photo's first bytes a Beanconqueror export's
+	 * `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+	 */
+	photoHeadBytes: number;
 }
 
 /**
@@ -170,6 +175,11 @@ export interface ArchiveReadPlan {
 	imageEntries: ArchiveEntry[];
 	/** Beanconqueror photo files beside the main file, bound by name later. */
 	photoEntries: string[];
+	/**
+	 * Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+	 * sit beside the main file. They aren't imported; the summary says so (#704).
+	 */
+	baristaModeSkipped?: boolean;
 }
 
 /**
@@ -4701,7 +4711,7 @@ export interface DecentMachine {
 
 /**
  * One deleted shot, as the ledger keeps it. Its first two fields are a shot
- * key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+ * key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
  */
 export interface DeletedShot {
 	/** When the shot completed, Unix ms, down to the whole second. */
@@ -4710,6 +4720,14 @@ export interface DeletedShot {
 	beanName: string;
 	/** When it was deleted, Unix ms. */
 	deletedAt: number;
+}
+
+/**
+ * The deleted-shots line (#944, `kind` removed): the ledger's entries, as
+ * [`crate::deleted_shots::record_deleted_shots`] keeps them.
+ */
+export interface DeletedShotsLine {
+	entries: DeletedShot[];
 }
 
 /** A shot being deleted, as the shell has it. */
@@ -6696,6 +6714,11 @@ export interface ImportedShotPlan {
 	keep: number[];
 	/** Shots left out: already here, or twice in the file. */
 	duplicates: number;
+	/**
+	 * Shots left out because they were deleted here (on the ledger, and
+	 * not already here), so the import can say so (#729).
+	 */
+	deleted?: number;
 }
 
 /** An unbound local row, or unbound tombstone, a remote row may be the upload of. */
@@ -8338,7 +8361,7 @@ export interface RecipeTemplateInfo {
 	checked: boolean;
 }
 
-/** [`record_deleted_shots`]' input. Every field is required. */
+/** [`record_deleted_shots`]' input. Every field but `restored` is required. */
 export interface RecordDeletedInput {
 	/** The ledger as it stands. */
 	ledger: DeletedShot[];
@@ -8346,6 +8369,13 @@ export interface RecordDeletedInput {
 	deleted: DeletingShot[];
 	/** Now, Unix ms: the entries' `deletedAt`. */
 	nowMs: number;
+	/**
+	 * A backup's entries, added on a restore (#944). Each `deletedAt` is
+	 * held to `nowMs` at most: a file from a device whose clock ran ahead
+	 * would otherwise pin every later delete's time to its future one, and
+	 * at the cap its entries would outlast this device's own.
+	 */
+	restored?: DeletedShot[];
 }
 
 /** What [`edited_remaining`] reads: the bag editor's size and remaining. */
@@ -8641,6 +8671,14 @@ export interface RestorePlan {
 	 * on Replace, or on a merge into an empty one.
 	 */
 	flowCalibration: PlanAction;
+	/**
+	 * The deleted-shots ledger (#944, X28): Apply whenever the backup carries
+	 * one, in either mode. Applying adds its entries to the device's
+	 * ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
+	 * replaces them: an entry dropped would let a re-import bring a deleted
+	 * shot back.
+	 */
+	deletedShots: PlanAction;
 	profileMeta: ProfileMetaPlan;
 	recipeMeta: RecipeMetaPlan;
 	/** Replace clears an active bean the backup doesn't have. */
