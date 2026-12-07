@@ -246,6 +246,9 @@ class LibraryController(
     /** A shot recorded here whose dose was ground (`ShotEffects.debit`): the
      *  shower-screen and burr counters ([MaintenanceController.recordShot]). */
     private val onShotGround: (grinderId: String?, doseG: Float?) -> Unit = { _, _ -> },
+    /** A real shot kept in this device's history: recorded here (not a
+     *  remote's mirror copy), not a replay, not an aborted pull (#825). */
+    private val onShotKept: (shot: coffee.crema.history.StoredShot) -> Unit = {},
 ) {
 
     // ── Persistence (controller-owned stores) ────────────────────────────────
@@ -4150,6 +4153,7 @@ class LibraryController(
             keptSave = scope.launch { persistHistory() }
             cut.say()
             kept(row, effects)
+            if (s.mirror == null && !s.replayPrimary) onShotKept(shot)
         }
         // Persist the learned SAW drip model — a weight-stopped shot just
         // added a training sample in the core.

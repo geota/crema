@@ -876,12 +876,23 @@ data class NotificationsUi(
     val backgroundWake: Boolean = true,
     /** The user blocked the Background wake updates channel in Android's settings. */
     val backgroundWakeBlocked: Boolean = false,
+    /** Shot done as stored (#825). */
+    val shotDone: Boolean = true,
+    /** The user blocked the Shot done channel. */
+    val shotDoneBlocked: Boolean = false,
+    /** Descale due as stored (#825). */
+    val descaleDue: Boolean = true,
+    /** The user blocked the Descale due channel. */
+    val descaleDueBlocked: Boolean = false,
 ) {
     /** The master switch can be changed: only while Android allows posting. */
     val masterEnabled get() = allowed
 
-    /** Background wake updates can be changed: Android allows posting and the master is on. */
-    val backgroundWakeEnabled get() = allowed && master
+    /** A kind's switch can be changed: Android allows posting and the master is on. */
+    val kindsEnabled get() = allowed && master
+
+    /** Background wake updates can be changed. */
+    val backgroundWakeEnabled get() = kindsEnabled
 
     /** Background wake updates as shown: a blocked channel reads as off. */
     val backgroundWakeShown get() = backgroundWake && !backgroundWakeBlocked

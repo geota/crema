@@ -23,10 +23,19 @@ object NotificationSwitches {
     private const val FILE = "crema_notifications"
     private const val KEY_MASTER = "master"
     private const val KEY_BACKGROUND_WAKE = "background_wake"
+    private const val KEY_SHOT_DONE = "shot_done"
+    private const val KEY_DESCALE_DUE = "descale_due"
     private const val KEY_PERMISSION_ASKED = "permission_asked"
+    private const val KEY_DESCALE_NOTIFIED_FOR = "descale_notified_for"
 
     /** The Background wake updates channel ([WakeNotices]). */
     const val BACKGROUND_WAKE_CHANNEL = "crema_machine_wake"
+
+    /** The Shot done channel ([MachineNotices]). */
+    const val SHOT_DONE_CHANNEL = "crema_shot_done"
+
+    /** The Descale due channel ([MachineNotices]). */
+    const val DESCALE_DUE_CHANNEL = "crema_descale_due"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -41,8 +50,31 @@ object NotificationSwitches {
 
     fun setBackgroundWake(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_BACKGROUND_WAKE, on) }
 
+    /** Shot done (#825). */
+    fun shotDone(context: Context): Boolean = prefs(context).getBoolean(KEY_SHOT_DONE, true)
+
+    fun setShotDone(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_SHOT_DONE, on) }
+
+    /** Descale due (#825). */
+    fun descaleDue(context: Context): Boolean = prefs(context).getBoolean(KEY_DESCALE_DUE, true)
+
+    fun setDescaleDue(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_DESCALE_DUE, on) }
+
     /** Whether a background-wake notice may post: both switches on. */
     fun backgroundWakeNotices(context: Context): Boolean = master(context) && backgroundWake(context)
+
+    /** Whether a Shot done notice may post: both switches on. */
+    fun shotDoneNotices(context: Context): Boolean = master(context) && shotDone(context)
+
+    /** Whether a Descale due notice may post: both switches on. */
+    fun descaleDueNotices(context: Context): Boolean = master(context) && descaleDue(context)
+
+    /** The descale cycle (its `descaleAtMs`) whose Descale due was handled
+     *  already: posted, or found due with the notice off. Once per cycle. */
+    fun descaleNotifiedFor(context: Context): Long? =
+        prefs(context).getLong(KEY_DESCALE_NOTIFIED_FOR, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
+
+    fun setDescaleNotifiedFor(context: Context, cycle: Long) = prefs(context).edit { putLong(KEY_DESCALE_NOTIFIED_FOR, cycle) }
 
     /** Settings has asked for the notification permission once: after a
      *  denial, Allow opens Android's notification settings instead. */
@@ -55,22 +87,41 @@ object NotificationSwitches {
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
+            NotificationChannel(SHOT_DONE_CHANNEL, "Shot done", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = SHOT_DONE_HINT
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(DESCALE_DUE_CHANNEL, "Descale due", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = DESCALE_DUE_HINT
+            },
+        )
+        manager.createNotificationChannel(
             NotificationChannel(BACKGROUND_WAKE_CHANNEL, "Background wake updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Waking, couldn't reach, still awake."
+                description = BACKGROUND_WAKE_HINT
             },
         )
     }
+
+    /** What each kind covers: its Settings row and its channel say the same. */
+    const val SHOT_DONE_HINT = "When a shot finishes while Crema is in the background."
+    const val DESCALE_DUE_HINT = "Once, when the water since the last descale passes your interval."
+    const val BACKGROUND_WAKE_HINT = "Waking, couldn't reach, still awake."
 
     /** The switches with Android's say folded in, for Settings. */
     fun state(context: Context): NotificationsUi {
         ensureChannels(context)
         val manager = context.getSystemService(NotificationManager::class.java)
-        val wakeChannel = manager?.getNotificationChannel(BACKGROUND_WAKE_CHANNEL)
+        fun blocked(channel: String) = manager?.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE
         return NotificationsUi(
             allowed = NotificationManagerCompat.from(context).areNotificationsEnabled(),
             master = master(context),
             backgroundWake = backgroundWake(context),
-            backgroundWakeBlocked = wakeChannel?.importance == NotificationManager.IMPORTANCE_NONE,
+            backgroundWakeBlocked = blocked(BACKGROUND_WAKE_CHANNEL),
+            shotDone = shotDone(context),
+            shotDoneBlocked = blocked(SHOT_DONE_CHANNEL),
+            descaleDue = descaleDue(context),
+            descaleDueBlocked = blocked(DESCALE_DUE_CHANNEL),
         )
     }
 }

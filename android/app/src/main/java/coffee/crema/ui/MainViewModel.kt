@@ -633,6 +633,7 @@ class MainViewModel @JvmOverloads constructor(
             change.grind?.value?.let { machine.execute(MachineCommand.SetGrind(it)) }
         },
         onShotGround = { grinderId, dose -> maintenance.recordShot(grinderId, dose) },
+        onShotKept = { onShotKept(it) },
     )
 
     // ── Guided brew sessions, recipes, custom methods and the Brew Log ────
@@ -1996,6 +1997,12 @@ class MainViewModel @JvmOverloads constructor(
                 // (geota/crema#56). Pure core state; safe while disconnected.
                 session.pushStopTargets()
                 maintenance.load()
+                // Descale due, from here on (after the prefs gave the device's role) (#825).
+                viewModelScope.launch {
+                    _ui.state.map { it.maintenance to it.maintenanceReadout }
+                        .distinctUntilChanged()
+                        .collect { (state, readout) -> checkDescaleDue(state, readout) }
+                }
                 // A restore a kill left part-way says so; one that finished runs its deletes.
                 restoreEngine.checkAtBoot()?.let { name ->
                     _ui.update { it.copy(interruptedRestore = name) }
@@ -3980,6 +3987,41 @@ class MainViewModel @JvmOverloads constructor(
         coffee.crema.NotificationSwitches.setBackgroundWake(getApplication(), on)
         refreshNotifications()
     }
+
+    fun setShotDoneNotices(on: Boolean) {
+        coffee.crema.NotificationSwitches.setShotDone(getApplication(), on)
+        refreshNotifications()
+    }
+
+    fun setDescaleDueNotices(on: Boolean) {
+        coffee.crema.NotificationSwitches.setDescaleDue(getApplication(), on)
+        refreshNotifications()
+    }
+
+    /** A shot kept here: Shot done, when Crema isn't on screen (#825). */
+    private fun onShotKept(shot: coffee.crema.history.StoredShot) {
+        if (presence.appInForeground) return
+        val text = coffee.crema.shotDoneText(shot.yieldG, shot.durationMs, shot.profileName, _ui.value.weightUnit)
+        coffee.crema.MachineNotices.shotDone(getApplication(), shot.id, text)
+    }
+
+    /**
+     * Descale due, once per descale cycle (#825), on the device that drives
+     * the DE1: a remote shows the hub's maintenance but never posts it. A
+     * cycle found due with the notice off counts as handled, so turning it on
+     * later doesn't post a stale reminder.
+     */
+    private fun checkDescaleDue(state: coffee.crema.core.MaintenanceState, readout: coffee.crema.core.MaintenanceReadout?) {
+        if (readout == null || _ui.value.mirror != null || _ui.value.proxyRole == "secondary") return
+        val app = getApplication<Application>()
+        val notified = coffee.crema.NotificationSwitches.descaleNotifiedFor(app)
+        if (!coffee.crema.descaleNoticeDue(readout.descaleEnabled, readout.descaleOk, state.descaleAtMs, notified)) return
+        coffee.crema.NotificationSwitches.setDescaleNotifiedFor(app, state.descaleAtMs)
+        coffee.crema.MachineNotices.descaleDue(app, readout.descaleSinceLitres)
+    }
+
+    /** Ask Crema's navigation for [dest] (a notification's tap). */
+    fun requestNav(dest: String) = _ui.update { it.copy(navRequest = dest) }
 
     /** Guided-brew cue sound (Settings → Display, the Brew setup bell). Persisted as an explicit choice. */
     fun setBrewCueSound(enabled: Boolean) = settings.setBrewCueSound(enabled)

@@ -336,6 +336,8 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     // mirrored or backed up.
     "$VM.setNotificationsOn(Boolean)" to "device notification switch",
     "$VM.setBackgroundWakeUpdates(Boolean)" to "device notification switch",
+    "$VM.setShotDoneNotices(Boolean)" to "device notification switch",
+    "$VM.setDescaleDueNotices(Boolean)" to "device notification switch",
     "LibraryController.togglePinProfile(String)" to "library data",
     "LibraryController.setBeanImageFromUri(String, Uri)" to "library data",
     "LibraryController.toggleBeanFavourite(String)" to "library data",
