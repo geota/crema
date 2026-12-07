@@ -201,6 +201,11 @@ pub struct FlowEnd {
     /// A shot that ran on a profile other than the step's (an early press
     /// during the upload): recorded and tagged, and the run carries on.
     pub previous_profile: bool,
+    /// Wall-clock ms the flow started. A flow whose start this run didn't
+    /// claim counts only if it started after the run was armed, so a flow
+    /// from before (a shot pulled while parked, steam from the cup that just
+    /// closed, an old record) is never matched into it.
+    pub started_ms: u64,
 }
 
 /// What the core knows at resume (§3.14).
@@ -284,6 +289,21 @@ struct StepRun {
     weighed_g: Option<f32>,
     /// Redone: a Redo, or a new flow over a recorded one, replaced its
     /// result.
+    redo: bool,
+    /// A Back or Redo made this done step current again (§3.10): its result
+    /// stands until the next one replaces it, so a run that closes first
+    /// records it done with that result, at these times. Only read while
+    /// the step is pending or current; a new result ends it.
+    held: Option<Held>,
+}
+
+/// A done step's times while a Back or Redo holds its result.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Held {
+    began_ms: Option<u64>,
+    ended_ms: Option<u64>,
+    /// A Redo: the next result marks the step Redone.
     redo: bool,
 }
 
@@ -633,7 +653,6 @@ impl RecipeRun {
             RunActionKind::Back => self.back(now, false),
             RunActionKind::Redo if self.unconfirmed(self.current) => {
                 // The lost flow is replaced by the next one.
-                self.clear_result(self.current);
                 let s = &mut self.steps[self.current];
                 s.status = StepStatus::Current;
                 s.redo = true;
@@ -650,10 +669,10 @@ impl RecipeRun {
         self.in_progress() && self.steps[i].status == StepStatus::Unconfirmed
     }
 
-    /// A machine flow is running on step `i`, and its start moved the run
-    /// there.
+    /// A machine flow is running for step `i`: its start claimed it, steam
+    /// included, so Skip, Back, Redo and Mark done wait for its end.
     fn flowing_on(&self, i: usize) -> bool {
-        self.flow.as_ref().is_some_and(|f| f.applied && f.step == i)
+        self.flow.as_ref().is_some_and(|f| f.step == i)
     }
 
     /// "↺ Not part of this recipe" (§3.9): within the window, the offer's
@@ -885,6 +904,11 @@ impl RecipeRun {
         let s = &mut self.steps[self.current];
         s.status = status;
         s.ended_ms = Some(at);
+        if let Some(h) = s.held.take()
+            && status == StepStatus::Done
+        {
+            s.redo |= h.redo;
+        }
         if status == StepStatus::Done {
             s.reached_g = reached.or(s.reached_g);
         }
@@ -903,9 +927,13 @@ impl RecipeRun {
     }
 
     /// Back (§3.10): the previous step becomes current; the current one goes
-    /// back to pending. A Back keeps the previous step's result until it is
-    /// redone, and doesn't end it again on a weight it already reached; a
-    /// Redo clears its result.
+    /// back to pending. The previous step's result stands until its next
+    /// result replaces it (a run closed first records it done). A Back
+    /// doesn't end it again on a weight it already reached; after a Redo the
+    /// next weight over the target does, and the next result marks it
+    /// Redone. A Shot step's own poured yield is never its target for the
+    /// pull again: its × shot targets fall back to the step's target until
+    /// a new shot.
     fn back(&mut self, now: RunNow, redo: bool) -> Vec<RunEvent> {
         let Some(prev) = self.prev_runnable(self.current) else {
             return Vec::new();
@@ -916,13 +944,21 @@ impl RecipeRun {
         }
         cur.began_ms = None;
         cur.ended_ms = None;
-        let kept = self.steps[prev].reached_g;
+        let p = &mut self.steps[prev];
+        if p.status == StepStatus::Done {
+            p.held = Some(Held {
+                began_ms: p.began_ms,
+                ended_ms: p.ended_ms,
+                redo,
+            });
+        }
+        let kept = p.reached_g;
+        let id = self.step_id(prev);
+        if self.arm.cup.poured.remove(&id).is_some() {
+            self.resolve();
+        }
         let events = self.enter(prev, now);
-        if redo {
-            self.clear_result(prev);
-            self.steps[prev].redo = true;
-        } else {
-            self.steps[prev].reached_g = kept;
+        if !redo {
             self.target_met = kept.is_some();
         }
         events
@@ -1190,6 +1226,21 @@ impl RecipeRun {
         }
     }
 
+    /// A step of this run holds flow `id`.
+    fn holds_flow(&self, id: &str) -> bool {
+        self.steps.iter().any(|s| s.flow_id.as_deref() == Some(id))
+    }
+
+    /// The first Unconfirmed step a flow of `kind` would settle.
+    fn unconfirmed_of(&self, kind: MachineSession) -> Option<usize> {
+        if !self.in_progress() {
+            return None;
+        }
+        (0..self.steps.len()).find(|&i| {
+            self.steps[i].status == StepStatus::Unconfirmed && self.flow_kind(i) == Some(kind)
+        })
+    }
+
     fn run_ref(&self, i: usize) -> RunRef {
         RunRef {
             run_id: self.run_id.clone(),
@@ -1279,26 +1330,37 @@ impl RecipeRun {
         events
     }
 
-    /// A machine flow ended. It counts for the step its start claimed, or,
-    /// when its start wasn't seen (the last-shot record after a reconnect, a
-    /// group-head shot while Crema was closed), for the step it matches now;
-    /// an Unconfirmed step of its kind comes first. A shot counts when kept,
-    /// steam from 5 s, water always. A discarded shot leaves its step to do.
+    /// A machine flow ended. It counts for the step its start claimed. When
+    /// its start wasn't claimed (the last-shot record after a reconnect, a
+    /// group-head shot while Crema was closed), it counts only if it started
+    /// after this run was armed: for an Unconfirmed step of its kind first,
+    /// else the step it matches now. A flow a step already holds never
+    /// counts again. A shot counts when kept, steam from 5 s, water always.
+    /// A discarded shot leaves its step to do.
     pub fn flow_ended(&mut self, flow: &FlowEnd, now: RunNow) -> Vec<RunEvent> {
         let now = self.local(now);
         let claimed = match &self.flow {
             Some(f) if f.kind == flow.kind => self.flow.take(),
             _ => None,
         };
-        let applied = claimed.as_ref().is_some_and(|f| f.applied);
-        let Some(j) = claimed
-            .map(|f| f.step)
-            .or_else(|| self.match_flow(flow.kind))
-        else {
+        if self.holds_flow(&flow.id) {
             return Vec::new();
+        }
+        let applied = claimed.as_ref().is_some_and(|f| f.applied);
+        let j = match claimed {
+            Some(f) => f.step,
+            None if flow.started_ms < self.armed_at.wall_ms => return Vec::new(),
+            None => match self
+                .unconfirmed_of(flow.kind)
+                .or_else(|| self.match_flow(flow.kind))
+            {
+                Some(j) => j,
+                None => return Vec::new(),
+            },
         };
         if !self.is_open(j) {
-            // Skipped while steam ran, before it counted.
+            // Defensive: a claimed step can't close while its flow runs
+            // (actions on it wait, End takes the claim).
             return Vec::new();
         }
         let counts = match flow.kind {
@@ -1342,8 +1404,8 @@ impl RecipeRun {
         s.previous_profile = shot && flow.previous_profile;
         s.ran_s = flow.ran_s;
         s.weighed_g = flow.weighed_g;
+        s.held = None;
         self.last_progress_mono = now.mono_ms;
-        self.discarded.retain(|f| f.id != flow.id);
         if shot && let Some(g) = flow.weighed_g {
             self.arm.cup.poured.insert(self.step_id(j), g);
             self.resolve();
@@ -1373,6 +1435,11 @@ impl RecipeRun {
         let Some(pos) = self.discarded.iter().position(|f| f.id == shot_id) else {
             return Vec::new();
         };
+        if self.holds_flow(shot_id) {
+            // Counted since (its record came in kept): nothing to keep.
+            self.discarded.remove(pos);
+            return Vec::new();
+        }
         if self.flow.is_some() {
             // Not while another flow is running.
             return Vec::new();
@@ -1398,11 +1465,21 @@ impl RecipeRun {
         let Some(f) = self.flow.take() else {
             return;
         };
-        // Steam that never moved the run may have been a purge: on an armed
-        // run it is forgotten.
-        if self.in_progress() && self.is_open(f.step) {
-            self.steps[f.step].status = StepStatus::Unconfirmed;
+        // Steam that never moved the run may have been a purge: it is
+        // forgotten.
+        if f.applied && self.in_progress() && self.is_open(f.step) {
+            self.unconfirm(f.step);
         }
+    }
+
+    /// Step `i`'s flow was lost: Unconfirmed, with nothing recorded. A
+    /// result it held from before a Redo or Back was being replaced, so the
+    /// record never pairs the old flow with this one's loss.
+    fn unconfirm(&mut self, i: usize) {
+        self.clear_result(i);
+        let s = &mut self.steps[i];
+        s.held = None;
+        s.status = StepStatus::Unconfirmed;
     }
 
     // ── Parking, snapshot and resume (§3.12, §3.14) ──
@@ -1489,7 +1566,10 @@ impl RecipeRun {
 
     fn close(&mut self, now: RunNow, status: RunStatus, reason: &str) -> Vec<RunEvent> {
         let at = self.elapsed_at(now.mono_ms);
-        if status == RunStatus::Partial && self.in_progress() {
+        if status == RunStatus::Partial
+            && self.in_progress()
+            && self.steps[self.current].held.is_none()
+        {
             let reached = self.reached(self.current);
             let s = &mut self.steps[self.current];
             s.reached_g = reached.or(s.reached_g);
@@ -1501,11 +1581,20 @@ impl RecipeRun {
             && f.applied
             && self.is_open(f.step)
         {
-            self.steps[f.step].status = StepStatus::Unconfirmed;
+            self.unconfirm(f.step);
         }
         for s in &mut self.steps {
-            if matches!(s.status, StepStatus::Pending | StepStatus::Current) {
-                s.status = StepStatus::NotRun;
+            match s.held.take() {
+                // Its result stands: nothing replaced it (§3.10).
+                Some(h) if matches!(s.status, StepStatus::Pending | StepStatus::Current) => {
+                    s.status = StepStatus::Done;
+                    s.began_ms = h.began_ms;
+                    s.ended_ms = h.ended_ms;
+                }
+                _ if matches!(s.status, StepStatus::Pending | StepStatus::Current) => {
+                    s.status = StepStatus::NotRun;
+                }
+                _ => {}
             }
         }
         // Freeze the clock where it closed.
@@ -1589,7 +1678,13 @@ impl RecipeRun {
             // A fresh arm keeps no time from before, so it starts on the
             // caller's clock (no shift).
             let weights = std::mem::take(&mut self.weights);
-            *self = Self::arm(self.doc.clone(), self.arm.clone(), new_run_id(), now);
+            let mut arm = self.arm.clone();
+            if self.phase == RunPhase::Ended {
+                // That cup ended with the run (`CupEnded`): its shots are
+                // spent, so the next pull's target is the recipe's again.
+                arm.cup.poured.clear();
+            }
+            *self = Self::arm(self.doc.clone(), arm, new_run_id(), now);
             self.carry_weights(weights);
         }
     }

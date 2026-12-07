@@ -893,3 +893,50 @@ fn an_empty_doc_draws_without_a_panic() {
     let v = run.view(now(0));
     assert!(v.steps.is_empty() && v.next_wake_ms.is_none());
 }
+
+/// §3.10 on a hand step: after Back its result stands (a run ended there
+/// records it as it was, not the scale now); after Redo the next result
+/// replaces it, marked Redone.
+#[test]
+fn a_hand_steps_result_stands_until_its_next_result_replaces_it() {
+    let record = |evs: &[RunEvent]| closed(evs).unwrap().record.clone();
+    let known = |r: &de1_domain::RunRecord, id: &str| {
+        r.parts
+            .iter()
+            .find_map(|p| match p {
+                RunPart::Known(k) if k.step_id == id => Some(k.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut run = armed(v60(), RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Next, 1_000);
+    weigh(&mut run, DeviceRole::CupScale, 250.0, 2_000);
+    let done = known(
+        &record(&act(&mut run.clone(), RunActionKind::End, 3_000)),
+        "s_pour0001",
+    );
+    // Back, more water, End: the 250 g pour stands.
+    let mut back = run.clone();
+    act(&mut back, RunActionKind::Back, 3_000);
+    weigh(&mut back, DeviceRole::CupScale, 262.0, 4_000);
+    let p = known(
+        &record(&act(&mut back, RunActionKind::End, 5_000)),
+        "s_pour0001",
+    );
+    assert_eq!(p, done);
+    // Redo, then the next weight over the target: replaced, Redone.
+    act_on(
+        &mut run,
+        RunActionKind::Redo,
+        Some("s_pour0001".into()),
+        3_000,
+    );
+    weigh(&mut run, DeviceRole::CupScale, 255.0, 4_000);
+    let p = known(
+        &record(&act(&mut run, RunActionKind::End, 5_000)),
+        "s_pour0001",
+    );
+    assert_eq!(p.status, PartStatus::Redone);
+}
