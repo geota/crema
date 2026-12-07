@@ -23,7 +23,7 @@ use de1_domain::{BrewHistoryStats, brew_history_stats};
 use serde_json::Value;
 
 use crate::derive::{Derived, LiveRows, derive_live, derive_value, row_id, stat_input};
-use crate::query::{BeanScope, Dir, HistoryQuery, Live, SortKey};
+use crate::query::{BeanScope, Chip, Dir, HistoryQuery, Live, SortKey};
 use crate::search::row_matches;
 
 /// One row as the reference reads it: its id, its derived columns, and the
@@ -73,7 +73,7 @@ pub fn stats(rows: &[RefRow], q: &HistoryQuery, live: &Live) -> BrewHistoryStats
     let live = derive_live(live);
     let inputs: Vec<_> = rows
         .iter()
-        .filter(|r| passes(r, q, &live))
+        .filter(|r| passes(r, q, &live) && !r.derived.run_only)
         .map(|r| r.stat.clone())
         .collect();
     brew_history_stats(&inputs)
@@ -183,7 +183,18 @@ fn passes(r: &RefRow, q: &HistoryQuery, live: &LiveRows) -> bool {
     if !in_scope {
         return false;
     }
-    if q.method.as_deref().is_some_and(|m| d.method != m) {
+    if q.method
+        .as_deref()
+        .is_some_and(|m| d.method != m || d.run_only)
+    {
+        return false;
+    }
+    let in_chip = match q.chip {
+        Chip::All => true,
+        Chip::Shots => !d.is_brew_log && !d.run_only,
+        Chip::Recipes => d.in_recipe,
+    };
+    if !in_chip {
         return false;
     }
     if !q.tags().iter().all(|t| has_effective_tag(d, t, live)) {

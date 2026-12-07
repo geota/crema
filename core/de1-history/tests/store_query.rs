@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use common::{create, dir, file, fixture_rows, int, row, rows_in};
 use de1_history::reference::{RefRow, filter_sort, group_counts, ref_rows, stats};
 use de1_history::store::{Destination, Page, RowIn, Store, StoreError};
-use de1_history::{Anchor, BeanScope, Dir, HistoryQuery, Live, Sort, SortKey};
+use de1_history::{Anchor, BeanScope, Chip, Dir, HistoryQuery, Live, Sort, SortKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -71,6 +71,7 @@ fn queries() -> Vec<(String, HistoryQuery)> {
                     method: q.method.clone(),
                     tags_all: q.tags.clone(),
                     pinned_only: q.pinned_only,
+                    chip: Chip::All,
                     sort: Sort {
                         key: q.sort.key,
                         dir: q.sort.dir,

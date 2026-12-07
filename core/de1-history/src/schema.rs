@@ -10,8 +10,52 @@
 /// `PRAGMA application_id`: "CRMH", so a stray file is recognised.
 pub const APPLICATION_ID: i32 = 0x4352_4D48;
 
-/// The schema version this build writes.
-pub const SCHEMA_V: u32 = 1;
+/// The schema version this build writes. A file of an older version is
+/// upgraded at open, step by step ([`UPGRADES`]).
+pub const SCHEMA_V: u32 = 2;
+
+/// The oldest store code that may write a file of [`SCHEMA_V`]: 2, because
+/// `StoredShot` has no passthrough, so an older build that re-encoded a row
+/// would drop its `run` ref (recipes-unified §4.2). An older build still
+/// reads it (`min_reader_v` stays 1).
+pub const MIN_WRITER_V: u32 = 2;
+
+/// One upgrade step: the version it makes, the `min_writer_v` that version
+/// needs, and its SQL. It only adds: no step rewrites or drops a stored row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Upgrade {
+    /// The schema version after the step.
+    pub to: u32,
+    /// The `min_writer_v` a file of that version carries.
+    pub min_writer_v: u32,
+    /// The statements, run in the open's upgrade transaction.
+    pub sql: &'static str,
+}
+
+/// Schema 2 (recipes-unified §4.1, §4.2, §4.5): the `run` table, which holds
+/// a recipe run's record and is never listed, and two derived columns on
+/// `shot`. `ALTER TABLE … ADD COLUMN` with a constant default changes only
+/// the table's definition: no stored row is rewritten. The derive rewrite
+/// (the `DERIVE_V` bump) fills the columns afterwards.
+pub const V2: &str = "CREATE TABLE run (
+  id          TEXT PRIMARY KEY,
+  recipe_id   TEXT,
+  started_at  INTEGER NOT NULL,
+  status      TEXT NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  row_json    TEXT NOT NULL
+) STRICT;
+CREATE INDEX run_by_recipe ON run(recipe_id, started_at DESC);
+ALTER TABLE shot ADD COLUMN in_recipe INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE shot ADD COLUMN run_only INTEGER NOT NULL DEFAULT 0;
+";
+
+/// Every upgrade, in order. Step `n` takes a file from `to - 1` to `to`.
+pub const UPGRADES: &[Upgrade] = &[Upgrade {
+    to: 2,
+    min_writer_v: MIN_WRITER_V,
+    sql: V2,
+}];
 
 /// The tables and indexes, without the search index.
 macro_rules! tables_v1 {
@@ -224,6 +268,36 @@ mod tests {
                 "{col} is missing"
             );
         }
+        for col in ["in_recipe", "run_only"] {
+            assert!(
+                V2.contains(&format!("ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0;")),
+                "{col} is missing"
+            );
+        }
+    }
+
+    #[test]
+    fn the_upgrades_run_in_order_to_this_version_and_only_add() {
+        let mut v = 1;
+        for u in UPGRADES {
+            assert_eq!(u.to, v + 1);
+            v = u.to;
+            let upper = u.sql.to_uppercase();
+            // Every statement creates something or adds a column.
+            for stmt in upper.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                let adds = stmt.starts_with("CREATE TABLE ")
+                    || stmt.starts_with("CREATE INDEX ")
+                    || (stmt.starts_with("ALTER TABLE ") && stmt.contains(" ADD COLUMN "));
+                assert!(adds, "upgrade {}: {stmt}", u.to);
+            }
+            assert!(!upper.contains("CASCADE") && !upper.contains("OR REPLACE"));
+            assert_eq!(
+                upper.matches("CREATE TABLE").count(),
+                upper.matches("STRICT;").count()
+            );
+        }
+        assert_eq!(v, SCHEMA_V);
+        assert_eq!(UPGRADES.last().map(|u| u.min_writer_v), Some(MIN_WRITER_V));
     }
 
     #[test]

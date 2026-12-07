@@ -129,7 +129,7 @@ pub enum Applied {
 }
 
 /// The derived columns, in [`derived_values`]'s order.
-pub(crate) const DERIVED_COLUMNS: [&str; 25] = [
+pub(crate) const DERIVED_COLUMNS: [&str; 27] = [
     "derive_v",
     "completed_at",
     "deleted_at",
@@ -155,6 +155,8 @@ pub(crate) const DERIVED_COLUMNS: [&str; 25] = [
     "st_time_s",
     "st_rating",
     "search_text",
+    "in_recipe",
+    "run_only",
 ];
 
 /// The row upsert: insert, or update every column but `rid`, `created_seq`
@@ -239,6 +241,8 @@ pub(crate) fn derived_values(d: &Derived) -> Vec<Sql> {
         real(d.st_time_s),
         real(d.st_rating),
         Sql::Text(d.search_text.clone()),
+        int(d.in_recipe),
+        int(d.run_only),
     ]
 }
 
@@ -276,6 +280,8 @@ pub(crate) fn stored_derived(tx: &rusqlite::Connection, rid: i64) -> rusqlite::R
             st_time_s: r.get(22)?,
             st_rating: r.get(23)?,
             search_text: r.get(24)?,
+            in_recipe: r.get(25)?,
+            run_only: r.get(26)?,
             tags: Vec::new(),
         })
     })?;

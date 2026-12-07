@@ -104,8 +104,30 @@ pub struct HistoryQuery {
     pub tags_all: Vec<String>,
     /// Pinned rows only.
     pub pinned_only: bool,
+    /// The History chip (recipes-unified §4.6, Q5).
+    pub chip: Chip,
     /// The order.
     pub sort: Sort,
+}
+
+/// The History chips: All · Shots · Recipes (recipes-unified §4.6, Q5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Chip {
+    /// Every row.
+    #[default]
+    All,
+    /// DE1 shot rows, in a run or not: no brew method, not a run-only row.
+    Shots,
+    /// Rows in a recipe ([`crate::Derived::in_recipe`]), old guided brews
+    /// included.
+    Recipes,
+}
+
+impl Chip {
+    fn is_all(&self) -> bool {
+        *self == Chip::All
+    }
 }
 
 /// The parts of a query that decide its rows and their order, in a fixed
@@ -119,6 +141,10 @@ struct Canonical<'a> {
     method: Option<&'a str>,
     tags_all: Vec<&'a str>,
     pinned_only: bool,
+    /// Left out for All, so every query from before the chips keeps its
+    /// hash, and its cursors.
+    #[serde(skip_serializing_if = "Chip::is_all")]
+    chip: Chip,
     sort: Sort,
 }
 
@@ -149,6 +175,7 @@ impl HistoryQuery {
             || self.method.is_some()
             || !self.tags_all.is_empty()
             || self.pinned_only
+            || !self.chip.is_all()
     }
 
     /// A stable hash of what decides the rows and their order, for cursors:
@@ -164,6 +191,7 @@ impl HistoryQuery {
             method: self.method.as_deref(),
             tags_all: self.tags(),
             pinned_only: self.pinned_only,
+            chip: self.chip,
             sort: self.sort,
         };
         // Infallible: plain strings, integers and enums always serialize.
