@@ -585,6 +585,26 @@ impl Rng {
     }
 }
 
+/// Each step of the record's recipe: its id, and whether it is a known
+/// machine step (Shot, Steam, Water).
+fn run_doc_steps(record: &de1_domain::RunRecord) -> Vec<(String, bool)> {
+    let de1_domain::RecipeEntry::Doc(doc) = &record.recipe else {
+        return Vec::new();
+    };
+    doc.steps
+        .iter()
+        .map(|s| {
+            let machine = matches!(
+                s.kind,
+                de1_domain::StepKind::Shot(_)
+                    | de1_domain::StepKind::Steam(_)
+                    | de1_domain::StepKind::Water(_)
+            );
+            (s.id.clone(), machine)
+        })
+        .collect()
+}
+
 /// settings-layering §2.4: while a recipe is armed, the run's Done or End
 /// ends the cup, and nothing else does: no step, tap, weight or tick. Each
 /// close ends it exactly once, after the record, and a Done closes only when
@@ -604,15 +624,27 @@ fn the_cup_ends_once_per_closed_run_and_never_mid_run() {
     for seed in 0..2_000 {
         let mut r = Rng(seed ^ 0xc0ffee);
         let d = if r.below(2) == 0 { v60() } else { americano() };
-        let mut run = armed(d, RunArm::default());
+        let start_on_pour = r.below(2) == 0;
+        let mut run = armed(
+            d,
+            RunArm {
+                start_on_pour,
+                ..RunArm::default()
+            },
+        );
         let mut at = 0;
         let mut weight = 0.0_f32;
+        // Step ids a Skip tap named and the run took.
+        let mut skipped: Vec<String> = Vec::new();
+        // After a Done, the cup scale has read under the start threshold.
+        let mut lifted_since_done = true;
         for _ in 0..r.below(80) {
             at += r.below(120_000);
             let run_before = run.run_id().to_owned();
             let statuses: Vec<StepStatus> =
                 run.view(now(at)).steps.iter().map(|s| s.status).collect();
-            let evs = match r.below(10) {
+            let pick = r.below(10);
+            let evs = match pick {
                 0..=4 => {
                     let kind = KINDS[usize::try_from(r.below(8)).unwrap()];
                     let step = match kind {
@@ -622,10 +654,25 @@ fn the_cup_ends_once_per_closed_run_and_never_mid_run() {
                             .map(|i| run.doc().steps[i].id.clone()),
                         _ => run.current_index().map(|i| run.doc().steps[i].id.clone()),
                     };
-                    act_on(&mut run, kind, step, at)
+                    let evs = act_on(&mut run, kind, step.clone(), at);
+                    if kind == RunActionKind::Skip
+                        && !evs.iter().any(|e| matches!(e, RunEvent::Refused { .. }))
+                        && let Some(id) = step
+                    {
+                        skipped.push(id);
+                    }
+                    evs
                 }
                 5..=7 => {
-                    weight += f32::from(u8::try_from(r.below(60)).unwrap());
+                    if r.below(8) == 0 {
+                        // The cup lifted off, or a tare.
+                        weight = 0.0;
+                    } else {
+                        weight += f32::from(u8::try_from(r.below(60)).unwrap());
+                    }
+                    if weight < 2.0 {
+                        lifted_since_done = true;
+                    }
                     weigh(&mut run, DeviceRole::CupScale, weight, at)
                 }
                 _ => run.tick(now(at)),
@@ -640,7 +687,28 @@ fn the_cup_ends_once_per_closed_run_and_never_mid_run() {
                 .collect();
             assert_eq!(ends, closes.len(), "seed {seed}: {evs:?}");
             assert!(ends <= 1, "seed {seed}");
+            // A start-on-pour run never starts itself on the cup that just
+            // finished: only after the scale read under the threshold.
+            if (5..=7).contains(&pick) && evs.contains(&RunEvent::Started) {
+                assert!(lifted_since_done, "seed {seed}: started on the last cup");
+            }
             if let Some(c) = closes.first() {
+                if c.record.status == RunStatus::Complete {
+                    lifted_since_done = weight < 2.0;
+                }
+                // A machine step is skipped only by a Skip that named it.
+                for (part, step) in c.record.parts.iter().zip(&run_doc_steps(&c.record)) {
+                    if let (RunPart::Known(k), true) = (part, step.1)
+                        && k.status == PartStatus::Skipped
+                    {
+                        assert!(
+                            skipped.contains(&step.0),
+                            "seed {seed}: {} skipped by itself",
+                            step.0
+                        );
+                    }
+                }
+                skipped.clear();
                 assert_eq!(c.record.id, run_before, "seed {seed}");
                 assert_eq!(evs.last(), Some(&RunEvent::CupEnded), "seed {seed}");
                 if c.record.status == RunStatus::Complete {
@@ -655,4 +723,173 @@ fn the_cup_ends_once_per_closed_run_and_never_mid_run() {
             }
         }
     }
+}
+
+// ── review-937's probes ──
+
+/// Must-fix 1: after Done the finished brew is still on the scale. The next
+/// cup's start-on-pour run waits for the scale to read under the threshold,
+/// then for a new pour.
+#[test]
+fn a_start_on_pour_run_after_done_waits_for_the_cup_to_come_off() {
+    let mut run = armed(
+        v60(),
+        RunArm {
+            start_on_pour: true,
+            ..RunArm::default()
+        },
+    );
+    weigh(&mut run, DeviceRole::CupScale, 3.0, 0);
+    weigh(&mut run, DeviceRole::CupScale, 30.0, 1_000);
+    assert_eq!(run.phase(), RunPhase::Running);
+    run.tick(now(46_000));
+    weigh(&mut run, DeviceRole::CupScale, 251.0, 90_000);
+    let evs = act(&mut run, RunActionKind::Next, 150_000);
+    assert!(closed(&evs).is_some());
+    assert_eq!(run.phase(), RunPhase::Armed);
+    // The finished brew sits there: nothing starts.
+    for t in 0..10 {
+        let evs = weigh(&mut run, DeviceRole::CupScale, 251.0, 151_000 + t * 500);
+        assert!(evs.is_empty(), "{evs:?}");
+    }
+    assert!(run.tick(now(151_000 + RUN_TIMEOUT_MS)).is_empty());
+    assert_eq!(run.phase(), RunPhase::Armed);
+    // The cup comes off; a new pour starts the next cup.
+    weigh(&mut run, DeviceRole::CupScale, 0.3, 2_000_000);
+    weigh(&mut run, DeviceRole::CupScale, 2.5, 2_001_000);
+    let evs = weigh(&mut run, DeviceRole::CupScale, 4.0, 2_002_000);
+    assert!(evs.contains(&RunEvent::Started), "{evs:?}");
+}
+
+#[test]
+fn an_ended_start_on_pour_run_armed_again_waits_for_the_cup_too() {
+    let mut run = armed(
+        v60(),
+        RunArm {
+            start_on_pour: true,
+            ..RunArm::default()
+        },
+    );
+    weigh(&mut run, DeviceRole::CupScale, 3.0, 0);
+    weigh(&mut run, DeviceRole::CupScale, 40.0, 1_000);
+    act_on(&mut run, RunActionKind::End, None, 2_000);
+    run.rearm_after_end(now(3_000));
+    assert!(weigh(&mut run, DeviceRole::CupScale, 40.0, 4_000).is_empty());
+    assert!(weigh(&mut run, DeviceRole::CupScale, 41.0, 5_000).is_empty());
+    assert_eq!(run.phase(), RunPhase::Armed);
+}
+
+/// Must-fix 2: a slow pour to weight is progress while the weight rises.
+#[test]
+fn a_slow_pour_to_weight_never_times_out_while_it_rises() {
+    let d = doc(
+        json!([{"id": "s_drip0001", "kind": "pour", "target": {"mode": "total", "g": 500, "on": "cupScale"}}]),
+        Value::Null,
+    );
+    let mut run = armed(d.clone(), RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    // 2 g a minute: a reading every 15 s, a tick every 15 s.
+    let mut done = None;
+    for k in 1..=1_100u64 {
+        let at = k * 15_000;
+        #[allow(clippy::cast_precision_loss)]
+        let w = (k as f32) * 0.5;
+        let mut evs = weigh(&mut run, DeviceRole::CupScale, w, at);
+        evs.extend(run.tick(now(at)));
+        if let Some(c) = closed(&evs) {
+            done = Some((c.record.status.clone(), w));
+            break;
+        }
+    }
+    assert_eq!(done, Some((RunStatus::Complete, 500.0)));
+    // Noise on an abandoned cup is not progress.
+    let mut run = armed(d, RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    let mut timed_out = false;
+    for k in 1..=100u64 {
+        let at = k * 15_000;
+        let w = if k % 2 == 0 { 100.4 } else { 100.0 };
+        let mut evs = weigh(&mut run, DeviceRole::CupScale, w, at);
+        evs.extend(run.tick(now(at)));
+        if closed(&evs).is_some_and(|c| c.record.end_reason.as_deref() == Some("timedOut")) {
+            timed_out = true;
+            break;
+        }
+    }
+    assert!(timed_out);
+}
+
+/// Must-fix 3: a timer end that is already due when a late tick comes is
+/// applied before the timeout.
+#[test]
+fn a_late_tick_completes_a_run_ending_on_a_steep() {
+    let d = doc(
+        json!([
+            {"id": "s_pour0001", "kind": "pour", "advance": "manual"},
+            {"id": "s_steep001", "kind": "steep", "durationS": 240}
+        ]),
+        Value::Null,
+    );
+    let mut run = armed(d.clone(), RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Next, 10_000);
+    let evs = run.tick(now(250_000 + 21 * 60_000));
+    let c = closed(&evs).expect("closes");
+    assert_eq!(c.record.status, RunStatus::Complete);
+    assert_eq!(c.record.end_reason.as_deref(), Some("done"));
+    // A tap step after the steep still times out where on-time ticks would.
+    let d = doc(
+        json!([
+            {"id": "s_steep001", "kind": "steep", "durationS": 240},
+            {"id": "s_press001", "kind": "press"}
+        ]),
+        Value::Null,
+    );
+    let mut run = armed(d, RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    let evs = run.tick(now(240_000 + RUN_TIMEOUT_MS - 1));
+    assert!(closed(&evs).is_none(), "{evs:?}");
+    assert_eq!(current(&run).as_deref(), Some("s_press001"));
+    let evs = run.tick(now(240_000 + RUN_TIMEOUT_MS));
+    assert_eq!(
+        closed(&evs).map(|c| c.record.end_reason.clone()),
+        Some(Some("timedOut".into()))
+    );
+}
+
+/// F3: Back goes past a step the run skipped by itself.
+#[test]
+fn back_steps_over_a_step_the_run_skipped_by_itself() {
+    let mut run = armed(americano(), RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Skip, 1_000);
+    assert_eq!(current(&run).as_deref(), Some("s_water001"));
+    let evs = act(&mut run, RunActionKind::Back, 2_000);
+    assert_eq!(
+        evs,
+        [RunEvent::StepChanged {
+            index: 0,
+            step_id: "s_shot0001".into()
+        }]
+    );
+    assert!(!run.view(now(2_000)).steps[2].actions.back);
+    // From the water step, the view offers Back and Redo of the shot only
+    // when it was done; it was skipped, so Redo is refused.
+    act(&mut run, RunActionKind::Skip, 3_000);
+    let r = act_on(
+        &mut run,
+        RunActionKind::Redo,
+        Some("s_shot0001".into()),
+        4_000,
+    );
+    assert_eq!(refused(&r), Some("Only a done step can be redone"));
+}
+
+/// F4: an armed doc with no steps (one `validate_recipe` would refuse)
+/// draws without a panic.
+#[test]
+fn an_empty_doc_draws_without_a_panic() {
+    let run = armed(doc(json!([]), Value::Null), RunArm::default());
+    let v = run.view(now(0));
+    assert!(v.steps.is_empty() && v.next_wake_ms.is_none());
 }

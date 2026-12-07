@@ -49,6 +49,9 @@ enum Op {
     Finish,
     Weight(f32, Option<f32>),
     Tick,
+    /// A tick at the time the run asks for one (`next_wake_ms`), as the
+    /// shells tick on `WakeAt`: boundaries hit exactly.
+    TickAtWake,
 }
 
 /// One event both sides speak.
@@ -166,7 +169,7 @@ impl Pair {
                     now(at),
                 ),
             ),
-            Op::Tick => (self.monitor.on_tick(t), self.run.tick(now(at))),
+            Op::Tick | Op::TickAtWake => (self.monitor.on_tick(t), self.run.tick(now(at))),
         };
         let (m, r) = (from_monitor(m), from_run(r));
         if r.iter().any(|e| matches!(e, Ev::Closed { .. })) {
@@ -301,6 +304,7 @@ fn random_trace(r: &mut Rng) -> Vec<(Op, u64)> {
                     let flow = r.chance(70).then(|| r.grams(8));
                     Op::Weight(weight, flow)
                 }
+                60..=79 => Op::TickAtWake,
                 _ => Op::Tick,
             };
             (op, at)
@@ -317,7 +321,18 @@ fn the_engine_matches_the_monitor_on_generated_recipes_and_traces() {
         let lag = r.below(800);
         let trace = random_trace(&mut r);
         let mut pair = Pair::new(&recipe, start_on_pour, lag);
+        // Time only moves forward, past any wake tick taken early.
+        let mut clock = 0;
         for (op, at) in trace {
+            let (op, at) = match op {
+                Op::TickAtWake => match pair.run.next_wake_ms() {
+                    // Not the 20-minute timeout: the monitor has none.
+                    Some(wake) if wake >= clock && wake < clock + 600_000 => (Op::Tick, wake),
+                    _ => (Op::Tick, at.max(clock)),
+                },
+                op => (op, at.max(clock)),
+            };
+            clock = at;
             let (m, ev) = pair.apply(op, at);
             assert_eq!(
                 ev, m,

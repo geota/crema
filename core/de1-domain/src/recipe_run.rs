@@ -63,6 +63,10 @@ pub const SCREEN_LONG_STEP_S: u32 = 15 * 60;
 /// long (Q1).
 pub const ARMED_SCREEN_HOLD_MS: u64 = 15 * 60 * 1000;
 
+/// A step's reached weight rising by this much is progress (§3.10): more
+/// than scale noise on an abandoned cup.
+pub const PROGRESS_STEP_G: f32 = 1.0;
+
 /// Timed steps shorter than this skip the approach cue.
 const APPROACH_MIN_STEP_MS: u64 = 5_000;
 
@@ -228,6 +232,15 @@ pub struct RecipeRun {
     /// keeps it, every reading but those waiting for the first pour.
     final_weight: Option<f32>,
     pour_hits: u8,
+    /// After a re-arm with the last cup still on the scale: first-pour
+    /// readings count only once the cup scale has read under the threshold
+    /// (the cup lifted, or a tare). Otherwise the finished brew would start
+    /// the next cup's run.
+    await_low: bool,
+    /// The current step's highest reached weight: a new high (by
+    /// [`PROGRESS_STEP_G`] or more) is progress, so a slow pour to weight
+    /// never times out while it rises.
+    reached_high: Option<f32>,
     last_progress_mono: u64,
     done: Option<DoneCard>,
     done_fades_mono: Option<u64>,
@@ -273,6 +286,8 @@ impl RecipeRun {
             weights: Vec::new(),
             final_weight: None,
             pour_hits: 0,
+            await_low: false,
+            reached_high: None,
             last_progress_mono: now.mono_ms,
             done: None,
             done_fades_mono: None,
@@ -439,12 +454,14 @@ impl RecipeRun {
                     RunActionKind::Next if !self.is_hand(self.current) => {
                         refuse("This step ends with the machine \u{b7} Skip it on screen")
                     }
-                    RunActionKind::Back if self.current == 0 => refuse("This is the first step"),
+                    RunActionKind::Back if self.prev_runnable(self.current).is_none() => {
+                        refuse("This is the first step")
+                    }
                     _ => Ok(()),
                 }
             }
             RunActionKind::Redo => {
-                let Some(prev) = self.current.checked_sub(1) else {
+                let Some(prev) = self.prev_runnable(self.current) else {
                     return refuse("Nothing to redo");
                 };
                 self.check_step(a, prev)?;
@@ -506,6 +523,7 @@ impl RecipeRun {
         self.approach_cued = false;
         self.boundary_cued = false;
         self.target_met = false;
+        self.reached_high = None;
         let baseline = self.watched(i).and_then(|(_, on)| self.weight_on(on));
         let s = &mut self.steps[i];
         s.status = StepStatus::Current;
@@ -556,7 +574,9 @@ impl RecipeRun {
     /// redone, and doesn't end it again on a weight it already reached; a
     /// Redo clears its result.
     fn back(&mut self, now: RunNow, redo: bool) -> Vec<RunEvent> {
-        let prev = self.current - 1;
+        let Some(prev) = self.prev_runnable(self.current) else {
+            return Vec::new();
+        };
         let cur = &mut self.steps[self.current];
         cur.status = StepStatus::Pending;
         cur.began_ms = None;
@@ -585,7 +605,11 @@ impl RecipeRun {
         match self.phase {
             RunPhase::Armed if self.arm.start_on_pour && cup => {
                 // Not the record's final weight (as the monitor).
-                if r.weight_g >= START_ON_POUR_THRESHOLD_G {
+                if self.await_low {
+                    if r.weight_g < START_ON_POUR_THRESHOLD_G {
+                        self.await_low = false;
+                    }
+                } else if r.weight_g >= START_ON_POUR_THRESHOLD_G {
                     self.pour_hits = self.pour_hits.saturating_add(1);
                     // Two readings in a row over the threshold: a real pour,
                     // not a bump the spike gate let through.
@@ -611,6 +635,7 @@ impl RecipeRun {
                 {
                     self.steps[self.current].baseline_g = Some(r.weight_g);
                 }
+                self.note_weight_progress(r.role, now);
                 events.extend(self.check_target(r, now));
             }
             _ => {
@@ -622,6 +647,25 @@ impl RecipeRun {
         events
     }
 
+    /// A new high on the current step's reached weight, on the scale it is
+    /// weighed on, is progress.
+    fn note_weight_progress(&mut self, role: DeviceRole, now: RunNow) {
+        let i = self.current;
+        if !self.watched(i).is_some_and(|(_, on)| on == role) {
+            return;
+        }
+        let Some(reached) = self.reached(i) else {
+            return;
+        };
+        match self.reached_high {
+            Some(high) if reached < high + PROGRESS_STEP_G => {}
+            _ => {
+                self.reached_high = Some(reached);
+                self.last_progress_mono = now.mono_ms;
+            }
+        }
+    }
+
     /// The tick, when the core asks for one ([`Self::next_wake_ms`]); safe at
     /// any cadence, since every boundary is computed from timestamps.
     pub fn tick(&mut self, now: RunNow) -> Vec<RunEvent> {
@@ -629,13 +673,22 @@ impl RecipeRun {
             self.done = None;
             self.done_fades_mono = None;
         }
+        // A timer end that is already due comes first, stamped as progress at
+        // the time it ended, so a late tick never turns it into a timeout.
+        let mut events = self.timer_tick(now);
         if self.in_progress() && now.mono_ms >= self.progress_mono() + RUN_TIMEOUT_MS {
-            return self.close(now, RunStatus::Partial, end_reason::TIMED_OUT);
+            events.extend(self.close(now, RunStatus::Partial, end_reason::TIMED_OUT));
         }
-        if self.phase != RunPhase::Running {
-            return Vec::new();
-        }
+        events
+    }
+
+    /// The current step's timer: its approach cue, and its end (a Boundary
+    /// cue when it holds for a tap, else the next step).
+    fn timer_tick(&mut self, now: RunNow) -> Vec<RunEvent> {
         let mut events = Vec::new();
+        if self.phase != RunPhase::Running {
+            return events;
+        }
         let i = self.current;
         let Some(len) = self.countdown_ms(i) else {
             return events;
@@ -659,7 +712,8 @@ impl RecipeRun {
                     events.push(self.cue(BrewCue::Boundary));
                 }
             } else {
-                self.last_progress_mono = now.mono_ms;
+                let ended = self.mono_at(self.step_began() + len).unwrap_or(now.mono_ms);
+                self.last_progress_mono = self.last_progress_mono.max(ended);
                 events.extend(self.advance(now, StepStatus::Done));
             }
         }
@@ -798,9 +852,27 @@ impl RecipeRun {
         };
         let weights = std::mem::take(&mut self.weights);
         *self = Self::arm(self.doc.clone(), arm, new_run_id(), now);
-        self.weights = weights;
+        self.carry_weights(weights);
         self.done = Some(card);
         self.done_fades_mono = Some(now.mono_ms + DONE_FADE_MS);
+    }
+
+    /// The step before `i` that runs here, past any the run skipped by itself
+    /// (an Unknown machine or device step).
+    fn prev_runnable(&self, i: usize) -> Option<usize> {
+        (0..i)
+            .rev()
+            .find(|j| self.end_of(*j).rule != EndRule::Skipped)
+    }
+
+    /// Carries the last readings into a new arm. With the last cup still on
+    /// the cup scale, a start-on-pour run waits for it to read under the
+    /// threshold first.
+    fn carry_weights(&mut self, weights: Vec<(DeviceRole, f32)>) {
+        self.weights = weights;
+        self.await_low = self
+            .weight_on(DeviceRole::CupScale)
+            .is_some_and(|w| w >= START_ON_POUR_THRESHOLD_G);
     }
 
     /// Arm the same recipe again with a new run id (a tap on an ended run).
@@ -808,7 +880,7 @@ impl RecipeRun {
         if self.phase == RunPhase::Ended {
             let weights = std::mem::take(&mut self.weights);
             *self = Self::arm(self.doc.clone(), self.arm.clone(), new_run_id(), now);
-            self.weights = weights;
+            self.carry_weights(weights);
         }
     }
 
@@ -925,8 +997,8 @@ impl RecipeRun {
         if let Some(at) = self.done_fades_mono {
             wake.push(at);
         }
-        if let Some(len) = self.countdown_ms(self.current)
-            && self.in_progress()
+        if self.in_progress()
+            && let Some(len) = self.countdown_ms(self.current)
         {
             let end = self.step_began() + len;
             if !self.approach_cued && len >= APPROACH_MIN_STEP_MS {
@@ -984,10 +1056,11 @@ impl RecipeRun {
             let current = live && i == self.current;
             v.actions.next = current && self.phase == RunPhase::Running && self.is_hand(i);
             v.actions.skip = current && self.phase == RunPhase::Running;
-            v.actions.back = current && self.phase == RunPhase::Running && i > 0;
+            v.actions.back =
+                current && self.phase == RunPhase::Running && self.prev_runnable(i).is_some();
             v.actions.redo = live
                 && self.phase == RunPhase::Running
-                && i + 1 == self.current
+                && self.prev_runnable(self.current) == Some(i)
                 && run.status == StepStatus::Done;
             v.progress = current.then(|| self.progress(now.mono_ms)).flatten();
         }
