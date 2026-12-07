@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
@@ -22,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coffee.crema.beans.DEFAULT_GRIND_SCALE
 import coffee.crema.beans.bagEditorGrinders
+import coffee.crema.beans.bagGrindSlots
 import coffee.crema.beans.formatGrind
 import coffee.crema.beans.sameGrind
 import coffee.crema.beans.isLive
@@ -47,7 +49,9 @@ import coffee.crema.beans.newestShotGrind
  * The type-or-pick box adds a row. A grinder it adds (a catalogue entry,
  * "+ Create", an archived one) is only staged in [staged] (FINAL S7): it is
  * stored, and may become Brew's grinder, only on Save; Cancel discards it.
- * [rows] and [staged] are the editor's draft.
+ * [rows] and [staged] are the editor's draft. Rows are told apart by their
+ * slot, one per (grinder, family) (core `bag_grind_slots`, #936): an edit, the
+ * star and 🗑 act on one row, never on another family's row for that grinder.
  */
 @Composable
 fun BagGrindsEditor(
@@ -61,7 +65,7 @@ fun BagGrindsEditor(
     lastGrinds: List<LastGrind>,
     /** Stage a pick over the staged list so far (core `stage_grinder_pick`); stores nothing. */
     onStage: (GrinderPick, List<Grinder>) -> StagedGrinderPick?,
-    /** The grinder ids whose grind Save refuses ("Enter a grind or remove this row"). */
+    /** The slot keys of the rows whose grind Save refuses ("Enter a grind or remove this row"). */
     toFix: Set<String> = emptySet(),
     compact: Boolean = false,
     /** On a remote, that Brew reads the hub's saved grinds, not these (REVIEW-FINAL-2 N4). */
@@ -78,20 +82,28 @@ fun BagGrindsEditor(
             Text("Saved when you tap Save", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (remoteNote != null) coffee.crema.ui.screens.RemoteNote(remoteNote)
-        rows.toList().forEach { row ->
+        val rowsNow = rows.toList()
+        val slots = remember(rowsNow) { bagGrindSlots(rowsNow) }
+        val openedSlots = remember(opened) { bagGrindSlots(opened) }
+        /** The draft's keys as they stand now, for a tap that lands after a recomposition. */
+        fun keysNow(): List<String> = bagGrindSlots(rows.toList()).map { it.key }
+        rowsNow.forEachIndexed { index, row -> key(slots[index].key) {
+            val slot = slots[index]
+            val inToFix = slot.key in toFix
             val grinder = shown.firstOrNull { it.id == row.grinderId }
             val onDevices = row.grinderId.isEmpty() || grinder?.isLive == true
             val scale = grinder?.scale ?: DEFAULT_GRIND_SCALE
-            val before = opened.firstOrNull { it.grinderId == row.grinderId }
+            val before = openedSlots.indexOfFirst { it.key == slot.key }.takeIf { it >= 0 }?.let { opened[it] }
+            val lastShot = grinder?.let { g -> newestShotGrind(lastGrinds, g, slot.family) }
             val sub = when {
                 !onDevices -> "No longer on Devices · kept until you remove it"
-                row.grinderId in toFix -> "Enter a grind or remove this row"
+                inToFix -> "Enter a grind or remove this row"
                 before != null && !sameGrind(before.grind, row.grind) -> "Changed from ${formatGrind(before.grind, scale)} · saved when you tap Save"
-                row.starred -> listOfNotNull("This bag's grinder", grinder?.let { g -> newestShotGrind(lastGrinds, g)?.let { "last shot ${formatGrind(it.grind, scale)}" } }).joinToString(" · ")
-                else -> grinder?.let { g -> newestShotGrind(lastGrinds, g)?.let { "Last shot ${formatGrind(it.grind, scale)}" } }
+                row.starred -> listOfNotNull("This bag's grinder", lastShot?.let { "last shot ${formatGrind(it.grind, scale)}" }).joinToString(" · ")
+                else -> lastShot?.let { "Last shot ${formatGrind(it.grind, scale)}" }
             }
             fun update(next: BagGrind) {
-                val i = rows.indexOfFirst { it.grinderId == row.grinderId }
+                val i = keysNow().indexOf(slot.key)
                 if (i >= 0) rows[i] = next
             }
             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
@@ -101,7 +113,8 @@ fun BagGrindsEditor(
                             onClick = {
                                 // One star per bag: starring this one takes it off the others.
                                 val star = !row.starred
-                                for (i in rows.indices) rows[i] = rows[i].copy(starred = star && rows[i].grinderId == row.grinderId)
+                                val keys = keysNow()
+                                for (i in rows.indices) rows[i] = rows[i].copy(starred = star && keys[i] == slot.key)
                             },
                             enabled = onDevices,
                         ) {
@@ -123,7 +136,7 @@ fun BagGrindsEditor(
                                 Text(
                                     sub,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (row.grinderId in toFix) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (inToFix) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
                                 )
                             }
@@ -133,7 +146,7 @@ fun BagGrindsEditor(
                         } else {
                             GrindStepper(row, scale, Modifier.width(190.dp)) { update(row.copy(grind = it)) }
                         }
-                        IconButton(onClick = { rows.removeAll { it.grinderId == row.grinderId } }) {
+                        IconButton(onClick = { keysNow().indexOf(slot.key).takeIf { it >= 0 }?.let { rows.removeAt(it) } }) {
                             PhIcon("trash", sizeDp = 18, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = "Remove ${grinder?.name ?: row.grinderName} from this bag")
                         }
                     }
@@ -141,7 +154,7 @@ fun BagGrindsEditor(
                     if (compact && onDevices) GrindStepper(row, scale, Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 4.dp)) { update(row.copy(grind = it)) }
                 }
             }
-        }
+        } }
         GrinderAddBox(
             grinders = shown,
             excludeIds = rows.map { it.grinderId },

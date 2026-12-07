@@ -260,8 +260,43 @@ pub(crate) fn mark_legacy_grind_pending(before: &Bean, after: &mut Bean) {
     }
 }
 
+/// A bag grind row as the bag editors key it (#936): one per (grinder id,
+/// family), so two families' rows for one grinder are edited, starred and
+/// removed apart.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BagGrindSlot {
+    /// The row's key: equal for two rows exactly when they are for the same
+    /// (grinder, family) ([`BagGrind::same_slot`]). Opaque: compare it, don't
+    /// read it.
+    pub key: String,
+    /// The row's family, normalised ([`grind_family`]): `None` is espresso.
+    pub family: Option<String>,
+}
+
+/// The slot of `row`: see [`BagGrindSlot`].
+#[must_use]
+pub fn bag_grind_slot(row: &BagGrind) -> BagGrindSlot {
+    let family = row.family_key();
+    BagGrindSlot {
+        key: format!(
+            "{}\u{1f}{}",
+            row.grinder_id,
+            family.as_deref().unwrap_or_default()
+        ),
+        family,
+    }
+}
+
+/// The slots of `rows`, in order.
+#[must_use]
+pub fn bag_grind_slots(rows: &[BagGrind]) -> Vec<BagGrindSlot> {
+    rows.iter().map(bag_grind_slot).collect()
+}
+
 /// The rows the bag editor's Save refuses ("Enter a grind or remove this
-/// row"): those with a blank grind, by grinder id.
+/// row"): those with a blank grind, by slot key ([`BagGrindSlot::key`]).
 #[must_use]
 pub fn bag_grinds_to_fix(bag: &Bean) -> Vec<String> {
     bag.grinds
@@ -269,7 +304,7 @@ pub fn bag_grinds_to_fix(bag: &Bean) -> Vec<String> {
         .unwrap_or_default()
         .iter()
         .filter(|g| g.grind.trim().is_empty())
-        .map(|g| g.grinder_id.clone())
+        .map(|g| bag_grind_slot(g).key)
         .collect()
 }
 
@@ -1251,8 +1286,18 @@ pub fn save_bag_grind_json(
     to_json(&save_bag_grind(&bag, grinder.as_ref(), None, grind, now_ms))
 }
 
-/// JSON-bridged [`bag_grinds_to_fix`]: a `Bean` JSON in, the grinder ids
-/// (a JSON array) out.
+/// JSON-bridged [`bag_grind_slots`]: a `BagGrind[]` JSON in, a
+/// `BagGrindSlot[]` JSON out.
+///
+/// # Errors
+/// The JSON parse error string on malformed rows.
+pub fn bag_grind_slots_json(rows_json: &str) -> Result<String, String> {
+    let rows: Vec<BagGrind> = parse(rows_json)?;
+    to_json(&bag_grind_slots(&rows))
+}
+
+/// JSON-bridged [`bag_grinds_to_fix`]: a `Bean` JSON in, the slot keys (a
+/// JSON array) out.
 ///
 /// # Errors
 /// The JSON parse error string on a malformed bag.
@@ -1702,10 +1747,46 @@ mod tests {
             row("grinder:a", " ", false),
             row("grinder:b", "2", false),
         ]);
-        assert_eq!(bag_grinds_to_fix(&bag), ["grinder:a"]);
+        let a = bag_grind_slot(&row("grinder:a", "", false)).key;
+        assert_eq!(bag_grinds_to_fix(&bag), std::slice::from_ref(&a));
         assert_eq!(
             bag_grinds_to_fix_json(&serde_json::to_string(&bag).unwrap()).unwrap(),
-            r#"["grinder:a"]"#
+            serde_json::to_string(&[a]).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_slot_is_one_grinder_in_one_family() {
+        let espresso = row("grinder:a", "14", false);
+        let explicit = BagGrind {
+            family: Some(" Espresso ".into()),
+            ..row("grinder:a", "15", false)
+        };
+        let pourover = BagGrind {
+            family: Some("Pour Over".into()),
+            ..row("grinder:a", "30", false)
+        };
+        let other = row("grinder:b", "14", false);
+        let slots = bag_grind_slots(&[espresso, explicit, pourover.clone(), other]);
+        // Espresso however it is spelled is one slot; another family or
+        // grinder is another.
+        assert_eq!(slots[0], slots[1]);
+        assert_eq!(slots[0].family, None);
+        assert_ne!(slots[0].key, slots[2].key);
+        assert_eq!(slots[2].family.as_deref(), Some("pour_over"));
+        assert_ne!(slots[0].key, slots[3].key);
+        // A blank grind in one family flags only that row.
+        let bag = bag_with(vec![
+            row("grinder:a", "14", false),
+            BagGrind {
+                grind: " ".into(),
+                ..pourover
+            },
+        ]);
+        assert_eq!(bag_grinds_to_fix(&bag), [slots[2].key.clone()]);
+        assert_eq!(
+            bag_grind_slots_json(r#"[{"grinderId":"grinder:a","family":"pour_over"}]"#).unwrap(),
+            serde_json::to_string(&[slots[2].clone()]).unwrap()
         );
     }
 

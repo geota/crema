@@ -316,6 +316,48 @@ describe('Grind per grinder', () => {
 		expect(library.allGrinders).toEqual(before);
 	});
 
+	describe('two families on one grinder (#936)', () => {
+		const pourover = (r: BagGrind): BagGrind => ({ ...r, family: 'pour_over' });
+		/** The buttons labelled `label`, in row order: espresso first, then the pour-over row. */
+		const all = (root: HTMLElement, label: string): HTMLButtonElement[] => [
+			...root.querySelectorAll<HTMLButtonElement>(`button[aria-label="${label}"]`)
+		];
+
+		it('both rows show, and an edit changes only its own', async () => {
+			const { motto } = setup(({ motto }) => [row(motto, '470'), pourover(row(motto, '700'))]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			const ups = all(root, 'Increase Motto 80 grind');
+			expect(ups).toHaveLength(2);
+			ups[1].click();
+			flushSync();
+			await save(root);
+			expect(stored()).toEqual([row(motto, '470'), pourover(row(motto, '701'))]);
+		});
+
+		it('the star and the trash act on one row, not both', async () => {
+			const { motto } = setup(({ motto }) => [row(motto, '470'), pourover(row(motto, '700'))]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			all(root, "Motto 80: this bag's grinder")[0].click();
+			flushSync();
+			expect(all(root, "Motto 80: this bag's grinder").map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+			all(root, 'Remove Motto 80 from this bag')[1].click();
+			flushSync();
+			await save(root);
+			expect(stored()).toEqual([row(motto, '470', true)]);
+		});
+
+		it("Save's refusal flags only the blank row", async () => {
+			const { motto } = setup(({ motto }) => [row(motto, '470'), pourover(row(motto, ''))]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			all(root, 'Increase Motto 80 grind')[0].click();
+			flushSync();
+			await save(root);
+			expect(root.querySelectorAll('.bgg-row.is-invalid')).toHaveLength(1);
+			expect(root.querySelectorAll('.bgg-row')[1].classList.contains('is-invalid')).toBe(true);
+			expect(stored()[0].grind, 'nothing saved').toBe('470');
+		});
+	});
+
 	it('a new bag shows only the Add box', () => {
 		const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, {
 			bean: blankBean('bean:new'),

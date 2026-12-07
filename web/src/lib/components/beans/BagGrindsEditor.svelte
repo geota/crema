@@ -26,6 +26,7 @@
 	import {
 		DEFAULT_GRIND_SCALE,
 		bagEditorGrinders,
+		bagGrindSlots,
 		stageGrinderPick,
 		NO_GRINDER_ID,
 		formatGrind,
@@ -79,6 +80,7 @@
 
 	type Row = {
 		row: BagGrind;
+		/** The row's slot key: one per (grinder, family), the core's (#936). */
 		key: string;
 		name: string;
 		scale: GrindScale;
@@ -92,17 +94,29 @@
 		needsGrind: boolean;
 	};
 
+	/** Each draft row's slot, in order: rows are told apart by (grinder, family). */
+	const slots = $derived(bagGrindSlots(grinds));
+	const baseSlots = $derived(bagGrindSlots(baseGrinds));
+	const keyAt = (i: number): string | undefined => slots[i]?.key;
+
+	/** The slot key of `grinderId`'s espresso row, the one the Add box adds. */
+	function espressoKey(grinderId: string): string {
+		return bagGrindSlots([{ grinderId, grinderName: '', grind: '', starred: false }])[0].key;
+	}
+
 	const rows = $derived.by<Row[]>(() =>
-		grinds.map((row) => {
+		grinds.map((row, i) => {
+			const key = slots[i].key;
 			const none = row.grinderId === NO_GRINDER_ID;
 			const grinder = none ? null : grinderById(row.grinderId);
 			const live = none || (grinder !== null && isLiveGrinder(grinder));
 			const scale = grinder && grindScaleRefusal(grinder.scale) === null ? grinder.scale : DEFAULT_GRIND_SCALE;
-			const base = baseGrinds.find((b) => b.grinderId === row.grinderId) ?? null;
+			const baseAt = baseSlots.findIndex((b) => b.key === key);
+			const base = baseAt >= 0 ? baseGrinds[baseAt] : null;
 			const n = grindNumber(row.grind);
 			return {
 				row,
-				key: `g:${row.grinderId}`,
+				key,
 				name: none ? 'No grinder' : (live ? grinder?.name : null) || row.grinderName || 'Unknown grinder',
 				scale,
 				live,
@@ -110,7 +124,7 @@
 				base,
 				changed: base !== null && !sameGrind(base.grind, row.grind),
 				outOfRange: n !== null && (n < scale.min || n > scale.max),
-				needsGrind: row.grind.trim() === '' && toFix.includes(row.grinderId)
+				needsGrind: row.grind.trim() === '' && toFix.includes(key)
 			};
 		})
 	);
@@ -123,25 +137,26 @@
 		return `${scale.min}–${scale.max}${scale.unit ? ` ${scale.unit}` : ''}`;
 	}
 
-	function update(grinderId: string, p: Partial<BagGrind>): void {
-		onChange(grinds.map((r) => (r.grinderId === grinderId ? { ...r, ...p } : r)));
+	/** Change the row in slot `key` only: another family's row for the grinder stays. */
+	function update(key: string, p: Partial<BagGrind>): void {
+		onChange(grinds.map((r, i) => (keyAt(i) === key ? { ...r, ...p } : r)));
 	}
 
 	/** A new grind on a row: the name copy is refreshed from Devices with it. */
 	function setGrind(r: Row, grind: string): void {
 		if (grind === r.row.grind) return;
 		const g = r.row.grinderId === NO_GRINDER_ID ? null : grinderById(r.row.grinderId);
-		update(r.row.grinderId, { grind, grinderName: g?.name ?? r.row.grinderName });
+		update(r.key, { grind, grinderName: g?.name ?? r.row.grinderName });
 	}
 
 	/** Starring one unstars the others; the starred one toggled off leaves none. */
 	function toggleStar(r: Row): void {
 		const on = !r.row.starred;
-		onChange(grinds.map((x) => ({ ...x, starred: on && x.grinderId === r.row.grinderId })));
+		onChange(grinds.map((x, i) => ({ ...x, starred: on && keyAt(i) === r.key })));
 	}
 
 	function remove(r: Row): void {
-		onChange(grinds.filter((x) => x.grinderId !== r.row.grinderId));
+		onChange(grinds.filter((_, i) => keyAt(i) !== r.key));
 	}
 
 	/**
@@ -169,12 +184,12 @@
 	}
 
 	// ── Tap the value to type it ──────────────────────────────────────────
-	let editingId = $state<string | null>(null);
+	let editingKey = $state<string | null>(null);
 	let draft = $state('');
 
 	function beginEdit(r: Row): void {
 		draft = r.row.grind;
-		editingId = r.row.grinderId;
+		editingKey = r.key;
 	}
 
 	function focusSelect(el: HTMLInputElement): void {
@@ -183,8 +198,8 @@
 	}
 
 	function commitEdit(r: Row): void {
-		if (editingId !== r.row.grinderId) return;
-		editingId = null;
+		if (editingKey !== r.key) return;
+		editingKey = null;
 		setGrind(r, draft.trim());
 	}
 
@@ -194,7 +209,7 @@
 			commitEdit(r);
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
-			editingId = null;
+			editingKey = null;
 		}
 	}
 
@@ -227,9 +242,10 @@
 		}
 		if (found === '') return;
 		// Only into the row as it was added: still there, still empty.
-		const row = grinds.find((r) => r.grinderId === g.id);
+		const key = espressoKey(g.id);
+		const row = grinds.find((_, i) => keyAt(i) === key);
 		if (!row || row.grind.trim() !== '') return;
-		update(g.id, { grind: found });
+		update(key, { grind: found });
 	}
 </script>
 
@@ -239,8 +255,8 @@
 		<span class="bgg-note">Saved when you tap Save</span>
 	</div>
 
-	{#each rows as r (r.key)}
-		{@const subId = `${uid}-${r.key}-sub`}
+	{#each rows as r, i (r.key)}
+		{@const subId = `${uid}-row${i}-sub`}
 		<div
 			class={['bgg-row', { 'is-starred': r.row.starred && r.live, 'is-gone': !r.live, 'is-invalid': r.needsGrind }]}
 		>
@@ -293,7 +309,7 @@
 						<MinusIcon aria-hidden="true" />
 					</button>
 					<div class="qcs-val">
-						{#if editingId === r.row.grinderId}
+						{#if editingKey === r.key}
 							<input
 								{@attach focusSelect}
 								class="qcs-num qcs-num-input bgg-num"

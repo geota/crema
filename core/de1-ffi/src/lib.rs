@@ -1611,14 +1611,24 @@ pub fn save_bag_grind_json(
         .map_err(crema_err)
 }
 
-/// The grind rows the bag editor's Save refuses (blank grind), by grinder id
-/// (#488). See [`de1_domain::bag_grinds_to_fix`].
+/// The grind rows the bag editor's Save refuses (blank grind), by slot key
+/// (#488, #936). See [`de1_domain::bag_grinds_to_fix`].
 ///
 /// # Errors
 /// On a malformed bag.
 #[uniffi::export]
 pub fn bag_grinds_to_fix_json(bean_json: String) -> Result<String, CremaError> {
     de1_domain::bag_grinds_to_fix_json(&bean_json).map_err(crema_err)
+}
+
+/// The bag editor's row keys, one per (grinder, family): a `BagGrind[]` JSON
+/// in, a `BagGrindSlot[]` JSON out (#936). See [`de1_domain::bag_grind_slots`].
+///
+/// # Errors
+/// On malformed rows.
+#[uniffi::export]
+pub fn bag_grind_slots_json(rows_json: String) -> Result<String, CremaError> {
+    de1_domain::bag_grind_slots_json(&rows_json).map_err(crema_err)
 }
 
 /// Selecting a bag, resolved into one change and its Undo (#488, review
