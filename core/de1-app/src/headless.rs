@@ -15,6 +15,9 @@
 //!
 //! Both wait for the link to be ready and for the first state report on it
 //! ([`HeadlessOutcome::NotReady`]: ask again on the next report or tick),
+//! and after a write of either, for the state report that follows it: two
+//! triggers inside that round trip (a widget and a notification, say) write
+//! once,
 //! refuse while a firmware flash holds the DE1, and never act on a
 //! read-only mirror. They write as the core's own requests
 //! ([`Initiator::Core`]): nothing bounces a running flow, and unlike the
@@ -50,9 +53,10 @@ pub enum HeadlessOutcome {
     /// Nothing to do: the machine is already awake (for a wake) or already
     /// asleep (for a sleep). No write.
     AlreadyThere,
-    /// No ready link yet, no state reported on it yet, or (a sleep only) a
-    /// profile upload or its guard in the way: ask again on the next state
-    /// report or tick.
+    /// No ready link yet, no state reported on it yet, a headless write
+    /// still waiting for the report after it, or (a sleep only) a profile
+    /// upload or its guard in the way: ask again on the next state report
+    /// or tick.
     NotReady,
     /// A firmware flash holds the DE1.
     FirmwareUpdate,
@@ -84,6 +88,7 @@ impl CremaCore {
             Ok(_) if self.session.is_some() => HeadlessOutcome::Busy,
             Ok(_) => {
                 if self.request_state(MachineState::Idle, Initiator::Core, &mut out) {
+                    self.link.headless_written = true;
                     if unattended {
                         self.idle_sleep.note_unattended_wake();
                     }
@@ -110,6 +115,7 @@ impl CremaCore {
                 if self.guard() != Guard::Clear {
                     HeadlessOutcome::NotReady
                 } else if self.request_state(MachineState::Sleep, Initiator::Core, &mut out) {
+                    self.link.headless_written = true;
                     self.idle_sleep.note_app_sleep();
                     HeadlessOutcome::Sent
                 } else {
@@ -136,7 +142,9 @@ impl CremaCore {
         }
         let state = self
             .last_state
-            .filter(|_| self.link.state_seen && self.idle_sleep.link_ready())
+            .filter(|_| {
+                self.link.state_seen && self.idle_sleep.link_ready() && !self.link.headless_written
+            })
             .map(|info| info.state)
             .ok_or(HeadlessOutcome::NotReady)?;
         if self.firmware_locks_writes() {
@@ -161,6 +169,7 @@ mod tests {
     const SLEEP: [u8; 2] = [0, 0];
     const GOING_TO_SLEEP: [u8; 2] = [1, 0];
     const IDLE: [u8; 2] = [2, 0];
+    const BUSY: [u8; 2] = [3, 0];
     const ESPRESSO: [u8; 2] = [4, 5];
     const STEAM: [u8; 2] = [5, 7];
     const DESCALE: [u8; 2] = [10, 0];
@@ -239,6 +248,64 @@ mod tests {
         assert!(out.commands.is_empty());
     }
 
+    /// The first-report-after-READY gate: the report from before a drop is
+    /// stale (the machine may have woken and started steam meanwhile), so a
+    /// link that is back up waits for its own first report.
+    #[test]
+    fn a_reconnect_waits_for_its_first_report() {
+        let mut core = linked(SLEEP);
+        let _ = core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 20);
+        let (outcome, out) = core.headless_wake(T, true);
+        assert_eq!(
+            outcome,
+            HeadlessOutcome::NotReady,
+            "the Sleep is from the old link"
+        );
+        assert!(out.commands.is_empty());
+        let mut core = linked(IDLE);
+        let _ = core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 20);
+        let (outcome, out) = core.headless_sleep(T);
+        assert_eq!(
+            outcome,
+            HeadlessOutcome::NotReady,
+            "the Idle is from the old link"
+        );
+        assert!(out.commands.is_empty());
+        // Its first report.
+        core.on_notification(Source::De1State, &IDLE, 30);
+        assert_eq!(core.headless_sleep(T).0, HeadlessOutcome::Sent);
+    }
+
+    /// Two triggers before the machine answers write once: the second waits
+    /// for the report after the first write.
+    #[test]
+    fn a_second_call_before_the_report_writes_nothing() {
+        let mut core = linked(SLEEP);
+        assert_eq!(core.headless_wake(T, true).0, HeadlessOutcome::Sent);
+        let (outcome, out) = core.headless_wake(T, false);
+        assert_eq!(outcome, HeadlessOutcome::NotReady);
+        assert!(out.commands.is_empty(), "one wake");
+        let (outcome, out) = core.headless_sleep(T);
+        assert_eq!(outcome, HeadlessOutcome::NotReady);
+        assert!(out.commands.is_empty(), "no sleep behind the wake either");
+        // The machine's answer clears it.
+        core.on_notification(Source::De1State, &IDLE, 20);
+        assert_eq!(core.headless_wake(T, true).0, HeadlessOutcome::AlreadyThere);
+
+        let mut core = linked(IDLE);
+        assert_eq!(core.headless_sleep(T).0, HeadlessOutcome::Sent);
+        let (outcome, out) = core.headless_sleep(T);
+        assert_eq!(outcome, HeadlessOutcome::NotReady);
+        assert!(out.commands.is_empty(), "one sleep");
+        // So does a drop, and the next link's first report.
+        let _ = core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 20);
+        core.on_notification(Source::De1State, &IDLE, 30);
+        assert_eq!(core.headless_sleep(T).0, HeadlessOutcome::Sent);
+    }
+
     #[test]
     fn a_firmware_flash_refuses_both() {
         let mut core = linked(SLEEP);
@@ -275,7 +342,9 @@ mod tests {
 
     #[test]
     fn a_sleep_never_interrupts_anything() {
-        for busy in [ESPRESSO, STEAM, DESCALE] {
+        // Busy: neither a flow (no session) nor maintenance (no refill
+        // latch), so only the Idle/SchedIdle gate itself stops it.
+        for busy in [ESPRESSO, STEAM, DESCALE, BUSY] {
             let mut core = linked(busy);
             let (outcome, out) = core.headless_sleep(T);
             assert_eq!(outcome, HeadlessOutcome::Busy, "{busy:?}");
