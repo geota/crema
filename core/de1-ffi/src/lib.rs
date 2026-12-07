@@ -4972,6 +4972,14 @@ impl CremaBridge {
         Ok(self.emit(self.core().pick_container(role, container_id.as_deref())))
     }
 
+    /// The container active on `role`'s scale (`"cup"` / `"dose"`), or
+    /// `None` (#925): read it after `disconnect_scale` or
+    /// `swap_scale_roles`, which return no events.
+    pub fn active_vessel(&self, role: String) -> Result<Option<String>, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.core().active_vessel(role))
+    }
+
     /// Take the cup scale's steady weight as this cup's dose (#665's
     /// one-scale offer); a no-op when the offer no longer holds. A JSON
     /// [`CoreOutput`]. See [`de1_app::CremaCore::use_cup_weight_as_dose`].

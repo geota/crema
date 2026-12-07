@@ -4711,6 +4711,17 @@ impl CremaBridge {
         ))
     }
 
+    /// The container active on `role`'s scale (`"cup"` / `"dose"`), or
+    /// `undefined` (#925): read it after `disconnect_scale` or
+    /// `swap_scale_roles`, which return no events.
+    ///
+    /// # Errors
+    /// Throws on an unknown role.
+    pub fn active_vessel(&self, role: &str) -> Result<Option<String>, String> {
+        let role = scale_role(role)?;
+        Ok(self.state().core.active_vessel(role))
+    }
+
     /// Take the cup scale's steady weight as this cup's dose (#665's
     /// one-scale offer); a no-op when the offer no longer holds. A JSON
     /// [`CoreOutput`].

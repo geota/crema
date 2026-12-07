@@ -13605,7 +13605,11 @@ enum class VesselSource(val string: String) {
 	/// Lifted and put back.
 	@SerialName("returned")
 	Returned("returned"),
-	/// Gone: two minutes off the scale, a pick of none, or deleted.
+	/// Gone: two minutes off the scale, a pick of none, deleted, or its
+	/// scale disconnected or swapped. Its measure and ledger end with it (no
+	/// `MeasureChanged` follows). A disconnect or swap reports nothing, as
+	/// those calls return no output: the shell reads
+	/// [`active_vessel`](crate::CremaCore::active_vessel) after one.
 	@SerialName("cleared")
 	Cleared("cleared"),
 	/// A vessel went on that matches nothing: the "Which container?" chip.
