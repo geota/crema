@@ -19,7 +19,7 @@ import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaConfirmDialog
-import coffee.crema.ui.components.ConfirmGates
+import coffee.crema.core.ConfirmAction
 import coffee.crema.core.ConfirmLevel
 import coffee.crema.ui.components.DriveBackupPicker
 import coffee.crema.ui.components.backupDate
@@ -136,22 +136,22 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
         body = "Every bean, bag photo, roaster, shot, recipe and custom profile, all preferences, Bluetooth session captures, and your Visualizer, Decent and Google Drive sign-ins with their sync settings and activity will be permanently deleted from this device. Built-in profiles and backups you saved remain. This can't be undone.",
         confirmLabel = "Erase everything",
         icon = "trash",
-        level = ConfirmGates.EraseAll,
+        action = ConfirmAction.EraseAll,
         onConfirm = { vm.eraseAll(); state.confirmErase = false },
         onDismiss = { state.confirmErase = false },
     )
     // Heater voltage is service-grade and HARDWARE-DAMAGING if mis-set: the
     // web's MainsConfirmModal makes the user literally type the voltage, so the
     // dialog here requires the same typed value before Confirm arms.
-    state.pendingHeaterVoltage?.let { volts ->
+    // The staged value is one of the row's choices ("120", "230"), so always a number.
+    state.pendingHeaterVoltage?.toUShortOrNull()?.let { volts ->
         CremaConfirmDialog(
             title = "Confirm machine voltage",
             body = "Wrong voltage on your mains can permanently damage your heater. Verify your wall outlet matches before proceeding, then type $volts to confirm.",
             confirmLabel = "Set $volts V",
-            danger = true,
-            requireTyped = volts,
+            action = ConfirmAction.SetMainsVoltage(volts),
             onConfirm = {
-                volts.toIntOrNull()?.let { vm.setHeaterVoltage(it) }
+                vm.setHeaterVoltage(volts.toInt())
                 state.pendingHeaterVoltage = null
             },
             onDismiss = { state.pendingHeaterVoltage = null },
@@ -160,15 +160,15 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     // AC mains frequency — same type-to-confirm treatment (web MainsConfirmModal
     // kind="hz"): no hardware damage, but the volume integrator drifts ~5 % when
     // mis-set, and the two mains settings should feel equally deliberate.
-    state.pendingLineFreq?.let { hz ->
+    // The staged value is one of the row's choices ("50", "60"), so always a number.
+    state.pendingLineFreq?.toUShortOrNull()?.let { hz ->
         CremaConfirmDialog(
             title = "Confirm AC mains frequency",
             body = "Wrong AC frequency mis-calibrates the volume integrator (no hardware damage, but shot volumes drift up to 5 %). Verify your mains frequency, then type $hz to confirm.",
             confirmLabel = "Set $hz Hz",
-            danger = true,
-            requireTyped = hz,
+            action = ConfirmAction.SetMainsFrequency(hz),
             onConfirm = {
-                hz.toFloatOrNull()?.let { vm.setLineFrequency(it) }
+                vm.setLineFrequency(hz.toFloat())
                 state.pendingLineFreq = null
             },
             onDismiss = { state.pendingLineFreq = null },
@@ -191,8 +191,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
             body = "Profiles without their own value pour at this multiplier (×${fmt("%.2f",  mult)}).$ownNote Calibrate only against a known reference. Type flow to confirm.",
             confirmLabel = "Apply ×${fmt("%.2f",  mult)}",
             // A deliberate input, not a destructive one: no danger styling, any case (as web).
-            requireTyped = ConfirmGates.FLOW_WORD,
-            typedIgnoreCase = true,
+            action = ConfirmAction.SetFlowDefault,
             onConfirm = {
                 vm.setFlowMultiplier(mult)
                 state.pendingFlowMultiplier = null
@@ -212,6 +211,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
                 else -> "Runs a short steam-wand rinse. Keep the wand over the drip tray."
             },
             confirmLabel = "Start",
+            action = ConfirmAction.StartMaintenance,
             onConfirm = {
                 when (cycle) {
                     "descale" -> vm.startDescale()
@@ -290,7 +290,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
             body = report.message,
             confirmLabel = if (wipes) "Replace everything" else "Restore",
             icon = if (wipes) "trash" else null,
-            level = report.confirm,
+            action = if (wipes) ConfirmAction.RestoreReplace else ConfirmAction.RestoreMerge,
             armed = !(wipes && backupRunning),
             onConfirm = vm::confirmRestore,
             onDismiss = vm::dismissRestore,

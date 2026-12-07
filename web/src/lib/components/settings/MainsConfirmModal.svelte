@@ -38,6 +38,7 @@
 	import { onMount } from 'svelte';
 	import { detectCountry } from '#lib/utils/country-detect.js';
 	import { POWER_STANDARDS, countryName } from '#lib/utils/power-standards.js';
+	import { gateFor, typedMatches as gateTypedMatches, typedWord } from '#lib/components/shared/confirm-dialog.svelte.js';
 
 	let {
 		kind,
@@ -102,8 +103,17 @@
 
 	// ---- Type-to-confirm input -------------------------------------------
 	let typed = $state('');
-	const expectedTyped = $derived(String(chosen));
-	const typedMatches = $derived(typed.trim() === expectedTyped);
+	/** The value's gate, from the core's table (#602): typed back exactly. */
+	const gate = $derived(
+		gateFor(kind === 'voltage' ? { type: 'setMainsVoltage', content: chosen } : { type: 'setMainsFrequency', content: chosen })
+	);
+	const expectedTyped = $derived(typedWord(gate) ?? '');
+	/**
+	 * Web shows a frequency's confirm plain where Android shows it red: kept
+	 * until the owner picks one (#602's gate differences).
+	 */
+	const plainFrequency = $derived(kind === 'hz');
+	const typedMatches = $derived(gateTypedMatches(gate, typed));
 
 	function onKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') {
@@ -225,7 +235,7 @@
 			</button>
 			<button
 				type="button"
-				class={['st-btn', kind === 'voltage' ? 'st-btn-danger' : 'st-btn-primary']}
+				class={['st-btn', gate.danger && !plainFrequency ? 'st-btn-danger' : 'st-btn-primary']}
 				disabled={!typedMatches}
 				onclick={tryConfirm}
 			>

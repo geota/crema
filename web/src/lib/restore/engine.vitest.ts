@@ -30,7 +30,7 @@ import {
 	type RestoreFlowDeps,
 	type RestorePick
 } from './flow';
-import { gatedOptions, RESET_APP_CONFIRM } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { gatedOptions, gateFor } from '#lib/components/shared/confirm-dialog.svelte.js';
 import type { ConfirmLevel } from '#lib/core/crema-core.js';
 import { readStore } from '#lib/utils/storage.js';
 import { coerceBean } from '#lib/bean/model.js';
@@ -653,7 +653,8 @@ describe('the #363 review', () => {
 				return o.answer?.(asked.length) ?? null;
 			},
 			confirm: async (c) => {
-				if (c.level.type === 'typed') gates.push(c.level);
+				const { level } = gateFor(c.action);
+				if (level.type === 'typed') gates.push(level);
 				else asked.push(c.title);
 				return true;
 			},
@@ -765,7 +766,7 @@ describe('the confirm gate comes from the plan (#608)', () => {
 			},
 			confirm: async (c) => {
 				dialogs.push(`confirm:${c.confirmLabel}`);
-				gates.push({ level: c.level, confirmLabel: c.confirmLabel });
+				gates.push({ level: gateFor(c.action).level, confirmLabel: c.confirmLabel });
 				return o.typed;
 			},
 			backUp: async () => {
@@ -889,15 +890,21 @@ describe('the confirm gate comes from the plan (#608)', () => {
 		expect(outcome?.kind).toBe('done');
 	});
 
-	it('the adapter turns a typed level into a danger confirm that needs the word, and nothing else into one', () => {
+	it('the adapter gives Replace, Erase all and a merge the core table’s gates', () => {
 		const base = { title: 't', message: 'm', confirmLabel: 'Go' };
-		expect(gatedOptions({ type: 'typed', content: 'ERASE' }, base)).toEqual({ ...base, danger: true, requireTyped: 'ERASE' });
-		for (const level of [{ type: 'ask' }, { type: 'none' }] as ConfirmLevel[]) {
-			const got = gatedOptions(level, base);
-			expect(got.requireTyped, level.type).toBeUndefined();
-			expect(got.danger, level.type).toBeUndefined();
-		}
-		expect(gatedOptions(RESET_APP_CONFIRM, base).requireTyped).toBe('ERASE');
+		const typed = { ...base, armMs: undefined, cancelLabel: undefined, danger: true, requireTyped: 'ERASE', typedIgnoreCase: false };
+		expect(gatedOptions({ type: 'restoreReplace' }, base)).toEqual(typed);
+		expect(gatedOptions({ type: 'eraseAll' }, base)).toEqual(typed);
+		const merge = gatedOptions({ type: 'restoreMerge' }, base);
+		expect(merge.requireTyped).toBeUndefined();
+		expect(merge.danger).toBe(false);
+	});
+
+	it('the plan asks at the table’s gate for its mode', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('here'), name: 'Here' }], []);
+		const prepared = await backupOf(['b1'], ['s1']);
+		const plan = await planNow(prepared, 'wipe', false, new FakeLocks());
+		expect(plan.confirm).toEqual(gateFor({ type: 'restoreReplace' }).level);
 	});
 });
 

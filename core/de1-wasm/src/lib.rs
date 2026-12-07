@@ -7380,3 +7380,12 @@ mod history_oracle;
 pub fn step_holds_screen_json(input_json: &str) -> Result<String, String> {
     de1_domain::step_holds_screen_json(input_json)
 }
+
+/// An action's confirm gate, the core's table (#602). See `de1_domain::confirm_gate`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = confirmGateJson)]
+pub fn confirm_gate_json(input_json: &str) -> Result<String, String> {
+    de1_domain::confirm_gate_json(input_json)
+}

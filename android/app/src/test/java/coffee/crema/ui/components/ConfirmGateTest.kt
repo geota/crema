@@ -1,5 +1,7 @@
 package coffee.crema.ui.components
 
+import coffee.crema.core.CalTarget
+import coffee.crema.core.ConfirmAction
 import coffee.crema.core.ConfirmLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -7,34 +9,56 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The confirm adapter (#602, #608): a core level picks the gate. */
+/** The confirm adapter (#602, #680): an action's gate comes from the core's table. */
 class ConfirmGateTest {
     @Test
     fun onlyATypedLevelAsksForAWord() {
         assertEquals("ERASE", ConfirmLevel.Typed("ERASE").typedWord())
         assertNull(ConfirmLevel.Ask.typedWord())
         assertNull(ConfirmLevel.None.typedWord())
-        assertEquals("ERASE", ConfirmGates.EraseAll.typedWord())
+        assertNull(ConfirmLevel.Undo.typedWord())
     }
 
     @Test
-    fun theConfirmArmsOnlyOnceTheExactWordIsTyped() {
-        assertFalse(confirmArmed(armed = true, requireTyped = "ERASE", typed = ""))
-        assertFalse(confirmArmed(armed = true, requireTyped = "ERASE", typed = "erase"))
-        assertFalse(confirmArmed(armed = true, requireTyped = "ERASE", typed = "ERAS"))
-        assertTrue(confirmArmed(armed = true, requireTyped = "ERASE", typed = "ERASE"))
-        assertTrue(confirmArmed(armed = true, requireTyped = "ERASE", typed = " ERASE "))
-        assertFalse(confirmArmed(armed = false, requireTyped = "ERASE", typed = "ERASE"))
-        assertTrue(confirmArmed(armed = true, requireTyped = null, typed = ""))
+    fun replaceAndEraseAllAskForTheCoresWordExactly() {
+        for (action in listOf(ConfirmAction.RestoreReplace, ConfirmAction.EraseAll)) {
+            val gate = confirmGate(action)
+            assertEquals(ConfirmLevel.Typed("ERASE"), gate.level, "$action")
+            assertTrue(gate.danger, "$action")
+            assertFalse(typedMatches(gate, ""), "$action")
+            assertFalse(typedMatches(gate, "erase"), "$action")
+            assertFalse(typedMatches(gate, "ERAS"), "$action")
+            assertTrue(typedMatches(gate, " ERASE "), "$action")
+        }
     }
 
-    /** Flow calibration's word is a deliberate input: any case, as web's Calibration section. */
     @Test
-    fun theFlowWordMatchesInAnyCaseAndEraseDoesNot() {
-        assertEquals("flow", ConfirmGates.FLOW_WORD)
-        assertTrue(confirmArmed(armed = true, requireTyped = ConfirmGates.FLOW_WORD, typed = "Flow", ignoreCase = true))
-        assertTrue(confirmArmed(armed = true, requireTyped = ConfirmGates.FLOW_WORD, typed = " FLOW ", ignoreCase = true))
-        assertFalse(confirmArmed(armed = true, requireTyped = ConfirmGates.FLOW_WORD, typed = "flo", ignoreCase = true))
-        assertFalse(confirmArmed(armed = true, requireTyped = "ERASE", typed = "Erase"))
+    fun aDeliberateInputMatchesInAnyCaseWithoutDanger() {
+        val flow = confirmGate(ConfirmAction.SetFlowDefault)
+        assertFalse(flow.danger)
+        assertTrue(typedMatches(flow, " FLOW "))
+        assertFalse(typedMatches(flow, "flo"))
+        val pressure = confirmGate(ConfirmAction.CalibrateSensor(CalTarget.Pressure))
+        assertEquals(ConfirmLevel.Typed("pressure"), pressure.level)
+        assertTrue(typedMatches(pressure, "Pressure"))
+        assertTrue(typedMatches(confirmGate(ConfirmAction.FirmwareUpdate), "update"))
+    }
+
+    @Test
+    fun aMainsValueIsTypedBackExactlyAndIsDestructive() {
+        val volts = confirmGate(ConfirmAction.SetMainsVoltage(230u))
+        assertTrue(volts.danger)
+        assertTrue(typedMatches(volts, "230"))
+        assertFalse(typedMatches(volts, "120"))
+        assertTrue(confirmGate(ConfirmAction.SetMainsFrequency(60u)).danger)
+    }
+
+    @Test
+    fun aDeleteIsADestructiveYesWithNothingToType() {
+        val gate = confirmGate(ConfirmAction.DeleteBag)
+        assertEquals(ConfirmLevel.Ask, gate.level)
+        assertTrue(gate.danger)
+        assertTrue(typedMatches(gate, ""))
+        assertEquals(ConfirmLevel.Undo, confirmGate(ConfirmAction.HideBuiltinProfile).level)
     }
 }

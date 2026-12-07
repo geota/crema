@@ -1,5 +1,6 @@
 package coffee.crema.ui.components
 
+import coffee.crema.core.ConfirmAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +69,7 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
                 val doomed = vm.bleSessionsOverLimit(keep)
                 if (doomed > 0) {
                     pending = PendingLimit(
+                        ConfirmAction.DeleteCaptures,
                         "Delete $doomed raw capture${if (doomed == 1) "" else "s"}?",
                         "This deletes the raw captures of $doomed older BLE session${if (doomed == 1) "" else "s"} now. They can't be rebuilt; the shots and their curves stay. Sessions holding a pinned shot keep theirs.",
                     ) { vm.setBleSessionsKeep(keep) }
@@ -97,6 +99,7 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
                         scope.launch {
                             val doomed = vm.driveCopiesOverLimit(next)
                             pending = PendingLimit(
+                                ConfirmAction.DeleteDriveCopies,
                                 "Keep $next automatic cop${if (next == 1) "y" else "ies"}?",
                                 copiesPreviewBody(next, doomed),
                             ) { vm.setDriveCopiesKeep(next) }
@@ -145,7 +148,7 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
             title = p.title,
             body = p.body,
             confirmLabel = "Delete",
-            danger = true,
+            action = p.action,
             onConfirm = { p.apply(); pending = null },
             onDismiss = { pending = null },
         )
@@ -174,7 +177,7 @@ private fun ValueText(text: String) {
 }
 
 /** A lower limit waiting for the user's OK. */
-private class PendingLimit(val title: String, val body: String, val apply: () -> Unit)
+private class PendingLimit(val action: ConfirmAction, val title: String, val body: String, val apply: () -> Unit)
 
 private fun sessionsLabel(keep: Int): String = when (keep) {
     BleSessionRecorder.SESSIONS_OFF -> "Off"

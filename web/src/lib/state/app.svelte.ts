@@ -98,7 +98,7 @@ import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
-import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
 import { canReloadNow, reloadInputsOf } from '#lib/pwa/update-gate.js';
@@ -318,8 +318,7 @@ const SCALE_LOW_BATTERY_PCT = 25;
 /** The question a user Disconnect asks while the machine pours (#320). */
 export const DISCONNECT_WHILE_POURING = {
 	message: "The machine is pouring. Disconnect, and Crema's stops won't run?",
-	confirmLabel: 'Disconnect',
-	danger: true
+	confirmLabel: 'Disconnect'
 } as const;
 
 /** The five Quick Sheet values a shot records as they were at its start. */
@@ -1771,7 +1770,7 @@ export class CremaApp {
 		// A core that can't answer (stopped after repeated panics) runs no
 		// stops: never let it block the teardown (REVIEW-399 M1).
 		const pouring = (await this.core.disconnectNeedsConfirm().catch(() => false)) === true;
-		if (pouring && !(await confirmDialog(DISCONNECT_WHILE_POURING))) return false;
+		if (pouring && !(await confirmAction({ type: 'disconnectWhilePouring' }, DISCONNECT_WHILE_POURING))) return false;
 		this.#launch.cancel('de1');
 		// No reconnect on its own this session; the next launch reconnects it (X11).
 		this.#userTookOver.de1 = true;

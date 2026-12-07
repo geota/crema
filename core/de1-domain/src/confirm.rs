@@ -1,13 +1,19 @@
 //! How much a shell must ask before an action runs (#602).
 //!
-//! The core decides the gate; the shells only render it. Each shell has one
-//! confirm adapter that turns a [`ConfirmLevel`] into its dialog, and a CI
-//! grep (`scripts/check-confirm-gates.sh`) keeps typed words out of every
-//! other call site. The restore plan carries its level in
-//! [`RestorePlan::confirm`](crate::RestorePlan::confirm).
+//! The core decides the gate; the shells only render it. [`confirm_gate`] is
+//! the table: every action that is destructive, typed or undoable has a
+//! [`ConfirmAction`], and its [`ConfirmGate`] says the level, whether the
+//! confirm shows as destructive, and how a typed word matches. Each shell has
+//! one confirm adapter that takes a [`ConfirmAction`] and reads its gate here,
+//! so no call site picks its own (#680). The words around the gate (title,
+//! body, button) stay per shell for now. The restore plan carries its level in
+//! [`RestorePlan::confirm`](crate::RestorePlan::confirm), from this table.
 
+use de1_protocol::CalTarget;
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
+
+use crate::calibration_confirm_word;
 
 /// The word a Replace restore asks the user to type: it wipes this device's
 /// library and history.
@@ -20,6 +26,8 @@ pub const REPLACE_TYPED_WORD: &str = "ERASE";
 pub enum ConfirmLevel {
     /// Runs at once.
     None,
+    /// Runs at once, and the shell offers an Undo.
+    Undo,
     /// A yes in a dialog.
     Ask,
     /// A danger dialog whose confirm stays disabled until the user types this
@@ -27,12 +35,166 @@ pub enum ConfirmLevel {
     Typed(String),
 }
 
-impl ConfirmLevel {
-    /// The level that asks for [`REPLACE_TYPED_WORD`].
-    #[must_use]
-    pub fn replace() -> Self {
-        Self::Typed(REPLACE_TYPED_WORD.to_owned())
+/// The word Erase all data asks the user to type: it wipes the device.
+pub const ERASE_ALL_TYPED_WORD: &str = "ERASE";
+
+/// The word a firmware update asks the user to type before it flashes.
+pub const FIRMWARE_UPDATE_TYPED_WORD: &str = "UPDATE";
+
+/// An action with a gate of its own: destructive, typed or undoable. A plain
+/// question (rate this bag, apply these settings) isn't one; the shells ask
+/// it without a gate.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content", rename_all = "camelCase")]
+pub enum ConfirmAction {
+    /// Settings › Erase all data (web: Reset app).
+    EraseAll,
+    /// A restore that replaces this device's library and history.
+    RestoreReplace,
+    /// A restore that merges into this device, when its plan asks.
+    RestoreMerge,
+    /// Reset the DE1's machine settings to factory defaults.
+    ResetMachineSettings,
+    /// Start with an empty history after the stored one couldn't open.
+    StartEmptyHistory,
+    DeleteBag,
+    DeleteRoaster,
+    DeleteShot,
+    DeleteProfile,
+    /// Hide a built-in profile: nothing is lost, and Undo brings it back.
+    HideBuiltinProfile,
+    DeleteRecipe,
+    DeleteBrewMethod,
+    RemoveGrinder,
+    /// Delete the shots older than a day.
+    FreeUpSpace,
+    /// Delete raw Bluetooth captures past the kept limit.
+    DeleteCaptures,
+    /// Keep fewer automatic Google Drive copies, deleting the older ones.
+    DeleteDriveCopies,
+    /// Leave an editor with unsaved changes.
+    DiscardChanges,
+    /// Disconnect the DE1 while it pours, so Crema's stops won't run.
+    DisconnectWhilePouring,
+    /// Forget a remembered DE1 or scale.
+    ForgetDevice,
+    /// Forget a paired remote, on the hub.
+    ForgetRelayRemote,
+    /// Forget the hub, on a remote.
+    ForgetRelayHub,
+    /// Make a new relay key, unpairing every device.
+    ResetRelayKey,
+    /// Start a descale, clean or steam-rinse cycle.
+    StartMaintenance,
+    /// Flash new DE1 firmware.
+    FirmwareUpdate,
+    /// Set the heater's mains voltage to this many volts: typed back.
+    SetMainsVoltage(u16),
+    /// Set the AC mains frequency to this many Hz: typed back.
+    SetMainsFrequency(u16),
+    /// Write a sensor calibration.
+    CalibrateSensor(CalTarget),
+    /// Put a sensor's calibration back to its factory value.
+    ResetSensorCalibration(CalTarget),
+    /// Set the machine-wide flow multiplier.
+    SetFlowDefault,
+    /// Put the machine-wide flow multiplier back to its default.
+    ResetFlowDefault,
+}
+
+/// What an action's confirm needs: the gate, whether it shows as
+/// destructive, and how a typed word matches.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmGate {
+    pub level: ConfirmLevel,
+    /// The confirm button shows as destructive.
+    pub danger: bool,
+    /// A [`ConfirmLevel::Typed`] word matches in any case. Always false for
+    /// the other levels.
+    pub ignore_case: bool,
+}
+
+impl ConfirmGate {
+    const fn ask(danger: bool) -> Self {
+        Self {
+            level: ConfirmLevel::Ask,
+            danger,
+            ignore_case: false,
+        }
     }
+
+    fn typed(word: impl Into<String>, danger: bool, ignore_case: bool) -> Self {
+        Self {
+            level: ConfirmLevel::Typed(word.into()),
+            danger,
+            ignore_case,
+        }
+    }
+}
+
+/// The gate `action` needs (#602), as both shells show it today.
+///
+/// A typed word that guards data (ERASE) is exact and destructive. A word
+/// typed as a deliberate input (UPDATE, a sensor's name, "flow") matches in
+/// any case. A mains value is typed back exactly, and it's destructive: a
+/// wrong one can damage the heater or skew every shot's volume.
+#[must_use]
+pub fn confirm_gate(action: &ConfirmAction) -> ConfirmGate {
+    use ConfirmAction as A;
+    match action {
+        A::EraseAll => ConfirmGate::typed(ERASE_ALL_TYPED_WORD, true, false),
+        A::RestoreReplace => ConfirmGate::typed(REPLACE_TYPED_WORD, true, false),
+        A::RestoreMerge | A::ForgetDevice | A::StartMaintenance => ConfirmGate::ask(false),
+        A::ResetMachineSettings
+        | A::StartEmptyHistory
+        | A::DeleteBag
+        | A::DeleteRoaster
+        | A::DeleteShot
+        | A::DeleteProfile
+        | A::DeleteRecipe
+        | A::DeleteBrewMethod
+        | A::RemoveGrinder
+        | A::FreeUpSpace
+        | A::DeleteCaptures
+        | A::DeleteDriveCopies
+        | A::DiscardChanges
+        | A::DisconnectWhilePouring
+        | A::ForgetRelayRemote
+        | A::ForgetRelayHub
+        | A::ResetRelayKey => ConfirmGate::ask(true),
+        A::HideBuiltinProfile => ConfirmGate {
+            level: ConfirmLevel::Undo,
+            danger: false,
+            ignore_case: false,
+        },
+        A::FirmwareUpdate => ConfirmGate::typed(FIRMWARE_UPDATE_TYPED_WORD, false, true),
+        A::SetMainsVoltage(v) | A::SetMainsFrequency(v) => {
+            ConfirmGate::typed(v.to_string(), true, false)
+        }
+        A::CalibrateSensor(t) => ConfirmGate::typed(calibration_confirm_word(*t), false, true),
+        A::ResetSensorCalibration(t) => {
+            ConfirmGate::typed(calibration_confirm_word(*t), true, true)
+        }
+        A::SetFlowDefault => {
+            ConfirmGate::typed(calibration_confirm_word(CalTarget::Flow), false, true)
+        }
+        A::ResetFlowDefault => {
+            ConfirmGate::typed(calibration_confirm_word(CalTarget::Flow), true, true)
+        }
+    }
+}
+
+/// [`confirm_gate`] over JSON: a [`ConfirmAction`] in, its [`ConfirmGate`]
+/// out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn confirm_gate_json(input_json: &str) -> Result<String, String> {
+    let action: ConfirmAction = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&confirm_gate(&action)).map_err(|e| e.to_string())
 }
 
 /// Which remembered device a Forget is for.
@@ -72,7 +234,7 @@ pub fn forget_device_text(kind: ForgetKind) -> ForgetDeviceText {
         body: "Crema disconnects it and stops reconnecting it. To use it again, connect it from the device list."
             .to_owned(),
         confirm_label: format!("Forget {what}"),
-        level: ConfirmLevel::Ask,
+        level: confirm_gate(&ConfirmAction::ForgetDevice).level,
     }
 }
 
@@ -144,7 +306,7 @@ mod tests {
     #[test]
     fn a_level_crosses_as_type_and_content() {
         assert_eq!(
-            serde_json::to_value(ConfirmLevel::replace()).unwrap(),
+            serde_json::to_value(confirm_gate(&ConfirmAction::RestoreReplace).level).unwrap(),
             serde_json::json!({ "type": "typed", "content": "ERASE" })
         );
         assert_eq!(

@@ -74,7 +74,7 @@
 		type RestoreMode
 	} from '#lib/backup/index.js';
 	import type { BackupProgress } from '#lib/backup/stream.js';
-	import { choiceDialog, confirmAt, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { choiceDialog, confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { planNow, prepareBackupFile, runRestore } from '#lib/restore/engine.js';
 	import { RestorePicks, restoreFlow as runRestoreFlow, type RestorePick } from '#lib/restore/flow.js';
 	import { getDriveAuthStore } from '#lib/drive/store.svelte.js';
@@ -464,8 +464,8 @@
 			run: (revive, expected) =>
 				runRestore(prepared, mode, { reviveDeleted: revive, expected }, { singletons: singletons.sink }),
 			choose: (o) => choiceDialog(o),
-			// The plan's gate, rendered by the confirm adapter (#608).
-			confirm: ({ level, ...o }) => confirmAt(level, o),
+			// The action's gate from the core's table, rendered by the confirm adapter (#608).
+			confirm: ({ action, ...o }) => confirmAction(action, o),
 			// To Drive when it's connected, as Android does; else to a file.
 			backUp: () => (drive.connected ? driveBackupLine(say) : runBackup()),
 			backUpTo: () => (drive.connected ? BackupDestination.Drive : BackupDestination.File),

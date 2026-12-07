@@ -20,7 +20,7 @@
 	import { bestEffortRemoteDelete } from '#lib/visualizer/index.js';
 	import { useVisualizerConnection } from '#lib/visualizer/useVisualizerConnection.svelte.js';
 	import SplitButton from '#lib/components/shared/SplitButton.svelte';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import PhoneOverflowSheet from '#lib/shell/PhoneOverflowSheet.svelte';
 
 	let {
@@ -66,7 +66,7 @@
 		const msg = remote
 			? `Delete "${roasterName}" (and its Visualizer copy)? Linked bags are kept and detached.`
 			: `Delete "${roasterName}" from this device? Linked bags are kept and detached.`;
-		if (!(await confirmDialog({ message: msg, confirmLabel: 'Delete', danger: true }))) return;
+		if (!(await confirmAction({ type: 'deleteRoaster' }, { message: msg, confirmLabel: 'Delete' }))) return;
 		// Detach deletes only the roaster remotely; bags are kept. The store
 		// deletes by the core's plan (`plan_roaster_delete`): a roaster on
 		// Visualizer stays as a tombstone, and "from this device only" leaves
@@ -81,7 +81,7 @@
 		const msg = remote
 			? `Delete "${roasterName}" and its ${beansLabel}, here and on Visualizer? This cannot be undone.`
 			: `Delete "${roasterName}" and its ${beansLabel} from this device? This cannot be undone.`;
-		if (!(await confirmDialog({ message: msg, confirmLabel: 'Delete', danger: true }))) return;
+		if (!(await confirmAction({ type: 'deleteRoaster' }, { message: msg, confirmLabel: 'Delete' }))) return;
 		// The store deletes by the core's plan (`plan_roaster_delete`), taken
 		// before the rows go: the roaster's + every synced linked bag's remote
 		// id, and the active-bag pointer afterwards. Then the remote DELETEs.

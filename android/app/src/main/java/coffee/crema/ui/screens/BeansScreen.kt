@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.core.ConfirmAction
 import coffee.crema.beans.archiveFormat
 import coffee.crema.core.ArchiveFormat
 import coffee.crema.ui.grinderRailDot
@@ -784,6 +785,7 @@ private fun BeanCard(
             title = "Delete bean?",
             body = "“${bean.name}” will be removed. This can’t be undone.",
             what = "bag",
+            action = ConfirmAction.DeleteBag,
             remoteAvailable = remoteDeleteAvailable,
             onConfirm = { remote -> onDelete(remote); confirmDelete = false },
             onDismiss = { confirmDelete = false },

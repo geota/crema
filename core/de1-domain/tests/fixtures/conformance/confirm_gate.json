@@ -1,0 +1,438 @@
+{
+  "fn": "confirm_gate",
+  "cases": [
+    {
+      "name": "erase all asks for ERASE, exactly",
+      "input": {
+        "type": "eraseAll"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "ERASE"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "a Replace restore asks for ERASE, exactly",
+      "input": {
+        "type": "restoreReplace"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "ERASE"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "a merge restore that asks is a plain yes",
+      "input": {
+        "type": "restoreMerge"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": false,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "forget a device is a plain yes",
+      "input": {
+        "type": "forgetDevice"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": false,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "a maintenance cycle is a plain yes",
+      "input": {
+        "type": "startMaintenance"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": false,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "reset machine settings is a destructive yes",
+      "input": {
+        "type": "resetMachineSettings"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "start an empty history is a destructive yes",
+      "input": {
+        "type": "startEmptyHistory"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "delete a bag is a destructive yes",
+      "input": {
+        "type": "deleteBag"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "delete a roaster is a destructive yes",
+      "input": {
+        "type": "deleteRoaster"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "delete a shot is a destructive yes",
+      "input": {
+        "type": "deleteShot"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "delete a profile is a destructive yes",
+      "input": {
+        "type": "deleteProfile"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "delete a recipe is a destructive yes",
+      "input": {
+        "type": "deleteRecipe"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "delete a brew method is a destructive yes",
+      "input": {
+        "type": "deleteBrewMethod"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "remove a grinder is a destructive yes",
+      "input": {
+        "type": "removeGrinder"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "free up space is a destructive yes",
+      "input": {
+        "type": "freeUpSpace"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "delete raw captures is a destructive yes",
+      "input": {
+        "type": "deleteCaptures"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "keeping fewer Drive copies is a destructive yes",
+      "input": {
+        "type": "deleteDriveCopies"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "discard unsaved changes is a destructive yes",
+      "input": {
+        "type": "discardChanges"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "disconnect while pouring is a destructive yes",
+      "input": {
+        "type": "disconnectWhilePouring"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "forget a relay remote is a destructive yes",
+      "input": {
+        "type": "forgetRelayRemote"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "forget the relay hub is a destructive yes",
+      "input": {
+        "type": "forgetRelayHub"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "reset the relay key is a destructive yes",
+      "input": {
+        "type": "resetRelayKey"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "hiding a built-in profile runs and offers Undo",
+      "input": {
+        "type": "hideBuiltinProfile"
+      },
+      "expected": {
+        "level": {
+          "type": "undo"
+        },
+        "danger": false,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "a firmware update asks for UPDATE, any case",
+      "input": {
+        "type": "firmwareUpdate"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "UPDATE"
+        },
+        "danger": false,
+        "ignoreCase": true
+      }
+    },
+    {
+      "name": "mains voltage is typed back exactly",
+      "input": {
+        "type": "setMainsVoltage",
+        "content": 230
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "230"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "mains frequency is typed back exactly",
+      "input": {
+        "type": "setMainsFrequency",
+        "content": 60
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "60"
+        },
+        "danger": true,
+        "ignoreCase": false
+      }
+    },
+    {
+      "name": "calibrating temperature asks for its name, any case",
+      "input": {
+        "type": "calibrateSensor",
+        "content": "Temperature"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "temperature"
+        },
+        "danger": false,
+        "ignoreCase": true
+      }
+    },
+    {
+      "name": "calibrating pressure asks for its name, any case",
+      "input": {
+        "type": "calibrateSensor",
+        "content": "Pressure"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "pressure"
+        },
+        "danger": false,
+        "ignoreCase": true
+      }
+    },
+    {
+      "name": "calibrating flow asks for its name, any case",
+      "input": {
+        "type": "calibrateSensor",
+        "content": "Flow"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "flow"
+        },
+        "danger": false,
+        "ignoreCase": true
+      }
+    },
+    {
+      "name": "a factory reset of a sensor asks for its name, destructive",
+      "input": {
+        "type": "resetSensorCalibration",
+        "content": "Pressure"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "pressure"
+        },
+        "danger": true,
+        "ignoreCase": true
+      }
+    },
+    {
+      "name": "the machine flow default asks for flow, any case",
+      "input": {
+        "type": "setFlowDefault"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "flow"
+        },
+        "danger": false,
+        "ignoreCase": true
+      }
+    },
+    {
+      "name": "resetting the machine flow default asks for flow, destructive",
+      "input": {
+        "type": "resetFlowDefault"
+      },
+      "expected": {
+        "level": {
+          "type": "typed",
+          "content": "flow"
+        },
+        "danger": true,
+        "ignoreCase": true
+      }
+    }
+  ]
+}
