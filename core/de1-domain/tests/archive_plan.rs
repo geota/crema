@@ -1214,6 +1214,7 @@ fn archive_layout_names_the_members() {
             "libraryJsonlMember": de1_domain::LIBRARY_JSONL_MEMBER,
             "backupJsonlMember": de1_domain::archive_plan::BACKUP_JSONL_MEMBER,
             "imagesDir": de1_domain::ARCHIVE_IMAGES_DIR,
+            "photoHeadBytes": de1_domain::archive_plan::PHOTO_HEAD_BYTES,
         })
     );
     assert_eq!(v["backupJsonlMember"], "backup.jsonl");

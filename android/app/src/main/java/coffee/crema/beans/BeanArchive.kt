@@ -139,7 +139,7 @@ fun writeBeanconquerorArchive(
         put(
             "photoHeads",
             buildJsonObject {
-                photos.forEach { (id, bytes) -> putJsonArray(id) { bytes.take(PHOTO_HEAD_BYTES).forEach { add(JsonPrimitive(it.toInt() and 0xff)) } } }
+                photos.forEach { (id, bytes) -> putJsonArray(id) { bytes.take(photoHeadBytes).forEach { add(JsonPrimitive(it.toInt() and 0xff)) } } }
             },
         )
         put("nowMs", nowMs)
@@ -153,8 +153,10 @@ fun writeBeanconquerorArchive(
 
 // ── Import ──────────────────────────────────────────────────────────────
 
-/** How many of a photo's first bytes the core reads for its type (`photoHeads`). */
-private const val PHOTO_HEAD_BYTES = 16
+/** How many of a photo's first bytes the core reads for its type (`photoHeads`, #704). */
+private val photoHeadBytes: Int by lazy {
+    archiveJson.decodeFromString(coffee.crema.core.ArchiveLayout.serializer(), coffee.crema.core.archiveLayoutJson()).photoHeadBytes.toInt()
+}
 
 /** An import refused whole: nothing of it is applied. [message] is the core's, for the user. */
 class ArchiveRefused(message: String) : Exception(message)

@@ -161,7 +161,10 @@ data class ArchiveLayout (
 	val backupJsonlMember: String,
 	/// The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
 	/// `/`: a photo is `<imagesDir><bean id>`.
-	val imagesDir: String
+	val imagesDir: String,
+	/// How many of a photo's first bytes a Beanconqueror export's
+	/// `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+	val photoHeadBytes: UInt
 )
 
 /// A photo from the archive (an entry, or a dropped file's name) and the

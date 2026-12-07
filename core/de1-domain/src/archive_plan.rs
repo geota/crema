@@ -120,7 +120,14 @@ pub struct ArchiveLayout {
     /// The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
     /// `/`: a photo is `<imagesDir><bean id>`.
     pub images_dir: String,
+    /// How many of a photo's first bytes a Beanconqueror export's
+    /// `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+    pub photo_head_bytes: u32,
 }
+
+/// How many of a photo's first bytes [`photo_extension`] reads: the shells
+/// send that many in [`BcArchiveInput::photo_heads`].
+pub const PHOTO_HEAD_BYTES: u32 = 16;
 
 /// The `.crema.zip` member names.
 #[must_use]
@@ -129,6 +136,7 @@ pub fn archive_layout() -> ArchiveLayout {
         library_jsonl_member: LIBRARY_JSONL_MEMBER.to_owned(),
         backup_jsonl_member: BACKUP_JSONL_MEMBER.to_owned(),
         images_dir: ARCHIVE_IMAGES_DIR.to_owned(),
+        photo_head_bytes: PHOTO_HEAD_BYTES,
     }
 }
 
@@ -248,7 +256,7 @@ pub struct BcArchiveInput {
     pub shots: Vec<Value>,
     /// Bags whose photo bytes the shell holds.
     pub photo_bean_ids: Vec<String>,
-    /// Each photo's first bytes (12 are enough), by bag: what a minted name's
+    /// Each photo's first [`PHOTO_HEAD_BYTES`], by bag: what a minted name's
     /// extension says (#704). A bag missing here mints `.jpg`.
     #[serde(default)]
     pub photo_heads: HashMap<String, Vec<u8>>,

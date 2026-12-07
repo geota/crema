@@ -140,6 +140,11 @@ export interface ArchiveLayout {
 	 * `/`: a photo is `<imagesDir><bean id>`.
 	 */
 	imagesDir: string;
+	/**
+	 * How many of a photo's first bytes a Beanconqueror export's
+	 * `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+	 */
+	photoHeadBytes: number;
 }
 
 /**

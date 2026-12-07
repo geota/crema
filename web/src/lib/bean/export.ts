@@ -34,6 +34,7 @@ import type { StoredShot } from '#lib/history/index.js';
 import { getBeanImageStore } from './image-storage';
 import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
 import { addZipEntry, writeZip, type ZipEntries } from '#lib/utils/zip.js';
+import { archiveLayout } from '#lib/backup/layout.js';
 
 /** The two export formats, label and file name, as the core names them. */
 export function archiveFormats(): ArchiveFormatInfo[] {
@@ -71,9 +72,6 @@ async function heldPhotos(beans: readonly Bean[], read: PhotoReader): Promise<Ma
 	}
 	return out;
 }
-
-/** How many of a photo's first bytes the core reads for its type (`photoHeads`). */
-const PHOTO_HEAD_BYTES = 16;
 
 /** The archive: the main entry first, then each photo entry with its bytes, stored (#704). */
 function archiveOf(
@@ -138,7 +136,7 @@ export async function buildBeanconquerorArchive(
 				shots,
 				photoBeanIds: [...photos.keys()],
 				// Each photo's first bytes: the core names a minted photo by what it is (#704).
-				photoHeads: Object.fromEntries([...photos].map(([id, bytes]) => [id, Array.from(bytes.subarray(0, PHOTO_HEAD_BYTES))])),
+				photoHeads: Object.fromEntries([...photos].map(([id, bytes]) => [id, Array.from(bytes.subarray(0, archiveLayout().photoHeadBytes))])),
 				nowMs
 			})
 		)
