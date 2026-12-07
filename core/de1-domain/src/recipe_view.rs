@@ -84,6 +84,8 @@ pub enum StepStatus {
     Current,
     Done,
     Skipped,
+    /// The run ended before the step ran.
+    NotRun,
 }
 
 /// The run actions a step allows now.
@@ -740,9 +742,30 @@ pub struct RunHolds {
     pub reload_waits: bool,
 }
 
-/// A run as both shells and the relay draw it (§3.2). The runner fills it
-/// (PR 4, which adds the Done card and the detach offer); before a run it is
-/// the armed view of the recipe, from [`recipe_armed_view`].
+/// The Done card (§3.12): what the cup was, shown on the next cup's armed
+/// view until it fades. Every line is the core's.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoneCard {
+    /// The run it closed.
+    pub run_id: String,
+    /// One line per step ("Bloom · 45 g · 0:45", "Shot skipped").
+    pub lines: Vec<String>,
+    /// "Back to … for next cup", from the cup the run ended; `None` when no
+    /// one-off ended (filled where the cup lives).
+    pub reset_line: Option<String>,
+    /// An unsaved grind ("Grind 13.5 not saved to the bag"), filled where the
+    /// grind lives.
+    pub grind_line: Option<String>,
+    /// Wall-clock ms the card fades at.
+    #[typeshare(serialized_as = "I64")]
+    pub fades_at_ms: u64,
+}
+
+/// A run as both shells and the relay draw it (§3.2). The runner
+/// (`recipe_run`) fills it; before a run it is the armed view of the recipe,
+/// from [`recipe_armed_view`]. The detach offer comes with the machine steps.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -759,8 +782,11 @@ pub struct RecipeRunView {
     pub clock: RunClock,
     pub step_clock: Option<StepClock>,
     pub holds: RunHolds,
+    /// When the core wants its next tick, on its monotonic clock.
     #[typeshare(serialized_as = "Option<I64>")]
     pub next_wake_ms: Option<u64>,
+    /// The last cup's card, on the next cup's armed view.
+    pub done: Option<DoneCard>,
 }
 
 /// The armed view of `doc` for this cup, before anything runs: every step
@@ -787,6 +813,7 @@ pub fn recipe_armed_view(
         step_clock: None,
         holds: RunHolds::default(),
         next_wake_ms: None,
+        done: None,
     }
 }
 

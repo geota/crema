@@ -137,6 +137,7 @@ pub mod recipe;
 pub mod recipe_call;
 pub mod recipe_edit;
 pub mod recipe_rules;
+pub mod recipe_run;
 pub mod recipe_store;
 pub mod recipe_templates;
 pub mod recipe_validate;
@@ -460,7 +461,9 @@ pub use hot_water::{
     initial_hot_water_dose, initial_hot_water_dose_json, resolve_hot_water, resolve_hot_water_json,
     sanitize_hot_water_dose,
 };
-pub use ids::{new_container_id, new_custom_method_id, new_profile_id, new_recipe_id, new_shot_id};
+pub use ids::{
+    new_container_id, new_custom_method_id, new_profile_id, new_recipe_id, new_run_id, new_shot_id,
+};
 pub use library_edit::{
     RemainingEdit, edited_remaining, edited_remaining_json, merge_bean_edit, merge_bean_edit_json,
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
@@ -539,6 +542,10 @@ pub use recipe_rules::{
     STEAM_STEP_MIN_S, StepEnd, WeightRule, resolve_steps, resolve_steps_json, step_end,
     step_end_json,
 };
+pub use recipe_run::{
+    ARMED_SCREEN_HOLD_MS, DONE_FADE_MS, RUN_TIMEOUT_MS, RecipeRun, RunAction, RunActionKind,
+    RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S,
+};
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,
     StoreLoadOutput, legacy_brew_recipe, migrate_recipe, migrate_step, recipe_store_load,
@@ -553,11 +560,11 @@ pub use recipe_validate::{
     SuggestedName, suggested_name, validate_recipe, validate_recipe_json,
 };
 pub use recipe_view::{
-    AddStepView, ChainLink, ClockCounts, DetailsView, HandBrewView, RecipeEditorView, RecipePage,
-    RecipeRunView, RunClock, RunHolds, RunPhase, STEAM_STEPS_OFFERED, StepActions, StepClock,
-    StepDetail, StepStatus, StepView, UsuallyView, ViewUnits, WaterMode, recipe_armed_view,
-    recipe_armed_view_json, recipe_chain, recipe_doc_summary, recipe_doc_summary_json,
-    recipe_editor_view, recipe_needs, recipe_page, step_views,
+    AddStepView, ChainLink, ClockCounts, DetailsView, DoneCard, HandBrewView, RecipeEditorView,
+    RecipePage, RecipeRunView, RunClock, RunHolds, RunPhase, STEAM_STEPS_OFFERED, StepActions,
+    StepClock, StepDetail, StepStatus, StepView, UsuallyView, ViewUnits, WaterMode,
+    recipe_armed_view, recipe_armed_view_json, recipe_chain, recipe_doc_summary,
+    recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, step_views,
 };
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
 pub use run_record::{
