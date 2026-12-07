@@ -4,8 +4,8 @@
 # This workflow runs on every PR to `main` or `integration/machine-control` and
 # on direct pushes to `main`, plus two schedules: a weekly one that runs ONLY
 # the advisory `audit` job and a nightly one that runs ONLY the relay `fuzz` job,
-# the long `model` runs and the history benchmarks (every other job is guarded with
-# `if: github.event_name != 'schedule'`). It does NOT
+# the long `model` runs and the history benchmarks and browser gate
+# (every other job is guarded against scheduled runs). It does NOT
 # deploy, and neither does a push to `main`: the web deploys to Cloudflare
 # Pages only from release.yml on a `v*.*.*` tag. See DEPLOY.md.
 #
@@ -37,7 +37,7 @@ on:
   # Weekly advisory audit (Mondays 07:00 UTC) so a new advisory surfaces even
   # in a week with no merges. Only the `audit` job runs on this trigger.
   # Nightly (03:30 UTC): only the de1-relay `fuzz` job, the 10k `model` runs and
-  # the `history-bench` job.
+  # the `history-bench` and history browser jobs.
   schedule:
     - cron: '0 7 * * 1'
     - cron: '30 3 * * *'
@@ -967,10 +967,11 @@ jobs:
     name: history wasm (build)
     runs-on: ubuntu-26.04
     needs: changes
-    # For the browser tests and the size cap: when either filter matched.
+    # For the browser tests and the size cap: when either filter matched,
+    # including the full nightly durability run.
     if: >-
       !cancelled()
-      && github.event_name != 'schedule'
+      && (github.event_name != 'schedule' || github.event.schedule == '30 3 * * *')
       && (needs.changes.result != 'success'
           || needs.changes.outputs.history-browser == 'true'
           || needs.changes.outputs.history-wasm == 'true')
@@ -1027,7 +1028,7 @@ jobs:
   # The SQLite history's web gate (#310 PLAN W0): the history-wasm-build job's build
   # in a dedicated Worker on real OPFS (sahpool), in Playwright's Chromium
   # (desktop Chrome) and WebKit (Safari): durability under 200 tab kills per
-  # journal mode, ownership and handover, a frozen owner, failed starts and
+  # journal mode (50 for Chromium on PRs, #881), ownership and handover, a frozen owner, failed starts and
   # their health states, connections and the SQLite floor (3.54), capacity,
   # the wasm's size, and B1's browser bench at 5,000, 20,000 and 100,000 rows,
   # whose tables go to the run's summary. web/tests/browser/README.md.
@@ -1042,7 +1043,7 @@ jobs:
     needs: [history-wasm-build, changes]
     if: >-
       !cancelled()
-      && github.event_name != 'schedule'
+      && (github.event_name != 'schedule' || github.event.schedule == '30 3 * * *')
       && needs.history-wasm-build.result == 'success'
       && (needs.changes.result != 'success' || needs.changes.outputs.history-browser == 'true')
     # 60 (#766): room for a cold Playwright install on a slow mirror.
@@ -1092,6 +1093,7 @@ jobs:
         env:
           PROJECTS: ${{ matrix.projects }}
           W0_BENCH_AFTER: ${{ matrix.bench_after }}
+          W0_KILLS: ${{ github.event_name == 'pull_request' && matrix.shard == 'chromium' && '50' || '200' }}
         run: |
           read -ra projects <<< "$PROJECTS"
           pnpm test:browser "${projects[@]}"
