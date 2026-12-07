@@ -316,6 +316,64 @@ describe('Grind per grinder', () => {
 		expect(library.allGrinders).toEqual(before);
 	});
 
+	describe('two families on one grinder (#936)', () => {
+		const pourover = (r: BagGrind): BagGrind => ({ ...r, family: 'pourover' });
+		const HAND = 'Motto 80 · V60 / pourover';
+
+		it('a hand-brew row names its method, and an edit changes only its own row', async () => {
+			const { motto } = setup(({ motto }) => [row(motto, '470'), pourover(row(motto, '700'))]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			const names = [...root.querySelectorAll('.bgg-name')].map((n) => n.textContent?.trim());
+			expect(names).toEqual(['Motto 80', HAND]);
+			byLabel(root, `Increase ${HAND} grind`).click();
+			flushSync();
+			await save(root);
+			expect(stored()).toEqual([row(motto, '470'), pourover(row(motto, '701'))]);
+		});
+
+		it('the star and the trash act on one row, not both', async () => {
+			const { motto } = setup(({ motto }) => [row(motto, '470'), pourover(row(motto, '700'))]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			byLabel(root, "Motto 80: this bag's grinder").click();
+			flushSync();
+			expect(byLabel(root, `${HAND}: this bag's grinder`).getAttribute('aria-pressed')).toBe('false');
+			byLabel(root, `Remove ${HAND} from this bag`).click();
+			flushSync();
+			await save(root);
+			expect(stored()).toEqual([row(motto, '470', true)]);
+		});
+
+		it('the Add box offers a grinder with only a hand-brew row, and adds its espresso row', () => {
+			setup(({ motto }) => [pourover(row(motto, '700'))]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			const box = root.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+			box.focus();
+			box.value = 'motto';
+			box.dispatchEvent(new Event('input', { bubbles: true }));
+			flushSync();
+			box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+			flushSync();
+			expect([...root.querySelectorAll('.bgg-name')].map((n) => n.textContent?.trim())).toEqual([HAND, 'Motto 80']);
+		});
+
+		it('stored rows that repeat a slot still render (an import from before the dedupe)', () => {
+			setup(({ motto }) => [row(motto, '470'), { ...row(motto, '480'), family: ' Espresso ' }]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			expect(root.querySelectorAll('.bgg-row')).toHaveLength(2);
+		});
+
+		it("Save's refusal flags only the blank row", async () => {
+			const { motto } = setup(({ motto }) => [row(motto, '470'), pourover(row(motto, ''))]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			byLabel(root, 'Increase Motto 80 grind').click();
+			flushSync();
+			await save(root);
+			expect(root.querySelectorAll('.bgg-row.is-invalid')).toHaveLength(1);
+			expect(root.querySelectorAll('.bgg-row')[1].classList.contains('is-invalid')).toBe(true);
+			expect(stored()[0].grind, 'nothing saved').toBe('470');
+		});
+	});
+
 	it('a new bag shows only the Add box', () => {
 		const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, {
 			bean: blankBean('bean:new'),
@@ -349,5 +407,24 @@ describe('bag detail', () => {
 		expect(text).toContain('480 μm');
 		expect(text).toContain("this bag's grinder");
 		expect(text).not.toContain('Setting');
+	});
+
+	it('lists a hand-brew row apart, with its method (#936)', () => {
+		const { bean } = setup(({ motto }) => [row(motto, '480'), { ...row(motto, '700'), family: 'pourover' }]);
+		const root = mountComp(BeanDrawer as Component<Record<string, unknown>>, {
+			bean,
+			roaster: null,
+			isActive: false,
+			onClose: () => {},
+			onSetActive: () => {},
+			onEdit: () => {},
+			onToggleArchived: () => {},
+			onToggleFavourite: () => {},
+			onOpenShot: () => {},
+			onSeeAllShots: () => {}
+		});
+		const labels = [...root.querySelectorAll('.bn-row-label')].map((l) => l.textContent?.trim());
+		expect(labels).toContain('Motto 80');
+		expect(labels).toContain('Motto 80 · V60 / pourover');
 	});
 });

@@ -1312,7 +1312,7 @@ pub fn save_bag_grind_json(
     de1_domain::save_bag_grind_json(bean_json, grinder_json, grind, f64_to_ms(now_ms))
 }
 
-/// The grind rows the bag editor's Save refuses (#488). See
+/// The grind rows the bag editor's Save refuses, by slot key (#488, #936). See
 /// `de1_domain::bag_grinds_to_fix`.
 ///
 /// # Errors
@@ -1320,6 +1320,16 @@ pub fn save_bag_grind_json(
 #[wasm_bindgen(js_name = bagGrindsToFixJson)]
 pub fn bag_grinds_to_fix_json(bean_json: &str) -> Result<String, String> {
     de1_domain::bag_grinds_to_fix_json(bean_json)
+}
+
+/// The bag editor's row keys, one per (grinder, family) (#936). See
+/// `de1_domain::bag_grind_slots`.
+///
+/// # Errors
+/// Throws on malformed rows.
+#[wasm_bindgen(js_name = bagGrindSlotsJson)]
+pub fn bag_grind_slots_json(rows_json: &str) -> Result<String, String> {
+    de1_domain::bag_grind_slots_json(rows_json)
 }
 
 /// Selecting a bag as one change and its Undo (#488, review F6). See
