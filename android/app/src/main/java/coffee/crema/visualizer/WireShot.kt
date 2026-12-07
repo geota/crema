@@ -199,6 +199,10 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
             shot.brewMethod?.let { put("brewMethod", it) }
             shot.brewMethodLabel?.let { put("brewMethodLabel", it) }
             shot.recipeName?.let { put("recipeName", it) }
+            // The run link and the run-only mark (recipes-unified §4.1),
+            // kept as the core wrote them; omitted when absent, as it does.
+            shot.run?.let { put("run", it) }
+            if (shot.runOnly) put("runOnly", true)
             shot.brewSeries?.let {
                 put("brewSeries", backupJson.encodeToJsonElement(coffee.crema.core.BrewSeries.serializer(), it))
             }
@@ -353,6 +357,8 @@ fun storedShotFromBackupJson(o: JsonObject, json: kotlinx.serialization.json.Jso
         brewMethod = str("brewMethod"),
         brewMethodLabel = str("brewMethodLabel")?.takeIf { it.isNotBlank() },
         recipeName = str("recipeName"),
+        run = o["run"]?.takeIf { it !is JsonNull },
+        runOnly = boolOf("runOnly") == true,
         nextPlan = metaStr("nextPlan"),
         barista = metaStr("barista")?.takeIf { it.isNotBlank() },
         grinderModel = str("grinderModel")?.takeIf { it.isNotBlank() },

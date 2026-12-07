@@ -29,7 +29,7 @@
 //! | `method`, `doseG`, `waterG`, `tempC` | `brew: { method, doseG, water: {grams, waterG}, tempC }` |
 //! | `favourite: true` | `pinRank`, in today's list order (most recently updated first, then id) |
 //! | `notes`, `credit`, `sourceUrl`, timestamps, `deletedAt` | the same fields |
-//! | `steps[i]` | a hand step with id [`migrated_step_id`]`(id, i)`; `targetWaterG` → `target: {total, g, cupScale}` with contents water; `label`, `durationS`, `advance` unchanged; kind `other` → `instruction` |
+//! | `steps[i]` | a hand step with id [`migrated_step_id`]`(id, i)`; `targetWaterG` → `target: {total, g, cupScale}` with contents water; `label`, `durationS`, `advance` unchanged (a fractional `durationS` rounds to whole seconds, kept as stored under the step's `legacyFields`); kind `other` → `instruction` |
 //! | no steps | one explicit Pour to `waterG` (what the session ran implicitly) |
 //! | the method's default pointer | `lastUsedAt` = `now` − its rank in the method order; a pointer at a built-in goes to `builtinLastUsedAt` |
 
@@ -248,11 +248,27 @@ fn migrate_step_typed(v: &Value, id: String) -> Result<RecipeStep, DecodeError> 
         Some(other) => return Err(DecodeError(format!("kind {other:?}"))),
     };
     let target_g = get_f32(map, "targetWaterG")?;
-    let duration_s = match get_i64(map, "durationS")? {
-        None => None,
-        Some(n) => {
-            Some(u32::try_from(n).map_err(|_| DecodeError("durationS: out of range".into()))?)
-        }
+    // A fractional duration (the web editor's number field takes 30.5,
+    // #930) rounds to whole seconds, so the step keeps its timer; the value
+    // as stored is kept under the step's `legacyFields`.
+    let (duration_s, fractional) = match map.get("durationS").filter(|v| !v.is_null()) {
+        None => (None, None),
+        Some(v) => match integer(v) {
+            Some(n) => (
+                Some(u32::try_from(n).map_err(|_| DecodeError("durationS: out of range".into()))?),
+                None,
+            ),
+            None => {
+                let f = v
+                    .as_f64()
+                    .filter(|f| f.is_finite() && *f >= 0.0 && f.round() <= f64::from(u32::MAX))
+                    .ok_or_else(|| DecodeError("durationS: not a duration".into()))?;
+                // Whole, non-negative and in range, checked just above.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let s = f.round() as u32;
+                (Some(s), Some(v.clone()))
+            }
+        },
     };
     let advance = match get_str(map, "advance")?.as_deref() {
         None | Some("auto") => StepAdvance::Auto,
@@ -272,7 +288,17 @@ fn migrate_step_typed(v: &Value, id: String) -> Result<RecipeStep, DecodeError> 
             advance,
             vessel_id: None,
         }),
-        extra: leftover(map, OLD_STEP_KEYS, NEW_STEP_KEYS),
+        extra: {
+            let mut extra = leftover(map, OLD_STEP_KEYS, NEW_STEP_KEYS);
+            if let Some(v) = fractional
+                && let Value::Object(kept) = extra
+                    .entry(LEGACY_FIELDS_KEY)
+                    .or_insert_with(|| Value::Object(Map::new()))
+            {
+                kept.insert("durationS".into(), v);
+            }
+            extra
+        },
     })
 }
 
@@ -419,14 +445,19 @@ fn as_list(v: Option<Value>, what: &str) -> Result<Option<Vec<Value>>, String> {
     }
 }
 
-/// Migrate old-shape rows: each one a recipe, or kept opaque.
+/// Migrate old-shape rows: each one a recipe, or kept opaque. Their pin
+/// ranks start at `first_rank`, after any the library already holds.
 fn migrate_rows(
     rows: Vec<Value>,
     times: &BTreeMap<String, i64>,
+    first_rank: u32,
     notes: &mut StoreLoadNotes,
 ) -> Vec<(usize, RecipeEntry)> {
     let refs: Vec<&Value> = rows.iter().collect();
-    let ranks = pin_ranks(&refs);
+    let ranks: BTreeMap<String, u32> = pin_ranks(&refs)
+        .into_iter()
+        .map(|(id, rank)| (id, rank.saturating_add(first_rank)))
+        .collect();
     rows.into_iter()
         .enumerate()
         .map(|(i, v)| {
@@ -459,12 +490,20 @@ fn load_rows(
         .enumerate()
         .partition(|(_, v)| v.get("v").is_some());
     let (old_idx, old_rows): (Vec<usize>, Vec<Value>) = old.into_iter().unzip();
+    // Old rows restored into the new store (#930) pin after the library's
+    // own pins, so no two recipes share a rank.
+    let first_rank = new
+        .iter()
+        .filter_map(|(_, v)| v.get("pinRank").and_then(integer))
+        .filter_map(|r| u32::try_from(r).ok())
+        .max()
+        .map_or(0, |r| r.saturating_add(1));
     let mut all: Vec<(usize, RecipeEntry)> = new
         .into_iter()
         .map(|(i, v)| (i, RecipeEntry::from_value(v)))
         .collect();
     all.extend(
-        migrate_rows(old_rows, times, notes)
+        migrate_rows(old_rows, times, first_rank, notes)
             .into_iter()
             .map(|(j, e)| (old_idx[j], e)),
     );
@@ -728,6 +767,33 @@ mod tests {
     }
 
     #[test]
+    fn a_fractional_duration_rounds_and_keeps_what_was_stored() {
+        let mut v60 = old_v60();
+        v60["steps"][0]["durationS"] = json!(30.5);
+        v60["steps"][1]["durationS"] = json!(44.999_999);
+        v60["steps"][1]["legacyFields"] = json!({"x": 1});
+        let out = load(json!({"oldRecipes": [v60]}));
+        let steps = &out["library"][0]["steps"];
+        assert_eq!(steps[0]["kind"], "bloom");
+        assert_eq!(steps[0]["durationS"], 31);
+        assert_eq!(steps[0]["legacyFields"], json!({"durationS": 30.5}));
+        assert_eq!(steps[1]["durationS"], 45);
+        assert_eq!(
+            steps[1]["legacyFields"],
+            json!({"legacyFields": {"x": 1}, "durationS": 44.999_999})
+        );
+        for bad in [json!(-1.5), json!(1e12), json!("30")] {
+            let mut v = old_v60();
+            v["steps"][0]["durationS"] = bad.clone();
+            let out = load(json!({"oldRecipes": [v]}));
+            assert_eq!(
+                out["library"][0]["steps"][0]["kind"], LEGACY_STEP_KIND,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn nothing_unreadable_is_dropped() {
         let broken = json!({"id": "recipe:b", "name": "No dose", "method": "v60", "waterG": 200.0,
             "createdAt": 1, "updatedAt": 1});
@@ -855,6 +921,51 @@ mod tests {
         assert_eq!(out["library"][0]["id"], "recipe:restored");
         assert_eq!(out["library"][0]["v"], 1);
         assert_eq!(out["library"][1], first["library"][0]);
+    }
+
+    #[test]
+    fn old_rows_restored_into_the_new_store_pin_after_its_pins() {
+        let mut fav = old_v60();
+        fav["favourite"] = json!(true);
+        let mut library = Vec::new();
+        for (id, rank) in [
+            ("recipe:a", json!(0)),
+            ("recipe:b", json!(4)),
+            ("recipe:c", json!(null)),
+        ] {
+            let mut doc = load(json!({"oldRecipes": [fav.clone()]}))["library"][0].clone();
+            doc["id"] = json!(id);
+            doc["pinRank"] = rank;
+            library.push(doc);
+        }
+        let mut restored = Vec::new();
+        for (id, at) in [("recipe:r1", 5), ("recipe:r2", 9)] {
+            let mut row = fav.clone();
+            row["id"] = json!(id);
+            row["updatedAt"] = json!(at);
+            restored.push(row);
+        }
+        let rows: Vec<Value> = restored.into_iter().chain(library).collect();
+        let out = load(json!({"newRecipes": rows}));
+        let rank = |id: &str| {
+            out["library"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["id"] == id)
+                .unwrap()["pinRank"]
+                .clone()
+        };
+        // The newest restored row first, after the library's highest rank.
+        assert_eq!(rank("recipe:r2"), 5);
+        assert_eq!(rank("recipe:r1"), 6);
+        assert_eq!(rank("recipe:a"), 0);
+        assert_eq!(rank("recipe:b"), 4);
+        // With no pins in the library they start at 0, as before.
+        let mut alone = fav;
+        alone["id"] = json!("recipe:r3");
+        let out = load(json!({"newRecipes": [alone]}));
+        assert_eq!(out["library"][0]["pinRank"], 0);
     }
 
     #[test]

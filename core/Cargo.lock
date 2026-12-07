@@ -448,6 +448,7 @@ version = "0.1.0"
 dependencies = [
  "de1-domain",
  "de1-history",
+ "js-sys",
  "rusqlite",
  "serde",
  "serde_json",

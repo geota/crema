@@ -238,6 +238,11 @@ data class StoredShot(
     override val brewMethodLabel: String? = null,
     /** The guided-session recipe name, snapshot at completion. */
     override val recipeName: String? = null,
+    /** The recipe run this row was part of (core `StoredShot.run`, a
+     *  `RunRef` as JSON), omitted when null; see [ShotMeta.run]. */
+    override val run: kotlinx.serialization.json.JsonElement? = null,
+    /** A run's one light row (core `StoredShot.run_only`), omitted when false. */
+    override val runOnly: Boolean = false,
     /**
      * Water in, g — the pour total for filter / immersion brews.
      * Distinct from [yieldG] (beverage in the cup): a 15 g / 250 g V60

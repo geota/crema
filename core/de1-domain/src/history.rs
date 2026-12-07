@@ -608,8 +608,14 @@ pub struct StoredShot {
     /// The recipe run this row was part of (recipes-unified §4.1): stamped by
     /// the core when the row is written, and never rewritten. `None` outside
     /// a run and on every row from before runs. Omitted when `None`, so
-    /// existing bytes don't change.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// existing bytes don't change. Read leniently
+    /// ([`crate::RunRef::from_value`]): a damaged ref reads as `None` or with
+    /// its step fields zeroed, and the row still reads.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::RunRef::deserialize_lenient"
+    )]
     pub run: Option<crate::RunRef>,
     /// The one light row of a run with neither a shot nor a hand brew (a hot
     /// chocolate, a tea): the run's name, rating and notes, no samples and
@@ -989,6 +995,68 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["runOnly"], true);
         assert!(StoredShot::from_json(&json).unwrap().run_only);
+    }
+
+    #[test]
+    fn a_damaged_run_ref_never_makes_the_row_unreadable() {
+        let base: serde_json::Value = serde_json::from_str(
+            &StoredShot::new(1_700_000_000_000, sample_record())
+                .to_json()
+                .unwrap(),
+        )
+        .unwrap();
+        let read = |run: serde_json::Value| {
+            let mut v = base.clone();
+            v["run"] = run;
+            StoredShot::from_json(&v.to_string())
+                .expect("the row still reads")
+                .run
+        };
+        let r = |id: &str, step: &str, no: u32, count: u32| {
+            Some(crate::RunRef {
+                run_id: id.into(),
+                step_id: step.into(),
+                step_no: no,
+                step_count: count,
+            })
+        };
+        assert_eq!(
+            read(serde_json::json!({"runId": "run:1"})),
+            r("run:1", "", 0, 0)
+        );
+        assert_eq!(
+            read(
+                serde_json::json!({"runId": "run:1", "stepId": 7, "stepNo": "2", "stepCount": -1})
+            ),
+            r("run:1", "", 0, 0)
+        );
+        assert_eq!(
+            read(
+                serde_json::json!({"runId": "run:1", "stepId": "s_a", "stepNo": 2.0, "stepCount": 3, "later": true})
+            ),
+            r("run:1", "s_a", 2, 3)
+        );
+        assert_eq!(
+            read(serde_json::json!({"runId": "run:1", "stepNo": 1.5, "stepCount": 5e9})),
+            r("run:1", "", 0, 0)
+        );
+        for none in [
+            serde_json::json!(null),
+            serde_json::json!(5),
+            serde_json::json!("run:1"),
+            serde_json::json!([]),
+            serde_json::json!({}),
+            serde_json::json!({"runId": ""}),
+            serde_json::json!({"runId": 3, "stepNo": 1}),
+        ] {
+            assert_eq!(read(none.clone()), None, "{none}");
+        }
+        let mut absent = base;
+        absent.as_object_mut().unwrap().remove("run");
+        assert_eq!(
+            StoredShot::from_json(&absent.to_string()).unwrap().run,
+            None
+        );
     }
 
     #[test]

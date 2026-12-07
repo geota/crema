@@ -40,6 +40,66 @@ pub struct RunRef {
     pub step_count: u32,
 }
 
+impl RunRef {
+    /// Reads a stored row's `run` leniently (#941 F6), so a partial or
+    /// damaged ref never makes the whole row unreadable to exports and
+    /// uploads: a step id that isn't a string reads as empty, and a step
+    /// number or count that isn't a whole number from 0 to `u32::MAX`
+    /// reads as 0. Only `runId` is required, as the history's derive reads
+    /// only that: `None` when it isn't a non-empty string, or when `run`
+    /// isn't an object.
+    #[must_use]
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let run_id = o
+            .get("runId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())?
+            .to_owned();
+        let count = |k: &str| -> u32 {
+            o.get(k)
+                .and_then(|n| {
+                    n.as_u64().or_else(|| {
+                        n.as_f64()
+                            .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f <= f64::from(u32::MAX))
+                            .map(|f| {
+                                // Whole and in range, checked just above.
+                                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                                let n = f as u64;
+                                n
+                            })
+                    })
+                })
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0)
+        };
+        Some(Self {
+            run_id,
+            step_id: o
+                .get("stepId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            step_no: count("stepNo"),
+            step_count: count("stepCount"),
+        })
+    }
+
+    /// [`Self::from_value`] for serde's `deserialize_with`: an absent or
+    /// null `run` and one that doesn't read are both `None`.
+    ///
+    /// # Errors
+    /// Only when the input isn't JSON at all.
+    pub fn deserialize_lenient<'de, D>(d: D) -> Result<Option<Self>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(Option::<Value>::deserialize(d)?
+            .as_ref()
+            .and_then(Self::from_value))
+    }
+}
+
 /// How a run ended. A status this build doesn't know is kept as
 /// [`RunStatus::Other`], so the record still reads.
 #[derive(Debug, Clone, PartialEq, Eq)]

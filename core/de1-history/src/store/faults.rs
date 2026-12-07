@@ -73,6 +73,13 @@ pub static MAX_PAGES_FOR_TEST: std::sync::atomic::AtomicU32 = std::sync::atomic:
 pub static FAIL_UPGRADE_FOR_TEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// While set, every open's schema upgrade finds, under its write lock, that
+/// a newer build has just upgraded the file past this build's
+/// `MIN_WRITER_V`. Tests only.
+#[cfg(feature = "faults")]
+pub static RACE_UPGRADE_FOR_TEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The armed faults and a log of the statements the store ran.
 #[derive(Debug, Default)]
 pub struct Faults {
