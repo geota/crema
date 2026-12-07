@@ -10,7 +10,7 @@ import coffee.crema.ui.idleSleepLabel
 
 /** "Sleep after" — the hint under the idle-sleep stepper. */
 const val IDLE_SLEEP_HINT =
-    "Put the DE1 to sleep after this long unused — no touches in Crema, no brewing, steaming or rinsing. Scale readings don't count."
+    "Put the DE1 to sleep after this long unused, however it woke: from Crema, its own button or a scheduled wake. Touches in Crema, brewing, steaming and rinsing count as use; scale readings don't."
 
 /** The screensaver row's hint — screen only since the idle timer owns sleep. */
 const val SCREENSAVER_HINT = "Show a dim clock after this long idle. Screen only — the machine sleeps on its own timer (Machine → Sleep after)."
@@ -81,8 +81,8 @@ private fun ScheduleDayChips(days: List<UByte>?, onChange: (List<UByte>) -> Unit
 
 /**
  * The scheduled wake / sleep rows (Settings → Machine → Machine sleep), shared
- * by the tablet and phone settings: the switch, each wake and sleep time with
- * its days, and "Sleep after the last shot".
+ * by the tablet and phone settings: the switch, and each wake and sleep time
+ * with its days. After a wake, "Sleep after" sleeps the machine (X36).
  */
 @Composable
 fun MachineScheduleRows(
@@ -109,7 +109,7 @@ fun MachineScheduleRows(
         if (isBengle) {
             " This Bengle also keeps the wake times itself, so it wakes with Crema closed, and stays awake for its window."
         } else {
-            " Each wake sleeps the machine again after use."
+            " After a wake, the machine sleeps by Sleep after."
         }
     CremaSettingsRow("Wake and sleep on a schedule", hint, gate = gate) {
         CremaSwitch(s.enabled, { onChange(s.copy(enabled = it)) })
@@ -126,31 +126,13 @@ fun MachineScheduleRows(
                 ScheduleDayChips(w.days) { set(w.copy(days = it)) }
                 if (isBengle) {
                     // The Bengle's own firmware window, ending sooner at the
-                    // next sleep. It is the keep-awake: the core runs no
-                    // after-use sleep on a Bengle.
+                    // next sleep: its keep-awake (X18). A classic DE1's wake
+                    // has none: "Sleep after" sleeps it (X36).
                     androidx.compose.material3.Text("Bengle awake", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
                     CremaSegmentedButton(
                         options = listOf(SegOption("", "4 h"), SegOption("30", "30 min"), SegOption("60", "1 h"), SegOption("120", "2 h")),
                         value = w.keepAwakeMin?.toString() ?: "",
                         onChange = { set(w.copy(keepAwakeMin = it.toUIntOrNull())) },
-                        compact = true,
-                    )
-                } else {
-                    // A classic DE1's wake always ends in sleep (decision
-                    // B1-sleep): after its last use, 30 min by default, and by
-                    // its cap, 2 h by default.
-                    androidx.compose.material3.Text("Sleep after use", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
-                    CremaSegmentedButton(
-                        options = listOf(SegOption("15", "15 min"), SegOption("", "30 min"), SegOption("60", "1 h"), SegOption("90", "90 min")),
-                        value = w.sleepAfterUseMin?.takeIf { it != 30u }?.toString() ?: "",
-                        onChange = { set(w.copy(sleepAfterUseMin = it.toUIntOrNull())) },
-                        compact = true,
-                    )
-                    androidx.compose.material3.Text("at most", style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
-                    CremaSegmentedButton(
-                        options = listOf(SegOption("60", "1 h"), SegOption("", "2 h"), SegOption("180", "3 h"), SegOption("240", "4 h")),
-                        value = w.sleepCapMin?.takeIf { it != 120u }?.toString() ?: "",
-                        onChange = { set(w.copy(sleepCapMin = it.toUIntOrNull())) },
                         compact = true,
                     )
                 }
@@ -190,14 +172,6 @@ fun MachineScheduleRows(
             CremaButton(onClick = { onChange(s.copy(wakes = wakes + coffee.crema.core.WakeTime(hour = 7u.toUByte(), minute = 0u.toUByte(), enabled = true))) }, variant = CremaButtonVariant.Text, label = "Wake")
             CremaButton(onClick = { onChange(s.copy(sleeps = sleeps + coffee.crema.core.SleepTime(hour = 22u.toUByte(), minute = 0u.toUByte(), enabled = true))) }, variant = CremaButtonVariant.Text, label = "Sleep")
         }
-    }
-    CremaSettingsRow("Sleep after the last shot", "Put the DE1 to sleep this long after a shot ends.", gate = gate) {
-        CremaSegmentedButton(
-            options = listOf(SegOption("", "Off"), SegOption("10", "10 min"), SegOption("20", "20 min"), SegOption("30", "30 min"), SegOption("60", "1 h")),
-            value = s.sleepAfterShotMin?.toString() ?: "",
-            onChange = { onChange(s.copy(sleepAfterShotMin = it.toUIntOrNull())) },
-            compact = true,
-        )
     }
 }
 

@@ -186,8 +186,10 @@ internal class MachineSessionController(
     /** Connect-time machine-info sweep (see [readMachineInfo]); cancelled on reconnect/disconnect. */
     private var machineInfoJob: kotlinx.coroutines.Job? = null
 
-    /** The pending [pushDesiredProfile] (a dial change waiting to settle). */
-    private var desiredPushJob: Job? = null
+    /** Bumped by a shot start, whose own push supersedes every
+     *  [pushDesiredProfile] still queued on the lane: one queued before the
+     *  bump does nothing when it runs. */
+    private val desiredPushEpoch = java.util.concurrent.atomic.AtomicLong()
 
     init {
         lane.on<Event.MachineStateChanged> { event ->
@@ -1112,8 +1114,8 @@ internal class MachineSessionController(
         runCatching { bridge.setFlowEstimateStop(s.flowEstimateStop) }
             .onFailure { appendLog("Re-assert flow-estimate stop failed: ${it.message}") }
         pushStartSettings(s)
-        // The start's own push supersedes a dial push still settling.
-        desiredPushJob?.cancel()
+        // The start's own push supersedes every push still queued.
+        desiredPushEpoch.incrementAndGet()
         val result = runCatching {
             json.decodeFromString(
                 StartShotResult.serializer(),
@@ -1191,12 +1193,17 @@ internal class MachineSessionController(
         // A remote's read-only mirror shows the hub's changes from the
         // snapshot until the relay carries the cup (#663).
         val qcJson = if (uiState().mirror != null) s.brewParams?.let { json.encodeToString(coffee.crema.core.CupChanges.serializer(), it) } else null
-        // The latest push wins. The core waits for a dial to rest (de1app's
-        // 0.5 s) before it uploads, on a WakeAt deadline: no timer here.
-        desiredPushJob?.cancel()
+        // Every push runs, in order, on the lane: the core waits for a dial
+        // to rest (de1app's 0.5 s) before it uploads, on a WakeAt deadline,
+        // so there is nothing to coalesce here. Cancelling a queued push for
+        // a later one moved the profile change behind any cup edit queued
+        // between them: the edit landed on the profile before, and the pick
+        // then ended it (#950).
+        val epoch = desiredPushEpoch.get()
         val pickedId = s.activeProfileId
         val pickedName = s.activeProfile()?.name ?: ""
-        desiredPushJob = scope.launch(lane.dispatcher) {
+        scope.launch(lane.dispatcher) {
+            if (desiredPushEpoch.get() != epoch) return@launch
             pickedFrom = desiredProfileId
             this@MachineSessionController.pickedName = pickedName
             sendingProfile = pickedId != desiredProfileId

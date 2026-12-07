@@ -2375,18 +2375,6 @@ export interface WakeTime {
 	 * [`FIRMWARE_DEFAULT_WINDOW_MIN`].
 	 */
 	keepAwakeMin?: number;
-	/**
-	 * After this wake woke a classic DE1, it sleeps this many minutes
-	 * after its last use (or after the wake, if it isn't used). A Bengle
-	 * keeps its firmware window instead. `None` =
-	 * [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
-	 */
-	sleepAfterUseMin?: number;
-	/**
-	 * ... and no later than this many minutes after the wake. `None` =
-	 * [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
-	 */
-	sleepCapMin?: number;
 }
 
 /** One sleep time. */
@@ -2409,8 +2397,6 @@ export interface MachineSchedule {
 	wakes?: WakeTime[];
 	/** Sleep times. */
 	sleeps?: SleepTime[];
-	/** Sleep this many minutes after the last shot ends; `None` = off. */
-	sleepAfterShotMin?: number;
 }
 
 /** How the hot-water amount is set. */
@@ -12045,10 +12031,7 @@ export enum ScaleTimerStage {
 export enum ScheduleAction {
 	/** Wake the machine (a wake time came). */
 	Wake = "Wake",
-	/**
-	 * Put the machine to sleep (a sleep time came, or the last shot was
-	 * long enough ago).
-	 */
+	/** Put the machine to sleep (a sleep time came). */
 	Sleep = "Sleep",
 }
 
