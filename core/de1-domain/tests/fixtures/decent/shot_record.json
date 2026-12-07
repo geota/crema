@@ -74,7 +74,7 @@
       },
       "scale": {
         "timestamp": "2026-01-02T03:04:06.912Z",
-        "weight": 0,
+        "weight": 12.5,
         "weightFlow": 1.9,
         "battery": null,
         "timerValue": null

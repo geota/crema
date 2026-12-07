@@ -5147,7 +5147,11 @@ impl CremaCore {
         if self.shot_started.is_some()
             && let Some(estimator) = self.flow_weight.as_mut()
         {
-            estimator.add(self.hidden_pour.take(), true);
+            // The ledger's cup water takes the same credit (#921): a shot
+            // whose start reports were lost doesn't read low there either.
+            let hidden = self.hidden_pour.take();
+            estimator.add(hidden, true);
+            self.flow_cal_hidden(hidden);
         }
         if self.shot_started.is_some() {
             self.flow_cal_sample(increment_ml.min(sample.group_flow.max(0.0) * MAX_COUNTED_GAP_S));

@@ -730,7 +730,9 @@ struct MachineLedger {
     rows: Vec<LedgerRow>,
     /// The next row's `seq`.
     next_seq: u64,
-    /// Each profile's last check.
+    /// Each profile's last check. Read entry by entry, as the rows are: a
+    /// check this build can't read is skipped, never the whole ledger (#697).
+    #[serde(deserialize_with = "readable_checks")]
     checks: BTreeMap<String, ProfileCheck>,
     /// Per profile, the first `seq` a batch may take after a relearn.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -752,7 +754,64 @@ where
         .collect())
 }
 
+/// The checks of a ledger that read, skipping any that don't.
+fn readable_checks<'de, D>(deserializer: D) -> Result<BTreeMap<String, ProfileCheck>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(id, check)| Some((id, serde_json::from_value(check).ok()?)))
+        .collect())
+}
+
 impl MachineLedger {
+    /// Merge `older`'s rows that this ledger doesn't have (by shot id) in
+    /// before its own, as far as the row cap leaves room, newest kept. This
+    /// ledger's checks, floors and write state stay; the merged rows are
+    /// renumbered below its own, and a floor keeps every batch to this
+    /// ledger's rows, so a merge never completes a batch and never writes
+    /// (#697). They count everywhere else rows do: the retention fit, the
+    /// blind bound, a shot's note.
+    fn merge_older(&mut self, older: Self) {
+        let mut merged: Vec<LedgerRow> = older
+            .rows
+            .into_iter()
+            .filter(|r| !self.rows.iter().any(|o| o.shot_id == r.shot_id))
+            .collect();
+        let room = LEDGER_ROWS_PER_MACHINE.saturating_sub(self.rows.len());
+        merged.drain(..merged.len().saturating_sub(room));
+        if merged.is_empty() {
+            return;
+        }
+        let k = merged.len() as u64;
+        for row in &mut self.rows {
+            row.seq += k;
+        }
+        self.next_seq += k;
+        for check in self.checks.values_mut() {
+            check.through_seq += k;
+        }
+        for floor in self.floors.values_mut() {
+            *floor += k;
+        }
+        for profile in self.control.profiles.values_mut() {
+            if let Some(seq) = profile.applied_seq.as_mut() {
+                *seq += k;
+            }
+        }
+        for (seq, row) in (0..).zip(merged.iter_mut()) {
+            row.seq = seq;
+            if let Some(key) = row.batch_key() {
+                let floor = self.floors.entry(key.profile_id.to_owned()).or_insert(k);
+                *floor = (*floor).max(k);
+            }
+        }
+        merged.append(&mut self.rows);
+        self.rows = merged;
+    }
+
     /// The accepted rows of `profile_id` after its last check, newest first,
     /// cut at the first that doesn't share the newest one's batch key.
     fn batch_rows(&self, profile_id: &str) -> Vec<&LedgerRow> {
@@ -818,6 +877,24 @@ impl FlowCalibrationState {
                     error: e.to_string(),
                 },
             ),
+        }
+    }
+
+    /// Merge a restored backup's ledger into this one (a restore's merge,
+    /// #697): a machine only the backup has comes over whole; for one both
+    /// have, the backup's rows this ledger lacks join it as older rows that
+    /// never complete a batch ([`MachineLedger::merge_older`]). This
+    /// ledger's checks and write state stay.
+    pub fn merge(&mut self, backup: Self) {
+        for (serial, theirs) in backup.machines {
+            match self.machines.entry(serial) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(theirs);
+                }
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    e.get_mut().merge_older(theirs);
+                }
+            }
         }
     }
 
@@ -1545,6 +1622,101 @@ mod tests {
         // A ledger whose shape is wrong is still corrupt.
         let (_, load) = FlowCalibrationState::load_json(Some(r#"{"machines":[]}"#));
         assert!(matches!(load, SawModelLoad::Corrupt { .. }));
+    }
+
+    /// #697: a check this build can't read is skipped, the ledger and the
+    /// other profiles' checks kept.
+    #[test]
+    fn a_check_this_build_cannot_read_is_skipped_not_the_ledger() {
+        let mut state = FlowCalibrationState::default();
+        for p in ["p", "q"] {
+            for i in 0..BATCH_SIZE {
+                state.append(9, row(&format!("{p}{i}"), p, Some(1.0), Some(1.1)));
+            }
+            assert!(state.last_check(9, p).is_some(), "{p} checked");
+        }
+        let mut blob: serde_json::Value = serde_json::from_str(&state.to_json()).unwrap();
+        blob["machines"]["9"]["checks"]["q"]["last"] = serde_json::json!("fromANewerBuild");
+        let (back, load) = FlowCalibrationState::load_json(Some(&blob.to_string()));
+        assert_eq!(load, SawModelLoad::Loaded);
+        assert_eq!(back.rows(9).len(), 2 * BATCH_SIZE);
+        assert_eq!(back.last_check(9, "p"), state.last_check(9, "p"));
+        assert_eq!(back.last_check(9, "q"), None);
+    }
+
+    /// #697: a restore's merge brings a backup's rows into a ledger that
+    /// has rows. A machine only the backup has comes whole; for one both
+    /// have, the backup's missing rows go in as older ones, never complete a
+    /// batch, and this ledger's check stands.
+    #[test]
+    fn a_merge_adds_the_backups_rows_as_older_ones() {
+        let one = |c: Option<f32>, ideal| move |id: &str| row(id, "p", c, ideal);
+        let ok = one(Some(1.0), Some(1.1));
+        let mut theirs = FlowCalibrationState::default();
+        for i in 0..4 {
+            theirs.append(9, ok(&format!("b{i}")));
+        }
+        theirs.append(9, ok("a1"));
+        theirs.append(7, ok("x"));
+        let mut ours = FlowCalibrationState::default();
+        for i in 0..BATCH_SIZE {
+            ours.append(9, row(&format!("q{i}"), "q", Some(1.0), Some(1.2)));
+        }
+        let q_check = ours.last_check(9, "q").expect("q checked");
+        for i in 0..3 {
+            ours.append(9, ok(&format!("a{i}")));
+        }
+        ours.merge(theirs.clone());
+        assert_eq!(
+            ours.rows(7),
+            theirs.rows(7),
+            "a machine only the backup has"
+        );
+        let ids: Vec<&str> = ours.rows(9).iter().map(|r| r.shot_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "b0", "b1", "b2", "b3", "q0", "q1", "q2", "q3", "q4", "a0", "a1", "a2"
+            ]
+        );
+        let seqs: Vec<u64> = ours.rows(9).iter().map(|r| r.seq).collect();
+        assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+        let check = ours.last_check(9, "q").unwrap();
+        assert_eq!(
+            check.through_seq,
+            q_check.through_seq + 4,
+            "shifted with its rows"
+        );
+        assert_eq!(ours.pending_batch(9, "q").rows, 0, "q's check still stands");
+        // Four of p's rows were merged in: the batch takes only this
+        // ledger's, so the next p shot (its fourth) completes nothing.
+        assert_eq!(ours.pending_batch(9, "p").rows, 3);
+        assert_eq!(ours.append(9, ok("a3")), None);
+        assert!(ours.append(9, ok("a4")).is_some(), "five of its own");
+        // Merging the same backup again changes nothing.
+        let before = ours.clone();
+        ours.merge(theirs);
+        assert_eq!(ours, before);
+    }
+
+    /// #697: a merge fills the row cap with the backup's newest rows, and
+    /// keeps every row of this ledger's.
+    #[test]
+    fn a_merge_keeps_to_the_row_cap() {
+        let mut theirs = FlowCalibrationState::default();
+        for i in 0..5 {
+            theirs.append(9, row(&format!("b{i}"), "p", Some(1.0), Some(1.1)));
+        }
+        let mut ours = FlowCalibrationState::default();
+        for i in 0..LEDGER_ROWS_PER_MACHINE - 2 {
+            ours.append(9, row(&format!("a{i}"), "p", Some(1.0), None));
+        }
+        ours.merge(theirs);
+        let rows = ours.rows(9);
+        assert_eq!(rows.len(), LEDGER_ROWS_PER_MACHINE);
+        assert_eq!(rows[0].shot_id, "b3");
+        assert_eq!(rows[1].shot_id, "b4");
+        assert_eq!(rows[2].shot_id, "a0");
     }
 
     fn timed(t_ms: u64, p: f32, mf: f32, wf: Option<f32>, frame: u8) -> TimedSample {

@@ -5379,6 +5379,13 @@ impl CremaBridge {
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
 
+    /// Merge a restored backup's flow-calibration ledger into this one (a
+    /// restore's merge, #697); save `flow_calibration_json` after. `false`
+    /// changes nothing. See `CremaCore::merge_flow_calibration_json`.
+    pub fn merge_flow_calibration_json(&self, json: String) -> bool {
+        self.core().merge_flow_calibration_json(&json)
+    }
+
     /// The flow-calibration view of the connected DE1, as a JSON
     /// `FlowCalView` (#674). Refresh it on each `FlowCalibrationChanged`.
     pub fn flow_cal_view_json(&self) -> String {
@@ -5447,6 +5454,14 @@ impl CremaBridge {
     /// `RetentionView` (#675). Refresh it on each `FlowCalibrationChanged`.
     pub fn retention_view_json(&self) -> String {
         self.core().retention_view_json()
+    }
+
+    /// On a remote, the hub's "Weight estimate model" view (a JSON
+    /// `RetentionView`, from the hub's relay snapshot; `None` when it sends
+    /// none): the remote's estimate and row show the hub's (#747). See
+    /// `CremaCore::set_hub_retention_json`.
+    pub fn set_hub_retention_json(&self, json: Option<String>) {
+        self.core().set_hub_retention_json(json.as_deref());
     }
 
     /// What a stored shot's estimate line adds for the model that made it

@@ -127,9 +127,10 @@ fn build_v2_document(shot: &StoredShot, truncate_at_flow_end: bool) -> V2Documen
     let mut mix = Vec::with_capacity(samples.len());
     let mut temp_goal = Vec::with_capacity(samples.len());
     // The overlay channels — each emitted as a same-length series of
-    // floats. A sample with no value (`None`) renders as `0.0` on the
-    // wire to keep the column lengths aligned with `elapsed` (v2
-    // readers index by position). When the *whole* shot has no values
+    // floats. A scale sample with no value (`None`) holds the last good
+    // one (`HeldScale`, X25), and before any, renders as `0.0`, keeping
+    // the column lengths aligned with `elapsed` (v2 readers index by
+    // position). When the *whole* shot has no values
     // for a channel (e.g. a shot pulled with no scale paired) the
     // series is all-zero — same shape the pre-PR placeholder emitted,
     // so existing v2 consumers stay happy and Visualizer's parser
@@ -138,6 +139,7 @@ fn build_v2_document(shot: &StoredShot, truncate_at_flow_end: bool) -> V2Documen
     let mut flow_by_weight = Vec::with_capacity(samples.len());
     let mut water_dispensed = Vec::with_capacity(samples.len());
     let mut state_change = Vec::with_capacity(samples.len());
+    let mut held = HeldScale::default();
 
     for t in samples {
         elapsed.push(t.elapsed.as_secs_f32());
@@ -151,8 +153,9 @@ fn build_v2_document(shot: &StoredShot, truncate_at_flow_end: bool) -> V2Documen
         // DE1's separate set_head / set_mix collapse to one on export
         // — same convention `import_v2_json_shot` reads.
         temp_goal.push(t.sample.set_head_temp);
-        weight_series.push(t.scale_weight.unwrap_or(0.0));
-        flow_by_weight.push(t.scale_flow_weight.unwrap_or(0.0));
+        let (weight, weight_flow) = held.next(t);
+        weight_series.push(weight);
+        flow_by_weight.push(weight_flow);
         // NOT raw ml — the wire channel is 0.1x. See
         // `WATER_DISPENSED_WIRE_SCALE` (geota/crema#48).
         water_dispensed.push(crate::shot::water_dispensed_to_wire(
@@ -516,6 +519,29 @@ fn format_clock_label(clock_s: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hours:02}:{mins:02}:{secs:02}Z")
 }
 
+/// The scale channels of an export, sample by sample: a sample with no value
+/// (a gap in the scale's readings, or an estimate gone stale) holds the last
+/// good one, so a gap doesn't draw drops to 0 (X25, #697). Before the first
+/// value, 0.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct HeldScale {
+    weight: f32,
+    weight_flow: f32,
+}
+
+impl HeldScale {
+    /// `t`'s `(weight, weight flow)`, grams and g/s.
+    pub(crate) fn next(&mut self, t: &TimedSample) -> (f32, f32) {
+        if let Some(w) = t.scale_weight.filter(|w| w.is_finite()) {
+            self.weight = w;
+        }
+        if let Some(f) = t.scale_flow_weight.filter(|f| f.is_finite()) {
+            self.weight_flow = f;
+        }
+        (self.weight, self.weight_flow)
+    }
+}
+
 /// Convert "days since 1970-01-01" to a (year, month, day) triple. Based
 /// on Howard Hinnant's `civil_from_days`, restricted to the post-epoch
 /// range Crema sees.
@@ -820,6 +846,38 @@ mod tests {
             drinker: None,
         };
         shot
+    }
+
+    /// X25 (#697): a scale gap (no weight, or a stale estimate) holds the
+    /// last good weight and weight flow in the export, never a drop to 0;
+    /// before the first value it's 0.
+    #[test]
+    fn a_scale_gap_holds_the_last_good_weight() {
+        let mut shot = fixture();
+        shot.metadata.yield_out = None;
+        let base = shot.record.samples[1].clone();
+        let mut gap = base.clone();
+        gap.elapsed = Duration::from_secs(2);
+        gap.scale_weight = None;
+        gap.scale_flow_weight = None;
+        let mut back = base.clone();
+        back.elapsed = Duration::from_secs(3);
+        back.scale_weight = Some(12.0);
+        back.scale_flow_weight = Some(2.0);
+        shot.record.samples[0].scale_weight = None;
+        shot.record.samples[0].scale_flow_weight = None;
+        shot.record.samples.extend([gap, back]);
+        let v: serde_json::Value =
+            serde_json::from_str(&export_v2_json_shot(&shot).unwrap()).unwrap();
+        let col = |a: &serde_json::Value| -> Vec<f64> {
+            a.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| (x.as_f64().unwrap() * 10.0).round() / 10.0)
+                .collect()
+        };
+        assert_eq!(col(&v["totals"]["weight"]), [0.0, 8.5, 8.5, 12.0]);
+        assert_eq!(col(&v["flow"]["by_weight"]), [0.0, 2.3, 2.3, 2.0]);
     }
 
     /// F10.8: the core's export carries the `metadata.crema` escape valve the

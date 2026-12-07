@@ -92,6 +92,9 @@ pub(crate) struct FlowCal {
     /// The last finished shot's draft row and its machine, waiting for
     /// [`CremaCore::take_stored_shot`].
     pending: Option<(u32, LedgerRow)>,
+    /// On a remote, the hub's "Weight estimate model" view, from its relay
+    /// snapshot (#747): what the remote's estimate and row show.
+    pub(crate) hub_retention: Option<crate::RetentionView>,
 }
 
 impl FlowCal {
@@ -204,8 +207,32 @@ impl CremaCore {
         let (state, outcome) = FlowCalibrationState::load_json(json);
         self.flow_cal.state = state;
         self.flow_cal.ledger_ok = !matches!(outcome, SawModelLoad::Corrupt { .. });
-        // The new state checks the register again, on a fresh read, before
-        // any write; writes waiting for read-backs belonged to the old one.
+        self.flow_cal_state_replaced();
+        outcome
+    }
+
+    /// Merge a restored backup's ledger into this one (a restore's merge,
+    /// #697, [`FlowCalibrationState::merge`]); persist
+    /// [`flow_calibration_json`](Self::flow_calibration_json) after. `false`
+    /// changes nothing: the backup's ledger doesn't parse, or this one isn't
+    /// seeded (a merge into it would be saved over the stored rows).
+    pub fn merge_flow_calibration_json(&mut self, json: &str) -> bool {
+        if !self.flow_cal.ledger_ok {
+            return false;
+        }
+        let (backup, outcome) = FlowCalibrationState::load_json(Some(json));
+        if outcome != SawModelLoad::Loaded {
+            return false;
+        }
+        self.flow_cal.state.merge(backup);
+        self.flow_cal_state_replaced();
+        true
+    }
+
+    /// The ledger was replaced or merged into: check the register again, on
+    /// a fresh read, before any write; writes waiting for read-backs
+    /// belonged to the old state.
+    fn flow_cal_state_replaced(&mut self) {
         self.flow_cal.want = false;
         self.flow_cal.manual = None;
         self.flow_cal.checked = false;
@@ -217,7 +244,6 @@ impl CremaCore {
         self.flow_cal.last_read = None;
         self.flow_cal.check_read_sent = false;
         self.flow_cal.readback = None;
-        outcome
     }
 
     /// The ledger, for tests and diagnostics.
@@ -280,6 +306,18 @@ impl CremaCore {
         }
     }
 
+    /// Water lost state reports hid from the shot (#897's
+    /// [`HiddenPour`](de1_domain::flow_weight::HiddenPour)), ml: it reached
+    /// the puck, so the cup water counts it, as the estimate does (#921).
+    pub(crate) fn flow_cal_hidden(&mut self, ml: f32) {
+        if let Some(shot) = self.flow_cal.shot.as_mut()
+            && ml.is_finite()
+            && ml > 0.0
+        {
+            shot.cup_ml += ml;
+        }
+    }
+
     /// A stop command went out (the core's or the user's): the steady window
     /// ends before it.
     pub(crate) fn flow_cal_stop(&mut self, now: Duration) {
@@ -299,10 +337,25 @@ impl CremaCore {
         began_unseen: bool,
         settled_g: Option<f32>,
     ) -> Option<f32> {
+        // An older draft never waits for this shot's stored shot, tracked or
+        // not (#697).
+        self.flow_cal.pending = None;
         let shot = self.flow_cal.shot.take()?;
         self.flow_cal.pending =
             self.flow_cal_draft(&shot, samples, stop_reason, began_unseen, settled_g);
         shot.c_shot.map(from_milli)
+    }
+
+    /// The running shot's cup water so far, ml.
+    #[cfg(test)]
+    pub(crate) fn flow_cal_cup_ml(&self) -> Option<f32> {
+        self.flow_cal.shot.as_ref().map(|s| s.cup_ml)
+    }
+
+    /// A finished shot's draft row waits for its stored shot.
+    #[cfg(test)]
+    pub(crate) fn flow_cal_pending(&self) -> bool {
+        self.flow_cal.pending.is_some()
     }
 
     /// A shot's tracking runs.

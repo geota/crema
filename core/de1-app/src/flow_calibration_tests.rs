@@ -415,3 +415,53 @@ fn a_reset_clears_the_read_back() {
     let (shot, _) = pull(&mut core, 1_000, Pull::default());
     assert!(shot.get("flowMultiplier").is_none(), "none on this link");
 }
+
+/// #697: a shot that finishes untracked (its tracking went with a reset)
+/// leaves no older draft row behind for its stored shot to take.
+#[test]
+fn an_untracked_finish_drops_an_older_draft() {
+    let mut core = machine(SERIAL, 2);
+    core.flow_cal_shot_started();
+    let _ = core.flow_cal_shot_finished(&[], None, false, None);
+    assert!(core.flow_cal_pending(), "the first shot's draft");
+    assert_eq!(core.flow_cal_shot_finished(&[], None, false, None), None);
+    assert!(!core.flow_cal_pending(), "no draft for the untracked shot");
+}
+
+/// #697: a restore's merge goes into the seeded ledger; an unseeded one (its
+/// save would go over the stored rows) or a backup that doesn't parse
+/// changes nothing.
+#[test]
+fn a_restore_merges_into_the_seeded_ledger_only() {
+    let mut backup = de1_domain::flow_calibration::FlowCalibrationState::default();
+    let mut row = LedgerRow {
+        shot_id: "b0".to_owned(),
+        seq: 0,
+        profile_id: Some("p".to_owned()),
+        profile_fingerprint: None,
+        beverage_type: de1_domain::BeverageType::Espresso,
+        fw_build: Some(1352),
+        scale_model: None,
+        c_shot: Some(1.0),
+        rule_version: 1,
+        outcome: de1_domain::flow_calibration::RowOutcome::Rejection(FlowCalRejection::NoScale),
+        window: None,
+        v_cup_ml: 40.0,
+        settled_g: None,
+        dose_g: Some(18.0),
+        scale_trusted_whole_shot: false,
+    };
+    backup.append(SERIAL, row.clone());
+    let blob = backup.to_json();
+    let mut core = machine(SERIAL, 2);
+    assert!(!core.merge_flow_calibration_json(&blob), "not seeded");
+    row.shot_id = "a0".to_owned();
+    let mut ours = de1_domain::flow_calibration::FlowCalibrationState::default();
+    ours.append(SERIAL, row);
+    core.load_flow_calibration_json(Some(&ours.to_json()));
+    assert!(!core.merge_flow_calibration_json("{\"machines\":[]}"));
+    assert_eq!(rows(&core).len(), 1);
+    assert!(core.merge_flow_calibration_json(&blob));
+    let ids: Vec<&str> = rows(&core).iter().map(|r| r.shot_id.as_str()).collect();
+    assert_eq!(ids, ["b0", "a0"]);
+}

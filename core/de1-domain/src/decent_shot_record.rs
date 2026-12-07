@@ -29,7 +29,7 @@
 use serde_json::{Map, Number, Value};
 
 use crate::history::{ShotMachine, StoredShot};
-use crate::history_export::civil_from_days;
+use crate::history_export::{HeldScale, civil_from_days};
 
 /// Build the decaid `ShotRecord` for `shot`.
 ///
@@ -52,12 +52,15 @@ use crate::history_export::civil_from_days;
 /// Keys whose value is missing, blank or non-finite are omitted from
 /// `workflow.context`, `annotations` and `machine` (decaid omits nulls) —
 /// including a blank serial number. Telemetry channels are never omitted:
-/// a missing / non-finite reading is `0`, keeping the columns equal-length.
+/// a missing / non-finite reading is `0`, keeping the columns equal-length,
+/// except the scale's weight and weight flow, which hold the last good value
+/// across a gap (X25).
 #[must_use]
 pub fn decent_shot_record(shot: &StoredShot, machine: &ShotMachine, app_version: &str) -> Value {
     let duration_ms = u64::try_from(shot.record.duration.as_millis()).unwrap_or(u64::MAX);
     let start_ms = shot.completed_at.saturating_sub(duration_ms);
 
+    let mut held = HeldScale::default();
     let measurements: Vec<Value> = shot
         .record
         .samples
@@ -88,8 +91,9 @@ pub fn decent_shot_record(shot: &StoredShot, machine: &ShotMachine, app_version:
 
             let mut scale = Map::new();
             scale.insert("timestamp".into(), ts);
-            scale.insert("weight".into(), num(t.scale_weight.unwrap_or(0.0)));
-            scale.insert("weightFlow".into(), num(t.scale_flow_weight.unwrap_or(0.0)));
+            let (weight, weight_flow) = held.next(t);
+            scale.insert("weight".into(), num(weight));
+            scale.insert("weightFlow".into(), num(weight_flow));
             scale.insert("battery".into(), Value::Null);
             scale.insert("timerValue".into(), Value::Null);
 
@@ -595,8 +599,10 @@ mod tests {
                 "timerValue": null
             })
         );
-        // A missing scale reading is a 0 (equal-length columns), never a hole.
-        assert_eq!(m[2]["scale"]["weight"], 0);
+        // A missing scale reading holds the last good one (X25): equal-length
+        // columns, never a hole, and no drop to 0 across a gap.
+        assert_eq!(m[2]["scale"]["weight"], m[1]["scale"]["weight"]);
+        assert_ne!(m[1]["scale"]["weight"], 0);
     }
 
     #[test]

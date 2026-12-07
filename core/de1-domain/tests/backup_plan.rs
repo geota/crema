@@ -1367,7 +1367,8 @@ fn every_matrix_plan_has_the_gate_its_mode_and_report_need() {
 // ── Flow calibration (#673) ────────────────────────────────────────────────
 
 /// The flow-calibration ledger rides a backup as one opaque line, and the plan
-/// applies it on Replace or into an empty ledger, never over a merge's rows.
+/// applies it on Replace or into an empty ledger, and merges it into a
+/// ledger with rows (#697).
 #[test]
 fn the_flow_calibration_ledger_rides_a_backup() {
     use de1_domain::backup_plan::PlanAction;
@@ -1405,16 +1406,23 @@ fn the_flow_calibration_ledger_rides_a_backup() {
     let plan = |rows: Option<u32>, mode| {
         let mut local = device_with_rows();
         local.flow_calibration_rows = rows;
-        plan_restore(&m, &local, mode, RestoreOpts::default()).flow_calibration
+        let p = plan_restore(&m, &local, mode, RestoreOpts::default());
+        (p.flow_calibration, p.flow_calibration_merge)
     };
-    assert_eq!(plan(Some(0), RestoreMode::Merge), PlanAction::Apply);
-    assert_eq!(plan(Some(4), RestoreMode::Merge), PlanAction::Keep);
+    assert_eq!(
+        plan(Some(0), RestoreMode::Merge),
+        (PlanAction::Apply, false)
+    );
+    assert_eq!(plan(Some(4), RestoreMode::Merge), (PlanAction::Apply, true));
     assert_eq!(
         plan(None, RestoreMode::Merge),
-        PlanAction::Keep,
+        (PlanAction::Keep, false),
         "not reported"
     );
-    assert_eq!(plan(Some(4), RestoreMode::Replace), PlanAction::Apply);
+    assert_eq!(
+        plan(Some(4), RestoreMode::Replace),
+        (PlanAction::Apply, false)
+    );
     // A backup without the line keeps the device's.
     let plain = scan_backup_bytes(WEB);
     assert!(!plain.has_flow_calibration);
@@ -1430,25 +1438,36 @@ fn the_flow_calibration_ledger_rides_a_backup() {
     );
 }
 
-/// A backup ledger the core can't read is a bad line: the plan keeps the
-/// device's ledger, whatever the mode.
+/// A backup ledger the core can't read keeps the device's ledger, whatever
+/// the mode, with a warning: not a bad line, so a Replace still runs (#697).
 #[test]
 fn a_corrupt_backup_ledger_keeps_the_devices() {
-    use de1_domain::backup_plan::PlanAction;
+    use de1_domain::backup_plan::{PlanAction, PlanCode, Verdict};
     let mut lines = lines_of(WEB);
     lines.push(json!({ "kind": "flowCalibration", "machines": [1, 2] }));
     let bytes = to_bytes(&lines);
     let m = scan_backup_bytes(&bytes);
     assert!(!m.has_flow_calibration);
-    assert_eq!(m.bad_lines, 1);
+    assert!(m.flow_calibration_unreadable);
+    assert_eq!(m.bad_lines, 0);
     assert_eq!(import_backup_bytes(&bytes).flow_calibration, None);
     for mode in [RestoreMode::Merge, RestoreMode::Replace] {
         let mut local = device_with_rows();
         local.flow_calibration_rows = Some(0);
-        assert_eq!(
-            plan_restore(&m, &local, mode, RestoreOpts::default()).flow_calibration,
-            PlanAction::Keep,
-            "{mode:?}"
+        let plan = plan_restore(&m, &local, mode, RestoreOpts::default());
+        assert_eq!(plan.flow_calibration, PlanAction::Keep, "{mode:?}");
+        assert_ne!(
+            plan.verdict,
+            Verdict::Refused,
+            "{mode:?}: {:?}",
+            plan.refusals
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.code == PlanCode::FlowCalibrationKept),
+            "{mode:?}: {:?}",
+            plan.warnings
         );
     }
 }

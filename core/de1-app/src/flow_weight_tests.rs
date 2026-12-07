@@ -289,6 +289,50 @@ fn the_live_estimate_uses_the_adopted_model() {
     );
 }
 
+/// #747: a remote shows the hub's learned estimate and its row, from the
+/// view the hub sends in its relay snapshot, not its own default; with no
+/// view (an older hub) it keeps the default and "Change on the hub.".
+#[test]
+fn a_remote_shows_the_hubs_estimate_model() {
+    let blob = ledger(10.0);
+    let mut hub = learned_shot(Some(&blob), false);
+    let view = hub.retention_view_json();
+    let remote = |hub_view: Option<&str>| {
+        let mut core = CremaCore::new();
+        core.set_read_only(true);
+        core.set_hub_retention_json(hub_view);
+        core.set_test_profile_yield(Some(36.0));
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        core.on_notification(Source::De1State, &[4, 5], 100);
+        core
+    };
+    let mut mirror = remote(Some(&view));
+    let mut older = remote(None);
+    let (_, on_hub) = pour(&mut hub, 200, 20_000);
+    let (_, on_mirror) = pour(&mut mirror, 200, 20_000);
+    let (_, on_older) = pour(&mut older, 200, 20_000);
+    let (on_hub, on_mirror, on_older) = (on_hub.unwrap(), on_mirror.unwrap(), on_older.unwrap());
+    assert!(
+        (on_hub - on_mirror).abs() < 0.05,
+        "hub {on_hub} vs remote {on_mirror}"
+    );
+    assert!(
+        on_older - on_hub > 3.5,
+        "the default reads higher: {on_older}"
+    );
+    let shown = mirror.retention_view();
+    let hubs = hub.retention_view();
+    assert_eq!(shown.row, hubs.row);
+    assert_eq!(shown.fit, hubs.fit);
+    assert_eq!(shown.machine, FlowCalMachine::Remote);
+    assert!(!shown.button_enabled);
+    assert_eq!(older.retention_view().row, "Change on the hub.");
+    // A view that doesn't parse is none.
+    let mut broken = remote(Some("{"));
+    let (_, est) = pour(&mut broken, 200, 20_000);
+    assert!((est.unwrap() - on_older).abs() < 0.05);
+}
+
 #[test]
 fn a_ledger_bounds_the_no_scale_stop_never_under_decenzas() {
     // #778: a machine whose shots say it keeps almost nothing stops on its
@@ -620,6 +664,46 @@ fn a_session_opened_on_pouring_gets_the_water_lost_reports_hid() {
     let heard = opened_on_pouring(true);
     let lost = opened_on_pouring(false);
     assert!((9.0..11.0).contains(&heard), "4 s at 2.5 ml/s: {heard}");
+    assert!(
+        lost <= heard + 1e-3,
+        "never more than heard: {lost} vs {heard}"
+    );
+    assert!(
+        lost > heard - 0.3,
+        "the 2 s before the open count: {lost} vs {heard}"
+    );
+}
+
+/// #921: the flow-calibration ledger's cup water takes the same credit as
+/// the estimate, so a row whose start reports were lost doesn't read low.
+#[test]
+fn the_ledgers_cup_water_gets_the_water_lost_reports_hid() {
+    let run = |heard: bool| {
+        let mut core = CremaCore::new();
+        core.set_test_profile_yield(Some(36.0));
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        samples(&mut core, 100, 1_000, false);
+        if heard {
+            core.on_notification(Source::De1State, &[4, 4], 1_000);
+        }
+        samples(&mut core, 1_000, 3_000, true);
+        core.on_notification(Source::De1State, &[4, 5], 3_000);
+        samples(&mut core, 3_000, 5_000, true);
+        (
+            core.flow_cal_cup_ml().expect("the shot's tracking"),
+            poured(&core),
+        )
+    };
+    let (heard, heard_estimate) = run(true);
+    let (lost, lost_estimate) = run(false);
+    assert!(
+        (heard - heard_estimate).abs() < 1e-3,
+        "{heard} vs {heard_estimate}"
+    );
+    assert!(
+        (lost - lost_estimate).abs() < 1e-3,
+        "{lost} vs {lost_estimate}"
+    );
     assert!(
         lost <= heard + 1e-3,
         "never more than heard: {lost} vs {heard}"
