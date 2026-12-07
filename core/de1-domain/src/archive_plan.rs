@@ -107,6 +107,37 @@ pub fn archive_export_formats_json() -> String {
     serde_json::to_string(&archive_export_formats()).unwrap_or_else(|_| "[]".to_owned())
 }
 
+/// The member names inside a `.crema.zip`, for the shells' backup writers and
+/// readers, so they can't drift from the core's (#704).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveLayout {
+    /// The library's JSONL member, [`LIBRARY_JSONL_MEMBER`].
+    pub library_jsonl_member: String,
+    /// A full backup's JSONL member, [`BACKUP_JSONL_MEMBER`].
+    pub backup_jsonl_member: String,
+    /// The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
+    /// `/`: a photo is `<imagesDir><bean id>`.
+    pub images_dir: String,
+}
+
+/// The `.crema.zip` member names.
+#[must_use]
+pub fn archive_layout() -> ArchiveLayout {
+    ArchiveLayout {
+        library_jsonl_member: LIBRARY_JSONL_MEMBER.to_owned(),
+        backup_jsonl_member: BACKUP_JSONL_MEMBER.to_owned(),
+        images_dir: ARCHIVE_IMAGES_DIR.to_owned(),
+    }
+}
+
+/// [`archive_layout`] as JSON.
+#[must_use]
+pub fn archive_layout_json() -> String {
+    serde_json::to_string(&archive_layout()).unwrap_or_else(|_| "{}".to_owned())
+}
+
 /// One bag's photo entry in an archive.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

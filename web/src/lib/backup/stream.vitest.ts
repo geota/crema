@@ -19,7 +19,6 @@ import { FakeLocks } from '#lib/testing/fake-locks.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-	BACKUP_JSONL_MEMBER,
 	BACKUP_LIMITS,
 	BACKUP_TEMP_PREFIX,
 	BackupCancelled,
@@ -31,6 +30,9 @@ import {
 	sweepBackupTemp,
 	type BackupSink
 } from './stream';
+
+/** The backup's JSONL member, as written files hold it (the core's, `layout.vitest.ts`). */
+const BACKUP_JSONL_MEMBER = 'backup.jsonl';
 
 const NOW = 1_790_000_000_000;
 

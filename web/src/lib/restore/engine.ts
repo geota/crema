@@ -84,6 +84,7 @@ import {
 	type LockManagerLike
 } from './tab-safety';
 import { beginMarker, dropMarker, finishMarker, isRunOf, readMarker } from './marker';
+import { archiveLayout, photoBeanId } from '#lib/backup/layout.js';
 
 export { localShotsOf, nextShots, type LocalShot } from './shots';
 
@@ -92,8 +93,9 @@ export const PROGRESS_MS = 5_000;
 /** How long step 8 waits for a shot or flash to end. */
 export const MACHINE_WAIT_MS = 120_000;
 
-const BACKUP_MEMBER = 'backup.jsonl';
-const LEGACY_MEMBER = 'crema.jsonl';
+/** The backup's JSONL member, and the one an older backup used (the library's). */
+const backupMember = (): string => archiveLayout().backupJsonlMember;
+const legacyMember = (): string => archiveLayout().libraryJsonlMember;
 
 /**
  * A backup read off its file and scanned: what a plan needs, and a way back
@@ -164,13 +166,14 @@ export function prepareBackup(data: ArrayBuffer | Uint8Array | string, name: str
 	if (isZipStart(bytes)) {
 		const files = unzipImportSync(
 			bytes,
-			(n) => n === BACKUP_MEMBER || n === LEGACY_MEMBER || n.startsWith('images/')
+			(n) => n === backupMember() || n === legacyMember() || photoBeanId(n) != null
 		);
-		const member = files[BACKUP_MEMBER] ?? files[LEGACY_MEMBER];
-		if (!member) throw new Error('Not a Crema backup zip (no backup.jsonl inside).');
+		const member = files[backupMember()] ?? files[legacyMember()];
+		if (!member) throw new Error(`Not a Crema backup zip (no ${backupMember()} inside).`);
 		jsonl = member;
 		for (const [path, file] of Object.entries(files)) {
-			if (path.startsWith('images/') && file.length > 0) photos.set(path.slice('images/'.length), file);
+			const beanId = photoBeanId(path);
+			if (beanId != null && file.length > 0) photos.set(beanId, file);
 		}
 	}
 	const manifestJson = scanBackupBytes(jsonl, JSON.stringify([...photos.keys()]));
@@ -276,7 +279,7 @@ async function prepareZip(
 	wholly: boolean
 ): Promise<PreparedBackup> {
 	const kind = (e: ZipEntry) =>
-		e.name === BACKUP_MEMBER || e.name === LEGACY_MEMBER ? 'backup' : e.name.startsWith('images/') ? 'photo' : null;
+		e.name === backupMember() || e.name === legacyMember() ? 'backup' : photoBeanId(e.name) != null ? 'photo' : null;
 	checkEntries(entries, kind, limits);
 	if (wholly) {
 		let total = 0;
@@ -289,14 +292,14 @@ async function prepareZip(
 		}
 	}
 	const member =
-		entries.find((e) => e.name === BACKUP_MEMBER) ?? entries.find((e) => e.name === LEGACY_MEMBER);
-	if (!member) throw new Error('Not a Crema backup zip (no backup.jsonl inside).');
+		entries.find((e) => e.name === backupMember()) ?? entries.find((e) => e.name === legacyMember());
+	if (!member) throw new Error(`Not a Crema backup zip (no ${backupMember()} inside).`);
 	if (member.size > limits.maxInflatedBytes) {
 		throw new BackupReadError(`This backup unpacks to more than ${Math.ceil(limits.maxInflatedBytes / 2 ** 20)} MB.`);
 	}
 	const photos = new Map<string, ZipEntry>();
 	for (const e of entries) {
-		const beanId = kind(e) === 'photo' ? e.name.slice('images/'.length) : '';
+		const beanId = kind(e) === 'photo' ? (photoBeanId(e.name) ?? '') : '';
 		if (!beanId || e.size === 0) continue;
 		// Its CRC now, so step 3 never meets a bad photo after the first write.
 		for await (const piece of entryBytes(file, e)) void piece;

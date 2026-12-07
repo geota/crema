@@ -4381,6 +4381,15 @@ pub fn archive_export_formats_json() -> String {
     de1_domain::archive_export_formats_json()
 }
 
+/// The `.crema.zip` member names (the library and backup JSONL members, the
+/// photos' directory) as an `ArchiveLayout` JSON (#704). See
+/// [`de1_domain::archive_layout`].
+#[uniffi::export]
+#[must_use]
+pub fn archive_layout_json() -> String {
+    de1_domain::archive_layout_json()
+}
+
 /// Import a Beanconqueror main export JSON. See
 /// [`de1_domain::import_beanconqueror_json`].
 ///
@@ -4970,6 +4979,14 @@ impl CremaBridge {
     ) -> Result<String, CremaError> {
         let role = scale_role(&role)?;
         Ok(self.emit(self.core().pick_container(role, container_id.as_deref())))
+    }
+
+    /// The container active on `role`'s scale (`"cup"` / `"dose"`), or
+    /// `None` (#925): read it after `disconnect_scale` or
+    /// `swap_scale_roles`, which return no events.
+    pub fn active_vessel(&self, role: String) -> Result<Option<String>, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.core().active_vessel(role))
     }
 
     /// Take the cup scale's steady weight as this cup's dose (#665's

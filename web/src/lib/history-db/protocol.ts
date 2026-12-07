@@ -20,12 +20,16 @@
  */
 
 /**
- * Bumped when a message's shape changes. A client and an owner of different
- * versions refuse each other. 2 (W2): the owner keeps the stage-1 index in
- * step with the P3 store, which a W1 owner doesn't, so a W2 client must not
- * read the index through one; and the `live` request.
+ * Bumped when a message's shape changes, or when what a write may carry does.
+ * A client and an owner of different versions refuse each other. 2 (W2): the
+ * owner keeps the stage-1 index in step with the P3 store, which a W1 owner
+ * doesn't, so a W2 client must not read the index through one; and the `live`
+ * request. 3: the store's schema v2 (`min_writer_v = 2`, recipes-unified
+ * §4.2). `min_writer_v` guards only opening the file, so without the bump an
+ * older build's tab could still write through a newer owner (or a newer tab
+ * through an older one) and re-encode a row without its `run` ref.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** 1: the index beside the P3 store. 2: `history.db` is the truth (SPEC §3). */
 export type Stage = 1 | 2;

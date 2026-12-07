@@ -287,6 +287,10 @@ export interface RustStoredShot {
 	brewMethodLabel?: string | null;
 	/** The guided-session recipe name, snapshot at completion. */
 	recipeName?: string | null;
+	/** The recipe run this row was part of (Rust `run`), stamped by the core and never rewritten. */
+	run?: import('./crema-core').RunRef | null;
+	/** The one light row of a run with neither a shot nor a hand brew (Rust `run_only`). */
+	runOnly?: boolean;
 	/** Weight-only guided-session telemetry (Rust `BrewSeries`). */
 	brewSeries?: import('./crema-core').BrewSeries | null;
 	/** What a connected grinder reported (Rust `grinder_observed`). */

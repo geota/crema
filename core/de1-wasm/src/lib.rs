@@ -3416,6 +3416,14 @@ pub fn archive_export_formats_json() -> String {
     de1_domain::archive_export_formats_json()
 }
 
+/// The `.crema.zip` member names as an `ArchiveLayout` JSON (#704). See
+/// `de1_domain::archive_layout`.
+#[wasm_bindgen(js_name = archiveLayoutJson)]
+#[must_use]
+pub fn archive_layout_json() -> String {
+    de1_domain::archive_layout_json()
+}
+
 /// Build a Crema JSONL export from an envelope JSON
 /// `{ "beans": [...], "roasters": [...], "shots": [...] }`. Returns
 /// the multi-line JSONL text — one record per line, header first.
@@ -4709,6 +4717,17 @@ impl CremaBridge {
                 .core
                 .pick_container(role, container_id.as_deref()),
         ))
+    }
+
+    /// The container active on `role`'s scale (`"cup"` / `"dose"`), or
+    /// `undefined` (#925): read it after `disconnect_scale` or
+    /// `swap_scale_roles`, which return no events.
+    ///
+    /// # Errors
+    /// Throws on an unknown role.
+    pub fn active_vessel(&self, role: &str) -> Result<Option<String>, String> {
+        let role = scale_role(role)?;
+        Ok(self.state().core.active_vessel(role))
     }
 
     /// Take the cup scale's steady weight as this cup's dose (#665's
