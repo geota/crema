@@ -568,7 +568,10 @@ pub use recipe_view::{
     recipe_armed_view, recipe_armed_view_json, recipe_chain, recipe_doc_summary,
     recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, step_views,
 };
-pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
+pub use replay::{
+    ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,
+    shot_capture_context, shot_capture_context_json,
+};
 pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,
     PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterBasis, WaterSource,

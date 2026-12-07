@@ -70,7 +70,12 @@ class DoseScaleLaunchTimelineTest {
         track("cup scale", scales.single { it.slot == ScaleSlot.CUP }.state, ScaleBleManager.State.IDLE)
         track("dose scale", scales.single { it.slot == ScaleSlot.DOSE }.state, ScaleBleManager.State.IDLE)
         VmHarness.idle()
-        VmHarness.awaitPrefsLoaded(vm)
+        // The whole startup load, not just the prefs (#938): the prefs mark
+        // themselves loaded before the cup seed (IO) and the connect sweep that
+        // follows it. Waiting only for the prefs let the clock below run ahead
+        // of a slow seed, to the next delayed task (500 ms on), and the links
+        // then started there.
+        VmHarness.awaitStartupLoaded(vm)
         VmHarness.advance(2_000)
         VmHarness.end(store)
         return steps

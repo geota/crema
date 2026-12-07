@@ -2375,18 +2375,6 @@ export interface WakeTime {
 	 * [`FIRMWARE_DEFAULT_WINDOW_MIN`].
 	 */
 	keepAwakeMin?: number;
-	/**
-	 * After this wake woke a classic DE1, it sleeps this many minutes
-	 * after its last use (or after the wake, if it isn't used). A Bengle
-	 * keeps its firmware window instead. `None` =
-	 * [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
-	 */
-	sleepAfterUseMin?: number;
-	/**
-	 * ... and no later than this many minutes after the wake. `None` =
-	 * [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
-	 */
-	sleepCapMin?: number;
 }
 
 /** One sleep time. */
@@ -2409,8 +2397,6 @@ export interface MachineSchedule {
 	wakes?: WakeTime[];
 	/** Sleep times. */
 	sleeps?: SleepTime[];
-	/** Sleep this many minutes after the last shot ends; `None` = off. */
-	sleepAfterShotMin?: number;
 }
 
 /** How the hot-water amount is set. */
@@ -9969,6 +9955,26 @@ export interface ShotSelections {
 }
 
 /**
+ * What a shell froze when the shot started that the stored shot doesn't
+ * carry: the profile's name and the brew params (#872). Every field
+ * optional; an absent one is left out of the line.
+ */
+export interface ShotStartContext {
+	/** The active profile's display name at shot start. */
+	profileName?: string;
+	/** The yield target at shot start, grams. */
+	yieldTarget?: number;
+	/** The brew temperature at shot start, °C. */
+	brewTemp?: number;
+	/** The pre-infusion target at shot start, seconds. */
+	preinfuseTarget?: number;
+	/** Stop-on-weight at shot start. */
+	stopOnWeight?: boolean;
+	/** Auto-tare at shot start. */
+	autoTare?: boolean;
+}
+
+/**
  * One shot's inputs to the History summary strip — a light projection
  * so the FFI ships five numbers per row, not whole telemetry records.
  * The shells build it from what they hold: web derives the weights via
@@ -12032,10 +12038,7 @@ export enum ScaleTimerStage {
 export enum ScheduleAction {
 	/** Wake the machine (a wake time came). */
 	Wake = "Wake",
-	/**
-	 * Put the machine to sleep (a sleep time came, or the last shot was
-	 * long enough ago).
-	 */
+	/** Put the machine to sleep (a sleep time came). */
 	Sleep = "Sleep",
 }
 

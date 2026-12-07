@@ -90,7 +90,7 @@ internal class MachineSessionController(
     /** The library records a completed shot ([LibraryController.captureCompletedShot]). */
     private val captureCompletedShot: (Long, Float?, Float?, Float?, Long, String, ShotDisposition, Float?) -> Unit,
     /** Keep a completed shot's replayable capture ([LibraryController.saveShotCapture], #645). */
-    private val saveShotCapture: (String, String) -> Unit = { _, _ -> },
+    private val saveShotCapture: (id: String, jsonl: String, atStart: coffee.crema.core.ShotStartContext?, toMs: Long) -> Unit = { _, _, _, _ -> },
     /** Show the core's hot-water target (a hub tells its remotes). */
     private val setHotWaterTarget: (HotWaterTarget?) -> Unit,
     /** Push the hub's config snapshot to its remotes (a no-op elsewhere). */
@@ -186,8 +186,10 @@ internal class MachineSessionController(
     /** Connect-time machine-info sweep (see [readMachineInfo]); cancelled on reconnect/disconnect. */
     private var machineInfoJob: kotlinx.coroutines.Job? = null
 
-    /** The pending [pushDesiredProfile] (a dial change waiting to settle). */
-    private var desiredPushJob: Job? = null
+    /** Bumped by a shot start, whose own push supersedes every
+     *  [pushDesiredProfile] still queued on the lane: one queued before the
+     *  bump does nothing when it runs. */
+    private val desiredPushEpoch = java.util.concurrent.atomic.AtomicLong()
 
     init {
         lane.on<Event.MachineStateChanged> { event ->
@@ -277,6 +279,10 @@ internal class MachineSessionController(
             // The capture's span starts here (the notification clock), 15 s
             // early, as web's capture lead (#645).
             shotStartedAtElapsed = SystemClock.elapsedRealtime()
+            // What the capture's context line needs that the stored shot
+            // doesn't carry: the profile and the brew params as the shot
+            // starts (#872, web's `brewParamsAtShotStart`).
+            shotStartContext = shotStartContextOf(uiState())
             // Entering a shot: flip the resting↔extracting flag and zero the
             // per-shot counters so the Brew timer / phase / volume restart.
             // The readouts first: nothing sees a running shot over the last
@@ -569,11 +575,13 @@ internal class MachineSessionController(
             shotStartedAtElapsed?.let { started ->
                 if ((c.disposition ?: ShotDisposition.Record) == ShotDisposition.Record) {
                     val from = (started - LEAD_BEFORE_SHOT_MS).coerceAtLeast(0L).toULong()
-                    val slice = runCatching { bridge.captureSliceJsonl(from, SystemClock.elapsedRealtime().toULong()) }.getOrNull()
-                    if (!slice.isNullOrBlank()) saveShotCapture(shotId, slice)
+                    val to = SystemClock.elapsedRealtime()
+                    val slice = runCatching { bridge.captureSliceJsonl(from, to.toULong()) }.getOrNull()
+                    if (!slice.isNullOrBlank()) saveShotCapture(shotId, slice, shotStartContext, to)
                 }
             }
             shotStartedAtElapsed = null
+            shotStartContext = null
             // The water flush is [MaintenanceController]'s own handler.
             // Freeze this shot's event trail to disk while it is still in
             // the rolling buffer. A "stop at weight didn't work" report
@@ -846,6 +854,9 @@ internal class MachineSessionController(
     private fun nowMs(): ULong = SystemClock.elapsedRealtime().toULong()
 
     /** When the running shot started, on the notification clock; null between shots. */
+    /** The at-start context frozen on ShotStarted for the capture's line (#872). */
+    private var shotStartContext: coffee.crema.core.ShotStartContext? = null
+
     private var shotStartedAtElapsed: Long? = null
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
@@ -1112,8 +1123,8 @@ internal class MachineSessionController(
         runCatching { bridge.setFlowEstimateStop(s.flowEstimateStop) }
             .onFailure { appendLog("Re-assert flow-estimate stop failed: ${it.message}") }
         pushStartSettings(s)
-        // The start's own push supersedes a dial push still settling.
-        desiredPushJob?.cancel()
+        // The start's own push supersedes every push still queued.
+        desiredPushEpoch.incrementAndGet()
         val result = runCatching {
             json.decodeFromString(
                 StartShotResult.serializer(),
@@ -1191,12 +1202,17 @@ internal class MachineSessionController(
         // A remote's read-only mirror shows the hub's changes from the
         // snapshot until the relay carries the cup (#663).
         val qcJson = if (uiState().mirror != null) s.brewParams?.let { json.encodeToString(coffee.crema.core.CupChanges.serializer(), it) } else null
-        // The latest push wins. The core waits for a dial to rest (de1app's
-        // 0.5 s) before it uploads, on a WakeAt deadline: no timer here.
-        desiredPushJob?.cancel()
+        // Every push runs, in order, on the lane: the core waits for a dial
+        // to rest (de1app's 0.5 s) before it uploads, on a WakeAt deadline,
+        // so there is nothing to coalesce here. Cancelling a queued push for
+        // a later one moved the profile change behind any cup edit queued
+        // between them: the edit landed on the profile before, and the pick
+        // then ended it (#950).
+        val epoch = desiredPushEpoch.get()
         val pickedId = s.activeProfileId
         val pickedName = s.activeProfile()?.name ?: ""
-        desiredPushJob = scope.launch(lane.dispatcher) {
+        scope.launch(lane.dispatcher) {
+            if (desiredPushEpoch.get() != epoch) return@launch
             pickedFrom = desiredProfileId
             this@MachineSessionController.pickedName = pickedName
             sendingProfile = pickedId != desiredProfileId
@@ -1458,3 +1474,21 @@ private val noticeJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = t
 
 /** How far before a shot's start its capture reaches, as web's capture lead. */
 private const val LEAD_BEFORE_SHOT_MS = 15_000L
+
+/**
+ * The capture's at-start context (#872) from the device's own state as a
+ * shot starts: the active profile's name, the next cup the core resolved
+ * (yield, brew temperature, pre-infusion) and the stop-on-weight and
+ * auto-tare switches.
+ */
+internal fun shotStartContextOf(s: MainUiState): coffee.crema.core.ShotStartContext {
+    val cup = s.resolvedCup
+    return coffee.crema.core.ShotStartContext(
+        profileName = s.activeProfile()?.name,
+        yieldTarget = cup?.yieldG?.value?.toDouble(),
+        brewTemp = cup?.brewTemp?.value?.toDouble(),
+        preinfuseTarget = cup?.preinf?.value?.toDouble(),
+        stopOnWeight = s.stopOnWeight,
+        autoTare = s.autoTare,
+    )
+}
