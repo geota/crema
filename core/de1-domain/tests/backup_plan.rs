@@ -1546,9 +1546,10 @@ fn the_deleted_shots_ledger_rides_a_backup() {
         },
     ];
     let merged = record_deleted_shots(&RecordDeletedInput {
-        ledger: device.into_iter().chain(backup).collect(),
+        ledger: device,
         deleted: Vec::new(),
-        now_ms: 1,
+        now_ms: 100,
+        restored: backup,
     });
     assert_eq!(
         merged

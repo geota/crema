@@ -47,8 +47,12 @@ const validLedger = (v: unknown): v is DeletedShot[] => Array.isArray(v) && v.ev
 const entryKey = (e: DeletedShot): string => `${DELETED_SHOT_PREFIX}${e.completedAt}|${e.beanName}`;
 
 /** The core's rule: `ledger` with `deleted` added, one per key, newest first, capped. */
-const fold = (ledger: readonly DeletedShot[], deleted: readonly DeletingShot[], nowMs: number): DeletedShot[] =>
-	JSON.parse(recordDeletedShotsJson(JSON.stringify({ ledger, deleted, nowMs }))) as DeletedShot[];
+const fold = (
+	ledger: readonly DeletedShot[],
+	deleted: readonly DeletingShot[],
+	nowMs: number,
+	restored: readonly DeletedShot[] = []
+): DeletedShot[] => JSON.parse(recordDeletedShotsJson(JSON.stringify({ ledger, deleted, nowMs, restored }))) as DeletedShot[];
 
 /** The stored entries by key, and the keys under the prefix that don't read. */
 function scanEntries(): { entries: Map<string, DeletedShot>; unreadable: string[] } {
@@ -169,7 +173,8 @@ export function recordDeletedShots(shots: readonly DeletingShot[], nowMs: number
 export function restoreDeletedShots(entries: readonly DeletedShot[], nowMs: number = Date.now()): boolean {
 	try {
 		let landed = true;
-		for (const e of fold(entries, [], nowMs)) landed = keepEntry(e, nowMs) && landed;
+		// As restored entries: a time past now is held to now (#956 review).
+		for (const e of fold([], [], nowMs, entries)) landed = keepEntry(e, nowMs) && landed;
 		moveLegacyList(nowMs);
 		pruneEntries(nowMs);
 		return landed;

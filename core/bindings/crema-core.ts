@@ -8375,7 +8375,7 @@ export interface RecipeTemplateInfo {
 	checked: boolean;
 }
 
-/** [`record_deleted_shots`]' input. Every field is required. */
+/** [`record_deleted_shots`]' input. Every field but `restored` is required. */
 export interface RecordDeletedInput {
 	/** The ledger as it stands. */
 	ledger: DeletedShot[];
@@ -8383,6 +8383,13 @@ export interface RecordDeletedInput {
 	deleted: DeletingShot[];
 	/** Now, Unix ms: the entries' `deletedAt`. */
 	nowMs: number;
+	/**
+	 * A backup's entries, added on a restore (#944). Each `deletedAt` is
+	 * held to `nowMs` at most: a file from a device whose clock ran ahead
+	 * would otherwise pin every later delete's time to its future one, and
+	 * at the cap its entries would outlast this device's own.
+	 */
+	restored?: DeletedShot[];
 }
 
 /** What [`edited_remaining`] reads: the bag editor's size and remaining. */

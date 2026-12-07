@@ -690,6 +690,8 @@ export type RestoreOutcome =
 			settingsApplied: boolean;
 			/** The marker couldn't be moved to `finishing`, so it was removed. */
 			markerDropped: boolean;
+			/** The backup's deleted shots didn't all land on this device's ledger (a full localStorage). */
+			ledgerFailed: boolean;
 	  }
 	| { kind: 'stopped'; plan: RestorePlan; at: RestoreStep; landed: RestoreStep[] };
 
@@ -996,6 +998,7 @@ async function applyPlan(
 
 	// 7. Series, then rows, with nothing deleted.
 	let curvesFailed = 0;
+	let ledgerFailed = false;
 	if (
 		!(await step('shots', async () => {
 			// The P3 store computes it again after the series land, over
@@ -1019,10 +1022,11 @@ async function applyPlan(
 			);
 			// The deleted-shots ledger (#944, X28), with the history: the backup's
 			// entries are added to this device's, in either mode. No machine
-			// write, so not behind step 8's wait, which may skip. A write that
-			// didn't land stops here, like any other store's.
+			// write, so not behind step 8's wait, which may skip. Best-effort, as
+			// every ledger write is: one that didn't land is a warning, and the
+			// restore goes on (#956 review).
 			if (records.deletedShots && plan.deletedShots === PlanAction.Apply) {
-				return restoreDeletedShots(records.deletedShots, now());
+				ledgerFailed = !restoreDeletedShots(records.deletedShots, now());
 			}
 			return true;
 		}))
@@ -1070,5 +1074,5 @@ async function applyPlan(
 		dropMarker();
 		markerDropped = true;
 	}
-	return { kind: 'done', plan, curvesFailed, singletonsSkipped, settingsApplied, markerDropped };
+	return { kind: 'done', plan, curvesFailed, singletonsSkipped, settingsApplied, markerDropped, ledgerFailed };
 }

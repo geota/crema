@@ -37,7 +37,7 @@ import { coerceBean } from '#lib/bean/model.js';
 import { DELETE_AFTER_MS, MARKER_KEY, beginMarker, checkMarkerAtBoot, readMarker } from './marker';
 import { confirmText, outcomeMessage, refusalMessage } from './report';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
-import { deletedShots, recordDeletedShots } from '#lib/history/deleted-shots.js';
+import { DELETED_SHOT_PREFIX, deletedShots, recordDeletedShots } from '#lib/history/deleted-shots.js';
 
 const samples = [
 	{
@@ -1095,6 +1095,32 @@ describe('the deleted-shots ledger (#944, X28)', () => {
 		resetAll();
 		await runRestore(prepareBackup(built.jsonl, 'empty'), 'merge', {}, deps(new FakeLocks()));
 		expect(deletedShots()).toEqual([entry(1_700_000_123_000, 'sample bag', 20)]);
+	});
+
+	it('a ledger write that fails is a warning: the restore goes on (#956 review)', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		recordDeletedShots([{ completedAt: 1_700_000_123_456, beanName: 'Sample Bag' }], 20);
+		const built = (await buildBackupJsonl())!;
+		resetAll();
+		const setItem = localStorage.setItem.bind(localStorage);
+		vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+			if (k.startsWith(DELETED_SHOT_PREFIX)) throw new DOMException('full', 'QuotaExceededError');
+			setItem(k, v);
+		});
+		const out = await runRestore(prepareBackup(built.jsonl, 'empty'), 'merge', {}, deps(new FakeLocks()));
+		vi.restoreAllMocks();
+		expect(out).toMatchObject({ kind: 'done', ledgerFailed: true });
+		expect(getBeanStore().beans.map((b) => b.id)).toEqual(['b1']);
+	});
+
+	it('a backup entry deleted in the future is held to the restore time (#956 review)', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		recordDeletedShots([{ completedAt: 1_700_000_123_456, beanName: 'Sample Bag' }], 9_000_000_000_000);
+		const built = (await buildBackupJsonl())!;
+		resetAll();
+		const out = await runRestore(prepareBackup(built.jsonl, 'empty'), 'merge', {}, deps(new FakeLocks(), { now: () => 1_800_000_000_000 }));
+		expect(out).toMatchObject({ kind: 'done', ledgerFailed: false });
+		expect(deletedShots()).toEqual([entry(1_700_000_123_000, 'sample bag', 1_800_000_000_000)]);
 	});
 
 	it('a backup without the line leaves the ledger alone', async () => {

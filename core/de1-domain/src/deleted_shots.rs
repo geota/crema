@@ -66,7 +66,7 @@ pub struct DeletingShot {
     pub bean_name: Option<String>,
 }
 
-/// [`record_deleted_shots`]' input. Every field is required.
+/// [`record_deleted_shots`]' input. Every field but `restored` is required.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +78,12 @@ pub struct RecordDeletedInput {
     /// Now, Unix ms: the entries' `deletedAt`.
     #[typeshare(serialized_as = "I64")]
     pub now_ms: i64,
+    /// A backup's entries, added on a restore (#944). Each `deletedAt` is
+    /// held to `nowMs` at most: a file from a device whose clock ran ahead
+    /// would otherwise pin every later delete's time to its future one, and
+    /// at the cap its entries would outlast this device's own.
+    #[serde(default)]
+    pub restored: Vec<DeletedShot>,
 }
 
 fn key_of(completed_at: i64, bean_name: Option<&str>) -> (u64, String) {
@@ -121,7 +127,13 @@ pub fn record_deleted_shots(input: &RecordDeletedInput) -> Vec<DeletedShot> {
         .ledger
         .iter()
         .map(|e| entry_of(key_of(e.completed_at, Some(&e.bean_name)), e.deleted_at));
-    for (key, entry) in kept.chain(incoming) {
+    let restored = input.restored.iter().map(|e| {
+        entry_of(
+            key_of(e.completed_at, Some(&e.bean_name)),
+            e.deleted_at.min(input.now_ms),
+        )
+    });
+    for (key, entry) in kept.chain(restored).chain(incoming) {
         match by_key.get(&key) {
             Some(held) if held.deleted_at >= entry.deleted_at => {}
             _ => {
@@ -172,7 +184,30 @@ mod tests {
             ledger,
             deleted,
             now_ms,
+            restored: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_restored_entry_from_the_future_is_held_to_now() {
+        let entry = |completed_at: i64, deleted_at: i64| DeletedShot {
+            completed_at,
+            bean_name: "sample bag".into(),
+            deleted_at,
+        };
+        let l = record_deleted_shots(&RecordDeletedInput {
+            ledger: vec![entry(1_000, 50)],
+            deleted: Vec::new(),
+            now_ms: 100,
+            restored: vec![entry(2_000, 9_999), entry(3_000, 70)],
+        });
+        assert_eq!(
+            l.iter().map(|e| (e.completed_at, e.deleted_at)).collect::<Vec<_>>(),
+            vec![(2_000, 100), (3_000, 70), (1_000, 50)]
+        );
+        // The next delete here isn't pinned to the file's future time.
+        let next = record(l, vec![DeletingShot { completed_at: 4_000, bean_name: None }], 110);
+        assert_eq!(next[0].deleted_at, 110);
     }
 
     #[test]

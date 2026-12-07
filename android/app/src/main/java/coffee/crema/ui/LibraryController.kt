@@ -2294,14 +2294,14 @@ class LibraryController(
             return ok
         }
 
-        override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
-            val failed = applyShotRows(plan, records) ?: return null
-            // The deleted-shots ledger (#944, X28), with the history: the backup's
-            // entries are added to this device's, in either mode. A write that
-            // didn't land stops here, like any other store's.
-            val ledger = records.parsed.deletedShots
-            if (ledger != null && plan.deletedShots == coffee.crema.core.PlanAction.Apply && !restoreDeletedShots(ledger)) return null
-            return failed
+        override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? =
+            applyShotRows(plan, records)
+
+        /** The deleted-shots ledger (#944, X28), after the history: the backup's
+         *  entries are added to this device's, in either mode. */
+        override suspend fun applyDeletedShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
+            val ledger = records.parsed.deletedShots ?: return true
+            return plan.deletedShots != coffee.crema.core.PlanAction.Apply || restoreDeletedShots(ledger)
         }
 
         private suspend fun applyShotRows(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
@@ -2608,7 +2608,8 @@ class LibraryController(
         deletedShotsLoaded.await()
         val at = System.currentTimeMillis()
         synchronized(ledgerLock) {
-            deletedShots = coffee.crema.history.recordDeletedShots(deletedShots + entries, emptyList(), at)
+            // As restored entries: a time past now is held to now (#956 review).
+            deletedShots = coffee.crema.history.recordDeletedShots(deletedShots, emptyList(), at, restored = entries)
         }
         return saveDeletedShots()
     }

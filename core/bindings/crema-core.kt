@@ -8759,7 +8759,7 @@ data class RecipeTemplateInfo (
 	val checked: Boolean
 )
 
-/// [`record_deleted_shots`]' input. Every field is required.
+/// [`record_deleted_shots`]' input. Every field but `restored` is required.
 @Serializable
 data class RecordDeletedInput (
 	/// The ledger as it stands.
@@ -8767,7 +8767,12 @@ data class RecordDeletedInput (
 	/// The shots just deleted.
 	val deleted: List<DeletingShot>,
 	/// Now, Unix ms: the entries' `deletedAt`.
-	val nowMs: Long
+	val nowMs: Long,
+	/// A backup's entries, added on a restore (#944). Each `deletedAt` is
+	/// held to `nowMs` at most: a file from a device whose clock ran ahead
+	/// would otherwise pin every later delete's time to its future one, and
+	/// at the cap its entries would outlast this device's own.
+	val restored: List<DeletedShot>? = null
 )
 
 /// What [`edited_remaining`] reads: the bag editor's size and remaining.
