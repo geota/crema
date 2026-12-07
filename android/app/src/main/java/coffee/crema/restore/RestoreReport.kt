@@ -176,6 +176,7 @@ fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
                 else "Added the newest $added of ${added + left} shots: Crema keeps 300 for now. None of yours were removed."
             },
             outcome.curvesFailed.takeIf { it > 0 }?.let { "${plural(it, "curve")} couldn't be saved." },
+            if (outcome.ledgerFailed) "The deleted-shots list wasn't fully restored." else null,
             if (outcome.singletonsSkipped) "A shot was still running, so settings and maintenance weren't changed. Run it again to apply them." else null,
         ).joinToString(" ")
     }

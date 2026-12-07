@@ -501,7 +501,7 @@
 <StGroup title="Machine sleep">
 	<StRow
 		title="Sleep after"
-		sub="Put the DE1 to sleep after this long unused — no touches in Crema, no brewing, steaming or rinsing. Scale readings don't count."
+		sub="Put the DE1 to sleep after this long unused, however it woke: from Crema, its own button or a scheduled wake. Touches in Crema, brewing, steaming and rinsing count as use; scale readings don't."
 	>
 		{#snippet control()}
 			<StSelect

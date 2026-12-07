@@ -161,7 +161,10 @@ data class ArchiveLayout (
 	val backupJsonlMember: String,
 	/// The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
 	/// `/`: a photo is `<imagesDir><bean id>`.
-	val imagesDir: String
+	val imagesDir: String,
+	/// How many of a photo's first bytes a Beanconqueror export's
+	/// `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+	val photoHeadBytes: UInt
 )
 
 /// A photo from the archive (an entry, or a dropped file's name) and the
@@ -192,7 +195,10 @@ data class ArchiveReadPlan (
 	/// The library's `images/<bean id>`, with the bag each names.
 	val imageEntries: List<ArchiveEntry>,
 	/// Beanconqueror photo files beside the main file, bound by name later.
-	val photoEntries: List<String>
+	val photoEntries: List<String>,
+	/// Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+	/// sit beside the main file. They aren't imported; the summary says so (#704).
+	val baristaModeSkipped: Boolean? = null
 )
 
 /// A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
@@ -2286,15 +2292,7 @@ data class WakeTime (
 	/// A Bengle's firmware window length, minutes, ending earlier at the
 	/// next scheduled sleep. `None` = the firmware default,
 	/// [`FIRMWARE_DEFAULT_WINDOW_MIN`].
-	val keepAwakeMin: UInt? = null,
-	/// After this wake woke a classic DE1, it sleeps this many minutes
-	/// after its last use (or after the wake, if it isn't used). A Bengle
-	/// keeps its firmware window instead. `None` =
-	/// [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
-	val sleepAfterUseMin: UInt? = null,
-	/// ... and no later than this many minutes after the wake. `None` =
-	/// [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
-	val sleepCapMin: UInt? = null
+	val keepAwakeMin: UInt? = null
 )
 
 /// One sleep time.
@@ -2318,9 +2316,7 @@ data class MachineSchedule (
 	/// Wake times.
 	val wakes: List<WakeTime>? = null,
 	/// Sleep times.
-	val sleeps: List<SleepTime>? = null,
-	/// Sleep this many minutes after the last shot ends; `None` = off.
-	val sleepAfterShotMin: UInt? = null
+	val sleeps: List<SleepTime>? = null
 )
 
 /// How the hot-water amount is set.
@@ -4864,7 +4860,7 @@ data class DecentMachine (
 )
 
 /// One deleted shot, as the ledger keeps it. Its first two fields are a shot
-/// key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+/// key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
 @Serializable
 data class DeletedShot (
 	/// When the shot completed, Unix ms, down to the whole second.
@@ -4873,6 +4869,13 @@ data class DeletedShot (
 	val beanName: String,
 	/// When it was deleted, Unix ms.
 	val deletedAt: Long
+)
+
+/// The deleted-shots line (#944, `kind` removed): the ledger's entries, as
+/// [`crate::deleted_shots::record_deleted_shots`] keeps them.
+@Serializable
+data class DeletedShotsLine (
+	val entries: List<DeletedShot>
 )
 
 /// A shot being deleted, as the shell has it.
@@ -7033,7 +7036,10 @@ data class ImportedShotPlan (
 	/// Indexes into `incoming`, in order.
 	val keep: List<UInt>,
 	/// Shots left out: already here, or twice in the file.
-	val duplicates: UInt
+	val duplicates: UInt,
+	/// Shots left out because they were deleted here (on the ledger, and
+	/// not already here), so the import can say so (#729).
+	val deleted: UInt? = null
 )
 
 /// An unbound local row, or unbound tombstone, a remote row may be the upload of.
@@ -8743,7 +8749,7 @@ data class RecipeTemplateInfo (
 	val checked: Boolean
 )
 
-/// [`record_deleted_shots`]' input. Every field is required.
+/// [`record_deleted_shots`]' input. Every field but `restored` is required.
 @Serializable
 data class RecordDeletedInput (
 	/// The ledger as it stands.
@@ -8751,7 +8757,12 @@ data class RecordDeletedInput (
 	/// The shots just deleted.
 	val deleted: List<DeletingShot>,
 	/// Now, Unix ms: the entries' `deletedAt`.
-	val nowMs: Long
+	val nowMs: Long,
+	/// A backup's entries, added on a restore (#944). Each `deletedAt` is
+	/// held to `nowMs` at most: a file from a device whose clock ran ahead
+	/// would otherwise pin every later delete's time to its future one, and
+	/// at the cap its entries would outlast this device's own.
+	val restored: List<DeletedShot>? = null
 )
 
 /// What [`edited_remaining`] reads: the bag editor's size and remaining.
@@ -9043,6 +9054,12 @@ data class RestorePlan (
 	/// The flow-calibration ledger (#673): the backup's replaces the device's
 	/// on Replace, or on a merge into an empty one.
 	val flowCalibration: PlanAction,
+	/// The deleted-shots ledger (#944, X28): Apply whenever the backup carries
+	/// one, in either mode. Applying adds its entries to the device's
+	/// ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
+	/// replaces them: an entry dropped would let a re-import bring a deleted
+	/// shot back.
+	val deletedShots: PlanAction,
 	val profileMeta: ProfileMetaPlan,
 	val recipeMeta: RecipeMetaPlan,
 	/// Replace clears an active bean the backup doesn't have.
@@ -10203,6 +10220,25 @@ data class ShotSelections (
 	/// (trimmed), a grind that isn't a plain number included. `None` or blank
 	/// = no grind.
 	val grind: String? = null
+)
+
+/// What a shell froze when the shot started that the stored shot doesn't
+/// carry: the profile's name and the brew params (#872). Every field
+/// optional; an absent one is left out of the line.
+@Serializable
+data class ShotStartContext (
+	/// The active profile's display name at shot start.
+	val profileName: String? = null,
+	/// The yield target at shot start, grams.
+	val yieldTarget: Double? = null,
+	/// The brew temperature at shot start, °C.
+	val brewTemp: Double? = null,
+	/// The pre-infusion target at shot start, seconds.
+	val preinfuseTarget: Double? = null,
+	/// Stop-on-weight at shot start.
+	val stopOnWeight: Boolean? = null,
+	/// Auto-tare at shot start.
+	val autoTare: Boolean? = null
 )
 
 /// One shot's inputs to the History summary strip — a light projection
@@ -12915,8 +12951,7 @@ enum class ScheduleAction(val string: String) {
 	/// Wake the machine (a wake time came).
 	@SerialName("Wake")
 	Wake("Wake"),
-	/// Put the machine to sleep (a sleep time came, or the last shot was
-	/// long enough ago).
+	/// Put the machine to sleep (a sleep time came).
 	@SerialName("Sleep")
 	Sleep("Sleep"),
 }

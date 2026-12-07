@@ -51,10 +51,6 @@ impl CremaCore {
                 }
             }
             IdleSleepInput::Activity { .. } => {
-                // The same use resets the schedule's after-use sleep.
-                if !self.read_only {
-                    self.schedule_on_user_activity();
-                }
                 // No presence poke into a DE1 a firmware flash holds (its
                 // transfer, erase hold or reboot window): the activity still
                 // counts, but the write would be refused anyway.
@@ -80,8 +76,9 @@ impl CremaCore {
             IdleSleepInput::Link { ready } => self.idle_sleep.link(ready),
             IdleSleepInput::Tick => {
                 if !self.read_only {
-                    // A scheduled wake window pins the countdown like work
-                    // does (X18), without holding the schedule's own Sleep.
+                    // A Bengle's scheduled wake window pins the countdown like
+                    // work does (X18), without holding the schedule's own
+                    // Sleep.
                     let busy = self.idle_sleep_busy() || self.schedule_holds_idle_sleep();
                     let action = self.idle_sleep.tick(now_ms, busy);
                     self.apply_idle_sleep_action(action, &mut out);
@@ -269,6 +266,61 @@ mod tests {
         for m in 61..400 {
             assert_eq!(sleep_writes(&tick(&mut core, T0 + m * MIN)), 0);
         }
+    }
+
+    #[test]
+    fn a_headless_wake_counts_as_use() {
+        let mut core = ready_core();
+        report(&mut core, MachineState::Sleep, 0);
+        let (outcome, _) =
+            core.headless_wake(std::time::Duration::from_millis(T0 + 30 * MIN), false);
+        assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+        report(&mut core, MachineState::Idle, 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 30 * MIN)), 0);
+        // "Sleep after" runs from the wake.
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 89 * MIN)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 90 * MIN)), 1);
+    }
+
+    #[test]
+    fn an_unattended_wake_sleeps_after_the_cap_even_on_never() {
+        let mut core = ready_core();
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, T0);
+        report(&mut core, MachineState::Sleep, 0);
+        let at = T0 + 30 * MIN;
+        let (outcome, _) = core.headless_wake(std::time::Duration::from_millis(at), true);
+        assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+        report(&mut core, MachineState::Idle, 0);
+        assert_eq!(sleep_writes(&tick(&mut core, at)), 0);
+        let cap = u64::from(de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        assert_eq!(core.idle_sleep_due_ms(), Some(at + cap));
+        assert_eq!(sleep_writes(&tick(&mut core, at + cap - 1)), 0);
+        assert_eq!(sleep_writes(&tick(&mut core, at + cap)), 1);
+    }
+
+    #[test]
+    fn an_attended_wake_on_never_stays_awake() {
+        let mut core = ready_core();
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, T0);
+        report(&mut core, MachineState::Sleep, 0);
+        let at = T0 + 30 * MIN;
+        let _ = core.headless_wake(std::time::Duration::from_millis(at), false);
+        report(&mut core, MachineState::Idle, 0);
+        assert_eq!(sleep_writes(&tick(&mut core, at)), 0);
+        assert_eq!(core.idle_sleep_due_ms(), None);
+        assert_eq!(sleep_writes(&tick(&mut core, at + 600 * MIN)), 0);
+    }
+
+    #[test]
+    fn the_timer_adopts_a_headless_sleep_as_its_own() {
+        let mut core = ready_core();
+        let (outcome, out) = core.headless_sleep(std::time::Duration::from_millis(T0 + 59 * MIN));
+        assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+        assert_eq!(sleep_writes(&out), 1);
+        // Due now, but the machine hasn't confirmed yet: no second Sleep.
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 60 * MIN)), 0);
+        report(&mut core, MachineState::GoingToSleep, 0);
+        assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 0);
     }
 
     #[test]

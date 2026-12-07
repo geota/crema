@@ -92,6 +92,8 @@ class DeletedShotsVmTest {
 
         import(vm)
         assertEquals(1, shots(vm).size, "the deleted brew stays out, and the other isn't doubled")
+        // And the notice says so (#729).
+        assertEquals("Already imported — nothing new to add · 1 deleted shot left out", vm.ui.value.userMessages.last())
         assertFalse(shots(vm).any { it.completedAtMs == gone.completedAtMs })
 
         // The ledger is on disk: a fresh start still keeps it out, through the
@@ -114,6 +116,34 @@ class DeletedShotsVmTest {
         VmHarness.idleUntil("the ledger erased") { !ledgerFile().exists() && shots(vm).isEmpty() }
         import(vm)
         assertEquals(2, shots(vm).size)
+    }
+
+    /**
+     * #944 (X28): the ledger rides a backup, so a device restored from it, in
+     * either mode, doesn't re-import a shot deleted before the backup.
+     */
+    @Test
+    fun `a restored device keeps a deleted shot out of a re-import`() {
+        val vm = vmWith()
+        import(vm)
+        val gone = shots(vm).first()
+        deleteWritten(vm, gone.id)
+        val backup = checkNotNull(VmHarness.backupBytes(vm))
+        for (mode in listOf(MainViewModel.RestoreMode.MERGE, MainViewModel.RestoreMode.WIPE)) {
+            // The same history, but no ledger: what a device that never saw
+            // the delete holds.
+            VmHarness.end(store)
+            assertTrue(ledgerFile().delete())
+            val fresh = VmHarness.build(store)
+            VmHarness.awaitStartupLoaded(fresh)
+            assertFalse(ledgerFile().exists())
+            VmHarness.restore(fresh, backup, mode)
+            VmHarness.idleUntil("the ledger restored ($mode)") { ledgerFile().exists() }
+            assertEquals(1, shots(fresh).size, "$mode: the backup's one shot")
+            import(fresh)
+            assertEquals(1, shots(fresh).size, "$mode: the deleted brew stays out, and the other isn't doubled")
+            assertFalse(shots(fresh).any { it.completedAtMs == gone.completedAtMs })
+        }
     }
 
     @Test

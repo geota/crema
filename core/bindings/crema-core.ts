@@ -140,6 +140,11 @@ export interface ArchiveLayout {
 	 * `/`: a photo is `<imagesDir><bean id>`.
 	 */
 	imagesDir: string;
+	/**
+	 * How many of a photo's first bytes a Beanconqueror export's
+	 * `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+	 */
+	photoHeadBytes: number;
 }
 
 /**
@@ -170,6 +175,11 @@ export interface ArchiveReadPlan {
 	imageEntries: ArchiveEntry[];
 	/** Beanconqueror photo files beside the main file, bound by name later. */
 	photoEntries: string[];
+	/**
+	 * Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+	 * sit beside the main file. They aren't imported; the summary says so (#704).
+	 */
+	baristaModeSkipped?: boolean;
 }
 
 /**
@@ -2375,18 +2385,6 @@ export interface WakeTime {
 	 * [`FIRMWARE_DEFAULT_WINDOW_MIN`].
 	 */
 	keepAwakeMin?: number;
-	/**
-	 * After this wake woke a classic DE1, it sleeps this many minutes
-	 * after its last use (or after the wake, if it isn't used). A Bengle
-	 * keeps its firmware window instead. `None` =
-	 * [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
-	 */
-	sleepAfterUseMin?: number;
-	/**
-	 * ... and no later than this many minutes after the wake. `None` =
-	 * [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
-	 */
-	sleepCapMin?: number;
 }
 
 /** One sleep time. */
@@ -2409,8 +2407,6 @@ export interface MachineSchedule {
 	wakes?: WakeTime[];
 	/** Sleep times. */
 	sleeps?: SleepTime[];
-	/** Sleep this many minutes after the last shot ends; `None` = off. */
-	sleepAfterShotMin?: number;
 }
 
 /** How the hot-water amount is set. */
@@ -4715,7 +4711,7 @@ export interface DecentMachine {
 
 /**
  * One deleted shot, as the ledger keeps it. Its first two fields are a shot
- * key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+ * key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
  */
 export interface DeletedShot {
 	/** When the shot completed, Unix ms, down to the whole second. */
@@ -4724,6 +4720,14 @@ export interface DeletedShot {
 	beanName: string;
 	/** When it was deleted, Unix ms. */
 	deletedAt: number;
+}
+
+/**
+ * The deleted-shots line (#944, `kind` removed): the ledger's entries, as
+ * [`crate::deleted_shots::record_deleted_shots`] keeps them.
+ */
+export interface DeletedShotsLine {
+	entries: DeletedShot[];
 }
 
 /** A shot being deleted, as the shell has it. */
@@ -6710,6 +6714,11 @@ export interface ImportedShotPlan {
 	keep: number[];
 	/** Shots left out: already here, or twice in the file. */
 	duplicates: number;
+	/**
+	 * Shots left out because they were deleted here (on the ledger, and
+	 * not already here), so the import can say so (#729).
+	 */
+	deleted?: number;
 }
 
 /** An unbound local row, or unbound tombstone, a remote row may be the upload of. */
@@ -8352,7 +8361,7 @@ export interface RecipeTemplateInfo {
 	checked: boolean;
 }
 
-/** [`record_deleted_shots`]' input. Every field is required. */
+/** [`record_deleted_shots`]' input. Every field but `restored` is required. */
 export interface RecordDeletedInput {
 	/** The ledger as it stands. */
 	ledger: DeletedShot[];
@@ -8360,6 +8369,13 @@ export interface RecordDeletedInput {
 	deleted: DeletingShot[];
 	/** Now, Unix ms: the entries' `deletedAt`. */
 	nowMs: number;
+	/**
+	 * A backup's entries, added on a restore (#944). Each `deletedAt` is
+	 * held to `nowMs` at most: a file from a device whose clock ran ahead
+	 * would otherwise pin every later delete's time to its future one, and
+	 * at the cap its entries would outlast this device's own.
+	 */
+	restored?: DeletedShot[];
 }
 
 /** What [`edited_remaining`] reads: the bag editor's size and remaining. */
@@ -8655,6 +8671,14 @@ export interface RestorePlan {
 	 * on Replace, or on a merge into an empty one.
 	 */
 	flowCalibration: PlanAction;
+	/**
+	 * The deleted-shots ledger (#944, X28): Apply whenever the backup carries
+	 * one, in either mode. Applying adds its entries to the device's
+	 * ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
+	 * replaces them: an entry dropped would let a re-import bring a deleted
+	 * shot back.
+	 */
+	deletedShots: PlanAction;
 	profileMeta: ProfileMetaPlan;
 	recipeMeta: RecipeMetaPlan;
 	/** Replace clears an active bean the backup doesn't have. */
@@ -9966,6 +9990,26 @@ export interface ShotSelections {
 	 * = no grind.
 	 */
 	grind?: string;
+}
+
+/**
+ * What a shell froze when the shot started that the stored shot doesn't
+ * carry: the profile's name and the brew params (#872). Every field
+ * optional; an absent one is left out of the line.
+ */
+export interface ShotStartContext {
+	/** The active profile's display name at shot start. */
+	profileName?: string;
+	/** The yield target at shot start, grams. */
+	yieldTarget?: number;
+	/** The brew temperature at shot start, °C. */
+	brewTemp?: number;
+	/** The pre-infusion target at shot start, seconds. */
+	preinfuseTarget?: number;
+	/** Stop-on-weight at shot start. */
+	stopOnWeight?: boolean;
+	/** Auto-tare at shot start. */
+	autoTare?: boolean;
 }
 
 /**
@@ -12032,10 +12076,7 @@ export enum ScaleTimerStage {
 export enum ScheduleAction {
 	/** Wake the machine (a wake time came). */
 	Wake = "Wake",
-	/**
-	 * Put the machine to sleep (a sleep time came, or the last shot was
-	 * long enough ago).
-	 */
+	/** Put the machine to sleep (a sleep time came). */
 	Sleep = "Sleep",
 }
 
