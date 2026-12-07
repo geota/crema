@@ -6,6 +6,7 @@ import coffee.crema.persist.eraseStore
 import coffee.crema.persist.inSaveOrder
 import coffee.crema.persist.SafeLoad
 import coffee.crema.persist.loadStore
+import coffee.crema.persist.saveItem
 import coffee.crema.persist.saveStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,9 +61,18 @@ class MaintenanceStore(private val context: Context, private val json: Json) {
     suspend fun save(state: MaintenanceState): Boolean =
         saveStore(file, "maintenance log") { json.encodeToString(MaintenanceState.serializer(), state) }
 
-    /** Delete the store file and every copy of it (Erase all data; final review 05 N-1). */
-    suspend fun erase() {
-        inSaveOrder(file) { eraseStore(file) }
+    /** Replace the erased store with its fresh baseline, under Erase's StoreLock.
+     * A returning ViewModel may already have closed the save floor for its own
+     * load. This is not an ordinary save of a snapshot before that load: Erase
+     * owns the disk and must write its new baseline even if its ViewModel has
+     * ended. Only write after every old copy is gone, without opening the new
+     * session's save floor or leaving a backup. */
+    internal suspend fun eraseAndSeed(fresh: MaintenanceState) {
+        inSaveOrder(file) {
+            if (eraseStore(file)) {
+                saveItem(file, json.encodeToString(MaintenanceState.serializer(), fresh), keepBackup = false)
+            }
+        }
     }
 
     internal companion object {

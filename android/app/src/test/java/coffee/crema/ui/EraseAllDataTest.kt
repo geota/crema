@@ -141,6 +141,11 @@ class EraseAllDataTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val first = ViewModelStore()
         val second = ViewModelStore()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val maintenanceFile = File(app.filesDir, "maintenance.json")
+        val maintenanceOnLoad = kotlinx.coroutines.CompletableDeferred<Pair<String?, Boolean>>()
+        val safeFile = coffee.crema.persist.SafeFile
+        val previousAfterLoad = safeFile.afterLoad
         fun prefs() = File(app.filesDir, "prefs.json").takeIf { it.exists() }?.readText().orEmpty()
         try {
             val vm = VmHarness.build(first)
@@ -149,15 +154,28 @@ class EraseAllDataTest {
             vm.setBaristaName("Sam Placeholder")
             VmHarness.idleUntil("the name saved") { "Sam Placeholder" in prefs() }
             val backup = kotlin.test.assertNotNull(VmHarness.backupBytes(vm))
+            val capture = File(app.filesDir, "captures/session-20261001-120000.jsonl").apply {
+                parentFile!!.mkdirs()
+                writeText(old)
+            }
             // Hold the erase after the history, before the settings' erase.
             val held = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
             vm.eraseHeldForTest = {
                 held.complete(Unit)
                 release.await()
             }
             val erased = vm.eraseAll()
+            val freshMaintenance = vm.ui.value.maintenance
             VmHarness.idleUntil("the erase held") { held.isCompleted }
+            // Observe the returning VM's first maintenance load, before a
+            // restore can replace the baseline. The save floor must still be
+            // closed for that load; the old Erase isn't opening it for us.
+            safeFile.afterLoad = { file ->
+                previousAfterLoad(file)
+                if (file == maintenanceFile) {
+                    maintenanceOnLoad.complete(file.takeIf { it.isFile }?.readText() to safeFile.savesOpen(file))
+                }
+            }
             // Leave and come back: a new ViewModel, and a restore on it.
             first.clear()
             val back = VmHarness.build(second)
@@ -169,10 +187,22 @@ class EraseAllDataTest {
             assertEquals(before, VmHarness.restoredCount(back), "a restore ran beside the erase")
             release.complete(Unit)
             VmHarness.onMain("the erase finished") { erased.join() }
+            assertTrue(!capture.exists(), "the erase stopped before deleting BLE captures")
+            val (rawMaintenance, savesWereOpen) = VmHarness.onMain("the returning VM's maintenance load") {
+                maintenanceOnLoad.await()
+            }
+            assertTrue(!savesWereOpen, "Erase opened the new ViewModel's save floor before its load")
+            val raw = kotlin.test.assertNotNull(rawMaintenance, "the fresh maintenance baseline was not stored")
+            val reread = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(
+                coffee.crema.core.MaintenanceState.serializer(), raw,
+            )
+            assertEquals(freshMaintenance, reread)
             VmHarness.awaitRestored(back, before)
             VmHarness.idleUntil("the restored name on disk") { "Sam Placeholder" in prefs() }
             assertEquals("Sam Placeholder", back.ui.value.baristaName)
         } finally {
+            release.complete(Unit)
+            safeFile.afterLoad = previousAfterLoad
             VmHarness.end(first)
             VmHarness.end(second)
         }

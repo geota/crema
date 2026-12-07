@@ -105,10 +105,7 @@ internal class MaintenanceController(
     }
 
     /** Erase all data, the disk half: delete the store, then save [fresh]. */
-    suspend fun eraseStored(fresh: MaintenanceState) {
-        store.erase()
-        store.save(fresh)
-    }
+    suspend fun eraseStored(fresh: MaintenanceState) = store.eraseAndSeed(fresh)
 
     /**
      * Mark the water filter cleaned — rebaseline its litre counter to the current
