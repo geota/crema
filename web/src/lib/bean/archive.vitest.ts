@@ -29,7 +29,16 @@ import {
 } from './archive-import';
 import type { HistoryReads, Query } from '#lib/history/reads.svelte.js';
 import type { P3Rows } from '#lib/history/p3-rows.js';
-import { DELETED_SHOTS_KEY, recordDeletedShots } from '#lib/history/deleted-shots.js';
+import { DELETED_SHOTS_KEY, DELETED_SHOT_PREFIX, recordDeletedShots } from '#lib/history/deleted-shots.js';
+
+/** Forget every deleted shot: the earlier single list and the entries. */
+function clearDeletedShots(): void {
+	localStorage.removeItem(DELETED_SHOTS_KEY);
+	for (let i = localStorage.length - 1; i >= 0; i--) {
+		const k = localStorage.key(i);
+		if (k?.startsWith(DELETED_SHOT_PREFIX)) localStorage.removeItem(k);
+	}
+}
 
 beforeAll(async () => {
 	await initTestWasm();
@@ -259,7 +268,7 @@ describe('what is already here', () => {
 	});
 
 	it('a shot removed outright stays deleted: the ledger keeps its key (#723)', async () => {
-		localStorage.removeItem(DELETED_SHOTS_KEY);
+		clearDeletedShots();
 		const shell = new Shell();
 		const zip = file(await bcZip(), 'crema-to-beanconqueror.zip');
 		await shell.import([zip]);
@@ -268,7 +277,7 @@ describe('what is already here', () => {
 		expect(await shell.import([zip])).toMatchObject({ shots: 0 });
 		expect(shell.history).toHaveLength(1);
 		// Without the ledger it would come back.
-		localStorage.removeItem(DELETED_SHOTS_KEY);
+		clearDeletedShots();
 		expect(await shell.import([zip])).toMatchObject({ shots: 1 });
 	});
 
