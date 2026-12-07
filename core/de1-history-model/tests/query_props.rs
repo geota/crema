@@ -18,8 +18,7 @@ use de1_history::derive::coffee_key;
 use de1_history::reference::{filter_sort, group_counts, ref_rows, stats};
 use de1_history::store::{OpenOptions, Page, Role, RowIn, Store};
 use de1_history::{
-    Chip,
-    Anchor, BeanScope, Dir, HistoryQuery, Live, LiveBean, LiveMethod, Sort, SortKey,
+    Anchor, BeanScope, Chip, Dir, HistoryQuery, Live, LiveBean, LiveMethod, Sort, SortKey,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
