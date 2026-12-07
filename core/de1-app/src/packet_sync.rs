@@ -57,6 +57,10 @@ pub(crate) struct LinkSession {
     /// is this connection's, not one from before the drop. "Link up" means
     /// this; it comes before the on-ready sweep.
     pub(crate) state_seen: bool,
+    /// A headless wake or sleep went out on this link and no state report
+    /// has followed it yet: a second call waits for the report, so two
+    /// triggers inside the report's round trip write once (#933 review).
+    pub(crate) headless_written: bool,
     /// When the last drop happened, for an outage's length. A teardown has no
     /// outage to measure: no session survives it.
     pub(crate) lost_at: Option<Duration>,

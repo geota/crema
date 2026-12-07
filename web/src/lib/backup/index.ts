@@ -71,6 +71,7 @@ import type {
 	MaintenanceState,
 	VisualizerSyncPrefs
 } from '#lib/core/crema-core.js';
+import { archiveLayout, photoMember } from './layout';
 
 /** localStorage key for the user's custom profiles (a `CremaProfile[]`). Mirror
  *  of `profiles/store`'s `CUSTOM_KEY` — read directly so the bundle carries the
@@ -514,9 +515,6 @@ export function backupFileName(): string {
 	return `crema-backup-web-${filenameStamp()}.crema.zip`;
 }
 
-/** The JSONL member name inside a `.crema.zip` (sits next to `images/<beanId>`). */
-const BACKUP_JSONL_MEMBER = 'backup.jsonl';
-
 /**
  * Build the full `.crema.zip` bundle: the `crema-backup/v1` JSONL plus every
  * bean photo (`images/<beanId>`, pulled from IndexedDB). A backup with no photos
@@ -528,13 +526,13 @@ export async function buildBackupZip(
 ): Promise<{ zip: Uint8Array; contents: BackupContents } | null> {
 	const built = await buildBackupJsonl(cremaVersion);
 	if (!built) return null;
-	const entries: Record<string, Uint8Array> = { [BACKUP_JSONL_MEMBER]: strToU8(built.jsonl) };
+	const entries: Record<string, Uint8Array> = { [archiveLayout().backupJsonlMember]: strToU8(built.jsonl) };
 	const imageStore = getBeanImageStore();
 	for (const bean of getBeanStore().beans) {
 		if (!bean.imageRef) continue;
 		try {
 			const blob = await imageStore.get(bean.imageRef);
-			if (blob) entries[`images/${bean.id}`] = new Uint8Array(await blob.arrayBuffer());
+			if (blob) entries[photoMember(bean.id)] = new Uint8Array(await blob.arrayBuffer());
 		} catch {
 			// IDB miss / read error — skip this bean's photo, don't fail the backup.
 		}

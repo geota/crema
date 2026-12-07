@@ -23,6 +23,7 @@ import { Zip, ZipDeflate } from 'fflate';
 import type { LockManagerLike } from '#lib/restore/tab-safety.js';
 import { backupPrelude, backupShotLine, backupTail } from '#lib/wasm/de1_wasm.js';
 import { BACKUP_TEMP_PREFIX, backupTempLock } from './temp-names';
+import { archiveLayout, photoMember } from './layout';
 
 const MiB = 1024 * 1024;
 
@@ -83,9 +84,6 @@ function navigatorLocks(): LockManagerLike | undefined {
 		? undefined
 		: (navigator.locks as unknown as LockManagerLike | undefined);
 }
-
-/** The member names inside a `.crema.zip`. */
-export const BACKUP_JSONL_MEMBER = 'backup.jsonl';
 
 /** The user cancelled: nothing was kept. */
 export class BackupCancelled extends Error {
@@ -412,11 +410,12 @@ export async function streamBackup(input: BackupWalkInput, opts: BackupWalkOptio
 			)
 		) as { jsonl: string; omitted: { kind: string; index: number; id: string | null }[] };
 
-		const jsonl = new ZipDeflate(BACKUP_JSONL_MEMBER, { level: 6 });
+		const jsonlMember = archiveLayout().backupJsonlMember;
+		const jsonl = new ZipDeflate(jsonlMember, { level: 6 });
 		zip.add(jsonl);
 		// The reader's rules for the entries, so nothing written here is refused there.
 		const budget = new EntryBudget(limits);
-		budget.add('backup', BACKUP_JSONL_MEMBER, 0);
+		budget.add('backup', jsonlMember, 0);
 		const tooLarge = (why: string) => new BackupTooLarge(`The backup ${why}, which a restore can't read.`);
 		const tooLong = (): BackupTooLarge =>
 			new BackupTooLarge(
@@ -471,11 +470,11 @@ export async function streamBackup(input: BackupWalkInput, opts: BackupWalkOptio
 
 		for await (const [beanId, bytes] of input.photos?.() ?? []) {
 			stop();
-			const over = budget.add('photo', `images/${beanId}`, bytes.length);
+			const over = budget.add('photo', photoMember(beanId), bytes.length);
 			if (over) throw tooLarge(over);
 			// Deflated, not stored: a stored entry with a data descriptor, which a
 			// streamed entry always has, is refused by Android's ZipInputStream.
-			const photo = new ZipDeflate(`images/${beanId}`, { level: 1 });
+			const photo = new ZipDeflate(photoMember(beanId), { level: 1 });
 			zip.add(photo);
 			photo.push(bytes, true);
 			await flush();

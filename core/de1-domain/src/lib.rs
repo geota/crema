@@ -187,13 +187,14 @@ pub mod yield_target;
 
 pub use archive_plan::{
     ARCHIVE_IMAGES_DIR, ArchiveEntry, ArchiveFormat, ArchiveFormatInfo, ArchiveImport,
-    ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
+    ArchiveLayout, ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
     ArchiveRefusalCode, ArchiveZip, BC_MAIN_MEMBER, BcArchivePlan, ImportedShotPlan,
     LIBRARY_JSONL_MEMBER, LibraryArchivePlan, archive_export_formats, archive_export_formats_json,
-    archive_photo_binds, archive_photo_binds_json, archive_read_plan, archive_read_plan_json,
-    archive_zip_read_plan, bc_archive_import, bc_archive_import_json, bc_archive_plan,
-    bc_archive_plan_json, imported_shot_plan, imported_shot_plan_json, library_archive_import,
-    library_archive_import_json, library_archive_plan, library_archive_plan_json,
+    archive_layout, archive_layout_json, archive_photo_binds, archive_photo_binds_json,
+    archive_read_plan, archive_read_plan_json, archive_zip_read_plan, bc_archive_import,
+    bc_archive_import_json, bc_archive_plan, bc_archive_plan_json, imported_shot_plan,
+    imported_shot_plan_json, library_archive_import, library_archive_import_json,
+    library_archive_plan, library_archive_plan_json,
 };
 pub use auto_tare::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES,
@@ -217,10 +218,11 @@ pub use backup_retention::{
     parse_auto_backup_name,
 };
 pub use bag_grind::{
-    AutoSaveInput, BagGrind, BagSelectInput, BagSelection, GrindSave, GrinderPickInput,
-    GrinderPickRow, GrinderSwitchInput, LastGrind, LastGrindRow, NO_GRINDER_ID, SelectionChange,
-    SelectionState, SetTo, StagedGrinderPick, StagedGrindersInput, StagedGrindersSave,
-    auto_save_shot_grind, auto_save_shot_grind_json, bag_editor_grinders, bag_editor_grinders_json,
+    AutoSaveInput, BagGrind, BagGrindSlot, BagSelectInput, BagSelection, GrindSave,
+    GrinderPickInput, GrinderPickRow, GrinderSwitchInput, LastGrind, LastGrindRow, NO_GRINDER_ID,
+    SelectionChange, SelectionState, SetTo, StagedGrinderPick, StagedGrindersInput,
+    StagedGrindersSave, auto_save_shot_grind, auto_save_shot_grind_json, bag_editor_grinders,
+    bag_editor_grinders_json, bag_grind_slot, bag_grind_slots, bag_grind_slots_json,
     bag_grinds_to_fix, bag_grinds_to_fix_json, bag_selection_undo, bag_selection_undo_json,
     grind_family, grinder_pick_rows, grinder_pick_rows_json, last_grinds_from_rows,
     last_grinds_from_rows_json, migrate_bag_grinds, new_bag_grind_row, new_bag_grind_row_json,

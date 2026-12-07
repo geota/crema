@@ -1159,3 +1159,20 @@ fn two_bags_minting_one_name_get_two() {
         .collect();
     assert_eq!(entries, ["photo_x.jpg", "photo_x-2.jpg", "photo_bag2.jpg"]);
 }
+
+/// The shells read the `.crema.zip` member names from here (#704): the JSON
+/// the wasm and FFI hand them holds the core's constants, camelCase.
+#[test]
+fn archive_layout_names_the_members() {
+    let v: Value = serde_json::from_str(&de1_domain::archive_layout_json()).unwrap();
+    assert_eq!(
+        v,
+        json!({
+            "libraryJsonlMember": de1_domain::LIBRARY_JSONL_MEMBER,
+            "backupJsonlMember": de1_domain::archive_plan::BACKUP_JSONL_MEMBER,
+            "imagesDir": de1_domain::ARCHIVE_IMAGES_DIR,
+        })
+    );
+    assert_eq!(v["backupJsonlMember"], "backup.jsonl");
+    assert_eq!(v["imagesDir"], "images/");
+}

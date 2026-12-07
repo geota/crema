@@ -334,7 +334,7 @@ impl CremaCore {
     /// Sleep would interrupt a maintenance cycle, or be latched by older
     /// firmware in Refill and sent after it (the idle-sleep timer's rule,
     /// `sleep_request_latches_in_refill`).
-    fn sleep_blocked(&self) -> bool {
+    pub(crate) fn sleep_blocked(&self) -> bool {
         let Some(info) = self.last_state else {
             return false;
         };
