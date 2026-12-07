@@ -225,7 +225,12 @@ fn readings_flow_and_a_grind_is_detected() {
     };
     assert_eq!(info.firmware.as_deref(), Some("1.3.11.1020"));
     assert_eq!(info.serial.as_deref(), Some(SERIAL));
-    let Event::GrinderReading { reading } = &events[1] else {
+    // The confirmed firmware fills the commands (#687).
+    assert!(matches!(
+        events[1],
+        Event::GrinderCapabilitiesChanged { .. }
+    ));
+    let Event::GrinderReading { reading } = &events[2] else {
         panic!("{events:?}");
     };
     assert_eq!(reading.state, GrinderState::Idle);
@@ -779,10 +784,226 @@ fn write_replies_become_events() {
         events,
         [Event::GrinderWriteFailed {
             write: de1_grinder::GrinderWrite::FeedRpm { rpm: 65 },
-            error: de1_grinder::GrinderWriteError::InvalidState
+            error: de1_grinder::GrinderWriteError::InvalidState,
+            message:
+                "The grinder refused the feeder speed (65 rpm): it can't take a change right now"
+                    .to_owned(),
         }]
     );
     // The firmware is confirmed: the commands show.
     let caps = core.grinder_capabilities().expect("caps");
     assert_eq!(caps.commands.select_preset, Some(10));
+}
+
+// ── #687: capabilities after baseInfo, one write gate, the reply clock ──
+
+/// Connected, firmware confirmed, idle, the preset export answered: ready
+/// for a write.
+fn ready_for_writes() -> CremaCore {
+    let mut core = connected();
+    feed(&mut core, &base(), 100);
+    feed(&mut core, &period("IDLE", 1), 200);
+    feed(&mut core, PRESETS_NONE, 300);
+    core
+}
+
+fn pushed_caps(events: &[Event]) -> Vec<&GrinderCapabilities> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::GrinderCapabilitiesChanged { capabilities } => Some(capabilities),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_shells_get_the_write_commands_once_the_firmware_is_confirmed() {
+    // baseInfo before the first reading: Ready carries the firmware, and the
+    // capabilities follow it with the commands filled.
+    let mut core = connected();
+    let at_identify = core.grinder_capabilities().expect("caps");
+    assert_eq!(
+        at_identify.commands.set_grind_rpm, None,
+        "nothing before the firmware"
+    );
+    feed(&mut core, &base(), 100);
+    let events = feed(&mut core, &period("IDLE", 1), 200);
+    let ready = events
+        .iter()
+        .position(|e| matches!(e, Event::GrinderReady { .. }))
+        .expect("ready");
+    assert!(matches!(
+        events.get(ready + 1),
+        Some(Event::GrinderCapabilitiesChanged { .. })
+    ));
+    let caps = pushed_caps(&events);
+    assert_eq!(caps.len(), 1);
+    assert!(caps[0].commands.set_grind_rpm.is_some());
+    assert!(caps[0].commands.set_feed_rpm.is_some());
+    assert_eq!(caps[0].commands.select_preset, Some(10));
+    // Said once: later readings push nothing.
+    assert!(pushed_caps(&feed(&mut core, &period("IDLE", 1), 400)).is_empty());
+
+    // baseInfo after Ready: the info change pushes them.
+    let mut core = connected();
+    let events = feed(&mut core, &period("IDLE", 1), 100);
+    assert!(
+        pushed_caps(&events).is_empty(),
+        "no firmware yet: nothing changed"
+    );
+    let events = feed(&mut core, &base(), 200);
+    assert!(matches!(
+        events.first(),
+        Some(Event::GrinderInfoChanged { .. })
+    ));
+    let caps = pushed_caps(&events);
+    assert_eq!(caps.len(), 1);
+    assert!(caps[0].commands.set_grind_rpm.is_some());
+}
+
+type Setter = fn(&mut CremaCore, u64) -> Result<CoreOutput, GrinderWriteRefused>;
+
+/// Every core setter, by name, with a value in range.
+const SETTERS: [(&str, Setter); 3] = [
+    ("grind rpm", |c, t| c.set_grinder_grind_rpm(1_200, t)),
+    ("feed rpm", |c, t| c.set_grinder_feed_rpm(40, t)),
+    ("preset", |c, t| {
+        c.select_grinder_preset(PresetSlot::Slot { index: 2 }, t)
+    }),
+];
+
+#[test]
+fn every_setter_sends_when_the_grinder_may_take_it() {
+    for (name, set) in SETTERS {
+        let mut core = ready_for_writes();
+        let out = set(&mut core, 400).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!grinder_writes(&out).is_empty(), "{name}");
+        assert!(
+            message(&grinder_writes(&out)).contains("geneSetting"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn every_setter_sends_nothing_on_a_read_only_core() {
+    for (name, set) in SETTERS {
+        let mut core = ready_for_writes();
+        core.set_read_only(true);
+        assert_eq!(
+            set(&mut core, 400).err(),
+            Some(GrinderWriteRefused::ReadOnly),
+            "{name}"
+        );
+        // Nothing went in flight: the link outlives the reply deadline, and a
+        // write goes out once the mirror is the holder again.
+        let mut events = Vec::new();
+        for t in (1_000..8_000).step_by(1_000) {
+            events.extend(feed(&mut core, &period("IDLE", 1), t));
+            events.extend(core.on_tick(t + 100).events);
+        }
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e, Event::GrinderLinkDead { .. })),
+            "{name}: {events:?}"
+        );
+        core.set_read_only(false);
+        assert!(set(&mut core, 8_000).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn every_setter_sends_nothing_during_a_firmware_flash() {
+    for (name, set) in SETTERS {
+        let mut core = ready_for_writes();
+        core.firmware_lock_override = true;
+        assert_eq!(
+            set(&mut core, 400).err(),
+            Some(GrinderWriteRefused::FirmwareUpdating),
+            "{name}"
+        );
+        core.firmware_lock_override = false;
+        assert!(
+            set(&mut core, 500).is_ok(),
+            "{name}: nothing was left in flight"
+        );
+    }
+}
+
+#[test]
+fn every_setter_sends_nothing_while_grinding() {
+    for (name, set) in SETTERS {
+        let mut core = ready_for_writes();
+        feed(&mut core, &period("GRINDING", 2), 400);
+        assert_eq!(
+            set(&mut core, 500).err(),
+            Some(GrinderWriteRefused::NotIdle),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn every_setter_sends_nothing_before_the_firmware_is_confirmed() {
+    for (name, set) in SETTERS {
+        let mut core = connected();
+        feed(&mut core, &period("IDLE", 1), 100);
+        assert_eq!(
+            set(&mut core, 200).err(),
+            Some(GrinderWriteRefused::FirmwareUnconfirmed),
+            "{name}"
+        );
+        let mut core = CremaCore::new();
+        assert_eq!(
+            set(&mut core, 200).err(),
+            Some(GrinderWriteRefused::SessionEnded),
+            "{name}: no grinder"
+        );
+    }
+}
+
+#[test]
+fn the_gate_names_the_first_hold() {
+    let mut core = ready_for_writes();
+    assert_eq!(core.grinder_writes_allowed(), Ok(()));
+    feed(&mut core, &period("GRINDING", 2), 400);
+    core.firmware_lock_override = true;
+    assert_eq!(
+        core.grinder_writes_allowed(),
+        Err(GrinderWriteRefused::FirmwareUpdating)
+    );
+    core.set_read_only(true);
+    assert_eq!(
+        core.grinder_writes_allowed(),
+        Err(GrinderWriteRefused::ReadOnly)
+    );
+}
+
+#[test]
+fn a_writes_reply_deadline_runs_from_its_last_frame_written() {
+    let mut core = ready_for_writes();
+    let out = core.set_grinder_grind_rpm(1_200, 1_000).expect("sent");
+    assert!(grinder_writes(&out).len() > 1, "more than one frame");
+    // Held behind the machine's urgent writes: the frames went out late.
+    core.grinder_frame_written(2_000);
+    core.grinder_frame_written(4_000);
+    let mut events = Vec::new();
+    for t in (4_200..10_500).step_by(1_000) {
+        events.extend(feed(&mut core, &period("IDLE", 1), t));
+        events.extend(core.on_tick(t + 100).events);
+    }
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, Event::GrinderLinkDead { .. })),
+        "{events:?}"
+    );
+    assert!(
+        core.on_tick(10_500)
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::GrinderLinkDead { .. }))
+    );
 }

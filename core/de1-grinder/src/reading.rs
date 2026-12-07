@@ -152,6 +152,25 @@ pub enum GrinderWriteError {
     InvalidState,
     /// The grinder doesn't know the setting (`GENE_SETTING_KEY_UNSUPPORTED`).
     KeyUnsupported,
-    /// Any other code, as sent (at most 80 bytes; empty when none came).
+    /// A `fail` reply with no code.
+    Unspecified,
+    /// Any other code, as sent (at most 80 bytes).
     Other(String),
+}
+
+impl std::fmt::Display for GrinderWriteError {
+    /// Why, as a person reads it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GrinderWriteError::OutOfRange => f.write_str("the value is out of its range"),
+            GrinderWriteError::InvalidState => f.write_str("it can't take a change right now"),
+            GrinderWriteError::KeyUnsupported => f.write_str("it doesn't support that setting"),
+            GrinderWriteError::Unspecified => f.write_str("it gave no reason"),
+            // The code is the grinder's own text: control characters are left out.
+            GrinderWriteError::Other(code) => {
+                let shown: String = code.chars().filter(|c| !c.is_control()).collect();
+                write!(f, "it answered {shown}")
+            }
+        }
+    }
 }

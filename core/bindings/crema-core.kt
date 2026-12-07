@@ -3205,7 +3205,18 @@ data class EventGrinderWriteFailedInner (
 	/// What was sent.
 	val write: GrinderWrite,
 	/// Why the grinder said no.
-	val error: GrinderWriteError
+	val error: GrinderWriteError,
+	/// Both as a person reads them, for a log line or a notice:
+	/// "The grinder refused the grinding speed (900 rpm): it can't take
+	/// a change right now".
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `GrinderCapabilitiesChanged` of the `Event` Rust enum
+@Serializable
+data class EventGrinderCapabilitiesChangedInner (
+	/// What it reports and accepts now.
+	val capabilities: GrinderCapabilities
 )
 
 /// Generated type representing the anonymous struct variant `GrinderPresets` of the `Event` Rust enum
@@ -3907,6 +3918,12 @@ sealed class Event {
 	@Serializable
 	@SerialName("GrinderWriteFailed")
 	data class GrinderWriteFailed(val content: EventGrinderWriteFailedInner): Event()
+	/// What the connected grinder accepts changed: its firmware was
+	/// confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
+	/// `commands`. Replaces what `grinder_capabilities` said at identify.
+	@Serializable
+	@SerialName("GrinderCapabilitiesChanged")
+	data class GrinderCapabilitiesChanged(val content: EventGrinderCapabilitiesChangedInner): Event()
 	/// The grinder's stored presets, read once per connection.
 	@Serializable
 	@SerialName("GrinderPresets")
@@ -11692,7 +11709,11 @@ sealed class GrinderWriteError {
 	@Serializable
 	@SerialName("KeyUnsupported")
 	object KeyUnsupported: GrinderWriteError()
-	/// Any other code, as sent (at most 80 bytes; empty when none came).
+	/// A `fail` reply with no code.
+	@Serializable
+	@SerialName("Unspecified")
+	object Unspecified: GrinderWriteError()
+	/// Any other code, as sent (at most 80 bytes).
 	@Serializable
 	@SerialName("Other")
 	data class Other(val content: String): GrinderWriteError()

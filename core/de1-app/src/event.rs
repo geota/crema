@@ -656,6 +656,17 @@ pub enum Event {
         write: GrinderWrite,
         /// Why the grinder said no.
         error: GrinderWriteError,
+        /// Both as a person reads them, for a log line or a notice:
+        /// "The grinder refused the grinding speed (900 rpm): it can't take
+        /// a change right now".
+        message: String,
+    },
+    /// What the connected grinder accepts changed: its firmware was
+    /// confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
+    /// `commands`. Replaces what `grinder_capabilities` said at identify.
+    GrinderCapabilitiesChanged {
+        /// What it reports and accepts now.
+        capabilities: de1_grinder::GrinderCapabilities,
     },
     /// The grinder's stored presets, read once per connection.
     GrinderPresets {
