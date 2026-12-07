@@ -18,7 +18,9 @@
 //! put the machine to sleep.
 
 use de1_domain::BrewSessionPhase;
-use de1_domain::idle_sleep::{BENGLE_MAX_SLEEP_TIMEOUT_MIN, IdleSleepAction, IdleSleepInput};
+use de1_domain::idle_sleep::{
+    BENGLE_MAX_SLEEP_TIMEOUT_MIN, IdleActivity, IdleSleepAction, IdleSleepInput,
+};
 use de1_protocol::{MachineState, MmrRegister, is_bengle_model};
 
 use crate::machine_requests::Initiator;
@@ -50,7 +52,19 @@ impl CremaCore {
                     out = self.bengle_sleep_timeout_write();
                 }
             }
-            IdleSleepInput::Activity { .. } => {
+            IdleSleepInput::Activity { kind } => {
+                // Someone at Crema's screen: an unattended wake is attended
+                // after all (X36). A shell's own command (a headless
+                // window's "Keep awake") or a mirror's relay is not that.
+                if matches!(
+                    kind,
+                    IdleActivity::Touch
+                        | IdleActivity::Key
+                        | IdleActivity::Navigation
+                        | IdleActivity::Foreground
+                ) {
+                    self.idle_sleep.note_attended();
+                }
                 // The same use resets the schedule's after-use sleep.
                 if !self.read_only {
                     self.schedule_on_user_activity();
@@ -314,6 +328,30 @@ mod tests {
         assert_eq!(sleep_writes(&tick(&mut core, at + 600 * MIN)), 0);
     }
 
+    /// Opening Crema during an unattended wake: "normal rules resume", so
+    /// Never is never again. A window's "Keep awake" (a command) keeps the cap.
+    #[test]
+    fn crema_opened_during_an_unattended_wake_lifts_the_cap() {
+        for (kind, capped) in [
+            (IdleActivity::Foreground, false),
+            (IdleActivity::Touch, false),
+            (IdleActivity::Navigation, false),
+            (IdleActivity::Key, false),
+            (IdleActivity::Command, true),
+            (IdleActivity::Mirror, true),
+        ] {
+            let mut core = ready_core();
+            core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, T0);
+            report(&mut core, MachineState::Sleep, 0);
+            let at = T0 + 30 * MIN;
+            let _ = core.headless_wake(std::time::Duration::from_millis(at), true);
+            report(&mut core, MachineState::Idle, 0);
+            assert_eq!(sleep_writes(&tick(&mut core, at)), 0);
+            core.idle_sleep(IdleSleepInput::Activity { kind }, at + MIN);
+            assert_eq!(core.idle_sleep_due_ms().is_some(), capped, "{kind:?}");
+        }
+    }
+
     #[test]
     fn the_timer_adopts_a_headless_sleep_as_its_own() {
         let mut core = ready_core();
@@ -324,6 +362,28 @@ mod tests {
         assert_eq!(sleep_writes(&tick(&mut core, T0 + 60 * MIN)), 0);
         report(&mut core, MachineState::GoingToSleep, 0);
         assert_eq!(sleep_writes(&tick(&mut core, T0 + 61 * MIN)), 0);
+    }
+
+    /// The #933 review's probe: a headless Sleep is lost and a maintenance
+    /// cycle starts; the timer's retry must not land in it.
+    #[test]
+    fn a_lost_headless_sleep_is_not_retried_into_maintenance() {
+        for work in [
+            MachineState::Busy,
+            MachineState::Descale,
+            MachineState::Clean,
+            MachineState::AirPurge,
+        ] {
+            let mut core = ready_core();
+            let (outcome, _) = core.headless_sleep(std::time::Duration::from_millis(T0 + MIN));
+            assert_eq!(outcome, crate::HeadlessOutcome::Sent);
+            assert_eq!(sleep_writes(&tick(&mut core, T0 + MIN)), 0);
+            report(&mut core, work, 0);
+            for s in 1..=20 {
+                let out = tick(&mut core, T0 + MIN + s * 30_000);
+                assert_eq!(sleep_writes(&out), 0, "{work:?} at +{} s", s * 30);
+            }
+        }
     }
 
     #[test]
