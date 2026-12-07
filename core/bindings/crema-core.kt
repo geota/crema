@@ -5043,6 +5043,24 @@ data class DialInShot (
 	val autoTare: Boolean? = null
 )
 
+/// The Done card (§3.12): what the cup was, shown on the next cup's armed
+/// view until it fades. Every line is the core's.
+@Serializable
+data class DoneCard (
+	/// The run it closed.
+	val runId: String,
+	/// One line per step ("Bloom · 45 g · 0:45", "Shot skipped").
+	val lines: List<String>,
+	/// "Back to … for next cup", from the cup the run ended; `None` when no
+	/// one-off ended (filled where the cup lives).
+	val resetLine: String? = null,
+	/// An unsaved grind ("Grind 13.5 not saved to the bag"), filled where the
+	/// grind lives.
+	val grindLine: String? = null,
+	/// Wall-clock ms the card fades at.
+	val fadesAtMs: Long
+)
+
 /// Where the dose follow is.
 @Serializable
 enum class DoseFollowStatus(val string: String) {
@@ -8294,6 +8312,9 @@ enum class StepStatus(val string: String) {
 	Done("done"),
 	@SerialName("skipped")
 	Skipped("skipped"),
+	/// The run ended before the step ran.
+	@SerialName("notRun")
+	NotRun("notRun"),
 }
 
 /// The run actions a step allows now.
@@ -8626,9 +8647,9 @@ data class RunHolds (
 	val reloadWaits: Boolean
 )
 
-/// A run as both shells and the relay draw it (§3.2). The runner fills it
-/// (PR 4, which adds the Done card and the detach offer); before a run it is
-/// the armed view of the recipe, from [`recipe_armed_view`].
+/// A run as both shells and the relay draw it (§3.2). The runner
+/// (`recipe_run`) fills it; before a run it is the armed view of the recipe,
+/// from [`recipe_armed_view`]. The detach offer comes with the machine steps.
 @Serializable
 data class RecipeRunView (
 	/// `run:<uuid-v7>`, minted at arm; `None` for a preview.
@@ -8643,7 +8664,10 @@ data class RecipeRunView (
 	val clock: RunClock,
 	val stepClock: StepClock? = null,
 	val holds: RunHolds,
-	val nextWakeMs: Long? = null
+	/// When the core wants its next tick, on its monotonic clock.
+	val nextWakeMs: Long? = null,
+	/// The last cup's card, on the next cup's armed view.
+	val done: DoneCard? = null
 )
 
 /// A recipe's estimated run time ([`BrewRecipe::estimated_duration`]).
@@ -9172,6 +9196,53 @@ data class RpmEditGrind (
 	/// it held only the speed being cleared, and would otherwise come back
 	/// as the shot's grind.
 	val clearBeanGrind: Boolean
+)
+
+/// What a run action asks.
+@Serializable
+enum class RunActionKind(val string: String) {
+	/// Start the clock (an armed run).
+	@SerialName("start")
+	Start("start"),
+	@SerialName("pause")
+	Pause("pause"),
+	@SerialName("resume")
+	Resume("resume"),
+	/// End the current hand step.
+	@SerialName("next")
+	Next("next"),
+	/// Skip the current step.
+	@SerialName("skip")
+	Skip("skip"),
+	/// Go back to the previous step; its result stays until it is redone.
+	@SerialName("back")
+	Back("back"),
+	/// Go back to the previous done step, and replace its result.
+	@SerialName("redo")
+	Redo("redo"),
+	/// End the run as Partial.
+	@SerialName("end")
+	End("end"),
+}
+
+/// A run action (§3.10): a compare-and-set on the run and, for a step
+/// action, on the step it names.
+@Serializable
+data class RunAction (
+	val runId: String,
+	/// The step the action means: the current one for Next, Skip and Back,
+	/// the done step for Redo. Run actions (Start, Pause, Resume, End) don't
+	/// need one.
+	val stepId: String? = null,
+	val action: RunActionKind
+)
+
+/// Now, on both clocks: the core's monotonic ms (deadlines, the session
+/// clock) and the wall clock (what the view's anchors and the record carry).
+@Serializable
+data class RunNow (
+	val monoMs: Long,
+	val wallMs: Long
 )
 
 /// A history row's link to the run it was part of (§4.1), stamped by the

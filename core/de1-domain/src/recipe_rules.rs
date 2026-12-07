@@ -142,8 +142,11 @@ fn manual_end(m: &ManualStep, target: Option<WeightRule>) -> StepEnd {
     let manual = m.advance == StepAdvance::Manual;
     let duration = m.duration_s.filter(|d| *d > 0);
     if has_expected_duration(m) {
+        // Its time is guidance; a target still says "stop pouring", as
+        // `BrewSessionMonitor` cues it.
         let mut end = StepEnd::new(EndRule::Tap);
         end.expected_s = duration;
+        end.stop_pouring = target;
         return end;
     }
     match (target, duration) {
