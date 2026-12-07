@@ -4,7 +4,8 @@
  * dialogs and the run are passed in, so the Settings section and the tests
  * drive the same steps.
  */
-import { Verdict, type ConfirmLevel, type RestorePlan } from '#lib/core/crema-core.js';
+import { Verdict, type BackupDestination, type ConfirmLevel, type RestorePlan } from '#lib/core/crema-core.js';
+import { backUpFirstLabelJson } from '#lib/wasm/de1_wasm.js';
 import type { RestoreOutcome, WebMode } from './engine';
 import { confirmText, deletedHere, outcomeMessage, refusalMessage } from './report';
 
@@ -24,8 +25,9 @@ export interface RestoreFlowDeps {
 	confirm: (o: { title: string; message: string; confirmLabel: string; level: ConfirmLevel }) => Promise<boolean>;
 	/** Run a backup and say how it went: Replace's "Back up first". */
 	backUp: () => Promise<string>;
-	/** Where {@link backUp} goes, for its button: Drive when connected, else a file. */
-	backUpTo?: () => 'drive' | 'file';
+	/** Where {@link backUp} goes, for its button: Drive when connected, else a
+	 *  file. Required, so the label always says where the backup really goes (#680). */
+	backUpTo: () => BackupDestination;
 	/** A line for the user while it runs. */
 	say: (line: string) => void;
 	/**
@@ -74,9 +76,9 @@ export class RestorePicks {
 	}
 }
 
-/** The "Back up first" button, by where the backup goes. */
-export function backUpLabel(to: 'drive' | 'file'): string {
-	return to === 'drive' ? 'Back up to Drive first' : 'Back up to a file first';
+/** The "Back up first" button, by where the backup goes: the core's words (#680). */
+export function backUpLabel(to: BackupDestination): string {
+	return JSON.parse(backUpFirstLabelJson(JSON.stringify(to))) as string;
 }
 
 /**
@@ -113,7 +115,7 @@ export async function restoreFlow(
 				const choice = await deps.choose({
 					title,
 					message,
-					primaryLabel: backUpLabel(deps.backUpTo?.() ?? 'file'),
+					primaryLabel: backUpLabel(deps.backUpTo()),
 					secondaryLabel: 'Replace'
 				});
 				if (choice === null) return { line: 'Nothing was changed.', outcome: null };

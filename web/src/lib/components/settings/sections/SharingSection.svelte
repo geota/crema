@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { BackupDestination } from '#lib/core/crema-core.js';
 	import { MERGE_RULE } from '#lib/bean/import-rules.js';
 	import ArrowSquareOutIcon from 'phosphor-svelte/lib/ArrowSquareOutIcon';
 	import ChatsCircleIcon from 'phosphor-svelte/lib/ChatsCircleIcon';
@@ -467,7 +468,7 @@
 			confirm: ({ level, ...o }) => confirmAt(level, o),
 			// To Drive when it's connected, as Android does; else to a file.
 			backUp: () => (drive.connected ? driveBackupLine(say) : runBackup()),
-			backUpTo: () => (drive.connected ? 'drive' : 'file'),
+			backUpTo: () => (drive.connected ? BackupDestination.Drive : BackupDestination.File),
 			say,
 			// The newest pick wins (#413, #425): a newer one at its report or running.
 			superseded: pick.superseded,

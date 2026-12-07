@@ -13,7 +13,7 @@ import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 import { readQueue, enqueueEntry } from '#lib/services/queue-store.js';
 import { buildBackupJsonl, webSingletons } from '#lib/backup/index.js';
 import { FakeLocks } from '#lib/testing/fake-locks.js';
-import { PlanCode, RestoreMode, Verdict } from '#lib/core/crema-core.js';
+import { BackupDestination, PlanCode, RestoreMode, Verdict } from '#lib/core/crema-core.js';
 import {
 	MACHINE_BUSY_LOCK,
 	RESTORE_LOCK,
@@ -574,6 +574,7 @@ describe('the #363 review', () => {
 				return true;
 			},
 			backUp: async () => '',
+			backUpTo: () => BackupDestination.File,
 			say: () => {}
 		});
 		expect(seen).toHaveLength(2);
@@ -604,6 +605,7 @@ describe('the #363 review', () => {
 				},
 				confirm: async () => true,
 				backUp: async () => '',
+				backUpTo: () => BackupDestination.File,
 				say: () => {},
 				superseded: () => picks !== 1
 			});
@@ -659,6 +661,7 @@ describe('the #363 review', () => {
 				o.backUp?.();
 				return '';
 			},
+			backUpTo: () => BackupDestination.File,
 			say: () => {},
 			superseded: pick.superseded,
 			reported: pick.reported
@@ -769,6 +772,7 @@ describe('the confirm gate comes from the plan (#608)', () => {
 				backUps++;
 				return 'Backed up.';
 			},
+			backUpTo: () => BackupDestination.File,
 			say: () => {},
 			...o.more
 		});
@@ -839,7 +843,7 @@ describe('the confirm gate comes from the plan (#608)', () => {
 	});
 
 	it('with Drive connected, Back up first goes to Drive', async () => {
-		const got = await wipe({ choice: null, typed: false, more: { backUpTo: () => 'drive' } });
+		const got = await wipe({ choice: null, typed: false, more: { backUpTo: () => BackupDestination.Drive } });
 		expect(got.dialogs).toEqual(['choose:Back up to Drive first|Replace']);
 	});
 
@@ -878,6 +882,7 @@ describe('the confirm gate comes from the plan (#608)', () => {
 				return false;
 			},
 			backUp: async () => '',
+			backUpTo: () => BackupDestination.File,
 			say: () => {}
 		});
 		expect(asked).toEqual([]);

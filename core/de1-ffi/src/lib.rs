@@ -2375,6 +2375,17 @@ pub fn calibration_row_text_json(input_json: String) -> Result<String, CremaErro
     de1_domain::calibration_row_text_json(&input_json).map_err(crema_err)
 }
 
+/// A Replace restore's "Back up first" label (#680): a `BackupDestination`
+/// JSON in (`"drive"` or `"file"`), the label as a JSON string out. See
+/// [`de1_domain::back_up_first_label`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn back_up_first_label_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::back_up_first_label_json(&input_json).map_err(crema_err)
+}
+
 /// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
 /// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
 ///

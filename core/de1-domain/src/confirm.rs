@@ -94,9 +94,51 @@ pub fn forget_device_text_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&forget_device_text(input.kind)).map_err(|e| e.to_string())
 }
 
+/// Where a Replace restore's "Back up first" sends the backup: Google Drive
+/// when it's connected, else a file.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupDestination {
+    Drive,
+    File,
+}
+
+/// The "Back up first" button's label for `to` (#680): one source, so the
+/// label always says where the backup goes.
+#[must_use]
+pub fn back_up_first_label(to: BackupDestination) -> &'static str {
+    match to {
+        BackupDestination::Drive => "Back up to Drive first",
+        BackupDestination::File => "Back up to a file first",
+    }
+}
+
+/// [`back_up_first_label`] over JSON: a [`BackupDestination`] in (`"drive"`
+/// or `"file"`), the label out as a JSON string.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn back_up_first_label_json(input_json: &str) -> Result<String, String> {
+    let to: BackupDestination = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(back_up_first_label(to)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn back_up_first_says_where_it_goes() {
+        assert_eq!(
+            back_up_first_label_json("\"drive\"").unwrap(),
+            "\"Back up to Drive first\""
+        );
+        assert_eq!(
+            back_up_first_label_json("\"file\"").unwrap(),
+            "\"Back up to a file first\""
+        );
+    }
 
     /// The shells match on this shape: `{"type":"typed","content":"ERASE"}`.
     #[test]

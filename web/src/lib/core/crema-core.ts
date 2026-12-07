@@ -10724,6 +10724,15 @@ export type AttentionReason =
 	why: BlockReason;
 }};
 
+/**
+ * Where a Replace restore's "Back up first" sends the backup: Google Drive
+ * when it's connected, else a file.
+ */
+export enum BackupDestination {
+	Drive = "drive",
+	File = "file",
+}
+
 /** How much is left in a bag, for the shells to warn on. */
 export type BagStock = 
 	/** No weight to track: no declared size and nothing remaining. */

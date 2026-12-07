@@ -307,8 +307,9 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
                             icon = if (ui.drive.connected) "cloud-arrow-up" else "download-simple",
                             label = when {
                                 report.backingUp -> "Backing up…"
-                                ui.drive.connected -> "Back up to Drive first"
-                                else -> "Back up to a file first"
+                                else -> coffee.crema.restore.backUpFirstLabel(
+                                    if (ui.drive.connected) coffee.crema.core.BackupDestination.Drive else coffee.crema.core.BackupDestination.File,
+                                )
                             },
                         )
                     }

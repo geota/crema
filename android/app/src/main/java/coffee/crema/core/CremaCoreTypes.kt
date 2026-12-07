@@ -10964,6 +10964,16 @@ sealed class AttentionReason {
 	data class Blocked(val details: AttentionReasonBlockedInner): AttentionReason()
 }
 
+/// Where a Replace restore's "Back up first" sends the backup: Google Drive
+/// when it's connected, else a file.
+@Serializable
+enum class BackupDestination(val string: String) {
+	@SerialName("drive")
+	Drive("drive"),
+	@SerialName("file")
+	File("file"),
+}
+
 /// Generated type representing the anonymous struct variant `Low` of the `BagStock` Rust enum
 @Serializable
 data class BagStockLowInner (

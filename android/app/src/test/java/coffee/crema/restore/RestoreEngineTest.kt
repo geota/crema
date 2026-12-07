@@ -202,6 +202,13 @@ class RestoreEngineTest {
         assertIs<RestoreOutcome.Done>(m.run(p, RestoreKind.MERGE, records(p), expected = m.plan(p, RestoreKind.MERGE)))
     }
 
+    /** #680: the "Back up first" label is the core's, as web's. */
+    @Test
+    fun backUpFirstSaysWhereItGoes() {
+        assertEquals("Back up to Drive first", backUpFirstLabel(coffee.crema.core.BackupDestination.Drive))
+        assertEquals("Back up to a file first", backUpFirstLabel(coffee.crema.core.BackupDestination.File))
+    }
+
     @Test
     fun aPlanThatNeedsAYesDoesNothingWithoutOne() = runBlocking<Unit> {
         val sink = FakeSink(local())

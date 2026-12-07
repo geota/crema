@@ -2763,6 +2763,15 @@ pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
     de1_domain::filter_pills_json(input_json)
 }
 
+/// A Replace restore's "Back up first" label (#680). See `de1_domain::back_up_first_label`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = backUpFirstLabelJson)]
+pub fn back_up_first_label_json(input_json: &str) -> Result<String, String> {
+    de1_domain::back_up_first_label_json(input_json)
+}
+
 /// The Forget dialog's words (#618). See `de1_domain::forget_device_text`.
 ///
 /// # Errors
