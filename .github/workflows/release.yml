@@ -145,7 +145,7 @@ jobs:
           save-if: false
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: wasm-pack@0.15.1
           fallback: none # unknown version: fail, don't binstall
@@ -156,7 +156,7 @@ jobs:
           package_json_file: web/package.json
 
       - name: Install Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -453,7 +453,7 @@ jobs:
           echo "----- release body -----"; cat release-notes.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: Crema ${{ needs.version.outputs.name }}
           tag_name: ${{ github.ref_name }}

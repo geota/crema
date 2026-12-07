@@ -396,13 +396,18 @@ impl IdleSleepPolicy {
         self.app_sleep_pending = true;
     }
 
-    /// Crema sent a wake nobody is watching (a headless window): this wake
-    /// sleeps after [`UNATTENDED_SLEEP_CAP_MIN`] when the user's choice is
-    /// Never (X36), until the machine next sleeps. A wake that never takes
-    /// (the link drops first, or [`UNATTENDED_WAKE_TAKE_MS`] pass) leaves
-    /// no cap behind.
+    /// Crema sent a wake nobody is watching (a headless window or a
+    /// scheduled wake), or a Bengle woke itself for its scheduled window:
+    /// this wake sleeps after [`UNATTENDED_SLEEP_CAP_MIN`] when the user's
+    /// choice is Never (X36), until the machine next sleeps. A wake that
+    /// never takes (the link drops first, or [`UNATTENDED_WAKE_TAKE_MS`]
+    /// pass) leaves no cap behind; a machine already awake has the cap at
+    /// once, until it sleeps.
     pub fn note_unattended_wake(&mut self) {
-        self.unattended = Unattended::Sent { since_ms: None };
+        self.unattended = match self.state {
+            Some((state, _)) if !asleep(state) => Unattended::Awake,
+            _ => Unattended::Sent { since_ms: None },
+        };
     }
 
     /// Someone used Crema's screen: the wake is attended after all, so the
@@ -675,6 +680,26 @@ mod tests {
             run(&mut p, T0, T0 + cap),
             vec![(T0 + cap, IdleSleepAction::Sleep { attempt: 1 })]
         );
+    }
+
+    /// A Bengle that woke itself for its window (X36): noted while awake,
+    /// the cap holds at once and ends when it next sleeps, so a later
+    /// button wake is Never again.
+    #[test]
+    fn a_wake_noted_while_awake_caps_until_the_machine_sleeps() {
+        let mut p = ready();
+        p.configure(0);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        p.note_unattended_wake();
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
+        p.machine_state(MachineState::GoingToSleep, SubState::Ready);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.sleep_due_ms(), None);
+        assert!(run(&mut p, T0, T0 + 600 * MIN).is_empty());
     }
 
     #[test]

@@ -120,7 +120,14 @@ pub struct ArchiveLayout {
     /// The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
     /// `/`: a photo is `<imagesDir><bean id>`.
     pub images_dir: String,
+    /// How many of a photo's first bytes a Beanconqueror export's
+    /// `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+    pub photo_head_bytes: u32,
 }
+
+/// How many of a photo's first bytes [`photo_extension`] reads: the shells
+/// send that many in [`BcArchiveInput::photo_heads`].
+pub const PHOTO_HEAD_BYTES: u32 = 16;
 
 /// The `.crema.zip` member names.
 #[must_use]
@@ -129,6 +136,7 @@ pub fn archive_layout() -> ArchiveLayout {
         library_jsonl_member: LIBRARY_JSONL_MEMBER.to_owned(),
         backup_jsonl_member: BACKUP_JSONL_MEMBER.to_owned(),
         images_dir: ARCHIVE_IMAGES_DIR.to_owned(),
+        photo_head_bytes: PHOTO_HEAD_BYTES,
     }
 }
 
@@ -248,7 +256,40 @@ pub struct BcArchiveInput {
     pub shots: Vec<Value>,
     /// Bags whose photo bytes the shell holds.
     pub photo_bean_ids: Vec<String>,
+    /// Each photo's first [`PHOTO_HEAD_BYTES`], by bag: what a minted name's
+    /// extension says (#704). A bag missing here mints `.jpg`.
+    #[serde(default)]
+    pub photo_heads: HashMap<String, Vec<u8>>,
     pub now_ms: i64,
+}
+
+/// HEIC's `ftyp` brands, as bytes 4..12 of the file give them.
+const HEIC_BRANDS: [&[u8; 8]; 5] = [
+    b"ftypheic",
+    b"ftypheix",
+    b"ftyphevc",
+    b"ftypmif1",
+    b"ftypmsf1",
+];
+
+/// A photo's file extension from its first bytes (#704): PNG, GIF, WebP and
+/// HEIC by their signatures, JPEG for anything else (what a camera writes,
+/// and what Beanconqueror names its own).
+fn photo_extension(head: &[u8]) -> &'static str {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        "gif"
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP".as_slice()) {
+        "webp"
+    } else if head
+        .get(4..12)
+        .is_some_and(|brand| HEIC_BRANDS.iter().any(|b| b.as_slice() == brand))
+    {
+        "heic"
+    } else {
+        "jpg"
+    }
 }
 
 /// The Beanconqueror archive: write `main_json` as `main_entry`, then each
@@ -273,15 +314,15 @@ fn plain_ascii_name(n: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// The name a bag mints: `photo_<uuid>.jpg` when its id's part after `bean:`
-/// is a plain ASCII name, else `photo_bag<n>.jpg` ([index] is its place among
-/// the bags).
-fn minted_photo_name(bean: &Bean, index: usize) -> String {
+/// The name a bag mints: `photo_<uuid>.<ext>` when its id's part after
+/// `bean:` is a plain ASCII name, else `photo_bag<n>.<ext>` ([index] is its
+/// place among the bags), `ext` its photo's ([photo_extension]).
+fn minted_photo_name(bean: &Bean, index: usize, ext: &str) -> String {
     let uuid = bean.id.strip_prefix("bean:").unwrap_or(&bean.id);
     if plain_ascii_name(uuid) {
-        format!("photo_{uuid}.jpg")
+        format!("photo_{uuid}.{ext}")
     } else {
-        format!("photo_bag{index}.jpg")
+        format!("photo_bag{index}.{ext}")
     }
 }
 
@@ -299,6 +340,7 @@ fn minted_photo_name(bean: &Bean, index: usize) -> String {
 fn bc_photo_name(
     bean: &Bean,
     index: usize,
+    ext: &str,
     used: &HashSet<String>,
     reserved: &HashMap<String, String>,
 ) -> Option<String> {
@@ -325,13 +367,16 @@ fn bc_photo_name(
         })
         .map(str::to_owned);
     stashed.or_else(|| {
-        let minted = minted_photo_name(bean, index);
+        let minted = minted_photo_name(bean, index, ext);
         if free(&minted) {
             return Some(minted);
         }
-        let stem = minted.strip_suffix(".jpg").unwrap_or(&minted);
+        let stem = minted
+            .strip_suffix(&format!(".{ext}"))
+            .unwrap_or(&minted)
+            .to_owned();
         (2..1_000)
-            .map(|k| format!("{stem}-{k}.jpg"))
+            .map(|k| format!("{stem}-{k}.{ext}"))
             .find(|n| free(n))
     })
 }
@@ -379,6 +424,12 @@ fn set_bc_photo(bean: &mut Bean, name: Option<&str>) {
 /// When a shot isn't a `StoredShot`.
 pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> {
     let with_photo: HashSet<&str> = input.photo_bean_ids.iter().map(String::as_str).collect();
+    let ext_of = |bean: &Bean| {
+        input
+            .photo_heads
+            .get(&bean.id)
+            .map_or("jpg", |head| photo_extension(head))
+    };
     // The main entry is taken first: no photo may overwrite it.
     let mut used: HashSet<String> = HashSet::from([BC_MAIN_MEMBER.to_ascii_lowercase()]);
     let live: Vec<&Bean> = input
@@ -392,7 +443,7 @@ pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> 
     for (i, bean) in live.iter().enumerate() {
         if with_photo.contains(bean.id.as_str()) {
             reserved
-                .entry(minted_photo_name(bean, i).to_ascii_lowercase())
+                .entry(minted_photo_name(bean, i, ext_of(bean)).to_ascii_lowercase())
                 .or_insert_with(|| bean.id.clone());
         }
     }
@@ -402,7 +453,7 @@ pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> 
         let mut bean = bean.clone();
         let name = with_photo
             .contains(bean.id.as_str())
-            .then(|| bc_photo_name(&bean, i, &used, &reserved))
+            .then(|| bc_photo_name(&bean, i, ext_of(&bean), &used, &reserved))
             .flatten();
         set_bc_photo(&mut bean, name.as_deref());
         if let Some(name) = name {
@@ -500,6 +551,10 @@ pub struct ArchiveReadPlan {
     pub image_entries: Vec<ArchiveEntry>,
     /// Beanconqueror photo files beside the main file, bound by name later.
     pub photo_entries: Vec<String>,
+    /// Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+    /// sit beside the main file. They aren't imported; the summary says so (#704).
+    #[serde(default)]
+    pub barista_mode_skipped: bool,
 }
 
 /// A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
@@ -565,6 +620,15 @@ impl ChunkKind {
             ChunkKind::Brews => "BREWS",
         }
     }
+}
+
+/// `Beanconqueror_Baristamode_N.json` (any case): a barista-mode brews file,
+/// which isn't imported.
+fn is_barista_mode(base: &str) -> bool {
+    base.to_ascii_lowercase()
+        .strip_prefix("beanconqueror_baristamode_")
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `Beanconqueror_{Beans,Brews}_N.json` (any case) as its kind and number.
@@ -645,6 +709,7 @@ pub fn archive_read_plan(picked: &[String]) -> ArchiveRead {
                 chunk_entries: Vec::new(),
                 image_entries: Vec::new(),
                 photo_entries: Vec::new(),
+                barista_mode_skipped: false,
             });
         }
         return entries_plan(&names, &[]);
@@ -743,6 +808,7 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
             chunk_entries: Vec::new(),
             image_entries,
             photo_entries: Vec::new(),
+            barista_mode_skipped: false,
         });
     }
     if !named(BACKUP_JSONL_MEMBER).is_empty() {
@@ -771,7 +837,9 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
             .copied()
             .filter(|n| {
                 let base = split_name(n).1;
-                base.to_ascii_lowercase().ends_with(".json") && chunk_of(base).is_none()
+                base.to_ascii_lowercase().ends_with(".json")
+                    && chunk_of(base).is_none()
+                    && !is_barista_mode(base)
             })
             .collect();
         if jsons.len() == 1 {
@@ -809,8 +877,14 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
             _ => BC_FIRST_CHUNK,
         };
         if n < want {
+            // A chunk numbered below the first is a file that isn't what it
+            // should be, not a second copy of one (#704).
             return refused(
-                ArchiveRefusalCode::DuplicateEntry,
+                if n < BC_FIRST_CHUNK {
+                    ArchiveRefusalCode::Damaged
+                } else {
+                    ArchiveRefusalCode::DuplicateEntry
+                },
                 if n < BC_FIRST_CHUNK {
                     format!(
                         "{name} isn't a Beanconqueror chunk (they start at {BC_FIRST_CHUNK}); nothing was imported."
@@ -845,19 +919,25 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
                 .filter(|(_, base)| has_image_extension(base))
                 .map(|(n, _)| (*n).to_owned())
                 .collect();
-            let taken: HashSet<String> =
-                photos.iter().map(|n| split_name(n).1.to_owned()).collect();
+            // A picked file never shadows a zipped one, in any case (#704):
+            // names are matched without case everywhere else here.
+            let taken: HashSet<String> = photos
+                .iter()
+                .map(|n| split_name(n).1.to_ascii_lowercase())
+                .collect();
             photos.extend(
                 siblings
                     .iter()
                     .filter(|n| !ignored(n))
                     .filter(|n| {
-                        has_image_extension(split_name(n).1) && !taken.contains(split_name(n).1)
+                        let base = split_name(n).1;
+                        has_image_extension(base) && !taken.contains(&base.to_ascii_lowercase())
                     })
                     .cloned(),
             );
             photos
         },
+        barista_mode_skipped: beside.iter().any(|(_, base)| is_barista_mode(base)),
     })
 }
 
@@ -1017,6 +1097,13 @@ fn check_library_jsonl(entry: &str, text: &str) -> Result<(), ArchiveRefusal> {
     .into_iter()
     .find(|(_, listed, held)| listed != held);
     match short {
+        // More rows than the header lists: not cut short, so not "incomplete" (#704).
+        Some((what, listed, held)) if held > listed => Err(ArchiveRefusal::new(
+            ArchiveRefusalCode::Truncated,
+            format!(
+                "{entry} holds more records than its header lists ({what}: {held}, not {listed}); nothing was imported."
+            ),
+        )),
         Some((what, listed, held)) => Err(ArchiveRefusal::new(
             ArchiveRefusalCode::Truncated,
             format!(
@@ -1249,8 +1336,13 @@ impl ShotKey {
 pub struct ImportedShotInput {
     /// The import's shots, in order.
     pub incoming: Vec<ShotKey>,
-    /// Every shot row the shell holds, deleted ones included.
+    /// The shot rows the shell holds (both shells pass the live ones here).
     pub existing: Vec<ShotKey>,
+    /// Shots deleted here, kept out and counted apart (#729): the tombstones
+    /// and the deleted-shots ledger's entries ([`crate::deleted_shots`]). In
+    /// `existing` they would count as duplicates.
+    #[serde(default)]
+    pub deleted: Vec<ShotKey>,
 }
 
 /// Which imported shots land.
@@ -1262,6 +1354,10 @@ pub struct ImportedShotPlan {
     pub keep: Vec<u32>,
     /// Shots left out: already here, or twice in the file.
     pub duplicates: u32,
+    /// Shots left out because they were deleted here (on the ledger, and
+    /// not already here), so the import can say so (#729).
+    #[serde(default)]
+    pub deleted: u32,
 }
 
 /// The imported shots that aren't here yet. A shot is its completion time, to
@@ -1270,16 +1366,23 @@ pub struct ImportedShotPlan {
 /// the same file imported again adds nothing, a shot exported to
 /// Beanconqueror and imported back finds itself, and a file listing one shot
 /// twice lands it once. `existing` includes deleted rows, so a shot deleted
-/// here stays deleted.
+/// here stays deleted, and so does one on the ledger (`deleted`), counted
+/// apart: a shot both here and on the ledger is a duplicate, and a deleted
+/// shot listed twice in the file counts once as deleted, then as a duplicate.
 #[must_use]
 pub fn imported_shot_plan(input: &ImportedShotInput) -> ImportedShotPlan {
     let mut seen: HashSet<(u64, String)> = input.existing.iter().map(ShotKey::key).collect();
+    let deleted: HashSet<(u64, String)> = input.deleted.iter().map(ShotKey::key).collect();
     let mut plan = ImportedShotPlan::default();
     for (i, shot) in input.incoming.iter().enumerate() {
-        if seen.insert(shot.key()) {
-            plan.keep.push(count(i));
-        } else {
+        let key = shot.key();
+        let on_ledger = deleted.contains(&key);
+        if !seen.insert(key) {
             plan.duplicates += 1;
+        } else if on_ledger {
+            plan.deleted += 1;
+        } else {
+            plan.keep.push(count(i));
         }
     }
     plan

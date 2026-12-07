@@ -303,6 +303,32 @@ class RelayedVerbPrimaryDispatchTest {
         assertEquals(false, vm.ui.value.hasCupChanges())
     }
 
+    /** #950: a profile pick reaches the core before a relayed cup edit that
+     *  follows it, however far behind the core lane runs. A pick's push was
+     *  cancelled by the edit's own push and queued again behind the edit,
+     *  which then landed on the profile before and was ended by the pick. */
+    @Test
+    fun `a relayed cup edit after a pick lands on the picked profile with the lane behind`() {
+        VmHarness.settleCup(vm)
+        // Hold the lane: the picks' pushes and the edit queue behind this.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        scope.launch(VmHarness.coreLane(vm).dispatcher) { gate.await() }
+        try {
+            val profile = vm.ui.value.profiles.first { p ->
+                vm.setActiveProfile(p.id)
+                VmHarness.idle()
+                vm.brewDial()?.let { it.max < 99.0 } == true
+            }
+            val dial = assertNotNull(vm.brewDial(), profile.name)
+            assertEquals(Frame.ControlOk(1), relay(FrameCodec.encode(Frame.Control(1, "adjustCup", """{"brewTemp":99.5}"""))))
+            gate.countDown()
+            VmHarness.settleCup(vm)
+            assertEquals(dial.max.toFloat(), vm.ui.value.resolvedCup?.brewTemp?.value, "clamped to ${profile.name}'s range, not its ${dial.anchor}")
+        } finally {
+            gate.countDown()
+        }
+    }
+
     /** The hub's read-only Remotes list shows the paired remote, with its scope. */
     @Test
     fun `the paired remote is listed under Remotes connected`() {

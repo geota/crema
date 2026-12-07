@@ -5,7 +5,14 @@
  * so two tabs deleting at once can't lose either delete.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DELETED_SHOTS_KEY, DELETED_SHOT_PREFIX, deletedShots, recordDeletedShots } from './deleted-shots';
+import {
+	DELETED_SHOTS_KEY,
+	DELETED_SHOT_PREFIX,
+	deletedShots,
+	deletedShotsLine,
+	recordDeletedShots,
+	restoreDeletedShots
+} from './deleted-shots';
 
 const entryKeys = (): string[] => {
 	const out: string[] = [];
@@ -18,18 +25,15 @@ const entryKeys = (): string[] => {
 
 /**
  * Run `other` (another tab's write) the first time this tab reads a ledger
- * key, after that read returns: the other tab lands between this tab's read
- * and its write.
+ * key `key` picks, past the first `skip` such reads, after that read returns:
+ * the other tab lands between this tab's read and its write.
  */
-function interleave(other: () => void, key: (k: string) => boolean): void {
+function interleave(other: () => void, key: (k: string) => boolean, skip = 0): void {
 	const real = localStorage.getItem.bind(localStorage);
-	let done = false;
+	let seen = 0;
 	vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) => {
 		const v = real(k);
-		if (!done && key(k)) {
-			done = true;
-			other();
-		}
+		if (key(k) && seen++ === skip) other();
 		return v;
 	});
 }
@@ -68,7 +72,8 @@ describe('the deleted-shots ledger', () => {
 
 	it('two_tabs_delete_at_once: each tab deletes a different shot and both entries survive (#729)', () => {
 		const otherTab = () => recordDeletedShots([{ completedAt: 1_700_000_200_000, beanName: 'Placeholder B' }], 11);
-		interleave(otherTab, (k) => k === DELETED_SHOTS_KEY || k.startsWith(DELETED_SHOT_PREFIX));
+		// Between this tab's read of its entry's key and its write.
+		interleave(otherTab, (k) => k === `${DELETED_SHOT_PREFIX}1700000100000|placeholder a`);
 		recordDeletedShots([{ completedAt: 1_700_000_100_000, beanName: 'Placeholder A' }], 10);
 		expect(deletedShots()).toEqual([
 			{ completedAt: 1_700_000_200_000, beanName: 'placeholder b', deletedAt: 11 },
@@ -97,7 +102,9 @@ describe('the deleted-shots ledger', () => {
 				DELETED_SHOTS_KEY,
 				JSON.stringify([{ completedAt: 1_700_000_300_000, beanName: 'placeholder c', deletedAt: 3 }, ...first])
 			);
-		interleave(oldTab, (k) => k === DELETED_SHOTS_KEY);
+		// At the move's read of the list (the first read is the delete's own
+		// read of the ledger, for the core's clock floor).
+		interleave(oldTab, (k) => k === DELETED_SHOTS_KEY, 1);
 		recordDeletedShots([{ completedAt: 1_700_000_100_000, beanName: 'Placeholder B' }], 2);
 		// The list changed under the move, so it stays, and nothing is lost.
 		expect(localStorage.getItem(DELETED_SHOTS_KEY)).not.toBeNull();
@@ -141,5 +148,46 @@ describe('the deleted-shots ledger', () => {
 		expect(keys).not.toContain(`${DELETED_SHOT_PREFIX}0|`);
 		expect(keys).toContain(`${DELETED_SHOT_PREFIX}99999000|placeholder new`);
 		expect(deletedShots()).toHaveLength(5000);
+	});
+
+	it('a clock that jumped back still files a new delete as the newest (#729)', () => {
+		recordDeletedShots([{ completedAt: 1_700_000_000_000, beanName: 'Placeholder A' }], 500);
+		recordDeletedShots([{ completedAt: 1_700_000_100_000, beanName: 'Placeholder B' }], 100);
+		expect(deletedShots()).toEqual([
+			{ completedAt: 1_700_000_100_000, beanName: 'placeholder b', deletedAt: 500 },
+			{ completedAt: 1_700_000_000_000, beanName: 'placeholder a', deletedAt: 500 }
+		]);
+	});
+
+	it('a restore adds a backup’s entries, keyed again, the newer delete kept (#944)', () => {
+		recordDeletedShots([{ completedAt: 1_700_000_000_000, beanName: 'Placeholder A' }], 30);
+		expect(
+			restoreDeletedShots(
+				[
+					{ completedAt: 1_700_000_000_000, beanName: 'placeholder a', deletedAt: 20 },
+					{ completedAt: 1_700_000_456_789, beanName: '  Placeholder C ', deletedAt: 10 }
+				],
+				40
+			)
+		).toBe(true);
+		expect(deletedShots()).toEqual([
+			{ completedAt: 1_700_000_000_000, beanName: 'placeholder a', deletedAt: 30 },
+			{ completedAt: 1_700_000_456_000, beanName: 'placeholder c', deletedAt: 10 }
+		]);
+		expect(entryKeys()).toHaveLength(2);
+	});
+
+	it('a restore whose writes fail says so (#944)', () => {
+		vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+			throw new DOMException('full', 'QuotaExceededError');
+		});
+		expect(restoreDeletedShots([{ completedAt: 1_700_000_000_000, beanName: 'placeholder a', deletedAt: 1 }], 2)).toBe(false);
+	});
+
+	it('reads a backup line only when every entry is one', () => {
+		const e = { completedAt: 1, beanName: 'x', deletedAt: 2 };
+		expect(deletedShotsLine({ entries: [e] })).toEqual([e]);
+		expect(deletedShotsLine({ entries: [e, { completedAt: 'soon' }] })).toBeNull();
+		expect(deletedShotsLine(null)).toBeNull();
 	});
 });

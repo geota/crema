@@ -314,6 +314,7 @@ impl Library {
                     bean_name: name.clone(),
                 })
                 .collect(),
+            deleted: Vec::new(),
         });
         let imported: Vec<String> = merge
             .new_beans
@@ -635,7 +636,7 @@ fn a_beanconqueror_archive_missing_a_chunk_is_refused() {
     );
     assert_eq!(
         read_code(&["Beanconqueror.json", "Beanconqueror_Beans_0.json"]),
-        ArchiveRefusalCode::DuplicateEntry
+        ArchiveRefusalCode::Damaged
     );
 }
 
@@ -906,6 +907,7 @@ fn shots_already_here_or_twice_in_the_file_land_once() {
             key(s(3), Some("Halo")),
         ],
         existing: vec![key(s(3), Some("HALO"))],
+        deleted: Vec::new(),
     });
     assert_eq!(plan.keep, [0, 2, 3]);
     assert_eq!(plan.duplicates, 3);
@@ -920,6 +922,7 @@ fn a_shot_back_from_beanconqueror_finds_its_millisecond_row() {
             key(1_790_000_124_000, Some("A")),
         ],
         existing: vec![key(1_790_000_123_456, Some("A"))],
+        deleted: Vec::new(),
     });
     assert_eq!(plan.keep, [1]);
 }
@@ -1012,6 +1015,17 @@ fn a_jsonl_wins_over_a_zip_which_wins_over_loose_json() {
         (loose.format, loose.photo_entries.len()),
         (ArchiveFormat::Beanconqueror, 1)
     );
+}
+
+#[test]
+fn a_picked_photo_never_shadows_a_zipped_one_in_any_case() {
+    let plan = archive_zip_read_plan(
+        &["Beanconqueror.json".to_owned(), "photo_a.jpg".to_owned()],
+        &["PHOTO_A.JPG".to_owned(), "photo_b.jpg".to_owned()],
+    )
+    .plan
+    .unwrap();
+    assert_eq!(plan.photo_entries, vec!["photo_a.jpg", "photo_b.jpg"]);
 }
 
 #[test]
@@ -1160,6 +1174,38 @@ fn two_bags_minting_one_name_get_two() {
     assert_eq!(entries, ["photo_x.jpg", "photo_x-2.jpg", "photo_bag2.jpg"]);
 }
 
+/// A minted photo name says what the photo is (#704): PNG, GIF, WebP and HEIC
+/// by their first bytes, JPEG otherwise, and with no bytes given.
+#[test]
+fn a_minted_photo_name_takes_its_photos_extension() {
+    let mut input = bc_input();
+    input.beans.truncate(3);
+    input.beans[0].id = "bean:p".into();
+    input.beans[1].id = "bean:h".into();
+    input.beans[2].id = "bean:j".into();
+    for b in &mut input.beans {
+        b.metadata = json!({});
+    }
+    input.photo_bean_ids = vec!["bean:p".into(), "bean:h".into(), "bean:j".into()];
+    input.photo_heads = HashMap::from([
+        ("bean:p".to_owned(), b"\x89PNG\r\n\x1a\n\0\0\0\x0d".to_vec()),
+        ("bean:h".to_owned(), b"\0\0\0\x18ftypheic\0\0".to_vec()),
+        ("bean:j".to_owned(), vec![0xFF, 0xD8, 0xFF, 0xE0]),
+    ]);
+    input.shots.clear();
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(entries, ["photo_p.png", "photo_h.heic", "photo_j.jpg"]);
+    // The main JSON's attachments name the same files.
+    for name in entries {
+        assert!(plan.main_json.contains(name), "{name}");
+    }
+}
+
 /// The shells read the `.crema.zip` member names from here (#704): the JSON
 /// the wasm and FFI hand them holds the core's constants, camelCase.
 #[test]
@@ -1171,6 +1217,7 @@ fn archive_layout_names_the_members() {
             "libraryJsonlMember": de1_domain::LIBRARY_JSONL_MEMBER,
             "backupJsonlMember": de1_domain::archive_plan::BACKUP_JSONL_MEMBER,
             "imagesDir": de1_domain::ARCHIVE_IMAGES_DIR,
+            "photoHeadBytes": de1_domain::archive_plan::PHOTO_HEAD_BYTES,
         })
     );
     assert_eq!(v["backupJsonlMember"], "backup.jsonl");
