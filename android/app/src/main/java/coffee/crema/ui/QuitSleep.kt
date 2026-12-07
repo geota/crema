@@ -37,7 +37,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *     kill the task without destroying the activity, and the only signal
  *     after a destroy without finishing. It ends the session (so the VM's
  *     teardown fires), and so does the keep-alive's own `onTaskRemoved`
- *     ([coffee.crema.ble.De1ConnectionService]). On the emulator the
+ *     ([coffee.crema.ble.De1ConnectionService]). Both ask the session
+ *     owner first ([coffee.crema.SessionOwner.taskRemoved]): during an
+ *     unattended headless window a swipe is ignored and nothing sleeps
+ *     (X38). On the emulator the
  *     process died 4 ms after this callback, so it is strictly a backup;
  *     [MainActivity] re-starts the service on every foreground entry
  *     because the system stops idle background services.

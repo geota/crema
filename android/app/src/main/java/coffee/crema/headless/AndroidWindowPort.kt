@@ -56,7 +56,16 @@ internal class AndroidWindowPort(
 
     override fun endSession() = endSession.invoke()
 
-    override fun log(line: String) = appendLog(line)
+    /** The in-app log, and logcat: the window's milestones carry the
+     *  timestamps the headless start-up measurement reads (#821). */
+    override fun log(line: String) {
+        android.util.Log.i(TAG, line)
+        appendLog(line)
+    }
+
+    private companion object {
+        const val TAG = "HeadlessWindow"
+    }
 
     /** A bridge call that failed is "not ready": the window asks again on its
      *  next input, until its deadline. */

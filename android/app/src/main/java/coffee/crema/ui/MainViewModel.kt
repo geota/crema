@@ -1375,6 +1375,11 @@ class MainViewModel @JvmOverloads constructor(
     /** The window's periodic deadline check while one runs. */
     private var windowTicker: kotlinx.coroutines.Job? = null
 
+    /** The remembered devices are in [connection] (the prefs load hands them
+     *  over after [SettingsController.markLoaded]): the window's "no DE1 is
+     *  paired" check waits for this, not for the prefs. Main thread. */
+    private var devicesHydrated = false
+
     // ── Declared above every `init` block too (P3-2) ──────────────────────
     // Moved up from their feature sections below, in their original order,
     // so that no property is declared after an `init` block.
@@ -1422,11 +1427,6 @@ class MainViewModel @JvmOverloads constructor(
             onMain { window.onMachineState(asleep) }
         }
         lane.on<Event.ScheduleWoke> { onMain { window.onScheduleWoke() } }
-        // The prefs decide the window's last checks (a paired DE1, the role).
-        viewModelScope.launch {
-            settings.ready.await()
-            window.check()
-        }
         lane.on<Event.TimeToReady> { event ->
             val minutes = event.content.view.secs?.toLong()?.takeIf { it > 0 }?.let { ((it + 59) / 60).toInt() }
             onMain { window.onTimeToReady(minutes) }
@@ -4047,6 +4047,9 @@ class MainViewModel @JvmOverloads constructor(
         // Hydrate the remembered addresses, arm each manager's reconnect loop,
         // and cold-start auto-connect to each remembered device.
         connection.hydrateRemembered(p.de1Address, p.scaleAddress, p.scaleName)
+        // A headless window waits for this to know whether a DE1 is paired.
+        devicesHydrated = true
+        window.check()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
         _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew)) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
@@ -4219,7 +4222,7 @@ class MainViewModel @JvmOverloads constructor(
         if (!granted) return coffee.crema.headless.Preflight.Fail("Nearby devices is off for Crema.")
         val adapter = app.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
         if (adapter?.isEnabled != true) return coffee.crema.headless.Preflight.Fail("Bluetooth is off.")
-        if (!settings.loaded) return coffee.crema.headless.Preflight.Wait
+        if (!devicesHydrated) return coffee.crema.headless.Preflight.Wait
         if (_ui.value.proxyRole == "secondary") {
             return coffee.crema.headless.Preflight.Fail("This device mirrors another Crema.")
         }

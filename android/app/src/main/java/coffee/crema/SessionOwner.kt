@@ -151,7 +151,13 @@ class SessionHolder(private val app: Application) : SessionOwner {
     override fun endSession(reason: SessionEnd) {
         val vm = current ?: return
         Log.i(TAG, "session ended ($reason)")
-        if (reason == SessionEnd.HeadlessDone) vm.skipQuitSleepOnClear()
+        if (reason == SessionEnd.HeadlessDone) {
+            vm.skipQuitSleepOnClear()
+            // A window that finished on its own didn't crash its start, even
+            // if it ended inside the 8 s: clear the boot marker, or the next
+            // start would read it as a stalled boot.
+            SafeMode.bootStable(app)
+        }
         current = null
         mode = null
         viewModelStore.clear()

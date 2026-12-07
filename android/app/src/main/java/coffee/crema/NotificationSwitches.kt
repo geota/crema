@@ -1,6 +1,7 @@
 package coffee.crema
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * Settings › Notifications (X37): a master switch and one per kind, all on
@@ -24,10 +25,9 @@ object NotificationSwitches {
     /** Background wake updates (its own switch, whatever the master says). */
     fun backgroundWake(context: Context): Boolean = prefs(context).getBoolean(KEY_BACKGROUND_WAKE, true)
 
-    fun setMaster(context: Context, on: Boolean) = prefs(context).edit().putBoolean(KEY_MASTER, on).apply()
+    fun setMaster(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_MASTER, on) }
 
-    fun setBackgroundWake(context: Context, on: Boolean) =
-        prefs(context).edit().putBoolean(KEY_BACKGROUND_WAKE, on).apply()
+    fun setBackgroundWake(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_BACKGROUND_WAKE, on) }
 
     /** Whether a background-wake notice may post: both switches on. */
     fun backgroundWakeNotices(context: Context): Boolean = master(context) && backgroundWake(context)

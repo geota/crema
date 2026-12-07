@@ -107,7 +107,6 @@ class HeadlessWindowTest {
         assertNull(window.phase)
         assertEquals(listOf("startLeg", "cancelBackstop", "endSession"), port.calls)
         assertTrue(port.notices.isEmpty())
-        assertNull(port.view)
     }
 
     @Test

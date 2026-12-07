@@ -247,7 +247,10 @@ class HeadlessWindow(private val port: WindowPort) {
             Preflight.Wait -> Unit
         }
         when (port.startLeg()) {
-            LegStart.Running -> connect()
+            LegStart.Running -> {
+                port.log("Headless window $windowId: service already in the foreground")
+                connect()
+            }
             LegStart.Pending -> update()
             LegStart.Refused -> fail("Android didn't let Crema start in the background.")
         }
@@ -256,7 +259,12 @@ class HeadlessWindow(private val port: WindowPort) {
     /** The service reached the foreground ([ok]) or couldn't. */
     fun onServiceForeground(ok: Boolean) {
         if (phase != Phase.Starting) return
-        if (ok) connect() else fail("Android didn't let Crema start in the background.")
+        if (ok) {
+            port.log("Headless window $windowId: service in the foreground")
+            connect()
+        } else {
+            fail("Android didn't let Crema start in the background.")
+        }
     }
 
     /** The DE1 link is READY, or not. */
@@ -383,6 +391,7 @@ class HeadlessWindow(private val port: WindowPort) {
         when {
             reason.sleep -> when (val outcome = port.sleep()) {
                 HeadlessOutcome.SENT -> {
+                    port.log("Headless window $windowId: sleep written")
                     phase = Phase.Sleeping
                     deadline = port.now() + SLEEP_CONFIRM_MS
                 }
@@ -413,6 +422,7 @@ class HeadlessWindow(private val port: WindowPort) {
             wakeSent -> Unit // the latch: never a second wake
             else -> when (val outcome = port.wake(unattended = !detached)) {
                 HeadlessOutcome.SENT -> {
+                    port.log("Headless window $windowId: wake written")
                     wakeSent = true
                     phase = Phase.Waking
                     deadline = port.now() + WAKING_TIMEOUT_MS
@@ -536,7 +546,8 @@ class HeadlessWindow(private val port: WindowPort) {
         phase = null
         port.log("Headless window $windowId ended")
         port.cancelBackstop()
-        port.show(null, null)
+        // The session's end closes the service; the leg's drop clears the
+        // window's text and timed wake lock.
         if (ownSession) port.endSession() else port.stopLeg()
     }
 
