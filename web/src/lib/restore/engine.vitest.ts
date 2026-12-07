@@ -1074,7 +1074,7 @@ describe('the deleted-shots ledger (#944, X28)', () => {
 		recordDeletedShots([{ completedAt: 1_700_000_123_456, beanName: 'Sample Bag' }], 20);
 		const built = (await buildBackupJsonl())!;
 		expect(built.jsonl).toContain('"kind":"deletedShots"');
-		for (const mode of ['merge', 'replace'] as const) {
+		for (const mode of ['merge', 'wipe'] as const) {
 			resetAll();
 			// This device deleted the same shot later, and another one.
 			recordDeletedShots(
@@ -1084,7 +1084,10 @@ describe('the deleted-shots ledger (#944, X28)', () => {
 				],
 				30
 			);
-			const out = await runRestore(prepareBackup(built.jsonl, mode), mode, {}, deps(new FakeLocks()));
+			const prepared = prepareBackup(built.jsonl, mode);
+			// A wipe runs only on the plan the user confirmed.
+			const expected = mode === 'wipe' ? await planNow(prepared, mode, false, new FakeLocks()) : undefined;
+			const out = await runRestore(prepared, mode, expected ? { expected } : {}, deps(new FakeLocks()));
 			expect(out.kind, mode).toBe('done');
 			expect(deletedShots(), mode).toEqual([entry(1_700_000_999_000, 'other bag', 30), entry(1_700_000_123_000, 'sample bag', 30)]);
 		}
@@ -1100,7 +1103,9 @@ describe('the deleted-shots ledger (#944, X28)', () => {
 		expect(built.jsonl).not.toContain('deletedShots');
 		resetAll();
 		recordDeletedShots([{ completedAt: 1_700_000_999_000, beanName: 'Other Bag' }], 30);
-		await runRestore(prepareBackup(built.jsonl, 'replace'), 'replace', {}, deps(new FakeLocks()));
+		const prepared = prepareBackup(built.jsonl, 'wipe');
+		const expected = await planNow(prepared, 'wipe', false, new FakeLocks());
+		expect((await runRestore(prepared, 'wipe', { expected }, deps(new FakeLocks()))).kind).toBe('done');
 		expect(deletedShots()).toEqual([entry(1_700_000_999_000, 'other bag', 30)]);
 	});
 });
