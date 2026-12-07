@@ -1,6 +1,10 @@
 package coffee.crema.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import coffee.crema.ui.components.LeaveGuard
+import coffee.crema.ui.components.LocalLeaveGuard
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -65,6 +69,9 @@ fun AppNavHost(
      *  once, then [onNavRequestHandled]. */
     navRequest: String? = null,
     onNavRequestHandled: () -> Unit = {},
+    /** Drawn above the routes, inside the host's [LeaveGuard]: the sheets
+     *  (an editor among them) a tab hosts over every route. */
+    extra: @Composable () -> Unit = {},
 ) {
     val nav = rememberNavController()
     // Rail destinations replace one another (single-top, no back-stack buildup);
@@ -74,38 +81,47 @@ fun AppNavHost(
     // outgoing tab's state and pop back to the start so the back stack doesn't
     // grow as tabs are visited; pushed editors/debug just navigate normally.
     val railRoutes = setOf("brew", "profiles", "beans", "history", "scale", "settings")
-    val onNav: (String) -> Unit = { dest ->
-        nav.navigate(dest) {
-            launchSingleTop = true
-            if (NavRestore.baseRoute(dest) in railRoutes) {
-                popUpTo(nav.graph.startDestinationId) { saveState = true }
-                // A tab with arguments (`profiles?filter=recipes`) opens fresh on them.
-                restoreState = NavRestore.restoresState(dest)
-            }
-        }
-    }
+    // Every way this host navigates (a tab, the remote status chip, a route
+    // the app asks for) asks an open editor first (#684).
+    val leaveGuard = remember { LeaveGuard() }
+    val onNav: (String) -> Unit = { dest -> leaveGuard.leaveThen { navigateTo(nav, dest, railRoutes) } }
     val onBack: () -> Unit = { nav.popBackStack() }
 
-    Column(Modifier.fillMaxSize()) {
-        topBar(onNav)
-        Box(Modifier.weight(1f)) {
-            NavHost(navController = nav, startDestination = "brew") {
-                // The hero dashboard, wired to live VM telemetry by the caller.
-                composable("brew") { brewContent(onNav) }
-                profilesDestination { filter -> profilesContent(onNav, filter) }
-                composable("beans") { beansContent(onNav) }
-                composable("history") { historyContent(onNav) }
-                // The fully-designed exemplar, wired to live VM state by the caller.
-                composable("scale") { scaleContent(onNav) }
-                composable("settings") { settingsContent(onNav) }
-                composable("profile-edit") { profileEditContent(onBack) }
-                composable("bean-edit") { beanEditContent(onBack) }
-                composable("debug") { debugContent() }
+    CompositionLocalProvider(LocalLeaveGuard provides leaveGuard) {
+        Column(Modifier.fillMaxSize()) {
+            topBar(onNav)
+            Box(Modifier.weight(1f)) {
+                NavHost(navController = nav, startDestination = "brew") {
+                    // The hero dashboard, wired to live VM telemetry by the caller.
+                    composable("brew") { brewContent(onNav) }
+                    profilesDestination { filter -> profilesContent(onNav, filter) }
+                    composable("beans") { beansContent(onNav) }
+                    composable("history") { historyContent(onNav) }
+                    // The fully-designed exemplar, wired to live VM state by the caller.
+                    composable("scale") { scaleContent(onNav) }
+                    composable("settings") { settingsContent(onNav) }
+                    composable("profile-edit") { profileEditContent(onBack) }
+                    composable("bean-edit") { beanEditContent(onBack) }
+                    composable("debug") { debugContent() }
+                }
             }
         }
+        extra()
     }
     SyncNavRoute(nav, initialRoute, NavRestore.TABLET_ROUTES, onNav, onRouteChange, routeOwners)
     LaunchedEffect(navRequest) {
         navRequest?.let { onNav(it); onNavRequestHandled() }
+    }
+}
+
+/** A tab replaces the last one; anything else is pushed. */
+private fun navigateTo(nav: androidx.navigation.NavHostController, dest: String, railRoutes: Set<String>) {
+    nav.navigate(dest) {
+        launchSingleTop = true
+        if (NavRestore.baseRoute(dest) in railRoutes) {
+            popUpTo(nav.graph.startDestinationId) { saveState = true }
+            // A tab with arguments (`profiles?filter=recipes`) opens fresh on them.
+            restoreState = NavRestore.restoresState(dest)
+        }
     }
 }

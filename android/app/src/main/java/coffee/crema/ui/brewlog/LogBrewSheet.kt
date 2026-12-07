@@ -1,6 +1,5 @@
 package coffee.crema.ui.brewlog
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -40,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coffee.crema.ui.components.rememberConfirmLeave
+import coffee.crema.ui.components.rememberDirty
 import coffee.crema.brew.brewMethodPickerPresets
 import coffee.crema.brew.methodIcon
 import coffee.crema.ui.MainUiState
@@ -311,12 +312,16 @@ fun LogBrewSheet(vm: MainViewModel, owner: String) {
     val d = draft ?: return
     if (d.owner != owner) return
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val dismiss = vm::closeLogBrew
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // Back, Close and Cancel ask first when there are edits; a tap on the
+    // scrim closes only an unchanged form, as the recipe sheet's (#649, #684).
+    val dirty = rememberDirty(d.owner, d.forLeaveCheck())
+    val confirmLeave = rememberConfirmLeave(dirty = dirty, handleBack = false, onLeave = vm::closeLogBrew)
+    Dialog(onDismissRequest = confirmLeave, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = !dirty)) {
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .clickable(onClick = dismiss),
+                .clickable(enabled = !dirty, onClick = confirmLeave)
+                .testTag("logbrew-scrim"),
             contentAlignment = Alignment.CenterEnd,
         ) {
             val sheetWidth = if (maxWidth < SHEET_WIDTH) maxWidth else SHEET_WIDTH
@@ -347,7 +352,7 @@ fun LogBrewSheet(vm: MainViewModel, owner: String) {
                                 if (!short) Eyebrow("Journal")
                                 Text("Log a brew", style = if (short) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
                             }
-                            CremaButton(onClick = dismiss, variant = CremaButtonVariant.Text, label = "Close")
+                            CremaButton(onClick = confirmLeave, variant = CremaButtonVariant.Text, label = "Close")
                         }
                         LogBrewFormBody(
                             vm = vm,
@@ -362,7 +367,7 @@ fun LogBrewSheet(vm: MainViewModel, owner: String) {
                                 .testTag("logbrew-body"),
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        LogBrewFooter(onCancel = dismiss, onSave = { vm.saveLogBrew() })
+                        LogBrewFooter(onCancel = confirmLeave, onSave = { vm.saveLogBrew() })
                     }
                 }
             }
@@ -383,21 +388,21 @@ fun LogBrewScreen(vm: MainViewModel, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     // Back / Cancel / Save only settle the draft; the route pops ONCE, below,
     // when the draft is gone — so a save never double-pops past History.
-    val close = vm::closeLogBrew
-    BackHandler { close() }
     val d = draft
     if (d == null) {
         // Saved, discarded, or a stale restore: leave the route.
         LaunchedEffect(Unit) { onBack() }
         return
     }
+    // Back, the back arrow and Cancel ask first when there are edits (#684).
+    val confirmLeave = rememberConfirmLeave(dirty = rememberDirty(d.owner, d.forLeaveCheck()), onLeave = vm::closeLogBrew)
     Scaffold(
-        topBar = { CremaPhoneBackBar(title = "Log a brew", subtitle = "Journal", onBack = close) },
+        topBar = { CremaPhoneBackBar(title = "Log a brew", subtitle = "Journal", onBack = confirmLeave) },
         bottomBar = {
             Column(Modifier.imePadding().navigationBarsPadding()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 CappedColumn {
-                    LogBrewFooter(onCancel = close, onSave = { vm.saveLogBrew() })
+                    LogBrewFooter(onCancel = confirmLeave, onSave = { vm.saveLogBrew() })
                 }
             }
         },

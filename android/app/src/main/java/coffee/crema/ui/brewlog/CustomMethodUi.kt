@@ -1,6 +1,5 @@
 package coffee.crema.ui.brewlog
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coffee.crema.ui.components.rememberConfirmLeave
+import coffee.crema.ui.components.rememberDirty
 import coffee.crema.brew.BREW_METHOD_STYLES
 import coffee.crema.brew.CUSTOM_METHOD_ICONS
 import coffee.crema.brew.customMethodIcon
@@ -213,9 +214,15 @@ fun MethodEditSheet(vm: MainViewModel, parentRoute: String? = null) {
     val draft by vm.methodEdit.collectAsStateWithLifecycle()
     val d = draft ?: return
     if (d.parentRoute != parentRoute) return
-    val dismiss = vm::closeMethodEdit
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        BoxWithConstraints(Modifier.fillMaxSize().clickable(onClick = dismiss), contentAlignment = Alignment.CenterEnd) {
+    // Back, Close and Cancel ask first when there are edits; a tap on the
+    // scrim closes only an unchanged method, as the recipe sheet's (#649, #684).
+    val dirty = rememberDirty(d.session, d.forLeaveCheck())
+    val confirmLeave = rememberConfirmLeave(dirty = dirty, handleBack = false, onLeave = vm::closeMethodEdit)
+    Dialog(onDismissRequest = confirmLeave, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = !dirty)) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().clickable(enabled = !dirty, onClick = confirmLeave).testTag("method-edit-scrim"),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
             val w = if (maxWidth < SHEET_WIDTH) maxWidth else SHEET_WIDTH
             Surface(
                 modifier = Modifier
@@ -236,7 +243,7 @@ fun MethodEditSheet(vm: MainViewModel, parentRoute: String? = null) {
                             Eyebrow("Brewing method")
                             Text(d.heading, style = MaterialTheme.typography.titleLarge)
                         }
-                        IconButton(onClick = dismiss, modifier = Modifier.semantics { contentDescription = "Close" }) {
+                        IconButton(onClick = confirmLeave, modifier = Modifier.semantics { contentDescription = "Close" }) {
                             PhIcon("x", sizeDp = 18, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -247,7 +254,7 @@ fun MethodEditSheet(vm: MainViewModel, parentRoute: String? = null) {
                         Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    MethodEditFooter(d.isNew, onCancel = dismiss, onSave = { vm.saveMethodEdit() })
+                    MethodEditFooter(d.isNew, onCancel = confirmLeave, onSave = { vm.saveMethodEdit() })
                 }
             }
         }
@@ -261,21 +268,21 @@ fun MethodEditSheet(vm: MainViewModel, parentRoute: String? = null) {
 @Composable
 fun MethodEditScreen(vm: MainViewModel, onBack: () -> Unit) {
     val draft by vm.methodEdit.collectAsStateWithLifecycle()
-    val close = vm::closeMethodEdit
-    BackHandler { close() }
     val d = draft
     if (d == null) {
         LaunchedEffect(Unit) { onBack() }
         return
     }
+    // Back, the back arrow and Cancel ask first when there are edits (#684).
+    val confirmLeave = rememberConfirmLeave(dirty = rememberDirty(d.session, d.forLeaveCheck()), onLeave = vm::closeMethodEdit)
     Scaffold(
-        topBar = { CremaPhoneBackBar(title = d.heading, subtitle = "Brewing method", onBack = close) },
+        topBar = { CremaPhoneBackBar(title = d.heading, subtitle = "Brewing method", onBack = confirmLeave) },
         bottomBar = {
             Column(Modifier.imePadding().navigationBarsPadding()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     Box(Modifier.widthIn(max = FORM_MAX_WIDTH).fillMaxWidth()) {
-                        MethodEditFooter(d.isNew, onCancel = close, onSave = { vm.saveMethodEdit() })
+                        MethodEditFooter(d.isNew, onCancel = confirmLeave, onSave = { vm.saveMethodEdit() })
                     }
                 }
             }

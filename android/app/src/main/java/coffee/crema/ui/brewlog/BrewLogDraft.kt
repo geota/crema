@@ -75,6 +75,11 @@ data class BrewLogDraft(
     val prefill: BrewLogPrefill? = null,
 ) {
     val isCustom: Boolean get() = method == OTHER
+
+    /** The draft as the unsaved-changes check compares it: the brew as entered,
+     *  not the form's own state (a save tried, the journal disclosure open,
+     *  which fields were touched) (#684). */
+    fun forLeaveCheck(): BrewLogDraft = copy(attempted = false, journalOpen = false, dirty = emptySet())
     val espresso: Boolean get() = isEspressoMethod(if (isCustom) customMethod else method)
 
     /** A bag is chosen but the dose is empty — the bag could not be debited. */

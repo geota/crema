@@ -941,10 +941,10 @@ class MainActivity : ComponentActivity() {
                     routeOwners = routeOwners,
                     navRequest = ui.navRequest,
                     onNavRequestHandled = viewModel::consumeNavRequest,
+                    // The brewing-method sheet opened from a tab (Brew setup,
+                    // Profiles); the log form / recipe editor host their own.
+                    extra = { coffee.crema.ui.brewlog.MethodEditSheet(viewModel) },
                 )
-                // The brewing-method sheet opened from a tab (Brew setup,
-                // Profiles); the log form / recipe editor host their own.
-                coffee.crema.ui.brewlog.MethodEditSheet(viewModel)
                 if (showDevices) {
                     TabletDevicesSheet(
                         ui = ui,
