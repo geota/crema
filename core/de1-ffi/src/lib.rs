@@ -4381,6 +4381,15 @@ pub fn archive_export_formats_json() -> String {
     de1_domain::archive_export_formats_json()
 }
 
+/// The `.crema.zip` member names (the library and backup JSONL members, the
+/// photos' directory) as an `ArchiveLayout` JSON (#704). See
+/// [`de1_domain::archive_layout`].
+#[uniffi::export]
+#[must_use]
+pub fn archive_layout_json() -> String {
+    de1_domain::archive_layout_json()
+}
+
 /// Import a Beanconqueror main export JSON. See
 /// [`de1_domain::import_beanconqueror_json`].
 ///

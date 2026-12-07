@@ -127,6 +127,22 @@ export interface ArchiveFormatInfo {
 }
 
 /**
+ * The member names inside a `.crema.zip`, for the shells' backup writers and
+ * readers, so they can't drift from the core's (#704).
+ */
+export interface ArchiveLayout {
+	/** The library's JSONL member, [`LIBRARY_JSONL_MEMBER`]. */
+	libraryJsonlMember: string;
+	/** A full backup's JSONL member, [`BACKUP_JSONL_MEMBER`]. */
+	backupJsonlMember: string;
+	/**
+	 * The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
+	 * `/`: a photo is `<imagesDir><bean id>`.
+	 */
+	imagesDir: string;
+}
+
+/**
  * A photo from the archive (an entry, or a dropped file's name) and the
  * incoming bag it belongs to.
  */
