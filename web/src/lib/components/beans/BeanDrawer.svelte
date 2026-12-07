@@ -34,6 +34,7 @@
 		DEFAULT_GRIND_SCALE,
 		NO_GRINDER_ID,
 		bagGrindSlots,
+		eachKeys,
 		formatGrind,
 		isLiveGrinder,
 		grindScaleRefusal
@@ -102,6 +103,7 @@
 	const savedGrinds = $derived.by(() => {
 		const rows = bean.grinds ?? [];
 		const slots = bagGrindSlots(rows);
+		const keys = eachKeys(slots.map((s) => s.key));
 		return rows.map((g, i) => {
 			const none = g.grinderId === NO_GRINDER_ID;
 			const grinder = none ? null : library.getGrinder(g.grinderId);
@@ -110,7 +112,7 @@
 			const name = none ? 'No grinder' : (live ? grinder?.name : null) || g.grinderName || 'Unknown grinder';
 			const family = slots[i].family ?? null;
 			return {
-				key: slots[i].key,
+				key: keys[i],
 				name: family === null ? name : `${name} · ${methodLabel(family)}`,
 				starred: g.starred,
 				live,

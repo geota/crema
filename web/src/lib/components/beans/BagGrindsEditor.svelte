@@ -30,6 +30,7 @@
 		DEFAULT_GRIND_SCALE,
 		bagEditorGrinders,
 		bagGrindSlots,
+		eachKeys,
 		stageGrinderPick,
 		NO_GRINDER_ID,
 		formatGrind,
@@ -86,6 +87,8 @@
 		row: BagGrind;
 		/** The row's slot key: one per (grinder, family), the core's (#936). */
 		key: string;
+		/** {@link key}, unique among the rows even when stored rows repeat a slot. */
+		eachKey: string;
 		name: string;
 		/** A hand-brew row's method ("Pour over"); null on an espresso row. */
 		method: string | null;
@@ -112,6 +115,8 @@
 		return bagGrindSlots([{ grinderId, grinderName: '', grind: '', starred: false }])[0].key;
 	}
 
+	const uniqueKeys = $derived(eachKeys(slots.map((s) => s.key)));
+
 	const rows = $derived.by<Row[]>(() =>
 		grinds.map((row, i) => {
 			const key = slots[i].key;
@@ -128,6 +133,7 @@
 			return {
 				row,
 				key,
+				eachKey: uniqueKeys[i],
 				name,
 				method,
 				label: method === null ? name : `${name} · ${method}`,
@@ -270,7 +276,7 @@
 		<span class="bgg-note">Saved when you tap Save</span>
 	</div>
 
-	{#each rows as r, i (r.key)}
+	{#each rows as r, i (r.eachKey)}
 		{@const subId = `${uid}-row${i}-sub`}
 		<div
 			class={['bgg-row', { 'is-starred': r.row.starred && r.live, 'is-gone': !r.live, 'is-invalid': r.needsGrind }]}

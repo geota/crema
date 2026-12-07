@@ -356,6 +356,12 @@ describe('Grind per grinder', () => {
 			expect([...root.querySelectorAll('.bgg-name')].map((n) => n.textContent?.trim())).toEqual([HAND, 'Motto 80']);
 		});
 
+		it('stored rows that repeat a slot still render (an import from before the dedupe)', () => {
+			setup(({ motto }) => [row(motto, '470'), { ...row(motto, '480'), family: ' Espresso ' }]);
+			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+			expect(root.querySelectorAll('.bgg-row')).toHaveLength(2);
+		});
+
 		it("Save's refusal flags only the blank row", async () => {
 			const { motto } = setup(({ motto }) => [row(motto, '470'), pourover(row(motto, ''))]);
 			const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });

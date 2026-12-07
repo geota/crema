@@ -220,6 +220,20 @@ export function bagGrindSlots(rows: readonly BagGrind[]): BagGrindSlot[] {
 	return JSON.parse(bagGrindSlotsJson(JSON.stringify(rows))) as BagGrindSlot[];
 }
 
+/**
+ * `keys` made unique for a keyed `{#each}`: a key seen before gets its index
+ * appended. Stored rows can repeat a slot (an import from before the
+ * dedupe), and Svelte throws on a duplicate key; Save's merge collapses them.
+ */
+export function eachKeys(keys: readonly string[]): string[] {
+	const seen = new Set<string>();
+	return keys.map((k, i) => {
+		const out = seen.has(k) ? `${k}#${i}` : k;
+		seen.add(k);
+		return out;
+	});
+}
+
 /** The slot keys ({@link bagGrindSlots}) of the rows the bag editor's Save refuses (an empty grind). */
 export function bagGrindsToFix(bean: Bean): string[] {
 	return JSON.parse(bagGrindsToFixJson(JSON.stringify(bean))) as string[];
