@@ -3631,6 +3631,17 @@ pub fn fold_replay_meta_jsonl(payloads_json: String) -> Result<String, CremaErro
     de1_domain::fold_meta_jsonl_json(&payloads_json).map_err(crema_err)
 }
 
+/// The shot-context `META` capture entry (#872): `{ shot, atStart, tMs }`
+/// in, the entry or `null` out. See [`de1_domain::shot_capture_context_json`].
+///
+/// # Errors
+///
+/// The parse error when the input isn't that shape.
+#[uniffi::export]
+pub fn shot_capture_context_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::shot_capture_context_json(&input_json).map_err(crema_err)
+}
+
 /// Build a Beanconqueror main JSON from a Crema envelope. See
 /// [`de1_domain::crema_to_bc_main_json_from_envelope`].
 ///
@@ -4971,6 +4982,13 @@ impl CremaBridge {
     /// [`de1_app::CremaCore::followed_grinder_id`].
     pub fn followed_grinder_id(&self) -> Option<String> {
         self.core().followed_grinder_id()
+    }
+
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`: a request's
+    /// reply deadline runs from its last frame written. See
+    /// [`de1_app::CremaCore::grinder_frame_written`].
+    pub fn grinder_frame_written(&self, now_ms: u64) {
+        self.core().grinder_frame_written(now_ms);
     }
 
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):

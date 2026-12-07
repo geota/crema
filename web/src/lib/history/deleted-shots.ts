@@ -7,7 +7,8 @@
  * outright here, and a tombstone goes once its remote delete lands, so neither
  * leaves a row to match. Every delete adds an entry here (the core's
  * `record_deleted_shots`: one per key, newest first, capped), and an import
- * passes the entries with the live rows as `existing`.
+ * passes the entries as `deleted`, with the tombstones: a copy of one is
+ * left out, and the import's summary counts it.
  *
  * One `localStorage` key per entry, named by the core's dedupe key, so two
  * tabs deleting at once never write one list over the other's (#729, as the
@@ -16,8 +17,9 @@
  * ({@link DELETED_SHOTS_KEY}) is still read, and moved into entries at the
  * next delete.
  *
- * On this device only (`crema.*` keys, so Erase all data wipes them), and not
- * in backups for now (#944). Android keeps the same ledger.
+ * On this device (`crema.*` keys, so Erase all data wipes them), and in
+ * backups (#944, X28): a restore adds the backup's entries to these
+ * ({@link restoreDeletedShots}). Android keeps the same ledger.
  */
 import type { DeletedShot, DeletingShot } from '#lib/core/crema-core.js';
 import { recordDeletedShotsJson } from '#lib/wasm/de1_wasm.js';
@@ -45,8 +47,12 @@ const validLedger = (v: unknown): v is DeletedShot[] => Array.isArray(v) && v.ev
 const entryKey = (e: DeletedShot): string => `${DELETED_SHOT_PREFIX}${e.completedAt}|${e.beanName}`;
 
 /** The core's rule: `ledger` with `deleted` added, one per key, newest first, capped. */
-const fold = (ledger: readonly DeletedShot[], deleted: readonly DeletingShot[], nowMs: number): DeletedShot[] =>
-	JSON.parse(recordDeletedShotsJson(JSON.stringify({ ledger, deleted, nowMs }))) as DeletedShot[];
+const fold = (
+	ledger: readonly DeletedShot[],
+	deleted: readonly DeletingShot[],
+	nowMs: number,
+	restored: readonly DeletedShot[] = []
+): DeletedShot[] => JSON.parse(recordDeletedShotsJson(JSON.stringify({ ledger, deleted, nowMs, restored }))) as DeletedShot[];
 
 /** The stored entries by key, and the keys under the prefix that don't read. */
 function scanEntries(): { entries: Map<string, DeletedShot>; unreadable: string[] } {
@@ -128,7 +134,7 @@ function pruneEntries(nowMs: number): void {
 	}
 }
 
-/** The ledger's entries; each passes to `imported_shot_plan` as `existing`. */
+/** The ledger's entries; each passes to `imported_shot_plan` as `deleted`. */
 export function deletedShots(): DeletedShot[] {
 	const legacy = readJson<DeletedShot[]>(DELETED_SHOTS_KEY, [], { valid: validLedger });
 	const entries = [...legacy, ...scanEntries().entries.values()];
@@ -147,10 +153,39 @@ export function deletedShots(): DeletedShot[] {
 export function recordDeletedShots(shots: readonly DeletingShot[], nowMs: number = Date.now()): void {
 	if (shots.length === 0) return;
 	try {
-		for (const e of fold([], shots, nowMs)) keepEntry(e, nowMs);
+		// Folded with the ledger as it stands, so a new entry's time is never
+		// older than one held (the core's rule for a clock that jumped back,
+		// #729); only the deleted shots' own keys are written.
+		const keys = new Set(fold([], shots, nowMs).map(entryKey));
+		for (const e of fold(deletedShots(), shots, nowMs)) if (keys.has(entryKey(e))) keepEntry(e, nowMs);
 		moveLegacyList(nowMs);
 		pruneEntries(nowMs);
 	} catch (err) {
 		console.error('Deleted-shots ledger not updated', err);
 	}
+}
+
+/**
+ * Add a backup's ledger to this device's (#944, X28): each entry, keyed again
+ * by the core, is kept unless the one held is the newer delete; nothing held
+ * is removed but what the cap leaves out. Whether every write landed.
+ */
+export function restoreDeletedShots(entries: readonly DeletedShot[], nowMs: number = Date.now()): boolean {
+	try {
+		let landed = true;
+		// As restored entries: a time past now is held to now (#956 review).
+		for (const e of fold([], [], nowMs, entries)) landed = keepEntry(e, nowMs) && landed;
+		moveLegacyList(nowMs);
+		pruneEntries(nowMs);
+		return landed;
+	} catch (err) {
+		console.error('Deleted-shots ledger not restored', err);
+		return false;
+	}
+}
+
+/** A backup's `deletedShots` line (`{entries}`, read by the core) as entries, or null. */
+export function deletedShotsLine(value: unknown): DeletedShot[] | null {
+	const entries = (value as { entries?: unknown } | null)?.entries;
+	return validLedger(entries) ? entries : null;
 }

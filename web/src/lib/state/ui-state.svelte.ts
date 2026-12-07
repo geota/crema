@@ -1760,6 +1760,9 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				)
 			};
 		}
+		// A refused grinder write is logged as the core words it (#687).
+		case 'GrinderWriteFailed':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		// The dose scale (#666). High-rate readings are not logged.
 		case 'DoseScaleReading':
 			return {
@@ -1801,11 +1804,12 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// shell's Brew follow-mode UI and grind application come with G3 shells.
 		case 'GrinderFollowChanged':
 		case 'FollowGrind':
-		// Grinder write replies and presets: no screen shows them yet, and preset
-		// names (the user's own) stay out of the log.
+		// Write successes and presets: no screen shows them yet, and preset
+		// names (the user's own) stay out of the log. The capabilities land
+		// in the app's grinder view.
 		case 'GrinderWriteDone':
-		case 'GrinderWriteFailed':
 		case 'GrinderPresets':
+		case 'GrinderCapabilitiesChanged':
 			return snapshot;
 		case 'UnknownMachineByte':
 			return {

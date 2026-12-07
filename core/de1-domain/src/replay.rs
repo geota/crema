@@ -265,9 +265,220 @@ pub fn fold_meta_jsonl_json(payloads_json: &str) -> Result<String, String> {
     serde_json::to_string(&acc).map_err(|e| e.to_string())
 }
 
+/// What a shell froze when the shot started that the stored shot doesn't
+/// carry: the profile's name and the brew params (#872). Every field
+/// optional; an absent one is left out of the line.
+#[typeshare]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShotStartContext {
+    /// The active profile's display name at shot start.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub profile_name: Option<String>,
+    /// The yield target at shot start, grams.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub yield_target: Option<f64>,
+    /// The brew temperature at shot start, °C.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub brew_temp: Option<f64>,
+    /// The pre-infusion target at shot start, seconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub preinfuse_target: Option<f64>,
+    /// Stop-on-weight at shot start.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub stop_on_weight: Option<bool>,
+    /// Auto-tare at shot start.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub auto_tare: Option<bool>,
+}
+
+/// The stored shot's part of the context line: its bag, grind and grinder,
+/// the ones the core froze at shot start. Read leniently from a stored
+/// shot's JSON ([`shot_capture_context_json`]), so a shell passes its shot as
+/// it holds it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct CaptureShot {
+    bean: Option<CaptureBean>,
+    metadata: Option<CaptureMetadata>,
+    grinder_model: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct CaptureBean {
+    name: Option<String>,
+    roaster_name: Option<String>,
+    roasted_on: Option<String>,
+    roast_level: Option<f64>,
+    notes: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct CaptureMetadata {
+    grinder_setting: Option<String>,
+}
+
+impl CaptureShot {
+    fn of(shot: &crate::history::StoredShot) -> Self {
+        Self {
+            bean: shot.bean.as_ref().map(|b| CaptureBean {
+                name: Some(b.name.clone()),
+                roaster_name: b.roaster_name.clone(),
+                roasted_on: b.roasted_on.clone(),
+                roast_level: b.roast_level.map(f64::from),
+                notes: b.notes.clone(),
+            }),
+            metadata: Some(CaptureMetadata {
+                grinder_setting: shot.metadata.grinder_setting.clone(),
+            }),
+            grinder_model: shot.grinder_model.clone(),
+        }
+    }
+}
+
+fn trimmed(s: Option<&String>) -> Option<String> {
+    s.map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// The shot-context `META` line a capture ends with (#872): the at-start
+/// context and the shot's bag, grind and grinder, as one capture entry at
+/// [`t_ms`] (the slice's end). Appended after the core's connect-phase
+/// prelude; [`fold_meta_jsonl`] merges both, so a replay hands the shot's
+/// selections back to the core (REVIEW-CORE H3). `None` when there's
+/// nothing to say.
+///
+/// The grind is the top-level `grind`, so a shot with no bag replays with it
+/// too (PLAN follow-up 36); the bag block's `grinderSetting` keeps it as
+/// well, for readers from before that key. Names are trimmed; blank ones and
+/// a bag with nothing left are left out. `profileBytesHex` is not written.
+#[must_use]
+pub fn shot_capture_context(
+    shot: &crate::history::StoredShot,
+    at_start: &ShotStartContext,
+    t_ms: u64,
+) -> Option<Value> {
+    context_entry(&CaptureShot::of(shot), at_start, t_ms)
+}
+
+fn context_entry(shot: &CaptureShot, at_start: &ShotStartContext, t_ms: u64) -> Option<Value> {
+    let grind = trimmed(
+        shot.metadata
+            .as_ref()
+            .and_then(|m| m.grinder_setting.as_ref()),
+    );
+    let bean = shot.bean.as_ref().map(|b| ReplayMetaBean {
+        name: trimmed(b.name.as_ref()),
+        roaster: trimmed(b.roaster_name.as_ref()),
+        roasted_on: b.roasted_on.clone().filter(|s| !s.is_empty()),
+        roast_level: b.roast_level,
+        notes: b.notes.clone().filter(|s| !s.is_empty()),
+        grinder_setting: grind.clone(),
+    });
+    let meta = ReplayMeta {
+        profile_name: at_start.profile_name.clone().filter(|s| !s.is_empty()),
+        yield_target: at_start.yield_target,
+        brew_temp: at_start.brew_temp,
+        preinfuse_target: at_start.preinfuse_target,
+        stop_on_weight: at_start.stop_on_weight,
+        auto_tare: at_start.auto_tare,
+        bean: bean.filter(|b| *b != ReplayMetaBean::default()),
+        grinder_model: trimmed(shot.grinder_model.as_ref()),
+        grind,
+        ..ReplayMeta::default()
+    };
+    if meta == ReplayMeta::default() {
+        return None;
+    }
+    Some(serde_json::json!({ "t": t_ms, "dir": "in", "src": "META", "hex": "", "meta": meta }))
+}
+
+/// The input of [`shot_capture_context_json`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureContextInput {
+    shot: CaptureShot,
+    #[serde(default)]
+    at_start: ShotStartContext,
+    t_ms: u64,
+}
+
+/// [`shot_capture_context`] over JSON for the bridges and the conformance
+/// suite: `{ shot, atStart, tMs }` in (the shot as a stored shot's JSON),
+/// the capture entry or `null` out.
+///
+/// # Errors
+///
+/// The parse error when the input isn't that shape.
+pub fn shot_capture_context_json(input_json: &str) -> Result<String, String> {
+    let input: CaptureContextInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let entry = context_entry(&input.shot, &input.at_start, input.t_ms);
+    serde_json::to_string(&entry).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_context_line_folds_back_to_the_shots_selections() {
+        let input = serde_json::json!({
+            "shot": {
+                "bean": { "name": "House Blend", "roasterName": "Sample Roasters", "roastLevel": 4 },
+                "metadata": { "grinderSetting": "11" },
+                "grinderModel": "Test Grinder 64",
+            },
+            "atStart": { "profileName": "Blooming", "yieldTarget": 40.0, "autoTare": true },
+            "tMs": 900,
+        });
+        let line = shot_capture_context_json(&input.to_string()).unwrap();
+        let entry: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(entry["src"], "META");
+        let folded =
+            fold_meta_jsonl(&[r#"{"scaleName":"Test Scale"}"#, &entry["meta"].to_string()])
+                .unwrap();
+        assert_eq!(
+            folded.scale_name.as_deref(),
+            Some("Test Scale"),
+            "the prelude's identity stays"
+        );
+        assert_eq!(folded.profile_name.as_deref(), Some("Blooming"));
+        assert_eq!(folded.yield_target, Some(40.0));
+        assert_eq!(folded.auto_tare, Some(true));
+        assert_eq!(folded.grind.as_deref(), Some("11"));
+        assert_eq!(folded.grinder_model.as_deref(), Some("Test Grinder 64"));
+        let bean = folded.bean.unwrap();
+        assert_eq!(bean.name.as_deref(), Some("House Blend"));
+        assert_eq!(bean.roaster.as_deref(), Some("Sample Roasters"));
+        assert_eq!(bean.roast_level, Some(4.0));
+    }
+
+    #[test]
+    fn the_typed_call_reads_a_stored_shot() {
+        let mut shot: crate::history::StoredShot = serde_json::from_value(serde_json::json!({
+            "formatVersion": crate::history::STORED_SHOT_FORMAT_VERSION,
+            "id": "shot:0193a1b2-0000-7000-8000-000000000009",
+            "completedAt": 1,
+            "stopEstimated": false,
+            "stopByScaleButton": false,
+            "metadata": {},
+            "record": { "duration": 0, "samples": [] },
+        }))
+        .unwrap();
+        assert_eq!(
+            shot_capture_context(&shot, &ShotStartContext::default(), 1),
+            None
+        );
+        shot.grinder_model = Some("Test Grinder 64".into());
+        shot.metadata.grinder_setting = Some("7".into());
+        let entry = shot_capture_context(&shot, &ShotStartContext::default(), 1).unwrap();
+        assert_eq!(entry["meta"]["grind"], "7");
+        assert_eq!(entry["meta"]["grinderModel"], "Test Grinder 64");
+        assert!(entry["meta"].get("bean").is_none());
+    }
 
     #[test]
     fn fold_empty_input_yields_default() {

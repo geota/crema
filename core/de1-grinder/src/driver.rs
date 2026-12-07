@@ -70,6 +70,22 @@ pub enum GrinderWrite {
     },
 }
 
+impl std::fmt::Display for GrinderWrite {
+    /// What was written, as a person reads it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GrinderWrite::GrindRpm { rpm } => write!(f, "the grinding speed ({rpm} rpm)"),
+            GrinderWrite::FeedRpm { rpm } => write!(f, "the feeder speed ({rpm} rpm)"),
+            GrinderWrite::Preset {
+                slot: crate::PresetSlot::Manual,
+            } => f.write_str("manual mode"),
+            GrinderWrite::Preset {
+                slot: crate::PresetSlot::Slot { index },
+            } => write!(f, "preset slot {index}"),
+        }
+    }
+}
+
 /// Why a driver sent nothing for a write. Nothing is queued: the caller asks
 /// again when the reason is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +101,10 @@ pub enum GrinderWriteRefused {
     Busy,
     /// The session has ended, or hasn't started.
     SessionEnded,
+    /// This core is a read-only mirror: another device drives the grinder.
+    ReadOnly,
+    /// A DE1 firmware update owns the radio until it is done.
+    FirmwareUpdating,
 }
 
 impl std::fmt::Display for GrinderWriteRefused {
@@ -95,6 +115,8 @@ impl std::fmt::Display for GrinderWriteRefused {
             GrinderWriteRefused::NotIdle => "the grinder is not idle",
             GrinderWriteRefused::Busy => "another grinder request is in flight",
             GrinderWriteRefused::SessionEnded => "the grinder session has ended",
+            GrinderWriteRefused::ReadOnly => "another device drives the grinder",
+            GrinderWriteRefused::FirmwareUpdating => "a machine firmware update is running",
         })
     }
 }
@@ -347,6 +369,29 @@ impl GrinderDriver {
     ) -> Result<Vec<Vec<u8>>, GrinderWriteRefused> {
         match &mut self.model {
             Model::Motto80(m) => m.write(write, now_ms),
+        }
+    }
+
+    /// Whether a request may go out now: confirmed firmware, a live session,
+    /// no request in flight, the grinder idle. What every setter and the
+    /// preset export check first; the core adds its own holds on top.
+    ///
+    /// # Errors
+    ///
+    /// [`GrinderWriteRefused`] naming the first check that fails.
+    pub fn may_write(&self) -> Result<(), GrinderWriteRefused> {
+        match &self.model {
+            Model::Motto80(m) => m.may_send(),
+        }
+    }
+
+    /// The shell wrote one of a request's frames at `now_ms`: the reply
+    /// deadline runs from the last frame written, not from when the frames
+    /// were built, so a write held behind the machine's urgent ones still
+    /// gets its full wait. A no-op with nothing in flight (the handshake).
+    pub fn frame_written(&mut self, now_ms: u64) {
+        match &mut self.model {
+            Model::Motto80(m) => m.frame_written(now_ms),
         }
     }
 

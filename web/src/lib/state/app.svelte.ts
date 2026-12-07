@@ -1114,6 +1114,11 @@ export class CremaApp {
 				this.#linkConnectedGrinder(event.content.info.model);
 			}
 			if (event.type === 'GrinderLinkDead') this.grinder.presumeDead(event.content.reason);
+			// The firmware is confirmed: what it accepts replaces what was read
+			// at identify, before the firmware was known (#687).
+			if (event.type === 'GrinderCapabilitiesChanged') {
+				this.#patchGrinder({ capabilities: event.content.capabilities });
+			}
 			if (event.type === 'ScaleConfig' && event.content.firmware != null) {
 				// Some capabilities (a Bookoo's auto-stop, power-off and
 				// keep-awake) depend on the firmware the scale has just
