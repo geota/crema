@@ -314,6 +314,7 @@ impl Library {
                     bean_name: name.clone(),
                 })
                 .collect(),
+            deleted: Vec::new(),
         });
         let imported: Vec<String> = merge
             .new_beans
@@ -906,6 +907,7 @@ fn shots_already_here_or_twice_in_the_file_land_once() {
             key(s(3), Some("Halo")),
         ],
         existing: vec![key(s(3), Some("HALO"))],
+        deleted: Vec::new(),
     });
     assert_eq!(plan.keep, [0, 2, 3]);
     assert_eq!(plan.duplicates, 3);
@@ -920,6 +922,7 @@ fn a_shot_back_from_beanconqueror_finds_its_millisecond_row() {
             key(1_790_000_124_000, Some("A")),
         ],
         existing: vec![key(1_790_000_123_456, Some("A"))],
+        deleted: Vec::new(),
     });
     assert_eq!(plan.keep, [1]);
 }

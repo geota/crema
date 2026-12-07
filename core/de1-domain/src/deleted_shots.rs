@@ -248,6 +248,7 @@ mod tests {
         );
         let existing: Vec<ShotKey> =
             serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        // The ledger passed as `deleted` (#729): counted apart.
         let plan = imported_shot_plan(&ImportedShotInput {
             incoming: vec![
                 ShotKey {
@@ -259,10 +260,11 @@ mod tests {
                     bean_name: Some("Kenya".into()),
                 },
             ],
-            existing,
+            existing: Vec::new(),
+            deleted: existing,
         });
         assert_eq!(plan.keep, vec![1]);
-        assert_eq!(plan.duplicates, 1);
+        assert_eq!((plan.duplicates, plan.deleted), (0, 1));
     }
 
     #[test]

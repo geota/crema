@@ -7030,7 +7030,10 @@ data class ImportedShotPlan (
 	/// Indexes into `incoming`, in order.
 	val keep: List<UInt>,
 	/// Shots left out: already here, or twice in the file.
-	val duplicates: UInt
+	val duplicates: UInt,
+	/// Shots left out because they were deleted here (on the ledger, and
+	/// not already here), so the import can say so (#729).
+	val deleted: UInt? = null
 )
 
 /// An unbound local row, or unbound tombstone, a remote row may be the upload of.

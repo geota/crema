@@ -6707,6 +6707,11 @@ export interface ImportedShotPlan {
 	keep: number[];
 	/** Shots left out: already here, or twice in the file. */
 	duplicates: number;
+	/**
+	 * Shots left out because they were deleted here (on the ledger, and
+	 * not already here), so the import can say so (#729).
+	 */
+	deleted?: number;
 }
 
 /** An unbound local row, or unbound tombstone, a remote row may be the upload of. */

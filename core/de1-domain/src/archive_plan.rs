@@ -1313,6 +1313,11 @@ pub struct ImportedShotInput {
     pub incoming: Vec<ShotKey>,
     /// Every shot row the shell holds, deleted ones included.
     pub existing: Vec<ShotKey>,
+    /// The deleted-shots ledger's entries ([`crate::deleted_shots`]): shots
+    /// deleted here, kept out and counted apart (#729). A shell may still pass
+    /// them in `existing`, where they count as duplicates.
+    #[serde(default)]
+    pub deleted: Vec<ShotKey>,
 }
 
 /// Which imported shots land.
@@ -1324,6 +1329,10 @@ pub struct ImportedShotPlan {
     pub keep: Vec<u32>,
     /// Shots left out: already here, or twice in the file.
     pub duplicates: u32,
+    /// Shots left out because they were deleted here (on the ledger, and
+    /// not already here), so the import can say so (#729).
+    #[serde(default)]
+    pub deleted: u32,
 }
 
 /// The imported shots that aren't here yet. A shot is its completion time, to
@@ -1332,16 +1341,23 @@ pub struct ImportedShotPlan {
 /// the same file imported again adds nothing, a shot exported to
 /// Beanconqueror and imported back finds itself, and a file listing one shot
 /// twice lands it once. `existing` includes deleted rows, so a shot deleted
-/// here stays deleted.
+/// here stays deleted, and so does one on the ledger (`deleted`), counted
+/// apart: a shot both here and on the ledger is a duplicate, and a deleted
+/// shot listed twice in the file counts once as deleted, then as a duplicate.
 #[must_use]
 pub fn imported_shot_plan(input: &ImportedShotInput) -> ImportedShotPlan {
     let mut seen: HashSet<(u64, String)> = input.existing.iter().map(ShotKey::key).collect();
+    let deleted: HashSet<(u64, String)> = input.deleted.iter().map(ShotKey::key).collect();
     let mut plan = ImportedShotPlan::default();
     for (i, shot) in input.incoming.iter().enumerate() {
-        if seen.insert(shot.key()) {
-            plan.keep.push(count(i));
-        } else {
+        let key = shot.key();
+        let on_ledger = deleted.contains(&key);
+        if !seen.insert(key) {
             plan.duplicates += 1;
+        } else if on_ledger {
+            plan.deleted += 1;
+        } else {
+            plan.keep.push(count(i));
         }
     }
     plan
