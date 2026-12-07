@@ -465,3 +465,47 @@ fn a_restore_merges_into_the_seeded_ledger_only() {
     let ids: Vec<&str> = rows(&core).iter().map(|r| r.shot_id.as_str()).collect();
     assert_eq!(ids, ["b0", "a0"]);
 }
+
+/// #697: an aborted pull the shells discard (short and light) adds no
+/// ledger row: it isn't in history.
+#[test]
+fn a_discarded_aborted_pull_adds_no_row() {
+    let mut core = machine(SERIAL, 2);
+    core.load_flow_calibration_json(None);
+    let (profile, frame) = held_profile();
+    core.on_notification(Source::De1State, &[2, 0], 1_000);
+    core.on_notification(Source::De1State, &[4, 5], 1_100);
+    core.shot_as_run = Some(AsRunShot {
+        profile,
+        qc: CupChanges::default(),
+    });
+    for t in (1_200..4_000).step_by(100) {
+        core.on_notification(Source::ScaleWeight, &bookoo(0.0), t);
+        core.on_notification(
+            Source::De1ShotSample,
+            &sample((t / 8) as u16, 2.0, frame),
+            t + 5,
+        );
+    }
+    let mut out = core.on_notification(Source::De1State, &[2, 0], 4_000);
+    for at in (4_100..10_000).step_by(100) {
+        out.events.extend(
+            core.on_notification(Source::ScaleWeight, &bookoo(0.0), at)
+                .events,
+        );
+        out.events.extend(core.on_tick(at).events);
+        if core.pending_shot.is_some() {
+            break;
+        }
+    }
+    let disposition = out.events.iter().find_map(|e| match e {
+        Event::ShotCompleted { disposition, .. } => Some(*disposition),
+        _ => None,
+    });
+    assert_eq!(
+        disposition,
+        Some(de1_domain::ShotDisposition::DiscardAborted)
+    );
+    assert!(core.take_stored_shot_json(r#"{"completedAt":1}"#).is_ok());
+    assert!(rows(&core).is_empty(), "{:?}", rows(&core));
+}

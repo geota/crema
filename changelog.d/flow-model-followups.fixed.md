@@ -1,0 +1,5 @@
+- The learned stop-on-weight model is no longer overwritten by a replay or after the app recovers from an internal error, and a tab that takes the machine link no longer saves an older model or flow calibration over what another tab learned.
+- Restoring a backup in Merge mode now adds the backup's flow calibration history to this device's instead of keeping only one of them. A backup whose flow calibration can't be read now restores everything else and keeps this device's.
+- Exported and uploaded shots keep the last good scale weight across a gap in the scale's readings instead of dropping to zero.
+- Flow calibration counts the water from shots whose first machine reports were lost, and an aborted shot that isn't saved no longer adds a calibration row.
+- On a remote, the weight estimate uses the hub's learned model, and Settings shows it.

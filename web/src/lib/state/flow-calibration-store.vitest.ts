@@ -9,9 +9,11 @@ import {
 	FLOW_CALIBRATION_QUARANTINE_KEY,
 	reseedFlowCalibrationAfterReset,
 	resetFlowCalibrationStoreForTest,
+	restoreFlowCalibration,
 	saveFlowCalibration,
 	seedFlowCalibration
 } from './flow-calibration-store';
+import { resetStorageStateForTest } from '#lib/utils/storage.js';
 
 const EMPTY = '{"machines":{}}';
 const ROWS = '{"machines":{"1790":{"rows":[{"shotId":"a"}],"nextSeq":1,"checks":{}}}}';
@@ -47,6 +49,7 @@ const AT = new Date('2026-12-02T12:00:00.000Z');
 describe('flow-calibration ledger persistence', () => {
 	beforeEach(() => {
 		localStorage.clear();
+		resetStorageStateForTest();
 		resetFlowCalibrationStoreForTest();
 	});
 	afterEach(() => vi.restoreAllMocks());
@@ -115,6 +118,76 @@ describe('flow-calibration ledger persistence', () => {
 		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_KEY)).toBe('{"machines":{');
 		expect(localStorage.getItem(FLOW_CALIBRATION_QUARANTINE_AT_KEY)).toBe(AT.toISOString());
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBeNull();
+	});
+});
+
+/** A {@link ledgerCore} that counts panic resets and merges as the core does (#697). */
+function mergingCore() {
+	const core = {
+		...ledgerCore(),
+		resets: 0,
+		merged: [] as string[],
+		panicRecoveries: () => core.resets,
+		mergeFlowCalibrationJson: async (json: string) => {
+			core.merged.push(json);
+			core.ledger = ROWS.replace('[{"shotId":"a"}]', '[{"shotId":"b"},{"shotId":"a"}]');
+			return true;
+		}
+	};
+	core.flowCalibrationJson = async () => core.ledger;
+	core.loadFlowCalibrationJson = async (json: string | null): Promise<SawModelLoad> => {
+		core.ledger = json ?? EMPTY;
+		return json == null ? { type: 'Absent' } : { type: 'Loaded' };
+	};
+	return core;
+}
+
+describe('flow-calibration ledger follow-ups (#697)', () => {
+	beforeEach(() => {
+		localStorage.clear();
+		resetStorageStateForTest();
+		resetFlowCalibrationStoreForTest();
+	});
+	afterEach(() => vi.restoreAllMocks());
+
+	it('a save after a reset the recovery watch hasn\'t seen yet keeps the stored rows', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		core.resets = 1;
+		core.ledger = EMPTY;
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
+	it('takes what another tab saved', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		const theirs = ROWS.replace('"a"}', '"a"},{"shotId":"c"}');
+		localStorage.setItem(FLOW_CALIBRATION_KEY, theirs);
+		window.dispatchEvent(new StorageEvent('storage', { key: FLOW_CALIBRATION_KEY, newValue: theirs }));
+		await vi.waitFor(() => expect(core.ledger).toBe(theirs));
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(theirs);
+	});
+
+	it('a merge restore merges into the core\'s ledger and stores the result', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		const backup = { machines: { '1790': { rows: [{ shotId: 'b' }], nextSeq: 1, checks: {} } } };
+		expect(await restoreFlowCalibration(backup, true)).toBe(true);
+		expect(core.merged).toEqual([JSON.stringify(backup)]);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(core.ledger);
+		expect(core.ledger).toContain('"b"');
+	});
+
+	it('a merge with no core holding the stored ledger keeps the device\'s', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe(true);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
 	});
 });
 

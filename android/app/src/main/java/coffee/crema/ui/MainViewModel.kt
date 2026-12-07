@@ -960,6 +960,12 @@ class MainViewModel @JvmOverloads constructor(
         persistLibraryNow = { library.persistLibraryNow() },
         grinderReading = { _live.value.grinderReading },
         onPendingSettled = { session.refreshCupNow() },
+        hubRetention = { flowCal.ui.value.retention },
+        onHubRetention = { view ->
+            runCatching { bridge.setHubRetentionJson(view?.let { json.encodeToString(coffee.crema.core.RetentionView.serializer(), it) }) }
+                .onFailure { appendLog("Hub weight estimate model failed: ${it.message}") }
+            flowCal.refresh()
+        },
     )
 
     /**
@@ -1429,6 +1435,13 @@ class MainViewModel @JvmOverloads constructor(
                 .distinctUntilChanged()
                 .collect { proxy.pushConfig() }
         }
+        // The hub's weight estimate model rides the snapshot (#747): a change
+        // to it re-sends it, so a remote's estimate follows the hub's.
+        viewModelScope.launch {
+            flowCal.ui.map { it.retention }
+                .distinctUntilChanged()
+                .collect { if (_ui.value.mirror == null) proxy.pushConfig() }
+        }
         // Each finished reconnect episode → one compact line in the event log
         // (and so the diagnostics ring buffer).
         coffee.crema.diag.ReconnectTimelines.recorder.onFinished = timelineLogHook
@@ -1689,9 +1702,17 @@ class MainViewModel @JvmOverloads constructor(
                     flowCalibrationRows = {
                         runCatching { FlowCalibrationStore.rowCount(bridge.flowCalibrationJson()) }.getOrNull()
                     },
-                    restoreFlowCalibration = { blob ->
+                    restoreFlowCalibration = { blob, merge ->
                         runCatching {
-                            flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
+                            if (merge) {
+                                // A ledger the core can't merge (it isn't loaded) keeps the
+                                // device's: nothing is lost, and the restore can run again.
+                                if (!bridge.mergeFlowCalibrationJson(blob)) {
+                                    appendLog("Flow calibration: the backup's ledger wasn't merged; this device keeps its own")
+                                }
+                            } else {
+                                flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
+                            }
                             flowCalibrationStore.save(bridge.flowCalibrationJson())
                             flowCal.refresh()
                         }.isSuccess

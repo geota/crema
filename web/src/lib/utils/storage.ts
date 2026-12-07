@@ -418,6 +418,32 @@ export function writeStore(key: string, value: unknown, notice = true): StoreWri
 	}
 }
 
+/**
+ * Write `raw`, text that is already JSON (a core-owned blob), as
+ * {@link writeStore} writes a value: a refused key isn't written, and what this
+ * tab wrote is what {@link followOtherTabs} compares with. Returns whether it
+ * landed; storage failures are the caller's to retry.
+ */
+export function writeRaw(key: string, raw: string): boolean {
+	if (typeof localStorage === 'undefined' || blocked.has(key)) return false;
+	try {
+		localStorage.setItem(key, raw);
+		lastSeen.set(key, raw);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Record how a store that reads its key itself (a core-owned blob, seeded into
+ * the core) loaded, for {@link storeHealth}: a restore plan refuses while a
+ * store is `loading` or `unavailable`.
+ */
+export function noteStoreHealth(key: string, h: Exclude<StoreHealth, 'loading'>): void {
+	health.set(key, h);
+}
+
 /** {@link writeStore} for callers that only need to know whether it landed. */
 export function writeJsonChecked(key: string, value: unknown, notice = true): boolean {
 	return writeStore(key, value, notice) === 'ok';

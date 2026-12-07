@@ -2102,8 +2102,12 @@ class LibraryController(
         val restoreMaintenance: suspend (MaintenanceState) -> Boolean,
         /** Rows in the device's flow-calibration ledger (#673), or null when unknown. */
         val flowCalibrationRows: () -> Int? = { null },
-        /** Store a backup's flow-calibration ledger and seed the core with it (#673). */
-        val restoreFlowCalibration: suspend (String) -> Boolean = { true },
+        /**
+         * Store a backup's flow-calibration ledger and seed the core with it (#673), or,
+         * with `merge` (a merge into a ledger with rows, #697), merge it into the core's
+         * and store the result.
+         */
+        val restoreFlowCalibration: suspend (blob: String, merge: Boolean) -> Boolean = { _, _ -> true },
     )
 
     /** Test seam: runs between step 7's series writes and its rows. */
@@ -2358,7 +2362,7 @@ class LibraryController(
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
             }
             if (plan.flowCalibration == coffee.crema.core.PlanAction.Apply) {
-                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString()) && ok }
+                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString(), plan.flowCalibrationMerge == true) && ok }
             }
             if (plan.visualizerPrefs == coffee.crema.core.PlanAction.Apply) {
                 p.visualizerPrefs?.let { incoming ->

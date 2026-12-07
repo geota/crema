@@ -12,6 +12,7 @@
  * No UI: the bytes are kept for manual recovery and a warning is logged.
  */
 import type { SawModelLoad } from '#lib/core/crema-core.js';
+import { followOtherTabs, writeJsonChecked } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted model blob. */
 export const SAW_MODEL_KEY = 'crema.saw-model.v1';
@@ -23,6 +24,61 @@ export const SAW_MODEL_QUARANTINE_AT_KEY = `${SAW_MODEL_KEY}.corruptAt`;
 /** The one core call the seed needs. */
 export interface SawModelLoader {
 	loadSawModelJson(json: string | null): Promise<SawModelLoad>;
+	/** The bridge's panic-reset count (absent on test doubles). */
+	panicRecoveries?(): number;
+}
+
+/** The core calls a save needs. */
+export interface SawModelCore extends SawModelLoader {
+	sawModelJson(): Promise<string>;
+}
+
+/**
+ * Whether the core holds the stored model, as the flow-calibration ledger's
+ * store tracks it (#697): before the startup seed, and after a panic reset
+ * gave the bridge a fresh, empty core, a save would write an empty model over
+ * the stored one, so none is made.
+ */
+let seeded = false;
+/** The bridge's panic-reset count at the seed. */
+let seededRecoveries = 0;
+/** Stops following other tabs' saves. */
+let unfollow: (() => void) | null = null;
+
+function holdsTheSeed(core: SawModelLoader): boolean {
+	return seeded && (core.panicRecoveries?.() ?? 0) === seededRecoveries;
+}
+
+/**
+ * Save the core's model after a completed shot. Nothing is saved while
+ * `replaying` (a replay's model is never the device's), before the core holds
+ * the stored model, or after a panic reset until it holds it again (#697).
+ */
+export async function saveSawModel(
+	core: SawModelCore,
+	{ replaying = false }: { replaying?: boolean } = {}
+): Promise<void> {
+	if (replaying || !holdsTheSeed(core)) return;
+	const blob = await core.sawModelJson();
+	if (!holdsTheSeed(core)) return;
+	writeJsonChecked(SAW_MODEL_KEY, blob);
+}
+
+/**
+ * The bridge reset its core after a panic: the fresh core's model is empty.
+ * No save until the stored model is seeded into it again.
+ */
+export function reseedSawModelAfterReset(core: SawModelLoader): Promise<SawModelLoad> {
+	seeded = false;
+	return seedSawModel(core);
+}
+
+/** Test seam: forget the seed, as a fresh page load does. */
+export function resetSawModelStoreForTest(): void {
+	seeded = false;
+	seededRecoveries = 0;
+	unfollow?.();
+	unfollow = null;
 }
 
 /**
@@ -56,11 +112,42 @@ export async function seedSawModel(
 	core: SawModelLoader,
 	now: () => Date = () => new Date()
 ): Promise<SawModelLoad> {
+	seeded = false;
+	followOtherTabsModel(core);
 	const outcome = await core.loadSawModelJson(readSawModelBlob());
+	seeded = true;
+	seededRecoveries = core.panicRecoveries?.() ?? 0;
 	if (outcome.type === 'Corrupt') {
 		quarantineSawModel(outcome.content.raw, outcome.content.error, now());
 	}
 	return outcome;
+}
+
+/**
+ * Another tab saved the model (#697): this tab's core takes it, so a tab that
+ * later takes the DE1 link never saves a stale model over another tab's
+ * learning. One the core can't read stops this tab's saves until a reload.
+ */
+function followOtherTabsModel(core: SawModelLoader): void {
+	unfollow?.();
+	unfollow = followOtherTabs(
+		SAW_MODEL_KEY,
+		(v) => typeof v === 'string',
+		(value) => {
+			seeded = false;
+			void core
+				.loadSawModelJson(value as string)
+				.then((outcome) => {
+					if (outcome.type === 'Corrupt') {
+						console.warn(`[SAW] Another tab's ${SAW_MODEL_KEY} doesn't read; saves stop until a reload`);
+						return;
+					}
+					seeded = true;
+					seededRecoveries = core.panicRecoveries?.() ?? 0;
+				})
+				.catch(() => undefined);
+		}
+	);
 }
 
 /** Keep `raw` aside, then clear the store — only once the copy is safe. */

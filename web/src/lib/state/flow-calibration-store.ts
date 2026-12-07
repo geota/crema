@@ -10,6 +10,7 @@
  * {@link FLOW_CALIBRATION_QUARANTINE_KEY} before the store is cleared.
  */
 import type { SawModelLoad } from '#lib/core/crema-core.js';
+import { followOtherTabs, isJsonObject, noteStoreHealth, storeHealth, writeRaw } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted ledger blob. */
 export const FLOW_CALIBRATION_KEY = 'crema.flow-calibration.v1';
@@ -22,6 +23,10 @@ export const FLOW_CALIBRATION_QUARANTINE_AT_KEY = `${FLOW_CALIBRATION_KEY}.corru
 export interface FlowCalibrationCore {
 	flowCalibrationJson(): Promise<string>;
 	loadFlowCalibrationJson(json: string | null): Promise<SawModelLoad>;
+	/** A restore's merge (#697); `false` changes nothing. */
+	mergeFlowCalibrationJson?(json: string): Promise<boolean>;
+	/** The bridge's panic-reset count (absent on test doubles). */
+	panicRecoveries?(): number;
 }
 
 /** The core the ledger was seeded into, so a restore can seed it again. */
@@ -32,33 +37,51 @@ let liveCore: FlowCalibrationCore | null = null;
  * would write an empty ledger over the stored rows, so none is made.
  */
 let seeded = false;
+/**
+ * The bridge's panic-reset count when the ledger was seeded: a save after a
+ * reset that nothing has re-seeded yet (a trap caught mid-commit, before the
+ * recovery watch saw it) would save the fresh core's empty ledger (#697).
+ */
+let seededRecoveries = 0;
+/** Stops following other tabs' saves (#697). */
+let unfollow: (() => void) | null = null;
 
 /** The stored blob (raw JSON text), or `null` when nothing is stored. */
 export function readFlowCalibrationBlob(): string | null {
 	if (typeof localStorage === 'undefined') return null;
 	try {
-		return localStorage.getItem(FLOW_CALIBRATION_KEY);
+		const raw = localStorage.getItem(FLOW_CALIBRATION_KEY);
+		// A ledger kept aside at the seed stays `damaged` for the session, as
+		// a store's load says.
+		if (storeHealth(FLOW_CALIBRATION_KEY) !== 'damaged') {
+			noteStoreHealth(FLOW_CALIBRATION_KEY, raw == null ? 'absent' : 'ok');
+		}
+		return raw;
 	} catch {
+		noteStoreHealth(FLOW_CALIBRATION_KEY, 'unavailable');
 		return null;
 	}
 }
 
+/** The core still holds what was seeded into it. */
+function holdsTheSeed(core: FlowCalibrationCore): boolean {
+	return seeded && (core.panicRecoveries?.() ?? 0) === seededRecoveries;
+}
+
 /**
  * Save the core's ledger. Nothing is saved while `replaying` (a replay's rows
- * are never the device's) or before the core holds the stored ledger.
- * Storage failures are swallowed: the next shot retries.
+ * are never the device's), before the core holds the stored ledger, or after
+ * a panic reset until it holds it again. Storage failures are swallowed: the
+ * next shot retries.
  */
 export async function saveFlowCalibration(
 	core: FlowCalibrationCore,
 	{ replaying = false }: { replaying?: boolean } = {}
 ): Promise<void> {
-	if (replaying || !seeded) return;
+	if (replaying || !holdsTheSeed(core)) return;
 	const blob = await core.flowCalibrationJson();
-	try {
-		localStorage.setItem(FLOW_CALIBRATION_KEY, blob);
-	} catch {
-		// Quota / unavailable storage.
-	}
+	if (!holdsTheSeed(core)) return;
+	writeRaw(FLOW_CALIBRATION_KEY, blob);
 }
 
 /**
@@ -72,9 +95,12 @@ export async function seedFlowCalibration(
 ): Promise<SawModelLoad> {
 	liveCore = core;
 	seeded = false;
+	followOtherTabsLedger(core);
 	const outcome = await core.loadFlowCalibrationJson(blob);
 	seeded = true;
+	seededRecoveries = core.panicRecoveries?.() ?? 0;
 	if (outcome.type === 'Corrupt') {
+		noteStoreHealth(FLOW_CALIBRATION_KEY, 'damaged');
 		try {
 			localStorage.setItem(FLOW_CALIBRATION_QUARANTINE_KEY, outcome.content.raw);
 			localStorage.setItem(FLOW_CALIBRATION_QUARANTINE_AT_KEY, now().toISOString());
@@ -116,17 +142,49 @@ export function flowCalibrationRowCount(): number {
 }
 
 /**
- * A restored backup's ledger: stored, and seeded into the running core so
- * the next shot's save doesn't overwrite it. `false` when it can't be stored.
+ * Another tab saved the ledger (#697): this tab's core takes it, so a tab that
+ * later takes the DE1 link, or saves after a restore elsewhere, never saves a
+ * stale ledger over rows another tab added. A blob the core can't read stops
+ * this tab's saves until a reload quarantines it.
  */
-export function restoreFlowCalibration(state: Record<string, unknown>): boolean {
+function followOtherTabsLedger(core: FlowCalibrationCore): void {
+	unfollow?.();
+	unfollow = followOtherTabs(FLOW_CALIBRATION_KEY, isJsonObject, (value) => {
+		seeded = false;
+		void core
+			.loadFlowCalibrationJson(JSON.stringify(value))
+			.then((outcome) => {
+				if (outcome.type === 'Corrupt') {
+					console.warn(`[flow-cal] Another tab's ${FLOW_CALIBRATION_KEY} doesn't read; saves stop until a reload`);
+					return;
+				}
+				seeded = true;
+				seededRecoveries = core.panicRecoveries?.() ?? 0;
+			})
+			.catch(() => undefined);
+	});
+}
+
+/**
+ * A restored backup's ledger. With `merge` (a merge into a ledger with rows,
+ * #697) it's merged into the running core's and the result stored; otherwise
+ * it's stored and seeded into the running core, so the next shot's save
+ * doesn't overwrite it. `false` when it can't be stored. A merge with no core
+ * holding the stored ledger (it's loading, or was just reset) keeps the
+ * device's ledger: nothing is lost, and the restore can run again.
+ */
+export async function restoreFlowCalibration(state: Record<string, unknown>, merge = false): Promise<boolean> {
 	const blob = JSON.stringify(state);
-	try {
-		localStorage.setItem(FLOW_CALIBRATION_KEY, blob);
-	} catch {
-		return false;
+	if (merge) {
+		const core = liveCore;
+		if (!core?.mergeFlowCalibrationJson || !holdsTheSeed(core) || !(await core.mergeFlowCalibrationJson(blob))) {
+			console.warn("[flow-cal] The backup's ledger wasn't merged: no core holds this device's yet");
+			return true;
+		}
+		return writeRaw(FLOW_CALIBRATION_KEY, await core.flowCalibrationJson());
 	}
-	if (liveCore) void seedFlowCalibration(liveCore, blob).catch(() => undefined);
+	if (!writeRaw(FLOW_CALIBRATION_KEY, blob)) return false;
+	if (liveCore) await seedFlowCalibration(liveCore, blob).catch(() => undefined);
 	return true;
 }
 
@@ -143,4 +201,7 @@ export function reseedFlowCalibrationAfterReset(core: FlowCalibrationCore): Prom
 export function resetFlowCalibrationStoreForTest(): void {
 	liveCore = null;
 	seeded = false;
+	seededRecoveries = 0;
+	unfollow?.();
+	unfollow = null;
 }

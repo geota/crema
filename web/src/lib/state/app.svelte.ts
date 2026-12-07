@@ -84,7 +84,7 @@ import {
 import { readJson, writeJson } from '#lib/utils/storage.js';
 import type { ProfileSyncStatus } from '#lib/core/index.js';
 import { isSerialStolen } from '#lib/decent/stolen-serials.js';
-import { SAW_MODEL_KEY, seedSawModel } from './saw-model-store';
+import { reseedSawModelAfterReset, saveSawModel, seedSawModel } from './saw-model-store';
 import { saveWarmupModel, seedWarmupModel } from './warmup-model-store';
 import { saveCup, seedCup } from './cup-store';
 import { becameReady, playReadyChime, readyTitle } from '#lib/brew/time-to-ready.js';
@@ -668,8 +668,10 @@ export class CremaApp {
 			// A fresh core has no shot to complete.
 			shotAbandoned();
 			// Its flow-calibration ledger is empty: seed the stored one back
-			// before any save can write the empty one over it (#673).
+			// before any save can write the empty one over it (#673). The SAW
+			// model the same way (#697).
 			void reseedFlowCalibrationAfterReset(core).catch(() => undefined);
+			void reseedSawModelAfterReset(core).catch(() => undefined);
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -1164,11 +1166,9 @@ export class CremaApp {
 			}
 			if (event.type === 'ShotCompleted') {
 				// Persist the learned SAW drip model — a weight-stopped shot
-				// just added a training sample in the core.
-				void this.core
-					.sawModelJson()
-					.then((blob) => writeJson(SAW_MODEL_KEY, blob))
-					.catch(() => undefined);
+				// just added a training sample in the core. Never a replay's
+				// (#697): its model isn't this device's.
+				void saveSawModel(this.core, { replaying: this.replayFiber !== null }).catch(() => undefined);
 			}
 			if (
 				(event.type === 'CupChanged' || event.type === 'CupEnded') &&

@@ -909,6 +909,12 @@ export interface CremaCore {
 	 */
 	loadFlowCalibrationJson(json: string | null): Promise<SawModelLoad>;
 	/**
+	 * Merge a restored backup's flow-calibration ledger into the core's (a
+	 * restore's merge into a ledger with rows, #697); save
+	 * {@link flowCalibrationJson} after. `false` changes nothing.
+	 */
+	mergeFlowCalibrationJson(json: string): Promise<boolean>;
+	/**
 	 * The learned warm-ups (#671, time to ready) as a JSON blob, per machine
 	 * — saved by the shell on each `WarmupModelChanged` (device-local, never
 	 * in a backup) and re-seeded at startup via {@link loadWarmupModelJson}.
@@ -1741,6 +1747,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async loadFlowCalibrationJson(json) {
 			return JSON.parse(bridge.load_flow_calibration_json(json)) as SawModelLoad;
+		},
+		async mergeFlowCalibrationJson(json) {
+			return bridge.merge_flow_calibration_json(json);
 		},
 		async warmupModelJson() {
 			return bridge.warmup_model_json();

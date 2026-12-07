@@ -747,8 +747,8 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 		maintenance(state) {
 			return getMaintenanceStore().replaceAll(state as unknown as MaintenanceState);
 		},
-		flowCalibration(state) {
-			return restoreFlowCalibration(state);
+		flowCalibration(state, merge) {
+			return restoreFlowCalibration(state, merge);
 		},
 		visualizerPrefs(prefs) {
 			const guarded = JSON.parse(

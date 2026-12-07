@@ -771,6 +771,10 @@ data class ConfigSnapshot(
      *  the hub's estimate (its own read-only core never runs the tracker).
      *  Null until the hub has one, and from an older hub. Display only. */
     val timeToReady: coffee.crema.core.TimeToReadyView? = null,
+    /** The hub core's weight estimate model (#747): a remote's estimate and
+     *  its Settings row use the hub's learned retention, not the default.
+     *  Null from an older hub (the remote keeps the default). */
+    val retention: coffee.crema.core.RetentionView? = null,
     /** The hub's cup (#663): this cup's changes and the next cup they
      *  resolve to, with each value's source. A remote shows the resolved cup
      *  and lays its unanswered edits over the changes. Null from a hub that

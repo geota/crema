@@ -113,6 +113,27 @@ class RestoreVmTest {
         assertEquals(3, rows.size, rows.map { it.id }.toString())
     }
 
+    private fun ledgerRow(id: String) =
+        """{"shotId":"$id","seq":0,"profileId":"p","profileFingerprint":"fp","beverageType":"espresso","fwBuild":1352,""" +
+            """"scaleModel":"Bookoo","cShot":1.0,"ruleVersion":1,"ideal":1.1,"window":null,"vCupMl":40.0,"settledG":36.0,""" +
+            """"doseG":18.0,"scaleTrustedWholeShot":true}"""
+
+    /** #697: a merge into a ledger with rows adds the backup's as older ones; it never replaces this device's. */
+    @Test
+    fun aMergeAddsTheBackupsLedgerRowsToThisDevices() {
+        val vm = vm()
+        val bridge = VmHarness.bridge(vm)
+        bridge.loadFlowCalibrationJson("""{"machines":{"1790":{"rows":[${ledgerRow("mine")}],"nextSeq":1,"checks":{}}}}""")
+        val backup = fixture.readText().trimEnd() + "\n" +
+            """{"kind":"flowCalibration","machines":{"1790":{"rows":[${ledgerRow("theirs")}],"nextSeq":1,"checks":{}}}}""" + "\n"
+        val before = vm.ui.value.userMessages.size
+        vm.startRestore(backup.toByteArray(), "fixture", MainViewModel.RestoreMode.MERGE)
+        VmHarness.idleUntil("the restore") { vm.ui.value.userMessages.size > before }
+        val ledger = bridge.flowCalibrationJson()
+        assertTrue("\"theirs\"" in ledger && "\"mine\"" in ledger, ledger)
+        assertTrue(ledger.indexOf("\"theirs\"") < ledger.indexOf("\"mine\""), "the backup's rows are the older ones: $ledger")
+    }
+
     /** The fixture with its first line made unreadable, or a BOM before it. */
     private fun damaged(bom: Boolean): ByteArray {
         val lines = fixture.readText().lines()

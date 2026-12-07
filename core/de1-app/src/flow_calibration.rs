@@ -346,6 +346,13 @@ impl CremaCore {
         shot.c_shot.map(from_milli)
     }
 
+    /// The finished shot's draft row goes: the shot isn't recorded (an
+    /// aborted pull the shells discard, #697). Its Undo records it without
+    /// a row; a short, light pull has no steady window to measure anyway.
+    pub(crate) fn flow_cal_drop_draft(&mut self) {
+        self.flow_cal.pending = None;
+    }
+
     /// The running shot's cup water so far, ml.
     #[cfg(test)]
     pub(crate) fn flow_cal_cup_ml(&self) -> Option<f32> {

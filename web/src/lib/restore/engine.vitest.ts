@@ -1046,7 +1046,7 @@ describe('nothing to back up', () => {
 describe('the flow-calibration ledger (#673)', () => {
 	const LEDGER = { machines: { '1790': { rows: [{ shotId: 'shot:1' }], nextSeq: 1, checks: {} } } };
 
-	it('rides a backup and lands on an empty device, never over a merge with rows', async () => {
+	it('rides a backup and lands on an empty device; a merge into rows is merged, never written over them', async () => {
 		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
 		localStorage.setItem('crema.flow-calibration.v1', JSON.stringify(LEDGER));
 		const built = (await buildBackupJsonl())!;
@@ -1057,10 +1057,19 @@ describe('the flow-calibration ledger (#673)', () => {
 		expect(out.kind).toBe('done');
 		expect(JSON.parse(localStorage.getItem('crema.flow-calibration.v1')!)).toEqual(LEDGER);
 
-		// A device with its own rows keeps them on a merge.
+		// A device with its own rows keeps them on a merge: with no core
+		// holding them, nothing is merged.
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		const mine = { machines: { '7': { rows: [{ shotId: 'mine' }], nextSeq: 1, checks: {} } } };
 		localStorage.setItem('crema.flow-calibration.v1', JSON.stringify(mine));
 		await runRestore(prepareBackup(built.jsonl, 'again'), 'merge', {}, deps(new FakeLocks()));
 		expect(JSON.parse(localStorage.getItem('crema.flow-calibration.v1')!)).toEqual(mine);
+
+		// The sink is asked to merge (#697), not to replace.
+		const sink = webSingletons().sink;
+		const asked: boolean[] = [];
+		const spy = { ...sink, flowCalibration: (_: Record<string, unknown>, merge: boolean) => (asked.push(merge), true) };
+		await runRestore(prepareBackup(built.jsonl, 'third'), 'merge', {}, deps(new FakeLocks(), { singletons: spy }));
+		expect(asked).toEqual([true]);
 	});
 });

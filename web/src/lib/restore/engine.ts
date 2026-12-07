@@ -51,7 +51,11 @@ import { getCustomMethodStore, isCustomMethodId } from '#lib/brew/custom-methods
 import type { BrewRecipe, CustomBrewMethod } from '#lib/core/crema-core.js';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
-import { flowCalibrationRowCount } from '#lib/state/flow-calibration-store.js';
+import {
+	FLOW_CALIBRATION_KEY,
+	flowCalibrationRowCount,
+	readFlowCalibrationBlob
+} from '#lib/state/flow-calibration-store.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
 import { cancelUnboundTombstone, releaseRemoteOut } from '#lib/visualizer/upload-marks.js';
@@ -379,6 +383,9 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 	const photos = await storedPhotoBeans(beans.beans);
 	const profileMeta = profiles.backupMeta();
 	const recipeMeta = recipes.backupMeta();
+	// The ledger is read when it's asked for: a key storage won't read refuses
+	// the plan, so a restore never writes over rows it couldn't see (#697).
+	readFlowCalibrationBlob();
 	const health: { store: string; health: string }[] = (
 		[
 			['beans', 'crema.beans.v1'],
@@ -390,7 +397,8 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 			['profileMeta', 'crema.profiles.builtinOverrides.v1'],
 			['profileMeta', 'crema.profiles.hiddenBuiltins.v1'],
 			['recipeMeta', 'crema.brewRecipes.lastUsed.v1'],
-			['recipeMeta', 'crema.brewRecipes.hiddenBuiltins.v1']
+			['recipeMeta', 'crema.brewRecipes.hiddenBuiltins.v1'],
+			['flowCalibration', FLOW_CALIBRATION_KEY]
 		] as const
 	).map(([store, key]) => ({ store, health: storeHealth(key) }));
 	// The rows' health is the history store's: `crema-history`, or the old copy on the legacy backend.
@@ -690,8 +698,12 @@ export interface SingletonSink {
 	settings(settings: Record<string, unknown>, plan: RestorePlan['settings'], replace: boolean): boolean;
 	maintenance(state: Record<string, unknown>): boolean;
 	visualizerPrefs(prefs: Record<string, unknown>): boolean;
-	/** The flow-calibration ledger (#673): stored and seeded into the core. */
-	flowCalibration(state: Record<string, unknown>): boolean;
+	/**
+	 * The flow-calibration ledger (#673): stored and seeded into the core, or
+	 * with `merge` (a merge into a ledger with rows, #697) merged into the
+	 * core's and stored.
+	 */
+	flowCalibration(state: Record<string, unknown>, merge: boolean): boolean | Promise<boolean>;
 }
 
 export interface RestoreDeps {
@@ -786,7 +798,7 @@ async function machineFree(locks: LockManagerLike | undefined, announce: () => v
 async function underMachine(
 	locks: LockManagerLike | undefined,
 	ms: number,
-	run: () => void
+	run: () => void | Promise<void>
 ): Promise<boolean> {
 	if (!locks) {
 		const until = Date.now() + ms;
@@ -794,18 +806,18 @@ async function underMachine(
 			if (Date.now() > until) return false;
 			await new Promise((r) => setTimeout(r, 250));
 		}
-		run();
+		await run();
 		return true;
 	}
 	const abort = new AbortController();
 	const timer = setTimeout(() => abort.abort(), ms);
 	try {
 		let ran = false;
-		await locks.request(MACHINE_BUSY_LOCK, { mode: 'exclusive', signal: abort.signal }, () => {
+		await locks.request(MACHINE_BUSY_LOCK, { mode: 'exclusive', signal: abort.signal }, async () => {
 			// Rule 6: this lock says no shot holds it now, not that none will
 			// start; one that does is refused the lock and kept by its tab.
 			if (shotIsOpen() || getMachineBusy().busy) return;
-			run();
+			await run();
 			ran = true;
 		});
 		return ran;
@@ -1028,7 +1040,7 @@ async function applyPlan(
 	let singletonsSkipped = false;
 	if (wantsSingletons) {
 		if (deps.failAt === 'settings') return stopped('settings');
-		const ran = await underMachine(locks, deps.machineWaitMs ?? MACHINE_WAIT_MS, () => {
+		const ran = await underMachine(locks, deps.machineWaitMs ?? MACHINE_WAIT_MS, async () => {
 			if (records.settings && plan.settings.common === PlanAction.Apply) {
 				singletonsOk = deps.singletons.settings(records.settings, plan.settings, replace) && singletonsOk;
 				settingsApplied = true;
@@ -1040,7 +1052,9 @@ async function applyPlan(
 				singletonsOk = deps.singletons.visualizerPrefs(records.visualizerPrefs) && singletonsOk;
 			}
 			if (records.flowCalibration && plan.flowCalibration === PlanAction.Apply) {
-				singletonsOk = deps.singletons.flowCalibration(records.flowCalibration) && singletonsOk;
+				singletonsOk =
+					(await deps.singletons.flowCalibration(records.flowCalibration, plan.flowCalibrationMerge ?? false)) &&
+					singletonsOk;
 			}
 		});
 		singletonsSkipped = !ran;

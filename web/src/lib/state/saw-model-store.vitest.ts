@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SawModelLoad } from '#lib/core/crema-core.js';
+import { resetStorageStateForTest } from '#lib/utils/storage.js';
 import {
 	SAW_MODEL_KEY,
 	SAW_MODEL_QUARANTINE_AT_KEY,
 	SAW_MODEL_QUARANTINE_KEY,
 	readSawModelBlob,
+	reseedSawModelAfterReset,
+	resetSawModelStoreForTest,
+	saveSawModel,
 	seedSawModel
 } from './saw-model-store';
 
@@ -80,5 +84,85 @@ describe('SAW model seed', () => {
 	it('a damaged outer wrapper reaches the core as raw text, not as absent', () => {
 		localStorage.setItem(SAW_MODEL_KEY, '"{\\"pairHist');
 		expect(readSawModelBlob()).toBe('"{\\"pairHist');
+	});
+});
+
+const STORED = '{"bootstrapLag":0.4,"entries":[1]}';
+const EMPTY_MODEL = '{"bootstrapLag":0.0,"entries":[]}';
+
+/** A stand-in for the wasm core that holds a model, as the real one does. */
+function modelCore() {
+	const core = {
+		model: EMPTY_MODEL,
+		resets: 0,
+		panicRecoveries: () => core.resets,
+		sawModelJson: async () => core.model,
+		loadSawModelJson: async (json: string | null): Promise<SawModelLoad> => {
+			core.model = json ?? EMPTY_MODEL;
+			return json == null ? { type: 'Absent' } : { type: 'Loaded' };
+		}
+	};
+	return core;
+}
+
+function stored(): string | null {
+	const raw = localStorage.getItem(SAW_MODEL_KEY);
+	return raw == null ? null : (JSON.parse(raw) as string);
+}
+
+/** #697: the model feeds the weight stop; a save never writes a model that isn't this device's. */
+describe('SAW model saves', () => {
+	beforeEach(() => {
+		localStorage.clear();
+		resetStorageStateForTest();
+		resetSawModelStoreForTest();
+	});
+
+	it('saves the core\'s model after a shot, once the core holds the stored one', async () => {
+		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
+		const core = modelCore();
+		await saveSawModel(core);
+		expect(stored()).toBe(STORED);
+		await seedSawModel(core);
+		core.model = STORED.replace('[1]', '[1,2]');
+		await saveSawModel(core);
+		expect(stored()).toBe(core.model);
+	});
+
+	it('a replay leaves the stored model unchanged', async () => {
+		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
+		const core = modelCore();
+		await seedSawModel(core);
+		core.model = EMPTY_MODEL;
+		await saveSawModel(core, { replaying: true });
+		expect(stored()).toBe(STORED);
+	});
+
+	it('after a panic reset, nothing is saved until the stored model is back in the core', async () => {
+		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
+		const core = modelCore();
+		await seedSawModel(core);
+		// The bridge's fresh core, before the recovery watch has seen it.
+		core.resets = 1;
+		core.model = EMPTY_MODEL;
+		await saveSawModel(core);
+		expect(stored()).toBe(STORED);
+		await reseedSawModelAfterReset(core);
+		expect(core.model).toBe(STORED);
+		core.model = STORED.replace('[1]', '[1,3]');
+		await saveSawModel(core);
+		expect(stored()).toBe(core.model);
+	});
+
+	it('takes what another tab saved, so this tab never saves an older model over it', async () => {
+		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
+		const core = modelCore();
+		await seedSawModel(core);
+		const theirs = STORED.replace('[1]', '[1,4]');
+		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(theirs));
+		window.dispatchEvent(new StorageEvent('storage', { key: SAW_MODEL_KEY, newValue: localStorage.getItem(SAW_MODEL_KEY) }));
+		await vi.waitFor(() => expect(core.model).toBe(theirs));
+		await saveSawModel(core);
+		expect(stored()).toBe(theirs);
 	});
 });
