@@ -551,6 +551,10 @@ pub struct ArchiveReadPlan {
     pub image_entries: Vec<ArchiveEntry>,
     /// Beanconqueror photo files beside the main file, bound by name later.
     pub photo_entries: Vec<String>,
+    /// Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+    /// sit beside the main file. They aren't imported; the summary says so (#704).
+    #[serde(default)]
+    pub barista_mode_skipped: bool,
 }
 
 /// A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
@@ -616,6 +620,15 @@ impl ChunkKind {
             ChunkKind::Brews => "BREWS",
         }
     }
+}
+
+/// `Beanconqueror_Baristamode_N.json` (any case): a barista-mode brews file,
+/// which isn't imported.
+fn is_barista_mode(base: &str) -> bool {
+    base.to_ascii_lowercase()
+        .strip_prefix("beanconqueror_baristamode_")
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `Beanconqueror_{Beans,Brews}_N.json` (any case) as its kind and number.
@@ -696,6 +709,7 @@ pub fn archive_read_plan(picked: &[String]) -> ArchiveRead {
                 chunk_entries: Vec::new(),
                 image_entries: Vec::new(),
                 photo_entries: Vec::new(),
+                barista_mode_skipped: false,
             });
         }
         return entries_plan(&names, &[]);
@@ -794,6 +808,7 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
             chunk_entries: Vec::new(),
             image_entries,
             photo_entries: Vec::new(),
+            barista_mode_skipped: false,
         });
     }
     if !named(BACKUP_JSONL_MEMBER).is_empty() {
@@ -822,7 +837,9 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
             .copied()
             .filter(|n| {
                 let base = split_name(n).1;
-                base.to_ascii_lowercase().ends_with(".json") && chunk_of(base).is_none()
+                base.to_ascii_lowercase().ends_with(".json")
+                    && chunk_of(base).is_none()
+                    && !is_barista_mode(base)
             })
             .collect();
         if jsons.len() == 1 {
@@ -920,6 +937,7 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
             );
             photos
         },
+        barista_mode_skipped: beside.iter().any(|(_, base)| is_barista_mode(base)),
     })
 }
 
@@ -1079,6 +1097,13 @@ fn check_library_jsonl(entry: &str, text: &str) -> Result<(), ArchiveRefusal> {
     .into_iter()
     .find(|(_, listed, held)| listed != held);
     match short {
+        // More rows than the header lists: not cut short, so not "incomplete" (#704).
+        Some((what, listed, held)) if held > listed => Err(ArchiveRefusal::new(
+            ArchiveRefusalCode::Truncated,
+            format!(
+                "{entry} holds more records than its header lists ({what}: {held}, not {listed}); nothing was imported."
+            ),
+        )),
         Some((what, listed, held)) => Err(ArchiveRefusal::new(
             ArchiveRefusalCode::Truncated,
             format!(
@@ -1311,11 +1336,11 @@ impl ShotKey {
 pub struct ImportedShotInput {
     /// The import's shots, in order.
     pub incoming: Vec<ShotKey>,
-    /// Every shot row the shell holds, deleted ones included.
+    /// The shot rows the shell holds (both shells pass the live ones here).
     pub existing: Vec<ShotKey>,
-    /// The deleted-shots ledger's entries ([`crate::deleted_shots`]): shots
-    /// deleted here, kept out and counted apart (#729). A shell may still pass
-    /// them in `existing`, where they count as duplicates.
+    /// Shots deleted here, kept out and counted apart (#729): the tombstones
+    /// and the deleted-shots ledger's entries ([`crate::deleted_shots`]). In
+    /// `existing` they would count as duplicates.
     #[serde(default)]
     pub deleted: Vec<ShotKey>,
 }

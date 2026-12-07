@@ -171,6 +171,8 @@ class ReadArchive(
     val photos: List<ArchivePhoto>,
     /** Photo bytes by [ArchivePhoto.source]. */
     val photoBytes: Map<String, ByteArray>,
+    /** Beanconqueror barista-mode brews were beside the file: not imported (#704). */
+    val baristaModeSkipped: Boolean = false,
 ) {
     private fun <T> list(key: String, ser: kotlinx.serialization.KSerializer<T>): List<T> =
         archiveJson.decodeFromJsonElement(ListSerializer(ser), plan[key] ?: JsonArray(emptyList()))
@@ -231,7 +233,7 @@ private fun readPlanned(
         accepted(bcArchiveImportJson(input.toString()))
     }
     val photoBytes = photos.mapNotNull { p -> bytes(p.source)?.let { p.source to it } }.toMap()
-    return ReadArchive(plan.format, filename, core, photos, photoBytes)
+    return ReadArchive(plan.format, filename, core, photos, photoBytes, plan.baristaModeSkipped == true)
 }
 
 /**
@@ -332,13 +334,16 @@ class ArchiveApplyPlan(
     /** The core `ImportedShot` objects that aren't here yet, in file order. */
     val shots: List<JsonObject>,
     val shotDuplicates: Int,
+    /** The import's shots deleted here (on the deleted-shots ledger), left out (#729). */
+    val shotsDeleted: Int,
     /** `beanId` is the bag the photo lands on; `source` keys [ReadArchive.photoBytes]. */
     val photoBinds: List<ArchivePhoto>,
 )
 
 /**
  * Merge the records into the library (every row, tombstones included), drop
- * the shots already here ([existing], every stored row) and bind the photos:
+ * the shots already here ([existing], every stored row) or deleted here
+ * ([deleted], the ledger) and bind the photos:
  * the core's rules, as web plans them.
  */
 fun planArchiveApply(
@@ -347,6 +352,9 @@ fun planArchiveApply(
     libRoasters: List<Roaster>,
     libGrinders: List<Grinder>,
     existing: List<ShotKey>,
+    /** The deleted-shots ledger's keys: an import's copy of one is left out
+     *  and counted apart from the duplicates. */
+    deleted: List<ShotKey> = emptyList(),
     /** Whether a library bag has its photo (the controller also checks its file is there). */
     hasPhoto: (Bean) -> Boolean = { it.imageRef != null },
 ): ArchiveApplyPlan {
@@ -364,6 +372,7 @@ fun planArchiveApply(
             }
         })
         put("existing", buildJsonArray { existing.forEach { add(key(it.completedAtMs, it.beanName)) } })
+        put("deleted", buildJsonArray { deleted.forEach { add(key(it.completedAtMs, it.beanName)) } })
     }
     val shotPlan = archiveJson.decodeFromString(ImportedShotPlan.serializer(), importedShotPlanJson(shotInput.toString()))
     val bindInput = buildJsonObject {
@@ -379,6 +388,7 @@ fun planArchiveApply(
         merge = merge,
         shots = shotPlan.keep.map { read.shots[it.toInt()] },
         shotDuplicates = shotPlan.duplicates.toInt(),
+        shotsDeleted = (shotPlan.deleted ?: 0u).toInt(),
         photoBinds = binds.binds,
     )
 }

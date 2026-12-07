@@ -7,7 +7,8 @@
  * outright here, and a tombstone goes once its remote delete lands, so neither
  * leaves a row to match. Every delete adds an entry here (the core's
  * `record_deleted_shots`: one per key, newest first, capped), and an import
- * passes the entries with the live rows as `existing`.
+ * passes the entries as `deleted`, with the tombstones: a copy of one is
+ * left out, and the import's summary counts it.
  *
  * One `localStorage` key per entry, named by the core's dedupe key, so two
  * tabs deleting at once never write one list over the other's (#729, as the
@@ -129,7 +130,7 @@ function pruneEntries(nowMs: number): void {
 	}
 }
 
-/** The ledger's entries; each passes to `imported_shot_plan` as `existing`. */
+/** The ledger's entries; each passes to `imported_shot_plan` as `deleted`. */
 export function deletedShots(): DeletedShot[] {
 	const legacy = readJson<DeletedShot[]>(DELETED_SHOTS_KEY, [], { valid: validLedger });
 	const entries = [...legacy, ...scanEntries().entries.values()];

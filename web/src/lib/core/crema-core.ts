@@ -175,6 +175,11 @@ export interface ArchiveReadPlan {
 	imageEntries: ArchiveEntry[];
 	/** Beanconqueror photo files beside the main file, bound by name later. */
 	photoEntries: string[];
+	/**
+	 * Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+	 * sit beside the main file. They aren't imported; the summary says so (#704).
+	 */
+	baristaModeSkipped?: boolean;
 }
 
 /**
@@ -4720,7 +4725,7 @@ export interface DecentMachine {
 
 /**
  * One deleted shot, as the ledger keeps it. Its first two fields are a shot
- * key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+ * key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
  */
 export interface DeletedShot {
 	/** When the shot completed, Unix ms, down to the whole second. */

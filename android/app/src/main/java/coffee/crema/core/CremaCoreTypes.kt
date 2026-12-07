@@ -195,7 +195,10 @@ data class ArchiveReadPlan (
 	/// The library's `images/<bean id>`, with the bag each names.
 	val imageEntries: List<ArchiveEntry>,
 	/// Beanconqueror photo files beside the main file, bound by name later.
-	val photoEntries: List<String>
+	val photoEntries: List<String>,
+	/// Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+	/// sit beside the main file. They aren't imported; the summary says so (#704).
+	val baristaModeSkipped: Boolean? = null
 )
 
 /// A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
@@ -4867,7 +4870,7 @@ data class DecentMachine (
 )
 
 /// One deleted shot, as the ledger keeps it. Its first two fields are a shot
-/// key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+/// key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
 @Serializable
 data class DeletedShot (
 	/// When the shot completed, Unix ms, down to the whole second.

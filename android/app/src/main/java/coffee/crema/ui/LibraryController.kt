@@ -2848,12 +2848,20 @@ class LibraryController(
     }
 
     /** Every stored shot as the import's dedupe sees it. */
-    private fun shotKeys(): List<ShotKey> =
-        allShots().map { ShotKey(it.completedAtMs, it.bean?.name) } +
-            // And every deleted shot's (#723), so a re-import can't bring it
-            // back: the ledger's time is already down to the second, its name
-            // trimmed and lowercased, as the core's dedupe keys them.
-            deletedShots.map { ShotKey(it.completedAt, it.beanName) }
+    private fun shotKeys(): List<ShotKey> = allShots().map { ShotKey(it.completedAtMs, it.bean?.name) }
+
+    /** Every deleted shot's key (#723), so a re-import can't bring it back,
+     *  and the summary counts it apart (#729): the ledger's time is already
+     *  down to the second, its name trimmed and lowercased, as the core's
+     *  dedupe keys them. */
+    private fun deletedShotKeys(): List<ShotKey> = deletedShots.map { ShotKey(it.completedAt, it.beanName) }
+
+    /** What an import leaves out and says so: shots deleted here, and
+     *  Beanconqueror's barista-mode brews. */
+    private fun leftOutNotice(read: ReadArchive, deleted: Int): String = buildString {
+        if (deleted > 0) append(" · $deleted deleted shot${if (deleted == 1) "" else "s"} left out")
+        if (read.baristaModeSkipped) append(" · Beanconqueror barista-mode brews aren\u2019t imported")
+    }
 
     /**
      * Land a read archive: the bags, roasters and grinders (merged again on the
@@ -2869,9 +2877,10 @@ class LibraryController(
         // file (a failed write) takes the import's photo, so importing again
         // finishes it (#722 review).
         val hasPhoto: (Bean) -> Boolean = { it.imageRef != null && BeanImageStore.exists(app, it.id) }
+        val deletedKeys = deletedShotKeys()
         val plan: (List<Bean>, List<coffee.crema.core.Roaster>, List<coffee.crema.core.Grinder>, List<ShotKey>) -> ArchiveApplyPlan? =
             { beans, roasters, grinders, keys ->
-                runCatching { planArchiveApply(read, beans, roasters, grinders, keys, hasPhoto) }
+                runCatching { planArchiveApply(read, beans, roasters, grinders, keys, deletedKeys, hasPhoto) }
                     .onFailure { appendLog("Import: the core's plan failed: ${it.message}") }
                     .getOrNull()
             }
@@ -2887,7 +2896,13 @@ class LibraryController(
             m.updatedRoasters.isEmpty() && preview.shots.isEmpty() && preview.photoBinds.isEmpty() &&
             m.newGrinders.isEmpty() && m.updatedGrinders.isEmpty()
         ) {
-            notify(if (m.skipped > 0u || preview.shotDuplicates > 0) "Already imported — nothing new to add" else "No beans found in that file")
+            val nothing = when {
+                m.skipped > 0u || preview.shotDuplicates > 0 -> "Already imported — nothing new to add"
+                // Only shots deleted here: the file wasn't empty (#729).
+                preview.shotsDeleted > 0 -> "Nothing new to add"
+                else -> "No beans found in that file"
+            }
+            notify(nothing + leftOutNotice(read, preview.shotsDeleted))
             return
         }
         // Planned again on the rows as they stand (issue 11): an edit since the
@@ -2962,6 +2977,7 @@ class LibraryController(
                 if (sn > 0) append(" · $sn shot${if (sn == 1) "" else "s"}")
                 if (pn > 0) append(" · $pn photo${if (pn == 1) "" else "s"}")
                 append(droppedNotice(mergedShots.dropped))
+                append(leftOutNotice(read, landed.shotsDeleted))
             },
         ) }
     }

@@ -92,6 +92,8 @@ class DeletedShotsVmTest {
 
         import(vm)
         assertEquals(1, shots(vm).size, "the deleted brew stays out, and the other isn't doubled")
+        // And the notice says so (#729).
+        assertEquals("Already imported — nothing new to add · 1 deleted shot left out", vm.ui.value.userMessages.last())
         assertFalse(shots(vm).any { it.completedAtMs == gone.completedAtMs })
 
         // The ledger is on disk: a fresh start still keeps it out, through the

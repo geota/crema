@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -282,6 +283,38 @@ class BeanArchiveTest {
         val walked = runCatching { unzip(zip) }
         assertTrue(walked.isFailure, "the local-header walk refuses it")
         assertEquals(3, Shell().import("export.zip", zip).first)
+    }
+
+    @Test
+    fun `a shot deleted here is left out and counted apart from the duplicates (#729)`() {
+        val read = readArchive("crema-to-beanconqueror.zip", bcZip(), 1_795_000_000_000)
+        val keys = read.shots.map { s ->
+            val at = (s["storedShot"] as JsonObject).getValue("completedAt").jsonPrimitive.content.toDouble().toLong()
+            ShotKey(at, (s["beanName"] as? JsonPrimitive)?.content)
+        }
+        assertEquals(2, keys.size)
+        val plan = planArchiveApply(read, emptyList(), emptyList(), emptyList(), existing = keys.take(1), deleted = keys)
+        assertEquals(0, plan.shots.size)
+        // Already here counts as a duplicate, even when it's on the ledger too.
+        assertEquals(1, plan.shotDuplicates)
+        assertEquals(1, plan.shotsDeleted)
+    }
+
+    @Test
+    fun `Beanconqueror barista-mode brews beside the file are named in the read (#704)`() {
+        assertFalse(readArchive("bc.zip", bcZip(), 1_795_000_000_000).baristaModeSkipped)
+        val withBarista = ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { zout ->
+                for ((name, data) in unzip(bcZip()) + ("Beanconqueror_Baristamode_1.json" to "[]".toByteArray())) {
+                    zout.putNextEntry(java.util.zip.ZipEntry(name))
+                    zout.write(data)
+                    zout.closeEntry()
+                }
+            }
+        }.toByteArray()
+        val read = readArchive("bc.zip", withBarista, 1_795_000_000_000)
+        assertTrue(read.baristaModeSkipped)
+        assertEquals(3, read.beans.size, "the rest still imports")
     }
 
     @Test

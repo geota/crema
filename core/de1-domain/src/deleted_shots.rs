@@ -10,9 +10,10 @@
 //!
 //! Each shell keeps the ledger on the device and adds an entry on every shot
 //! delete ([`record_deleted_shots`]). An import passes the ledger's entries
-//! with its live rows as `existing`: an entry has the shape of a shot key
-//! (`completedAt`, `beanName`), so it goes in as it is. Erase all data clears
-//! it.
+//! as `deleted`, with its tombstones (its live rows go as `existing`): an
+//! entry has the shape of a shot key (`completedAt`, `beanName`), so it goes
+//! in as it is, and the import's summary counts the shots left out. Erase all
+//! data clears it.
 //!
 //! It travels in backups (#944, X28), as a `deletedShots` line
 //! ([`crate::backup_plan::DeletedShotsLine`]), so a restored or new device
@@ -37,7 +38,7 @@ use crate::archive_plan::ShotKey;
 pub const DELETED_SHOTS_CAP: usize = 5000;
 
 /// One deleted shot, as the ledger keeps it. Its first two fields are a shot
-/// key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+/// key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

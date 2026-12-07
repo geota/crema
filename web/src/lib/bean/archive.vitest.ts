@@ -273,6 +273,8 @@ describe('what is already here', () => {
 		await shell.import([zip]);
 		const gone = shell.history[0];
 		gone.deletedAt = 1_796_000_000_000; // deleting keeps the row as a tombstone
+		// Counted as deleted, not as already imported (#729).
+		expect(await shell.preview(await shell.read([zip]))).toMatchObject({ shotDuplicates: 1, shotsDeleted: 1 });
 		expect(await shell.import([zip])).toMatchObject({ shots: 0 });
 		expect(shell.history.filter((r) => r.deletedAt == null)).toHaveLength(1);
 	});
@@ -284,11 +286,21 @@ describe('what is already here', () => {
 		await shell.import([zip]);
 		const gone = shell.history.shift()!; // never uploaded: no row is left
 		recordDeletedShots([{ completedAt: gone.completedAt, beanName: gone.bean?.name ?? undefined }]);
+		expect(await shell.preview(await shell.read([zip]))).toMatchObject({ shotDuplicates: 1, shotsDeleted: 1 });
 		expect(await shell.import([zip])).toMatchObject({ shots: 0 });
 		expect(shell.history).toHaveLength(1);
 		// Without the ledger it would come back.
 		clearDeletedShots();
 		expect(await shell.import([zip])).toMatchObject({ shots: 1 });
+	});
+
+	it('says when Beanconqueror barista-mode brews are left out (#704)', async () => {
+		const shell = new Shell();
+		const zip = await bcZip();
+		expect((await shell.read([file(zip, 'bc.zip')])).baristaModeSkipped).toBe(false);
+		const entries = unzipSync(zip);
+		entries['Beanconqueror_Baristamode_1.json'] = strToU8('[]');
+		expect((await shell.read([file(zipSync(entries), 'bc.zip')])).baristaModeSkipped).toBe(true);
 	});
 
 	it('a bag edited between the preview and the confirm keeps the edit', async () => {
