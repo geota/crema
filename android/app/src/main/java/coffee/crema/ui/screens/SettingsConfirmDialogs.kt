@@ -159,7 +159,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     }
     // AC mains frequency — same type-to-confirm treatment (web MainsConfirmModal
     // kind="hz"): no hardware damage, but the volume integrator drifts ~5 % when
-    // mis-set, and the two mains settings should feel equally deliberate.
+    // mis-set: typed back like the voltage, but not shown as destructive (#602).
     // The staged value is one of the row's choices ("50", "60"), so always a number.
     state.pendingLineFreq?.toUShortOrNull()?.let { hz ->
         CremaConfirmDialog(

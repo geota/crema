@@ -225,7 +225,7 @@
       }
     },
     {
-      "name": "discard unsaved changes is a destructive yes",
+      "name": "discarding unsaved changes is a plain yes",
       "input": {
         "type": "discardChanges"
       },
@@ -233,7 +233,7 @@
         "level": {
           "type": "ask"
         },
-        "danger": true,
+        "danger": false,
         "ignoreCase": false
       }
     },
@@ -332,7 +332,7 @@
       }
     },
     {
-      "name": "mains frequency is typed back exactly",
+      "name": "mains frequency is typed back exactly, not destructive",
       "input": {
         "type": "setMainsFrequency",
         "content": 60
@@ -342,7 +342,7 @@
           "type": "typed",
           "content": "60"
         },
-        "danger": true,
+        "danger": false,
         "ignoreCase": false
       }
     },

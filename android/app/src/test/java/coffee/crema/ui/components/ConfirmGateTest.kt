@@ -45,12 +45,14 @@ class ConfirmGateTest {
     }
 
     @Test
-    fun aMainsValueIsTypedBackExactlyAndIsDestructive() {
+    fun aMainsValueIsTypedBackExactlyAndOnlyTheVoltageIsDestructive() {
         val volts = confirmGate(ConfirmAction.SetMainsVoltage(230u))
         assertTrue(volts.danger)
         assertTrue(typedMatches(volts, "230"))
         assertFalse(typedMatches(volts, "120"))
-        assertTrue(confirmGate(ConfirmAction.SetMainsFrequency(60u)).danger)
+        val hz = confirmGate(ConfirmAction.SetMainsFrequency(60u))
+        assertFalse(hz.danger)
+        assertTrue(typedMatches(hz, "60"))
     }
 
     @Test
@@ -60,5 +62,7 @@ class ConfirmGateTest {
         assertTrue(gate.danger)
         assertTrue(typedMatches(gate, ""))
         assertEquals(ConfirmLevel.Undo, confirmGate(ConfirmAction.HideBuiltinProfile).level)
+        // Discarding edits loses nothing saved: a plain yes (owner, #602).
+        assertFalse(confirmGate(ConfirmAction.DiscardChanges).danger)
     }
 }

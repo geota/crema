@@ -108,11 +108,6 @@
 		gateFor(kind === 'voltage' ? { type: 'setMainsVoltage', content: chosen } : { type: 'setMainsFrequency', content: chosen })
 	);
 	const expectedTyped = $derived(typedWord(gate) ?? '');
-	/**
-	 * Web shows a frequency's confirm plain where Android shows it red: kept
-	 * until the owner picks one (#602's gate differences).
-	 */
-	const plainFrequency = $derived(kind === 'hz');
 	const typedMatches = $derived(gateTypedMatches(gate, typed));
 
 	function onKeydown(e: KeyboardEvent) {
@@ -235,7 +230,7 @@
 			</button>
 			<button
 				type="button"
-				class={['st-btn', gate.danger && !plainFrequency ? 'st-btn-danger' : 'st-btn-primary']}
+				class={['st-btn', gate.danger ? 'st-btn-danger' : 'st-btn-primary']}
 				disabled={!typedMatches}
 				onclick={tryConfirm}
 			>

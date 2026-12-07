@@ -139,15 +139,18 @@ impl ConfirmGate {
 ///
 /// A typed word that guards data (ERASE) is exact and destructive. A word
 /// typed as a deliberate input (UPDATE, a sensor's name, "flow") matches in
-/// any case. A mains value is typed back exactly, and it's destructive: a
-/// wrong one can damage the heater or skew every shot's volume.
+/// any case. A mains value is typed back exactly; the voltage is
+/// destructive (a wrong one can damage the heater), the frequency isn't.
 #[must_use]
 pub fn confirm_gate(action: &ConfirmAction) -> ConfirmGate {
     use ConfirmAction as A;
     match action {
         A::EraseAll => ConfirmGate::typed(ERASE_ALL_TYPED_WORD, true, false),
         A::RestoreReplace => ConfirmGate::typed(REPLACE_TYPED_WORD, true, false),
-        A::RestoreMerge | A::ForgetDevice | A::StartMaintenance => ConfirmGate::ask(false),
+        // Discarding edits loses nothing saved: a plain yes (owner, #602).
+        A::RestoreMerge | A::ForgetDevice | A::StartMaintenance | A::DiscardChanges => {
+            ConfirmGate::ask(false)
+        }
         A::ResetMachineSettings
         | A::StartEmptyHistory
         | A::DeleteBag
@@ -160,7 +163,6 @@ pub fn confirm_gate(action: &ConfirmAction) -> ConfirmGate {
         | A::FreeUpSpace
         | A::DeleteCaptures
         | A::DeleteDriveCopies
-        | A::DiscardChanges
         | A::DisconnectWhilePouring
         | A::ForgetRelayRemote
         | A::ForgetRelayHub
@@ -171,9 +173,11 @@ pub fn confirm_gate(action: &ConfirmAction) -> ConfirmGate {
             ignore_case: false,
         },
         A::FirmwareUpdate => ConfirmGate::typed(FIRMWARE_UPDATE_TYPED_WORD, false, true),
-        A::SetMainsVoltage(v) | A::SetMainsFrequency(v) => {
-            ConfirmGate::typed(v.to_string(), true, false)
-        }
+        // A wrong voltage can damage the heater: destructive. A wrong
+        // frequency only skews shot volumes: typed back, not destructive
+        // (owner, #602).
+        A::SetMainsVoltage(v) => ConfirmGate::typed(v.to_string(), true, false),
+        A::SetMainsFrequency(v) => ConfirmGate::typed(v.to_string(), false, false),
         A::CalibrateSensor(t) => ConfirmGate::typed(calibration_confirm_word(*t), false, true),
         A::ResetSensorCalibration(t) => {
             ConfirmGate::typed(calibration_confirm_word(*t), true, true)
