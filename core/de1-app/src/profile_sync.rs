@@ -534,6 +534,7 @@ impl CremaCore {
         self.link.generation = self.link.generation.wrapping_add(1);
         self.link.settled = false;
         self.link.state_seen = false;
+        self.link.headless_written = false;
         self.packet_sync_new_generation();
         if self.profile_sync.disconnected() {
             out.events.push(Event::ProfileSyncWarning { active: false });
@@ -547,6 +548,7 @@ impl CremaCore {
     /// change for `handle_state` to act on) a deferred upload is driven here.
     pub(crate) fn link_state_seen(&mut self, info: StateInfo, out: &mut CoreOutput) -> bool {
         let first = !std::mem::replace(&mut self.link.state_seen, true);
+        self.link.headless_written = false;
         if first && self.last_state == Some(info) {
             self.drive_profile_sync(out);
         }
