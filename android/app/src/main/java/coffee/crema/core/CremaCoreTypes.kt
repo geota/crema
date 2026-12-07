@@ -10205,6 +10205,25 @@ data class ShotSelections (
 	val grind: String? = null
 )
 
+/// What a shell froze when the shot started that the stored shot doesn't
+/// carry: the profile's name and the brew params (#872). Every field
+/// optional; an absent one is left out of the line.
+@Serializable
+data class ShotStartContext (
+	/// The active profile's display name at shot start.
+	val profileName: String? = null,
+	/// The yield target at shot start, grams.
+	val yieldTarget: Double? = null,
+	/// The brew temperature at shot start, °C.
+	val brewTemp: Double? = null,
+	/// The pre-infusion target at shot start, seconds.
+	val preinfuseTarget: Double? = null,
+	/// Stop-on-weight at shot start.
+	val stopOnWeight: Boolean? = null,
+	/// Auto-tare at shot start.
+	val autoTare: Boolean? = null
+)
+
 /// One shot's inputs to the History summary strip — a light projection
 /// so the FFI ships five numbers per row, not whole telemetry records.
 /// The shells build it from what they hold: web derives the weights via

@@ -3327,6 +3327,17 @@ pub fn fold_replay_meta_jsonl(payloads_json: &str) -> Result<String, String> {
     de1_domain::fold_meta_jsonl_json(payloads_json)
 }
 
+/// The shot-context `META` capture entry (#872): `{ shot, atStart, tMs }`
+/// in, the entry or `null` out. See `de1_domain::shot_capture_context_json`.
+///
+/// # Errors
+///
+/// The parse error when the input isn't that shape.
+#[wasm_bindgen(js_name = shotCaptureContextJson)]
+pub fn shot_capture_context_json(input_json: &str) -> Result<String, String> {
+    de1_domain::shot_capture_context_json(input_json)
+}
+
 /// Build a Beanconqueror main JSON from a Crema envelope. The shell
 /// packages the result into a ZIP with sibling photo files. See
 /// `de1_domain::crema_to_bc_main_json_from_envelope`.
