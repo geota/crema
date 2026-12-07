@@ -610,7 +610,8 @@ export interface ReconcileApplied {
 /**
  * What {@link ShotSync.pushPendingEdit} did: `none` (nothing owed, or the row
  * isn't on Visualizer), `waiting` (only tag marks, on a tier that can't take
- * them), `sent`, or `tier` (sent, but Visualizer didn't keep the tags).
+ * them, or backed off because the shot's detail carried no `tags` array),
+ * `sent`, or `tier` (sent, but Visualizer didn't keep the tags).
  */
 export type PendingPush = 'none' | 'waiting' | 'sent' | 'tier';
 
@@ -1546,13 +1547,24 @@ export const ShotSyncLive = Layer.effect(
 			if (!journal && barista === undefined && !sendTags) return 'waiting' as const;
 			const sentTags: TagMarks | undefined = sendTags ? edit.tags : undefined;
 			let pushed: string[] | undefined;
+			// The detail had no `tags` array, and tags were all there was to send.
+			let noTagsToPushFrom = false;
 			const result = yield* Effect.result(
 				Effect.gen(function* () {
 					if (sentTags) {
 						const remote = yield* fetchShotDetail(vid);
-						pushed = JSON.parse(
-							wasmTagPushList(JSON.stringify(tagsOf(remote)), JSON.stringify(sentTags))
-						) as string[];
+						// A detail with no `tags` array isn't an empty list: read as one,
+						// the push would send only the local adds and wipe the tags added
+						// on the website. The tag marks wait instead (#906, as Android's
+						// `pushPendingEdit` does).
+						if (Array.isArray((remote as { tags?: unknown } | null | undefined)?.tags)) {
+							pushed = JSON.parse(
+								wasmTagPushList(JSON.stringify(tagsOf(remote)), JSON.stringify(sentTags))
+							) as string[];
+						} else if (!journal && barista === undefined) {
+							noTagsToPushFrom = true;
+							return undefined;
+						}
 					}
 					return yield* patchShot(vid, {
 						...journal,
@@ -1594,6 +1606,17 @@ export const ShotSyncLive = Layer.effect(
 					});
 				}
 				return yield* Effect.fail(e);
+			}
+			if (noTagsToPushFrom) {
+				// "Not yet", not "the server has no tags": back off with the marks kept.
+				const attempts = (current.attempts ?? 0) + 1;
+				const missing = new ResponseDecodeError({ url: `shot:${vid}`, cause: 'the detail carried no tags' });
+				settlePendingEdit(id, {
+					...current,
+					attempts,
+					nextAttemptAt: Date.now() + retryDelayMs(missing, attempts - 1)
+				});
+				return 'waiting' as const;
 			}
 			const row = history.get(id);
 			const now = row && row.deletedAt == null ? row : undefined;

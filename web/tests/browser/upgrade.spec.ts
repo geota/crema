@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { rows as benchRows } from '../../bench/rows.ts';
+import { PROTOCOL_VERSION } from '../../src/lib/history-db/protocol.ts';
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const build = path.join(web, 'build');
@@ -260,7 +261,7 @@ async function readTruth(ctx: BrowserContext, site: Site, stage: 1 | 2): Promise
 	const page = await ctx.newPage();
 	await page.goto(site.url + BLANK);
 	const out = await page.evaluate(
-		async ({ script, stage }) => {
+		async ({ script, stage, proto }) => {
 			const marker = JSON.parse(localStorage.getItem('crema.history.sqlite') ?? 'null');
 			const file = stage === 1 ? 'history-index.db' : marker.generation === 0 ? 'history.db' : `history-${marker.generation}.db`;
 			const target =
@@ -286,7 +287,7 @@ async function readTruth(ctx: BrowserContext, site: Site, stage: 1 | 2): Promise
 				new Promise<unknown>((resolve, reject) => {
 					const id = `${tab}:${++seq}`;
 					waiting.set(id, (r) => (r.ok ? resolve(r.value) : reject(new Error(JSON.stringify(r.error)))));
-					w.postMessage({ t: 'req', v: 2, build: 'upgrade-probe', stage, tab, seq, id, expect, op: 'read', name, arg });
+					w.postMessage({ t: 'req', v: proto, build: 'upgrade-probe', stage, tab, seq, id, expect, op: 'read', name, arg });
 				});
 			const ALL = { text: '', sinceMs: null, profile: null, bean: null, method: null, tagsAll: [], pinnedOnly: false, sort: { key: 'date', dir: 'desc' } };
 			// The index answers once it has caught up with the P3 store.
@@ -333,7 +334,7 @@ async function readTruth(ctx: BrowserContext, site: Site, stage: 1 | 2): Promise
 			db.close();
 			return { rows, count, search, stats, details };
 		},
-		{ script: workerScript(), stage }
+		{ script: workerScript(), stage, proto: PROTOCOL_VERSION }
 	);
 	await page.close();
 	return out;
