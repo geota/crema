@@ -3,12 +3,15 @@
 	 * `BagGrindsEditor` — the bag editor's "Grind per grinder" block (#488,
 	 * "Bag grinds"; boards WideBagGrind, PhoneBagGrind, PhoneBagGrindAdd).
 	 *
-	 * One row per saved grind: ☆/★ ("this bag's grinder", at most one), the
-	 * grinder's name, a stepper on that grinder's scale (tap the value to type
+	 * One row per saved grind, per (grinder, family) (#936): ☆/★ ("this bag's
+	 * grinder", at most one), the grinder's name (a hand-brew row adds its
+	 * method: "Niche Zero · Pour over"; an espresso row has none), a stepper on that grinder's scale (tap the value to type
 	 * it) and 🗑. Values are strings, never clamped: one outside the scale
 	 * shows as it is, with a warning. A row whose grinder was removed from
 	 * Devices (archived or unknown) is dimmed and read-only, and can still be
-	 * removed. The Add box is the shared type-or-pick box.
+	 * removed. The Add box is the shared type-or-pick box; it adds espresso
+	 * rows only (a hand-brew row comes from Brew's Save in a hand recipe), so
+	 * it offers every grinder without an espresso row.
 	 *
 	 * The block edits the editor's draft only (`onChange`); the editor's Save
 	 * writes the rows through the core three-way merge, and Cancel drops them.
@@ -26,6 +29,8 @@
 	import {
 		DEFAULT_GRIND_SCALE,
 		bagEditorGrinders,
+		bagGrindSlots,
+		eachKeys,
 		stageGrinderPick,
 		NO_GRINDER_ID,
 		formatGrind,
@@ -42,6 +47,7 @@
 		type GrindScale
 	} from '#lib/bean/grinder.js';
 	import { getHistoryReads, lastGrinds } from '#lib/history/reads.svelte.js';
+	import { methodLabel } from '#lib/brew/methods.js';
 	import GrinderTypeOrPick from '#lib/components/grinders/GrinderTypeOrPick.svelte';
 
 	let {
@@ -79,8 +85,15 @@
 
 	type Row = {
 		row: BagGrind;
+		/** The row's slot key: one per (grinder, family), the core's (#936). */
 		key: string;
+		/** {@link key}, unique among the rows even when stored rows repeat a slot. */
+		eachKey: string;
 		name: string;
+		/** A hand-brew row's method ("Pour over"); null on an espresso row. */
+		method: string | null;
+		/** What the row's controls are labelled by: the name, with the method. */
+		label: string;
 		scale: GrindScale;
 		/** On Devices (or the "no grinder" slot): editable. */
 		live: boolean;
@@ -92,25 +105,45 @@
 		needsGrind: boolean;
 	};
 
+	/** Each draft row's slot, in order: rows are told apart by (grinder, family). */
+	const slots = $derived(bagGrindSlots(grinds));
+	const baseSlots = $derived(bagGrindSlots(baseGrinds));
+	const keyAt = (i: number): string | undefined => slots[i]?.key;
+
+	/** The slot key of `grinderId`'s espresso row, the one the Add box adds. */
+	function espressoKey(grinderId: string): string {
+		return bagGrindSlots([{ grinderId, grinderName: '', grind: '', starred: false }])[0].key;
+	}
+
+	const uniqueKeys = $derived(eachKeys(slots.map((s) => s.key)));
+
 	const rows = $derived.by<Row[]>(() =>
-		grinds.map((row) => {
+		grinds.map((row, i) => {
+			const key = slots[i].key;
 			const none = row.grinderId === NO_GRINDER_ID;
 			const grinder = none ? null : grinderById(row.grinderId);
 			const live = none || (grinder !== null && isLiveGrinder(grinder));
 			const scale = grinder && grindScaleRefusal(grinder.scale) === null ? grinder.scale : DEFAULT_GRIND_SCALE;
-			const base = baseGrinds.find((b) => b.grinderId === row.grinderId) ?? null;
+			const baseAt = baseSlots.findIndex((b) => b.key === key);
+			const base = baseAt >= 0 ? baseGrinds[baseAt] : null;
 			const n = grindNumber(row.grind);
+			const name = none ? 'No grinder' : (live ? grinder?.name : null) || row.grinderName || 'Unknown grinder';
+			const family = slots[i].family ?? null;
+			const method = family === null ? null : methodLabel(family);
 			return {
 				row,
-				key: `g:${row.grinderId}`,
-				name: none ? 'No grinder' : (live ? grinder?.name : null) || row.grinderName || 'Unknown grinder',
+				key,
+				eachKey: uniqueKeys[i],
+				name,
+				method,
+				label: method === null ? name : `${name} · ${method}`,
 				scale,
 				live,
 				starrable: live && !none,
 				base,
 				changed: base !== null && !sameGrind(base.grind, row.grind),
 				outOfRange: n !== null && (n < scale.min || n > scale.max),
-				needsGrind: row.grind.trim() === '' && toFix.includes(row.grinderId)
+				needsGrind: row.grind.trim() === '' && toFix.includes(key)
 			};
 		})
 	);
@@ -123,25 +156,26 @@
 		return `${scale.min}–${scale.max}${scale.unit ? ` ${scale.unit}` : ''}`;
 	}
 
-	function update(grinderId: string, p: Partial<BagGrind>): void {
-		onChange(grinds.map((r) => (r.grinderId === grinderId ? { ...r, ...p } : r)));
+	/** Change the row in slot `key` only: another family's row for the grinder stays. */
+	function update(key: string, p: Partial<BagGrind>): void {
+		onChange(grinds.map((r, i) => (keyAt(i) === key ? { ...r, ...p } : r)));
 	}
 
 	/** A new grind on a row: the name copy is refreshed from Devices with it. */
 	function setGrind(r: Row, grind: string): void {
 		if (grind === r.row.grind) return;
 		const g = r.row.grinderId === NO_GRINDER_ID ? null : grinderById(r.row.grinderId);
-		update(r.row.grinderId, { grind, grinderName: g?.name ?? r.row.grinderName });
+		update(r.key, { grind, grinderName: g?.name ?? r.row.grinderName });
 	}
 
 	/** Starring one unstars the others; the starred one toggled off leaves none. */
 	function toggleStar(r: Row): void {
 		const on = !r.row.starred;
-		onChange(grinds.map((x) => ({ ...x, starred: on && x.grinderId === r.row.grinderId })));
+		onChange(grinds.map((x, i) => ({ ...x, starred: on && keyAt(i) === r.key })));
 	}
 
 	function remove(r: Row): void {
-		onChange(grinds.filter((x) => x.grinderId !== r.row.grinderId));
+		onChange(grinds.filter((_, i) => keyAt(i) !== r.key));
 	}
 
 	/**
@@ -169,12 +203,12 @@
 	}
 
 	// ── Tap the value to type it ──────────────────────────────────────────
-	let editingId = $state<string | null>(null);
+	let editingKey = $state<string | null>(null);
 	let draft = $state('');
 
 	function beginEdit(r: Row): void {
 		draft = r.row.grind;
-		editingId = r.row.grinderId;
+		editingKey = r.key;
 	}
 
 	function focusSelect(el: HTMLInputElement): void {
@@ -183,8 +217,8 @@
 	}
 
 	function commitEdit(r: Row): void {
-		if (editingId !== r.row.grinderId) return;
-		editingId = null;
+		if (editingKey !== r.key) return;
+		editingKey = null;
 		setGrind(r, draft.trim());
 	}
 
@@ -194,19 +228,21 @@
 			commitEdit(r);
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
-			editingId = null;
+			editingKey = null;
 		}
 	}
 
 	// ── Add a grinder ─────────────────────────────────────────────────────
-	const onBag = $derived(grinds.map((g) => g.grinderId));
+	/** The grinders that have an espresso row: the Add box leaves them out. */
+	const onBag = $derived(grinds.filter((_, i) => (slots[i]?.family ?? null) === null).map((g) => g.grinderId));
 
 	function onPick(choice: GrinderChoice): void {
 		const pick = stageGrinderPick(library.allGrinders, staged, choice);
 		if (!pick) return;
 		onStage(pick.staged);
 		const g = pick.grinder;
-		if (grinds.some((r) => r.grinderId === g.id)) return;
+		const key = espressoKey(g.id);
+		if (grinds.some((_, i) => keyAt(i) === key)) return;
 		if (pick.kind === 'revived') toast.info(`${g.name} is back: Save returns it to Devices, with its saved grinds.`);
 		onChange([...grinds, { grinderId: g.id, grinderName: g.name, grind: '', starred: false }]);
 		void seedFromLastShot(g);
@@ -227,9 +263,10 @@
 		}
 		if (found === '') return;
 		// Only into the row as it was added: still there, still empty.
-		const row = grinds.find((r) => r.grinderId === g.id);
+		const key = espressoKey(g.id);
+		const row = grinds.find((_, i) => keyAt(i) === key);
 		if (!row || row.grind.trim() !== '') return;
-		update(g.id, { grind: found });
+		update(key, { grind: found });
 	}
 </script>
 
@@ -239,8 +276,8 @@
 		<span class="bgg-note">Saved when you tap Save</span>
 	</div>
 
-	{#each rows as r (r.key)}
-		{@const subId = `${uid}-${r.key}-sub`}
+	{#each rows as r, i (r.eachKey)}
+		{@const subId = `${uid}-row${i}-sub`}
 		<div
 			class={['bgg-row', { 'is-starred': r.row.starred && r.live, 'is-gone': !r.live, 'is-invalid': r.needsGrind }]}
 		>
@@ -249,7 +286,7 @@
 					type="button"
 					class={['bgg-icon', 'bgg-star', { 'is-on': r.row.starred }]}
 					aria-pressed={r.row.starred}
-					aria-label="{r.name}: this bag's grinder"
+					aria-label="{r.label}: this bag's grinder"
 					title={r.row.starred ? "This bag's grinder" : "Make this the bag's grinder"}
 					onclick={() => toggleStar(r)}
 				>
@@ -260,7 +297,7 @@
 			{/if}
 
 			<span class="bgg-text">
-				<span class="bgg-name">{r.name}</span>
+				<span class="bgg-name">{r.name}{#if r.method}<span class="bgg-method">{` · ${r.method}`}</span>{/if}</span>
 				<span class="bgg-sub" id={subId}>
 					{#if !r.live}
 						<span>No longer on Devices · kept until you remove it</span>
@@ -286,20 +323,20 @@
 					<button
 						type="button"
 						class="qcs-btn"
-						aria-label="Decrease {r.name} grind"
+						aria-label="Decrease {r.label} grind"
 						disabled={!canStep(r)}
 						onclick={() => step(r, -1)}
 					>
 						<MinusIcon aria-hidden="true" />
 					</button>
 					<div class="qcs-val">
-						{#if editingId === r.row.grinderId}
+						{#if editingKey === r.key}
 							<input
 								{@attach focusSelect}
 								class="qcs-num qcs-num-input bgg-num"
 								type="text"
 								inputmode="decimal"
-								aria-label="{r.name} grind"
+								aria-label="{r.label} grind"
 								aria-describedby={subId}
 								bind:value={draft}
 								onblur={() => commitEdit(r)}
@@ -309,7 +346,7 @@
 							<button
 								type="button"
 								class={['qcs-num', 'qcs-num-btn', 'bgg-num', { 'is-warn': r.outOfRange, 'is-empty': r.row.grind.trim() === '' }]}
-								aria-label="{r.name} grind: {formatGrind(r.row.grind, r.scale)}, edit"
+								aria-label="{r.label} grind: {formatGrind(r.row.grind, r.scale)}, edit"
 								aria-describedby={subId}
 								onclick={() => beginEdit(r)}
 							>
@@ -321,7 +358,7 @@
 					<button
 						type="button"
 						class="qcs-btn"
-						aria-label="Increase {r.name} grind"
+						aria-label="Increase {r.label} grind"
 						disabled={!canStep(r)}
 						onclick={() => step(r, 1)}
 					>
@@ -329,7 +366,7 @@
 					</button>
 				</div>
 			{:else}
-				<div class="bgg-readonly" aria-label="{r.name} grind: {formatGrind(r.row.grind, r.scale)}">
+				<div class="bgg-readonly" aria-label="{r.label} grind: {formatGrind(r.row.grind, r.scale)}">
 					{formatGrind(r.row.grind, r.scale)}
 				</div>
 			{/if}
@@ -337,7 +374,7 @@
 			<button
 				type="button"
 				class="bgg-icon bgg-remove"
-				aria-label="Remove {r.name} from this bag"
+				aria-label="Remove {r.label} from this bag"
 				title="Remove from this bag"
 				onclick={() => remove(r)}
 			>
@@ -438,6 +475,10 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.bgg-method {
+		font-weight: 400;
+		color: var(--fg-2);
 	}
 	.is-gone .bgg-name {
 		font-weight: 400;

@@ -218,10 +218,11 @@ pub use backup_retention::{
     parse_auto_backup_name,
 };
 pub use bag_grind::{
-    AutoSaveInput, BagGrind, BagSelectInput, BagSelection, GrindSave, GrinderPickInput,
-    GrinderPickRow, GrinderSwitchInput, LastGrind, LastGrindRow, NO_GRINDER_ID, SelectionChange,
-    SelectionState, SetTo, StagedGrinderPick, StagedGrindersInput, StagedGrindersSave,
-    auto_save_shot_grind, auto_save_shot_grind_json, bag_editor_grinders, bag_editor_grinders_json,
+    AutoSaveInput, BagGrind, BagGrindSlot, BagSelectInput, BagSelection, GrindSave,
+    GrinderPickInput, GrinderPickRow, GrinderSwitchInput, LastGrind, LastGrindRow, NO_GRINDER_ID,
+    SelectionChange, SelectionState, SetTo, StagedGrinderPick, StagedGrindersInput,
+    StagedGrindersSave, auto_save_shot_grind, auto_save_shot_grind_json, bag_editor_grinders,
+    bag_editor_grinders_json, bag_grind_slot, bag_grind_slots, bag_grind_slots_json,
     bag_grinds_to_fix, bag_grinds_to_fix_json, bag_selection_undo, bag_selection_undo_json,
     grind_family, grinder_pick_rows, grinder_pick_rows_json, last_grinds_from_rows,
     last_grinds_from_rows_json, migrate_bag_grinds, new_bag_grind_row, new_bag_grind_row_json,

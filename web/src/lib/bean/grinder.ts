@@ -17,6 +17,7 @@ import type {
 	BagGrind,
 	BagSelectInput,
 	BagSelection,
+	BagGrindSlot,
 	BrewGrindView,
 	CatalogueGrinderInfo,
 	Grinder,
@@ -46,6 +47,7 @@ import {
 	archiveGrinderJson,
 	autoSaveShotGrindJson,
 	bagEditorGrindersJson,
+	bagGrindSlotsJson,
 	bagGrindsToFixJson,
 	bagSelectionUndoJson,
 	brewGrindViewJson,
@@ -82,6 +84,7 @@ import type { Bean } from './model';
 
 export type {
 	BagGrind,
+	BagGrindSlot,
 	BagSelection,
 	BrewGrindView,
 	CatalogueGrinderInfo,
@@ -208,7 +211,30 @@ export function saveBagGrind(bean: Bean, grinder: Grinder | null, grind: string,
 	) as GrindSave & { bean: Bean };
 }
 
-/** The grinder ids of the rows the bag editor's Save refuses (an empty grind). */
+/**
+ * Each row's slot, in order: its key, one per (grinder, family), and its
+ * family, normalised (`null` is espresso). The bag editor keys rows by it
+ * (#936), so two families' rows for one grinder stay apart.
+ */
+export function bagGrindSlots(rows: readonly BagGrind[]): BagGrindSlot[] {
+	return JSON.parse(bagGrindSlotsJson(JSON.stringify(rows))) as BagGrindSlot[];
+}
+
+/**
+ * `keys` made unique for a keyed `{#each}`: a key seen before gets its index
+ * appended. Stored rows can repeat a slot (an import from before the
+ * dedupe), and Svelte throws on a duplicate key; Save's merge collapses them.
+ */
+export function eachKeys(keys: readonly string[]): string[] {
+	const seen = new Set<string>();
+	return keys.map((k, i) => {
+		const out = seen.has(k) ? `${k}#${i}` : k;
+		seen.add(k);
+		return out;
+	});
+}
+
+/** The slot keys ({@link bagGrindSlots}) of the rows the bag editor's Save refuses (an empty grind). */
 export function bagGrindsToFix(bean: Bean): string[] {
 	return JSON.parse(bagGrindsToFixJson(JSON.stringify(bean))) as string[];
 }

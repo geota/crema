@@ -12,9 +12,7 @@
 //! the schema (S8): a non-finite number is NULL in a nullable column and 0 in
 //! a sort column, and times are rounded to whole ms.
 
-use de1_domain::{
-    BrewStatInput, is_custom_method_id, is_espresso_method, normalize_brew_method, ratio_for_method,
-};
+use de1_domain::{BrewStatInput, grind_family, is_custom_method_id, ratio_for_method};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -255,14 +253,7 @@ pub fn derive_value(row: &Value) -> Result<Derived, DeriveError> {
         .and_then(Value::as_str)
         .map(|m| m.trim().to_lowercase())
         .filter(|m| !m.is_empty());
-    let family = if is_espresso_method(stat.brew_method.as_deref()) {
-        None
-    } else {
-        Some(
-            normalize_brew_method(stat.brew_method.as_deref().unwrap_or_default())
-                .unwrap_or_default(),
-        )
-    };
+    let family = grind_family(stat.brew_method.as_deref());
 
     let bean = r.top("bean").and_then(Value::as_object);
     let bean_str = |k: &str| bean.and_then(|b| b.get(k)).and_then(Value::as_str);
