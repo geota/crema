@@ -146,6 +146,16 @@ class GrinderStateTest {
         assertEquals(listOf("18 clicks" to df64.id, "15" to niche.id, "30" to null), out.map { it.grind to it.grinderId }, "a text grind counts as typed")
     }
 
+    /** #833: a hand brew's grind groups under its method family, apart from
+     *  the espresso grind on the same grinder. */
+    @Test
+    fun `the newest grind per grinder is kept per method family`() {
+        fun shot(id: String, at: Long, grind: String, method: String?) =
+            StoredShot(id = id, completedAtMs = at, durationMs = 1L, grindSetting = grind, grinderId = niche.id, grinderModel = "Niche Zero", bean = ShotBean(beanId = "b", name = "x"), brewMethod = method)
+        val out = lastGrindsForBag("b", listOf(shot("1", 1L, "14", null), shot("2", 2L, "22", "pourover")))
+        assertEquals(setOf("14" to null, "22" to "pourover"), out.map { it.grind to it.family }.toSet())
+    }
+
     /** REVIEW-CORE M1: the pickers, the editor seed and the history grouping
      *  are the core's lookups, so an older shot that named "niche" counts for
      *  the Niche Zero (the catalogue's alias), as a bag pick loads it. */
