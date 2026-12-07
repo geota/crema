@@ -164,6 +164,43 @@ class DeletedShotsVmTest {
     }
 
     /**
+     * #760: a delete held past its ViewModel's end, while a new ViewModel's
+     * store takes the history file over. The old store's delete fails Closed;
+     * it waits in the journal instead of throwing out of its job, and the
+     * next start applies it.
+     */
+    @Test
+    fun `a delete that finds the file taken over waits in the journal`() {
+        val vm = vmWith()
+        import(vm)
+        VmHarness.idleUntil("the import written") { VmHarness.truthIds(vm).size == 2 }
+        val gone = shots(vm).first()
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        VmHarness.library(vm).deleteSavedForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        val written = checkNotNull(vm.deleteShot(gone.id))
+        VmHarness.idleUntil("the delete held") { held.isCompleted }
+        store.clear()
+        // A new ViewModel's store takes the file over while the delete waits.
+        val second = ViewModelStore()
+        val taker = VmHarness.build(second)
+        VmHarness.awaitStartupLoaded(taker)
+        release.complete(Unit)
+        var failure: Throwable? = null
+        written.invokeOnCompletion { failure = it }
+        VmHarness.onMain("the delete done") { written.join() }
+        // Its scope ended, so a clean finish reads as a cancellation; a Closed thrown out of it wouldn't.
+        assertTrue(failure == null || failure is kotlinx.coroutines.CancellationException, "the delete threw: $failure")
+        VmHarness.end(second)
+        val again = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(again)
+        assertFalse(shots(again).any { it.id == gone.id }, "the journaled delete lands at the next start")
+    }
+
+    /**
      * #759 review: the ledger reaches the disk before the row leaves it, so a
      * crash between the two still keeps a re-import out.
      */

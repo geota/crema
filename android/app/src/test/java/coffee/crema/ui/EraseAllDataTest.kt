@@ -95,4 +95,38 @@ class EraseAllDataTest {
 
         VmHarness.end(store)
     }
+
+    /**
+     * #760: memory is wiped and the user leaves before the disk half ends.
+     * The ViewModel's scope ends with the stores still on disk; the erase
+     * still finishes, so the next start doesn't read the old data back.
+     */
+    @Test
+    fun eraseFinishesOnDiskThoughTheViewModelEndsPartway() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = ViewModelStore()
+        val vm = VmHarness.build(store)
+        shadowOf(Looper.getMainLooper()).idle()
+        VmHarness.awaitStartupLoaded(vm)
+        val files = app.filesDir
+        // Not prefs.json: the memory reset writes it again before the hold.
+        val later = listOf("maintenance.json", "visualizer.json", "drive.json")
+        for (name in later) File(files, name).writeText(old)
+        // Hold the disk half after the history's erase: where a slow erase
+        // leaves it when the user leaves.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vm.eraseHeldForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        val erased = vm.eraseAll()
+        VmHarness.idleUntil("the erase held") { held.isCompleted }
+        assertEquals(later, later.filter { File(files, it).exists() && File(files, it).readText() == old }, "not erased yet")
+        store.clear()
+        release.complete(Unit)
+        VmHarness.onMain("the erase finished") { erased.join() }
+        val leftovers = later.filter { File(files, it).exists() && File(files, it).readText().contains(old) }
+        assertEquals(emptyList(), leftovers, "files still holding pre-erase data")
+    }
 }

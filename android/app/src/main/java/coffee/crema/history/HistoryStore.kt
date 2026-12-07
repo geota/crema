@@ -2081,10 +2081,21 @@ class HistoryStore(
                     // history.db (#310 A5): rows first, then their series, through the source,
                     // which holds a row an open backup walk still needs (S6).
                     Mode.AUTH -> {
-                        checkNotNull(auth) { "the shot history's database is closed" }.deleteNow(ids.toList())
+                        // A newer store may have taken the file over (a view model
+                        // made again while this one's delete waited): the delete
+                        // then fails Closed. It waits in the journal, as a blocked
+                        // store's does, rather than throwing out of a job nothing
+                        // catches (#760).
+                        val landed = try {
+                            checkNotNull(auth) { "the shot history's database is closed" }.deleteNow(ids.toList())
+                            true
+                        } catch (e: Exception) {
+                            persistLine("delete didn't land, journaled: ${e.message}")
+                            false
+                        }
                         for (id in ids) forgetMemory(id)
                         bumpVersion()
-                        retireJournal(ids.toSet())
+                        if (landed) retireJournal(ids.toSet()) else journalDeletes(ids)
                     }
                     Mode.LEGACY -> for (id in ids) {
                         series.deleteAll(id)

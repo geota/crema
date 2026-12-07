@@ -4255,7 +4255,7 @@ class MainViewModel @JvmOverloads constructor(
      * in-flight save left behind. The Visualizer and Drive grants are revoked
      * after their tokens are gone from disk.
      */
-    fun eraseAll() {
+    fun eraseAll(): Job {
         // Reset the maintenance counters too (a fresh-install state).
         val freshMaintenance = maintenance.erase()
         // A fresh stop-at-weight model (null = start learning again).
@@ -4274,29 +4274,42 @@ class MainViewModel @JvmOverloads constructor(
         // The library/history/custom-profile share (UI rows + the
         // active-profile reseed via refreshProfiles).
         library.eraseAll()
-        viewModelScope.launch {
-            val historyStayed = library.eraseStoredData()
-            guided.eraseStoredData()
-            settings.erase()
-            maintenance.eraseStored(freshMaintenance)
-            sawModelStore.erase()
-            flowCalibrationStore.erase()
-            warmupModelStore.erase()
-            cupStore.erase()
-            // Sign-ins are personal data too (review 05 P2-1), and so are the
-            // sync logs, settings and cursors (final review 04 P3-3).
-            visualizer.eraseAll()
-            decent.eraseAll()
-            drive.eraseAll()
-            // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
-            proxy.eraseRelayData()
-            val left = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                bleRecorder.eraseCaptures()
-                historyStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
-            }
-            if (left.isNotEmpty()) appendLog("Erase: couldn't delete ${left.joinToString()}")
-            notifyUser(eraseNotice(left))
+        // Memory is wiped: the disk half must finish even if the ViewModel
+        // ends meanwhile, or the next launch reads the old data back (#760).
+        // Started whatever the scope's state, and not cancelled by it (#754).
+        return viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { eraseStored(freshMaintenance) }
         }
+    }
+
+    /** Test seam: runs between Erase's history erase and the rest of its disk half (#760). */
+    @androidx.annotation.VisibleForTesting
+    internal var eraseHeldForTest: suspend () -> Unit = {}
+
+    /** [eraseAll]'s disk half, every store and copy, then the notice. */
+    private suspend fun eraseStored(freshMaintenance: coffee.crema.core.MaintenanceState) {
+        val historyStayed = library.eraseStoredData()
+        eraseHeldForTest()
+        guided.eraseStoredData()
+        settings.erase()
+        maintenance.eraseStored(freshMaintenance)
+        sawModelStore.erase()
+        flowCalibrationStore.erase()
+        warmupModelStore.erase()
+        cupStore.erase()
+        // Sign-ins are personal data too (review 05 P2-1), and so are the
+        // sync logs, settings and cursors (final review 04 P3-3).
+        visualizer.eraseAll()
+        decent.eraseAll()
+        drive.eraseAll()
+        // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
+        proxy.eraseRelayData()
+        val left = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            bleRecorder.eraseCaptures()
+            historyStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
+        }
+        if (left.isNotEmpty()) appendLog("Erase: couldn't delete ${left.joinToString()}")
+        notifyUser(eraseNotice(left))
     }
 
     /** Scan for and connect to a scale — delegate of
