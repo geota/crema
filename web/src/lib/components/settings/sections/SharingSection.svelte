@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { BackupDestination } from '#lib/core/crema-core.js';
 	import { MERGE_RULE } from '#lib/bean/import-rules.js';
 	import ArrowSquareOutIcon from 'phosphor-svelte/lib/ArrowSquareOutIcon';
 	import ChatsCircleIcon from 'phosphor-svelte/lib/ChatsCircleIcon';
@@ -73,7 +74,7 @@
 		type RestoreMode
 	} from '#lib/backup/index.js';
 	import type { BackupProgress } from '#lib/backup/stream.js';
-	import { choiceDialog, confirmAt, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { choiceDialog, confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { planNow, prepareBackupFile, runRestore } from '#lib/restore/engine.js';
 	import { RestorePicks, restoreFlow as runRestoreFlow, type RestorePick } from '#lib/restore/flow.js';
 	import { getDriveAuthStore } from '#lib/drive/store.svelte.js';
@@ -463,11 +464,11 @@
 			run: (revive, expected) =>
 				runRestore(prepared, mode, { reviveDeleted: revive, expected }, { singletons: singletons.sink }),
 			choose: (o) => choiceDialog(o),
-			// The plan's gate, rendered by the confirm adapter (#608).
-			confirm: ({ level, ...o }) => confirmAt(level, o),
+			// The action's gate from the core's table, rendered by the confirm adapter (#608).
+			confirm: ({ action, ...o }) => confirmAction(action, o),
 			// To Drive when it's connected, as Android does; else to a file.
 			backUp: () => (drive.connected ? driveBackupLine(say) : runBackup()),
-			backUpTo: () => (drive.connected ? 'drive' : 'file'),
+			backUpTo: () => (drive.connected ? BackupDestination.Drive : BackupDestination.File),
 			say,
 			// The newest pick wins (#413, #425): a newer one at its report or running.
 			superseded: pick.superseded,

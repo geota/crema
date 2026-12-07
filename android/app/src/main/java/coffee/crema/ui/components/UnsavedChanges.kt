@@ -1,5 +1,6 @@
 package coffee.crema.ui.components
 
+import coffee.crema.core.ConfirmAction
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,7 +63,7 @@ fun rememberConfirmLeave(dirty: Boolean, handleBack: Boolean = true, onLeave: ()
             title = DISCARD_CHANGES_TITLE,
             body = "Your edits haven't been saved.",
             confirmLabel = DISCARD_CHANGES_CONFIRM,
-            danger = true,
+            action = ConfirmAction.DiscardChanges,
             onConfirm = { asking = false; leave() },
             onDismiss = { asking = false },
         )

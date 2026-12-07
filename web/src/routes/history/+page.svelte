@@ -129,7 +129,7 @@
 	import { readQueue } from '#lib/services/queue-store.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { describeUnsyncedStop } from '#lib/services/shot-sync.js';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
 	import { historyDb } from '#lib/history-db/start.js';
@@ -722,7 +722,7 @@
 		const msg = opts.remote
 			? `Delete "${label}" from this device and Visualizer?${pinNote} This cannot be undone.`
 			: `Delete "${label}" from this device?${pinNote} This cannot be undone.`;
-		if (!(await confirmDialog({ message: msg, confirmLabel: 'Delete', danger: true }))) return;
+		if (!(await confirmAction({ type: 'deleteShot' }, { message: msg, confirmLabel: 'Delete' }))) return;
 		const visualizerId = shot.visualizerId ?? null;
 		const wasSelected = selected?.id === shot.id;
 		const onDetailScreen = phoneDetail && phoneShot === shot.id;
