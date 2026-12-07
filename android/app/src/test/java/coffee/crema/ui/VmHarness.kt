@@ -79,6 +79,8 @@ internal object VmHarness {
         store.clear()
         idle()
         settleEnded()
+        // A parked erase or restore keeps the process-wide lock: not into the next test.
+        coffee.crema.persist.StoreLock.resetForTest()
     }
 
     private fun job(vm: MainViewModel) = vm.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!
@@ -90,6 +92,9 @@ internal object VmHarness {
      */
     fun abandon(vm: MainViewModel) {
         built.remove(vm)
+        // A real kill ends the process, and the StoreLock a parked restore or
+        // erase holds goes with it: the next launch's loads mustn't wait on it.
+        coffee.crema.persist.StoreLock.resetForTest()
     }
 
     /**

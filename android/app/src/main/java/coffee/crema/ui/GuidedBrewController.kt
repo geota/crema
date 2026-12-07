@@ -181,7 +181,11 @@ internal class GuidedBrewController(
      *  fallback current. Called from the VM's `init`, where this used to run. */
     fun load() {
         // Seed the recipe library from disk — cheap (a handful of rows).
-        scope.launch { loadRecipes() }
+        // Not under an erase another ViewModel still runs (review-947 follow-up 1).
+        scope.launch {
+            coffee.crema.persist.StoreLock.awaitFree()
+            loadRecipes()
+        }
         // Rows saved with a custom method snapshot its label; keep the
         // id → label fallback current for methods this device doesn't know.
         scope.launch {
