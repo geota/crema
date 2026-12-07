@@ -9955,6 +9955,26 @@ export interface ShotSelections {
 }
 
 /**
+ * What a shell froze when the shot started that the stored shot doesn't
+ * carry: the profile's name and the brew params (#872). Every field
+ * optional; an absent one is left out of the line.
+ */
+export interface ShotStartContext {
+	/** The active profile's display name at shot start. */
+	profileName?: string;
+	/** The yield target at shot start, grams. */
+	yieldTarget?: number;
+	/** The brew temperature at shot start, °C. */
+	brewTemp?: number;
+	/** The pre-infusion target at shot start, seconds. */
+	preinfuseTarget?: number;
+	/** Stop-on-weight at shot start. */
+	stopOnWeight?: boolean;
+	/** Auto-tare at shot start. */
+	autoTare?: boolean;
+}
+
+/**
  * One shot's inputs to the History summary strip — a light projection
  * so the FFI ships five numbers per row, not whole telemetry records.
  * The shells build it from what they hold: web derives the weights via

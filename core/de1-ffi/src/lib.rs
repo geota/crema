@@ -3631,6 +3631,17 @@ pub fn fold_replay_meta_jsonl(payloads_json: String) -> Result<String, CremaErro
     de1_domain::fold_meta_jsonl_json(&payloads_json).map_err(crema_err)
 }
 
+/// The shot-context `META` capture entry (#872): `{ shot, atStart, tMs }`
+/// in, the entry or `null` out. See [`de1_domain::shot_capture_context_json`].
+///
+/// # Errors
+///
+/// The parse error when the input isn't that shape.
+#[uniffi::export]
+pub fn shot_capture_context_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::shot_capture_context_json(&input_json).map_err(crema_err)
+}
+
 /// Build a Beanconqueror main JSON from a Crema envelope. See
 /// [`de1_domain::crema_to_bc_main_json_from_envelope`].
 ///

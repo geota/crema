@@ -4047,6 +4047,8 @@ class LibraryController(
             // The row goes on screen; its curve, profile and brew series wait for the save (#310 P4a).
             val row = staged(shot)
             addMade(row, cut)
+            // Its capture's context line reads the shot as the core assembled it (#872).
+            captureShot = assembled?.let { shot.id to it }
             // Its capture waits for this save attempt (#645, review-759).
             keptSave = scope.launch { persistHistory() }
             cut.say()
@@ -4076,19 +4078,39 @@ class LibraryController(
      * Nothing when "Captures kept" is Off, for a replay, or on a remote. Then
      * the captures past the limit go, pinned shots spared.
      */
-    fun saveShotCapture(id: String, jsonl: String) {
+    fun saveShotCapture(id: String, jsonl: String, atStart: coffee.crema.core.ShotStartContext? = null, toMs: Long? = null) {
         val s = uiState()
+        val recorded = captureShot?.takeIf { it.first == id }?.second
+        captureShot = null
         if (jsonl.isBlank() || s.bleSessionsKeep == coffee.crema.ble.BleSessionRecorder.SESSIONS_OFF || s.replayPrimary || s.mirror != null) return
+        // The shot-context line after the core's prelude (#872): the line web
+        // writes too, so a replay restores the shot's selections on both.
+        val line = if (recorded != null && toMs != null) captureContextLine(recorded, atStart, toMs) else null
+        val full = if (line == null) jsonl else jsonl.trimEnd('\n') + "\n" + line + "\n"
         val save = keptSave
         scope.launch {
             save?.join()
             if (findShot(id) == null) return@launch
             withContext(Dispatchers.IO) {
-                runCatching { shotCaptures.write(id, jsonl) }.onFailure { appendLog("Couldn't keep the shot's capture: ${it.message}") }
+                runCatching { shotCaptures.write(id, full) }.onFailure { appendLog("Couldn't keep the shot's capture: ${it.message}") }
             }
             pruneShotCaptures()
         }
     }
+
+    /** The shot this device just recorded, as the core assembled it, for its
+     *  capture's context line ([saveShotCapture]): id and stored-shot JSON. */
+    private var captureShot: Pair<String, String>? = null
+
+    /** The core's `shot_capture_context` line for [shotJson], or null. */
+    private fun captureContextLine(shotJson: String, atStart: coffee.crema.core.ShotStartContext?, toMs: Long): String? = runCatching {
+        val input = buildJsonObject {
+            put("shot", json.parseToJsonElement(shotJson))
+            put("atStart", json.encodeToJsonElement(coffee.crema.core.ShotStartContext.serializer(), atStart ?: coffee.crema.core.ShotStartContext()))
+            put("tMs", JsonPrimitive(toMs.coerceAtLeast(0L)))
+        }
+        coffee.crema.core.shotCaptureContextJson(input.toString()).takeIf { it != "null" }
+    }.onFailure { appendLog("Capture context line failed: ${it.message}") }.getOrNull()
 
     /**
      * Drop the captures past "Captures kept" (the core's `captures_to_drop`,
