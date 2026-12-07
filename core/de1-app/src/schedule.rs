@@ -766,11 +766,14 @@ mod tests {
 
     /// X36 with Sleep after = Never: a classic DE1's scheduled wake is
     /// unattended, so the idle timer's cap sleeps it 2 h after the wake
-    /// (#947 review must-fix 1), and use moves that sleep on. The timer
-    /// ticks all night first, so the wake must start a new idle episode.
+    /// (#947 review must-fix 1). The timer ticks all night first, so the
+    /// wake must start a new idle episode. Use at Crema's screen makes the
+    /// wake attended (X36a, §7.3 "normal rules resume"): Never holds and it
+    /// stays awake. A shell's own command (a window's Keep awake) is not
+    /// that: the cap stays, and the use moves its sleep on.
     #[test]
     fn a_classic_scheduled_wake_sleeps_by_the_cap_when_never() {
-        for used in [false, true] {
+        for used in [None, Some(IdleActivity::Touch), Some(IdleActivity::Command)] {
             let mut core = linked(0);
             core.de1_machine_model = Some(1);
             core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
@@ -781,21 +784,30 @@ mod tests {
             assert!(out.events.contains(&Event::ScheduleWoke));
             state_at(&mut core, 2, MONDAY + 7 * H + 2_000);
             let (mut sleeps, _) = run_idle(&mut core, MONDAY + 7 * H + 60_000, MONDAY + 8 * H);
-            if used {
+            if let Some(kind) = used {
                 core.idle_sleep(
-                    IdleSleepInput::Activity {
-                        kind: IdleActivity::Touch,
-                    },
+                    IdleSleepInput::Activity { kind },
                     u64::try_from(8 * H).unwrap(),
                 );
             }
             let (later, blocked) = run_idle(&mut core, MONDAY + 8 * H, MONDAY + 12 * H);
             sleeps.extend(later);
             assert_eq!(blocked, 0);
-            assert_eq!(sleeps.len(), 1, "used={used}: {sleeps:?}");
-            let after = (sleeps[0] - MONDAY - 7 * H) / 60_000;
-            let want = if used { 180..=182 } else { 120..=122 };
-            assert!(want.contains(&after), "used={used}: slept at +{after} min");
+            match used {
+                // Attended: Never again, so no sleep at all.
+                Some(IdleActivity::Touch) => {
+                    assert!(sleeps.is_empty(), "used at the screen: {sleeps:?}");
+                }
+                _ => {
+                    assert_eq!(sleeps.len(), 1, "used={used:?}: {sleeps:?}");
+                    let after = (sleeps[0] - MONDAY - 7 * H) / 60_000;
+                    let want = if used.is_some() { 180..=182 } else { 120..=122 };
+                    assert!(
+                        want.contains(&after),
+                        "used={used:?}: slept at +{after} min"
+                    );
+                }
+            }
         }
     }
 
