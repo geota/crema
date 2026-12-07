@@ -8384,6 +8384,12 @@ export interface RecipeRunView {
 	done?: DoneCard;
 	/** "↺ Not part of this recipe" on the machine step just done (§3.9). */
 	detachOffer?: DetachOffer;
+	/**
+	 * Why an armed start-on-pour run hasn't started on a pour (#940): the
+	 * last cup is still on the cup scale, so it waits for the scale to read
+	 * under the threshold. Start stays available. `None` otherwise.
+	 */
+	startNote?: string;
 }
 
 /** A recipe's estimated run time ([`BrewRecipe::estimated_duration`]). */

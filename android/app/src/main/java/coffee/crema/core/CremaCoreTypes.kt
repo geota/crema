@@ -8768,7 +8768,11 @@ data class RecipeRunView (
 	/// The last cup's card, on the next cup's armed view.
 	val done: DoneCard? = null,
 	/// "↺ Not part of this recipe" on the machine step just done (§3.9).
-	val detachOffer: DetachOffer? = null
+	val detachOffer: DetachOffer? = null,
+	/// Why an armed start-on-pour run hasn't started on a pour (#940): the
+	/// last cup is still on the cup scale, so it waits for the scale to read
+	/// under the threshold. Start stays available. `None` otherwise.
+	val startNote: String? = null
 )
 
 /// A recipe's estimated run time ([`BrewRecipe::estimated_duration`]).
