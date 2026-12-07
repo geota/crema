@@ -269,6 +269,54 @@ class HeadlessWindowTest {
     }
 
     @Test
+    fun a_sleep_the_de1_never_confirms_ends_after_a_minute() {
+        window.start(WindowReason.WidgetSleep, builtSession = true, appInFront = false)
+        window.onLink(true)
+        window.onMachineState(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
+        port.clock += HeadlessWindow.SLEEP_CONFIRM_MS - 1
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Sleeping, window.phase, "not before the minute")
+        port.clock += 1
+        window.check()
+        assertNull(window.phase, "the Sleeping deadline ends it")
+        assertEquals(listOf("endSession"), port.calls.filter { it == "endSession" })
+    }
+
+    @Test
+    fun a_widget_sleep_on_an_asleep_de1_ends_at_once() {
+        port.sleepAnswer = HeadlessOutcome.ALREADY_THERE
+        window.start(WindowReason.WidgetSleep, builtSession = true, appInFront = false)
+        window.onLink(true)
+        assertEquals(1, port.sleeps)
+        assertNull(window.phase)
+        assertTrue(port.notices.isEmpty())
+    }
+
+    @Test
+    fun a_sleep_window_sends_one_sleep_whatever_the_link_does() {
+        window.start(WindowReason.WidgetSleep, builtSession = true, appInFront = false)
+        window.onLink(true)
+        assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
+        // The link drops and comes back before the DE1 reports: no second Sleep.
+        window.onLink(false)
+        window.onLink(true)
+        window.onMachineState(asleep = false)
+        window.check()
+        assertEquals(1, port.sleeps)
+        assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
+    }
+
+    @Test
+    fun sleep_now_on_an_asleep_de1_ends_at_once() {
+        awake()
+        port.sleepAnswer = HeadlessOutcome.ALREADY_THERE
+        window.sleepNow(window.windowId)
+        assertEquals(1, port.sleeps)
+        assertNull(window.phase)
+    }
+
+    @Test
     fun row21_sleep_now_sleeps_through_the_core_and_ends() {
         awake()
         window.sleepNow(window.windowId + 1) // a stale action

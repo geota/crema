@@ -75,6 +75,16 @@ class HeadlessWindowSessionTest {
         return vm
     }
 
+    /**
+     * Wait for [vm]'s window to end. With no DE1 paired it ends once the
+     * startup load has hydrated the remembered devices: until then its
+     * preflight says Wait, and that load reads on IO, so one idle() can
+     * return before it (the CI failure in review-952's finding 1).
+     */
+    private fun awaitWindowEnded(vm: MainViewModel) {
+        VmHarness.idleUntil("the window ended") { !vm.windowForTest.live }
+    }
+
     /** The keep-alive service's start, as the platform runs it. */
     private fun runService() = Robolectric.buildService(De1ConnectionService::class.java).create().startCommand(0, 1)
 
@@ -94,9 +104,9 @@ class HeadlessWindowSessionTest {
 
     @Test
     fun noPairedDe1EndsTheWindowWithANoticeAndNoSleepOnQuit() {
-        startWindow()
+        val vm = startWindow()
         runService()
-        VmHarness.idle()
+        awaitWindowEnded(vm)
         assertNull(app.liveSession(), "the window ended the session it built")
         assertEquals(0, quitFires, "HeadlessDone skips sleep-on-quit")
         assertEquals(listOf("Crema couldn't wake your DE1: No DE1 is paired with Crema."), notices())
@@ -105,9 +115,9 @@ class HeadlessWindowSessionTest {
     @Test
     fun backgroundWakeUpdatesOffMeansNoNotice() {
         NotificationSwitches.setBackgroundWake(app, false)
-        startWindow()
+        val vm = startWindow()
         runService()
-        VmHarness.idle()
+        awaitWindowEnded(vm)
         assertNull(app.liveSession())
         assertTrue(notices().isEmpty())
     }
@@ -115,9 +125,9 @@ class HeadlessWindowSessionTest {
     @Test
     fun theMasterSwitchOffMeansNoNoticeEither() {
         NotificationSwitches.setMaster(app, false)
-        startWindow()
+        val vm = startWindow()
         runService()
-        VmHarness.idle()
+        awaitWindowEnded(vm)
         assertTrue(notices().isEmpty())
     }
 
@@ -210,6 +220,35 @@ class HeadlessWindowSessionTest {
         assertNull(app.liveSession())
     }
 
+    /** The 15 s ticker checks the deadlines with no input at all: a service
+     *  that never comes to the foreground ends the window at the next tick. */
+    @Test
+    fun theTickerEndsAWindowWhoseDeadlinePassedWithNoInput() {
+        val vm = startWindow() // no runService(): Starting waits for the service
+        assertEquals(HeadlessWindow.Phase.Starting, vm.windowForTest.phase)
+        val looper = shadowOf(android.os.Looper.getMainLooper())
+        looper.idleFor(java.time.Duration.ofMillis(HeadlessWindow.FOREGROUND_TIMEOUT_MS + 1_000))
+        assertTrue(vm.windowForTest.live, "past the deadline, but nothing has checked it yet")
+        looper.idleFor(java.time.Duration.ofSeconds(15))
+        assertFalse(vm.windowForTest.live, "the tick checked the deadline")
+    }
+
+    /** Root cause of the CI failure (review-952 finding 1): before the
+     *  startup load hydrates the devices the preflight says Wait, and the
+     *  window ends at the hydration, not before. */
+    @Test
+    fun aWindowStartedBeforeTheDevicesHydrateWaitsThenEndsAtTheHydration() {
+        VmHarness.holdingStartupLoad { release ->
+            val vm = startWindow()
+            runService()
+            VmHarness.idle()
+            assertTrue(vm.windowForTest.live, "the preflight waits for the hydration")
+            release.complete(Unit)
+            awaitWindowEnded(vm)
+            assertEquals(listOf("Crema couldn't wake your DE1: No DE1 is paired with Crema."), notices())
+        }
+    }
+
     @Test
     fun theBackstopIsArmedForTheWindowAndCancelledAtItsEnd() {
         val vm = startWindow()
@@ -218,7 +257,7 @@ class HeadlessWindowSessionTest {
         assertEquals(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, armed.type)
         assertEquals(vm.windowForTest.windowId, shadowOf(armed.operation).savedIntent.getIntExtra(WindowActionReceiver.EXTRA_WINDOW_ID, 0))
         runService() // no paired DE1: the window ends
-        VmHarness.idle()
+        awaitWindowEnded(vm)
         assertNull(alarms.nextScheduledAlarm, "cancelled at the end")
     }
 
