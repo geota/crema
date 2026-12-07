@@ -225,7 +225,12 @@ pub enum WaterSource {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartDetail {
     /// The shot row has the numbers.
-    Shot { shot_id: Option<String> },
+    Shot {
+        shot_id: Option<String>,
+        /// It ran on a profile other than the step's (an early press during
+        /// the upload, §3.9). Written only when true.
+        previous_profile: bool,
+    },
     Steam {
         target_g: Option<f32>,
         weighed_g: Option<f32>,
@@ -256,7 +261,7 @@ pub enum PartDetail {
 impl PartDetail {
     fn keys(&self) -> &'static [&'static str] {
         match self {
-            Self::Shot { .. } => &["shotId"],
+            Self::Shot { .. } => &["shotId", "previousProfile"],
             Self::Steam { .. } => &[
                 "targetG",
                 "weighedG",
@@ -319,6 +324,7 @@ impl RunPart {
         let detail = match kind.as_str() {
             "shot" => PartDetail::Shot {
                 shot_id: o.opt_str("shotId")?,
+                previous_profile: o.opt_parse("previousProfile")?.unwrap_or(false),
             },
             "steam" => PartDetail::Steam {
                 target_g: o.opt_f32("targetG")?,
@@ -368,7 +374,15 @@ impl Serialize for RunPart {
         m.serialize_entry("status", &p.status)?;
         m.serialize_entry("measured", &p.measured)?;
         match &p.detail {
-            PartDetail::Shot { shot_id } => m.serialize_entry("shotId", shot_id)?,
+            PartDetail::Shot {
+                shot_id,
+                previous_profile,
+            } => {
+                m.serialize_entry("shotId", shot_id)?;
+                if *previous_profile {
+                    m.serialize_entry("previousProfile", &true)?;
+                }
+            }
             PartDetail::Steam {
                 target_g,
                 weighed_g,

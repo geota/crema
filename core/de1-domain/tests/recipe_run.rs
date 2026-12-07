@@ -453,7 +453,7 @@ fn end_records_what_was_done_and_waits_to_be_armed_again() {
     assert_eq!(v.steps[1].status, StepStatus::NotRun);
     // Nothing more happens until it is armed again.
     assert!(refused(&act_on(&mut run, RunActionKind::Start, None, 51_000)).is_some());
-    run.rearm_after_end(now(60_000));
+    run.arm_again(now(60_000));
     assert_eq!(run.phase(), RunPhase::Armed);
     assert_ne!(run.run_id(), "run:1");
 }
@@ -715,7 +715,7 @@ fn the_cup_ends_once_per_closed_run_and_never_mid_run() {
                     assert!(
                         c.record.parts.iter().all(|p| matches!(
                             p,
-                            RunPart::Known(k) if matches!(k.status, PartStatus::Done | PartStatus::Skipped)
+                            RunPart::Known(k) if matches!(k.status, PartStatus::Done | PartStatus::Redone | PartStatus::Skipped)
                         )),
                         "seed {seed}: done with a step left {statuses:?}"
                     );
@@ -773,7 +773,7 @@ fn an_ended_start_on_pour_run_armed_again_waits_for_the_cup_too() {
     weigh(&mut run, DeviceRole::CupScale, 3.0, 0);
     weigh(&mut run, DeviceRole::CupScale, 40.0, 1_000);
     act_on(&mut run, RunActionKind::End, None, 2_000);
-    run.rearm_after_end(now(3_000));
+    run.arm_again(now(3_000));
     assert!(weigh(&mut run, DeviceRole::CupScale, 40.0, 4_000).is_empty());
     assert!(weigh(&mut run, DeviceRole::CupScale, 41.0, 5_000).is_empty());
     assert_eq!(run.phase(), RunPhase::Armed);

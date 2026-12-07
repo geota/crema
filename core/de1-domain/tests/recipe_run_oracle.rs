@@ -96,6 +96,9 @@ fn from_run(evs: Vec<RunEvent>) -> Vec<Ev> {
             // The monitor has no sample event, no refusal (it ignores the
             // call) and no cup.
             RunEvent::Sample(_) | RunEvent::Refused { .. } | RunEvent::CupEnded => None,
+            e @ (RunEvent::FlowCounted { .. } | RunEvent::Detached { .. } | RunEvent::Parked) => {
+                panic!("no machine flow in a hand brew: {e:?}")
+            }
         })
         .collect()
 }

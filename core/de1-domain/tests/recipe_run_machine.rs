@@ -1,0 +1,1302 @@
+//! `RecipeRun`'s machine steps (recipes-unified §3.9, §3.12, §3.14): matching
+//! flows to steps, kept and discarded shots, `LinkLost` and Unconfirmed,
+//! "Not part of this recipe", parking when the DE1 sleeps, and the snapshot
+//! and resume with its stale bounds. M7 (matching) and M10 (resume) end in
+//! property tests.
+
+use de1_domain::{
+    DETACH_WINDOW_MS, DeviceRole, FlowEnd, MachineSession, PartDetail, PartStatus, RUN_TIMEOUT_MS,
+    RecipeDoc, RecipeRun, ResolveCup, ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed,
+    RunEvent, RunNow, RunPart, RunPhase, RunReading, RunRecord, RunRef, RunStatus, StepStatus,
+    end_reason,
+};
+use serde_json::{Value, json};
+
+const WALL0: u64 = 1_790_000_000_000;
+
+fn now(ms: u64) -> RunNow {
+    RunNow {
+        mono_ms: ms,
+        wall_ms: WALL0 + ms,
+    }
+}
+
+fn doc(steps: Value, brew: Value) -> RecipeDoc {
+    RecipeDoc::from_value(json!({
+        "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
+        "drinker": "Sam", "steps": steps, "brew": brew
+    }))
+    .unwrap()
+}
+
+fn shot(id: &str) -> Value {
+    json!({"id": id, "kind": "shot", "profile": {"type": "profile", "id": "p", "name": "Adaptive"},
+           "doseG": 18, "yieldTarget": {"mode": "grams", "value": 36}})
+}
+
+fn steam(id: &str) -> Value {
+    json!({"id": id, "kind": "steam", "milkG": 130})
+}
+
+fn water(id: &str, amount: Value) -> Value {
+    json!({"id": id, "kind": "water", "amount": amount})
+}
+
+fn tap(id: &str) -> Value {
+    json!({"id": id, "kind": "instruction", "label": "Add ice"})
+}
+
+fn flat_white() -> RecipeDoc {
+    doc(
+        json!([shot("s_shot0001"), steam("s_milk0001")]),
+        Value::Null,
+    )
+}
+
+fn americano() -> RecipeDoc {
+    doc(
+        json!([
+            shot("s_shot0001"),
+            {"id": "s_flush001", "group": "machine", "kind": "flush"},
+            water("s_water001", json!({"mode": "timesShot", "value": 3}))
+        ]),
+        Value::Null,
+    )
+}
+
+fn armed(d: RecipeDoc) -> RecipeRun {
+    RecipeRun::arm(d, RunArm::default(), "run:1".into(), now(0))
+}
+
+fn act_on(run: &mut RecipeRun, kind: RunActionKind, step: Option<&str>, at: u64) -> Vec<RunEvent> {
+    let a = RunAction {
+        run_id: run.run_id().to_owned(),
+        step_id: step.map(str::to_owned),
+        action: kind,
+    };
+    run.action(&a, now(at))
+}
+
+fn act(run: &mut RecipeRun, kind: RunActionKind, at: u64) -> Vec<RunEvent> {
+    let step = run.view(now(at)).current;
+    act_on(run, kind, step.as_deref(), at)
+}
+
+fn ended(kind: MachineSession, id: &str) -> FlowEnd {
+    FlowEnd {
+        kind,
+        id: id.to_owned(),
+        kept: true,
+        ran_s: Some(30.0),
+        weighed_g: None,
+        previous_profile: false,
+    }
+}
+
+/// A flow from start to end, `ms` long.
+fn flow(run: &mut RecipeRun, f: &FlowEnd, at: u64, ms: u64) -> (Option<RunRef>, Vec<RunEvent>) {
+    let (r, mut evs) = run.flow_started(f.kind, now(at));
+    evs.extend(run.flow_ended(f, now(at + ms)));
+    (r, evs)
+}
+
+fn statuses(run: &RecipeRun, at: u64) -> Vec<StepStatus> {
+    run.view(now(at)).steps.iter().map(|s| s.status).collect()
+}
+
+fn counted(evs: &[RunEvent]) -> Vec<(String, RunRef)> {
+    evs.iter()
+        .filter_map(|e| match e {
+            RunEvent::FlowCounted { flow_id, run_ref } => Some((flow_id.clone(), run_ref.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn closed(evs: &[RunEvent]) -> Option<&RunClosed> {
+    evs.iter().find_map(|e| match e {
+        RunEvent::Closed(c) => Some(c.as_ref()),
+        _ => None,
+    })
+}
+
+fn refused(evs: &[RunEvent]) -> Option<&str> {
+    match evs {
+        [RunEvent::Refused { message }] => Some(message),
+        _ => None,
+    }
+}
+
+fn part(r: &RunRecord, step_id: &str) -> de1_domain::PartRecord {
+    r.parts
+        .iter()
+        .find_map(|p| match p {
+            RunPart::Known(k) if k.step_id == step_id => Some(k.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn shot_id(r: &RunRecord, step_id: &str) -> Option<String> {
+    match part(r, step_id).detail {
+        PartDetail::Shot { shot_id, .. } => shot_id,
+        _ => None,
+    }
+}
+
+// ── §3.9's table ──
+
+#[test]
+fn a_kept_shot_counts_for_the_next_shot_step_in_order_and_starts_an_armed_run() {
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), shot("s_shot0002")]),
+        Value::Null,
+    ));
+    let (r1, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:a"),
+        1_000,
+        30_000,
+    );
+    assert!(
+        evs.contains(&RunEvent::Started),
+        "a group-head shot starts it"
+    );
+    let r1 = r1.expect("part of the recipe");
+    assert_eq!(
+        (r1.run_id.as_str(), r1.step_id.as_str()),
+        ("run:1", "s_shot0001")
+    );
+    assert_eq!((r1.step_no, r1.step_count), (1, 2));
+    assert_eq!(counted(&evs), vec![("shot:a".to_owned(), r1)]);
+    let (r2, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:b"),
+        40_000,
+        30_000,
+    );
+    assert_eq!(r2.unwrap().step_id, "s_shot0002");
+    let c = closed(&evs).expect("both shots: done");
+    assert_eq!(c.record.status, RunStatus::Complete);
+    assert_eq!(shot_id(&c.record, "s_shot0001").as_deref(), Some("shot:a"));
+    assert_eq!(shot_id(&c.record, "s_shot0002").as_deref(), Some("shot:b"));
+}
+
+#[test]
+fn a_shot_on_the_previous_profile_is_recorded_tagged_and_the_run_carries_on() {
+    let mut run = armed(flat_white());
+    let f = FlowEnd {
+        previous_profile: true,
+        ..ended(MachineSession::Shot, "shot:a")
+    };
+    flow(&mut run, &f, 0, 30_000);
+    let v = run.view(now(30_000));
+    assert_eq!(v.phase, RunPhase::Running);
+    assert_eq!(v.current.as_deref(), Some("s_milk0001"));
+    assert_eq!(
+        v.steps[0].note.as_deref(),
+        Some("Ran on the previous profile")
+    );
+    let evs = act(&mut run, RunActionKind::End, 31_000);
+    let c = closed(&evs).unwrap();
+    assert_eq!(
+        part(&c.record, "s_shot0001").detail,
+        PartDetail::Shot {
+            shot_id: Some("shot:a".into()),
+            previous_profile: true
+        }
+    );
+}
+
+#[test]
+fn water_counts_only_for_the_current_step_or_the_next_machine_step_after_hand_steps() {
+    // Cup-warming water before an americano's shot is outside the recipe,
+    // and doesn't start it.
+    let mut run = armed(americano());
+    let (r, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:warm"),
+        0,
+        5_000,
+    );
+    assert_eq!((r, evs), (None, Vec::new()));
+    assert_eq!(run.phase(), RunPhase::Armed);
+    // After the shot (the flush never runs here) the water counts, and × 3
+    // follows the shot as the cup scale weighed it.
+    let poured = FlowEnd {
+        weighed_g: Some(40.0),
+        ..ended(MachineSession::Shot, "shot:a")
+    };
+    flow(&mut run, &poured, 10_000, 30_000);
+    let f = FlowEnd {
+        weighed_g: Some(118.0),
+        ..ended(MachineSession::Water, "water:a")
+    };
+    let (r, evs) = flow(&mut run, &f, 50_000, 10_000);
+    assert_eq!(r.unwrap().step_id, "s_water001");
+    let c = closed(&evs).expect("done");
+    assert_eq!(c.record.status, RunStatus::Complete);
+    match part(&c.record, "s_water001").detail {
+        PartDetail::Water {
+            asked_g,
+            measured_g,
+            ..
+        } => {
+            assert_eq!(asked_g, Some(120.0), "3 × the 40 g poured");
+            assert_eq!(measured_g, Some(118.0));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Water never reaches past a machine step still to do.
+    let mut run = armed(doc(
+        json!([
+            shot("s_shot0001"),
+            water("s_water001", json!({"mode": "grams", "value": 100}))
+        ]),
+        Value::Null,
+    ));
+    act(&mut run, RunActionKind::Start, 0);
+    let (r, _) = flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:a"),
+        1_000,
+        5_000,
+    );
+    assert_eq!(r, None);
+    assert_eq!(statuses(&run, 6_000)[1], StepStatus::Pending);
+}
+
+#[test]
+fn a_machine_press_while_a_hand_step_is_current_completes_the_hand_steps_before_it() {
+    let mut run = armed(doc(
+        json!([
+            tap("s_ice00001"),
+            steam("s_milk0001"),
+            tap("s_stir0001"),
+            shot("s_shot0001")
+        ]),
+        Value::Null,
+    ));
+    act(&mut run, RunActionKind::Start, 0);
+    let (r, evs) = run.flow_started(MachineSession::Shot, now(2_000));
+    assert_eq!(r.unwrap().step_id, "s_shot0001");
+    assert!(evs.contains(&RunEvent::StepChanged {
+        index: 3,
+        step_id: "s_shot0001".into()
+    }));
+    assert_eq!(
+        statuses(&run, 2_000),
+        vec![
+            StepStatus::Done,
+            StepStatus::Pending,
+            StepStatus::Done,
+            StepStatus::Current
+        ],
+        "the hand steps before it are done; the steam in between is not"
+    );
+    run.flow_ended(&ended(MachineSession::Shot, "shot:a"), now(30_000));
+    assert_eq!(
+        run.view(now(30_000)).current.as_deref(),
+        Some("s_milk0001"),
+        "the steam passed over is next"
+    );
+}
+
+#[test]
+fn steam_counts_for_the_first_steam_step_even_before_the_shot() {
+    // A steam-first cortado: the shot stays to do.
+    let mut run = armed(flat_white());
+    act(&mut run, RunActionKind::Start, 0);
+    let (r, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Steam, "steam:a"),
+        1_000,
+        30_000,
+    );
+    assert_eq!(r.unwrap().step_id, "s_milk0001");
+    assert_eq!(counted(&evs).len(), 1);
+    assert_eq!(
+        statuses(&run, 31_000),
+        vec![StepStatus::Current, StepStatus::Done]
+    );
+    let (_, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:a"),
+        40_000,
+        30_000,
+    );
+    assert_eq!(closed(&evs).unwrap().record.status, RunStatus::Complete);
+}
+
+#[test]
+fn steam_under_5_s_is_a_purge_and_changes_nothing() {
+    let purge = |s: f32| FlowEnd {
+        ran_s: Some(s),
+        ..ended(MachineSession::Steam, "steam:p")
+    };
+    // On an armed run, a purge doesn't start it.
+    let mut run = armed(flat_white());
+    let before = run.view(now(10_000));
+    let (_, evs) = flow(&mut run, &purge(4.9), 5_000, 4_900);
+    assert!(evs.is_empty());
+    assert_eq!(run.view(now(10_000)), before);
+    // 5.0 s counts.
+    let (_, evs) = flow(&mut run, &purge(5.0), 20_000, 5_000);
+    assert!(evs.contains(&RunEvent::Started));
+    assert_eq!(statuses(&run, 25_000)[1], StepStatus::Done);
+    // A steam with no time is not known to be more than a purge.
+    let mut run = armed(flat_white());
+    let f = FlowEnd {
+        ran_s: None,
+        ..ended(MachineSession::Steam, "steam:x")
+    };
+    assert!(flow(&mut run, &f, 0, 9_000).1.is_empty());
+}
+
+#[test]
+fn a_discarded_shot_leaves_its_step_to_do_until_it_is_kept() {
+    let mut run = armed(flat_white());
+    let f = FlowEnd {
+        kept: false,
+        ..ended(MachineSession::Shot, "shot:a")
+    };
+    let (r, evs) = flow(&mut run, &f, 0, 30_000);
+    let r = r.unwrap();
+    assert!(counted(&evs).is_empty());
+    assert_eq!(statuses(&run, 30_000)[0], StepStatus::Current);
+    assert!(run.shot_kept("shot:other", now(31_000)).is_empty());
+    let evs = run.shot_kept("shot:a", now(32_000));
+    assert_eq!(counted(&evs), vec![("shot:a".to_owned(), r)]);
+    assert_eq!(statuses(&run, 32_000)[0], StepStatus::Done);
+    assert!(run.shot_kept("shot:a", now(33_000)).is_empty(), "once");
+}
+
+#[test]
+fn a_shot_kept_after_another_took_its_step_counts_for_the_next_shot_step() {
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), shot("s_shot0002")]),
+        Value::Null,
+    ));
+    let discard = FlowEnd {
+        kept: false,
+        ..ended(MachineSession::Shot, "shot:a")
+    };
+    flow(&mut run, &discard, 0, 30_000);
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:b"),
+        40_000,
+        30_000,
+    );
+    let evs = run.shot_kept("shot:a", now(80_000));
+    let c = closed(&evs).unwrap();
+    assert_eq!(counted(&evs)[0].1.step_id, "s_shot0002");
+    assert_eq!(shot_id(&c.record, "s_shot0001").as_deref(), Some("shot:b"));
+    assert_eq!(shot_id(&c.record, "s_shot0002").as_deref(), Some("shot:a"));
+}
+
+#[test]
+fn water_counts_for_the_next_water_step_after_the_current_hand_steps() {
+    let grams = || json!({"mode": "grams", "value": 100});
+    let mut run = armed(doc(
+        json!([
+            tap("s_ice00001"),
+            tap("s_stir0001"),
+            water("s_water001", grams())
+        ]),
+        Value::Null,
+    ));
+    act(&mut run, RunActionKind::Start, 0);
+    let (r, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:a"),
+        1_000,
+        5_000,
+    );
+    assert_eq!(r.unwrap().step_id, "s_water001");
+    let c = closed(&evs).expect("the hand steps before it are done too");
+    assert_eq!(c.record.status, RunStatus::Complete);
+
+    // It looks forward from the current step, not back at one taken out of
+    // the run before it.
+    let mut run = armed(doc(
+        json!([
+            water("s_water001", grams()),
+            tap("s_ice00001"),
+            water("s_water002", grams())
+        ]),
+        Value::Null,
+    ));
+    flow(&mut run, &ended(MachineSession::Water, "water:a"), 0, 5_000);
+    act_on(&mut run, RunActionKind::Detach, Some("s_water001"), 6_000);
+    assert_eq!(run.view(now(6_000)).current.as_deref(), Some("s_ice00001"));
+    let (r, _) = flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:b"),
+        7_000,
+        5_000,
+    );
+    assert_eq!(r.unwrap().step_id, "s_water002");
+}
+
+#[test]
+fn a_shot_counts_for_the_step_its_start_claimed_even_if_an_earlier_one_reopens() {
+    // Taking the first shot out of the run while the second runs: the
+    // second still lands where its row's RunRef says.
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), shot("s_shot0002")]),
+        Value::Null,
+    ));
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    let (r, _) = run.flow_started(MachineSession::Shot, now(40_000));
+    assert_eq!(r.as_ref().unwrap().step_id, "s_shot0002");
+    act_on(&mut run, RunActionKind::Detach, Some("s_shot0001"), 50_000);
+    let evs = run.flow_ended(&ended(MachineSession::Shot, "shot:b"), now(70_000));
+    assert_eq!(counted(&evs), vec![("shot:b".to_owned(), r.unwrap())]);
+    assert_eq!(run.view(now(70_000)).current.as_deref(), Some("s_shot0001"));
+}
+
+#[test]
+fn a_machine_step_a_shot_passes_over_is_pending_while_the_shot_runs() {
+    let mut run = armed(doc(
+        json!([steam("s_milk0001"), shot("s_shot0001")]),
+        Value::Null,
+    ));
+    act(&mut run, RunActionKind::Start, 0);
+    run.flow_started(MachineSession::Shot, now(1_000));
+    assert_eq!(
+        statuses(&run, 2_000),
+        vec![StepStatus::Pending, StepStatus::Current],
+        "one current step"
+    );
+}
+
+#[test]
+fn a_new_shot_after_back_replaces_the_old_one_and_is_marked_redone() {
+    let mut run = armed(flat_white());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    act(&mut run, RunActionKind::Back, 31_000);
+    assert_eq!(statuses(&run, 31_000)[0], StepStatus::Current);
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:b"),
+        40_000,
+        30_000,
+    );
+    assert_eq!(statuses(&run, 70_000)[0], StepStatus::Redone);
+    let evs = act(&mut run, RunActionKind::End, 80_000);
+    let c = closed(&evs).unwrap();
+    assert_eq!(part(&c.record, "s_shot0001").status, PartStatus::Redone);
+    assert_eq!(shot_id(&c.record, "s_shot0001").as_deref(), Some("shot:b"));
+}
+
+// ── LinkLost ──
+
+#[test]
+fn a_link_lost_mid_shot_leaves_the_step_unconfirmed_until_its_record_settles_it() {
+    let mut run = armed(flat_white());
+    let (r, _) = run.flow_started(MachineSession::Shot, now(0));
+    run.link_lost();
+    let v = run.view(now(10_000));
+    assert_eq!(v.steps[0].status, StepStatus::Unconfirmed);
+    assert_eq!(
+        v.steps[0].note.as_deref(),
+        Some("Lost the DE1 during the shot")
+    );
+    assert!(v.steps[0].actions.mark_done && v.steps[0].actions.redo && v.steps[0].actions.skip);
+    assert!(!v.steps[0].actions.next);
+    assert!(refused(&act(&mut run, RunActionKind::Next, 11_000)).is_some());
+    // The last-shot record after the reconnect: no start seen, it settles
+    // the step it was stamped for.
+    let evs = run.flow_ended(&ended(MachineSession::Shot, "shot:a"), now(60_000));
+    assert_eq!(counted(&evs), vec![("shot:a".to_owned(), r.unwrap())]);
+    assert_eq!(
+        statuses(&run, 60_000),
+        vec![StepStatus::Done, StepStatus::Current]
+    );
+}
+
+#[test]
+fn an_unconfirmed_step_is_settled_by_mark_done_redo_or_skip() {
+    let lost = || {
+        let mut run = armed(flat_white());
+        run.flow_started(MachineSession::Shot, now(0));
+        run.link_lost();
+        run
+    };
+    let mut run = lost();
+    act(&mut run, RunActionKind::MarkDone, 5_000);
+    assert_eq!(
+        statuses(&run, 5_000),
+        vec![StepStatus::Done, StepStatus::Current]
+    );
+    let c = act(&mut run, RunActionKind::End, 6_000);
+    let c = closed(&c).unwrap();
+    assert_eq!(part(&c.record, "s_shot0001").status, PartStatus::Done);
+    assert_eq!(
+        shot_id(&c.record, "s_shot0001"),
+        None,
+        "with what was recorded"
+    );
+
+    let mut run = lost();
+    act(&mut run, RunActionKind::Redo, 5_000);
+    assert_eq!(statuses(&run, 5_000)[0], StepStatus::Current);
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:b"),
+        10_000,
+        30_000,
+    );
+    assert_eq!(statuses(&run, 40_000)[0], StepStatus::Redone);
+
+    let mut run = lost();
+    act(&mut run, RunActionKind::Skip, 5_000);
+    assert_eq!(statuses(&run, 5_000)[0], StepStatus::Skipped);
+
+    // Ended while unconfirmed, the record says so.
+    let mut run = lost();
+    let evs = act(&mut run, RunActionKind::End, 5_000);
+    assert_eq!(
+        part(&closed(&evs).unwrap().record, "s_shot0001").status,
+        PartStatus::Unconfirmed
+    );
+}
+
+#[test]
+fn the_next_shot_takes_a_step_the_de1_lost() {
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), shot("s_shot0002")]),
+        Value::Null,
+    ));
+    run.flow_started(MachineSession::Shot, now(0));
+    run.link_lost();
+    let (r, _) = flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:b"),
+        60_000,
+        30_000,
+    );
+    assert_eq!(r.unwrap().step_id, "s_shot0001");
+    assert_eq!(
+        statuses(&run, 90_000),
+        vec![StepStatus::Done, StepStatus::Current]
+    );
+}
+
+#[test]
+fn while_the_machine_runs_a_step_it_cant_be_skipped_or_left() {
+    let mut run = armed(flat_white());
+    run.flow_started(MachineSession::Shot, now(0));
+    let v = run.view(now(1_000));
+    assert!(!v.steps[0].actions.skip && !v.steps[0].actions.back);
+    for k in [RunActionKind::Skip, RunActionKind::Back] {
+        assert_eq!(
+            refused(&act(&mut run, k, 1_000)),
+            Some("The machine is running this step"),
+            "{k:?}"
+        );
+    }
+}
+
+#[test]
+fn ending_during_a_shot_leaves_its_step_unconfirmed_and_its_end_changes_nothing() {
+    let mut run = armed(flat_white());
+    let (r, _) = run.flow_started(MachineSession::Shot, now(0));
+    let evs = act(&mut run, RunActionKind::End, 10_000);
+    let c = closed(&evs).unwrap();
+    assert_eq!(c.record.id, r.unwrap().run_id);
+    assert_eq!(
+        part(&c.record, "s_shot0001").status,
+        PartStatus::Unconfirmed
+    );
+    assert!(
+        run.flow_ended(&ended(MachineSession::Shot, "shot:a"), now(30_000))
+            .is_empty()
+    );
+}
+
+// ── Redo and "Not part of this recipe" ──
+
+#[test]
+fn a_redone_shot_replaces_the_old_one_and_is_marked_redone() {
+    let mut run = armed(flat_white());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    act_on(&mut run, RunActionKind::Redo, Some("s_shot0001"), 31_000);
+    assert_eq!(
+        statuses(&run, 31_000),
+        vec![StepStatus::Current, StepStatus::Pending]
+    );
+    let (r, _) = flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:b"),
+        40_000,
+        30_000,
+    );
+    assert_eq!(r.unwrap().step_id, "s_shot0001");
+    let evs = act(&mut run, RunActionKind::End, 80_000);
+    let c = closed(&evs).unwrap();
+    assert_eq!(part(&c.record, "s_shot0001").status, PartStatus::Redone);
+    assert_eq!(shot_id(&c.record, "s_shot0001").as_deref(), Some("shot:b"));
+}
+
+#[test]
+fn not_part_of_this_recipe_lasts_60_s_and_puts_the_step_back() {
+    let setup = || {
+        let mut run = armed(flat_white());
+        flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+        run
+    };
+    let mut run = setup();
+    let offer = run.view(now(30_000)).detach_offer.unwrap();
+    assert_eq!(offer.step_id, "s_shot0001");
+    assert_eq!(offer.until_ms, WALL0 + 30_000 + DETACH_WINDOW_MS);
+    assert_eq!(run.next_wake_ms(), Some(30_000 + DETACH_WINDOW_MS));
+    let evs = act_on(&mut run, RunActionKind::Detach, Some("s_shot0001"), 89_900);
+    assert_eq!(
+        evs,
+        vec![RunEvent::Detached {
+            run_id: "run:1".into(),
+            step_id: "s_shot0001".into(),
+            flow_id: Some("shot:a".into()),
+            closed: false,
+        }]
+    );
+    assert_eq!(
+        statuses(&run, 89_900),
+        vec![StepStatus::Pending, StepStatus::Current]
+    );
+    assert_eq!(run.view(now(89_900)).detach_offer, None);
+    // Steamed, then the shot again: back to the shot, then done.
+    flow(
+        &mut run,
+        &ended(MachineSession::Steam, "steam:a"),
+        90_000,
+        30_000,
+    );
+    assert_eq!(
+        run.view(now(120_000)).current.as_deref(),
+        Some("s_shot0001")
+    );
+
+    let mut run = setup();
+    assert!(
+        refused(&act_on(
+            &mut run,
+            RunActionKind::Detach,
+            Some("s_shot0001"),
+            90_000
+        ))
+        .is_some()
+    );
+    assert_eq!(statuses(&run, 90_000)[0], StepStatus::Done);
+    let mut run = setup();
+    run.tick(now(90_000));
+    assert_eq!(
+        run.view(now(90_000)).detach_offer,
+        None,
+        "the tick clears it"
+    );
+}
+
+#[test]
+fn the_done_card_offers_not_part_of_this_recipe_for_the_run_that_closed() {
+    let mut run = armed(flat_white());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    let (_, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Steam, "steam:a"),
+        40_000,
+        30_000,
+    );
+    assert!(closed(&evs).is_some());
+    assert_ne!(run.run_id(), "run:1", "armed for the next cup");
+    let offer = run.view(now(70_000)).detach_offer.unwrap();
+    assert_eq!(
+        (offer.run_id.as_str(), offer.step_id.as_str()),
+        ("run:1", "s_milk0001")
+    );
+    let a = RunAction {
+        run_id: "run:1".into(),
+        step_id: Some("s_milk0001".into()),
+        action: RunActionKind::Detach,
+    };
+    assert_eq!(
+        run.action(&a, now(129_000)),
+        vec![RunEvent::Detached {
+            run_id: "run:1".into(),
+            step_id: "s_milk0001".into(),
+            flow_id: Some("steam:a".into()),
+            closed: true,
+        }]
+    );
+    assert_eq!(run.phase(), RunPhase::Armed, "the next cup is untouched");
+}
+
+// ── Parking (§3.12) ──
+
+#[test]
+fn an_armed_recipe_that_needs_the_de1_parks_when_it_sleeps() {
+    let cup = ResolveCup {
+        dose_g: Some(20.0),
+        ..ResolveCup::default()
+    };
+    let mut run = RecipeRun::arm(
+        flat_white(),
+        RunArm {
+            cup,
+            ..RunArm::default()
+        },
+        "run:1".into(),
+        now(0),
+    );
+    assert_eq!(run.de1_slept(), vec![RunEvent::Parked]);
+    let v = run.view(now(1_000));
+    assert_eq!((v.phase, v.current), (RunPhase::Parked, None));
+    assert_eq!(v.holds, de1_domain::RunHolds::default());
+    // A flow while parked is a plain shot.
+    assert_eq!(
+        flow(
+            &mut run,
+            &ended(MachineSession::Shot, "shot:a"),
+            2_000,
+            30_000
+        ),
+        (None, Vec::new())
+    );
+    assert!(refused(&act_on(&mut run, RunActionKind::Start, None, 40_000)).is_some());
+    // A tap arms it again, with a new run id and this cup's one-offs.
+    run.arm_again(now(50_000));
+    assert_eq!(run.phase(), RunPhase::Armed);
+    assert_ne!(run.run_id(), "run:1");
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:b"),
+        60_000,
+        30_000,
+    );
+    let evs = act(&mut run, RunActionKind::End, 100_000);
+    let c = closed(&evs).unwrap();
+    assert_eq!(shot_id(&c.record, "s_shot0001").as_deref(), Some("shot:b"));
+}
+
+#[test]
+fn only_an_armed_run_that_needs_the_de1_parks() {
+    let mut hand = armed(doc(json!([tap("s_ice00001")]), Value::Null));
+    assert!(hand.de1_slept().is_empty());
+    assert_eq!(hand.phase(), RunPhase::Armed);
+    let mut live = armed(flat_white());
+    act(&mut live, RunActionKind::Start, 0);
+    assert!(live.de1_slept().is_empty());
+    assert_eq!(live.phase(), RunPhase::Running);
+}
+
+// ── Snapshot and resume (§3.14, M10) ──
+
+fn resumed(run: &RecipeRun, saved: RunNow, at: RunNow, slept: bool) -> (RecipeRun, Vec<RunEvent>) {
+    RecipeRun::resume(run.snapshot(saved), at, ResumeFacts { de1_slept: slept }).unwrap()
+}
+
+/// `ms` later on the wall clock, with the monotonic clock restarted at
+/// `base`.
+fn later(saved: RunNow, ms: u64, base: u64) -> RunNow {
+    RunNow {
+        mono_ms: base,
+        wall_ms: saved.wall_ms + ms,
+    }
+}
+
+#[test]
+fn a_web_reload_and_an_android_restart_give_the_same_elapsed_time() {
+    let mut run = armed(doc(
+        json!([{"id": "s_steep001", "kind": "steep", "durationS": 600}]),
+        json!({"method": "aeropress", "doseG": 15, "water": {"mode": "grams", "value": 250}}),
+    ));
+    act(&mut run, RunActionKind::Start, 1_000);
+    let saved = now(61_000);
+    for base in [0, 5_000_000_000] {
+        let at = later(saved, 30_000, base);
+        let (r, evs) = resumed(&run, saved, at, false);
+        assert!(evs.is_empty(), "{evs:?}");
+        let v = r.view(at);
+        assert_eq!(v.clock.elapsed_ms, 90_000, "base {base}");
+        assert!(v.clock.running);
+        assert_eq!(
+            r.next_wake_ms().map(|w| w - base),
+            Some(600_000 - 90_000 - 3_000),
+            "the approach cue, 3 s before the end"
+        );
+    }
+}
+
+#[test]
+fn a_paused_run_stays_paused_across_the_gap() {
+    let mut run = armed(doc(json!([tap("s_ice00001")]), Value::Null));
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Pause, 10_000);
+    let saved = now(20_000);
+    let at = later(saved, 5 * 60_000, 0);
+    let (r, _) = resumed(&run, saved, at, false);
+    let v = r.view(at);
+    assert_eq!(
+        (v.phase, v.clock.elapsed_ms, v.clock.running),
+        (RunPhase::Paused, 10_000, false)
+    );
+}
+
+#[test]
+fn resumed_past_the_timeout_ends_partial_timed_out_while_closed() {
+    let mut run = armed(flat_white());
+    act(&mut run, RunActionKind::Start, 0);
+    let saved = now(60_000);
+    let (r, evs) = resumed(&run, saved, later(saved, RUN_TIMEOUT_MS, 0), false);
+    let c = closed(&evs).expect("timed out");
+    assert_eq!(c.record.status, RunStatus::Partial);
+    assert_eq!(
+        c.record.end_reason.as_deref(),
+        Some(end_reason::TIMED_OUT_CLOSED)
+    );
+    assert_eq!(r.phase(), RunPhase::Ended);
+    // Short of it, the run carries on.
+    let (r, evs) = resumed(&run, saved, later(saved, RUN_TIMEOUT_MS - 60_001, 0), false);
+    assert!(evs.is_empty());
+    assert_eq!(r.phase(), RunPhase::Running);
+}
+
+#[test]
+fn resumed_mid_steep_it_runs_on_and_a_timer_that_ended_in_the_gap_ends_with_no_cue() {
+    let cold = doc(
+        json!([
+            {"id": "s_steep001", "kind": "steep", "durationS": 43_200},
+            {"id": "s_strain01", "kind": "steep", "durationS": 60},
+            tap("s_serve001")
+        ]),
+        json!({"method": "coldbrew", "doseG": 100, "water": {"mode": "grams", "value": 1000}}),
+    );
+    let mut run = armed(cold);
+    act(&mut run, RunActionKind::Start, 0);
+    let saved = now(3_600_000);
+    // Mid-steep: running, nothing ends.
+    let (r, evs) = resumed(&run, saved, later(saved, 3_600_000, 0), false);
+    assert!(evs.is_empty());
+    assert_eq!(
+        r.view(later(saved, 3_600_000, 0)).current.as_deref(),
+        Some("s_steep001")
+    );
+    // Past the steep's end: it ends now, with no cue, and the next step's
+    // timer starts now; within 20 minutes of the steep's end, no timeout.
+    let at = later(saved, 43_200_000 - 3_600_000 + 10 * 60_000, 0);
+    let (r, evs) = resumed(&run, saved, at, false);
+    assert!(
+        evs.iter()
+            .all(|e| !matches!(e, RunEvent::Cue { .. } | RunEvent::Closed(_))),
+        "{evs:?}"
+    );
+    assert!(evs.contains(&RunEvent::StepChanged {
+        index: 1,
+        step_id: "s_strain01".into()
+    }));
+    assert_eq!(r.view(at).step_clock.unwrap().remaining_ms, 60_000);
+}
+
+#[test]
+fn a_group_head_shot_while_crema_was_closed_finds_its_step() {
+    let run = armed(flat_white());
+    let saved = now(0);
+    let at = later(saved, 120_000, 0);
+    let (mut r, _) = resumed(&run, saved, at, false);
+    let evs = r.flow_ended(&ended(MachineSession::Shot, "shot:a"), at);
+    assert_eq!(counted(&evs)[0].1.step_id, "s_shot0001");
+    assert!(evs.contains(&RunEvent::Started));
+    assert_eq!(run.run_id(), r.run_id());
+}
+
+#[test]
+fn resumed_armed_after_the_de1_slept_it_parks_and_never_starts() {
+    let run = armed(flat_white());
+    let saved = now(0);
+    let (r, evs) = resumed(&run, saved, later(saved, 1_000, 0), true);
+    assert_eq!(evs, vec![RunEvent::Parked]);
+    assert_eq!(r.phase(), RunPhase::Parked);
+    let (r, evs) = resumed(&run, saved, later(saved, 1_000, 0), false);
+    assert!(evs.is_empty());
+    assert_eq!(r.phase(), RunPhase::Armed);
+}
+
+#[test]
+fn a_flow_running_at_the_snapshot_is_unconfirmed_at_resume() {
+    let mut run = armed(flat_white());
+    run.flow_started(MachineSession::Shot, now(0));
+    let saved = now(10_000);
+    let at = later(saved, 5_000, 0);
+    let (r, _) = resumed(&run, saved, at, false);
+    assert_eq!(statuses(&r, 0)[0], StepStatus::Unconfirmed);
+}
+
+#[test]
+fn a_snapshot_this_build_didnt_write_is_refused() {
+    let run = armed(flat_white());
+    let mut v = run.snapshot(now(0));
+    v["v"] = json!(2);
+    assert!(RecipeRun::resume(v, now(0), ResumeFacts::default()).is_err());
+    assert!(RecipeRun::resume(json!({"v": 1}), now(0), ResumeFacts::default()).is_err());
+    let mut v = run.snapshot(now(0));
+    v["run"]["current"] = json!(9);
+    assert!(RecipeRun::resume(v, now(0), ResumeFacts::default()).is_err());
+}
+
+#[test]
+fn a_resumed_run_armed_again_keeps_the_callers_clock() {
+    let mut run = armed(doc(
+        json!([{"id": "s_wait0001", "kind": "wait", "durationS": 60}]),
+        Value::Null,
+    ));
+    act(&mut run, RunActionKind::Start, 0);
+    let saved = now(10_000);
+    let at = later(saved, 1_000, 0);
+    let (mut r, _) = resumed(&run, saved, at, false);
+    act(&mut r, RunActionKind::End, 0);
+    r.arm_again(RunNow {
+        mono_ms: 2_000,
+        wall_ms: at.wall_ms + 2_000,
+    });
+    act_on(&mut r, RunActionKind::Start, None, 3_000);
+    assert_eq!(
+        r.next_wake_ms(),
+        Some(3_000 + 60_000 - 3_000),
+        "the wait's approach cue, on the caller's clock"
+    );
+}
+
+// ── Properties ──
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn pick(&mut self, n: usize) -> usize {
+        usize::try_from(self.below(u64::try_from(n).unwrap())).unwrap()
+    }
+}
+
+fn mixed() -> RecipeDoc {
+    doc(
+        json!([
+            tap("s_ice00001"),
+            shot("s_shot0001"),
+            steam("s_milk0001"),
+            {"id": "s_wait0001", "kind": "wait", "durationS": 20},
+            shot("s_shot0002"),
+            water("s_water001", json!({"mode": "timesShot", "value": 2})),
+            {"id": "s_flush001", "group": "machine", "kind": "flush"},
+            tap("s_stir0001")
+        ]),
+        Value::Null,
+    )
+}
+
+fn flow_kind(rule: &de1_domain::EndRule) -> Option<MachineSession> {
+    match rule {
+        de1_domain::EndRule::MachineSession { session, .. } => Some(*session),
+        _ => None,
+    }
+}
+
+/// One random input to a run, `at` ms in on the wall clock; `clock` gives
+/// the time on the caller's clocks. Flow ids are `flow:<k>`.
+fn step(
+    run: &mut RecipeRun,
+    r: &mut Rng,
+    at: u64,
+    k: u64,
+    clock: &dyn Fn(u64) -> RunNow,
+) -> Vec<RunEvent> {
+    let kinds = [
+        MachineSession::Shot,
+        MachineSession::Steam,
+        MachineSession::Water,
+    ];
+    let t = clock(at);
+    match r.below(12) {
+        0..=1 => run.flow_started(kinds[r.pick(3)], t).1,
+        2..=4 => {
+            let kind = kinds[r.pick(3)];
+            let f = FlowEnd {
+                kind,
+                id: format!("flow:{k}"),
+                kept: r.below(4) != 0,
+                ran_s: [None, Some(4.9), Some(5.0), Some(30.0)][r.pick(4)],
+                weighed_g: (r.below(2) == 0).then_some(36.0),
+                previous_profile: r.below(5) == 0,
+            };
+            run.flow_ended(&f, t)
+        }
+        5 => run.link_lost(),
+        6 => run.shot_kept(&format!("flow:{}", r.below(k + 1)), t),
+        7 => run.tick(t),
+        8 => {
+            let ks = [
+                RunActionKind::Start,
+                RunActionKind::Next,
+                RunActionKind::Skip,
+                RunActionKind::Back,
+                RunActionKind::Redo,
+                RunActionKind::MarkDone,
+                RunActionKind::End,
+                RunActionKind::Pause,
+                RunActionKind::Resume,
+            ];
+            let kind = ks[r.pick(ks.len())];
+            let v = run.view(t);
+            let id = match kind {
+                RunActionKind::Redo => v
+                    .steps
+                    .iter()
+                    .find(|s| s.actions.redo)
+                    .map(|s| s.id.clone())
+                    .or(v.current),
+                _ => v.current,
+            };
+            let a = RunAction {
+                run_id: run.run_id().to_owned(),
+                step_id: id,
+                action: kind,
+            };
+            run.action(&a, t)
+        }
+        9 => match run.view(t).detach_offer {
+            Some(o) => run.action(
+                &RunAction {
+                    run_id: o.run_id,
+                    step_id: Some(o.step_id),
+                    action: RunActionKind::Detach,
+                },
+                t,
+            ),
+            None => Vec::new(),
+        },
+        10 => {
+            run.arm_again(t);
+            run.de1_slept()
+        }
+        _ => run.reading(
+            &RunReading {
+                role: DeviceRole::CupScale,
+                weight_g: 30.0,
+                flow_g_s: None,
+            },
+            t,
+        ),
+    }
+}
+
+fn done(s: StepStatus) -> bool {
+    matches!(s, StepStatus::Done | StepStatus::Redone)
+}
+
+/// M7: a flow is held by at most one step, the one its last `FlowCounted`
+/// named; it counts only for a step of its own kind, and never completes
+/// another machine step; with nothing counted, no machine step becomes done
+/// except by Mark done.
+#[test]
+fn every_flow_is_held_by_at_most_one_step_its_run_ref_names() {
+    let d = mixed();
+    for seed in 1..=1500_u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut run = armed(mixed());
+        let mut at = 0;
+        // flow id → the RunRef its last FlowCounted carried.
+        let mut refs: std::collections::BTreeMap<String, RunRef> = Default::default();
+        for k in 0..120 {
+            at += r.below(40_000);
+            let before = run.view(now(at));
+            let run_before = run.run_id().to_owned();
+            let evs = step(&mut run, &mut r, at, k, &now);
+            let after = statuses(&run, at);
+            let same_run = run.run_id() == run_before;
+            let counts = counted(&evs);
+            assert!(counts.len() <= 1, "seed {seed}: one flow at a time");
+            let held_by = counts.first().map(|(_, rr)| (rr.step_no - 1) as usize);
+            if let Some((id, rr)) = counts.first() {
+                assert_eq!(rr.run_id, run_before, "seed {seed}");
+                let i = (rr.step_no - 1) as usize;
+                assert_eq!(d.steps[i].id, rr.step_id, "seed {seed}");
+                assert!(
+                    flow_kind(&before.steps[i].ends.rule).is_some(),
+                    "seed {seed}: counted for a hand step"
+                );
+                refs.insert(id.clone(), rr.clone());
+            }
+            if same_run {
+                for (j, (b, s)) in before.steps.iter().zip(&after).enumerate() {
+                    let machine = flow_kind(&b.ends.rule).is_some();
+                    if machine && !done(b.status) && done(*s) && Some(j) != held_by {
+                        assert_eq!(
+                            b.status,
+                            StepStatus::Unconfirmed,
+                            "seed {seed}: {} done with no flow of its own",
+                            b.id
+                        );
+                    }
+                }
+            }
+            if let Some(c) = closed(&evs) {
+                let mut held = std::collections::BTreeSet::new();
+                for p in &c.record.parts {
+                    let RunPart::Known(k) = p else { continue };
+                    if let PartDetail::Shot {
+                        shot_id: Some(id), ..
+                    } = &k.detail
+                    {
+                        assert!(held.insert(id.clone()), "seed {seed}: {id} held twice");
+                        let rr = refs.get(id).expect("counted before it is held");
+                        assert_eq!(
+                            (rr.run_id.as_str(), rr.step_id.as_str()),
+                            (c.record.id.as_str(), k.step_id.as_str()),
+                            "seed {seed}: its RunRef names another part"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A purge, or any flow that isn't part of the recipe, leaves the run as it
+/// was.
+#[test]
+fn a_flow_that_doesnt_count_changes_nothing() {
+    for seed in 1..=500_u64 {
+        let mut r = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
+        let mut run = armed(mixed());
+        let mut at = 0;
+        for k in 0..60 {
+            at += r.below(30_000);
+            step(&mut run, &mut r, at, k, &now);
+            let mut probe = run.clone();
+            probe.link_lost();
+            let before = probe.view(now(at + 1));
+            let purge = FlowEnd {
+                ran_s: Some(4.9),
+                ..ended(MachineSession::Steam, "steam:purge")
+            };
+            let (_, mut evs) = probe.flow_started(MachineSession::Steam, now(at));
+            evs.extend(probe.flow_ended(&purge, now(at + 1)));
+            assert!(evs.is_empty(), "seed {seed}: {evs:?}");
+            assert_eq!(probe.view(now(at + 1)), before, "seed {seed}");
+        }
+    }
+}
+
+/// M10: a snapshot resumed with no gap, on a monotonic clock that restarted
+/// (at 0, or far ahead), carries on as the run that stayed open: the same
+/// events and views from then on. A restart loses the link, so the open run
+/// loses it too; the live series restarts, and resume's own tick drops cues.
+#[test]
+fn a_resumed_run_carries_on_as_if_it_was_never_closed() {
+    for seed in 1..=800_u64 {
+        let mut r = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+        let mut a = armed(mixed());
+        let mut at = 0;
+        let cut = 5 + r.below(40);
+        let mut b: Option<RecipeRun> = None;
+        let mut cut_at = 0;
+        let base = r.below(2) * 7_000_000_000;
+        for k in 0..70 {
+            at += r.below(30_000);
+            if k == cut {
+                cut_at = at;
+                let saved = now(at);
+                a.link_lost();
+                let (resumed, evs) = RecipeRun::resume(
+                    a.snapshot(saved),
+                    RunNow {
+                        mono_ms: base,
+                        wall_ms: saved.wall_ms,
+                    },
+                    ResumeFacts::default(),
+                )
+                .unwrap();
+                assert!(!evs.contains(&RunEvent::Started), "seed {seed}");
+                let mut mine = a.tick(saved);
+                mine.retain(|e| !matches!(e, RunEvent::Cue { .. }));
+                assert_eq!(comparable(&mine), comparable(&evs), "seed {seed}: resume");
+                b = Some(resumed);
+            }
+            let clock_b = |t: u64| RunNow {
+                mono_ms: base + (t - cut_at),
+                wall_ms: WALL0 + t,
+            };
+            let mut ra = Rng(r.0);
+            let ea = step(&mut a, &mut ra, at, k, &now);
+            if let Some(rb) = &mut b {
+                let mut rb_rng = Rng(r.0);
+                let eb = step(rb, &mut rb_rng, at, k, &clock_b);
+                assert_eq!(comparable(&ea), comparable(&eb), "seed {seed} step {k}");
+                assert_eq!(
+                    view_json(&a, now(at)),
+                    view_json(rb, clock_b(at)),
+                    "seed {seed} step {k}"
+                );
+            }
+            r = ra;
+        }
+    }
+}
+
+/// The view as JSON with the minted run ids taken out and the wake time on
+/// the wall clock's terms.
+fn view_json(run: &RecipeRun, t: RunNow) -> Value {
+    let mut v = serde_json::to_value(run.view(t)).unwrap();
+    v["runId"] = Value::Null;
+    if !v["done"].is_null() {
+        v["done"]["runId"] = Value::Null;
+    }
+    if !v["detachOffer"].is_null() {
+        v["detachOffer"]["runId"] = Value::Null;
+    }
+    v["nextWakeMs"] = run.next_wake_ms().map_or(Value::Null, |w| {
+        json!(i128::from(w) - i128::from(t.mono_ms))
+    });
+    v
+}
+
+/// Events with what a snapshot doesn't carry taken out (the live series)
+/// and the minted run ids masked.
+fn comparable(evs: &[RunEvent]) -> Vec<String> {
+    evs.iter()
+        .filter(|e| !matches!(e, RunEvent::Sample(_)))
+        .map(|e| match e {
+            RunEvent::Closed(c) => {
+                let mut v = serde_json::to_value(&c.record).unwrap();
+                v["id"] = Value::Null;
+                if v["endReason"] == json!(end_reason::TIMED_OUT_CLOSED) {
+                    v["endReason"] = json!(end_reason::TIMED_OUT);
+                }
+                format!(
+                    "closed {v} {:?} {} {:?}",
+                    c.series.stage_marks, c.duration_ms, c.final_weight_g
+                )
+            }
+            RunEvent::FlowCounted { flow_id, run_ref } => {
+                format!("counted {flow_id} {} {}", run_ref.step_id, run_ref.step_no)
+            }
+            RunEvent::Detached {
+                step_id,
+                flow_id,
+                closed,
+                ..
+            } => format!("detached {step_id} {flow_id:?} {closed}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}

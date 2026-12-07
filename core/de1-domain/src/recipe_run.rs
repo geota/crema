@@ -14,10 +14,21 @@
 //! ratio scaling, the scale a target is weighed on) and Add targets measured
 //! from the weight when the step began.
 //!
-//! **Machine steps** (Shot, Steam, Water) end with their machine session, so
-//! nothing here ends them by itself: until flows are matched to steps they
-//! end only by Skip. Nothing here writes to the machine or decides when a
-//! flow stops; a weight target on a hand step is a cue to the person.
+//! **Machine steps** (Shot, Steam, Water) end with their machine flow,
+//! whoever started it (§3.9): [`RecipeRun::flow_started`] claims the step a
+//! flow counts for and returns its row's [`RunRef`], and
+//! [`RecipeRun::flow_ended`] records it there (a kept shot, steam of at least
+//! 5 s, any water). A discarded shot leaves its step to do until
+//! [`RecipeRun::shot_kept`]. A link lost mid-flow leaves the step
+//! Unconfirmed, never waited out. Nothing here writes to the machine or
+//! decides when a flow stops; a weight target on a hand step is a cue to the
+//! person.
+//!
+//! **Parking** (§3.12): an armed recipe that needs the DE1 parks when the DE1
+//! sleeps, so a later flow is a plain shot. **Snapshot and resume** (§3.14)
+//! carry the run across a reload or a restart on the wall clock: monotonic
+//! clocks restart at 0, so resume rebases every deadline by the wall-clock
+//! gap, then applies the stale bounds.
 //!
 //! **Actions are compare-and-set** (§3.10): each names its run and, for a step
 //! action, the step it means. A stale one (a Next racing an auto-advance) is
@@ -30,7 +41,7 @@
 //! until it is armed again.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Map;
+use serde_json::{Map, Value};
 use typeshare::typeshare;
 
 use crate::brew::{BrewSample, BrewSeries, StageMark};
@@ -42,13 +53,15 @@ use crate::cup_lines::weight;
 use crate::ids::new_run_id;
 use crate::recipe::{RecipeDoc, RecipeEntry, StepGroup, StepKind};
 use crate::recipe_rules::{
-    EndRule, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
+    EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
 };
 use crate::recipe_view::{
-    ClockCounts, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, StepClock, StepStatus,
-    ViewUnits, recipe_needs, recipe_page, step_views,
+    ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, StepClock,
+    StepStatus, ViewUnits, recipe_needs, recipe_page, step_views,
 };
-use crate::run_record::{PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunStatus};
+use crate::run_record::{
+    PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
+};
 
 /// 20 minutes with no progress ends an in-progress run as Partial (§3.10).
 pub const RUN_TIMEOUT_MS: u64 = 20 * 60 * 1000;
@@ -67,6 +80,13 @@ pub const ARMED_SCREEN_HOLD_MS: u64 = 15 * 60 * 1000;
 /// than scale noise on an abandoned cup.
 pub const PROGRESS_STEP_G: f32 = 1.0;
 
+/// "↺ Not part of this recipe" stays on a machine step this long after it is
+/// done (§3.9).
+pub const DETACH_WINDOW_MS: u64 = 60 * 1000;
+
+/// The snapshot's shape ([`RecipeRun::snapshot`]).
+const SNAPSHOT_V: u32 = 1;
+
 /// Timed steps shorter than this skip the approach cue.
 const APPROACH_MIN_STEP_MS: u64 = 5_000;
 
@@ -82,6 +102,9 @@ pub mod end_reason {
     pub const ENDED: &str = "ended";
     /// 20 minutes with no progress.
     pub const TIMED_OUT: &str = "timedOut";
+    /// 20 minutes with no progress, found at resume: "timed out while Crema
+    /// was closed" (§3.14).
+    pub const TIMED_OUT_CLOSED: &str = "timedOutWhileClosed";
 }
 
 /// Now, on both clocks: the core's monotonic ms (deadlines, the session
@@ -97,7 +120,8 @@ pub struct RunNow {
 }
 
 /// How a recipe is armed for this cup.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RunArm {
     /// This cup: its dose and the scales connected.
     pub cup: ResolveCup,
@@ -127,6 +151,12 @@ pub enum RunActionKind {
     Redo,
     /// End the run as Partial.
     End,
+    /// Settle an Unconfirmed step as done with what was recorded.
+    MarkDone,
+    /// "↺ Not part of this recipe": take the flow of the machine step just
+    /// done out of the run, within [`DETACH_WINDOW_MS`]. Names the offer's
+    /// run, which may be the one that just closed.
+    Detach,
 }
 
 /// A run action (§3.10): a compare-and-set on the run and, for a step
@@ -136,9 +166,9 @@ pub enum RunActionKind {
 #[serde(rename_all = "camelCase")]
 pub struct RunAction {
     pub run_id: String,
-    /// The step the action means: the current one for Next, Skip and Back,
-    /// the done step for Redo. Run actions (Start, Pause, Resume, End) don't
-    /// need one.
+    /// The step the action means: the current one for Next, Skip, Back and
+    /// Mark done, the done (or Unconfirmed) step for Redo, the offer's step
+    /// for Detach. Run actions (Start, Pause, Resume, End) don't need one.
     pub step_id: Option<String>,
     pub action: RunActionKind,
 }
@@ -150,6 +180,34 @@ pub struct RunReading {
     /// Net weight, grams (spike-gated, tared).
     pub weight_g: f32,
     pub flow_g_s: Option<f32>,
+}
+
+/// A machine flow as it ended (§3.9), whoever started it: `ShotCompleted`,
+/// `SteamSessionCompleted` or `WaterSessionCompleted`, or the last-shot record
+/// after a reconnect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowEnd {
+    pub kind: MachineSession,
+    /// The shot row's id for a shot; the session's id otherwise.
+    pub id: String,
+    /// A shot kept, not discarded behind an Undo. Steam and water: true.
+    pub kept: bool,
+    /// Seconds it ran: Steam counts from 5 s.
+    pub ran_s: Option<f32>,
+    /// What the cup scale weighed: a shot's yield (a Water step's × shot
+    /// target follows it), or the water poured.
+    pub weighed_g: Option<f32>,
+    /// A shot that ran on a profile other than the step's (an early press
+    /// during the upload): recorded and tagged, and the run carries on.
+    pub previous_profile: bool,
+}
+
+/// What the core knows at resume (§3.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ResumeFacts {
+    /// The DE1 is asleep, or slept since the snapshot was written.
+    pub de1_slept: bool,
 }
 
 /// A closed run: what the core records (§4.3, wired with the history writes
@@ -187,10 +245,26 @@ pub enum RunEvent {
     /// The cup ended (settings-layering §2.4): its one-offs end now. While a
     /// recipe is armed this, not a kept shot, is what ends the cup.
     CupEnded,
+    /// A flow counted for a step (§3.9). `run_ref` is its row's link; for a
+    /// shot kept after a discard it can differ from the one its start got.
+    FlowCounted { flow_id: String, run_ref: RunRef },
+    /// "↺ Not part of this recipe": the flow is out of the run. `closed`: the
+    /// run had already closed, so its stored record changes where history
+    /// lives; otherwise the step is to do again.
+    Detached {
+        run_id: String,
+        step_id: String,
+        flow_id: Option<String>,
+        closed: bool,
+    },
+    /// The DE1 slept with the recipe armed (§3.12): no flow counts for it
+    /// until it is armed again.
+    Parked,
 }
 
 /// One step's state in the run.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct StepRun {
     status: StepStatus,
     /// Session ms the step last became current.
@@ -201,18 +275,103 @@ struct StepRun {
     baseline_g: Option<f32>,
     /// What it reached, grams (Add: from its baseline).
     reached_g: Option<f32>,
+    /// The flow that did it: a shot's row id, a session's id.
+    flow_id: Option<String>,
+    previous_profile: bool,
+    /// Seconds its flow ran.
+    ran_s: Option<f32>,
+    /// What the cup scale weighed for its flow.
+    weighed_g: Option<f32>,
+    /// Redone: a Redo, or a new flow over a recorded one, replaced its
+    /// result.
+    redo: bool,
 }
 
-/// A recipe's run: armed, in progress, done (and re-armed) or ended.
-#[derive(Debug, Clone)]
+/// A machine flow running now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunningFlow {
+    kind: MachineSession,
+    /// The step it counts for, claimed at its start.
+    step: usize,
+    /// Its start already moved the run there. Steam's doesn't: a purge under
+    /// 5 s must change nothing.
+    applied: bool,
+}
+
+/// "↺ Not part of this recipe", while it lasts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Detach {
+    offer: DetachOffer,
+    until_mono: u64,
+    flow_id: Option<String>,
+}
+
+/// A run's snapshot ([`RecipeRun::snapshot`]): the run with its times on
+/// its own monotonic clock, and when it was written on both clocks.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    v: u32,
+    saved_mono_ms: u64,
+    saved_wall_ms: u64,
+    run: RecipeRun,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotOut<'a> {
+    v: u32,
+    saved_mono_ms: u64,
+    saved_wall_ms: u64,
+    run: &'a RecipeRun,
+}
+
+/// The recipe in a snapshot, as its stored JSON.
+mod doc_json {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::recipe::RecipeDoc;
+
+    pub(super) fn serialize<S: Serializer>(d: &RecipeDoc, s: S) -> Result<S::Ok, S::Error> {
+        d.serialize(s)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<RecipeDoc, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        RecipeDoc::from_value(v).map_err(serde::de::Error::custom)
+    }
+}
+
+fn no_steps() -> ResolvedRecipe {
+    ResolvedRecipe {
+        brew: None,
+        steps: Vec::new(),
+    }
+}
+
+/// A recipe's run: armed, in progress, done (and re-armed), ended or parked.
+///
+/// Every monotonic time it keeps is on its own clock: the caller's plus
+/// `shift`, which is 0 until a resume rebases it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RecipeRun {
+    #[serde(with = "doc_json")]
     doc: RecipeDoc,
     arm: RunArm,
     run_id: String,
+    #[serde(skip, default = "no_steps")]
     resolved: ResolvedRecipe,
     /// Each step's label as the view shows it.
+    #[serde(skip)]
     labels: Vec<String>,
+    #[serde(skip)]
     needs_de1: bool,
+    /// This run's monotonic clock minus the caller's.
+    #[serde(skip)]
+    shift: i64,
     phase: RunPhase,
     end_reason: Option<String>,
     armed_at: RunNow,
@@ -224,6 +383,8 @@ pub struct RecipeRun {
     boundary_cued: bool,
     target_met: bool,
     steps: Vec<StepRun>,
+    /// The live series; a snapshot carries none (§3.14).
+    #[serde(skip)]
     samples: Vec<BrewSample>,
     stage_marks: Vec<StageMark>,
     last_sample_at: Option<u64>,
@@ -244,6 +405,11 @@ pub struct RecipeRun {
     last_progress_mono: u64,
     done: Option<DoneCard>,
     done_fades_mono: Option<u64>,
+    flow: Option<RunningFlow>,
+    /// Shots discarded behind an Undo: kept after all
+    /// ([`RecipeRun::shot_kept`]), one is matched again.
+    discarded: Vec<FlowEnd>,
+    detach: Option<Detach>,
 }
 
 fn ms_u64(d: std::time::Duration) -> u64 {
@@ -269,6 +435,7 @@ impl RecipeRun {
             resolved,
             labels,
             needs_de1,
+            shift: 0,
             phase: RunPhase::Armed,
             end_reason: None,
             armed_at: now,
@@ -291,7 +458,35 @@ impl RecipeRun {
             last_progress_mono: now.mono_ms,
             done: None,
             done_fades_mono: None,
+            flow: None,
+            discarded: Vec::new(),
+            detach: None,
         }
+    }
+
+    /// The caller's time on this run's clock.
+    fn local(&self, now: RunNow) -> RunNow {
+        let m = i128::from(now.mono_ms) + i128::from(self.shift);
+        RunNow {
+            mono_ms: u64::try_from(m.max(0)).unwrap_or(u64::MAX),
+            wall_ms: now.wall_ms,
+        }
+    }
+
+    /// This run's monotonic ms on the caller's clock.
+    fn external(&self, mono_ms: u64) -> u64 {
+        let m = i128::from(mono_ms) - i128::from(self.shift);
+        u64::try_from(m.max(0)).unwrap_or(u64::MAX)
+    }
+
+    /// Resolves this cup's targets again (a shot poured changes × shot
+    /// water).
+    fn resolve(&mut self) {
+        self.resolved = resolve_steps(&self.doc, &self.arm.cup);
+        self.labels = step_views(&self.doc, &self.resolved, &[], &self.arm.units)
+            .into_iter()
+            .map(|v| v.label)
+            .collect();
     }
 
     // ── State ──
@@ -320,6 +515,17 @@ impl RecipeRun {
     /// Session time, pauses excluded; 0 before the clock starts.
     #[must_use]
     pub fn elapsed_ms(&self, mono_ms: u64) -> u64 {
+        self.elapsed_at(
+            self.local(RunNow {
+                mono_ms,
+                wall_ms: 0,
+            })
+            .mono_ms,
+        )
+    }
+
+    /// Session time at this run's monotonic `mono_ms`.
+    fn elapsed_at(&self, mono_ms: u64) -> u64 {
         let Some(started) = self.started else {
             return 0;
         };
@@ -338,7 +544,7 @@ impl RecipeRun {
     }
 
     fn step_elapsed_ms(&self, mono_ms: u64) -> u64 {
-        self.elapsed_ms(mono_ms).saturating_sub(self.step_began())
+        self.elapsed_at(mono_ms).saturating_sub(self.step_began())
     }
 
     fn end_of(&self, i: usize) -> &StepEnd {
@@ -403,6 +609,10 @@ impl RecipeRun {
     /// Apply `action` (§3.10). A stale or misdirected one is refused with a
     /// message and changes nothing.
     pub fn action(&mut self, action: &RunAction, now: RunNow) -> Vec<RunEvent> {
+        let now = self.local(now);
+        if action.action == RunActionKind::Detach {
+            return self.detach(action, now);
+        }
         match self.check(action) {
             Ok(()) => {}
             Err(message) => return vec![RunEvent::Refused { message }],
@@ -415,14 +625,90 @@ impl RecipeRun {
                 Vec::new()
             }
             RunActionKind::Resume => {
-                self.resume(now.mono_ms);
+                self.unpause(now.mono_ms);
                 Vec::new()
             }
             RunActionKind::Next => self.advance(now, StepStatus::Done),
             RunActionKind::Skip => self.advance(now, StepStatus::Skipped),
             RunActionKind::Back => self.back(now, false),
+            RunActionKind::Redo if self.unconfirmed(self.current) => {
+                // The lost flow is replaced by the next one.
+                self.clear_result(self.current);
+                let s = &mut self.steps[self.current];
+                s.status = StepStatus::Current;
+                s.redo = true;
+                Vec::new()
+            }
             RunActionKind::Redo => self.back(now, true),
+            RunActionKind::MarkDone => self.advance(now, StepStatus::Done),
             RunActionKind::End => self.close(now, RunStatus::Partial, end_reason::ENDED),
+            RunActionKind::Detach => Vec::new(),
+        }
+    }
+
+    fn unconfirmed(&self, i: usize) -> bool {
+        self.in_progress() && self.steps[i].status == StepStatus::Unconfirmed
+    }
+
+    /// A machine flow is running on step `i`, and its start moved the run
+    /// there.
+    fn flowing_on(&self, i: usize) -> bool {
+        self.flow.as_ref().is_some_and(|f| f.applied && f.step == i)
+    }
+
+    /// "↺ Not part of this recipe" (§3.9): within the window, the offer's
+    /// flow leaves the run. In a live run its step is to do again; a closed
+    /// run's record is the core's to change.
+    fn detach(&mut self, a: &RunAction, now: RunNow) -> Vec<RunEvent> {
+        let refuse = |m: &str| {
+            vec![RunEvent::Refused {
+                message: m.to_owned(),
+            }]
+        };
+        let Some(d) = &self.detach else {
+            return refuse("Nothing to take out of the recipe");
+        };
+        if a.run_id != d.offer.run_id || a.step_id.as_deref() != Some(d.offer.step_id.as_str()) {
+            return refuse("That has already moved on");
+        }
+        if now.mono_ms >= d.until_mono {
+            self.detach = None;
+            return refuse("Too late to take that out of the recipe");
+        }
+        let Some(d) = self.detach.take() else {
+            return Vec::new();
+        };
+        let live = d.offer.run_id == self.run_id && self.in_progress();
+        if live && let Some(j) = self.doc.steps.iter().position(|s| s.id == d.offer.step_id) {
+            self.clear_result(j);
+            let s = &mut self.steps[j];
+            s.redo = false;
+            if s.status == StepStatus::Done {
+                s.status = StepStatus::Pending;
+                s.began_ms = None;
+                s.ended_ms = None;
+            }
+        }
+        vec![RunEvent::Detached {
+            run_id: d.offer.run_id,
+            step_id: d.offer.step_id,
+            flow_id: d.flow_id,
+            closed: !live,
+        }]
+    }
+
+    /// Clears what step `i`'s flow recorded, and the shot it poured for this
+    /// cup's × shot targets.
+    fn clear_result(&mut self, i: usize) {
+        let s = &mut self.steps[i];
+        s.reached_g = None;
+        s.flow_id = None;
+        s.previous_profile = false;
+        s.ran_s = None;
+        s.weighed_g = None;
+        let id = self.step_id(i);
+        if self.arm.cup.poured.remove(&id).is_some() {
+            self.resolve();
         }
     }
 
@@ -434,6 +720,7 @@ impl RecipeRun {
         match a.action {
             RunActionKind::Start => match self.phase {
                 RunPhase::Armed => Ok(()),
+                RunPhase::Parked => refuse("The DE1 slept \u{b7} Arm the recipe again"),
                 _ => refuse("It has already started"),
             },
             RunActionKind::Pause => match self.phase {
@@ -448,9 +735,21 @@ impl RecipeRun {
                 RunPhase::Running | RunPhase::Paused => Ok(()),
                 _ => refuse("Nothing has started"),
             },
-            RunActionKind::Next | RunActionKind::Skip | RunActionKind::Back => {
+            RunActionKind::Next
+            | RunActionKind::Skip
+            | RunActionKind::Back
+            | RunActionKind::MarkDone => {
                 self.check_step(a, self.current)?;
+                if self.flowing_on(self.current) {
+                    return refuse("The machine is running this step");
+                }
                 match a.action {
+                    RunActionKind::MarkDone if !self.unconfirmed(self.current) => {
+                        refuse("Only a step the DE1 lost can be marked done")
+                    }
+                    RunActionKind::Next if self.unconfirmed(self.current) => {
+                        refuse("Lost the DE1 here \u{b7} Mark done, Redo or Skip")
+                    }
                     RunActionKind::Next if !self.is_hand(self.current) => {
                         refuse("This step ends with the machine \u{b7} Skip it on screen")
                     }
@@ -460,7 +759,14 @@ impl RecipeRun {
                     _ => Ok(()),
                 }
             }
+            RunActionKind::Redo if self.unconfirmed(self.current) => {
+                self.check_step(a, self.current)
+            }
             RunActionKind::Redo => {
+                if self.flowing_on(self.current) {
+                    self.check_step(a, self.current)?;
+                    return refuse("The machine is running this step");
+                }
                 let Some(prev) = self.prev_runnable(self.current) else {
                     return refuse("Nothing to redo");
                 };
@@ -470,6 +776,7 @@ impl RecipeRun {
                     _ => refuse("Only a done step can be redone"),
                 }
             }
+            RunActionKind::Detach => Ok(()),
         }
     }
 
@@ -492,7 +799,7 @@ impl RecipeRun {
         self.done = None;
         self.done_fades_mono = None;
         let mut events = vec![RunEvent::Started];
-        events.extend(self.enter(0, now));
+        events.extend(self.enter_next(now));
         events
     }
 
@@ -501,24 +808,48 @@ impl RecipeRun {
         self.paused_since = Some(mono_ms);
     }
 
-    fn resume(&mut self, mono_ms: u64) {
+    fn unpause(&mut self, mono_ms: u64) {
         if let Some(since) = self.paused_since.take() {
             self.paused_accum += mono_ms.saturating_sub(since);
         }
         self.phase = RunPhase::Running;
     }
 
-    /// Make step `i` current, skipping any step that never runs here (an
-    /// Unknown machine or device step). Past the last step, the run is done.
-    fn enter(&mut self, mut i: usize, now: RunNow) -> Vec<RunEvent> {
-        let at = self.elapsed_ms(now.mono_ms);
-        while i < self.steps.len() && self.end_of(i).rule == EndRule::Skipped {
-            self.steps[i].status = StepStatus::Skipped;
-            i += 1;
+    /// A step still to do: pending, current or Unconfirmed, and one that
+    /// runs here.
+    fn is_open(&self, i: usize) -> bool {
+        self.end_of(i).rule != EndRule::Skipped
+            && matches!(
+                self.steps[i].status,
+                StepStatus::Pending | StepStatus::Current | StepStatus::Unconfirmed
+            )
+    }
+
+    /// Make the first step still to do current, marking any step before it
+    /// that never runs here (an Unknown machine or device step) skipped. A
+    /// step a flow took out of order (§3.9) or a detached one comes back
+    /// here. With none left, the run is done.
+    fn enter_next(&mut self, now: RunNow) -> Vec<RunEvent> {
+        let mut next = None;
+        for i in 0..self.steps.len() {
+            if self.end_of(i).rule == EndRule::Skipped {
+                if self.steps[i].status == StepStatus::Pending {
+                    self.steps[i].status = StepStatus::Skipped;
+                }
+            } else if self.is_open(i) {
+                next = Some(i);
+                break;
+            }
         }
-        if i >= self.steps.len() {
-            return self.close(now, RunStatus::Complete, end_reason::DONE);
+        match next {
+            Some(i) => self.enter(i, now),
+            None => self.close(now, RunStatus::Complete, end_reason::DONE),
         }
+    }
+
+    /// Make step `i` current. An Unconfirmed step stays Unconfirmed.
+    fn enter(&mut self, i: usize, now: RunNow) -> Vec<RunEvent> {
+        let at = self.elapsed_at(now.mono_ms);
         self.current = i;
         self.approach_cued = false;
         self.boundary_cued = false;
@@ -526,7 +857,9 @@ impl RecipeRun {
         self.reached_high = None;
         let baseline = self.watched(i).and_then(|(_, on)| self.weight_on(on));
         let s = &mut self.steps[i];
-        s.status = StepStatus::Current;
+        if s.status != StepStatus::Unconfirmed {
+            s.status = StepStatus::Current;
+        }
         s.began_ms = Some(at);
         s.ended_ms = None;
         s.baseline_g = baseline;
@@ -547,7 +880,7 @@ impl RecipeRun {
 
     /// End the current step with `status` and move on.
     fn advance(&mut self, now: RunNow, status: StepStatus) -> Vec<RunEvent> {
-        let at = self.elapsed_ms(now.mono_ms);
+        let at = self.elapsed_at(now.mono_ms);
         let reached = self.reached(self.current);
         let s = &mut self.steps[self.current];
         s.status = status;
@@ -555,7 +888,7 @@ impl RecipeRun {
         if status == StepStatus::Done {
             s.reached_g = reached.or(s.reached_g);
         }
-        self.enter(self.current + 1, now)
+        self.enter_next(now)
     }
 
     /// What the current step reached on its scale: the weight, or for an Add
@@ -578,13 +911,16 @@ impl RecipeRun {
             return Vec::new();
         };
         let cur = &mut self.steps[self.current];
-        cur.status = StepStatus::Pending;
+        if cur.status != StepStatus::Unconfirmed {
+            cur.status = StepStatus::Pending;
+        }
         cur.began_ms = None;
         cur.ended_ms = None;
         let kept = self.steps[prev].reached_g;
         let events = self.enter(prev, now);
         if redo {
-            self.steps[prev].reached_g = None;
+            self.clear_result(prev);
+            self.steps[prev].redo = true;
         } else {
             self.steps[prev].reached_g = kept;
             self.target_met = kept.is_some();
@@ -596,6 +932,7 @@ impl RecipeRun {
 
     /// Feed one scale reading.
     pub fn reading(&mut self, r: &RunReading, now: RunNow) -> Vec<RunEvent> {
+        let now = self.local(now);
         match self.weights.iter_mut().find(|(role, _)| *role == r.role) {
             Some(slot) => slot.1 = r.weight_g,
             None => self.weights.push((r.role, r.weight_g)),
@@ -669,15 +1006,27 @@ impl RecipeRun {
     /// The tick, when the core asks for one ([`Self::next_wake_ms`]); safe at
     /// any cadence, since every boundary is computed from timestamps.
     pub fn tick(&mut self, now: RunNow) -> Vec<RunEvent> {
+        let now = self.local(now);
+        self.tick_at(now, end_reason::TIMED_OUT)
+    }
+
+    fn tick_at(&mut self, now: RunNow, timeout: &str) -> Vec<RunEvent> {
         if self.done_fades_mono.is_some_and(|at| now.mono_ms >= at) {
             self.done = None;
             self.done_fades_mono = None;
+        }
+        if self
+            .detach
+            .as_ref()
+            .is_some_and(|d| now.mono_ms >= d.until_mono)
+        {
+            self.detach = None;
         }
         // A timer end that is already due comes first, stamped as progress at
         // the time it ended, so a late tick never turns it into a timeout.
         let mut events = self.timer_tick(now);
         if self.in_progress() && now.mono_ms >= self.progress_mono() + RUN_TIMEOUT_MS {
-            events.extend(self.close(now, RunStatus::Partial, end_reason::TIMED_OUT));
+            events.extend(self.close(now, RunStatus::Partial, timeout));
         }
         events
     }
@@ -732,7 +1081,7 @@ impl RecipeRun {
         if self.samples.len() >= MAX_BREW_SAMPLES {
             return None;
         }
-        let elapsed = self.elapsed_ms(mono_ms);
+        let elapsed = self.elapsed_at(mono_ms);
         if let Some(last) = self.last_sample_at
             && elapsed.saturating_sub(last) < ms_u64(BREW_SAMPLE_MIN_INTERVAL)
         {
@@ -793,15 +1142,366 @@ impl RecipeRun {
         events
     }
 
+    // ── Machine flows (§3.9) ──
+
+    /// The machine flow step `i` ends with.
+    fn flow_kind(&self, i: usize) -> Option<MachineSession> {
+        match self.end_of(i).rule {
+            EndRule::MachineSession { session, .. } => Some(session),
+            _ => None,
+        }
+    }
+
+    /// Where the run is: the current step, or before it starts the first
+    /// step that runs here.
+    fn cursor(&self) -> usize {
+        if self.phase == RunPhase::Armed {
+            self.first_runnable()
+        } else {
+            self.current
+        }
+    }
+
+    /// The step a flow of `kind` counts for (§3.9):
+    /// - a shot: the next Shot step still to do, in order;
+    /// - steam: the first Steam step still to do, even before the shot;
+    /// - water: the current step, or the next machine step after only hand
+    ///   steps, when it is a Water step.
+    fn match_flow(&self, kind: MachineSession) -> Option<usize> {
+        if !matches!(
+            self.phase,
+            RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+        ) {
+            return None;
+        }
+        match kind {
+            MachineSession::Shot | MachineSession::Steam => {
+                (0..self.steps.len()).find(|&i| self.is_open(i) && self.flow_kind(i) == Some(kind))
+            }
+            MachineSession::Water => {
+                for i in self.cursor()..self.steps.len() {
+                    if !self.is_open(i) || self.is_hand(i) {
+                        continue;
+                    }
+                    return (self.flow_kind(i) == Some(MachineSession::Water)).then_some(i);
+                }
+                None
+            }
+        }
+    }
+
+    fn run_ref(&self, i: usize) -> RunRef {
+        RunRef {
+            run_id: self.run_id.clone(),
+            step_id: self.step_id(i),
+            step_no: u32::try_from(i + 1).unwrap_or(u32::MAX),
+            step_count: u32::try_from(self.steps.len()).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// A machine flow started (the core's own start event, whoever pressed):
+    /// it claims the step it counts for and returns the `RunRef` the core
+    /// stamps on its row. A shot or water press moves the run there now,
+    /// starting an armed run and completing the hand steps before it (§2.6);
+    /// steam waits for its end, since a purge under 5 s counts for nothing.
+    /// `None`: it isn't part of this recipe.
+    pub fn flow_started(
+        &mut self,
+        kind: MachineSession,
+        now: RunNow,
+    ) -> (Option<RunRef>, Vec<RunEvent>) {
+        let now = self.local(now);
+        // One still running had its end missed: as if the link was lost.
+        self.lose_flow();
+        let Some(j) = self.match_flow(kind) else {
+            return (None, Vec::new());
+        };
+        let applied = kind != MachineSession::Steam;
+        let events = if applied {
+            self.take_step(j, now)
+        } else {
+            Vec::new()
+        };
+        self.flow = Some(RunningFlow {
+            kind,
+            step: j,
+            applied,
+        });
+        (Some(self.run_ref(j)), events)
+    }
+
+    /// Moves the run to step `j` for its flow: an armed run starts, a paused
+    /// one resumes, and the hand steps from where the run was up to `j` are
+    /// done. A machine step in between stays to do.
+    fn take_step(&mut self, j: usize, now: RunNow) -> Vec<RunEvent> {
+        self.last_progress_mono = now.mono_ms;
+        let mut events = Vec::new();
+        let from = self.cursor();
+        match self.phase {
+            RunPhase::Armed => {
+                self.started = Some(now);
+                self.phase = RunPhase::Running;
+                self.done = None;
+                self.done_fades_mono = None;
+                events.push(RunEvent::Started);
+            }
+            RunPhase::Paused => self.unpause(now.mono_ms),
+            _ => {}
+        }
+        let at = self.elapsed_at(now.mono_ms);
+        for i in from..j {
+            if self.end_of(i).rule == EndRule::Skipped {
+                if self.steps[i].status == StepStatus::Pending {
+                    self.steps[i].status = StepStatus::Skipped;
+                }
+            } else if self.is_hand(i) && self.is_open(i) {
+                let reached = (self.steps[i].status == StepStatus::Current)
+                    .then(|| self.reached(i))
+                    .flatten();
+                let s = &mut self.steps[i];
+                s.status = StepStatus::Done;
+                s.ended_ms = Some(at);
+                s.reached_g = reached.or(s.reached_g);
+            }
+        }
+        if from != j && self.steps[from].status == StepStatus::Current {
+            // A machine step the flow passed over, or a step after it (taken
+            // out of order): to do again.
+            let s = &mut self.steps[from];
+            s.status = StepStatus::Pending;
+            s.began_ms = None;
+        }
+        events.extend(self.enter(j, now));
+        if self.steps[j].status == StepStatus::Unconfirmed {
+            // A new flow on a step the DE1 lost replaces what was lost.
+            self.steps[j].status = StepStatus::Current;
+        }
+        events
+    }
+
+    /// A machine flow ended. It counts for the step its start claimed, or,
+    /// when its start wasn't seen (the last-shot record after a reconnect, a
+    /// group-head shot while Crema was closed), for the step it matches now;
+    /// an Unconfirmed step of its kind comes first. A shot counts when kept,
+    /// steam from 5 s, water always. A discarded shot leaves its step to do.
+    pub fn flow_ended(&mut self, flow: &FlowEnd, now: RunNow) -> Vec<RunEvent> {
+        let now = self.local(now);
+        let claimed = match &self.flow {
+            Some(f) if f.kind == flow.kind => self.flow.take(),
+            _ => None,
+        };
+        let applied = claimed.as_ref().is_some_and(|f| f.applied);
+        let Some(j) = claimed
+            .map(|f| f.step)
+            .or_else(|| self.match_flow(flow.kind))
+        else {
+            return Vec::new();
+        };
+        if !self.is_open(j) {
+            // Skipped while steam ran, before it counted.
+            return Vec::new();
+        }
+        let counts = match flow.kind {
+            MachineSession::Shot => flow.kept,
+            MachineSession::Steam => {
+                let min_s = match self.end_of(j).rule {
+                    EndRule::MachineSession { min_s, .. } => min_s.unwrap_or(0),
+                    _ => 0,
+                };
+                #[allow(clippy::cast_precision_loss)] // seconds
+                let min = min_s as f32;
+                flow.ran_s.is_some_and(|s| s >= min)
+            }
+            MachineSession::Water => true,
+        };
+        if !counts {
+            if flow.kind == MachineSession::Shot {
+                self.discarded.retain(|f| f.id != flow.id);
+                self.discarded.push(flow.clone());
+            }
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        if !applied {
+            events.extend(self.take_step(j, now));
+        }
+        events.extend(self.count_flow(j, flow, now));
+        events
+    }
+
+    /// Records `flow` on step `j` (the current step) and moves on.
+    fn count_flow(&mut self, j: usize, flow: &FlowEnd, now: RunNow) -> Vec<RunEvent> {
+        let at = self.elapsed_at(now.mono_ms);
+        let shot = flow.kind == MachineSession::Shot;
+        let s = &mut self.steps[j];
+        s.redo |= s.flow_id.is_some();
+        s.status = StepStatus::Done;
+        s.began_ms = s.began_ms.or(Some(at));
+        s.ended_ms = Some(at);
+        s.flow_id = Some(flow.id.clone());
+        s.previous_profile = shot && flow.previous_profile;
+        s.ran_s = flow.ran_s;
+        s.weighed_g = flow.weighed_g;
+        self.last_progress_mono = now.mono_ms;
+        self.discarded.retain(|f| f.id != flow.id);
+        if shot && let Some(g) = flow.weighed_g {
+            self.arm.cup.poured.insert(self.step_id(j), g);
+            self.resolve();
+        }
+        self.detach = Some(Detach {
+            offer: DetachOffer {
+                run_id: self.run_id.clone(),
+                step_id: self.step_id(j),
+                until_ms: now.wall_ms + DETACH_WINDOW_MS,
+            },
+            until_mono: now.mono_ms + DETACH_WINDOW_MS,
+            flow_id: Some(flow.id.clone()),
+        });
+        let mut events = vec![RunEvent::FlowCounted {
+            flow_id: flow.id.clone(),
+            run_ref: self.run_ref(j),
+        }];
+        events.extend(self.enter_next(now));
+        events
+    }
+
+    /// A shot discarded behind an Undo was kept after all (the Undo): the
+    /// run matches it again (§3.9), to the next Shot step still to do. Its
+    /// `FlowCounted` carries the `RunRef` its row needs now.
+    pub fn shot_kept(&mut self, shot_id: &str, now: RunNow) -> Vec<RunEvent> {
+        let now = self.local(now);
+        let Some(pos) = self.discarded.iter().position(|f| f.id == shot_id) else {
+            return Vec::new();
+        };
+        if self.flow.is_some() {
+            // Not while another flow is running.
+            return Vec::new();
+        }
+        let Some(j) = self.match_flow(MachineSession::Shot) else {
+            return Vec::new();
+        };
+        let mut flow = self.discarded.remove(pos);
+        flow.kept = true;
+        let mut events = self.take_step(j, now);
+        events.extend(self.count_flow(j, &flow, now));
+        events
+    }
+
+    /// The link to the DE1 was lost (§3.9): the step a running flow was
+    /// for is Unconfirmed, for the person or the flow's record to settle.
+    pub fn link_lost(&mut self) -> Vec<RunEvent> {
+        self.lose_flow();
+        Vec::new()
+    }
+
+    fn lose_flow(&mut self) {
+        let Some(f) = self.flow.take() else {
+            return;
+        };
+        // Steam that never moved the run may have been a purge: on an armed
+        // run it is forgotten.
+        if self.in_progress() && self.is_open(f.step) {
+            self.steps[f.step].status = StepStatus::Unconfirmed;
+        }
+    }
+
+    // ── Parking, snapshot and resume (§3.12, §3.14) ──
+
+    /// The DE1 went to sleep. An armed recipe that needs it parks, so no
+    /// later flow counts for it; nothing else ends (O3).
+    pub fn de1_slept(&mut self) -> Vec<RunEvent> {
+        if self.phase == RunPhase::Armed && self.needs_de1 {
+            self.phase = RunPhase::Parked;
+            self.flow = None;
+            vec![RunEvent::Parked]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The run as JSON for the session blob (§3.14), written on every
+    /// discrete change: no weight series, and its times on its own clock
+    /// with when it was written on both.
+    #[must_use]
+    pub fn snapshot(&self, now: RunNow) -> Value {
+        let local = self.local(now);
+        serde_json::to_value(SnapshotOut {
+            v: SNAPSHOT_V,
+            saved_mono_ms: local.mono_ms,
+            saved_wall_ms: now.wall_ms,
+            run: self,
+        })
+        .unwrap_or(Value::Null)
+    }
+
+    /// The run back from [`Self::snapshot`] after a reload or a restart.
+    ///
+    /// The caller's monotonic clock may have restarted at 0 (web reload,
+    /// Android reboot), so every deadline moves on by the wall-clock gap:
+    /// a running clock counts the gap, a paused one doesn't. Then the stale
+    /// bounds: a flow that was running is Unconfirmed (the link went with
+    /// the process); a step timer that ended in the gap ends now, with no
+    /// cue; 20 minutes with no progress ends the run as Partial, "timed out
+    /// while Crema was closed"; an armed recipe that needs the DE1 parks if
+    /// the DE1 slept. Nothing here starts a run or asks the machine for
+    /// anything.
+    ///
+    /// # Errors
+    /// The snapshot isn't one this build wrote: the caller drops the run.
+    pub fn resume(
+        snapshot: Value,
+        now: RunNow,
+        facts: ResumeFacts,
+    ) -> Result<(Self, Vec<RunEvent>), String> {
+        let snap: Snapshot = serde_json::from_value(snapshot).map_err(|e| e.to_string())?;
+        if snap.v != SNAPSHOT_V {
+            return Err(format!("snapshot v{}", snap.v));
+        }
+        let mut run = snap.run;
+        run.resolve();
+        run.needs_de1 = recipe_needs(&run.doc).contains(&DeviceRole::De1);
+        let n = run.doc.steps.len();
+        let fits = run.steps.len() == n
+            && run.resolved.steps.len() == n
+            && (n == 0 || run.current < n)
+            && run.flow.as_ref().is_none_or(|f| f.step < n);
+        if !fits {
+            return Err("snapshot steps don't fit the recipe".to_owned());
+        }
+        let gap = now.wall_ms.saturating_sub(snap.saved_wall_ms);
+        let local = snap.saved_mono_ms.saturating_add(gap);
+        let shift = i128::from(local) - i128::from(now.mono_ms);
+        run.shift = i64::try_from(shift).map_err(|e| e.to_string())?;
+        let now = run.local(now);
+        run.lose_flow();
+        let mut events: Vec<RunEvent> = run
+            .tick_at(now, end_reason::TIMED_OUT_CLOSED)
+            .into_iter()
+            .filter(|e| !matches!(e, RunEvent::Cue { .. }))
+            .collect();
+        if facts.de1_slept {
+            events.extend(run.de1_slept());
+        }
+        Ok((run, events))
+    }
+
     // ── Closing ──
 
     fn close(&mut self, now: RunNow, status: RunStatus, reason: &str) -> Vec<RunEvent> {
-        let at = self.elapsed_ms(now.mono_ms);
+        let at = self.elapsed_at(now.mono_ms);
         if status == RunStatus::Partial && self.in_progress() {
             let reached = self.reached(self.current);
             let s = &mut self.steps[self.current];
             s.reached_g = reached.or(s.reached_g);
             s.ended_ms = Some(at);
+        }
+        // A flow still running: its row is linked to its step, which can't
+        // be confirmed now.
+        if let Some(f) = self.flow.take()
+            && f.applied
+            && self.is_open(f.step)
+        {
+            self.steps[f.step].status = StepStatus::Unconfirmed;
         }
         for s in &mut self.steps {
             if matches!(s.status, StepStatus::Pending | StepStatus::Current) {
@@ -851,10 +1551,16 @@ impl RecipeRun {
             ..self.arm.clone()
         };
         let weights = std::mem::take(&mut self.weights);
+        let detach = self.detach.take();
+        let shift = self.shift;
         *self = Self::arm(self.doc.clone(), arm, new_run_id(), now);
+        self.shift = shift;
         self.carry_weights(weights);
         self.done = Some(card);
         self.done_fades_mono = Some(now.mono_ms + DONE_FADE_MS);
+        // The Done card keeps the last machine step's "Not part of this
+        // recipe" for the rest of its minute.
+        self.detach = detach;
     }
 
     /// The step before `i` that runs here, past any the run skipped by itself
@@ -875,9 +1581,13 @@ impl RecipeRun {
             .is_some_and(|w| w >= START_ON_POUR_THRESHOLD_G);
     }
 
-    /// Arm the same recipe again with a new run id (a tap on an ended run).
-    pub fn rearm_after_end(&mut self, now: RunNow) {
-        if self.phase == RunPhase::Ended {
+    /// Arm the same recipe again with a new run id: a tap on an ended run,
+    /// or on a parked one, whose cup (its one-offs and readings) stays
+    /// (§3.12, O3).
+    pub fn arm_again(&mut self, now: RunNow) {
+        if matches!(self.phase, RunPhase::Ended | RunPhase::Parked) {
+            // A fresh arm keeps no time from before, so it starts on the
+            // caller's clock (no shift).
             let weights = std::mem::take(&mut self.weights);
             *self = Self::arm(self.doc.clone(), self.arm.clone(), new_run_id(), now);
             self.carry_weights(weights);
@@ -898,7 +1608,7 @@ impl RecipeRun {
                     StepStatus::Skipped => Some(format!("{label} skipped")),
                     StepStatus::Done => {
                         let mut parts = vec![label];
-                        if let Some(g) = s.reached_g {
+                        if let Some(g) = s.reached_g.or(s.weighed_g) {
                             parts.push(weight(g, unit));
                         }
                         if let (Some(a), Some(b)) = (s.began_ms, s.ended_ms) {
@@ -922,17 +1632,22 @@ impl RecipeRun {
             .enumerate()
             .map(|(i, ((step, run), resolved))| {
                 let status = match run.status {
-                    StepStatus::Done => PartStatus::Done,
+                    StepStatus::Done | StepStatus::Redone if run.redo => PartStatus::Redone,
+                    StepStatus::Done | StepStatus::Redone => PartStatus::Done,
                     StepStatus::Skipped => PartStatus::Skipped,
+                    StepStatus::Unconfirmed => PartStatus::Unconfirmed,
                     _ => PartStatus::NotRun,
                 };
                 let detail = match &step.kind {
-                    StepKind::Shot(_) => PartDetail::Shot { shot_id: None },
+                    StepKind::Shot(_) => PartDetail::Shot {
+                        shot_id: run.flow_id.clone(),
+                        previous_profile: run.previous_profile,
+                    },
                     StepKind::Steam(_) => PartDetail::Steam {
                         target_g: None,
                         weighed_g: None,
                         set_s: None,
-                        ran_s: None,
+                        ran_s: run.ran_s,
                         time_source: None,
                         milk: None,
                         finish_c: None,
@@ -942,8 +1657,8 @@ impl RecipeRun {
                     StepKind::Water(_) => PartDetail::Water {
                         asked_g: resolved.water_g,
                         basis: None,
-                        measured_g: None,
-                        source: None,
+                        measured_g: run.weighed_g,
+                        source: run.weighed_g.map(|_| WaterSource::Scale),
                         temp_c: None,
                     },
                     StepKind::Manual(m) => PartDetail::Manual {
@@ -993,9 +1708,16 @@ impl RecipeRun {
     /// timer's approach or end, the timeout, or the Done card's fade.
     #[must_use]
     pub fn next_wake_ms(&self) -> Option<u64> {
+        self.wake().map(|at| self.external(at))
+    }
+
+    fn wake(&self) -> Option<u64> {
         let mut wake: Vec<u64> = Vec::new();
         if let Some(at) = self.done_fades_mono {
             wake.push(at);
+        }
+        if let Some(d) = &self.detach {
+            wake.push(d.until_mono);
         }
         if self.in_progress()
             && let Some(len) = self.countdown_ms(self.current)
@@ -1040,6 +1762,7 @@ impl RecipeRun {
     /// The whole view (§3.2), anchored at `now`.
     #[must_use]
     pub fn view(&self, now: RunNow) -> RecipeRunView {
+        let now = self.local(now);
         let live = self.in_progress();
         let mut steps = step_views(&self.doc, &self.resolved, &[], &self.arm.units);
         for (i, v) in steps.iter_mut().enumerate() {
@@ -1050,21 +1773,37 @@ impl RecipeRun {
                 } else {
                     StepStatus::Pending
                 }
+            } else if run.status == StepStatus::Done && run.redo {
+                StepStatus::Redone
             } else {
                 run.status
             };
+            let running = self.phase == RunPhase::Running;
             let current = live && i == self.current;
-            v.actions.next = current && self.phase == RunPhase::Running && self.is_hand(i);
-            v.actions.skip = current && self.phase == RunPhase::Running;
-            v.actions.back =
-                current && self.phase == RunPhase::Running && self.prev_runnable(i).is_some();
-            v.actions.redo = live
-                && self.phase == RunPhase::Running
-                && self.prev_runnable(self.current) == Some(i)
-                && run.status == StepStatus::Done;
+            let free = running && !self.flowing_on(self.current);
+            let lost = current && run.status == StepStatus::Unconfirmed;
+            v.actions.next = current && free && self.is_hand(i) && !lost;
+            v.actions.skip = current && free;
+            v.actions.back = current && free && self.prev_runnable(i).is_some();
+            v.actions.redo = free
+                && ((self.prev_runnable(self.current) == Some(i)
+                    && run.status == StepStatus::Done
+                    && !self.unconfirmed(self.current))
+                    || lost);
+            v.actions.mark_done = lost && free;
             v.progress = current.then(|| self.progress(now.mono_ms)).flatten();
+            v.note = if run.status == StepStatus::Unconfirmed {
+                Some(format!(
+                    "Lost the DE1 during the {}",
+                    flow_word(&self.end_of(i).rule)
+                ))
+            } else if run.previous_profile {
+                Some("Ran on the previous profile".to_owned())
+            } else {
+                None
+            };
         }
-        let elapsed = self.elapsed_ms(now.mono_ms);
+        let elapsed = self.elapsed_at(now.mono_ms);
         let running = self.phase == RunPhase::Running;
         RecipeRunView {
             run_id: Some(self.run_id.clone()),
@@ -1075,7 +1814,7 @@ impl RecipeRun {
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),
-                RunPhase::Done | RunPhase::Ended => None,
+                RunPhase::Done | RunPhase::Ended | RunPhase::Parked => None,
             },
             steps,
             clock: RunClock {
@@ -1087,6 +1826,7 @@ impl RecipeRun {
             holds: self.holds(),
             next_wake_ms: self.next_wake_ms(),
             done: self.done.clone(),
+            detach_offer: self.detach.as_ref().map(|d| d.offer.clone()),
         }
     }
 
@@ -1127,6 +1867,21 @@ impl RecipeRun {
         let len = self.countdown_ms(i)?;
         #[allow(clippy::cast_precision_loss)] // ms within a step
         Some((self.step_elapsed_ms(mono_ms) as f32 / len as f32).clamp(0.0, 1.0))
+    }
+}
+
+/// What a machine step's flow is called: "the shot".
+fn flow_word(rule: &EndRule) -> &'static str {
+    match rule {
+        EndRule::MachineSession {
+            session: MachineSession::Steam,
+            ..
+        } => "steam",
+        EndRule::MachineSession {
+            session: MachineSession::Water,
+            ..
+        } => "water",
+        _ => "shot",
     }
 }
 

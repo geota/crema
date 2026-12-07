@@ -4858,6 +4858,17 @@ data class DeletingShot (
 	val beanName: String? = null
 )
 
+/// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
+/// done, its flow can be taken out of the run, this one or (on the Done
+/// card) the run that just closed.
+@Serializable
+data class DetachOffer (
+	val runId: String,
+	val stepId: String,
+	/// Wall-clock ms the offer ends at.
+	val untilMs: Long
+)
+
 /// The Details group.
 @Serializable
 data class DetailsView (
@@ -8312,6 +8323,13 @@ enum class StepStatus(val string: String) {
 	Done("done"),
 	@SerialName("skipped")
 	Skipped("skipped"),
+	/// Done again after a Redo: its new result replaced the old one.
+	@SerialName("redone")
+	Redone("redone"),
+	/// Its machine flow was running when the link to the DE1 was lost
+	/// (§3.9): Mark done, Redo or Skip settles it, or the flow's record does.
+	@SerialName("unconfirmed")
+	Unconfirmed("unconfirmed"),
 	/// The run ended before the step ran.
 	@SerialName("notRun")
 	NotRun("notRun"),
@@ -8323,7 +8341,9 @@ data class StepActions (
 	val next: Boolean,
 	val skip: Boolean,
 	val back: Boolean,
-	val redo: Boolean
+	val redo: Boolean,
+	/// An Unconfirmed step: settle it as done with what was recorded.
+	val markDone: Boolean
 )
 
 /// How much an issue stops.
@@ -8486,6 +8506,9 @@ data class StepView (
 	val actions: StepActions,
 	/// Why the last action on it was refused.
 	val refusalNote: String? = null,
+	/// A line about how it ran: "Lost the DE1 during the shot", "Ran on the
+	/// previous profile".
+	val note: String? = null,
 	/// Its issues, in tier order (the editor's row).
 	val issues: List<RecipeIssue>,
 	val detail: StepDetail? = null
@@ -8597,6 +8620,10 @@ enum class RunPhase(val string: String) {
 	/// Ended early (End, a pick, the timeout).
 	@SerialName("ended")
 	Ended("ended"),
+	/// Still selected but not armed: the DE1 slept while it was armed
+	/// (§3.12), so no flow counts for it until it is armed again.
+	@SerialName("parked")
+	Parked("parked"),
 }
 
 /// A clock as an anchor (§3.2): the shell's only arithmetic is
@@ -8667,7 +8694,9 @@ data class RecipeRunView (
 	/// When the core wants its next tick, on its monotonic clock.
 	val nextWakeMs: Long? = null,
 	/// The last cup's card, on the next cup's armed view.
-	val done: DoneCard? = null
+	val done: DoneCard? = null,
+	/// "↺ Not part of this recipe" on the machine step just done (§3.9).
+	val detachOffer: DetachOffer? = null
 )
 
 /// A recipe's estimated run time ([`BrewRecipe::estimated_duration`]).
@@ -9223,6 +9252,14 @@ enum class RunActionKind(val string: String) {
 	/// End the run as Partial.
 	@SerialName("end")
 	End("end"),
+	/// Settle an Unconfirmed step as done with what was recorded.
+	@SerialName("markDone")
+	MarkDone("markDone"),
+	/// "↺ Not part of this recipe": take the flow of the machine step just
+	/// done out of the run, within [`DETACH_WINDOW_MS`]. Names the offer's
+	/// run, which may be the one that just closed.
+	@SerialName("detach")
+	Detach("detach"),
 }
 
 /// A run action (§3.10): a compare-and-set on the run and, for a step
@@ -9230,9 +9267,9 @@ enum class RunActionKind(val string: String) {
 @Serializable
 data class RunAction (
 	val runId: String,
-	/// The step the action means: the current one for Next, Skip and Back,
-	/// the done step for Redo. Run actions (Start, Pause, Resume, End) don't
-	/// need one.
+	/// The step the action means: the current one for Next, Skip, Back and
+	/// Mark done, the done (or Unconfirmed) step for Redo, the offer's step
+	/// for Detach. Run actions (Start, Pause, Resume, End) don't need one.
 	val stepId: String? = null,
 	val action: RunActionKind
 )
