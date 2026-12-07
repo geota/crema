@@ -8920,8 +8920,9 @@ data class ResolvedStep (
 	/// A Water step's grams: as stored, or × the shot as poured (else its
 	/// target), rounded to the gram; `None` when × the shot has no shot.
 	val waterG: Float? = null,
-	/// A Shot step's grams out: as poured, else its grams target, else its
-	/// ratio × its dose (or this cup's); `None` = the profile's.
+	/// A Shot step's target grams out: its grams target, else its ratio ×
+	/// its dose (or this cup's); `None` = the profile's. Its measured yield
+	/// instead feeds subsequent × shot Water steps.
 	val shotOutG: Float? = null,
 	val durationS: UInt? = null,
 	/// How it ends, with this cup's target.

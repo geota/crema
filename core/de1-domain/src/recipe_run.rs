@@ -204,7 +204,9 @@ pub struct FlowEnd {
     /// Wall-clock ms the flow started. A flow whose start this run didn't
     /// claim counts only if it started after the run was armed, so a flow
     /// from before (a shot pulled while parked, steam from the cup that just
-    /// closed, an old record) is never matched into it.
+    /// closed, an old record) is never matched into it. Use the same wall
+    /// clock as `RunNow.wall_ms`. An unknown start is 0 (refused for an
+    /// unclaimed flow); never substitute the end time.
     pub started_ms: u64,
 }
 
@@ -702,6 +704,7 @@ impl RecipeRun {
             self.clear_result(j);
             let s = &mut self.steps[j];
             s.redo = false;
+            s.held = None;
             if s.status == StepStatus::Done {
                 s.status = StepStatus::Pending;
                 s.began_ms = None;
@@ -904,10 +907,15 @@ impl RecipeRun {
         let s = &mut self.steps[self.current];
         s.status = status;
         s.ended_ms = Some(at);
-        if let Some(h) = s.held.take()
-            && status == StepStatus::Done
-        {
-            s.redo |= h.redo;
+        if let Some(h) = s.held.take() {
+            if status == StepStatus::Skipped {
+                // Skip the repeat, not the result of the earlier flow or step.
+                s.status = StepStatus::Done;
+                s.began_ms = h.began_ms;
+                s.ended_ms = h.ended_ms;
+            } else if status == StepStatus::Done {
+                s.redo |= h.redo;
+            }
         }
         if status == StepStatus::Done {
             s.reached_g = reached.or(s.reached_g);
@@ -931,9 +939,8 @@ impl RecipeRun {
     /// result replaces it (a run closed first records it done). A Back
     /// doesn't end it again on a weight it already reached; after a Redo the
     /// next weight over the target does, and the next result marks it
-    /// Redone. A Shot step's own poured yield is never its target for the
-    /// pull again: its × shot targets fall back to the step's target until
-    /// a new shot.
+    /// Redone. The previous shot's measured yield still feeds × shot Water
+    /// steps until a new result replaces it.
     fn back(&mut self, now: RunNow, redo: bool) -> Vec<RunEvent> {
         let Some(prev) = self.prev_runnable(self.current) else {
             return Vec::new();
@@ -953,10 +960,6 @@ impl RecipeRun {
             });
         }
         let kept = p.reached_g;
-        let id = self.step_id(prev);
-        if self.arm.cup.poured.remove(&id).is_some() {
-            self.resolve();
-        }
         let events = self.enter(prev, now);
         if !redo {
             self.target_met = kept.is_some();
@@ -1349,7 +1352,9 @@ impl RecipeRun {
         let applied = claimed.as_ref().is_some_and(|f| f.applied);
         let j = match claimed {
             Some(f) => f.step,
-            None if flow.started_ms < self.armed_at.wall_ms => return Vec::new(),
+            None if flow.started_ms == 0 || flow.started_ms < self.armed_at.wall_ms => {
+                return Vec::new();
+            }
             None => match self
                 .unconfirmed_of(flow.kind)
                 .or_else(|| self.match_flow(flow.kind))
@@ -1406,8 +1411,14 @@ impl RecipeRun {
         s.weighed_g = flow.weighed_g;
         s.held = None;
         self.last_progress_mono = now.mono_ms;
-        if shot && let Some(g) = flow.weighed_g {
-            self.arm.cup.poured.insert(self.step_id(j), g);
+        if shot {
+            let id = self.step_id(j);
+            if let Some(g) = flow.weighed_g {
+                self.arm.cup.poured.insert(id, g);
+            } else {
+                // A replacement without a measurement falls back to its target.
+                self.arm.cup.poured.remove(&id);
+            }
             self.resolve();
         }
         self.detach = Some(Detach {

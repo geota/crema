@@ -286,8 +286,9 @@ pub struct ResolvedStep {
     /// A Water step's grams: as stored, or × the shot as poured (else its
     /// target), rounded to the gram; `None` when × the shot has no shot.
     pub water_g: Option<f32>,
-    /// A Shot step's grams out: as poured, else its grams target, else its
-    /// ratio × its dose (or this cup's); `None` = the profile's.
+    /// A Shot step's target grams out: its grams target, else its ratio ×
+    /// its dose (or this cup's); `None` = the profile's. Its measured yield
+    /// instead feeds subsequent × shot Water steps.
     pub shot_out_g: Option<f32>,
     pub duration_s: Option<u32>,
     /// How it ends, with this cup's target.
@@ -362,16 +363,12 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
         match &step.kind {
             StepKind::Shot(s) => {
                 let dose = finite_pos(s.dose_g).or_else(|| finite_pos(cup.dose_g));
-                shot_out_g = finite_pos(cup.poured.get(&step.id).copied()).or_else(|| {
-                    match s.yield_target.as_ref().map(|y| y.target) {
-                        Some(YieldTarget::Grams(g)) => finite_pos(Some(g)),
-                        Some(YieldTarget::Ratio(r)) => {
-                            dose.map(|d| d * r).filter(|g| g.is_finite())
-                        }
-                        None => None,
-                    }
-                });
-                last_shot_out = Some(shot_out_g);
+                shot_out_g = match s.yield_target.as_ref().map(|y| y.target) {
+                    Some(YieldTarget::Grams(g)) => finite_pos(Some(g)),
+                    Some(YieldTarget::Ratio(r)) => dose.map(|d| d * r).filter(|g| g.is_finite()),
+                    None => None,
+                };
+                last_shot_out = Some(finite_pos(cup.poured.get(&step.id).copied()).or(shot_out_g));
             }
             StepKind::Water(w) => {
                 water_g = match w.amount.amount {

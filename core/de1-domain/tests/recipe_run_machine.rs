@@ -1037,6 +1037,7 @@ enum Op {
     Started(MachineSession, Option<RunRef>),
     Ended(FlowEnd),
     Lost,
+    Action(RunActionKind),
     Other,
 }
 
@@ -1118,7 +1119,7 @@ fn step_op(
                 step_id: id,
                 action: kind,
             };
-            other(run.action(&a, t))
+            (run.action(&a, t), Op::Action(kind))
         }
         9 => other(match run.view(t).detach_offer {
             Some(o) => run.action(
@@ -1229,9 +1230,12 @@ fn every_flow_is_held_by_at_most_one_step_its_run_ref_names() {
             if same_run {
                 for (j, (b, s)) in before.steps.iter().zip(&after).enumerate() {
                     let machine = flow_kind(&b.ends.rule).is_some();
-                    // A run that closes records a step done again after a
-                    // Back or Redo, with the result it held (§3.10).
-                    let held = closed(&evs).is_some() && ever_done.contains(&j);
+                    // Closing, or skipping a repeat of the current step,
+                    // restores its held result (§3.10).
+                    let held = ever_done.contains(&j)
+                        && (closed(&evs).is_some()
+                            || (matches!(op, Op::Action(RunActionKind::Skip))
+                                && before.current.as_deref() == Some(b.id.as_str())));
                     if machine && !done(b.status) && done(*s) && Some(j) != held_by && !held {
                         assert_eq!(
                             b.status,
@@ -1255,6 +1259,10 @@ fn every_flow_is_held_by_at_most_one_step_its_run_ref_names() {
                         shot_id: Some(id), ..
                     } = &k.detail
                     {
+                        assert!(
+                            matches!(k.status, PartStatus::Done | PartStatus::Redone),
+                            "seed {seed}: {id} linked to an unfinished step"
+                        );
                         assert!(held.insert(id.clone()), "seed {seed}: {id} held twice");
                         let rr = refs.get(id).expect("counted before it is held");
                         assert_eq!(
@@ -1596,6 +1604,90 @@ fn back_to_a_done_shot_pulls_to_the_recipes_target() {
         assert_eq!(v.current.as_deref(), Some("s_shot0001"));
         assert_eq!(v.steps[0].primary, before, "{kind:?}");
     }
+}
+
+fn amer_tap() -> RecipeDoc {
+    doc(
+        json!([
+            shot("s_shot0001"),
+            water("s_water001", json!({"mode": "timesShot", "value": 3})),
+            tap("s_tap00001")
+        ]),
+        Value::Null,
+    )
+}
+
+#[test]
+fn back_then_skip_keeps_the_shots_yield() {
+    let mut run = armed(amer_tap());
+    flow(&mut run, &weighed("shot:a", 40.0), 0, 30_000);
+    let before = run.view(now(31_000)).steps[1].primary.clone();
+    assert_eq!(before.as_deref(), Some("× 3 the shot · 120 g"));
+    act(&mut run, RunActionKind::Back, 32_000);
+    assert_eq!(run.view(now(32_000)).steps[1].primary, before);
+    act_on(&mut run, RunActionKind::Skip, Some("s_shot0001"), 34_000);
+    assert_eq!(run.view(now(34_000)).steps[1].primary, before);
+    let evs = act(&mut run, RunActionKind::End, 35_000);
+    let record = &closed(&evs).unwrap().record;
+    assert_eq!(part(record, "s_shot0001").status, PartStatus::Done);
+    assert_eq!(shot_id(record, "s_shot0001").as_deref(), Some("shot:a"));
+}
+
+#[test]
+fn back_to_the_shot_then_end_keeps_the_water_record() {
+    let mut run = armed(amer_tap());
+    flow(&mut run, &weighed("shot:a", 40.0), 0, 30_000);
+    flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:a"),
+        31_000,
+        10_000,
+    );
+    let before = act(&mut run.clone(), RunActionKind::End, 42_000);
+    let before = part(&closed(&before).unwrap().record, "s_water001");
+    assert!(matches!(
+        before.detail,
+        PartDetail::Water {
+            asked_g: Some(120.0),
+            ..
+        }
+    ));
+    act(&mut run, RunActionKind::Back, 43_000);
+    act(&mut run, RunActionKind::Back, 44_000);
+    let evs = act(&mut run, RunActionKind::End, 45_000);
+    let record = &closed(&evs).unwrap().record;
+    assert_eq!(part(record, "s_water001"), before);
+    assert_eq!(part(record, "s_shot0001").status, PartStatus::Done);
+}
+
+#[test]
+fn a_new_unweighed_shot_replaces_the_old_measured_yield() {
+    let mut run = armed(amer_tap());
+    let before = run.view(now(0)).steps[1].primary.clone();
+    flow(&mut run, &weighed("shot:a", 40.0), 0, 30_000);
+    act(&mut run, RunActionKind::Back, 32_000);
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:b"),
+        34_000,
+        30_000,
+    );
+    assert_eq!(run.view(now(64_000)).steps[1].primary, before);
+}
+
+#[test]
+fn detaching_a_held_shot_then_ending_does_not_restore_it() {
+    let mut run = armed(amer_tap());
+    let before = run.view(now(0)).steps[1].primary.clone();
+    flow(&mut run, &weighed("shot:a", 40.0), 0, 30_000);
+    act(&mut run, RunActionKind::Back, 32_000);
+    let evs = act_on(&mut run, RunActionKind::Detach, Some("s_shot0001"), 34_000);
+    assert!(matches!(evs[0], RunEvent::Detached { closed: false, .. }));
+    assert_eq!(run.view(now(34_000)).steps[1].primary, before);
+    let evs = act(&mut run, RunActionKind::End, 35_000);
+    let record = &closed(&evs).unwrap().record;
+    assert_eq!(part(record, "s_shot0001").status, PartStatus::NotRun);
+    assert_eq!(shot_id(record, "s_shot0001"), None);
 }
 
 /// Choice 5, §3.10: a Back or Redo keeps the step's result until the next
