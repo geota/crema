@@ -202,11 +202,20 @@ mod tests {
             restored: vec![entry(2_000, 9_999), entry(3_000, 70)],
         });
         assert_eq!(
-            l.iter().map(|e| (e.completed_at, e.deleted_at)).collect::<Vec<_>>(),
+            l.iter()
+                .map(|e| (e.completed_at, e.deleted_at))
+                .collect::<Vec<_>>(),
             vec![(2_000, 100), (3_000, 70), (1_000, 50)]
         );
         // The next delete here isn't pinned to the file's future time.
-        let next = record(l, vec![DeletingShot { completed_at: 4_000, bean_name: None }], 110);
+        let next = record(
+            l,
+            vec![DeletingShot {
+                completed_at: 4_000,
+                bean_name: None,
+            }],
+            110,
+        );
         assert_eq!(next[0].deleted_at, 110);
     }
 
