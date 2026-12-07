@@ -106,6 +106,7 @@ private val PHONE_SECTIONS = listOf(
         Triple("water", "drop", "Water & maintenance"),
     ),
     "App" to listOf(
+        Triple("notifications", "bell", "Notifications"),
         Triple("display", "monitor", "Display & units"),
         Triple("sharing", "share-network", "Sharing"),
     ),
@@ -140,7 +141,7 @@ fun PhoneSettingsScreen(
     var tdsPpm by rememberSaveable { mutableStateOf(110) }
 
     val sectionTitle = mapOf(
-        "machine" to "Machine", "peripherals" to "Peripherals", "brew" to "Brew defaults",
+        "machine" to "Machine", "peripherals" to "Peripherals", "notifications" to "Notifications", "brew" to "Brew defaults",
         "water" to "Water & maintenance", "display" to "Display & units", "sharing" to "Sharing",
         "calibration" to "Calibration", "advanced" to "Advanced", "about" to "About",
     )
@@ -169,6 +170,9 @@ fun PhoneSettingsScreen(
                     when (current) {
                         "machine" -> MachineSection(vm, ui.let { it }, connected, onConnect)
                         "peripherals" -> PeripheralsSection(vm, scaleConnected, ui.scaleName, ui.activeGrinder()?.name, onConnect, onOpenScale = { onNav("scale") }, scaleReconnecting = ui.scaleReconnecting, ui = ui)
+                        "notifications" -> coffee.crema.ui.components.NotificationSettingsRows(vm, ui.notifications) { title, content ->
+                            coffee.crema.ui.phone.components.SettingsGroup(title) { content() }
+                        }
                         "brew" -> BrewDefaultsSection(vm, ui.let { it })
                         "water" -> WaterSection(
                             vm, ui.let { it }, connected,
@@ -275,6 +279,7 @@ fun PhoneSettingsScreen(
                     val sub = when (id) {
                         "machine" -> if (connected) listOfNotNull("DE1", "connected", firmwareLabel(ui.de1MachineInfo, ui.de1Firmware).takeIf { it != "—" }?.let { "FW $it" }).joinToString(" · ") else "Not connected"
                         "peripherals" -> if (scaleConnected) (ui.scaleName ?: "Scale connected") else "Scale, grinder"
+                        "notifications" -> if (ui.notifications.allowed && ui.notifications.master) "Background wake updates" else "Off"
                         "brew" -> "Targets, shot behaviour"
                         "water" -> "Tank, cycles, reminders"
                         "display" -> "Theme, density, units"

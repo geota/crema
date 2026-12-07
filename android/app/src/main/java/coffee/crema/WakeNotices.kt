@@ -1,6 +1,5 @@
 package coffee.crema
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -16,7 +15,7 @@ import coffee.crema.ui.ReadyNotifier
  * newest notice replaces the last.
  */
 object WakeNotices {
-    internal const val CHANNEL_ID = "crema_machine_wake"
+    internal const val CHANNEL_ID = NotificationSwitches.BACKGROUND_WAKE_CHANNEL
     internal const val COULD_NOT_WAKE_ID = 0x3A4E
 
     /** A headless start was held back by the safe-mode gate. */
@@ -39,9 +38,7 @@ object WakeNotices {
     private fun post(context: Context, title: String, text: String) {
         if (!ReadyNotifier.granted(context) || !NotificationSwitches.backgroundWakeNotices(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Waking your DE1", NotificationManager.IMPORTANCE_DEFAULT),
-        )
+        NotificationSwitches.ensureChannels(context)
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             ?.let { PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE) }

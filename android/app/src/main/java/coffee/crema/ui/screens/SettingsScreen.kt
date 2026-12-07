@@ -142,6 +142,7 @@ import coffee.crema.ui.components.decentAccountSummary
 
 private val SETTINGS_SECTIONS = listOf(
     Triple("machine", "sliders-horizontal", "Machine"),
+    Triple("notifications", "bell", "Notifications"),
     Triple("brew", "coffee", "Brew defaults"),
     Triple("water", "drop", "Water & maintenance"),
     Triple("display", "monitor", "Display & units"),
@@ -741,6 +742,10 @@ fun SettingsScreen(
                                 CremaStepper(value = tdsPpm.toDouble(), unit = "ppm", step = 1.0, min = 0.0, max = 1000.0, fmt = { fmt("%.0f", it) }, style = CremaStepperStyle.Bare, onChange = { tdsPpm = it.toInt() })
                             }
                         }
+                    }
+                    "notifications" -> {
+                        SetHead("Alerts", "Notifications", "What Crema tells you when it isn't on screen.")
+                        coffee.crema.ui.components.NotificationSettingsRows(vm, ui.notifications) { title, content -> SetGroup(title) { content() } }
                     }
                     "display" -> {
                         SetHead("Appearance", "Display & units", "How Crema looks and the units it shows across every readout.")

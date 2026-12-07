@@ -521,7 +521,7 @@ class HeadlessWindow(private val port: WindowPort) {
 
     private fun refusal(outcome: HeadlessOutcome): String = when (outcome) {
         HeadlessOutcome.FIRMWARE_UPDATE -> "A firmware update holds the DE1."
-        HeadlessOutcome.READ_ONLY -> "This device mirrors another Crema."
+        HeadlessOutcome.READ_ONLY -> "This device is a remote: its hub drives the DE1."
         HeadlessOutcome.BUSY -> "The DE1 is busy."
         else -> "The DE1 refused ($outcome)."
     }

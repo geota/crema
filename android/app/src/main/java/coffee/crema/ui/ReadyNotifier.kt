@@ -27,9 +27,10 @@ object ReadyNotifier {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
 
-    /** Post "Ready to brew"; a no-op without the permission. */
+    /** Post "Ready to brew"; a no-op without the permission or with
+     *  Settings › Notifications off (X37). */
     fun post(context: Context) {
-        if (!granted(context)) return
+        if (!granted(context) || !coffee.crema.NotificationSwitches.master(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Machine ready", NotificationManager.IMPORTANCE_DEFAULT),

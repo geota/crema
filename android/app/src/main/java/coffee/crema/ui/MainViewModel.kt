@@ -3894,6 +3894,23 @@ class MainViewModel @JvmOverloads constructor(
     /** Keep the screen awake while a shot pulls (Settings → Display). Persisted. */
     fun setKeepScreenOnBrew(enabled: Boolean) = settings.setKeepScreenOnBrew(enabled)
 
+    /** Settings › Notifications (X37): re-read the switches and Android's
+     *  side (the permission, a blocked channel). Settings calls it on resume. */
+    fun refreshNotifications() {
+        val state = coffee.crema.NotificationSwitches.state(getApplication())
+        _ui.update { it.copy(notifications = state) }
+    }
+
+    fun setNotificationsOn(on: Boolean) {
+        coffee.crema.NotificationSwitches.setMaster(getApplication(), on)
+        refreshNotifications()
+    }
+
+    fun setBackgroundWakeUpdates(on: Boolean) {
+        coffee.crema.NotificationSwitches.setBackgroundWake(getApplication(), on)
+        refreshNotifications()
+    }
+
     /** Guided-brew cue sound (Settings → Display, the Brew setup bell). Persisted as an explicit choice. */
     fun setBrewCueSound(enabled: Boolean) = settings.setBrewCueSound(enabled)
 
@@ -4224,7 +4241,7 @@ class MainViewModel @JvmOverloads constructor(
         if (adapter?.isEnabled != true) return coffee.crema.headless.Preflight.Fail("Bluetooth is off.")
         if (!devicesHydrated) return coffee.crema.headless.Preflight.Wait
         if (_ui.value.proxyRole == "secondary") {
-            return coffee.crema.headless.Preflight.Fail("This device mirrors another Crema.")
+            return coffee.crema.headless.Preflight.Fail("This device is a remote: its hub drives the DE1.")
         }
         if (connection.state.value.rememberedDe1Address == null) {
             return coffee.crema.headless.Preflight.Fail("No DE1 is paired with Crema.")
