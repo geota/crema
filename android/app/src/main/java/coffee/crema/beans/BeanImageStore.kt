@@ -1,6 +1,7 @@
 package coffee.crema.beans
 
 import android.content.Context
+import coffee.crema.core.Bean
 import coffee.crema.persist.SafeFile
 import java.io.File
 
@@ -117,6 +118,42 @@ object BeanImageStore {
         while (target.exists()) target = File(doneDir.parentFile, "${doneDir.name}-${n++}")
         // A rename that fails leaves the old folder: the next launch tries again.
         if (!legacyDir.renameTo(target)) log("Bag photos: couldn't set the old photo folder aside; the next launch tries again")
+    }
+
+    /**
+     * The bags whose old-named photo the migration moves: only those whose
+     * record says it has a photo (#730). A bag whose photo was removed while
+     * the migration waited has no ref; its old file stays set aside rather
+     * than coming back to disk, and into backups, under the new name. Those
+     * with a photo keep their order, so a shared old file goes to the first.
+     */
+    fun photoClaimants(beans: List<Bean>): List<String> = beans.filter { it.imageRef != null }.map { it.id }
+
+    /**
+     * Bring back photos a migration set aside (#730): a bag whose record says
+     * it has a photo, with no file under the new name, takes its old-named
+     * file from `bean-images-old/` (or `-2`, …) when one is there. That
+     * happens when the library loaded from an older copy at the migration (a
+     * bag added in the last save was missing, so nothing claimed its photo),
+     * or when a single file's move failed. Cheap when nothing is missing.
+     */
+    fun recoverSetAside(context: Context, beans: List<Bean>, log: (String) -> Unit = {}) {
+        val keptAside = context.filesDir.listFiles { f -> f.isDirectory && (f.name == MIGRATED_DIR || f.name.startsWith("$MIGRATED_DIR-")) }
+            ?.sortedBy { it.name }.orEmpty()
+        recoverSetAsideIn(File(context.filesDir, DIR), keptAside, photoClaimants(beans), log)
+    }
+
+    /** [recoverSetAside] over [keptAside] into [dir] (pure file I/O, unit-tested). */
+    internal fun recoverSetAsideIn(dir: File, keptAside: List<File>, beanIds: List<String>, log: (String) -> Unit = {}) {
+        if (keptAside.isEmpty()) return
+        for (id in beanIds) {
+            val to = File(dir, sanitize(id))
+            if (to.exists()) continue
+            val from = keptAside.map { File(it, legacyName(id)) }.firstOrNull { it.isFile } ?: continue
+            dir.mkdirs()
+            if (from.renameTo(to)) log("Bag photos: brought $id's photo back from ${from.parentFile?.name}")
+            else log("Bag photos: couldn't bring $id's photo back from ${from.parentFile?.name}; the next launch tries again")
+        }
     }
 
     /** The on-disk photo file for a bean (pure path — may not exist; does no I/O). */

@@ -563,10 +563,13 @@ class LibraryController(
     suspend fun loadLibrary() {
         val lib = library.load()
         // Photos stored under the old, colliding file names move to the new
-        // ones before anything reads them (#722 review); those with a photo first.
+        // ones before anything reads them (#722 review), only for bags that
+        // still have a photo (#730); then any a migration set aside that a
+        // bag still names comes back.
         withContext(Dispatchers.IO) {
             runCatching {
-                BeanImageStore.migrateLegacyNames(app, lib.beans.sortedByDescending { it.imageRef != null }.map { it.id }) { appendLog(it) }
+                BeanImageStore.migrateLegacyNames(app, BeanImageStore.photoClaimants(lib.beans)) { appendLog(it) }
+                BeanImageStore.recoverSetAside(app, lib.beans) { appendLog(it) }
             }
                 .onFailure { appendLog("Bag photos: couldn't move to the new file names: ${it.message}") }
         }
