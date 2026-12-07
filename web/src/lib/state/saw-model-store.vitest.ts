@@ -154,6 +154,18 @@ describe('SAW model saves', () => {
 		expect(stored()).toBe(core.model);
 	});
 
+	it('a reset during a save\'s await keeps the stored model (#967 review)', async () => {
+		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
+		const core = modelCore();
+		await seedSawModel(core);
+		core.sawModelJson = async () => {
+			core.resets += 1;
+			return EMPTY_MODEL;
+		};
+		await saveSawModel(core);
+		expect(stored()).toBe(STORED);
+	});
+
 	it('takes what another tab saved, so this tab never saves an older model over it', async () => {
 		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
 		const core = modelCore();

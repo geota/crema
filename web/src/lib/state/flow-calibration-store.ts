@@ -181,7 +181,15 @@ export async function restoreFlowCalibration(state: Record<string, unknown>, mer
 			console.warn("[flow-cal] The backup's ledger wasn't merged: no core holds this device's yet");
 			return true;
 		}
-		return writeRaw(FLOW_CALIBRATION_KEY, await core.flowCalibrationJson());
+		const merged = await core.flowCalibrationJson();
+		// A panic reset during those awaits left a fresh, empty core: its
+		// ledger must never be stored over the rows (#967 review). The device
+		// keeps its own, as a declined merge does.
+		if (!holdsTheSeed(core)) {
+			console.warn("[flow-cal] The backup's ledger wasn't merged: the core was reset during the merge");
+			return true;
+		}
+		return writeRaw(FLOW_CALIBRATION_KEY, merged);
 	}
 	if (!writeRaw(FLOW_CALIBRATION_KEY, blob)) return false;
 	if (liveCore) await seedFlowCalibration(liveCore, blob).catch(() => undefined);

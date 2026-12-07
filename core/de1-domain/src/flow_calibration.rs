@@ -1663,6 +1663,13 @@ mod tests {
             ours.append(9, row(&format!("q{i}"), "q", Some(1.0), Some(1.2)));
         }
         let q_check = ours.last_check(9, "q").expect("q checked");
+        // Auto applied q's batch: the write controller compares this seq
+        // with each new batch's, so it must move with the rows (#967 review).
+        ours.control_mut(9)
+            .profiles
+            .entry("q".into())
+            .or_default()
+            .applied_seq = Some(q_check.through_seq);
         for i in 0..3 {
             ours.append(9, ok(&format!("a{i}")));
         }
@@ -1688,6 +1695,11 @@ mod tests {
             "shifted with its rows"
         );
         assert_eq!(ours.pending_batch(9, "q").rows, 0, "q's check still stands");
+        assert_eq!(
+            ours.control(9).unwrap().profiles["q"].applied_seq,
+            Some(check.through_seq),
+            "the applied batch shifted with its rows"
+        );
         // Four of p's rows were merged in: the batch takes only this
         // ledger's, so the next p shot (its fourth) completes nothing.
         assert_eq!(ours.pending_batch(9, "p").rows, 3);

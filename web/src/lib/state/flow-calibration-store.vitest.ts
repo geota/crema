@@ -183,6 +183,34 @@ describe('flow-calibration ledger follow-ups (#697)', () => {
 		expect(core.ledger).toContain('"b"');
 	});
 
+	it('a reset during the merge\'s awaits never stores the fresh core\'s empty ledger (#967 review)', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		// The bridge traps on another call while the merge awaits: a fresh,
+		// empty core answers the read.
+		core.flowCalibrationJson = async () => {
+			core.resets += 1;
+			core.ledger = EMPTY;
+			return core.ledger;
+		};
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe(true);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
+	it('a reset during a save\'s await keeps the stored rows', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		core.flowCalibrationJson = async () => {
+			core.resets += 1;
+			return EMPTY;
+		};
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
 	it('a merge with no core holding the stored ledger keeps the device\'s', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
