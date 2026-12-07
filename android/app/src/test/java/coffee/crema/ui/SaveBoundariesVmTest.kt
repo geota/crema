@@ -145,7 +145,18 @@ class SaveBoundariesVmTest {
         assertNull(vm.ui.value.activeProfileId)
         vm.setQcGrind(6f)
         VmHarness.idle()
-        assertTrue(vm.ui.value.quickSavePlan().enabled)
+        val state = vm.ui.value
+        val plan = state.quickSavePlan()
+        // If the cached plan is disabled, capture the exact inputs and a
+        // direct core answer without changing the timing of the first call.
+        assertTrue(plan.enabled, if (plan.enabled) null else {
+            val input = state.quickSaveInput()
+            val direct = runCatching { quickSavePlan(input) }
+            "Save disabled: activeBag=${state.activeBeanId}, bag=${input.bag}, " +
+                "dial=${state.qcGrind}, grinder=${state.activeGrinderId}/${input.grinder}, " +
+                "profile=${state.activeProfileId}/${input.profile}, " +
+                "overrides=${input.recipeOverrides}, lock=${input.lock}, memo=$plan, direct=$direct"
+        })
         vm.quickSave()
         VmHarness.idle()
         assertEquals("6", vm.bean("a").savedGrind(null)?.grind)
