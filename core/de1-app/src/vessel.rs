@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use de1_domain::{
     Container, ContainerMatch, Contents, ScaleRole, Target, TargetMode, container_tolerance_g,
-    match_container,
+    match_container, scale_trust::SLOW_INTERVAL,
 };
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -233,8 +233,15 @@ impl VesselSlot {
     /// floor, back to the last one at or before `now` − [`STEADY_SPAN`] and
     /// to at least [`STEADY_MIN_READINGS`] of them, when they span that and
     /// are inside the band. A slow scale's window stretches: 2 Hz takes 2 s
-    /// for its five readings (#925 item c).
+    /// for its five readings (#925 item c). The newest reading must be
+    /// current, at most [`SLOW_INTERVAL`] before `now`: asked between
+    /// readings (the vessel zero at an open), a window from before a gap in
+    /// the readings says nothing about what went on in it (review-943).
     fn steady(&self, now: Duration) -> Option<(f32, f32, f32)> {
+        let &(newest, _) = self.recent.back()?;
+        if now.saturating_sub(newest) > SLOW_INTERVAL {
+            return None;
+        }
         let span_from = now.checked_sub(STEADY_SPAN)?;
         let mut window = Vec::new();
         for &(at, g) in self.recent.iter().rev() {
@@ -295,7 +302,9 @@ impl VesselSlot {
         }
         if let Some(active) = self.active.as_ref() {
             let gross = raw + active.scale_zero_g;
-            if !session {
+            if session {
+                self.return_in_session(now, out);
+            } else {
                 self.track_active(gross, prev_raw, raw, now, library, last_used, out);
             }
             if let Some((_, _, mean)) = self.steady(now)
@@ -356,15 +365,7 @@ impl VesselSlot {
             };
             let gross_now = mean + a.scale_zero_g;
             if (gross_now - a.last_steady_gross).abs() <= a.tolerance_g {
-                a.lifted_at = None;
-                let id = a.id.clone();
-                self.reset_window(now);
-                out.push(crate::Event::VesselChanged {
-                    scale: self.role,
-                    container_id: Some(id),
-                    source: VesselSource::Returned,
-                    others: Vec::new(),
-                });
+                self.mark_returned(now, out);
             } else if gross_now.abs() <= ZERO_BAND_G {
                 self.zero_ready = true;
             } else if self.zero_ready && gross_now >= PLACEMENT_JUMP_G {
@@ -417,6 +418,36 @@ impl VesselSlot {
             a.total_known = false;
             self.floor = now;
         }
+    }
+
+    /// In a session nothing is recognised, but a vessel marked off the
+    /// scale that is steady again at the gross it left with is back: put
+    /// back in preheat, or just before the open (review-943).
+    fn return_in_session(&mut self, now: Duration, out: &mut Vec<crate::Event>) {
+        let Some((_, _, mean)) = self.steady(now) else {
+            return;
+        };
+        if self.active.as_ref().is_some_and(|a| {
+            a.lifted_at.is_some()
+                && (mean + a.scale_zero_g - a.last_steady_gross).abs() <= a.tolerance_g
+        }) {
+            self.mark_returned(now, out);
+        }
+    }
+
+    fn mark_returned(&mut self, now: Duration, out: &mut Vec<crate::Event>) {
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        a.lifted_at = None;
+        let id = a.id.clone();
+        self.reset_window(now);
+        out.push(crate::Event::VesselChanged {
+            scale: self.role,
+            container_id: Some(id),
+            source: VesselSource::Returned,
+            others: Vec::new(),
+        });
     }
 
     fn track_empty(
@@ -695,7 +726,7 @@ impl VesselSlot {
                 self.open.as_ref().map_or(net, |o| o.baseline_g)
             } else {
                 // An `Add` counts from when its step became current.
-                set_at.unwrap_or(net)
+                set_at.unwrap_or(net + self.off_scale_g(raw))
             };
             if !keep_total {
                 self.commit_open(now);
@@ -725,6 +756,19 @@ impl VesselSlot {
             self.last_view = Some(view.clone());
             out.push(crate::Event::MeasureChanged { measure: view });
         }
+    }
+
+    /// How far below what it left with the vessel reads, grams, when it's
+    /// marked off and the scale reads it off (gross under the zero band): a
+    /// measure opened then counts from its return, as if it were on (a shot
+    /// opened with the cup off, put back in preheat, review-943). Otherwise 0.
+    fn off_scale_g(&self, raw: f32) -> f32 {
+        self.active
+            .as_ref()
+            .filter(|a| a.lifted_at.is_some())
+            .map(|a| (a.last_steady_gross, raw + a.scale_zero_g))
+            .filter(|&(_, gross)| gross < ZERO_BAND_G)
+            .map_or(0.0, |(left_with, gross)| left_with - gross)
     }
 
     /// The most the scale read, raw, over the last [`STEADY_SPAN`] before

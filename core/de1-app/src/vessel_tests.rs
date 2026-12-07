@@ -503,6 +503,60 @@ fn virtual_zero_with_auto_tare_off_is_gross_at_start() {
     );
 }
 
+/// Review-943 must-fix 1: the vessel zero needs a current reading. After a
+/// gap in the readings (a Bookoo quiet 0.9 s before the open, or a Half
+/// Decent Scale asleep overnight with the glass on), the window from before
+/// it says nothing about what went on in the gap: ice cream set down then
+/// can't read as coffee. The zero refuses, as with no vessel, and the stop
+/// can only be late.
+#[test]
+fn a_gap_before_the_open_takes_no_vessel_zero() {
+    for gap in [900, 8 * 3_600 * 1_000] {
+        let mut core = core_with(vec![glass()], false);
+        place(&mut core, 180.0, 0);
+        hold(&mut core, 180.0, 2_800, 3_600);
+        let open = 3_600 + gap;
+        core.on_notification(Source::De1State, &[2, 0], open - 50);
+        core.on_notification(Source::De1State, &[4, 2], open);
+        assert_eq!(
+            core.weight_stop_blocked_by(),
+            Some("scale-not-tared"),
+            "gap {gap} ms: zero {}",
+            core.saw_zero_offset_g
+        );
+        assert_eq!(core.saw_zero_offset_g, 0.0, "gap {gap} ms");
+        hold(&mut core, 241.0, open + 100, open + 300);
+        core.on_notification(Source::De1State, &[4, 5], open + 350);
+        let stop = pour_until_stop(&mut core, 241.0, open + 400);
+        assert!(
+            !matches!(stop, Some((StopReason::Weight, c)) if c < 30.0),
+            "gap {gap} ms: {stop:?}"
+        );
+    }
+}
+
+/// Review-943 P1: a load on the first reading after the vessel zero is a
+/// step in preheat, judged from the zero, not the shot's first baseline:
+/// the preheat settle moves the zero onto it and the stop counts coffee.
+#[test]
+fn a_load_on_the_first_reading_after_the_vessel_zero_is_a_step() {
+    let mut core = core_with(vec![glass()], false);
+    place(&mut core, 180.0, 0);
+    hold(&mut core, 180.0, 2_800, 4_400);
+    core.on_notification(Source::De1State, &[2, 0], 4_450);
+    core.on_notification(Source::De1State, &[4, 2], 4_500);
+    assert_eq!(core.weight_stop_blocked_by(), None, "the vessel zero");
+    assert!((core.saw_zero_offset_g - 180.0).abs() < 0.05);
+    hold(&mut core, 241.0, 4_600, 6_000);
+    core.on_notification(Source::De1State, &[4, 5], 6_050);
+    let (reason, coffee) = pour_until_stop(&mut core, 241.0, 6_100).expect("a stop");
+    assert_eq!(reason, StopReason::Weight);
+    assert!(
+        (30.0..=36.5).contains(&coffee),
+        "stopped at {coffee} g of coffee"
+    );
+}
+
 /// Without a vessel (or with one whose contents aren't all measured), a load
 /// at the open keeps today's refusal.
 #[test]
@@ -857,18 +911,20 @@ fn pour_onto(core: &mut CremaCore, base: f32, coffee: f32, from: u64) -> u64 {
 /// #925 item 0 (review-cw2 round 3): a vessel still marked off the scale
 /// when a shot opens (put back under half a second before) is read through
 /// the shot: the ledger gets the coffee, and the cup comes back as itself.
+/// Steady at its gross in preheat, it's back before the tare (review-943).
 #[test]
 fn a_vessel_put_back_just_before_the_open_reads_the_shot() {
-    // Auto-tare on: the shot's tare lands with the glass marked off.
+    // Auto-tare on: the glass is seen back in preheat, before the tare.
     let mut core = glass_lifted_and_back(true, 5_000);
     core.on_notification(Source::De1State, &[2, 0], 5_350);
     core.on_notification(Source::De1State, &[4, 2], 5_400);
-    hold(&mut core, 180.0, 5_500, 6_000);
-    hold(&mut core, 0.0, 6_100, 6_500);
+    let mut back = hold(&mut core, 180.0, 5_500, 6_000);
+    back.events
+        .extend(hold(&mut core, 0.0, 6_100, 6_500).events);
     core.on_notification(Source::De1State, &[4, 5], 6_550);
     let end = pour_onto(&mut core, 0.0, 35.0, 6_600);
-    let out = finish_shot(&mut core, 35.0, end + 100);
-    let mut back = out;
+    back.events
+        .extend(finish_shot(&mut core, 35.0, end + 100).events);
     back.events
         .extend(hold(&mut core, 35.0, end + 6_000, end + 8_000).events);
     assert!(
@@ -891,6 +947,70 @@ fn a_vessel_put_back_just_before_the_open_reads_the_shot() {
         .extend(hold(&mut core, 215.0, end + 6_000, end + 8_000).events);
     let m = last_measure(&back).expect("a measure");
     assert_eq!(ledger_g(&m), [(Contents::Beverage, 35.0)]);
+}
+
+/// Review-943 must-fix 2: the glass lifted before the open and put back in
+/// preheat. The shot's measure counts from the return, not from the empty
+/// scale: it reads the coffee, the ledger gets the coffee once, and the
+/// glass is back before the flow.
+#[test]
+fn a_vessel_put_back_in_preheat_reads_the_coffee() {
+    for auto_tare in [true, false] {
+        let mut core = core_with(vec![glass()], auto_tare);
+        place(&mut core, 180.0, 0);
+        hold(&mut core, 0.0, 2_800, 4_400);
+        core.on_notification(Source::De1State, &[2, 0], 4_450);
+        core.on_notification(Source::De1State, &[4, 2], 4_500);
+        let mut preheat = hold(&mut core, 0.0, 4_550, 4_700);
+        preheat
+            .events
+            .extend(hold(&mut core, 180.0, 4_800, 6_400).events);
+        assert!(
+            vessel_changes(&preheat)
+                .contains(&(Some("container:glass".into()), VesselSource::Returned)),
+            "auto-tare {auto_tare}: back in preheat, {:?}",
+            vessel_changes(&preheat)
+        );
+        core.on_notification(Source::De1State, &[4, 5], 6_450);
+        let mut shot = CoreOutput::default();
+        let end = 6_500 + (35.0_f32 / 0.35).ceil() as u64 * 100;
+        for i in 0..=(end - 6_500) / 100 {
+            let g = 180.0 + (i as f32 * 0.35).min(35.0);
+            shot.events.extend(
+                core.on_notification(Source::ScaleWeight, &bookoo(g), 6_500 + i * 100)
+                    .events,
+            );
+        }
+        shot.events
+            .extend(finish_shot(&mut core, 215.0, end + 100).events);
+        let most = shot
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::MeasureChanged { measure } => Some(measure.step_g),
+                _ => None,
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            most <= 36.0,
+            "auto-tare {auto_tare}: the measure read {most} g"
+        );
+        shot.events
+            .extend(hold(&mut core, 215.0, end + 6_000, end + 8_000).events);
+        let m = last_measure(&shot).expect("a measure");
+        assert_eq!(
+            ledger_g(&m),
+            [(Contents::Beverage, 35.0)],
+            "auto-tare {auto_tare}"
+        );
+        assert!(
+            !vessel_changes(&shot)
+                .iter()
+                .any(|(_, s)| *s == VesselSource::Unrecognised),
+            "auto-tare {auto_tare}: {:?}",
+            vessel_changes(&shot)
+        );
+    }
 }
 
 /// The cup lifted mid-shot, well before the idle, and put back after the
@@ -984,7 +1104,8 @@ fn a_cleared_vessel_reports_the_next_measure() {
 }
 
 /// #925 item c: a 2 Hz scale gets a steady window (five readings over two
-/// seconds), so its vessels are recognised.
+/// seconds), so its vessels are recognised; three readings spanning a
+/// second aren't steady yet (review-943).
 #[test]
 fn a_two_hertz_scale_recognises() {
     let mut core = core_with(vec![glass()], true);
@@ -997,6 +1118,9 @@ fn a_two_hertz_scale_recognises() {
             core.on_notification(Source::ScaleWeight, &bookoo(180.0), t)
                 .events,
         );
+        if t == 5_000 {
+            assert_eq!(vessel_changes(&out), [], "four readings aren't steady");
+        }
     }
     assert_eq!(
         vessel_changes(&out),
