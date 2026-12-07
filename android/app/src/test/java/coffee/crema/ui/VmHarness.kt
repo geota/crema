@@ -386,7 +386,10 @@ internal object VmHarness {
     }
 
     /** Idle the main looper until the VM's async prefs load has hydrated
-     *  the UI, so a later setter isn't overwritten by it. */
+     *  the UI, so a later setter isn't overwritten by it. Not the launch's
+     *  connect sweep: that runs after the prefs mark themselves loaded, behind
+     *  the cup seed (IO); a test that reads the links waits for
+     *  [awaitStartupLoaded] (#938). */
     fun awaitPrefsLoaded(vm: MainViewModel) {
         // The history loads apart from the prefs since #310 P3a; tests that read
         // both after this wait for both, as they loaded in one chain before.
