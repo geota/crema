@@ -77,6 +77,7 @@ class VisualizerEditSyncTest {
 
     /** What `GET /shots/{id}` answers: the server's own tags. */
     private var detailBody = "{}"
+    private var detailStatus = HttpStatusCode.OK
 
     /** Runs as a PATCH arrives: an edit made while it is out. */
     private var onPatch: () -> Unit = {}
@@ -96,7 +97,7 @@ class VisualizerEditSyncTest {
                 onPatch()
                 patchStatus to patchBody
             }
-            req.method.value == "GET" && path.matches(Regex(".*/shots/[^/]+$")) -> HttpStatusCode.OK to detailBody
+            req.method.value == "GET" && path.matches(Regex(".*/shots/[^/]+$")) -> detailStatus to detailBody
             else -> HttpStatusCode.OK to "{}"
         }
         respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -704,6 +705,60 @@ class VisualizerEditSyncTest {
         assertFalse("settled", s.hasPendingEdit(tagged.id))
         assertEquals(listOf(tagged.id to listOf("from-website")), tagAdds)
         assertEquals(listOf("dial-in", "kenya", "from-website"), history.getValue(tagged.id).tags)
+    }
+
+    /** #907: a failed GET before a tag push is classified as a failed PATCH is (web). */
+    @Test
+    fun `a shot gone from Visualizer clears its tag marks at the GET`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailStatus = HttpStatusCode.NotFound
+        detailBody = """{"error":"Not found"}"""
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        s.patchEditedShot(tagged.row())
+        settle()
+        assertTrue("no PATCH after a failed GET: $requests", patches().isEmpty())
+        assertFalse("a 404 is terminal: the mark goes, not retried forever", s.hasPendingEdit(tagged.id))
+        assertFalse("and stays gone after a relaunch", sync().also { runBlocking { it.load() } }.hasPendingEdit(tagged.id))
+    }
+
+    @Test
+    fun `a GET that may still succeed keeps the tag marks`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailStatus = HttpStatusCode.ServiceUnavailable
+        val s = sync().also { runBlocking { it.load() } }
+        s.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        s.patchEditedShot(tagged.row())
+        settle()
+        assertTrue(patches().isEmpty())
+        assertTrue("a 503 backs off; the marks wait", s.hasPendingEdit(tagged.id))
+    }
+
+    /** #907: tag marks are stored; a relaunched sync's drain pushes them. */
+    @Test
+    fun `tag marks survive a relaunch and the next drain pushes them`() {
+        seed(premium = true)
+        history[tagged.id] = tagged
+        detailStatus = HttpStatusCode.ServiceUnavailable
+        val first = sync().also { runBlocking { it.load() } }
+        first.markTagEdited(tagged.id, listOf("dial-in"), listOf("dial-in", "kenya"))
+        first.patchEditedShot(tagged.row())
+        settle()
+        assertTrue(first.hasPendingEdit(tagged.id))
+
+        detailStatus = HttpStatusCode.OK
+        detailBody = """{"id":"v-1","tags":["dial-in","from-website"]}"""
+        patchBody = """{"id":"v-1","tags":["dial-in","from-website","kenya"]}"""
+        requests.clear()
+        clock += 24 * 60 * 60 * 1000L
+        val relaunched = sync().also { runBlocking { it.load() } }
+        assertTrue("the marks were stored", relaunched.hasPendingEdit(tagged.id))
+        runBlocking { relaunched.drainForTest() }
+        settle()
+        assertEquals("""["dial-in","from-website","kenya"]""", shotBody()["tag_list"]!!.toString())
+        assertFalse("settled", relaunched.hasPendingEdit(tagged.id))
     }
 
     @Test
