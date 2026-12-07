@@ -605,6 +605,18 @@ pub struct StoredShot {
     /// completion — snapshot-wins, like `profile_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_name: Option<String>,
+    /// The recipe run this row was part of (recipes-unified §4.1): stamped by
+    /// the core when the row is written, and never rewritten. `None` outside
+    /// a run and on every row from before runs. Omitted when `None`, so
+    /// existing bytes don't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<crate::RunRef>,
+    /// The one light row of a run with neither a shot nor a hand brew (a hot
+    /// chocolate, a tea): the run's name, rating and notes, no samples and
+    /// no `brew_method` (§4.1). The run's detail is in the history's `run`
+    /// table. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_only: bool,
     /// Weight-only telemetry from a guided brew session. `None` for
     /// machine shots (their telemetry is `record.samples`) and for
     /// manual logs (no telemetry at all).
@@ -725,6 +737,8 @@ impl StoredShot {
             brew_method: None,
             brew_method_label: None,
             recipe_name: None,
+            run: None,
+            run_only: false,
             brew_series: None,
             bag_debit: None,
             replay: false,
@@ -946,6 +960,35 @@ mod tests {
             ..ShotMetadata::default()
         };
         assert_eq!(dose_only.brew_ratio(), None);
+    }
+
+    #[test]
+    fn a_run_ref_and_the_run_only_mark_round_trip_and_are_omitted_when_absent() {
+        let shot = StoredShot::new(1_700_000_000_000, sample_record());
+        let json = shot.to_json().unwrap();
+        assert!(!json.contains("\"run\"") && !json.contains("runOnly"));
+        let mut in_run = shot.clone();
+        in_run.run = Some(crate::RunRef {
+            run_id: "run:1".into(),
+            step_id: "s_shot0001".into(),
+            step_no: 1,
+            step_count: 2,
+        });
+        let v: serde_json::Value = serde_json::from_str(&in_run.to_json().unwrap()).unwrap();
+        assert_eq!(
+            v["run"],
+            serde_json::json!({"runId": "run:1", "stepId": "s_shot0001", "stepNo": 1, "stepCount": 2})
+        );
+        assert_eq!(
+            StoredShot::from_json(&in_run.to_json().unwrap()).unwrap(),
+            in_run
+        );
+        let mut only = shot;
+        only.run_only = true;
+        let json = only.to_json().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["runOnly"], true);
+        assert!(StoredShot::from_json(&json).unwrap().run_only);
     }
 
     #[test]

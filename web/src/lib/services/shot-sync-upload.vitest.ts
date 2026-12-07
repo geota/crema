@@ -458,6 +458,43 @@ describe('ShotSync.patchEditedShot — pending-only PATCHes', () => {
 		expect(pendingEdit('s1')).toBeUndefined();
 	});
 
+	it('detail_without_tags_sends_no_tag_list: a tags-only edit waits, backed off, with the marks kept (#906)', async () => {
+		setPremium(true);
+		const s = edited({ tags: ['a'] });
+		// `tags` isn't required in Visualizer's spec: no array is not "no tags".
+		const { layer, calls } = mkHttp((req) =>
+			req.method === 'PATCH' ? { ok: true, json: { tags: ['a'] } } : { ok: true, json: { id: 'viz-1' } }
+		);
+		const before = Date.now();
+		const exit = await editAndPush(s, layer, { tags: { before: [], after: ['a'] } });
+		expect(exit).toMatchObject({ _tag: 'Success', value: 'waiting' });
+		expect(calls.map((c) => c.method ?? 'GET')).toEqual(['GET']);
+		const edit = pendingEdit('s1');
+		expect(edit).toMatchObject({ tags: { add: ['a'], remove: [] }, attempts: 1 });
+		expect(edit?.tierSignal).toBeUndefined();
+		expect(edit?.nextAttemptAt ?? 0).toBeGreaterThan(before);
+		expect(s.tags).toEqual(['a']);
+	});
+
+	it('detail_without_tags_sends_no_tag_list: the journal still goes, and the tag marks stay (#906)', async () => {
+		setPremium(true);
+		const s = edited({ tags: ['a'] });
+		const { layer, calls } = mkHttp((req) =>
+			req.method === 'PATCH' ? { ok: true, json: { id: 'viz-1' } } : { ok: true, json: { id: 'viz-1', tags: null } }
+		);
+		markShotEdit('s1', 'annotations');
+		const exit = await editAndPush(s, layer, { tags: { before: [], after: ['a'] } });
+		expect(exit).toMatchObject({ _tag: 'Success', value: 'sent' });
+		expect(calls.map((c) => c.method ?? 'GET')).toEqual(['GET', 'PATCH']);
+		const [body] = patchBodies(calls);
+		expect(body).not.toHaveProperty('tag_list');
+		expect(body).toMatchObject({ private_notes: '<p>juicy</p>' });
+		const edit = pendingEdit('s1');
+		expect(edit?.annotations).toBeUndefined();
+		expect(edit).toMatchObject({ tags: { add: ['a'], remove: [] } });
+		expect(edit?.tierSignal).toBeUndefined();
+	});
+
 	it('the row takes the tags as the reply confirms them', async () => {
 		setPremium(true);
 		const s = edited({ tags: ['mine'] });

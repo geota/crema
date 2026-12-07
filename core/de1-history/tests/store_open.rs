@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{Seek, SeekFrom, Write as _};
 
 use common::{create, dir, file, int, reopen, row, rows_in};
-use de1_history::schema::{APPLICATION_ID, SCHEMA_V};
+use de1_history::schema::{APPLICATION_ID, MIN_WRITER_V, SCHEMA_V};
 use de1_history::store::{JournalMode, OpenOptions, Role, RowIn, Store, StoreError};
 use serde_json::json;
 
@@ -23,7 +23,7 @@ fn a_new_file_gets_the_schema_its_ids_and_versions() {
     let store = Store::open(&path, OpenOptions::new(Role::Authority).create(3)).expect("opens");
     let info = store.info().clone();
     assert_eq!(info.schema_v, SCHEMA_V);
-    assert_eq!((info.min_reader_v, info.min_writer_v), (1, 1));
+    assert_eq!((info.min_reader_v, info.min_writer_v), (1, MIN_WRITER_V));
     assert_eq!(info.role, Role::Authority);
     assert_eq!(info.generation, 3);
     assert_eq!(store.write_seq(), 0);

@@ -23,7 +23,7 @@ use crate::query::{Live, SortKey, SortValue};
 
 /// The version of these rules. When it moves, the store rewrites every row's
 /// derived columns from `row_json` (SPEC §4).
-pub const DERIVE_V: u32 = 1;
+pub const DERIVE_V: u32 = 2;
 
 /// The curated method presets' display labels, keyed by preset id: the one
 /// table both shells read (today's `method-labels.ts` and `BrewMethods.kt`).
@@ -171,6 +171,15 @@ pub struct Derived {
     pub st_rating: Option<f64>,
     /// The folded searchable fields, joined by [`FIELD_SEPARATOR`].
     pub search_text: String,
+    /// The row is in the Recipes chip (recipes-unified §4.5, Q5): it has a
+    /// `run` ref, or it is an old guided brew with a `recipeName`. Derived,
+    /// so old rows, backups and imports get it with nothing stored.
+    pub in_recipe: bool,
+    /// A run with neither a shot nor a hand brew (a hot chocolate): one
+    /// light row with `runOnly: true` (§4.1). Kept out of the Shots chip,
+    /// the method filter, the method list and the stats, so it never counts
+    /// as an espresso.
+    pub run_only: bool,
     /// The row's own tags, without repeats, in the row's order.
     pub tags: Vec<String>,
 }
@@ -319,8 +328,21 @@ pub fn derive_value(row: &Value) -> Result<Derived, DeriveError> {
         st_time_s: time_s(&stat).map(f64::from),
         st_rating: stat.rating.filter(|r| *r > 0).map(f64::from),
         search_text: search_text(&r, method_of.as_deref(), &tags),
+        in_recipe: in_recipe(&r),
+        run_only: r.top("runOnly").and_then(Value::as_bool) == Some(true),
         tags,
     })
+}
+
+/// [`Derived::in_recipe`]: a `run` ref with a run id, or a legacy
+/// `recipeName` that isn't blank. Both shapes use these keys.
+fn in_recipe(r: &Row<'_>) -> bool {
+    let has_run = r
+        .path(&["run", "runId"])
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty());
+    let has_name = r.text("recipeName").is_some_and(|n| !n.trim().is_empty());
+    has_run || has_name
 }
 
 /// The row's input to `brew_history_stats`, as each shell builds it today:
@@ -706,6 +728,31 @@ mod tests {
                 ..web
             }
         );
+    }
+
+    #[test]
+    fn rows_in_a_recipe_are_rows_in_a_run_or_old_guided_brews() {
+        let run = json!({"runId": "run:1", "stepId": "s_1", "stepNo": 1, "stepCount": 1});
+        let d = |row: Value| derive(&row);
+        assert!(d(json!({"id": "a", "run": run})).in_recipe);
+        assert!(
+            d(json!({"id": "b", "brewMethod": "pourover", "recipeName": "Morning V60"})).in_recipe
+        );
+        // Android's flat shape uses the same keys.
+        assert!(d(json!({"id": "c", "completedAtMs": 1, "recipeName": "Hoffmann"})).in_recipe);
+        for row in [
+            json!({"id": "d"}),
+            json!({"id": "e", "recipeName": "  "}),
+            json!({"id": "f", "run": {"runId": ""}}),
+            json!({"id": "g", "run": null, "recipeName": null}),
+            json!({"id": "h", "run": "run:1"}),
+        ] {
+            assert!(!d(row.clone()).in_recipe, "{row}");
+        }
+        let only = d(json!({"id": "i", "runOnly": true, "run": run}));
+        assert!(only.run_only && only.in_recipe && !only.is_brew_log);
+        assert!(!d(json!({"id": "j", "runOnly": "yes"})).run_only);
+        assert!(!d(json!({"id": "k"})).run_only);
     }
 
     #[test]

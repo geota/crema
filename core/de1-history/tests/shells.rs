@@ -81,6 +81,7 @@ fn to_query(q: &FixtureQuery, now: i64) -> HistoryQuery {
         method: q.method.clone(),
         tags_all: q.tags.clone(),
         pinned_only: q.pinned_only,
+        chip: de1_history::Chip::All,
         sort: Sort {
             key: q.sort.key,
             dir: q.sort.dir,
