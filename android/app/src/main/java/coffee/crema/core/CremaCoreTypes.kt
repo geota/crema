@@ -598,6 +598,19 @@ data class BagCounts (
 	val remove: UInt
 )
 
+/// A bag grind row as the bag editors key it (#936): one per (grinder id,
+/// family), so two families' rows for one grinder are edited, starred and
+/// removed apart.
+@Serializable
+data class BagGrindSlot (
+	/// The row's key: equal for two rows exactly when they are for the same
+	/// (grinder, family) ([`BagGrind::same_slot`]). Opaque: compare it, don't
+	/// read it.
+	val key: String,
+	/// The row's family, normalised ([`grind_family`]): `None` is espresso.
+	val family: String? = null
+)
+
 /// DE1 top-level machine state. Discriminants match the firmware `MachineState`
 /// enum (see protocol §4.1).
 @Serializable

@@ -33,6 +33,8 @@
 	import {
 		DEFAULT_GRIND_SCALE,
 		NO_GRINDER_ID,
+		bagGrindSlots,
+		eachKeys,
 		formatGrind,
 		isLiveGrinder,
 		grindScaleRefusal
@@ -41,7 +43,7 @@
 	import { bagRows, getHistoryReads } from '#lib/history/reads.svelte.js';
 	import { getProfileStore } from '#lib/profiles/index.js';
 	import { restoreFocus, trapTab } from '#lib/a11y/focus.js';
-	import { shotTitle } from '#lib/brew/methods.js';
+	import { methodLabel, shotTitle } from '#lib/brew/methods.js';
 	import BeanImage from './BeanImage.svelte';
 	import BeanPhotoViewer from './BeanPhotoViewer.svelte';
 	import RoastSlider from './RoastSlider.svelte';
@@ -94,24 +96,30 @@
 
 	/**
 	 * The bag's saved grinds, read-only (#488): the grinder's name as on
-	 * Devices (the saved copy once it's gone), ★ on this bag's grinder, and
-	 * the value with that grinder's unit.
+	 * Devices (the saved copy once it's gone), with a hand-brew row's method
+	 * ("Niche Zero · Pour over", #936), ★ on this bag's grinder, and the value
+	 * with that grinder's unit. One row per (grinder, family): the core's slot.
 	 */
-	const savedGrinds = $derived(
-		(bean.grinds ?? []).map((g) => {
+	const savedGrinds = $derived.by(() => {
+		const rows = bean.grinds ?? [];
+		const slots = bagGrindSlots(rows);
+		const keys = eachKeys(slots.map((s) => s.key));
+		return rows.map((g, i) => {
 			const none = g.grinderId === NO_GRINDER_ID;
 			const grinder = none ? null : library.getGrinder(g.grinderId);
 			const live = none || (grinder !== null && isLiveGrinder(grinder));
 			const scale = grinder && grindScaleRefusal(grinder.scale) === null ? grinder.scale : DEFAULT_GRIND_SCALE;
+			const name = none ? 'No grinder' : (live ? grinder?.name : null) || g.grinderName || 'Unknown grinder';
+			const family = slots[i].family ?? null;
 			return {
-				key: `g:${g.grinderId}`,
-				name: none ? 'No grinder' : (live ? grinder?.name : null) || g.grinderName || 'Unknown grinder',
+				key: keys[i],
+				name: family === null ? name : `${name} · ${methodLabel(family)}`,
 				starred: g.starred,
 				live,
 				value: formatGrind(g.grind, scale)
 			};
-		})
-	);
+		});
+	});
 
 	/**
 	 * The bag's linked profile, resolved for display. A dangling id (profile
