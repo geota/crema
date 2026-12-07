@@ -813,11 +813,16 @@ jobs:
 
       # #652: rules hand-copied between the shells may only go down ("mirrors
       # the web" comments, constants defined in both); move one into the core
-      # with a conformance vector instead. The unit check runs first.
+      # with a conformance vector instead. The unit check runs first. #692:
+      # the baseline may hold no more of any kind than the base branch's, so
+      # a change can't raise it by rewriting it (`--write`).
       - name: Mirror ratchet
+        env:
+          BASE_REF: ${{ github.base_ref || github.ref_name }}
         run: |
           node --test scripts/mirror-ratchet.test.mjs
-          node scripts/mirror-ratchet.mjs
+          git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          node scripts/mirror-ratchet.mjs --against "origin/${BASE_REF}"
 
       # #610: no global settings writes from Brew, History, Beans or Profiles
       # on web, or AppPrefs setters outside Settings on Android, beyond the
@@ -1185,12 +1190,22 @@ jobs:
 
       # Robolectric fetches its android-all jar (SDK 35, ~150 MB) from Maven
       # Central at test time into ~/.m2, which setup-gradle doesn't cache.
+      # Keyed on the Robolectric version, which picks the jars, and with no
+      # restore key (#881): keyed on the whole build file, every edit to it
+      # saved another copy, and restoring the last one carried old jars into
+      # each new entry (two of 785 MB were held at once).
+      - name: Robolectric version
+        id: robolectric
+        run: |
+          version=$(sed -n 's/.*"org\.robolectric:robolectric:\([^"]*\)".*/\1/p' android/app/build.gradle.kts)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Cache Robolectric android-all jars
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ hashFiles('android/app/build.gradle.kts') }}
-          restore-keys: robolectric-
+          key: robolectric-${{ steps.robolectric.outputs.version }}-sdk35
 
       # The F-Droid guard: no Google Play services, Firebase or Play code in
       # what `foss` ships or compiles (checkFossHasNoGoogle, app/build.gradle.kts).

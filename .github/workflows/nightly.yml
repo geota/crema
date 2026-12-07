@@ -126,8 +126,13 @@ jobs:
           workspaces: core -> target
           shared-key: rust-android
 
-      - name: Set up Gradle (with cache)
+      # Reads CI's Gradle caches and saves none (#881): the caches sat above
+      # the repository's 10 GB limit, and a set of entries for one build a day
+      # evicted the ones every PR uses.
+      - name: Set up Gradle (with cache, read-only)
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
 
       - name: Decode release keystore (if configured)
         id: keystore

@@ -38,10 +38,11 @@ pub enum SaveOrigin {
     Import,
 }
 
-/// [`save_load_plan`]'s input. Both fields are required.
+/// [`save_load_plan`]'s input. Both fields are required, and no other is
+/// accepted (#692).
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveLoadInput {
     pub origin: SaveOrigin,
     /// What runs now, as [`brew_pick_lock`] reads it.
@@ -94,10 +95,11 @@ pub fn save_load_plan_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&save_load_plan(input)).map_err(|e| e.to_string())
 }
 
-/// [`profile_load_verdict`]'s input. `lock` is required.
+/// [`profile_load_verdict`]'s input. `lock` is required, and no other field
+/// is accepted (#692).
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileLoadInput {
     /// What runs now, as [`brew_pick_lock`] reads it.
     pub lock: BrewPickLockInput,
@@ -233,8 +235,48 @@ mod tests {
         assert!(save_load_plan_json(r#"{"origin":"brew"}"#).is_err());
         assert!(profile_load_verdict_json("{}").is_err());
         assert_eq!(
-            save_load_plan_json(r#"{"origin":"brew","lock":{"shotRunning":true}}"#).unwrap(),
+            save_load_plan_json(
+                r#"{"origin":"brew","lock":{"shotRunning":true,"guidedBrewRunning":false}}"#
+            )
+            .unwrap(),
             r#"{"load":false,"offerLoadNow":true,"note":"Finish the current shot first"}"#
+        );
+    }
+
+    /// #692: a lock missing a field, or with one this build doesn't know (a
+    /// misspelling), is an error, never "idle", so a verdict never says
+    /// load because a field went missing. The same for the inputs around it.
+    #[test]
+    fn a_missing_or_unknown_field_is_an_error_not_load() {
+        for lock in [
+            r#"{}"#,
+            r#"{"shotRunning":true}"#,
+            r#"{"guidedBrewRunning":true}"#,
+            r#"{"shotRunning":false,"guidedBrewRuning":true}"#,
+            r#"{"shotRunning":false,"guidedBrewRunning":false,"shot":true}"#,
+        ] {
+            assert!(
+                profile_load_verdict_json(&format!(r#"{{"lock":{lock}}}"#)).is_err(),
+                "profile load with {lock}"
+            );
+            assert!(
+                save_load_plan_json(&format!(r#"{{"origin":"brew","lock":{lock}}}"#)).is_err(),
+                "save with {lock}"
+            );
+            assert!(
+                crate::brew_selection::brew_pick_lock_json(lock).is_err(),
+                "pick lock with {lock}"
+            );
+        }
+        let idle = r#"{"shotRunning":false,"guidedBrewRunning":false}"#;
+        assert!(profile_load_verdict_json(&format!(r#"{{"lock":{idle},"extra":1}}"#)).is_err());
+        assert!(
+            save_load_plan_json(&format!(r#"{{"origin":"brew","lock":{idle},"extra":1}}"#))
+                .is_err()
+        );
+        assert_eq!(
+            profile_load_verdict_json(&format!(r#"{{"lock":{idle}}}"#)).unwrap(),
+            r#"{"load":true,"message":null}"#
         );
     }
 }

@@ -65,7 +65,9 @@ private val recipeFns: List<String> by lazy { bindings.getMethod("recipeCallFns"
 
 /**
  * The shared conformance suite (#652), Android's runner: every vector file in
- * `core/de1-domain/tests/fixtures/conformance/` replayed through the real FFI
+ * the vector folders under `core/de1-domain/tests/fixtures/` (each subfolder
+ * holding a `{ fn, cases }` file, found as Rust and web find them, #692)
+ * replayed through the real FFI
  * bindings on the host-built core. The same files run in Rust
  * (`core/de1-domain/tests/conformance.rs`) and on web
  * (`web/src/lib/core/conformance.vitest.ts`), so a rule can't pass on one
@@ -86,13 +88,48 @@ private val recipeFns: List<String> by lazy { bindings.getMethod("recipeCallFns"
 class ConformanceTest {
     private val fixtures = File("../../core/de1-domain/tests/fixtures")
 
-    /** The vector folders under the core's `tests/fixtures/`, each replayed in full. */
-    private val folders = listOf("conformance")
+    /** A vector file: a JSON object with `fn` and `cases`. */
+    private fun isVectorFile(file: File): Boolean = runCatching {
+        val v = json.parseToJsonElement(file.readText())
+        v is JsonObject && "fn" in v && "cases" in v
+    }.getOrDefault(false)
+
+    /**
+     * The vector folders: the subfolders of [root] holding a vector file,
+     * sorted by name, found the same way by all three runners and `build.rs`
+     * (#692), so a new folder is replayed everywhere and no runner keeps a list.
+     */
+    private fun vectorFolders(root: File): List<String> =
+        root.listFiles { f -> f.isDirectory }.orEmpty()
+            .filter { d -> d.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty().any(::isVectorFile) }
+            .map { it.name }
+            .sorted()
 
     @Test
     fun `replays every vector file through the FFI core`() {
+        val folders = vectorFolders(fixtures)
+        assertTrue("conformance" in folders, folders.toString())
         for (folder in folders) {
             assertTrue(replay(File(fixtures, folder), conformanceDispatch) > 0, folder)
+        }
+    }
+
+    @Test
+    fun `finds and replays a new folder with one vector, and other fixtures are no folder`() {
+        val root = kotlin.io.path.createTempDirectory("crema-conformance-root").toFile()
+        try {
+            val vector = """{"fn":"profile_load_verdict","cases":[{"name":"idle","input":{"lock":{"shotRunning":false,"guidedBrewRunning":false}},"expected":{"load":true,"message":null}}]}"""
+            for (d in listOf("conformance", "later", "shots")) File(root, d).mkdirs()
+            File(root, "conformance/profile_load_verdict.json").writeText(vector)
+            File(root, "later/any_name.json").writeText(vector)
+            File(root, "shots/shot.json").writeText("""{"id":"shot:1"}""")
+            assertEquals(listOf("conformance", "later"), vectorFolders(root))
+            assertEquals(1, replay(File(root, "later"), conformanceDispatch))
+            File(root, "later/notes.json").writeText("""{"id":"x"}""")
+            val e = assertFailsWith<AssertionError> { replay(File(root, "later"), conformanceDispatch) }
+            assertTrue(e.message!!.contains("notes.json: not a vector file"), e.message)
+        } finally {
+            root.deleteRecursively()
         }
     }
 
@@ -160,6 +197,10 @@ class ConformanceTest {
         val failures = mutableListOf<String>()
         var ran = 0
         for (file in files) {
+            if (!isVectorFile(file)) {
+                failures += "${file.path}: not a vector file"
+                continue
+            }
             val vectors = json.parseToJsonElement(file.readText()).jsonObject
             val fn = vectors.getValue("fn").jsonPrimitive.content
             val call = dispatch(fn)

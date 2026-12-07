@@ -1,7 +1,8 @@
 //! The shared conformance suite (#652), Rust's runner.
 //!
 //! A rule both shells need lives in the core, and its answers are pinned once
-//! in `tests/fixtures/conformance/<fn>.json`:
+//! in a vector file in a vector folder under `tests/fixtures/` (any subfolder
+//! holding one; today `conformance/`, #692), named as you like:
 //! `{ "fn": "<name>", "cases": [{ "name", "input", "expected" }] }`. This test,
 //! Android's `ConformanceTest.kt` (over the UniFFI bindings) and web's
 //! `conformance.vitest.ts` (over the wasm bundle) replay every file, so a
@@ -53,8 +54,41 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// The vector folders under `tests/fixtures/`, each replayed in full.
-const FOLDERS: &[&str] = &["conformance"];
+/// A vector file: a JSON object with `fn` and `cases`.
+fn is_vector_file(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| {
+            v.as_object()
+                .map(|o| o.contains_key("fn") && o.contains_key("cases"))
+        })
+        .unwrap_or(false)
+}
+
+/// The vector folders: the subfolders of `root` that hold a vector file,
+/// sorted by name. All three runners (and `build.rs`) find them this way
+/// (#692), so a new folder is replayed everywhere and no runner keeps a list.
+/// Every `.json` in one is replayed: a file there that isn't a vector fails.
+fn vector_folders(root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .filter(|d| {
+            fs::read_dir(d).is_ok_and(|files| {
+                files
+                    .filter_map(|f| f.ok().map(|f| f.path()))
+                    .any(|f| f.extension().is_some_and(|x| x == "json") && is_vector_file(&f))
+            })
+        })
+        .filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,10 +186,38 @@ fn fixtures() -> PathBuf {
 
 #[test]
 fn conformance_suite_replays_every_file() {
-    for folder in FOLDERS {
+    let folders = vector_folders(&fixtures());
+    assert!(
+        folders.iter().any(|f| f == "conformance"),
+        "no conformance folder among {folders:?}"
+    );
+    for folder in &folders {
         let ran = replay(&fixtures().join(folder), dispatch).unwrap_or_else(|e| panic!("{e}"));
         assert!(ran > 0, "{folder}: no cases ran");
     }
+}
+
+/// #692: the runners find the vector folders, so a new one is replayed
+/// without a list to edit; a folder of other fixtures isn't one.
+#[test]
+fn a_new_folder_with_one_vector_is_found_and_replayed() {
+    let root = scratch("conformance-discovery");
+    fs::create_dir_all(root.join("conformance")).unwrap();
+    fs::create_dir_all(root.join("later")).unwrap();
+    fs::create_dir_all(root.join("shots")).unwrap();
+    let vector = r#"{"fn":"profile_load_verdict","cases":[{"name":"idle","input":{"lock":{"shotRunning":false,"guidedBrewRunning":false}},"expected":{"load":true,"message":null}}]}"#;
+    fs::write(root.join("conformance/profile_load_verdict.json"), vector).unwrap();
+    fs::write(root.join("later/any_name.json"), vector).unwrap();
+    fs::write(root.join("shots/shot.json"), r#"{"id":"shot:1"}"#).unwrap();
+    assert_eq!(vector_folders(&root), ["conformance", "later"]);
+    assert_eq!(replay(&root.join("later"), dispatch), Ok(1));
+    // A file in a vector folder that isn't a vector fails, naming it.
+    fs::write(root.join("later/notes.json"), r#"{"id":"x"}"#).unwrap();
+    let err = replay(&root.join("later"), dispatch).unwrap_err();
+    assert!(
+        err.contains("notes.json") && err.contains("not a vector file"),
+        "{err}"
+    );
 }
 
 /// A scratch folder under the target dir, emptied first.
