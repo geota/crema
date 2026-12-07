@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use common::{create, dir, file, fixture_rows, int, row, rows_in};
 use de1_history::reference::{RefRow, filter_sort, group_counts, ref_rows, stats};
 use de1_history::store::{Destination, Page, RowIn, Store, StoreError};
-use de1_history::{Anchor, BeanScope, Dir, HistoryQuery, Live, Sort, SortKey};
+use de1_history::{Anchor, BeanScope, Chip, Dir, HistoryQuery, Live, Sort, SortKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -71,6 +71,7 @@ fn queries() -> Vec<(String, HistoryQuery)> {
                     method: q.method.clone(),
                     tags_all: q.tags.clone(),
                     pinned_only: q.pinned_only,
+                    chip: Chip::All,
                     sort: Sort {
                         key: q.sort.key,
                         dir: q.sort.dir,
@@ -430,6 +431,38 @@ fn last_grinds_for_bag_are_the_newest_per_grinder() {
         ]
     );
     assert!(store.last_grinds_for_bag("none").expect("reads").is_empty());
+}
+
+/// recipes-unified §3.5: the newest grind per (grinder, family). A V60 brew
+/// on the same grinder is its own entry and never the espresso grind; a
+/// `brewMethod` of `espresso` or blank is a DE1 shot's family.
+#[test]
+fn last_grinds_for_bag_are_per_grinder_and_family() {
+    let d = dir();
+    let mut store = create(&file(&d, "history.db"));
+    let bag = json!({ "beanId": "bag" });
+    store
+        .upsert(&rows_in(&[
+            row("e1", 10, json!({ "bean": bag, "grinderId": "grinder:nz", "grinderModel": "Niche Zero", "metadata": { "grinderSetting": "14" } })),
+            row("v1", 20, json!({ "bean": bag, "grinderId": "grinder:nz", "grinderModel": "Niche Zero", "brewMethod": "Pourover", "metadata": { "grinderSetting": "22" } })),
+            row("e2", 15, json!({ "bean": bag, "grinderId": "grinder:nz", "grinderModel": "Niche Zero", "brewMethod": "espresso", "metadata": { "grinderSetting": "13" } })),
+            row("a1", 30, json!({ "bean": bag, "grinderId": "grinder:nz", "grinderModel": "Niche Zero", "brewMethod": "aeropress", "metadata": { "grinderSetting": "18" } })),
+        ]))
+        .expect("writes");
+    let got: Vec<(Option<String>, String)> = store
+        .last_grinds_for_bag("bag")
+        .expect("reads")
+        .into_iter()
+        .map(|l| (l.family, l.grind))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Some("aeropress".to_owned()), "18".to_owned()),
+            (Some("pourover".to_owned()), "22".to_owned()),
+            (None, "13".to_owned()),
+        ]
+    );
 }
 
 /// Round 2 H1 / FINAL M2: an Android number grind reads as the core's

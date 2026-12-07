@@ -55,6 +55,10 @@ pub const POINTS: &[&str] = &[
     // Late rows (SPEC §11 steps 8 and 9).
     "late.commit",
     "late.committed",
+    // The run table (recipes-unified §4.1).
+    "run.row",
+    "run.commit",
+    "run.committed",
 ];
 
 /// Every store opened while this is above 0 caps its file at that many
@@ -62,6 +66,12 @@ pub const POINTS: &[&str] = &[
 /// real `SQLITE_FULL` (PLAN A5: a full disk through the core). Tests only.
 #[cfg(feature = "faults")]
 pub static MAX_PAGES_FOR_TEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// While set, every open's schema upgrade fails just before it commits, as
+/// if the process died mid-upgrade. Tests only.
+#[cfg(feature = "faults")]
+pub static FAIL_UPGRADE_FOR_TEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The armed faults and a log of the statements the store ran.
 #[derive(Debug, Default)]

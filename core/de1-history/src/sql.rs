@@ -8,7 +8,7 @@
 //! `s`, and the live bag it joins is `lb`.
 
 use crate::cursor::{Cursor, CursorError};
-use crate::query::{BeanScope, Dir, HistoryQuery, Sort, SortKey};
+use crate::query::{BeanScope, Chip, Dir, HistoryQuery, Sort, SortKey};
 
 /// A bound value.
 #[derive(Debug, Clone, PartialEq)]
@@ -251,7 +251,13 @@ fn filter(
     }
     if let (Some(method), false) = (&q.method, skip.method) {
         let p = b.text(method);
-        terms.push(format!("{t}.method = {p}"));
+        // A run-only row has no method of its own (recipes-unified §4.1).
+        terms.push(format!("{t}.method = {p} AND {t}.run_only = 0"));
+    }
+    match q.chip {
+        Chip::All => {}
+        Chip::Shots => terms.push(format!("{t}.is_brew_log = 0 AND {t}.run_only = 0")),
+        Chip::Recipes => terms.push(format!("{t}.in_recipe = 1")),
     }
     if !skip.tags {
         for tag in q.tags() {
@@ -530,7 +536,7 @@ pub fn stats(q: &HistoryQuery, path: TextPath) -> Stmt {
         "SELECT s.family, COUNT(*), \
          SUM(s.st_dose), COUNT(s.st_dose), SUM(s.st_yield), COUNT(s.st_yield), \
          SUM(s.st_ratio), COUNT(s.st_ratio), SUM(s.st_time_s), COUNT(s.st_time_s), \
-         SUM(s.st_rating), COUNT(s.st_rating) {} WHERE {w} GROUP BY s.family",
+         SUM(s.st_rating), COUNT(s.st_rating) {} WHERE {w} AND s.run_only = 0 GROUP BY s.family",
         from_scan(
             q,
             Skip::default(),
@@ -569,7 +575,7 @@ pub fn facets(q: &HistoryQuery, path: TextPath) -> FacetStmts {
         },
         &|from, w| {
             format!(
-                "SELECT s.method, COUNT(*) {from} WHERE {w} GROUP BY s.method ORDER BY COUNT(*) DESC, s.method"
+                "SELECT s.method, COUNT(*) {from} WHERE {w} AND s.run_only = 0 GROUP BY s.method ORDER BY COUNT(*) DESC, s.method"
             )
         },
     );
@@ -647,11 +653,12 @@ pub fn doses_for_bag(bean_id: &str, limit: u32) -> Stmt {
 }
 
 /// The grinder and grind of every listed row on a bag that names a grinder,
-/// newest first, for the last grind per (bag, grinder) (#488): the shot's
-/// `grinderModel` (both shapes), its grind (`metadata.grinderSetting` on web,
-/// `grindSetting` on Android, text or number), `completed_at` and its
-/// `grinderId` (rows from before grinder ids have none). Rows without a grind
-/// are left for the caller to skip (a blank string is one).
+/// newest first, for the last grind per (bag, grinder, family) (#488,
+/// recipes-unified §3.5): the shot's `grinderModel` (both shapes), its grind
+/// (`metadata.grinderSetting` on web, `grindSetting` on Android, text or
+/// number), `completed_at`, its `grinderId` (rows from before grinder ids
+/// have none) and its stats `family` (`NULL` is espresso). Rows without a
+/// grind are left for the caller to skip (a blank string is one).
 #[must_use]
 pub fn grinds_for_bag(bean_id: &str) -> Stmt {
     let mut b = Builder::default();
@@ -659,7 +666,7 @@ pub fn grinds_for_bag(bean_id: &str) -> Stmt {
     let sql = format!(
         "SELECT json_extract(s.row_json, '$.grinderModel'), \
          coalesce(json_extract(s.row_json, '$.metadata.grinderSetting'), json_extract(s.row_json, '$.grindSetting')), \
-         s.completed_at, json_extract(s.row_json, '$.grinderId') FROM shot s \
+         s.completed_at, json_extract(s.row_json, '$.grinderId'), s.family FROM shot s \
          WHERE s.deleted_at IS NULL AND s.hold_delete = 0 AND s.bean_id = {p} \
          AND (json_type(s.row_json, '$.grinderModel') = 'text' OR json_type(s.row_json, '$.grinderId') = 'text') \
          ORDER BY s.completed_at DESC, s.id DESC"

@@ -1312,7 +1312,7 @@ pub fn save_bag_grind_json(
     de1_domain::save_bag_grind_json(bean_json, grinder_json, grind, f64_to_ms(now_ms))
 }
 
-/// The grind rows the bag editor's Save refuses (#488). See
+/// The grind rows the bag editor's Save refuses, by slot key (#488, #936). See
 /// `de1_domain::bag_grinds_to_fix`.
 ///
 /// # Errors
@@ -1320,6 +1320,16 @@ pub fn save_bag_grind_json(
 #[wasm_bindgen(js_name = bagGrindsToFixJson)]
 pub fn bag_grinds_to_fix_json(bean_json: &str) -> Result<String, String> {
     de1_domain::bag_grinds_to_fix_json(bean_json)
+}
+
+/// The bag editor's row keys, one per (grinder, family) (#936). See
+/// `de1_domain::bag_grind_slots`.
+///
+/// # Errors
+/// Throws on malformed rows.
+#[wasm_bindgen(js_name = bagGrindSlotsJson)]
+pub fn bag_grind_slots_json(rows_json: &str) -> Result<String, String> {
+    de1_domain::bag_grind_slots_json(rows_json)
 }
 
 /// Selecting a bag as one change and its Undo (#488, review F6). See
@@ -3416,6 +3426,14 @@ pub fn archive_export_formats_json() -> String {
     de1_domain::archive_export_formats_json()
 }
 
+/// The `.crema.zip` member names as an `ArchiveLayout` JSON (#704). See
+/// `de1_domain::archive_layout`.
+#[wasm_bindgen(js_name = archiveLayoutJson)]
+#[must_use]
+pub fn archive_layout_json() -> String {
+    de1_domain::archive_layout_json()
+}
+
 /// Build a Crema JSONL export from an envelope JSON
 /// `{ "beans": [...], "roasters": [...], "shots": [...] }`. Returns
 /// the multi-line JSONL text — one record per line, header first.
@@ -4709,6 +4727,17 @@ impl CremaBridge {
                 .core
                 .pick_container(role, container_id.as_deref()),
         ))
+    }
+
+    /// The container active on `role`'s scale (`"cup"` / `"dose"`), or
+    /// `undefined` (#925): read it after `disconnect_scale` or
+    /// `swap_scale_roles`, which return no events.
+    ///
+    /// # Errors
+    /// Throws on an unknown role.
+    pub fn active_vessel(&self, role: &str) -> Result<Option<String>, String> {
+        let role = scale_role(role)?;
+        Ok(self.state().core.active_vessel(role))
     }
 
     /// Take the cup scale's steady weight as this cup's dose (#665's

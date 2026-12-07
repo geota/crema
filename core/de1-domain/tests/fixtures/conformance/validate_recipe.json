@@ -1,0 +1,910 @@
+{
+	"cases": [
+		{
+			"expected": [
+				{
+					"code": "noSteps",
+					"stepId": null,
+					"text": "Add a step to save",
+					"tier": "blocksSave"
+				}
+			],
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"facts": {}
+			},
+			"name": "no steps blocks Save"
+		},
+		{
+			"expected": [
+				{
+					"code": "waterTimesShotWithNoShot",
+					"stepId": "s_water001",
+					"text": "× the shot needs a Shot before it",
+					"tier": "blocksRun"
+				},
+				{
+					"code": "profileMissing",
+					"stepId": "s_shot0001",
+					"text": "Gone profile isn't in your profiles",
+					"tier": "blocksRun"
+				},
+				{
+					"code": "tooManyShots",
+					"stepId": "s_shot0005",
+					"text": "4 shots is the most",
+					"tier": "blocksRun"
+				},
+				{
+					"code": "waterOverMax",
+					"stepId": "s_water002",
+					"text": "250 g is the most for one Hot water step",
+					"tier": "blocksRun"
+				}
+			],
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000f1",
+					"lastUsedAt": null,
+					"name": "Too much",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"amount": {
+								"mode": "timesShot",
+								"value": 3
+							},
+							"group": "machine",
+							"id": "s_water001",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": null,
+							"vesselId": null
+						},
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-gone",
+								"name": "Gone profile",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0002",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0003",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0004",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0005",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 260
+							},
+							"group": "machine",
+							"id": "s_water002",
+							"kind": "water",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"tempC": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"facts": {
+					"device": {
+						"scales": [
+							"cupScale"
+						],
+						"steamCalibrated": false
+					},
+					"library": {
+						"grinderIds": [
+							"g-1"
+						],
+						"grinderModels": [
+							"niche-zero"
+						],
+						"openCoffeeKeys": [
+							"k-guji"
+						],
+						"profileIds": [
+							"p-adaptive",
+							"builtin:hidden-default"
+						]
+					}
+				}
+			},
+			"name": "a machine recipe's run blockers"
+		},
+		{
+			"expected": [
+				{
+					"code": "noScaleForTarget",
+					"stepId": "s_bloom001",
+					"text": "No cup scale: it waits for a tap",
+					"tier": "info"
+				},
+				{
+					"code": "totalBelowPrevious",
+					"stepId": "s_pour0001",
+					"text": "Lower than the total before it (50 g)",
+					"tier": "blocksRun"
+				},
+				{
+					"code": "noScaleForTarget",
+					"stepId": "s_pour0001",
+					"text": "No cup scale: it waits for a tap",
+					"tier": "info"
+				},
+				{
+					"code": "totalAboveWater",
+					"stepId": "s_pour0002",
+					"text": "Above the hand brew's water (250 g)",
+					"tier": "info"
+				},
+				{
+					"code": "noScaleForTarget",
+					"stepId": "s_pour0002",
+					"text": "No cup scale: it waits for a tap",
+					"tier": "info"
+				},
+				{
+					"code": "noScaleForTarget",
+					"stepId": "s_tea00001",
+					"text": "No dose scale or cup scale: it waits for a tap",
+					"tier": "info"
+				}
+			],
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000f2",
+					"lastUsedAt": null,
+					"name": "Odd V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 40,
+							"group": "hand",
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 50,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 40,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0002",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 300,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "tea",
+							"durationS": null,
+							"group": "hand",
+							"id": "s_tea00001",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 3,
+								"mode": "add",
+								"on": "doseScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"facts": {
+					"device": {
+						"scales": [],
+						"steamCalibrated": true
+					},
+					"library": {
+						"grinderIds": [
+							"g-1"
+						],
+						"grinderModels": [
+							"niche-zero"
+						],
+						"openCoffeeKeys": [
+							"k-guji"
+						],
+						"profileIds": [
+							"p-adaptive",
+							"builtin:hidden-default"
+						]
+					}
+				}
+			},
+			"name": "a hand brew's totals and scales"
+		},
+		{
+			"expected": [
+				{
+					"code": "totalBelowPrevious",
+					"stepId": "s_pour0001",
+					"text": "Lower than the total before it (50 g)",
+					"tier": "blocksRun"
+				},
+				{
+					"code": "totalAboveWater",
+					"stepId": "s_pour0002",
+					"text": "Above the hand brew's water (250 g)",
+					"tier": "info"
+				}
+			],
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000f2",
+					"lastUsedAt": null,
+					"name": "Odd V60",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": 40,
+							"group": "hand",
+							"id": "s_bloom001",
+							"kind": "bloom",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 50,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 40,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0002",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 300,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						},
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": "tea",
+							"durationS": null,
+							"group": "hand",
+							"id": "s_tea00001",
+							"kind": "add",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 3,
+								"mode": "add",
+								"on": "doseScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"facts": {
+					"device": {
+						"scales": [
+							"cupScale"
+						],
+						"steamCalibrated": false
+					}
+				}
+			},
+			"name": "a dose-scale target falls back to the cup scale"
+		},
+		{
+			"expected": [
+				{
+					"code": "handBrewNoPours",
+					"stepId": null,
+					"text": "Hand brew with no pours",
+					"tier": "info"
+				}
+			],
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 15,
+						"method": "french_press",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000f3",
+					"lastUsedAt": null,
+					"name": "Press only",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_press001",
+							"kind": "press",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"facts": {}
+			},
+			"name": "a hand brew with no pours"
+		},
+		{
+			"expected": [
+				{
+					"code": "usualCoffeeNoBag",
+					"stepId": null,
+					"text": "No open bag of Ethiopia Guji",
+					"tier": "info"
+				},
+				{
+					"code": "usualGrinderRemoved",
+					"stepId": null,
+					"text": "The usual grinder was removed from Devices",
+					"tier": "info"
+				},
+				{
+					"code": "grinderSettingsOtherModel",
+					"stepId": null,
+					"text": "Grinder settings for motto, which isn't in Devices",
+					"tier": "info"
+				},
+				{
+					"code": "steamNotCalibrated",
+					"stepId": "s_steam001",
+					"text": "No steam calibration: it steams for the set time",
+					"tier": "info"
+				}
+			],
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [
+						{
+							"grinderModel": "motto",
+							"settings": {
+								"rpm": 80
+							}
+						}
+					],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000f4",
+					"lastUsedAt": null,
+					"name": "Usual",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "builtin:hidden-default",
+								"name": "Default",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"finishC": null,
+							"group": "machine",
+							"id": "s_steam001",
+							"kind": "steam",
+							"label": null,
+							"milk": null,
+							"milkG": 130,
+							"prep": null,
+							"requires": [],
+							"steamS": null,
+							"steamTempC": null,
+							"texture": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": {
+							"coffeeKey": "k-gone",
+							"name": "Ethiopia Guji",
+							"roaster": null
+						},
+						"grinderId": "g-removed"
+					},
+					"v": 1
+				},
+				"facts": {
+					"device": {
+						"scales": [
+							"cupScale"
+						],
+						"steamCalibrated": false
+					},
+					"library": {
+						"grinderIds": [
+							"g-1"
+						],
+						"grinderModels": [
+							"niche-zero"
+						],
+						"openCoffeeKeys": [
+							"k-guji"
+						],
+						"profileIds": [
+							"p-adaptive",
+							"builtin:hidden-default"
+						]
+					}
+				}
+			},
+			"name": "the household: a hidden built-in profile counts, usual coffee, grinder, settings, steam"
+		},
+		{
+			"expected": [
+				{
+					"code": "unknownStep",
+					"stepId": "s_shake001",
+					"text": "Made on a newer Crema. Kept as it is, shown as an instruction.",
+					"tier": "info"
+				}
+			],
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000f5",
+					"lastUsedAt": null,
+					"name": "Shake it",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "p-adaptive",
+								"name": "Adaptive v2",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"group": "hand",
+							"id": "s_shake001",
+							"kind": "shake",
+							"label": "Shake"
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"facts": {}
+			},
+			"name": "an Unknown hand step is shown as an instruction"
+		},
+		{
+			"expected": [
+				{
+					"code": "onlyUnknownSteps",
+					"stepId": null,
+					"text": "Needs a newer Crema",
+					"tier": "blocksRun"
+				},
+				{
+					"code": "unknownStep",
+					"stepId": "s_flush001",
+					"text": "Made on a newer Crema. Kept as it is, skipped when run here.",
+					"tier": "info"
+				}
+			],
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:corpus-10",
+					"lastUsedAt": null,
+					"name": "Descale",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"group": "machine",
+							"id": "s_flush001",
+							"kind": "flush",
+							"label": "Flush",
+							"prep": null,
+							"requires": [],
+							"seconds": 3.0
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"facts": {}
+			},
+			"name": "only Unknown machine steps can't run"
+		},
+		{
+			"expected": [],
+			"input": {
+				"doc": {
+					"brew": null,
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [
+						{
+							"grinderModel": "motto",
+							"settings": {
+								"rpm": 80
+							}
+						}
+					],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000f4",
+					"lastUsedAt": null,
+					"name": "Usual",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"doseG": null,
+							"group": "machine",
+							"id": "s_shot0001",
+							"kind": "shot",
+							"label": null,
+							"preinfS": null,
+							"prep": null,
+							"profile": {
+								"id": "builtin:hidden-default",
+								"name": "Default",
+								"type": "profile"
+							},
+							"requires": [],
+							"tempOffsetC": null,
+							"yieldTarget": null
+						},
+						{
+							"finishC": null,
+							"group": "machine",
+							"id": "s_steam001",
+							"kind": "steam",
+							"label": null,
+							"milk": null,
+							"milkG": 130,
+							"prep": null,
+							"requires": [],
+							"steamS": null,
+							"steamTempC": null,
+							"texture": null,
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": {
+							"coffeeKey": "k-gone",
+							"name": "Ethiopia Guji",
+							"roaster": null
+						},
+						"grinderId": "g-removed"
+					},
+					"v": 1
+				},
+				"facts": {}
+			},
+			"name": "with no facts only the recipe's own rules run"
+		}
+	],
+	"fn": "validate_recipe"
+}

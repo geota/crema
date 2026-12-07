@@ -19,6 +19,7 @@
 
 import { Inflate } from 'fflate';
 import { BACKUP_LIMITS, EntryBudget } from './stream';
+import { archiveLayout } from './layout';
 
 const KiB = 1024;
 const MiB = 1024 * KiB;
@@ -323,7 +324,8 @@ export async function exactDirectoryAt(
 		if (e instanceof BackupReadError) return null;
 		throw e;
 	}
-	if (!d.entries.some((e) => e.name === 'backup.jsonl')) return null;
+	const member = archiveLayout().backupJsonlMember;
+	if (!d.entries.some((e) => e.name === member)) return null;
 	return (await agreesExactly(file, d)) ? d : null;
 }
 

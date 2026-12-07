@@ -1,0 +1,544 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"dirty": true
+			},
+			"input": {
+				"draft": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Mine",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"saved": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "after an edit"
+		},
+		{
+			"expected": {
+				"dirty": false
+			},
+			"input": {
+				"draft": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"saved": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "after its undo"
+		},
+		{
+			"expected": {
+				"dirty": false
+			},
+			"input": {
+				"draft": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": 1790000099000,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000099999,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"saved": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "only the times moved"
+		},
+		{
+			"expected": {
+				"dirty": false
+			},
+			"input": {
+				"draft": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"saved": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"name": "Pour-over",
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "an older row with keys missing, unchanged"
+		},
+		{
+			"expected": {
+				"dirty": false
+			},
+			"input": {
+				"draft": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"saved": {
+					"brew": {
+						"doseG": 15,
+						"method": "pourover",
+						"tempC": 94,
+						"water": {
+							"mode": "grams",
+							"value": 250
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
+					"lastUsedAt": null,
+					"name": "Pour-over",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_pour0001",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				}
+			},
+			"name": "250 and 250.0 are the same number"
+		}
+	],
+	"fn": "recipe_dirty"
+}

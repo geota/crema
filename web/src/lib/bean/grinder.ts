@@ -17,6 +17,7 @@ import type {
 	BagGrind,
 	BagSelectInput,
 	BagSelection,
+	BagGrindSlot,
 	BrewGrindView,
 	CatalogueGrinderInfo,
 	Grinder,
@@ -46,6 +47,7 @@ import {
 	archiveGrinderJson,
 	autoSaveShotGrindJson,
 	bagEditorGrindersJson,
+	bagGrindSlotsJson,
 	bagGrindsToFixJson,
 	bagSelectionUndoJson,
 	brewGrindViewJson,
@@ -82,6 +84,7 @@ import type { Bean } from './model';
 
 export type {
 	BagGrind,
+	BagGrindSlot,
 	BagSelection,
 	BrewGrindView,
 	CatalogueGrinderInfo,
@@ -208,7 +211,30 @@ export function saveBagGrind(bean: Bean, grinder: Grinder | null, grind: string,
 	) as GrindSave & { bean: Bean };
 }
 
-/** The grinder ids of the rows the bag editor's Save refuses (an empty grind). */
+/**
+ * Each row's slot, in order: its key, one per (grinder, family), and its
+ * family, normalised (`null` is espresso). The bag editor keys rows by it
+ * (#936), so two families' rows for one grinder stay apart.
+ */
+export function bagGrindSlots(rows: readonly BagGrind[]): BagGrindSlot[] {
+	return JSON.parse(bagGrindSlotsJson(JSON.stringify(rows))) as BagGrindSlot[];
+}
+
+/**
+ * `keys` made unique for a keyed `{#each}`: a key seen before gets its index
+ * appended. Stored rows can repeat a slot (an import from before the
+ * dedupe), and Svelte throws on a duplicate key; Save's merge collapses them.
+ */
+export function eachKeys(keys: readonly string[]): string[] {
+	const seen = new Set<string>();
+	return keys.map((k, i) => {
+		const out = seen.has(k) ? `${k}#${i}` : k;
+		seen.add(k);
+		return out;
+	});
+}
+
+/** The slot keys ({@link bagGrindSlots}) of the rows the bag editor's Save refuses (an empty grind). */
 export function bagGrindsToFix(bean: Bean): string[] {
 	return JSON.parse(bagGrindsToFixJson(JSON.stringify(bean))) as string[];
 }
@@ -408,14 +434,16 @@ export interface ShotGrindRow {
 	grinderId?: string | null;
 	grinderModel?: string | null;
 	metadata?: { grinderSetting?: string | number | null } | null;
+	/** A Brew Log row's method; absent on a DE1 shot (the espresso family). */
+	brewMethod?: string | null;
 }
 
 /**
  * The newest grind per grinder on a bag, newest first, from its rows
  * (`de1_domain::last_grinds_from_rows`, REVIEW-CORE M1: the grouping the
- * history's `last_grinds_for_bag` applies): by grinder id, and by name
- * (trimmed, any case) for rows from before grinder ids. An old numeric grind
- * reads as its text.
+ * history's `last_grinds_for_bag` applies): per grind family (a V60 brew is
+ * never the espresso grind), by grinder id, and by name (trimmed, any case)
+ * for rows from before grinder ids. An old numeric grind reads as its text.
  */
 export function lastGrindsFromRows(rows: readonly ShotGrindRow[]): LastGrind[] {
 	const core: LastGrindRow[] = rows.map((s) => {
@@ -426,7 +454,8 @@ export function lastGrindsFromRows(rows: readonly ShotGrindRow[]): LastGrind[] {
 			grinderId: typeof s.grinderId === 'string' ? s.grinderId : undefined,
 			grinderModel: typeof s.grinderModel === 'string' ? s.grinderModel : undefined,
 			// The core reads a stored number as its text.
-			grind: (typeof grind === 'string' || typeof grind === 'number' ? grind : undefined) as string | undefined
+			grind: (typeof grind === 'string' || typeof grind === 'number' ? grind : undefined) as string | undefined,
+			brewMethod: typeof s.brewMethod === 'string' ? s.brewMethod : undefined
 		};
 	});
 	return JSON.parse(lastGrindsFromRowsJson(JSON.stringify(core))) as LastGrind[];

@@ -1,0 +1,942 @@
+//! The views of a recipe both shells draw (`recipes-unified.md` §2.1): the
+//! step envelope ([`StepView`]), the editor ([`RecipeEditorView`]), the run
+//! ([`RecipeRunView`]) and the library row's additions to
+//! [`RecipeSummary`]. Typeshare'd, read-only, adjacently tagged enums, no
+//! `flatten`.
+//!
+//! A [`StepView`] is a generic envelope any shell can draw for any kind,
+//! including a kind from a newer Crema (Ext F6): its words and numbers come
+//! from here, its targets from [`resolve_steps`], its end from
+//! [`crate::step_end`]. Kind-specific detail, for the step sheets, is
+//! optional ([`StepDetail`]).
+
+use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
+
+use crate::brew::StepAdvance;
+use crate::brew_selection::RecipeSummary;
+use crate::container::{Contents, DeviceRole, Target, TargetMode};
+use crate::cup_lines::{num, temp, weight};
+use crate::recipe::{
+    ManualKind, ProfileChoice, RecipeDoc, RecipeIcon, RecipeStep, StepGroup, StepKind,
+    StepKindInfo, StepKindName, Texture, WaterAmountKind, step_kind_info, step_kind_table,
+};
+use crate::recipe_rules::{
+    RECIPE_STEP_CAP, ResolveCup, ResolvedRecipe, ResolvedStep, ResolvedTarget, StepEnd,
+    resolve_steps,
+};
+use crate::recipe_validate::{
+    IssueTier, RecipeFacts, RecipeIssue, SuggestedName, suggested_name, validate_recipe,
+};
+use crate::yield_target::YieldTarget;
+
+/// Steam steps are offered in Add a step from release 2 (§11). Until then a
+/// recipe that has one (a template, an import) keeps and shows it.
+pub const STEAM_STEPS_OFFERED: bool = false;
+
+/// The units the words are in: the user's weight (`g` or `oz`) and
+/// temperature (`C` or `F`).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ViewUnits {
+    pub weight: String,
+    pub temp: String,
+}
+
+impl Default for ViewUnits {
+    fn default() -> Self {
+        Self {
+            weight: "g".to_owned(),
+            temp: "C".to_owned(),
+        }
+    }
+}
+
+/// Which Brew page a recipe shows (§3.3): the Manual page with a hand brew,
+/// else the espresso page with the step card. Read from `brew`, never from
+/// the current step, so it never flips mid-run.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecipePage {
+    Manual,
+    Espresso,
+}
+
+/// The page `doc` shows.
+#[must_use]
+pub fn recipe_page(doc: &RecipeDoc) -> RecipePage {
+    if doc.brew.is_some() {
+        RecipePage::Manual
+    } else {
+        RecipePage::Espresso
+    }
+}
+
+/// Where a step is in a run.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StepStatus {
+    #[default]
+    Pending,
+    Current,
+    Done,
+    Skipped,
+    /// The run ended before the step ran.
+    NotRun,
+}
+
+/// The run actions a step allows now.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepActions {
+    pub next: bool,
+    pub skip: bool,
+    pub back: bool,
+    pub redo: bool,
+}
+
+/// A Water step's amount, as the sheet edits it.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaterMode {
+    Grams,
+    TimesShot,
+}
+
+/// A step's kind-specific values, for its sheet.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content", rename_all = "camelCase")]
+pub enum StepDetail {
+    #[serde(rename_all = "camelCase")]
+    Shot {
+        /// The profile's id: the pinned one, or the bean profile's fallback.
+        profile_id: String,
+        /// The name snapshot.
+        profile_name: String,
+        /// "The bean's profile": the active bag's link, else the fallback.
+        bean_profile: bool,
+        dose_g: Option<f32>,
+        yield_target: Option<YieldTarget>,
+        temp_offset_c: Option<f32>,
+        preinf_s: Option<f32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Steam {
+        milk_g: Option<f32>,
+        steam_s: Option<f32>,
+        steam_temp_c: Option<f32>,
+        /// The milk kind's wire name; `None` = dairy.
+        milk: Option<String>,
+        finish_c: Option<f32>,
+        texture: Option<Texture>,
+        vessel_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Water {
+        mode: WaterMode,
+        /// Grams, or the × of the shot.
+        value: f32,
+        temp_c: Option<f32>,
+        vessel_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Hand {
+        kind: ManualKind,
+        /// As stored.
+        target: Option<Target>,
+        contents: Option<Contents>,
+        duration_s: Option<u32>,
+        advance: StepAdvance,
+        vessel_id: Option<String>,
+    },
+}
+
+/// One step, as any shell draws it (§3.2, Ext F6).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepView {
+    pub id: String,
+    /// 1-based, for the kind tile.
+    pub number: u32,
+    pub group: StepGroup,
+    /// The kind; `None` = Unknown (made on a newer Crema).
+    pub kind: Option<StepKindName>,
+    /// The glyph id (designs/recipes `K.STEP`); [`UNKNOWN_GLYPH`] for an
+    /// Unknown step.
+    pub glyph: String,
+    /// The step's label, else its kind's default label.
+    pub label: String,
+    /// Whether [`Self::label`] is the kind's default (grey in the editor).
+    pub label_is_default: bool,
+    pub prep: Option<String>,
+    /// Words for a follower (a hand step's body).
+    pub body: Option<String>,
+    /// The main value: "18 → 36 g", "to 250 g · 0:45", "100 g", "× 3 the shot".
+    pub primary: Option<String>,
+    /// A second value: the profile, a temperature, "Made on a newer Crema".
+    pub secondary: Option<String>,
+    /// This cup's target (§2.7).
+    pub target: Option<ResolvedTarget>,
+    pub ends: StepEnd,
+    /// Live progress 0..=1 in a run.
+    pub progress: Option<f32>,
+    pub status: StepStatus,
+    pub actions: StepActions,
+    /// Why the last action on it was refused.
+    pub refusal_note: Option<String>,
+    /// Its issues, in tier order (the editor's row).
+    pub issues: Vec<RecipeIssue>,
+    pub detail: Option<StepDetail>,
+}
+
+/// A link of the library chain: a step's glyph and its key numbers
+/// ("☕ 18 → 36 g › ♨ 130 g").
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainLink {
+    pub step_id: String,
+    pub glyph: String,
+    pub text: Option<String>,
+}
+
+/// The glyph of a step made on a newer Crema (designs/recipes `K.STEP.unknown`).
+pub const UNKNOWN_GLYPH: &str = "unknown";
+
+fn mmss(s: u32) -> String {
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn detail(step: &RecipeStep) -> Option<StepDetail> {
+    Some(match &step.kind {
+        StepKind::Shot(s) => {
+            let (profile_id, profile_name, bean_profile) = match &s.profile {
+                ProfileChoice::Profile { id, name, .. } => (id.clone(), name.clone(), false),
+                ProfileChoice::BeanProfile {
+                    fallback_id,
+                    fallback_name,
+                    ..
+                } => (fallback_id.clone(), fallback_name.clone(), true),
+            };
+            StepDetail::Shot {
+                profile_id,
+                profile_name,
+                bean_profile,
+                dose_g: s.dose_g,
+                yield_target: s.yield_target.as_ref().map(|y| y.target),
+                temp_offset_c: s.temp_offset_c,
+                preinf_s: s.preinf_s,
+            }
+        }
+        StepKind::Steam(s) => StepDetail::Steam {
+            milk_g: s.milk_g,
+            steam_s: s.steam_s,
+            steam_temp_c: s.steam_temp_c,
+            milk: s.milk.as_ref().map(|m| m.wire().to_owned()),
+            finish_c: s.finish_c,
+            texture: s.texture,
+            vessel_id: s.vessel_id.clone(),
+        },
+        StepKind::Water(w) => {
+            let (mode, value) = match w.amount.amount {
+                WaterAmountKind::Grams(g) => (WaterMode::Grams, g),
+                WaterAmountKind::TimesShot(x) => (WaterMode::TimesShot, x),
+            };
+            StepDetail::Water {
+                mode,
+                value,
+                temp_c: w.temp_c,
+                vessel_id: w.vessel_id.clone(),
+            }
+        }
+        StepKind::Manual(m) => StepDetail::Hand {
+            kind: m.kind,
+            target: m.target.as_ref().map(|t| t.target),
+            contents: m.contents.clone(),
+            duration_s: m.duration_s,
+            advance: m.advance,
+            vessel_id: m.vessel_id.clone(),
+        },
+        StepKind::Unknown(_) => return None,
+    })
+}
+
+/// The main and second value words of a step, for this cup.
+fn values(step: &RecipeStep, r: &ResolvedStep, u: &ViewUnits) -> (Option<String>, Option<String>) {
+    let w = |g: f32| weight(g, &u.weight);
+    match &step.kind {
+        StepKind::Shot(s) => {
+            let name = match &s.profile {
+                ProfileChoice::Profile { name, .. } => name.trim().to_owned(),
+                ProfileChoice::BeanProfile { fallback_name, .. } => {
+                    format!("The bean's profile, else {}", fallback_name.trim())
+                }
+            };
+            let primary = match (
+                s.dose_g,
+                r.shot_out_g,
+                s.yield_target.as_ref().map(|y| y.target),
+            ) {
+                // "18 → 36 g": the dose's unit is the yield's.
+                (Some(d), Some(out), _) if u.weight != "oz" => {
+                    Some(format!("{} → {}", num(d, 1), w(out)))
+                }
+                (Some(d), Some(out), _) => Some(format!("{} → {}", w(d), w(out))),
+                (None, Some(out), _) => Some(format!("→ {}", w(out))),
+                (Some(d), None, Some(YieldTarget::Ratio(x))) => {
+                    Some(format!("{} · 1:{}", w(d), num(x, 1)))
+                }
+                (None, None, Some(YieldTarget::Ratio(x))) => Some(format!("1:{}", num(x, 1))),
+                (Some(d), None, _) => Some(w(d)),
+                (None, None, _) => None,
+            };
+            (primary, Some(name))
+        }
+        StepKind::Steam(s) => {
+            let primary = match (s.milk_g, s.steam_s) {
+                (Some(g), _) => Some(format!("{} milk", w(g))),
+                (None, Some(t)) => Some(format!("{} s", num(t, 0))),
+                (None, None) => None,
+            };
+            (primary, s.steam_temp_c.map(|c| temp(c, &u.temp)))
+        }
+        StepKind::Water(wa) => {
+            let primary = match wa.amount.amount {
+                WaterAmountKind::Grams(g) => w(g),
+                WaterAmountKind::TimesShot(x) => match r.water_g {
+                    Some(g) => format!("× {} the shot · {}", num(x, 1), w(g)),
+                    None => format!("× {} the shot", num(x, 1)),
+                },
+            };
+            (Some(primary), wa.temp_c.map(|c| temp(c, &u.temp)))
+        }
+        StepKind::Manual(m) => {
+            let target = r.target.map(|t| match t.mode {
+                TargetMode::Total => format!("to {}", w(t.g)),
+                TargetMode::Add => format!("+{}", w(t.g)),
+            });
+            let time = match (r.end.expected_s, m.duration_s.filter(|d| *d > 0)) {
+                (Some(e), _) => Some(format!("about {}", mmss(e))),
+                (None, Some(d)) => Some(mmss(d)),
+                (None, None) => None,
+            };
+            let primary = match (target, time) {
+                (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+                (a, b) => a.or(b),
+            };
+            (primary, None)
+        }
+        StepKind::Unknown(_) => (None, Some("Made on a newer Crema".to_owned())),
+    }
+}
+
+fn step_view(
+    index: usize,
+    step: &RecipeStep,
+    r: &ResolvedStep,
+    issues: &[RecipeIssue],
+    u: &ViewUnits,
+) -> StepView {
+    let group = step.group();
+    let info = step.kind.name().map(step_kind_info);
+    let label = step
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    let default_label = match &step.kind {
+        StepKind::Unknown(v) => v
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Step")
+            .to_owned(),
+        _ => info
+            .as_ref()
+            .map(|i| i.default_label.clone())
+            .unwrap_or_default(),
+    };
+    let body = match &step.kind {
+        StepKind::Manual(m) => m.body.clone(),
+        StepKind::Unknown(v) => v
+            .get("body")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        _ => None,
+    };
+    let (primary, secondary) = values(step, r, u);
+    StepView {
+        id: step.id.clone(),
+        number: u32::try_from(index + 1).unwrap_or(u32::MAX),
+        group,
+        kind: step.kind.name(),
+        glyph: info.map_or_else(|| UNKNOWN_GLYPH.to_owned(), |i| i.glyph),
+        label: label.map_or(default_label, str::to_owned),
+        label_is_default: label.is_none(),
+        prep: step.prep.clone(),
+        body,
+        primary,
+        secondary,
+        target: r.target,
+        ends: r.end.clone(),
+        progress: None,
+        status: StepStatus::Pending,
+        actions: StepActions::default(),
+        refusal_note: None,
+        issues: issues
+            .iter()
+            .filter(|i| i.step_id.as_deref() == Some(step.id.as_str()))
+            .cloned()
+            .collect(),
+        detail: detail(step),
+    }
+}
+
+/// Every step's view for this cup, with its issues.
+#[must_use]
+pub fn step_views(
+    doc: &RecipeDoc,
+    resolved: &ResolvedRecipe,
+    issues: &[RecipeIssue],
+    units: &ViewUnits,
+) -> Vec<StepView> {
+    doc.steps
+        .iter()
+        .zip(&resolved.steps)
+        .enumerate()
+        .map(|(i, (s, r))| step_view(i, s, r, issues, units))
+        .collect()
+}
+
+/// The library chain of `doc`: every step's glyph and main value.
+#[must_use]
+pub fn recipe_chain(doc: &RecipeDoc, units: &ViewUnits) -> Vec<ChainLink> {
+    let resolved = resolve_steps(doc, &ResolveCup::default());
+    step_views(doc, &resolved, &[], units)
+        .into_iter()
+        .map(|v| ChainLink {
+            step_id: v.id,
+            glyph: v.glyph,
+            text: v.primary,
+        })
+        .collect()
+}
+
+/// The devices a recipe needs (§2.5): every known step's `needs`, in the
+/// role order. An Unknown machine step adds the De1, so a relay field never
+/// offers it to a phone that can't run it.
+#[must_use]
+pub fn recipe_needs(doc: &RecipeDoc) -> Vec<DeviceRole> {
+    let mut needs = Vec::new();
+    for s in &doc.steps {
+        let roles = match s.kind.name() {
+            Some(k) => step_kind_info(k).needs,
+            None if s.group() == StepGroup::Machine => vec![DeviceRole::De1],
+            None => vec![],
+        };
+        for r in roles {
+            if !needs.contains(&r) {
+                needs.push(r);
+            }
+        }
+    }
+    needs
+}
+
+fn icon_name(doc: &RecipeDoc) -> Option<String> {
+    match &doc.icon {
+        Some(RecipeIcon::Glyph(g)) => Some(g.clone()),
+        Some(RecipeIcon::Other(_)) | None => None,
+    }
+}
+
+/// The [`RecipeSummary`] of a recipe document. A recipe with no hand brew
+/// has no method, dose or water: `method` is empty and `dose_g` and
+/// `water_g` are 0, and the row shows its [`RecipeSummary::chain`].
+#[must_use]
+pub fn recipe_doc_summary(doc: &RecipeDoc, units: &ViewUnits) -> RecipeSummary {
+    let resolved = resolve_steps(doc, &ResolveCup::default());
+    let (method, dose_g, water_g, temp_c) =
+        resolved
+            .brew
+            .as_ref()
+            .map_or((String::new(), 0.0, 0.0, None), |b| {
+                (
+                    b.method.clone(),
+                    b.dose_g,
+                    b.water_g,
+                    b.temp_c.filter(|t| t.is_finite()),
+                )
+            });
+    let mut timed = false;
+    let mut total_ms = 0u64;
+    let mut open_ended = false;
+    for s in &doc.steps {
+        if let StepKind::Manual(m) = &s.kind {
+            match m.duration_s {
+                Some(d) => {
+                    timed = true;
+                    total_ms = total_ms.saturating_add(u64::from(d) * 1000);
+                }
+                None => open_ended |= m.target.is_none(),
+            }
+        }
+    }
+    RecipeSummary {
+        id: doc.id.clone(),
+        name: doc.name.trim().to_owned(),
+        method,
+        dose_g,
+        water_g,
+        temp_c,
+        estimated: timed.then_some(crate::brew::RecipeTimeEstimate {
+            total_ms,
+            open_ended,
+        }),
+        step_count: u32::try_from(doc.steps.len()).unwrap_or(u32::MAX),
+        icon: icon_name(doc),
+        chain: recipe_chain(doc, units),
+        needs: recipe_needs(doc),
+    }
+}
+
+/// The Hand brew group (§6.2).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandBrewView {
+    pub method: String,
+    pub dose_g: f32,
+    /// As stored: grams or 1:x.
+    pub water: YieldTarget,
+    /// This cup's grams.
+    pub water_g: f32,
+    pub temp_c: Option<f32>,
+}
+
+/// Add a step (§6.2): The machine and By hand, from the kind table.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddStepView {
+    pub machine: Vec<StepKindInfo>,
+    pub hand: Vec<StepKindInfo>,
+    /// False at the cap.
+    pub enabled: bool,
+    /// "20 steps is the most" at the cap.
+    pub note: Option<String>,
+}
+
+/// The Usually with group (A18).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsuallyView {
+    pub coffee_key: Option<String>,
+    pub coffee_name: Option<String>,
+    pub roaster: Option<String>,
+    pub grinder_id: Option<String>,
+}
+
+/// The Details group.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailsView {
+    pub drinker: Option<String>,
+    pub notes: Option<String>,
+    pub credit: Option<String>,
+    pub source_url: Option<String>,
+    pub pin_rank: Option<u32>,
+}
+
+/// The editor page (§6.2): every row the shell draws, with its values,
+/// issues and enabled actions.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeEditorView {
+    pub id: String,
+    /// As stored; the shell shows [`Self::suggested_name`] grey when empty.
+    pub name: String,
+    pub suggested_name: SuggestedName,
+    /// A built-in: read-only, Duplicate to edit.
+    pub read_only: bool,
+    pub icon: Option<String>,
+    pub chain: Vec<ChainLink>,
+    pub needs: Vec<DeviceRole>,
+    pub page: RecipePage,
+    pub brew: Option<HandBrewView>,
+    pub steps: Vec<StepView>,
+    pub add_step: AddStepView,
+    pub usually: UsuallyView,
+    /// The models the recipe holds grinder settings for.
+    pub grinder_models: Vec<String>,
+    pub details: DetailsView,
+    /// Every issue, recipe-level first.
+    pub issues: Vec<RecipeIssue>,
+    /// Some issue blocks Save.
+    pub blocks_save: bool,
+    /// How many issues block running ("1 thing to fix before it can run").
+    pub blocks_run: u32,
+}
+
+/// The editor view of `doc`, checked against `facts`.
+#[must_use]
+pub fn recipe_editor_view(
+    doc: &RecipeDoc,
+    facts: &RecipeFacts,
+    units: &ViewUnits,
+) -> RecipeEditorView {
+    let resolved = resolve_steps(doc, &ResolveCup::default());
+    let issues = validate_recipe(doc, facts);
+    let steps = step_views(doc, &resolved, &issues, units);
+    let at_cap = doc.steps.len() >= RECIPE_STEP_CAP;
+    let (machine, hand): (Vec<StepKindInfo>, Vec<StepKindInfo>) = step_kind_table()
+        .into_iter()
+        .filter(|i| i.kind != StepKindName::Steam || STEAM_STEPS_OFFERED)
+        .partition(|i| i.needs.contains(&DeviceRole::De1));
+    let brew = doc
+        .brew
+        .as_ref()
+        .zip(resolved.brew.as_ref())
+        .map(|(b, r)| HandBrewView {
+            method: b.method.clone(),
+            dose_g: b.dose_g,
+            water: b.water.target,
+            water_g: r.water_g,
+            temp_c: b.temp_c,
+        });
+    let coffee = doc.usually.coffee.as_ref();
+    RecipeEditorView {
+        id: doc.id.clone(),
+        name: doc.name.clone(),
+        suggested_name: suggested_name(doc),
+        read_only: crate::is_builtin_recipe(&doc.id),
+        icon: icon_name(doc),
+        chain: steps
+            .iter()
+            .map(|v| ChainLink {
+                step_id: v.id.clone(),
+                glyph: v.glyph.clone(),
+                text: v.primary.clone(),
+            })
+            .collect(),
+        needs: recipe_needs(doc),
+        page: recipe_page(doc),
+        brew,
+        steps,
+        add_step: AddStepView {
+            machine,
+            hand,
+            enabled: !at_cap,
+            note: at_cap.then(|| format!("{RECIPE_STEP_CAP} steps is the most")),
+        },
+        usually: UsuallyView {
+            coffee_key: coffee.map(|c| c.coffee_key.clone()),
+            coffee_name: coffee.map(|c| c.name.clone()),
+            roaster: coffee.and_then(|c| c.roaster.clone()),
+            grinder_id: doc.usually.grinder_id.clone(),
+        },
+        grinder_models: doc
+            .grinder_settings
+            .iter()
+            .map(|g| g.grinder_model.clone())
+            .collect(),
+        details: DetailsView {
+            drinker: doc.drinker.clone(),
+            notes: doc.notes.clone(),
+            credit: doc.credit.clone(),
+            source_url: doc.source_url.clone(),
+            pin_rank: doc.pin_rank,
+        },
+        blocks_save: issues.iter().any(|i| i.tier == IssueTier::BlocksSave),
+        blocks_run: u32::try_from(
+            issues
+                .iter()
+                .filter(|i| i.tier == IssueTier::BlocksRun)
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
+        issues,
+    }
+}
+
+/// A run's phase.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunPhase {
+    /// Selected and ready; nothing has run.
+    Armed,
+    Running,
+    Paused,
+    /// Every step done or skipped; the Done card.
+    Done,
+    /// Ended early (End, a pick, the timeout).
+    Ended,
+}
+
+/// A clock as an anchor (§3.2): the shell's only arithmetic is
+/// `elapsed_ms + (now − at_ms)` while `running`.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunClock {
+    #[typeshare(serialized_as = "I64")]
+    pub elapsed_ms: u64,
+    /// Wall-clock ms the anchor was taken at.
+    #[typeshare(serialized_as = "I64")]
+    pub at_ms: u64,
+    pub running: bool,
+}
+
+/// Which way a step clock counts.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClockCounts {
+    Up,
+    Down,
+}
+
+/// The current step's clock, as an anchor.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepClock {
+    /// Remaining (counting down) or elapsed (counting up), ms at `at_ms`.
+    #[typeshare(serialized_as = "I64")]
+    pub remaining_ms: u64,
+    #[typeshare(serialized_as = "I64")]
+    pub at_ms: u64,
+    pub running: bool,
+    pub counts: ClockCounts,
+}
+
+/// What a run holds, one field per surface (§3.13).
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunHolds {
+    /// Feeds `idle_sleep_busy` inside the core.
+    pub de1_awake: bool,
+    /// Both savers.
+    pub saver: bool,
+    /// Web wake lock, Android `FLAG_KEEP_SCREEN_ON`.
+    pub screen: bool,
+    /// A timed screen hold (Q1's armed start-on-first-pour).
+    #[typeshare(serialized_as = "Option<I64>")]
+    pub screen_until_ms: Option<u64>,
+    /// Android's background link.
+    pub keep_alive: bool,
+    /// Firmware flash, both shells.
+    pub flash_blocked: bool,
+    /// Web reload, update and restore.
+    pub reload_waits: bool,
+}
+
+/// The Done card (§3.12): what the cup was, shown on the next cup's armed
+/// view until it fades. Every line is the core's.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoneCard {
+    /// The run it closed.
+    pub run_id: String,
+    /// One line per step ("Bloom · 45 g · 0:45", "Shot skipped").
+    pub lines: Vec<String>,
+    /// "Back to … for next cup", from the cup the run ended; `None` when no
+    /// one-off ended (filled where the cup lives).
+    pub reset_line: Option<String>,
+    /// An unsaved grind ("Grind 13.5 not saved to the bag"), filled where the
+    /// grind lives.
+    pub grind_line: Option<String>,
+    /// Wall-clock ms the card fades at.
+    #[typeshare(serialized_as = "I64")]
+    pub fades_at_ms: u64,
+}
+
+/// A run as both shells and the relay draw it (§3.2). The runner
+/// (`recipe_run`) fills it; before a run it is the armed view of the recipe,
+/// from [`recipe_armed_view`]. The detach offer comes with the machine steps.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeRunView {
+    /// `run:<uuid-v7>`, minted at arm; `None` for a preview.
+    pub run_id: Option<String>,
+    pub recipe_id: String,
+    pub recipe_name: String,
+    pub phase: RunPhase,
+    pub page: RecipePage,
+    /// The current step's id.
+    pub current: Option<String>,
+    pub steps: Vec<StepView>,
+    pub clock: RunClock,
+    pub step_clock: Option<StepClock>,
+    pub holds: RunHolds,
+    /// When the core wants its next tick, on its monotonic clock.
+    #[typeshare(serialized_as = "Option<I64>")]
+    pub next_wake_ms: Option<u64>,
+    /// The last cup's card, on the next cup's armed view.
+    pub done: Option<DoneCard>,
+}
+
+/// The armed view of `doc` for this cup, before anything runs: every step
+/// pending with this cup's targets (the Manual page's staircase before
+/// Start, and the editor's Preview run). An armed recipe holds nothing (Q1).
+#[must_use]
+pub fn recipe_armed_view(
+    doc: &RecipeDoc,
+    cup: &ResolveCup,
+    units: &ViewUnits,
+    run_id: Option<String>,
+) -> RecipeRunView {
+    let resolved = resolve_steps(doc, cup);
+    let steps = step_views(doc, &resolved, &[], units);
+    RecipeRunView {
+        run_id,
+        recipe_id: doc.id.clone(),
+        recipe_name: doc.name.trim().to_owned(),
+        phase: RunPhase::Armed,
+        page: recipe_page(doc),
+        current: steps.first().map(|s| s.id.clone()),
+        steps,
+        clock: RunClock::default(),
+        step_clock: None,
+        holds: RunHolds::default(),
+        next_wake_ms: None,
+        done: None,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SummaryInput {
+    doc: serde_json::Value,
+    #[serde(default)]
+    units: ViewUnits,
+}
+
+/// [`recipe_doc_summary`] over JSON: `{ doc, units? }` in, a
+/// [`RecipeSummary`] out.
+///
+/// # Errors
+/// On malformed input, or a recipe that needs a newer Crema.
+pub fn recipe_doc_summary_json(input_json: &str) -> Result<String, String> {
+    let input: SummaryInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let doc = RecipeDoc::from_value(input.doc).map_err(|e| e.to_string())?;
+    serde_json::to_string(&recipe_doc_summary(&doc, &input.units)).map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArmedInput {
+    doc: serde_json::Value,
+    #[serde(default)]
+    cup: ResolveCup,
+    #[serde(default)]
+    units: ViewUnits,
+}
+
+/// [`recipe_armed_view`] over JSON: `{ doc, cup?, units? }` in, a
+/// [`RecipeRunView`] out (no run id).
+///
+/// # Errors
+/// On malformed input, or a recipe that needs a newer Crema.
+pub fn recipe_armed_view_json(input_json: &str) -> Result<String, String> {
+    let input: ArmedInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let doc = RecipeDoc::from_value(input.doc).map_err(|e| e.to_string())?;
+    serde_json::to_string(&recipe_armed_view(&doc, &input.cup, &input.units, None))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn drink() -> RecipeDoc {
+        RecipeDoc::from_value(json!({
+            "v": 1, "id": "recipe:d", "name": " Flat white ", "createdAt": 1, "updatedAt": 1,
+            "icon": {"type": "glyph", "name": "flatwhite"},
+            "steps": [
+                {"id": "s_shot0001", "kind": "shot", "profile": {"type": "profile", "id": "p", "name": "Adaptive"},
+                 "doseG": 18, "yieldTarget": {"mode": "grams", "value": 36}},
+                {"id": "s_steam001", "kind": "steam", "milkG": 130, "steamTempC": 140},
+                {"id": "s_flush001", "group": "machine", "kind": "flush", "label": "Flush"}
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_drinks_summary_has_its_chain_needs_and_icon_and_no_hand_brew() {
+        let s = recipe_doc_summary(&drink(), &ViewUnits::default());
+        assert_eq!(s.name, "Flat white");
+        assert_eq!((s.method.as_str(), s.dose_g, s.water_g), ("", 0.0, 0.0));
+        assert_eq!(s.icon.as_deref(), Some("flatwhite"));
+        let chain: Vec<(&str, Option<&str>)> = s
+            .chain
+            .iter()
+            .map(|l| (l.glyph.as_str(), l.text.as_deref()))
+            .collect();
+        assert_eq!(
+            chain,
+            [
+                ("shot", Some("18 → 36 g")),
+                ("milk", Some("130 g milk")),
+                (UNKNOWN_GLYPH, None)
+            ]
+        );
+        assert_eq!(s.needs, [DeviceRole::De1]);
+    }
+
+    #[test]
+    fn words_follow_the_users_units() {
+        let u = ViewUnits {
+            weight: "oz".into(),
+            temp: "F".into(),
+        };
+        let doc = drink();
+        let r = resolve_steps(&doc, &ResolveCup::default());
+        let views = step_views(&doc, &r, &[], &u);
+        assert_eq!(views[0].primary.as_deref(), Some("0.63 oz → 1.27 oz"));
+        assert_eq!(views[1].secondary.as_deref(), Some("284 °F"));
+        assert_eq!(views[2].label, "Flush");
+        assert_eq!(views[2].secondary.as_deref(), Some("Made on a newer Crema"));
+    }
+
+    #[test]
+    fn the_armed_view_holds_nothing_and_picks_the_page_from_the_hand_brew() {
+        let v = recipe_armed_view(
+            &drink(),
+            &ResolveCup::default(),
+            &ViewUnits::default(),
+            None,
+        );
+        assert_eq!(v.page, RecipePage::Espresso);
+        assert_eq!(v.phase, RunPhase::Armed);
+        assert_eq!(v.holds, RunHolds::default());
+        assert_eq!(v.current.as_deref(), Some("s_shot0001"));
+        let v60 = &crate::builtin_recipe_docs()[0];
+        assert_eq!(recipe_page(v60), RecipePage::Manual);
+    }
+
+    #[test]
+    fn an_old_recipes_summary_gains_the_chain_of_its_migration() {
+        let old = crate::builtin_brew_recipes().remove(0);
+        let s = crate::recipe_summary(&old);
+        assert_eq!(s.chain.len(), old.steps.len());
+        assert_eq!(s.chain[0].text.as_deref(), Some("to 50 g · 0:45"));
+        assert_eq!(s.needs, [DeviceRole::CupScale]);
+        assert_eq!(s.icon, None);
+    }
+}

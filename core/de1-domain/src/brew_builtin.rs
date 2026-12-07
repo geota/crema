@@ -97,6 +97,12 @@ pub fn builtin_recipe_docs() -> &'static [RecipeDoc] {
     docs()
 }
 
+/// [`builtin_recipe_docs`] as JSON: the recipe documents, as stored.
+#[must_use]
+pub fn builtin_recipes_json() -> String {
+    serde_json::to_string(docs()).unwrap_or_else(|_| "[]".to_owned())
+}
+
 /// Every built-in brew recipe, in catalogue order (grouped by method).
 #[must_use]
 pub fn builtin_brew_recipes() -> Vec<BrewRecipe> {

@@ -135,7 +135,13 @@ pub mod pull_run;
 pub mod quick_save;
 pub mod recipe;
 pub mod recipe_call;
+pub mod recipe_edit;
+pub mod recipe_rules;
+pub mod recipe_run;
 pub mod recipe_store;
+pub mod recipe_templates;
+pub mod recipe_validate;
+pub mod recipe_view;
 pub mod replay;
 pub mod retention_fit;
 pub mod run_record;
@@ -181,13 +187,14 @@ pub mod yield_target;
 
 pub use archive_plan::{
     ARCHIVE_IMAGES_DIR, ArchiveEntry, ArchiveFormat, ArchiveFormatInfo, ArchiveImport,
-    ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
+    ArchiveLayout, ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
     ArchiveRefusalCode, ArchiveZip, BC_MAIN_MEMBER, BcArchivePlan, ImportedShotPlan,
     LIBRARY_JSONL_MEMBER, LibraryArchivePlan, archive_export_formats, archive_export_formats_json,
-    archive_photo_binds, archive_photo_binds_json, archive_read_plan, archive_read_plan_json,
-    archive_zip_read_plan, bc_archive_import, bc_archive_import_json, bc_archive_plan,
-    bc_archive_plan_json, imported_shot_plan, imported_shot_plan_json, library_archive_import,
-    library_archive_import_json, library_archive_plan, library_archive_plan_json,
+    archive_layout, archive_layout_json, archive_photo_binds, archive_photo_binds_json,
+    archive_read_plan, archive_read_plan_json, archive_zip_read_plan, bc_archive_import,
+    bc_archive_import_json, bc_archive_plan, bc_archive_plan_json, imported_shot_plan,
+    imported_shot_plan_json, library_archive_import, library_archive_import_json,
+    library_archive_plan, library_archive_plan_json,
 };
 pub use auto_tare::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES,
@@ -211,17 +218,18 @@ pub use backup_retention::{
     parse_auto_backup_name,
 };
 pub use bag_grind::{
-    AutoSaveInput, BagGrind, BagSelectInput, BagSelection, GrindSave, GrinderPickInput,
-    GrinderPickRow, GrinderSwitchInput, LastGrind, LastGrindRow, NO_GRINDER_ID, SelectionChange,
-    SelectionState, SetTo, StagedGrinderPick, StagedGrindersInput, StagedGrindersSave,
-    auto_save_shot_grind, auto_save_shot_grind_json, bag_editor_grinders, bag_editor_grinders_json,
+    AutoSaveInput, BagGrind, BagGrindSlot, BagSelectInput, BagSelection, GrindSave,
+    GrinderPickInput, GrinderPickRow, GrinderSwitchInput, LastGrind, LastGrindRow, NO_GRINDER_ID,
+    SelectionChange, SelectionState, SetTo, StagedGrinderPick, StagedGrindersInput,
+    StagedGrindersSave, auto_save_shot_grind, auto_save_shot_grind_json, bag_editor_grinders,
+    bag_editor_grinders_json, bag_grind_slot, bag_grind_slots, bag_grind_slots_json,
     bag_grinds_to_fix, bag_grinds_to_fix_json, bag_selection_undo, bag_selection_undo_json,
-    grinder_pick_rows, grinder_pick_rows_json, last_grinds_from_rows, last_grinds_from_rows_json,
-    migrate_bag_grinds, new_bag_grind_row, new_bag_grind_row_json, newest_shot_grind,
-    newest_shot_grind_json, pick_grind, resolve_bag_selection, resolve_bag_selection_json,
-    resolve_grinder_switch, resolve_grinder_switch_json, save_bag_grind, save_bag_grind_json,
-    stage_grinder_pick, stage_grinder_pick_json, staged_grinders_on_save,
-    staged_grinders_on_save_json,
+    grind_family, grinder_pick_rows, grinder_pick_rows_json, last_grinds_from_rows,
+    last_grinds_from_rows_json, migrate_bag_grinds, new_bag_grind_row, new_bag_grind_row_json,
+    newest_shot_grind, newest_shot_grind_json, pick_grind, resolve_bag_selection,
+    resolve_bag_selection_json, resolve_grinder_switch, resolve_grinder_switch_json,
+    save_bag_grind, save_bag_grind_json, stage_grinder_pick, stage_grinder_pick_json,
+    staged_grinders_on_save, staged_grinders_on_save_json,
 };
 pub use bag_prompt::{BagPromptInput, PROMPT_ARM_MS, bag_prompt_shows, bag_prompt_shows_json};
 pub use bean::{
@@ -287,9 +295,10 @@ pub use brew::{
 };
 pub use brew_builtin::{
     BUILTIN_BREW_RECIPE_COUNT, BUILTIN_RECIPE_ID_PREFIX, RecipeLibrary, RecipeLibraryMigration,
-    builtin_brew_recipe, builtin_brew_recipes, builtin_brew_recipes_json,
-    default_builtin_recipe_id, duplicate_recipe, duplicate_recipe_json, is_builtin_recipe,
-    is_legacy_default_recipe, migrate_recipe_library, migrate_recipe_library_json,
+    builtin_brew_recipe, builtin_brew_recipes, builtin_brew_recipes_json, builtin_recipe_docs,
+    builtin_recipes_json, default_builtin_recipe_id, duplicate_recipe, duplicate_recipe_json,
+    is_builtin_recipe, is_legacy_default_recipe, migrate_recipe_library,
+    migrate_recipe_library_json,
 };
 pub use brew_custom::{
     BrewMethodStyle, CUSTOM_METHOD_ID_PREFIX, CUSTOM_METHOD_LABEL_MAX_CHARS, CustomBrewMethod,
@@ -454,7 +463,9 @@ pub use hot_water::{
     initial_hot_water_dose, initial_hot_water_dose_json, resolve_hot_water, resolve_hot_water_json,
     sanitize_hot_water_dose,
 };
-pub use ids::{new_container_id, new_custom_method_id, new_profile_id, new_recipe_id, new_shot_id};
+pub use ids::{
+    new_container_id, new_custom_method_id, new_profile_id, new_recipe_id, new_run_id, new_shot_id,
+};
 pub use library_edit::{
     RemainingEdit, edited_remaining, edited_remaining_json, merge_bean_edit, merge_bean_edit_json,
     merge_profile_edit, merge_profile_edit_json, merge_roaster_edit, merge_roaster_edit_json,
@@ -523,10 +534,39 @@ pub use recipe::{
     step_kind_table,
 };
 pub use recipe_call::{RECIPE_CALL_FNS, recipe_call, recipe_call_fns};
+pub use recipe_edit::{
+    BrewChange, EditRefusal, RecipeEditOp, RecipeEditResult, ShotProfile, StepField, UsualCoffee,
+    recipe_dirty, recipe_dirty_json, recipe_edit, recipe_edit_json, recipe_editor_view_json,
+};
+pub use recipe_rules::{
+    CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,
+    RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe, ResolvedStep, ResolvedTarget,
+    STEAM_STEP_MIN_S, StepEnd, WeightRule, resolve_steps, resolve_steps_json, step_end,
+    step_end_json,
+};
+pub use recipe_run::{
+    ARMED_SCREEN_HOLD_MS, DONE_FADE_MS, RUN_TIMEOUT_MS, RecipeRun, RunAction, RunActionKind,
+    RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S,
+};
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,
     StoreLoadOutput, legacy_brew_recipe, migrate_recipe, migrate_step, recipe_store_load,
     recipe_store_load_json,
+};
+pub use recipe_templates::{
+    RecipeTemplateInfo, TemplateCtx, recipe_from_template, recipe_from_template_json,
+    recipe_templates, recipe_templates_json,
+};
+pub use recipe_validate::{
+    IssueCode, IssueTier, RecipeDeviceFacts, RecipeFacts, RecipeIssue, RecipeLibraryFacts,
+    SuggestedName, suggested_name, validate_recipe, validate_recipe_json,
+};
+pub use recipe_view::{
+    AddStepView, ChainLink, ClockCounts, DetailsView, DoneCard, HandBrewView, RecipeEditorView,
+    RecipePage, RecipeRunView, RunClock, RunHolds, RunPhase, STEAM_STEPS_OFFERED, StepActions,
+    StepClock, StepDetail, StepStatus, StepView, UsuallyView, ViewUnits, WaterMode,
+    recipe_armed_view, recipe_armed_view_json, recipe_chain, recipe_doc_summary,
+    recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, step_views,
 };
 pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
 pub use run_record::{

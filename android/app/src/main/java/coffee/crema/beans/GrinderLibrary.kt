@@ -2,6 +2,7 @@ package coffee.crema.beans
 
 import coffee.crema.core.AutoSaveInput
 import coffee.crema.core.BagGrind
+import coffee.crema.core.BagGrindSlot
 import coffee.crema.core.BagSelectInput
 import coffee.crema.core.BagSelection
 import coffee.crema.core.Bean
@@ -33,6 +34,7 @@ import coffee.crema.core.stageGrinderPickJson
 import coffee.crema.core.stagedGrindersOnSaveJson
 import coffee.crema.core.archiveGrinderJson
 import coffee.crema.core.autoSaveShotGrindJson
+import coffee.crema.core.bagGrindSlotsJson
 import coffee.crema.core.bagGrindsToFixJson
 import coffee.crema.core.grindersForNamesJson
 import coffee.crema.core.matchGrindersJson
@@ -141,7 +143,7 @@ fun lastGrindsForBag(
     core: (String) -> String = ::lastGrindsFromRowsJson,
 ): List<LastGrind> {
     val rows = shots.filter { it.bean?.beanId == beanId }.map { s ->
-        LastGrindRow(completedAt = s.completedAtMs, id = s.id, grinderId = s.grinderId, grinderModel = s.grinderModel, grind = s.grindSetting)
+        LastGrindRow(completedAt = s.completedAtMs, id = s.id, grinderId = s.grinderId, grinderModel = s.grinderModel, grind = s.grindSetting, brewMethod = s.brewMethod)
     }
     if (rows.isEmpty()) return emptyList()
     return grinderJson.decodeFromString(lastGrindList, core(grinderJson.encodeToString(ListSerializer(LastGrindRow.serializer()), rows)))
@@ -150,10 +152,11 @@ fun lastGrindsForBag(
 private val lastGrindList = ListSerializer(LastGrind.serializer())
 
 /** What the core's history lookups read (`{lastGrinds, grinder | grinders, bag}`). */
-private fun lookupJson(lastGrinds: List<LastGrind>, grinder: Grinder? = null, grinderRows: List<Grinder>? = null, bag: Bean? = null): String =
+private fun lookupJson(lastGrinds: List<LastGrind>, grinder: Grinder? = null, grinderRows: List<Grinder>? = null, bag: Bean? = null, family: String? = null): String =
     buildJsonObject {
         put("lastGrinds", grinderJson.encodeToJsonElement(lastGrindList, lastGrinds))
         grinder?.let { put("grinder", grinderJson.encodeToJsonElement(Grinder.serializer(), it)) }
+        family?.let { put("family", kotlinx.serialization.json.JsonPrimitive(it)) }
         grinderRows?.let { put("grinders", grinderJson.encodeToJsonElement(grinders, it)) }
         put("bag", bag?.let { grinderJson.encodeToJsonElement(Bean.serializer(), it) } ?: JsonNull)
     }.toString()
@@ -162,15 +165,17 @@ private fun lookupJson(lastGrinds: List<LastGrind>, grinder: Grinder? = null, gr
  * The newest shot grind on [lastGrinds] for [grinder] (core
  * `newest_shot_grind`, REVIEW-CORE M1): a row stamped with its id, or an
  * older row by its name through the catalogue's aliases ("Niche" finds the
- * Niche Zero). Blank grinds don't count.
+ * Niche Zero). Blank grinds don't count. Only shots of [family] (`null`,
+ * espresso) count: a V60 row never shows the espresso grind.
  */
 fun newestShotGrind(
     lastGrinds: List<LastGrind>,
     grinder: Grinder,
+    family: String? = null,
     core: (String) -> String = ::newestShotGrindJson,
 ): LastGrind? {
     if (lastGrinds.isEmpty()) return null
-    val out = core(lookupJson(lastGrinds, grinder = grinder))
+    val out = core(lookupJson(lastGrinds, grinder = grinder, family = family))
     return if (out.trim() == "null") null else grinderJson.decodeFromString(LastGrind.serializer(), out)
 }
 
@@ -346,7 +351,18 @@ fun saveBagGrind(
     ),
 )
 
-/** The grinder ids of [bean]'s rows the bag editor's Save refuses (a blank grind). */
+/**
+ * Each of [rows]' slot, in order (core `bag_grind_slots`, #936): its key, one
+ * per (grinder, family), and its family, normalised (`null` is espresso). The
+ * bag editor keys rows by it, so two families' rows for one grinder stay apart.
+ */
+fun bagGrindSlots(
+    rows: List<BagGrind>,
+    core: (String) -> String = ::bagGrindSlotsJson,
+): List<BagGrindSlot> =
+    grinderJson.decodeFromString(ListSerializer(BagGrindSlot.serializer()), core(grinderJson.encodeToString(ListSerializer(BagGrind.serializer()), rows)))
+
+/** The slot keys ([bagGrindSlots]) of [bean]'s rows the bag editor's Save refuses (a blank grind). */
 fun bagGrindsToFix(
     bean: Bean,
     core: (String) -> String = ::bagGrindsToFixJson,

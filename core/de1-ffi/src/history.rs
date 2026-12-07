@@ -518,7 +518,30 @@ pub struct HistoryQuery {
     pub tags_all: Vec<String>,
     #[uniffi(default = false)]
     pub pinned_only: bool,
+    /// The History chip; `None` is All.
+    #[uniffi(default = None)]
+    pub chip: Option<HistoryChip>,
     pub sort: HistorySort,
+}
+
+/// The History chips (recipes-unified §4.6): All · Shots · Recipes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HistoryChip {
+    All,
+    /// DE1 shot rows, in a run or not.
+    Shots,
+    /// Rows in a recipe, old guided brews included.
+    Recipes,
+}
+
+impl From<HistoryChip> for de1_history::Chip {
+    fn from(c: HistoryChip) -> de1_history::Chip {
+        match c {
+            HistoryChip::All => de1_history::Chip::All,
+            HistoryChip::Shots => de1_history::Chip::Shots,
+            HistoryChip::Recipes => de1_history::Chip::Recipes,
+        }
+    }
 }
 
 impl From<HistoryQuery> for de1_history::HistoryQuery {
@@ -534,6 +557,7 @@ impl From<HistoryQuery> for de1_history::HistoryQuery {
             method: q.method,
             tags_all: q.tags_all,
             pinned_only: q.pinned_only,
+            chip: q.chip.map(Into::into).unwrap_or_default(),
             sort: q.sort.into(),
         }
     }
@@ -1995,6 +2019,7 @@ mod tests {
             method: None,
             tags_all: vec![],
             pinned_only: false,
+            chip: None,
             sort: HistorySort {
                 key: HistorySortKey::Date,
                 dir: HistoryDir::Desc,

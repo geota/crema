@@ -146,6 +146,34 @@ class GrinderStateTest {
         assertEquals(listOf("18 clicks" to df64.id, "15" to niche.id, "30" to null), out.map { it.grind to it.grinderId }, "a text grind counts as typed")
     }
 
+    /** #833: a hand brew's grind groups under its method family, apart from
+     *  the espresso grind on the same grinder. */
+    @Test
+    fun `the newest grind per grinder is kept per method family`() {
+        fun shot(id: String, at: Long, grind: String, method: String?) =
+            StoredShot(id = id, completedAtMs = at, durationMs = 1L, grindSetting = grind, grinderId = niche.id, grinderModel = "Niche Zero", bean = ShotBean(beanId = "b", name = "x"), brewMethod = method)
+        val out = lastGrindsForBag("b", listOf(shot("1", 1L, "14", null), shot("2", 2L, "22", "pourover")))
+        assertEquals(setOf("14" to null, "22" to "pourover"), out.map { it.grind to it.family }.toSet())
+    }
+
+    /** #936: the bag editor tells two families' rows for one grinder apart by
+     *  the core's slot, and a pour-over row reads only pour-over shots. */
+    @Test
+    fun `the bag editor keys rows by grinder and family`() {
+        val espresso = BagGrind(niche.id, niche.name, "14", starred = false)
+        val pourover = BagGrind(niche.id, niche.name, "", starred = false, family = "pour_over")
+        val slots = coffee.crema.beans.bagGrindSlots(listOf(espresso, pourover, BagGrind(motto.id, motto.name, "480", starred = false)))
+        assertEquals(3, slots.map { it.key }.toSet().size)
+        assertEquals(listOf(null, "pour_over", null), slots.map { it.family })
+        assertEquals(listOf(slots[1].key), coffee.crema.beans.bagGrindsToFix(bag(listOf(espresso, pourover))), "only the blank row")
+        val last = listOf(
+            LastGrind(grinderId = niche.id, grinder = "Niche Zero", grind = "14", completedAt = 1L),
+            LastGrind(grinderId = niche.id, grinder = "Niche Zero", grind = "22", completedAt = 2L, family = "pour_over"),
+        )
+        assertEquals("14", coffee.crema.beans.newestShotGrind(last, niche)?.grind)
+        assertEquals("22", coffee.crema.beans.newestShotGrind(last, niche, "pour_over")?.grind)
+    }
+
     /** REVIEW-CORE M1: the pickers, the editor seed and the history grouping
      *  are the core's lookups, so an older shot that named "niche" counts for
      *  the Niche Zero (the catalogue's alias), as a bag pick loads it. */
