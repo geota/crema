@@ -2292,15 +2292,7 @@ data class WakeTime (
 	/// A Bengle's firmware window length, minutes, ending earlier at the
 	/// next scheduled sleep. `None` = the firmware default,
 	/// [`FIRMWARE_DEFAULT_WINDOW_MIN`].
-	val keepAwakeMin: UInt? = null,
-	/// After this wake woke a classic DE1, it sleeps this many minutes
-	/// after its last use (or after the wake, if it isn't used). A Bengle
-	/// keeps its firmware window instead. `None` =
-	/// [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
-	val sleepAfterUseMin: UInt? = null,
-	/// ... and no later than this many minutes after the wake. `None` =
-	/// [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
-	val sleepCapMin: UInt? = null
+	val keepAwakeMin: UInt? = null
 )
 
 /// One sleep time.
@@ -2324,9 +2316,7 @@ data class MachineSchedule (
 	/// Wake times.
 	val wakes: List<WakeTime>? = null,
 	/// Sleep times.
-	val sleeps: List<SleepTime>? = null,
-	/// Sleep this many minutes after the last shot ends; `None` = off.
-	val sleepAfterShotMin: UInt? = null
+	val sleeps: List<SleepTime>? = null
 )
 
 /// How the hot-water amount is set.
@@ -12942,8 +12932,7 @@ enum class ScheduleAction(val string: String) {
 	/// Wake the machine (a wake time came).
 	@SerialName("Wake")
 	Wake("Wake"),
-	/// Put the machine to sleep (a sleep time came, or the last shot was
-	/// long enough ago).
+	/// Put the machine to sleep (a sleep time came).
 	@SerialName("Sleep")
 	Sleep("Sleep"),
 }
