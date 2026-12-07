@@ -1,5 +1,6 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.core.ConfirmAction
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -156,6 +157,7 @@ fun PhoneBeanDetailScreen(
             title = "Delete bag?",
             body = "“${bean.name}” will be removed from your library. This can’t be undone.",
             what = "bag",
+            action = ConfirmAction.DeleteBag,
             remoteAvailable = vm.canDeleteOnVisualizer(bean.visualizerId),
             onConfirm = { remote -> confirmDelete = false; vm.deleteBean(bean.id, remote); onBack() },
             onDismiss = { confirmDelete = false },

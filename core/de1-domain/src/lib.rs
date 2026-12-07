@@ -345,8 +345,10 @@ pub use cold_maintenance::{
     maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
 };
 pub use confirm::{
-    ConfirmLevel, ForgetDeviceInput, ForgetDeviceText, ForgetKind, REPLACE_TYPED_WORD,
-    forget_device_text, forget_device_text_json,
+    BackupDestination, ConfirmAction, ConfirmGate, ConfirmLevel, ERASE_ALL_TYPED_WORD,
+    FIRMWARE_UPDATE_TYPED_WORD, ForgetDeviceInput, ForgetDeviceText, ForgetKind,
+    REPLACE_TYPED_WORD, back_up_first_label, back_up_first_label_json, confirm_gate,
+    confirm_gate_json, forget_device_text, forget_device_text_json,
 };
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,

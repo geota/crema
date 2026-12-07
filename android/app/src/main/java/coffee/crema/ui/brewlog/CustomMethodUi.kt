@@ -1,5 +1,6 @@
 package coffee.crema.ui.brewlog
 
+import coffee.crema.core.ConfirmAction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -367,7 +368,7 @@ fun YourMethodsSection(vm: MainViewModel, methods: List<CustomBrewMethod>, modif
             body = "It leaves the method pickers. Past brews keep the name, and recipes that use it stay in your library and still run.",
             confirmLabel = "Delete",
             icon = "trash",
-            danger = true,
+            action = ConfirmAction.DeleteBrewMethod,
             onConfirm = { vm.deleteCustomMethod(m.id); confirmDelete = null },
             onDismiss = { confirmDelete = null },
         )

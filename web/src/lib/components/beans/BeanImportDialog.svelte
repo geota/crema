@@ -76,6 +76,10 @@
 		duplicatesSkipped: number;
 		/** Shots already in history (same completed-at + bag — a re-import). */
 		shotDuplicatesSkipped: number;
+		/** Shots deleted here, left out (#729). */
+		shotsDeletedSkipped: number;
+		/** Beanconqueror barista-mode brews beside the file, not imported (#704). */
+		baristaModeSkipped: boolean;
 		droppedCategories: string[];
 		nonEspressoBrewsSkipped: number;
 		/** Non-espresso brews landing as Brew Log rows (issue #10). */
@@ -152,6 +156,8 @@
 			newShots: apply.shots,
 			duplicatesSkipped: merge.skipped,
 			shotDuplicatesSkipped: apply.shotDuplicates,
+			shotsDeletedSkipped: apply.shotsDeleted,
+			baristaModeSkipped: read.baristaModeSkipped,
 			droppedCategories: diagnostics.droppedBeanCategories
 				.filter((entry) => entry[1] > 0)
 				.map(([cat, n]) => `${dropCategoryLabel(cat)} (${n})`),
@@ -326,11 +332,17 @@
 					<div class="bd-stat-label">shots already imported</div>
 				</div>
 			{/if}
+			{#if preview.shotsDeletedSkipped > 0}
+				<div class="bd-stat">
+					<div class="bd-stat-n">{preview.shotsDeletedSkipped}</div>
+					<div class="bd-stat-label">deleted shot{preview.shotsDeletedSkipped === 1 ? '' : 's'} left out</div>
+				</div>
+			{/if}
 		</div>
 		{#if preview.format === ArchiveFormat.Beanconqueror}
 			<p class="bd-rule">{BC_IMPORT_RULE}</p>
 		{/if}
-		{#if preview.brewsImported > 0 || preview.nonEspressoBrewsSkipped > 0 || preview.brewsDanglingPreparation > 0 || preview.droppedCategories.length > 0 || preview.photosReferenced > preview.photosFound}
+		{#if preview.brewsImported > 0 || preview.nonEspressoBrewsSkipped > 0 || preview.brewsDanglingPreparation > 0 || preview.droppedCategories.length > 0 || preview.photosReferenced > preview.photosFound || preview.baristaModeSkipped}
 			<div class="bd-dropped">
 				<InfoIcon aria-hidden="true" />
 				<div>
@@ -361,6 +373,9 @@
 								{preview.photosReferenced - preview.photosFound} bag photo{preview.photosReferenced - preview.photosFound === 1 ? '' : 's'}
 								not found alongside the ZIP — drop the photo files together next time
 							</li>
+						{/if}
+						{#if preview.baristaModeSkipped}
+							<li>Beanconqueror barista-mode brews aren't imported</li>
 						{/if}
 						{#each preview.droppedCategories as cat (cat)}
 							<li>{cat}</li>

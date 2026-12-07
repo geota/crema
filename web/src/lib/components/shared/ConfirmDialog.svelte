@@ -21,12 +21,14 @@
 	let primaryEl = $state<HTMLButtonElement | null>(null);
 
 	/** The confirm gate: prompts are always submittable; a `requireTyped`
-	 *  confirm arms only on an exact (trimmed) match. */
+	 *  confirm arms only on a trimmed match, in any case where the gate allows. */
 	const confirmArmed = $derived.by(() => {
 		const d = dialog;
 		if (!d || d.kind !== 'confirm') return true;
 		const expected = d.options.requireTyped;
-		return expected == null || typed.trim() === expected;
+		if (expected == null) return true;
+		const got = typed.trim();
+		return d.options.typedIgnoreCase ? got.toLowerCase() === expected.toLowerCase() : got === expected;
 	});
 
 	/** False while a dialog's `armMs` hasn't passed since it opened: answers are ignored. */

@@ -13,7 +13,7 @@ import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 import { readQueue, enqueueEntry } from '#lib/services/queue-store.js';
 import { buildBackupJsonl, webSingletons } from '#lib/backup/index.js';
 import { FakeLocks } from '#lib/testing/fake-locks.js';
-import { PlanCode, RestoreMode, Verdict } from '#lib/core/crema-core.js';
+import { BackupDestination, PlanCode, RestoreMode, Verdict } from '#lib/core/crema-core.js';
 import {
 	MACHINE_BUSY_LOCK,
 	RESTORE_LOCK,
@@ -30,13 +30,14 @@ import {
 	type RestoreFlowDeps,
 	type RestorePick
 } from './flow';
-import { gatedOptions, RESET_APP_CONFIRM } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { gatedOptions, gateFor } from '#lib/components/shared/confirm-dialog.svelte.js';
 import type { ConfirmLevel } from '#lib/core/crema-core.js';
 import { readStore } from '#lib/utils/storage.js';
 import { coerceBean } from '#lib/bean/model.js';
 import { DELETE_AFTER_MS, MARKER_KEY, beginMarker, checkMarkerAtBoot, readMarker } from './marker';
 import { confirmText, outcomeMessage, refusalMessage } from './report';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
+import { DELETED_SHOT_PREFIX, deletedShots, recordDeletedShots } from '#lib/history/deleted-shots.js';
 
 const samples = [
 	{
@@ -573,6 +574,7 @@ describe('the #363 review', () => {
 				return true;
 			},
 			backUp: async () => '',
+			backUpTo: () => BackupDestination.File,
 			say: () => {}
 		});
 		expect(seen).toHaveLength(2);
@@ -603,6 +605,7 @@ describe('the #363 review', () => {
 				},
 				confirm: async () => true,
 				backUp: async () => '',
+				backUpTo: () => BackupDestination.File,
 				say: () => {},
 				superseded: () => picks !== 1
 			});
@@ -650,7 +653,8 @@ describe('the #363 review', () => {
 				return o.answer?.(asked.length) ?? null;
 			},
 			confirm: async (c) => {
-				if (c.level.type === 'typed') gates.push(c.level);
+				const { level } = gateFor(c.action);
+				if (level.type === 'typed') gates.push(level);
 				else asked.push(c.title);
 				return true;
 			},
@@ -658,6 +662,7 @@ describe('the #363 review', () => {
 				o.backUp?.();
 				return '';
 			},
+			backUpTo: () => BackupDestination.File,
 			say: () => {},
 			superseded: pick.superseded,
 			reported: pick.reported
@@ -761,13 +766,14 @@ describe('the confirm gate comes from the plan (#608)', () => {
 			},
 			confirm: async (c) => {
 				dialogs.push(`confirm:${c.confirmLabel}`);
-				gates.push({ level: c.level, confirmLabel: c.confirmLabel });
+				gates.push({ level: gateFor(c.action).level, confirmLabel: c.confirmLabel });
 				return o.typed;
 			},
 			backUp: async () => {
 				backUps++;
 				return 'Backed up.';
 			},
+			backUpTo: () => BackupDestination.File,
 			say: () => {},
 			...o.more
 		});
@@ -838,7 +844,7 @@ describe('the confirm gate comes from the plan (#608)', () => {
 	});
 
 	it('with Drive connected, Back up first goes to Drive', async () => {
-		const got = await wipe({ choice: null, typed: false, more: { backUpTo: () => 'drive' } });
+		const got = await wipe({ choice: null, typed: false, more: { backUpTo: () => BackupDestination.Drive } });
 		expect(got.dialogs).toEqual(['choose:Back up to Drive first|Replace']);
 	});
 
@@ -877,21 +883,28 @@ describe('the confirm gate comes from the plan (#608)', () => {
 				return false;
 			},
 			backUp: async () => '',
+			backUpTo: () => BackupDestination.File,
 			say: () => {}
 		});
 		expect(asked).toEqual([]);
 		expect(outcome?.kind).toBe('done');
 	});
 
-	it('the adapter turns a typed level into a danger confirm that needs the word, and nothing else into one', () => {
+	it('the adapter gives Replace, Erase all and a merge the core table’s gates', () => {
 		const base = { title: 't', message: 'm', confirmLabel: 'Go' };
-		expect(gatedOptions({ type: 'typed', content: 'ERASE' }, base)).toEqual({ ...base, danger: true, requireTyped: 'ERASE' });
-		for (const level of [{ type: 'ask' }, { type: 'none' }] as ConfirmLevel[]) {
-			const got = gatedOptions(level, base);
-			expect(got.requireTyped, level.type).toBeUndefined();
-			expect(got.danger, level.type).toBeUndefined();
-		}
-		expect(gatedOptions(RESET_APP_CONFIRM, base).requireTyped).toBe('ERASE');
+		const typed = { ...base, armMs: undefined, cancelLabel: undefined, danger: true, requireTyped: 'ERASE', typedIgnoreCase: false };
+		expect(gatedOptions({ type: 'restoreReplace' }, base)).toEqual(typed);
+		expect(gatedOptions({ type: 'eraseAll' }, base)).toEqual(typed);
+		const merge = gatedOptions({ type: 'restoreMerge' }, base);
+		expect(merge.requireTyped).toBeUndefined();
+		expect(merge.danger).toBe(false);
+	});
+
+	it('the plan asks at the table’s gate for its mode', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('here'), name: 'Here' }], []);
+		const prepared = await backupOf(['b1'], ['s1']);
+		const plan = await planNow(prepared, 'wipe', false, new FakeLocks());
+		expect(plan.confirm).toEqual(gateFor({ type: 'restoreReplace' }).level);
 	});
 });
 
@@ -1062,5 +1075,75 @@ describe('the flow-calibration ledger (#673)', () => {
 		localStorage.setItem('crema.flow-calibration.v1', JSON.stringify(mine));
 		await runRestore(prepareBackup(built.jsonl, 'again'), 'merge', {}, deps(new FakeLocks()));
 		expect(JSON.parse(localStorage.getItem('crema.flow-calibration.v1')!)).toEqual(mine);
+	});
+});
+
+describe('the deleted-shots ledger (#944, X28)', () => {
+	const entry = (completedAt: number, beanName: string, deletedAt: number) => ({ completedAt, beanName, deletedAt });
+
+	it('rides a backup, and a restore adds its entries to this device’s in either mode', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		recordDeletedShots([{ completedAt: 1_700_000_123_456, beanName: 'Sample Bag' }], 20);
+		const built = (await buildBackupJsonl())!;
+		expect(built.jsonl).toContain('"kind":"deletedShots"');
+		for (const mode of ['merge', 'wipe'] as const) {
+			resetAll();
+			// This device deleted the same shot later, and another one.
+			recordDeletedShots(
+				[
+					{ completedAt: 1_700_000_123_000, beanName: 'sample bag' },
+					{ completedAt: 1_700_000_999_000, beanName: 'Other Bag' }
+				],
+				30
+			);
+			const prepared = prepareBackup(built.jsonl, mode);
+			// A wipe runs only on the plan the user confirmed.
+			const expected = mode === 'wipe' ? await planNow(prepared, mode, false, new FakeLocks()) : undefined;
+			const out = await runRestore(prepared, mode, expected ? { expected } : {}, deps(new FakeLocks()));
+			expect(out.kind, mode).toBe('done');
+			expect(deletedShots(), mode).toEqual([entry(1_700_000_999_000, 'other bag', 30), entry(1_700_000_123_000, 'sample bag', 30)]);
+		}
+		// Onto an empty ledger: the backup's entry lands.
+		resetAll();
+		await runRestore(prepareBackup(built.jsonl, 'empty'), 'merge', {}, deps(new FakeLocks()));
+		expect(deletedShots()).toEqual([entry(1_700_000_123_000, 'sample bag', 20)]);
+	});
+
+	it('a ledger write that fails is a warning: the restore goes on (#956 review)', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		recordDeletedShots([{ completedAt: 1_700_000_123_456, beanName: 'Sample Bag' }], 20);
+		const built = (await buildBackupJsonl())!;
+		resetAll();
+		const setItem = localStorage.setItem.bind(localStorage);
+		vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+			if (k.startsWith(DELETED_SHOT_PREFIX)) throw new DOMException('full', 'QuotaExceededError');
+			setItem(k, v);
+		});
+		const out = await runRestore(prepareBackup(built.jsonl, 'empty'), 'merge', {}, deps(new FakeLocks()));
+		vi.restoreAllMocks();
+		expect(out).toMatchObject({ kind: 'done', ledgerFailed: true });
+		expect(getBeanStore().beans.map((b) => b.id)).toEqual(['b1']);
+	});
+
+	it('a backup entry deleted in the future is held to the restore time (#956 review)', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		recordDeletedShots([{ completedAt: 1_700_000_123_456, beanName: 'Sample Bag' }], 9_000_000_000_000);
+		const built = (await buildBackupJsonl())!;
+		resetAll();
+		const out = await runRestore(prepareBackup(built.jsonl, 'empty'), 'merge', {}, deps(new FakeLocks(), { now: () => 1_800_000_000_000 }));
+		expect(out).toMatchObject({ kind: 'done', ledgerFailed: false });
+		expect(deletedShots()).toEqual([entry(1_700_000_123_000, 'sample bag', 1_800_000_000_000)]);
+	});
+
+	it('a backup without the line leaves the ledger alone', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		const built = (await buildBackupJsonl())!;
+		expect(built.jsonl).not.toContain('deletedShots');
+		resetAll();
+		recordDeletedShots([{ completedAt: 1_700_000_999_000, beanName: 'Other Bag' }], 30);
+		const prepared = prepareBackup(built.jsonl, 'wipe');
+		const expected = await planNow(prepared, 'wipe', false, new FakeLocks());
+		expect((await runRestore(prepared, 'wipe', { expected }, deps(new FakeLocks()))).kind).toBe('done');
+		expect(deletedShots()).toEqual([entry(1_700_000_999_000, 'other bag', 30)]);
 	});
 });

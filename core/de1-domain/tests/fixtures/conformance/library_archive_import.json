@@ -133,6 +133,23 @@
         "photos": [],
         "plan": null,
         "refusal": {
+          "code": "truncated",
+          "message": "crema.jsonl holds more records than its header lists (bags: 1, not 0); nothing was imported."
+        },
+        "unboundPhotos": 0
+      },
+      "input": {
+        "entry": "crema.jsonl",
+        "imageEntries": [],
+        "jsonl": "{\"kind\": \"crema/v1\", \"exportedAt\": 1, \"beanCount\": 0, \"roasterCount\": 1, \"shotCount\": 0, \"cremaVersion\": \"t\"}\n{\"kind\": \"roaster\", \"id\": \"roaster:r1\", \"name\": \"Onyx\", \"website\": null, \"country\": null, \"notes\": \"\", \"visualizerId\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}\n{\"kind\": \"bean\", \"id\": \"bean:a\", \"name\": \"Halo\", \"roasterId\": \"roaster:r1\", \"roastedOn\": null, \"openedOn\": null, \"frozenOn\": null, \"defrostedOn\": null, \"roastLevel\": null, \"mix\": null, \"placeOfPurchase\": null, \"url\": null, \"archivedAt\": null, \"visualizerId\": null, \"beanconquerorId\": null, \"imageRef\": null, \"metadata\": {}, \"createdAt\": 1, \"updatedAt\": 1}"
+      },
+      "name": "more rows than the header lists"
+    },
+    {
+      "expected": {
+        "photos": [],
+        "plan": null,
+        "refusal": {
           "code": "damaged",
           "message": "crema.jsonl is damaged at line 3; nothing was imported."
         },
