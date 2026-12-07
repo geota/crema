@@ -127,6 +127,22 @@ export interface ArchiveFormatInfo {
 }
 
 /**
+ * The member names inside a `.crema.zip`, for the shells' backup writers and
+ * readers, so they can't drift from the core's (#704).
+ */
+export interface ArchiveLayout {
+	/** The library's JSONL member, [`LIBRARY_JSONL_MEMBER`]. */
+	libraryJsonlMember: string;
+	/** A full backup's JSONL member, [`BACKUP_JSONL_MEMBER`]. */
+	backupJsonlMember: string;
+	/**
+	 * The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
+	 * `/`: a photo is `<imagesDir><bean id>`.
+	 */
+	imagesDir: string;
+}
+
+/**
  * A photo from the archive (an entry, or a dropped file's name) and the
  * incoming bag it belongs to.
  */
@@ -600,6 +616,22 @@ export interface BagCounts {
 	overwrite: number;
 	keep: number;
 	remove: number;
+}
+
+/**
+ * A bag grind row as the bag editors key it (#936): one per (grinder id,
+ * family), so two families' rows for one grinder are edited, starred and
+ * removed apart.
+ */
+export interface BagGrindSlot {
+	/**
+	 * The row's key: equal for two rows exactly when they are for the same
+	 * (grinder, family) ([`BagGrind::same_slot`]). Opaque: compare it, don't
+	 * read it.
+	 */
+	key: string;
+	/** The row's family, normalised ([`grind_family`]): `None` is espresso. */
+	family?: string;
 }
 
 /**
@@ -12415,7 +12447,13 @@ export enum VesselSource {
 	Picked = "picked",
 	/** Lifted and put back. */
 	Returned = "returned",
-	/** Gone: two minutes off the scale, a pick of none, or deleted. */
+	/**
+	 * Gone: two minutes off the scale, a pick of none, deleted, or its
+	 * scale disconnected or swapped. Its measure and ledger end with it (no
+	 * `MeasureChanged` follows). A disconnect or swap reports nothing, as
+	 * those calls return no output: the shell reads
+	 * [`active_vessel`](crate::CremaCore::active_vessel) after one.
+	 */
 	Cleared = "cleared",
 	/** A vessel went on that matches nothing: the "Which container?" chip. */
 	Unrecognised = "unrecognised",

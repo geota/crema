@@ -332,11 +332,13 @@ impl CremaCore {
         if let Some(zero) = vessel_zero {
             self.saw_zero_offset_g = zero;
             self.users_zero_pending = false;
-            // As the untared guard's latch: the net just stepped by the zero,
-            // which the flow trend and the spike gate would read as a pour or
-            // a disturbance.
+            // The net just stepped by the zero, which the flow trend would
+            // read as a pour. The spike gate keeps the last reading, on the
+            // new zero: a load set down before the next reading is a step in
+            // preheat, not the shot's first baseline (review-943).
             self.flow.reset();
-            self.weight_gate.reset();
+            self.weight_gate
+                .rebase(reading.flatten().map_or(0.0, |g| g - zero));
             if let Some(session) = self.session.as_mut() {
                 session.tared();
             }

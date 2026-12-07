@@ -151,6 +151,19 @@ data class ArchiveFormatInfo (
 	val fileExtension: String
 )
 
+/// The member names inside a `.crema.zip`, for the shells' backup writers and
+/// readers, so they can't drift from the core's (#704).
+@Serializable
+data class ArchiveLayout (
+	/// The library's JSONL member, [`LIBRARY_JSONL_MEMBER`].
+	val libraryJsonlMember: String,
+	/// A full backup's JSONL member, [`BACKUP_JSONL_MEMBER`].
+	val backupJsonlMember: String,
+	/// The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
+	/// `/`: a photo is `<imagesDir><bean id>`.
+	val imagesDir: String
+)
+
 /// A photo from the archive (an entry, or a dropped file's name) and the
 /// incoming bag it belongs to.
 @Serializable
@@ -583,6 +596,19 @@ data class BagCounts (
 	val overwrite: UInt,
 	val keep: UInt,
 	val remove: UInt
+)
+
+/// A bag grind row as the bag editors key it (#936): one per (grinder id,
+/// family), so two families' rows for one grinder are edited, starred and
+/// removed apart.
+@Serializable
+data class BagGrindSlot (
+	/// The row's key: equal for two rows exactly when they are for the same
+	/// (grinder, family) ([`BagGrind::same_slot`]). Opaque: compare it, don't
+	/// read it.
+	val key: String,
+	/// The row's family, normalised ([`grind_family`]): `None` is espresso.
+	val family: String? = null
 )
 
 /// DE1 top-level machine state. Discriminants match the firmware `MachineState`
@@ -13594,7 +13620,11 @@ enum class VesselSource(val string: String) {
 	/// Lifted and put back.
 	@SerialName("returned")
 	Returned("returned"),
-	/// Gone: two minutes off the scale, a pick of none, or deleted.
+	/// Gone: two minutes off the scale, a pick of none, deleted, or its
+	/// scale disconnected or swapped. Its measure and ledger end with it (no
+	/// `MeasureChanged` follows). A disconnect or swap reports nothing, as
+	/// those calls return no output: the shell reads
+	/// [`active_vessel`](crate::CremaCore::active_vessel) after one.
 	@SerialName("cleared")
 	Cleared("cleared"),
 	/// A vessel went on that matches nothing: the "Which container?" chip.
