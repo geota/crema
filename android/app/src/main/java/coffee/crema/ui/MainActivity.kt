@@ -829,7 +829,12 @@ class MainActivity : ComponentActivity() {
                     if (name == null) restoreSaveAsked = null
                     else if (restoreSaveAsked != name) {
                         restoreSaveAsked = name
-                        restoreSaveLauncher.launch(name)
+                        // No app to save with: say so, rather than wait for an answer that never comes (#680).
+                        try {
+                            restoreSaveLauncher.launch(name)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            viewModel.restoreSavePickerFailed()
+                        }
                     }
                 }
                 Box(

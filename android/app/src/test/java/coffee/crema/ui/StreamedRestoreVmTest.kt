@@ -249,6 +249,13 @@ class StreamedRestoreVmTest {
         assertTrue(vm.ui.value.restoreReport!!.message.startsWith("The backup wasn't saved"), vm.ui.value.restoreReport!!.message)
         assertEquals(null, vm.ui.value.restoreSave)
 
+        // #680: no app can take the save: the backup ends with a line, and Replace is armed again.
+        vm.restoreBackUpFirst(toDrive = false)
+        VmHarness.idleUntil("the save picker", 120_000) { vm.ui.value.restoreSave != null }
+        vm.restoreSavePickerFailed()
+        VmHarness.idleUntil("the report again") { vm.ui.value.restoreReport?.backingUp == false }
+        assertTrue(vm.ui.value.restoreReport!!.message.startsWith("The save picker couldn't open, so nothing was saved."), vm.ui.value.restoreReport!!.message)
+
         vm.restoreBackUpFirst(toDrive = false)
         VmHarness.idleUntil("the save picker", 120_000) { vm.ui.value.restoreSave != null }
         val target = File(app.cacheDir, "saved.crema.zip")
