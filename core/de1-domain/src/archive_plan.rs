@@ -248,7 +248,40 @@ pub struct BcArchiveInput {
     pub shots: Vec<Value>,
     /// Bags whose photo bytes the shell holds.
     pub photo_bean_ids: Vec<String>,
+    /// Each photo's first bytes (12 are enough), by bag: what a minted name's
+    /// extension says (#704). A bag missing here mints `.jpg`.
+    #[serde(default)]
+    pub photo_heads: HashMap<String, Vec<u8>>,
     pub now_ms: i64,
+}
+
+/// HEIC's `ftyp` brands, as bytes 4..12 of the file give them.
+const HEIC_BRANDS: [&[u8; 8]; 5] = [
+    b"ftypheic",
+    b"ftypheix",
+    b"ftyphevc",
+    b"ftypmif1",
+    b"ftypmsf1",
+];
+
+/// A photo's file extension from its first bytes (#704): PNG, GIF, WebP and
+/// HEIC by their signatures, JPEG for anything else (what a camera writes,
+/// and what Beanconqueror names its own).
+fn photo_extension(head: &[u8]) -> &'static str {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        "gif"
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP".as_slice()) {
+        "webp"
+    } else if head
+        .get(4..12)
+        .is_some_and(|brand| HEIC_BRANDS.iter().any(|b| b.as_slice() == brand))
+    {
+        "heic"
+    } else {
+        "jpg"
+    }
 }
 
 /// The Beanconqueror archive: write `main_json` as `main_entry`, then each
@@ -273,15 +306,15 @@ fn plain_ascii_name(n: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// The name a bag mints: `photo_<uuid>.jpg` when its id's part after `bean:`
-/// is a plain ASCII name, else `photo_bag<n>.jpg` ([index] is its place among
-/// the bags).
-fn minted_photo_name(bean: &Bean, index: usize) -> String {
+/// The name a bag mints: `photo_<uuid>.<ext>` when its id's part after
+/// `bean:` is a plain ASCII name, else `photo_bag<n>.<ext>` ([index] is its
+/// place among the bags), `ext` its photo's ([photo_extension]).
+fn minted_photo_name(bean: &Bean, index: usize, ext: &str) -> String {
     let uuid = bean.id.strip_prefix("bean:").unwrap_or(&bean.id);
     if plain_ascii_name(uuid) {
-        format!("photo_{uuid}.jpg")
+        format!("photo_{uuid}.{ext}")
     } else {
-        format!("photo_bag{index}.jpg")
+        format!("photo_bag{index}.{ext}")
     }
 }
 
@@ -299,6 +332,7 @@ fn minted_photo_name(bean: &Bean, index: usize) -> String {
 fn bc_photo_name(
     bean: &Bean,
     index: usize,
+    ext: &str,
     used: &HashSet<String>,
     reserved: &HashMap<String, String>,
 ) -> Option<String> {
@@ -325,13 +359,16 @@ fn bc_photo_name(
         })
         .map(str::to_owned);
     stashed.or_else(|| {
-        let minted = minted_photo_name(bean, index);
+        let minted = minted_photo_name(bean, index, ext);
         if free(&minted) {
             return Some(minted);
         }
-        let stem = minted.strip_suffix(".jpg").unwrap_or(&minted);
+        let stem = minted
+            .strip_suffix(&format!(".{ext}"))
+            .unwrap_or(&minted)
+            .to_owned();
         (2..1_000)
-            .map(|k| format!("{stem}-{k}.jpg"))
+            .map(|k| format!("{stem}-{k}.{ext}"))
             .find(|n| free(n))
     })
 }
@@ -379,6 +416,12 @@ fn set_bc_photo(bean: &mut Bean, name: Option<&str>) {
 /// When a shot isn't a `StoredShot`.
 pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> {
     let with_photo: HashSet<&str> = input.photo_bean_ids.iter().map(String::as_str).collect();
+    let ext_of = |bean: &Bean| {
+        input
+            .photo_heads
+            .get(&bean.id)
+            .map_or("jpg", |head| photo_extension(head))
+    };
     // The main entry is taken first: no photo may overwrite it.
     let mut used: HashSet<String> = HashSet::from([BC_MAIN_MEMBER.to_ascii_lowercase()]);
     let live: Vec<&Bean> = input
@@ -392,7 +435,7 @@ pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> 
     for (i, bean) in live.iter().enumerate() {
         if with_photo.contains(bean.id.as_str()) {
             reserved
-                .entry(minted_photo_name(bean, i).to_ascii_lowercase())
+                .entry(minted_photo_name(bean, i, ext_of(bean)).to_ascii_lowercase())
                 .or_insert_with(|| bean.id.clone());
         }
     }
@@ -402,7 +445,7 @@ pub fn bc_archive_plan(input: &BcArchiveInput) -> Result<BcArchivePlan, String> 
         let mut bean = bean.clone();
         let name = with_photo
             .contains(bean.id.as_str())
-            .then(|| bc_photo_name(&bean, i, &used, &reserved))
+            .then(|| bc_photo_name(&bean, i, ext_of(&bean), &used, &reserved))
             .flatten();
         set_bc_photo(&mut bean, name.as_deref());
         if let Some(name) = name {

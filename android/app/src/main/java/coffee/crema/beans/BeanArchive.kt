@@ -135,6 +135,13 @@ fun writeBeanconquerorArchive(
         put("roasters", roastersJson(roasters))
         put("shots", JsonArray(shots))
         putJsonArray("photoBeanIds") { photos.keys.forEach { add(JsonPrimitive(it)) } }
+        // Each photo's first bytes: the core names a minted photo by what it is (#704).
+        put(
+            "photoHeads",
+            buildJsonObject {
+                photos.forEach { (id, bytes) -> putJsonArray(id) { bytes.take(PHOTO_HEAD_BYTES).forEach { add(JsonPrimitive(it.toInt() and 0xff)) } } }
+            },
+        )
         put("nowMs", nowMs)
     }
     val plan = archiveJson.decodeFromString(BcArchivePlan.serializer(), bcArchivePlanJson(input.toString()))
@@ -145,6 +152,9 @@ fun writeBeanconquerorArchive(
 }
 
 // ── Import ──────────────────────────────────────────────────────────────
+
+/** How many of a photo's first bytes the core reads for its type (`photoHeads`). */
+private const val PHOTO_HEAD_BYTES = 16
 
 /** An import refused whole: nothing of it is applied. [message] is the core's, for the user. */
 class ArchiveRefused(message: String) : Exception(message)

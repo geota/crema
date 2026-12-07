@@ -72,6 +72,9 @@ async function heldPhotos(beans: readonly Bean[], read: PhotoReader): Promise<Ma
 	return out;
 }
 
+/** How many of a photo's first bytes the core reads for its type (`photoHeads`). */
+const PHOTO_HEAD_BYTES = 16;
+
 /** The archive: the main entry first, then each photo entry with its bytes, stored (#704). */
 function archiveOf(
 	main: [string, string],
@@ -129,7 +132,15 @@ export async function buildBeanconquerorArchive(
 	const photos = await heldPhotos(beans, read);
 	const plan = JSON.parse(
 		bcArchivePlanJson(
-			JSON.stringify({ beans, roasters, shots, photoBeanIds: [...photos.keys()], nowMs })
+			JSON.stringify({
+				beans,
+				roasters,
+				shots,
+				photoBeanIds: [...photos.keys()],
+				// Each photo's first bytes: the core names a minted photo by what it is (#704).
+				photoHeads: Object.fromEntries([...photos].map(([id, bytes]) => [id, Array.from(bytes.subarray(0, PHOTO_HEAD_BYTES))])),
+				nowMs
+			})
 		)
 	) as BcArchivePlan;
 	return archiveOf([plan.mainEntry, plan.mainJson], plan.photoEntries, photos);

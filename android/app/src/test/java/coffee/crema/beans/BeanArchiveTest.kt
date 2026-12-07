@@ -284,6 +284,18 @@ class BeanArchiveTest {
         assertEquals(3, Shell().import("export.zip", zip).first)
     }
 
+    @Test
+    fun `a minted photo name takes its photo's type (#704)`() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 1, 2, 3)
+        val zip = ByteArrayOutputStream().also {
+            writeBeanconquerorArchive(beans, roasters, fixtureShots, { b -> if (b.id == "bean:a") png else null }, nowMs, it)
+        }.toByteArray()
+        val entries = unzip(zip)
+        assertEquals(listOf("Beanconqueror.json", "photo_a.png"), entries.keys.toList())
+        assertTrue(entries.getValue("photo_a.png").contentEquals(png))
+        assertTrue(entries.getValue("Beanconqueror.json").decodeToString().contains("photo_a.png"))
+    }
+
     // ── A stashed photo name is never trusted (#704, security) ─────────
 
     @Test

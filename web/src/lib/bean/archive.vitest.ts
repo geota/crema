@@ -96,6 +96,16 @@ describe('export goldens', () => {
 		expect(strFromU8(entries['images/bean:a'])).toBe('photo of bean:a');
 	});
 
+	it('a minted photo name takes its photo’s type, and the photo is stored as it is (#704)', async () => {
+		const l = lib();
+		const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 1, 2, 3]);
+		const zip = await buildBeanconquerorArchive(l.beans, l.roasters, l.shots, async (b) => (b.id === 'bean:a' ? png : null), l.nowMs);
+		const entries = unzipSync(zip);
+		expect(Object.keys(entries)).toEqual(['Beanconqueror.json', 'photo_a.png']);
+		expect(Array.from(entries['photo_a.png'])).toEqual(Array.from(png));
+		expect(strFromU8(entries['Beanconqueror.json'])).toContain('photo_a.png');
+	});
+
 	it('a photo this device can no longer read is left out, and not named', async () => {
 		const l = lib();
 		l.photoBeanIds = ['bean:b'];

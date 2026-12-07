@@ -1171,6 +1171,38 @@ fn two_bags_minting_one_name_get_two() {
     assert_eq!(entries, ["photo_x.jpg", "photo_x-2.jpg", "photo_bag2.jpg"]);
 }
 
+/// A minted photo name says what the photo is (#704): PNG, GIF, WebP and HEIC
+/// by their first bytes, JPEG otherwise, and with no bytes given.
+#[test]
+fn a_minted_photo_name_takes_its_photos_extension() {
+    let mut input = bc_input();
+    input.beans.truncate(3);
+    input.beans[0].id = "bean:p".into();
+    input.beans[1].id = "bean:h".into();
+    input.beans[2].id = "bean:j".into();
+    for b in &mut input.beans {
+        b.metadata = json!({});
+    }
+    input.photo_bean_ids = vec!["bean:p".into(), "bean:h".into(), "bean:j".into()];
+    input.photo_heads = HashMap::from([
+        ("bean:p".to_owned(), b"\x89PNG\r\n\x1a\n\0\0\0\x0d".to_vec()),
+        ("bean:h".to_owned(), b"\0\0\0\x18ftypheic\0\0".to_vec()),
+        ("bean:j".to_owned(), vec![0xFF, 0xD8, 0xFF, 0xE0]),
+    ]);
+    input.shots.clear();
+    let plan = bc_archive_plan(&input).unwrap();
+    let entries: Vec<&str> = plan
+        .photo_entries
+        .iter()
+        .map(|e| e.entry.as_str())
+        .collect();
+    assert_eq!(entries, ["photo_p.png", "photo_h.heic", "photo_j.jpg"]);
+    // The main JSON's attachments name the same files.
+    for name in entries {
+        assert!(plan.main_json.contains(name), "{name}");
+    }
+}
+
 /// The shells read the `.crema.zip` member names from here (#704): the JSON
 /// the wasm and FFI hand them holds the core's constants, camelCase.
 #[test]
