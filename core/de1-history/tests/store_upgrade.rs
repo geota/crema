@@ -8,7 +8,10 @@
 //! rows, the live library, three deleted rows and the derive and search work
 //! finished: `v1-web.db` (authority, truncate journal, web row shape),
 //! `v1-web-index.db` (index, truncate journal) and `v1-android.db` (authority,
-//! WAL, Android row shape).
+//! WAL, Android row shape). The web shell opens its files as WAL in
+//! exclusive locking mode, and Android keeps an index in WAL too, so the web
+//! files also run converted to WAL: `ExclusiveWal` for web, `Wal` for the
+//! index as Android opens it.
 
 // Reads the fixture files with `std::fs`: native only. The upgrade's SQL is
 // the same on wasm32, where `store_open`'s new-file test runs it.
@@ -28,23 +31,46 @@ struct Fixture {
     name: &'static str,
     role: Role,
     journal: JournalMode,
+    /// Convert the copy to WAL before the first open.
+    to_wal: bool,
 }
 
-const FIXTURES: [Fixture; 3] = [
+const FIXTURES: [Fixture; 6] = [
     Fixture {
         name: "v1-web.db",
         role: Role::Authority,
         journal: JournalMode::Truncate,
+        to_wal: false,
     },
     Fixture {
         name: "v1-web-index.db",
         role: Role::Index,
         journal: JournalMode::Truncate,
+        to_wal: false,
     },
     Fixture {
         name: "v1-android.db",
         role: Role::Authority,
         journal: JournalMode::Wal,
+        to_wal: false,
+    },
+    Fixture {
+        name: "v1-web.db",
+        role: Role::Authority,
+        journal: JournalMode::ExclusiveWal,
+        to_wal: true,
+    },
+    Fixture {
+        name: "v1-web-index.db",
+        role: Role::Index,
+        journal: JournalMode::ExclusiveWal,
+        to_wal: true,
+    },
+    Fixture {
+        name: "v1-web-index.db",
+        role: Role::Index,
+        journal: JournalMode::Wal,
+        to_wal: true,
     },
 ];
 
@@ -56,6 +82,19 @@ fn copy(d: &common::TestDir, name: &str) -> PathBuf {
     let to = file(d, "history.db");
     fs::copy(src, &to).expect("copies");
     to
+}
+
+/// A copy of fixture `f`, in the journal mode it opens with.
+fn copy_fixture(d: &common::TestDir, f: &Fixture) -> PathBuf {
+    let path = copy(d, f.name);
+    if f.to_wal {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        let mode: String = c
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .expect("converts");
+        assert_eq!(mode, "wal");
+    }
+    path
 }
 
 fn open(path: &Path, f: &Fixture) -> Result<Store, StoreError> {
@@ -149,7 +188,7 @@ fn schema_sql(path: &Path) -> Vec<String> {
 fn a_v1_file_from_each_shell_upgrades_and_keeps_everything_stored() {
     for f in &FIXTURES {
         let d = dir();
-        let path = copy(&d, f.name);
+        let path = copy_fixture(&d, f);
         let before = kept(&path);
         assert!(!before.rows.is_empty(), "{}", f.name);
         assert_eq!(
@@ -158,12 +197,18 @@ fn a_v1_file_from_each_shell_upgrades_and_keeps_everything_stored() {
         );
 
         let mut store = open(&path, f).expect("opens");
+        assert!(
+            store.health().quick_checked,
+            "{}: a pending upgrade checks the file first",
+            f.name
+        );
         let info = store.info().clone();
         assert_eq!(
             (info.schema_v, info.min_reader_v, info.min_writer_v),
             (SCHEMA_V, 1, MIN_WRITER_V),
-            "{}",
-            f.name
+            "{} {:?}",
+            f.name,
+            f.journal
         );
         assert!(store.health().writable);
         assert!(
@@ -198,6 +243,11 @@ fn a_v1_file_from_each_shell_upgrades_and_keeps_everything_stored() {
         );
         // The rewrite derived the Recipes chip from what each row already had.
         let mut store = open(&path, f).expect("reopens");
+        assert!(
+            !store.health().quick_checked,
+            "{}: once upgraded, the check is back on its schedule",
+            f.name
+        );
         let with_name = stored_rows(&store)
             .iter()
             .filter(|(_, j)| {
@@ -235,7 +285,7 @@ fn int_raw(path: &Path, sql: &str) -> i64 {
 fn the_upgrade_runs_once() {
     for f in &FIXTURES {
         let d = dir();
-        let path = copy(&d, f.name);
+        let path = copy_fixture(&d, f);
         open(&path, f).expect("opens").close().expect("closes");
         let schema = schema_sql(&path);
         let rows = kept(&path);

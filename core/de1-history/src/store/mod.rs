@@ -821,8 +821,14 @@ fn open_conn(path: &Path, opts: &OpenOptions, check: Check) -> Result<(Connectio
         .get("quick_check_ms")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-    let due =
-        check != Check::Scheduled || unclean || opts.now_ms.saturating_sub(last_check) >= WEEK_MS;
+    // A pending upgrade counts as due (§4.2: the upgrade runs after
+    // `quick_check`), so the first write a file gets from this build never
+    // lands on hidden damage. It costs one check on each file's first open.
+    let upgrade_pending = writable && info.schema_v < SCHEMA_V;
+    let due = check != Check::Scheduled
+        || unclean
+        || upgrade_pending
+        || opts.now_ms.saturating_sub(last_check) >= WEEK_MS;
     let quick_checked = due && !created;
     if quick_checked {
         quick_check(
