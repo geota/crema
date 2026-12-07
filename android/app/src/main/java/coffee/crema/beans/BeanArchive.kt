@@ -24,10 +24,11 @@ import coffee.crema.core.libraryArchiveImportJson
 import coffee.crema.core.libraryArchivePlanJson
 import coffee.crema.persist.ImportLimits
 import coffee.crema.persist.ImportTooLargeException
-import coffee.crema.persist.readZipCapped
 import coffee.crema.persist.writeZip
+import coffee.crema.restore.archiveZipNames
+import coffee.crema.restore.readArchiveZipEntries
+import java.io.File
 import java.io.OutputStream
-import java.util.zip.ZipInputStream
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -255,23 +256,6 @@ private fun startsWithLibraryHeader(bytes: ByteArray): Boolean {
     return kind == "crema/v1"
 }
 
-/** A zip's entry names, without keeping any bytes. Throws on a damaged archive. */
-private fun zipNames(bytes: ByteArray): List<String> {
-    val names = ArrayList<String>()
-    ZipInputStream(bytes.inputStream()).use { zin ->
-        var entry = zin.nextEntry
-        while (entry != null) {
-            if (!entry.isDirectory) names += entry.name
-            if (names.size > ImportLimits.MAX_ENTRIES * 2) {
-                throw ImportTooLargeException("The archive has more than ${ImportLimits.MAX_ENTRIES} files to import.")
-            }
-            zin.closeEntry()
-            entry = zin.nextEntry
-        }
-    }
-    return names
-}
-
 /**
  * Read one picked file ([name], its [bytes]): which file kind it is and what
  * to read from it are the core's (`archive_read_plan`), a damaged or partial
@@ -285,37 +269,45 @@ fun readArchive(name: String, bytes: ByteArray, nowMs: Long): ReadArchive {
         val text = bytes.toString(Charsets.UTF_8)
         return readPlanned(plan, name, nowMs, text = { if (it == name) text else throw ArchiveRefused("$it can't be read; nothing was imported.") }, bytes = { null })
     }
-    val names = try {
-        zipNames(bytes)
-    } catch (e: ImportTooLargeException) {
-        throw e
-    } catch (e: Exception) {
-        throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
-    }
-    // A damaged zip can read as one with no entries at all.
-    if (names.isEmpty()) throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
-    val plan = askPlan(names, zip.siblings).plan ?: throw ArchiveRefused("Nothing to import in \"$name\".")
-    val inZip = names.toHashSet()
-    val wanted = (listOf(plan.mainEntry) + plan.chunkEntries + plan.imageEntries.map { it.entry } + plan.photoEntries)
-        .filter { it in inZip }
-        .toHashSet()
-    val entries = HashMap<String, ByteArray>()
-    try {
-        ZipInputStream(bytes.inputStream()).use { zin ->
-            readZipCapped(zin, accept = { it in wanted }) { entry, data -> entries[entry] = data }
+    // Read through the zip's central directory, as the web reads it and as a
+    // backup is read (#704): the two shells list a crafted zip alike, and
+    // nothing is inflated but the entries the plan reads.
+    val file = File.createTempFile("archive", ".zip")
+    val entries = try {
+        file.writeBytes(bytes)
+        val names = try {
+            archiveZipNames(file, ImportLimits.MAX_ENTRIES * 2)
+        } catch (e: Exception) {
+            throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
         }
-    } catch (e: ImportTooLargeException) {
-        throw e
-    } catch (e: Exception) {
-        throw ArchiveRefused("\"$name\" is damaged and can't be unpacked; nothing was imported.")
+        val plan = askPlan(names, zip.siblings).plan ?: throw ArchiveRefused("Nothing to import in \"$name\".")
+        val inZip = names.toHashSet()
+        val wanted = (listOf(plan.mainEntry) + plan.chunkEntries + plan.imageEntries.map { it.entry } + plan.photoEntries)
+            .filter { it in inZip }
+            .toHashSet()
+        val got = try {
+            readArchiveZipEntries(
+                file, wanted, ImportLimits.MAX_ENTRIES * 2,
+                maxEntryBytes = ImportLimits.MAX_ENTRY_BYTES,
+                maxTotalBytes = ImportLimits.MAX_TOTAL_BYTES,
+            )
+        } catch (e: ImportTooLargeException) {
+            throw e
+        } catch (e: Exception) {
+            throw ArchiveRefused("\"$name\" is damaged and can't be unpacked; nothing was imported.")
+        }
+        wanted.firstOrNull { it !in got }?.let {
+            throw ArchiveRefused("\"$name\" is damaged: $it can't be read; nothing was imported.")
+        }
+        plan to got
+    } finally {
+        file.delete()
     }
-    wanted.firstOrNull { it !in entries }?.let {
-        throw ArchiveRefused("\"$name\" is damaged: $it can't be read; nothing was imported.")
-    }
+    val (plan, got) = entries
     return readPlanned(
         plan, name, nowMs,
-        text = { entries.getValue(it).toString(Charsets.UTF_8) },
-        bytes = { entries[it] },
+        text = { got.getValue(it).toString(Charsets.UTF_8) },
+        bytes = { got[it] },
     )
 }
 

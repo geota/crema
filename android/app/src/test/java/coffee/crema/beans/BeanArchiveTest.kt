@@ -252,6 +252,38 @@ class BeanArchiveTest {
         assertEquals("b", pickedArchiveName("b", "{\"kind\":\"crema-backup/v1\"}\n".toByteArray()))
     }
 
+    /**
+     * #704 (the #722 review): a picked zip is listed and read through its
+     * central directory, as on the web. An entry the plan doesn't read is
+     * never inflated, so one whose bytes are garbage changes nothing; the old
+     * local-header walk inflated every entry and refused the whole zip.
+     */
+    @Test
+    fun `an entry the import doesn't read is never inflated`() {
+        val out = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zout ->
+            for ((name, data) in unzip(libraryZip())) {
+                zout.putNextEntry(java.util.zip.ZipEntry(name))
+                zout.write(data)
+                zout.closeEntry()
+            }
+            zout.putNextEntry(java.util.zip.ZipEntry("notes.bin"))
+            zout.write(ByteArray(4096) { (it * 31).toByte() })
+            zout.closeEntry()
+        }
+        val zip = out.toByteArray()
+        // Garble notes.bin's deflated bytes, past its local header.
+        val name = "notes.bin".toByteArray()
+        val at = (0 until zip.size - name.size).first { i ->
+            zip[i] == 0x50.toByte() && zip[i + 1] == 0x4B.toByte() && zip[i + 2] == 0x03.toByte() && zip[i + 3] == 0x04.toByte() &&
+                zip.copyOfRange(i + 30, i + 30 + name.size).contentEquals(name)
+        }
+        for (i in at + 30 + name.size + 4 until at + 30 + name.size + 40) zip[i] = 0xFF.toByte()
+        val walked = runCatching { unzip(zip) }
+        assertTrue(walked.isFailure, "the local-header walk refuses it")
+        assertEquals(3, Shell().import("export.zip", zip).first)
+    }
+
     // ── A stashed photo name is never trusted (#704, security) ─────────
 
     @Test
