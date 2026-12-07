@@ -18,6 +18,7 @@ use de1_history::derive::coffee_key;
 use de1_history::reference::{filter_sort, group_counts, ref_rows, stats};
 use de1_history::store::{OpenOptions, Page, Role, RowIn, Store};
 use de1_history::{
+    Chip,
     Anchor, BeanScope, Dir, HistoryQuery, Live, LiveBean, LiveMethod, Sort, SortKey,
 };
 use proptest::prelude::*;
@@ -114,9 +115,10 @@ fn query() -> impl Strategy<Value = HistoryQuery> {
         prop::sample::subsequence(WORDS, 0..=2),
         any::<bool>(),
         (pick(&SortKey::ALL), any::<bool>()),
+        pick(&[Chip::All, Chip::Shots, Chip::Recipes]),
     )
         .prop_map(
-            |(text, since, profile, bean, method, tags, pinned, (key, asc))| HistoryQuery {
+            |(text, since, profile, bean, method, tags, pinned, (key, asc), chip)| HistoryQuery {
                 text: text.to_owned(),
                 since_ms: since,
                 profile: profile.map(str::to_owned),
@@ -128,6 +130,7 @@ fn query() -> impl Strategy<Value = HistoryQuery> {
                     key,
                     dir: if asc { Dir::Asc } else { Dir::Desc },
                 },
+                chip,
             },
         )
 }
