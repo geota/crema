@@ -34,9 +34,13 @@ import coffee.crema.headless.WindowView
  * charging gate, and it may start from the background because the window's
  * caller holds an exemption, consumed in the same call. The notification
  * shows, in order of precedence, the firmware flash, the window, the
- * keep-alive; its text changes in place, never by a restart. The wake lock
- * is timed only while the window is the only leg, recomputed on every leg
- * change.
+ * keep-alive; its text changes in place, never by a restart.
+ *
+ * The wake lock ([WakeHold]) is untimed only for a firmware flash. The
+ * window's is timed to its deadline; the charging keep-alive's to
+ * [setKeepAliveLockUntil] ([KeepAliveLock], B1-wakelock), and none at all
+ * while that says so. With both legs, the later deadline. Recomputed on every
+ * leg change.
  *
  * Single-threaded: every mutator is called on the main thread from
  * `MainViewModel`, and the power receiver is delivered on the main thread too.
@@ -64,6 +68,9 @@ class BackgroundConnectionController(
      *  (monotonic ms). */
     private var windowView: WindowView? = null
     private var windowLockUntil: Long? = null
+
+    /** The charging keep-alive's wake-lock end (monotonic ms); null: none. */
+    private var keepAliveLockUntil: Long? = null
 
     /** The window's answer when the service reaches the foreground, or can't. */
     var onServiceForeground: (Boolean) -> Unit = {}
@@ -214,6 +221,16 @@ class BackgroundConnectionController(
     /** A companion device appeared: start the keep-alive now if it is wanted. */
     fun onCompanionPresence() = reconcile()
 
+    /**
+     * When the charging keep-alive's wake lock ends (monotonic ms, from
+     * [KeepAliveLock]); null: it holds none. Applied in place.
+     */
+    fun setKeepAliveLockUntil(until: Long?) {
+        if (keepAliveLockUntil == until) return
+        keepAliveLockUntil = until
+        if (running) pushMode()
+    }
+
     /** The keep-alive's own legs (setting, brew session) under the charging gate. */
     private val chargingLegs: Boolean
         get() = ((enabled && de1Active) || brewSessionActive) && plugged
@@ -229,20 +246,23 @@ class BackgroundConnectionController(
             desired && !running && (foreground || backgroundStartAllowed || exemptStart) -> startService()
             !desired && running -> stopService()
         }
-        // A leg came or went on a running service: its wake lock may switch
-        // between timed and untimed.
+        // A leg came or went on a running service: its wake lock may change.
         if (running && wasRunning) pushMode()
     }
 
     /** What the service shows and how it holds the wake lock now. */
     internal fun mode(): ServiceMode {
         val window = windowView.takeIf { headlessActive }
-        val onlyWindow = headlessActive && !firmwareFlashActive && !chargingLegs
-        return ServiceMode(
-            firmware = firmwareFlashActive,
-            window = window,
-            wakeLockUntil = windowLockUntil.takeIf { onlyWindow },
-        )
+        val lock = when {
+            firmwareFlashActive -> WakeHold.Untimed
+            // A window not yet shown has no deadline; it shows one at once.
+            headlessActive && windowLockUntil == null -> WakeHold.Untimed
+            else -> listOfNotNull(
+                windowLockUntil.takeIf { headlessActive },
+                keepAliveLockUntil.takeIf { chargingLegs },
+            ).maxOrNull()?.let(WakeHold::Until) ?: WakeHold.None
+        }
+        return ServiceMode(firmware = firmwareFlashActive, window = window, wakeLock = lock)
     }
 
     /** The mode last sent to a running service. */
@@ -299,15 +319,25 @@ class BackgroundConnectionController(
 
 /**
  * What the keep-alive service shows and how it holds its wake lock: the
- * firmware flash's text over the [window]'s over the keep-alive's, and a lock
- * released at monotonic [wakeLockUntil] (`elapsedRealtime`; null: held for as
- * long as the service runs).
+ * firmware flash's text over the [window]'s over the keep-alive's.
  */
 data class ServiceMode(
     val firmware: Boolean = false,
     val window: WindowView? = null,
-    val wakeLockUntil: Long? = null,
+    val wakeLock: WakeHold = WakeHold.None,
 )
+
+/** How the service holds its partial wake lock. */
+sealed interface WakeHold {
+    /** For as long as the service runs: a firmware flash only. */
+    data object Untimed : WakeHold
+
+    /** Released at monotonic [atMs] (`elapsedRealtime`). */
+    data class Until(val atMs: Long) : WakeHold
+
+    /** Not held. */
+    data object None : WakeHold
+}
 
 /** What [BackgroundConnectionController] needs from the keep-alive service. */
 interface KeepAliveService {

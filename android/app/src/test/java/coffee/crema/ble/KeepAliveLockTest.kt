@@ -1,0 +1,93 @@
+package coffee.crema.ble
+
+import coffee.crema.headless.HeadlessWindow
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+/** The charging keep-alive's wake lock is held only while it buys something, and always timed (B1-wakelock, #822). */
+class KeepAliveLockTest {
+    private var now = 1_000_000L
+    private val lock = KeepAliveLock { now }
+    private val minute = 60_000L
+    private fun ceilMinute(ms: Long) = (ms + minute - 1) / minute * minute
+
+    private fun linkedAwake() {
+        lock.onLink(false)
+        lock.onLink(true)
+        lock.onMachineState(asleep = false)
+    }
+
+    @Test
+    fun `an awake DE1 holds it until the core's sleep time plus the window's slack`() {
+        linkedAwake()
+        val due = now + 30 * minute
+        assertEquals(ceilMinute(due + HeadlessWindow.CEILING_SLACK_MS), lock.until(due))
+        // The sleep time moved on with use: so does the lock.
+        assertEquals(ceilMinute(due + 10 * minute + HeadlessWindow.CEILING_SLACK_MS), lock.until(due + 10 * minute))
+    }
+
+    @Test
+    fun `an asleep DE1 holds none`() {
+        linkedAwake()
+        lock.onMachineState(asleep = true)
+        assertNull(lock.until(now + 30 * minute))
+        assertNull(lock.until(null))
+    }
+
+    @Test
+    fun `with no sleep time it ends a fixed time after the DE1 woke, however long it stays awake`() {
+        linkedAwake()
+        val woke = now
+        assertEquals(ceilMinute(woke + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(null))
+        // Another awake report doesn't move it on.
+        now += 60 * minute
+        lock.onMachineState(asleep = false)
+        assertEquals(ceilMinute(woke + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(null))
+        now = woke + KeepAliveLock.NO_TIMER_LOCK_MS
+        assertNull(lock.until(null), "past it: none")
+        // Asleep, then awake again: a new episode.
+        lock.onMachineState(asleep = true)
+        lock.onMachineState(asleep = false)
+        assertEquals(ceilMinute(now + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(null))
+    }
+
+    @Test
+    fun `a passed sleep time holds none`() {
+        linkedAwake()
+        assertNull(lock.until(now - HeadlessWindow.CEILING_SLACK_MS))
+    }
+
+    @Test
+    fun `a lost link holds it for the reconnect's fast tier from the loss`() {
+        linkedAwake()
+        now += 5 * minute
+        val lost = now
+        lock.onLink(false)
+        assertEquals(ceilMinute(lost + KeepAliveLock.RECONNECT_LOCK_MS), lock.until(now + 30 * minute))
+        // Repeated not-ready reports don't restart it.
+        now += 3 * minute
+        lock.onLink(false)
+        assertEquals(ceilMinute(lost + KeepAliveLock.RECONNECT_LOCK_MS), lock.until(null))
+        now = lost + KeepAliveLock.RECONNECT_LOCK_MS
+        assertNull(lock.until(null), "then the lurk tier's pending connect waits without it")
+    }
+
+    @Test
+    fun `the first connect counts as a reconnect`() {
+        lock.onLink(false)
+        assertEquals(ceilMinute(now + KeepAliveLock.RECONNECT_LOCK_MS), lock.until(null))
+    }
+
+    @Test
+    fun `a link that comes back asleep holds none, and awake counts from the link`() {
+        lock.onLink(false)
+        lock.onLink(true)
+        lock.onMachineState(asleep = true)
+        lock.onLink(false)
+        lock.onLink(true)
+        assertNull(lock.until(null), "still asleep as last reported")
+        lock.onMachineState(asleep = false)
+        assertEquals(ceilMinute(now + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(null))
+    }
+}
