@@ -586,6 +586,27 @@ mod tests {
     }
 
     #[test]
+    fn a_shot_on_the_previous_profile_keeps_its_tag_and_an_untagged_one_writes_none() {
+        let tagged = json!({"kind": "shot", "stepId": "s_1", "status": "done", "measured": [],
+                            "shotId": "shot:1", "previousProfile": true});
+        let p = RunPart::from_value(tagged.clone());
+        assert!(matches!(
+            &p,
+            RunPart::Known(PartRecord {
+                detail: PartDetail::Shot {
+                    previous_profile: true,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert_eq!(written(&p), tagged);
+        let plain = json!({"kind": "shot", "stepId": "s_1", "status": "done", "measured": [],
+                           "shotId": "shot:1"});
+        assert_eq!(written(&RunPart::from_value(plain.clone())), plain);
+    }
+
+    #[test]
     fn a_run_round_trips_value_equal_and_keeps_what_it_cant_read() {
         let r = RunRecord::from_value(record()).unwrap();
         assert!(matches!(r.recipe, RecipeEntry::Opaque(_)));
