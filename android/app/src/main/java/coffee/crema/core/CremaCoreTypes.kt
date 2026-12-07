@@ -4862,6 +4862,13 @@ data class DeletedShot (
 	val deletedAt: Long
 )
 
+/// The deleted-shots line (#944, `kind` removed): the ledger's entries, as
+/// [`crate::deleted_shots::record_deleted_shots`] keeps them.
+@Serializable
+data class DeletedShotsLine (
+	val entries: List<DeletedShot>
+)
+
 /// A shot being deleted, as the shell has it.
 @Serializable
 data class DeletingShot (
@@ -9030,6 +9037,12 @@ data class RestorePlan (
 	/// The flow-calibration ledger (#673): the backup's replaces the device's
 	/// on Replace, or on a merge into an empty one.
 	val flowCalibration: PlanAction,
+	/// The deleted-shots ledger (#944, X28): Apply whenever the backup carries
+	/// one, in either mode. Applying adds its entries to the device's
+	/// ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
+	/// replaces them: an entry dropped would let a re-import bring a deleted
+	/// shot back.
+	val deletedShots: PlanAction,
 	val profileMeta: ProfileMetaPlan,
 	val recipeMeta: RecipeMetaPlan,
 	/// Replace clears an active bean the backup doesn't have.

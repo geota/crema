@@ -16,8 +16,9 @@
  * ({@link DELETED_SHOTS_KEY}) is still read, and moved into entries at the
  * next delete.
  *
- * On this device only (`crema.*` keys, so Erase all data wipes them), and not
- * in backups for now (#944). Android keeps the same ledger.
+ * On this device (`crema.*` keys, so Erase all data wipes them), and in
+ * backups (#944, X28): a restore adds the backup's entries to these
+ * ({@link restoreDeletedShots}). Android keeps the same ledger.
  */
 import type { DeletedShot, DeletingShot } from '#lib/core/crema-core.js';
 import { recordDeletedShotsJson } from '#lib/wasm/de1_wasm.js';
@@ -147,10 +148,38 @@ export function deletedShots(): DeletedShot[] {
 export function recordDeletedShots(shots: readonly DeletingShot[], nowMs: number = Date.now()): void {
 	if (shots.length === 0) return;
 	try {
-		for (const e of fold([], shots, nowMs)) keepEntry(e, nowMs);
+		// Folded with the ledger as it stands, so a new entry's time is never
+		// older than one held (the core's rule for a clock that jumped back,
+		// #729); only the deleted shots' own keys are written.
+		const keys = new Set(fold([], shots, nowMs).map(entryKey));
+		for (const e of fold(deletedShots(), shots, nowMs)) if (keys.has(entryKey(e))) keepEntry(e, nowMs);
 		moveLegacyList(nowMs);
 		pruneEntries(nowMs);
 	} catch (err) {
 		console.error('Deleted-shots ledger not updated', err);
 	}
+}
+
+/**
+ * Add a backup's ledger to this device's (#944, X28): each entry, keyed again
+ * by the core, is kept unless the one held is the newer delete; nothing held
+ * is removed but what the cap leaves out. Whether every write landed.
+ */
+export function restoreDeletedShots(entries: readonly DeletedShot[], nowMs: number = Date.now()): boolean {
+	try {
+		let landed = true;
+		for (const e of fold(entries, [], nowMs)) landed = keepEntry(e, nowMs) && landed;
+		moveLegacyList(nowMs);
+		pruneEntries(nowMs);
+		return landed;
+	} catch (err) {
+		console.error('Deleted-shots ledger not restored', err);
+		return false;
+	}
+}
+
+/** A backup's `deletedShots` line (`{entries}`, read by the core) as entries, or null. */
+export function deletedShotsLine(value: unknown): DeletedShot[] | null {
+	const entries = (value as { entries?: unknown } | null)?.entries;
+	return validLedger(entries) ? entries : null;
 }

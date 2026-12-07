@@ -635,7 +635,7 @@ fn a_beanconqueror_archive_missing_a_chunk_is_refused() {
     );
     assert_eq!(
         read_code(&["Beanconqueror.json", "Beanconqueror_Beans_0.json"]),
-        ArchiveRefusalCode::DuplicateEntry
+        ArchiveRefusalCode::Damaged
     );
 }
 
@@ -1012,6 +1012,17 @@ fn a_jsonl_wins_over_a_zip_which_wins_over_loose_json() {
         (loose.format, loose.photo_entries.len()),
         (ArchiveFormat::Beanconqueror, 1)
     );
+}
+
+#[test]
+fn a_picked_photo_never_shadows_a_zipped_one_in_any_case() {
+    let plan = archive_zip_read_plan(
+        &["Beanconqueror.json".to_owned(), "photo_a.jpg".to_owned()],
+        &["PHOTO_A.JPG".to_owned(), "photo_b.jpg".to_owned()],
+    )
+    .plan
+    .unwrap();
+    assert_eq!(plan.photo_entries, vec!["photo_a.jpg", "photo_b.jpg"]);
 }
 
 #[test]

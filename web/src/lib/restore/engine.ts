@@ -48,10 +48,11 @@ import { getProfileStore } from '#lib/profiles/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { getCustomMethodStore, isCustomMethodId } from '#lib/brew/custom-methods.svelte.js';
-import type { BrewRecipe, CustomBrewMethod } from '#lib/core/crema-core.js';
+import type { BrewRecipe, CustomBrewMethod, DeletedShot } from '#lib/core/crema-core.js';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import { flowCalibrationRowCount } from '#lib/state/flow-calibration-store.js';
+import { deletedShotsLine, restoreDeletedShots } from '#lib/history/deleted-shots.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
 import { cancelUnboundTombstone, releaseRemoteOut } from '#lib/visualizer/upload-marks.js';
@@ -481,6 +482,8 @@ export interface BackupRecords {
 	visualizerPrefs: Record<string, unknown> | null;
 	/** The flow-calibration ledger (#673), the core's opaque blob. */
 	flowCalibration: Record<string, unknown> | null;
+	/** The deleted-shots ledger's entries (#944). */
+	deletedShots: DeletedShot[] | null;
 }
 
 /** A record the core's importer gives for a line: `BackupRecord`, tagged by `line`. */
@@ -518,7 +521,8 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 		settings: null,
 		maintenance: null,
 		visualizerPrefs: null,
-		flowCalibration: null
+		flowCalibration: null,
+		deletedShots: null
 	};
 	const obj = (v: unknown) => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null);
 	/** A row the stores keep as the core typed it: an object with an id. */
@@ -577,6 +581,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 					else if (r.kind === 'maintenance') out.maintenance = obj(r.value);
 					else if (r.kind === 'visualizerPrefs') out.visualizerPrefs = obj(r.value);
 					else if (r.kind === 'flowCalibration') out.flowCalibration = obj(r.value);
+					else if (r.kind === 'deletedShots') out.deletedShots = deletedShotsLine(r.value);
 					break;
 				default: {
 					const never: never = r;
@@ -1006,14 +1011,20 @@ async function applyPlan(
 				writeSeries: deps.writeSeries
 			});
 			curvesFailed = r.curvesFailed;
-			if (r.stored) {
-				// A shot Free up space removed is back: pulls may take it again (#437 N5).
-				const written = shotsTheRunWrites(plan);
-				releaseRemoteOut(
-					records.shots.filter((s) => written.has(s.id) && !!s.visualizerId).map((s) => s.visualizerId as string)
-				);
+			if (!r.stored) return false;
+			// A shot Free up space removed is back: pulls may take it again (#437 N5).
+			const written = shotsTheRunWrites(plan);
+			releaseRemoteOut(
+				records.shots.filter((s) => written.has(s.id) && !!s.visualizerId).map((s) => s.visualizerId as string)
+			);
+			// The deleted-shots ledger (#944, X28), with the history: the backup's
+			// entries are added to this device's, in either mode. No machine
+			// write, so not behind step 8's wait, which may skip. A write that
+			// didn't land stops here, like any other store's.
+			if (records.deletedShots && plan.deletedShots === PlanAction.Apply) {
+				return restoreDeletedShots(records.deletedShots, now());
 			}
-			return r.stored;
+			return true;
 		}))
 	) {
 		return stopped('shots');

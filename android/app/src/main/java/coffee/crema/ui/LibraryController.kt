@@ -1915,6 +1915,8 @@ class LibraryController(
             missingCurves = missingCurves,
             // The flow-calibration ledger (#673): the core's copy, seeded at startup.
             flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull(),
+            // The deleted-shots ledger (#944, X28); loaded before a backup is built.
+            deletedShots = deletedShots,
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
             // delete made during it (S6), each row read whole here, its missing curves counted.
             source = historyStore.backupSource(full),
@@ -1943,6 +1945,8 @@ class LibraryController(
             // startup auto-backup ran during the load). Each shot's curve is
             // read as the walk reaches it (#310 P4a).
             awaitRows()
+            // Nor before the deleted-shots ledger (#944): unloaded reads as empty.
+            deletedShotsLoaded.await()
             if (cancel.get()) {
                 notify("Backup cancelled: nothing was saved.")
                 return null
@@ -2061,7 +2065,7 @@ class LibraryController(
      * when there's nothing to back up, or before the rows are in.
      */
     suspend fun backupMark(): String? {
-        if (!rowsReady) return null
+        if (!rowsReady || !deletedShotsLoaded.isCompleted) return null
         val snap = backupSnapshot(quiet = true) ?: return null
         return withContext(Dispatchers.Default) {
             snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json, withShots = false), photosOf(snap)) }
@@ -2290,6 +2294,16 @@ class LibraryController(
         }
 
         override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
+            val failed = applyShotRows(plan, records) ?: return null
+            // The deleted-shots ledger (#944, X28), with the history: the backup's
+            // entries are added to this device's, in either mode. A write that
+            // didn't land stops here, like any other store's.
+            val ledger = records.parsed.deletedShots
+            if (ledger != null && plan.deletedShots == coffee.crema.core.PlanAction.Apply && !restoreDeletedShots(ledger)) return null
+            return failed
+        }
+
+        private suspend fun applyShotRows(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
             val replace = plan.mode == coffee.crema.core.RestoreMode.Replace
             if (historyStore.usesSql) return applyShotsToStore(plan, records, replace)
             // Series first, with no change to memory.
@@ -2581,9 +2595,21 @@ class LibraryController(
         deletedShotsLoaded.complete(Unit)
     }
 
-    /** Write the ledger as it stands when the write runs. */
-    private suspend fun saveDeletedShots() {
-        deletedShotStore.save { deletedShots }
+    /** Write the ledger as it stands when the write runs; whether it landed. */
+    private suspend fun saveDeletedShots(): Boolean = deletedShotStore.save { deletedShots }
+
+    /**
+     * Add a backup's ledger to this device's (#944, X28): the core's rule over
+     * both, so each key keeps its newer delete and the cap holds; nothing here
+     * is dropped but what the cap leaves out. Whether the save landed.
+     */
+    private suspend fun restoreDeletedShots(entries: List<coffee.crema.core.DeletedShot>): Boolean {
+        deletedShotsLoaded.await()
+        val at = System.currentTimeMillis()
+        synchronized(ledgerLock) {
+            deletedShots = coffee.crema.history.recordDeletedShots(deletedShots + entries, emptyList(), at)
+        }
+        return saveDeletedShots()
     }
 
     // ── Erase-all (the library/history/profile share of Settings ▸ Erase) ────

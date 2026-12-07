@@ -4710,6 +4710,14 @@ export interface DeletedShot {
 	deletedAt: number;
 }
 
+/**
+ * The deleted-shots line (#944, `kind` removed): the ledger's entries, as
+ * [`crate::deleted_shots::record_deleted_shots`] keeps them.
+ */
+export interface DeletedShotsLine {
+	entries: DeletedShot[];
+}
+
 /** A shot being deleted, as the shell has it. */
 export interface DeletingShot {
 	/** When it completed, Unix ms. */
@@ -8639,6 +8647,14 @@ export interface RestorePlan {
 	 * on Replace, or on a merge into an empty one.
 	 */
 	flowCalibration: PlanAction;
+	/**
+	 * The deleted-shots ledger (#944, X28): Apply whenever the backup carries
+	 * one, in either mode. Applying adds its entries to the device's
+	 * ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
+	 * replaces them: an entry dropped would let a re-import bring a deleted
+	 * shot back.
+	 */
+	deletedShots: PlanAction;
 	profileMeta: ProfileMetaPlan;
 	recipeMeta: RecipeMetaPlan;
 	/** Replace clears an active bean the backup doesn't have. */

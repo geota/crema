@@ -170,6 +170,83 @@
           "deletedAt": 1
         }
       ]
+    },
+    {
+      "name": "a restore: the device's ledger and the backup's, one entry per key, the newer delete kept (#944)",
+      "input": {
+        "ledger": [
+          {
+            "completedAt": 1700000123000,
+            "beanName": "sample bag",
+            "deletedAt": 30
+          },
+          {
+            "completedAt": 1700000999000,
+            "beanName": "other bag",
+            "deletedAt": 5
+          },
+          {
+            "completedAt": 1700000123000,
+            "beanName": "sample bag",
+            "deletedAt": 20
+          },
+          {
+            "completedAt": 1700000456789,
+            "beanName": "  Third Bag ",
+            "deletedAt": 10
+          }
+        ],
+        "deleted": [],
+        "nowMs": 1
+      },
+      "expected": [
+        {
+          "completedAt": 1700000123000,
+          "beanName": "sample bag",
+          "deletedAt": 30
+        },
+        {
+          "completedAt": 1700000456000,
+          "beanName": "third bag",
+          "deletedAt": 10
+        },
+        {
+          "completedAt": 1700000999000,
+          "beanName": "other bag",
+          "deletedAt": 5
+        }
+      ]
+    },
+    {
+      "name": "a clock that jumped back: the new entry is never older than the ledger's newest (#729)",
+      "input": {
+        "ledger": [
+          {
+            "completedAt": 1000,
+            "beanName": "a",
+            "deletedAt": 500
+          }
+        ],
+        "deleted": [
+          {
+            "completedAt": 2000,
+            "beanName": "b"
+          }
+        ],
+        "nowMs": 100
+      },
+      "expected": [
+        {
+          "completedAt": 2000,
+          "beanName": "b",
+          "deletedAt": 500
+        },
+        {
+          "completedAt": 1000,
+          "beanName": "a",
+          "deletedAt": 500
+        }
+      ]
     }
   ]
 }

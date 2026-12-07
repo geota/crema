@@ -116,6 +116,34 @@ class DeletedShotsVmTest {
         assertEquals(2, shots(vm).size)
     }
 
+    /**
+     * #944 (X28): the ledger rides a backup, so a device restored from it, in
+     * either mode, doesn't re-import a shot deleted before the backup.
+     */
+    @Test
+    fun `a restored device keeps a deleted shot out of a re-import`() {
+        val vm = vmWith()
+        import(vm)
+        val gone = shots(vm).first()
+        deleteWritten(vm, gone.id)
+        val backup = checkNotNull(VmHarness.backupBytes(vm))
+        for (mode in listOf(MainViewModel.RestoreMode.MERGE, MainViewModel.RestoreMode.WIPE)) {
+            // The same history, but no ledger: what a device that never saw
+            // the delete holds.
+            VmHarness.end(store)
+            assertTrue(ledgerFile().delete())
+            val fresh = VmHarness.build(store)
+            VmHarness.awaitStartupLoaded(fresh)
+            assertFalse(ledgerFile().exists())
+            VmHarness.restore(fresh, backup, mode)
+            VmHarness.idleUntil("the ledger restored ($mode)") { ledgerFile().exists() }
+            assertEquals(1, shots(fresh).size, "$mode: the backup's one shot")
+            import(fresh)
+            assertEquals(1, shots(fresh).size, "$mode: the deleted brew stays out, and the other isn't doubled")
+            assertFalse(shots(fresh).any { it.completedAtMs == gone.completedAtMs })
+        }
+    }
+
     @Test
     fun `a delete is on the ledger before its row leaves the store`() {
         val vm = vmWith()

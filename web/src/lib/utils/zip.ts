@@ -12,10 +12,18 @@ import { zip, type Zippable } from 'fflate';
 /** The archive's entries, by entry name, in write order. */
 export type ZipEntries = Record<string, Uint8Array>;
 
-/** Zip `entries` (deflated, off the main thread where fflate can). */
-export function writeZip(entries: ZipEntries): Promise<Uint8Array> {
+/**
+ * Zip `entries` (off the main thread where fflate can): deflated, except the
+ * names in `stored`, which are written as they are. Photos go there (#704):
+ * their bytes are compressed already, and deflating them again costs time for
+ * nothing. This writer knows each entry's size before its header, so a stored
+ * entry needs no data descriptor and Android's `ZipInputStream` reads it.
+ */
+export function writeZip(entries: ZipEntries, stored: ReadonlySet<string> = new Set()): Promise<Uint8Array> {
+	const files: Zippable = {};
+	for (const [name, bytes] of Object.entries(entries)) files[name] = stored.has(name) ? [bytes, { level: 0 }] : bytes;
 	return new Promise((resolve, reject) => {
-		zip(entries as Zippable, (err, data) => (err ? reject(err) : resolve(data)));
+		zip(files, (err, data) => (err ? reject(err) : resolve(data)));
 	});
 }
 

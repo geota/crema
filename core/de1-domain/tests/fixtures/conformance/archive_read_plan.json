@@ -222,7 +222,7 @@
         "openZip": null,
         "plan": null,
         "refusal": {
-          "code": "duplicateEntry",
+          "code": "damaged",
           "message": "Beanconqueror_Beans_0.json isn't a Beanconqueror chunk (they start at 1); nothing was imported."
         }
       },

@@ -809,8 +809,14 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
             _ => BC_FIRST_CHUNK,
         };
         if n < want {
+            // A chunk numbered below the first is a file that isn't what it
+            // should be, not a second copy of one (#704).
             return refused(
-                ArchiveRefusalCode::DuplicateEntry,
+                if n < BC_FIRST_CHUNK {
+                    ArchiveRefusalCode::Damaged
+                } else {
+                    ArchiveRefusalCode::DuplicateEntry
+                },
                 if n < BC_FIRST_CHUNK {
                     format!(
                         "{name} isn't a Beanconqueror chunk (they start at {BC_FIRST_CHUNK}); nothing was imported."
@@ -845,14 +851,19 @@ fn entries_plan(names: &[&str], siblings: &[String]) -> ArchiveRead {
                 .filter(|(_, base)| has_image_extension(base))
                 .map(|(n, _)| (*n).to_owned())
                 .collect();
-            let taken: HashSet<String> =
-                photos.iter().map(|n| split_name(n).1.to_owned()).collect();
+            // A picked file never shadows a zipped one, in any case (#704):
+            // names are matched without case everywhere else here.
+            let taken: HashSet<String> = photos
+                .iter()
+                .map(|n| split_name(n).1.to_ascii_lowercase())
+                .collect();
             photos.extend(
                 siblings
                     .iter()
                     .filter(|n| !ignored(n))
                     .filter(|n| {
-                        has_image_extension(split_name(n).1) && !taken.contains(split_name(n).1)
+                        let base = split_name(n).1;
+                        has_image_extension(base) && !taken.contains(&base.to_ascii_lowercase())
                     })
                     .cloned(),
             );

@@ -12,7 +12,14 @@
 //! delete ([`record_deleted_shots`]). An import passes the ledger's entries
 //! with its live rows as `existing`: an entry has the shape of a shot key
 //! (`completedAt`, `beanName`), so it goes in as it is. Erase all data clears
-//! it. It is not in backups (a format change, left for later).
+//! it.
+//!
+//! It travels in backups (#944, X28), as a `deletedShots` line
+//! ([`crate::backup_plan::DeletedShotsLine`]), so a restored or new device
+//! doesn't re-import a shot deleted on the old one. A restore adds the
+//! backup's entries to the device's, in either mode: `ledger` is both
+//! ledgers and `deleted` is empty, so each key keeps its newer delete and the
+//! cap holds.
 //!
 //! - One entry per dedupe key: deleting the same shot again (a shot imported
 //!   twice and deleted twice) refreshes its time.
@@ -81,24 +88,38 @@ fn key_of(completed_at: i64, bean_name: Option<&str>) -> (u64, String) {
 }
 
 /// The ledger with `deleted` added: see the module docs. Newest delete first.
+///
+/// A new entry's `deletedAt` is never older than any entry already held: a
+/// device clock that jumped back would otherwise sort a fresh delete as the
+/// oldest, and the cap would drop it first (#729).
 #[must_use]
 pub fn record_deleted_shots(input: &RecordDeletedInput) -> Vec<DeletedShot> {
     let mut by_key: HashMap<(u64, String), DeletedShot> = HashMap::new();
-    let incoming = input.deleted.iter().map(|d| {
-        let key = key_of(d.completed_at, d.bean_name.as_deref());
+    let now = input
+        .ledger
+        .iter()
+        .map(|e| e.deleted_at)
+        .fold(input.now_ms, i64::max);
+    // Every entry is keyed again, held ones too: a backup's entries (#944)
+    // come from a file, so their time and name are put in the key's form.
+    let entry_of = |key: (u64, String), deleted_at: i64| {
         let entry = DeletedShot {
             completed_at: i64::try_from(key.0)
                 .unwrap_or(i64::MAX)
                 .saturating_mul(1000),
             bean_name: key.1.clone(),
-            deleted_at: input.now_ms,
+            deleted_at,
         };
         (key, entry)
-    });
+    };
+    let incoming = input
+        .deleted
+        .iter()
+        .map(|d| entry_of(key_of(d.completed_at, d.bean_name.as_deref()), now));
     let kept = input
         .ledger
         .iter()
-        .map(|e| (key_of(e.completed_at, Some(&e.bean_name)), e.clone()));
+        .map(|e| entry_of(key_of(e.completed_at, Some(&e.bean_name)), e.deleted_at));
     for (key, entry) in kept.chain(incoming) {
         match by_key.get(&key) {
             Some(held) if held.deleted_at >= entry.deleted_at => {}
@@ -193,6 +214,29 @@ mod tests {
         assert_eq!(l.len(), DELETED_SHOTS_CAP);
         assert_eq!(l[0].bean_name, "new");
         assert!(l.iter().all(|e| e.deleted_at != 0), "the oldest went");
+    }
+
+    #[test]
+    fn a_clock_that_jumped_back_still_keeps_the_newest_delete() {
+        let full: Vec<DeletedShot> = (0..DELETED_SHOTS_CAP as i64)
+            .map(|i| DeletedShot {
+                completed_at: i * 1000,
+                bean_name: String::new(),
+                deleted_at: 1_000_000 + i,
+            })
+            .collect();
+        // Now reads earlier than every entry held.
+        let l = record(full, vec![deleting(99_999_000, Some("new"))], 5);
+        assert_eq!(l.len(), DELETED_SHOTS_CAP);
+        assert_eq!(
+            l[0].bean_name, "new",
+            "the fresh delete is kept, as the newest"
+        );
+        assert_eq!(l[0].deleted_at, 1_000_000 + DELETED_SHOTS_CAP as i64 - 1);
+        assert!(
+            l.iter().all(|e| e.deleted_at != 1_000_000),
+            "the oldest went"
+        );
     }
 
     #[test]

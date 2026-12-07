@@ -37,6 +37,7 @@ import { coerceBean } from '#lib/bean/model.js';
 import { DELETE_AFTER_MS, MARKER_KEY, beginMarker, checkMarkerAtBoot, readMarker } from './marker';
 import { confirmText, outcomeMessage, refusalMessage } from './report';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
+import { deletedShots, recordDeletedShots } from '#lib/history/deleted-shots.js';
 
 const samples = [
 	{
@@ -1062,5 +1063,44 @@ describe('the flow-calibration ledger (#673)', () => {
 		localStorage.setItem('crema.flow-calibration.v1', JSON.stringify(mine));
 		await runRestore(prepareBackup(built.jsonl, 'again'), 'merge', {}, deps(new FakeLocks()));
 		expect(JSON.parse(localStorage.getItem('crema.flow-calibration.v1')!)).toEqual(mine);
+	});
+});
+
+describe('the deleted-shots ledger (#944, X28)', () => {
+	const entry = (completedAt: number, beanName: string, deletedAt: number) => ({ completedAt, beanName, deletedAt });
+
+	it('rides a backup, and a restore adds its entries to this device’s in either mode', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		recordDeletedShots([{ completedAt: 1_700_000_123_456, beanName: 'Sample Bag' }], 20);
+		const built = (await buildBackupJsonl())!;
+		expect(built.jsonl).toContain('"kind":"deletedShots"');
+		for (const mode of ['merge', 'replace'] as const) {
+			resetAll();
+			// This device deleted the same shot later, and another one.
+			recordDeletedShots(
+				[
+					{ completedAt: 1_700_000_123_000, beanName: 'sample bag' },
+					{ completedAt: 1_700_000_999_000, beanName: 'Other Bag' }
+				],
+				30
+			);
+			const out = await runRestore(prepareBackup(built.jsonl, mode), mode, {}, deps(new FakeLocks()));
+			expect(out.kind, mode).toBe('done');
+			expect(deletedShots(), mode).toEqual([entry(1_700_000_999_000, 'other bag', 30), entry(1_700_000_123_000, 'sample bag', 30)]);
+		}
+		// Onto an empty ledger: the backup's entry lands.
+		resetAll();
+		await runRestore(prepareBackup(built.jsonl, 'empty'), 'merge', {}, deps(new FakeLocks()));
+		expect(deletedShots()).toEqual([entry(1_700_000_123_000, 'sample bag', 20)]);
+	});
+
+	it('a backup without the line leaves the ledger alone', async () => {
+		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
+		const built = (await buildBackupJsonl())!;
+		expect(built.jsonl).not.toContain('deletedShots');
+		resetAll();
+		recordDeletedShots([{ completedAt: 1_700_000_999_000, beanName: 'Other Bag' }], 30);
+		await runRestore(prepareBackup(built.jsonl, 'replace'), 'replace', {}, deps(new FakeLocks()));
+		expect(deletedShots()).toEqual([entry(1_700_000_999_000, 'other bag', 30)]);
 	});
 });
