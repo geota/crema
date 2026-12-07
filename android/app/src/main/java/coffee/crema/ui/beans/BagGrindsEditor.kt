@@ -39,14 +39,17 @@ import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.GrinderAddBox
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.beans.newestShotGrind
+import coffee.crema.brew.methodLabel
 
 /*
  * The bag editor's "Grind per grinder" block (#488, boards WideBagGrind,
  * PhoneBagGrind, PhoneBagGrindAdd): one row per saved grind with ☆/★, the
- * grinder's name, a stepper on that grinder's scale (tap to type), 🗑. An
+ * grinder's name (a hand-brew row adds its method, "Niche Zero · Pour over";
+ * an espresso row has none, #936), a stepper on that grinder's scale (tap to type), 🗑. An
  * edited value says "Changed from 470 μm · saved when you tap Save"; a
  * grinder no longer on Devices stays, dimmed and read-only, until removed.
- * The type-or-pick box adds a row. A grinder it adds (a catalogue entry,
+ * The type-or-pick box adds an espresso row, so it offers every grinder
+ * without one (a hand-brew row comes from Brew's Save in a hand recipe). A grinder it adds (a catalogue entry,
  * "+ Create", an archived one) is only staged in [staged] (FINAL S7): it is
  * stored, and may become Brew's grinder, only on Save; Cancel discards it.
  * [rows] and [staged] are the editor's draft. Rows are told apart by their
@@ -95,6 +98,9 @@ fun BagGrindsEditor(
             val scale = grinder?.scale ?: DEFAULT_GRIND_SCALE
             val before = openedSlots.indexOfFirst { it.key == slot.key }.takeIf { it >= 0 }?.let { opened[it] }
             val lastShot = grinder?.let { g -> newestShotGrind(lastGrinds, g, slot.family) }
+            val name = grinder?.name ?: row.grinderName.ifBlank { "No grinder" }
+            /** The row's name with a hand-brew row's method: what its controls are labelled by. */
+            val label = slot.family?.let { "$name · ${methodLabel(it)}" } ?: name
             val sub = when {
                 !onDevices -> "No longer on Devices · kept until you remove it"
                 inToFix -> "Enter a grind or remove this row"
@@ -122,12 +128,12 @@ fun BagGrindsEditor(
                                 if (row.starred) "star-fill" else "star",
                                 sizeDp = 18,
                                 tint = if (row.starred) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                contentDescription = if (row.starred) "This bag's grinder" else "Make this the bag's grinder",
+                                contentDescription = if (row.starred) "$label: this bag's grinder" else "$label: make this the bag's grinder",
                             )
                         }
                         Column(Modifier.weight(1f)) {
                             Text(
-                                grinder?.name ?: row.grinderName.ifBlank { "No grinder" },
+                                label,
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -147,7 +153,7 @@ fun BagGrindsEditor(
                             GrindStepper(row, scale, Modifier.width(190.dp)) { update(row.copy(grind = it)) }
                         }
                         IconButton(onClick = { keysNow().indexOf(slot.key).takeIf { it >= 0 }?.let { rows.removeAt(it) } }) {
-                            PhIcon("trash", sizeDp = 18, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = "Remove ${grinder?.name ?: row.grinderName} from this bag")
+                            PhIcon("trash", sizeDp = 18, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = "Remove $label from this bag")
                         }
                     }
                     // The phone puts the stepper on its own line under the name.
@@ -157,7 +163,8 @@ fun BagGrindsEditor(
         } }
         GrinderAddBox(
             grinders = shown,
-            excludeIds = rows.map { it.grinderId },
+            // An espresso row per grinder at most: one with only a hand-brew row is still offered.
+            excludeIds = rowsNow.filterIndexed { i, _ -> slots[i].family == null }.map { it.grinderId },
             onPick = { pick ->
                 val picked = onStage(pick, stagedNow) ?: return@GrinderAddBox
                 if (picked.staged != stagedNow) {
@@ -165,7 +172,8 @@ fun BagGrindsEditor(
                     staged.addAll(picked.staged)
                 }
                 val g = picked.grinder
-                if (rows.none { it.grinderId == g.id }) {
+                val espressoKey = bagGrindSlots(listOf(BagGrind(g.id, g.name, "", starred = false))).single().key
+                if (espressoKey !in keysNow()) {
                     // The newest shot on this bag with it, else empty (Save asks for one): the core's seed.
                     rows.add(coffee.crema.beans.newBagGrindRow(g, lastGrinds))
                 }
@@ -199,20 +207,22 @@ private fun GrindStepper(row: BagGrind, scale: coffee.crema.core.GrindScale, mod
     )
 }
 
-/** The bag detail's read-only list: ★, the grinder, its saved grind. */
+/** The bag detail's read-only list: ★, the grinder (with a hand-brew row's method), its saved grind. */
 @Composable
 fun BagGrindsList(bean: Bean, grinders: List<Grinder>) {
     val rows = bean.grinds.orEmpty()
     if (rows.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        rows.forEach { row ->
+        val slots = remember(rows) { bagGrindSlots(rows) }
+        rows.forEachIndexed { index, row -> key(slots[index].key) {
             val g = grinders.firstOrNull { it.id == row.grinderId }
             val onDevices = row.grinderId.isEmpty() || g?.isLive == true
+            val name = g?.name ?: row.grinderName.ifBlank { "No grinder" }
             Row(Modifier.fillMaxWidth().alpha(if (onDevices) 1f else 0.6f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (row.starred) PhIcon("star-fill", sizeDp = 13, tint = MaterialTheme.colorScheme.primary, contentDescription = "this bag's grinder")
-                Text(g?.name ?: row.grinderName.ifBlank { "No grinder" }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(slots[index].family?.let { "$name · ${methodLabel(it)}" } ?: name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(formatGrind(row.grind, g?.scale), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = coffee.crema.ui.theme.JetBrainsMono))
             }
-        }
+        } }
     }
 }

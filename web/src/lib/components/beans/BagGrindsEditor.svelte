@@ -3,12 +3,15 @@
 	 * `BagGrindsEditor` — the bag editor's "Grind per grinder" block (#488,
 	 * "Bag grinds"; boards WideBagGrind, PhoneBagGrind, PhoneBagGrindAdd).
 	 *
-	 * One row per saved grind: ☆/★ ("this bag's grinder", at most one), the
-	 * grinder's name, a stepper on that grinder's scale (tap the value to type
+	 * One row per saved grind, per (grinder, family) (#936): ☆/★ ("this bag's
+	 * grinder", at most one), the grinder's name (a hand-brew row adds its
+	 * method: "Niche Zero · Pour over"; an espresso row has none), a stepper on that grinder's scale (tap the value to type
 	 * it) and 🗑. Values are strings, never clamped: one outside the scale
 	 * shows as it is, with a warning. A row whose grinder was removed from
 	 * Devices (archived or unknown) is dimmed and read-only, and can still be
-	 * removed. The Add box is the shared type-or-pick box.
+	 * removed. The Add box is the shared type-or-pick box; it adds espresso
+	 * rows only (a hand-brew row comes from Brew's Save in a hand recipe), so
+	 * it offers every grinder without an espresso row.
 	 *
 	 * The block edits the editor's draft only (`onChange`); the editor's Save
 	 * writes the rows through the core three-way merge, and Cancel drops them.
@@ -43,6 +46,7 @@
 		type GrindScale
 	} from '#lib/bean/grinder.js';
 	import { getHistoryReads, lastGrinds } from '#lib/history/reads.svelte.js';
+	import { methodLabel } from '#lib/brew/methods.js';
 	import GrinderTypeOrPick from '#lib/components/grinders/GrinderTypeOrPick.svelte';
 
 	let {
@@ -83,6 +87,10 @@
 		/** The row's slot key: one per (grinder, family), the core's (#936). */
 		key: string;
 		name: string;
+		/** A hand-brew row's method ("Pour over"); null on an espresso row. */
+		method: string | null;
+		/** What the row's controls are labelled by: the name, with the method. */
+		label: string;
 		scale: GrindScale;
 		/** On Devices (or the "no grinder" slot): editable. */
 		live: boolean;
@@ -114,10 +122,15 @@
 			const baseAt = baseSlots.findIndex((b) => b.key === key);
 			const base = baseAt >= 0 ? baseGrinds[baseAt] : null;
 			const n = grindNumber(row.grind);
+			const name = none ? 'No grinder' : (live ? grinder?.name : null) || row.grinderName || 'Unknown grinder';
+			const family = slots[i].family ?? null;
+			const method = family === null ? null : methodLabel(family);
 			return {
 				row,
 				key,
-				name: none ? 'No grinder' : (live ? grinder?.name : null) || row.grinderName || 'Unknown grinder',
+				name,
+				method,
+				label: method === null ? name : `${name} · ${method}`,
 				scale,
 				live,
 				starrable: live && !none,
@@ -214,14 +227,16 @@
 	}
 
 	// ── Add a grinder ─────────────────────────────────────────────────────
-	const onBag = $derived(grinds.map((g) => g.grinderId));
+	/** The grinders that have an espresso row: the Add box leaves them out. */
+	const onBag = $derived(grinds.filter((_, i) => (slots[i]?.family ?? null) === null).map((g) => g.grinderId));
 
 	function onPick(choice: GrinderChoice): void {
 		const pick = stageGrinderPick(library.allGrinders, staged, choice);
 		if (!pick) return;
 		onStage(pick.staged);
 		const g = pick.grinder;
-		if (grinds.some((r) => r.grinderId === g.id)) return;
+		const key = espressoKey(g.id);
+		if (grinds.some((_, i) => keyAt(i) === key)) return;
 		if (pick.kind === 'revived') toast.info(`${g.name} is back: Save returns it to Devices, with its saved grinds.`);
 		onChange([...grinds, { grinderId: g.id, grinderName: g.name, grind: '', starred: false }]);
 		void seedFromLastShot(g);
@@ -265,7 +280,7 @@
 					type="button"
 					class={['bgg-icon', 'bgg-star', { 'is-on': r.row.starred }]}
 					aria-pressed={r.row.starred}
-					aria-label="{r.name}: this bag's grinder"
+					aria-label="{r.label}: this bag's grinder"
 					title={r.row.starred ? "This bag's grinder" : "Make this the bag's grinder"}
 					onclick={() => toggleStar(r)}
 				>
@@ -276,7 +291,7 @@
 			{/if}
 
 			<span class="bgg-text">
-				<span class="bgg-name">{r.name}</span>
+				<span class="bgg-name">{r.name}{#if r.method}<span class="bgg-method">{` · ${r.method}`}</span>{/if}</span>
 				<span class="bgg-sub" id={subId}>
 					{#if !r.live}
 						<span>No longer on Devices · kept until you remove it</span>
@@ -302,7 +317,7 @@
 					<button
 						type="button"
 						class="qcs-btn"
-						aria-label="Decrease {r.name} grind"
+						aria-label="Decrease {r.label} grind"
 						disabled={!canStep(r)}
 						onclick={() => step(r, -1)}
 					>
@@ -315,7 +330,7 @@
 								class="qcs-num qcs-num-input bgg-num"
 								type="text"
 								inputmode="decimal"
-								aria-label="{r.name} grind"
+								aria-label="{r.label} grind"
 								aria-describedby={subId}
 								bind:value={draft}
 								onblur={() => commitEdit(r)}
@@ -325,7 +340,7 @@
 							<button
 								type="button"
 								class={['qcs-num', 'qcs-num-btn', 'bgg-num', { 'is-warn': r.outOfRange, 'is-empty': r.row.grind.trim() === '' }]}
-								aria-label="{r.name} grind: {formatGrind(r.row.grind, r.scale)}, edit"
+								aria-label="{r.label} grind: {formatGrind(r.row.grind, r.scale)}, edit"
 								aria-describedby={subId}
 								onclick={() => beginEdit(r)}
 							>
@@ -337,7 +352,7 @@
 					<button
 						type="button"
 						class="qcs-btn"
-						aria-label="Increase {r.name} grind"
+						aria-label="Increase {r.label} grind"
 						disabled={!canStep(r)}
 						onclick={() => step(r, 1)}
 					>
@@ -345,7 +360,7 @@
 					</button>
 				</div>
 			{:else}
-				<div class="bgg-readonly" aria-label="{r.name} grind: {formatGrind(r.row.grind, r.scale)}">
+				<div class="bgg-readonly" aria-label="{r.label} grind: {formatGrind(r.row.grind, r.scale)}">
 					{formatGrind(r.row.grind, r.scale)}
 				</div>
 			{/if}
@@ -353,7 +368,7 @@
 			<button
 				type="button"
 				class="bgg-icon bgg-remove"
-				aria-label="Remove {r.name} from this bag"
+				aria-label="Remove {r.label} from this bag"
 				title="Remove from this bag"
 				onclick={() => remove(r)}
 			>
@@ -454,6 +469,10 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.bgg-method {
+		font-weight: 400;
+		color: var(--fg-2);
 	}
 	.is-gone .bgg-name {
 		font-weight: 400;

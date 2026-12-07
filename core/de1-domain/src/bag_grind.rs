@@ -14,6 +14,18 @@
 //! kept, never dropped. The "no grinder" slot is the row whose `grinder_id`
 //! is [`NO_GRINDER_ID`] (Brew with no active grinder saves there).
 //!
+//! **Older builds** (before families, #935) merge and import these rows by
+//! grinder id alone: restoring or importing a newer library there keeps one
+//! row per grinder and drops the hand-brew ones. Accepted (owner, #936):
+//! Crema is pre-production and restoring into an older build isn't
+//! supported, so hand-brew rows stay in [`Bean::grinds`] rather than in a
+//! separate list older builds would pass through.
+//!
+//! **The bag editors** key rows by their slot ([`bag_grind_slots`]), one per
+//! (grinder, family), and show a hand-brew row's method after the grinder's
+//! name. Their Add box adds espresso rows only; a hand-brew row comes from
+//! Brew's Save in a hand recipe.
+//!
 //! **What writes it:** only an explicit save: the bag editor's Save
 //! ([`crate::library_edit::merge_bean_edit`], row by row), Brew's Save
 //! ([`save_bag_grind`]) and auto-save when switched on
