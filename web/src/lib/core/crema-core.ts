@@ -9799,6 +9799,12 @@ export interface ShotPatchInputs {
 	 * review 06 #1).
 	 */
 	barista?: string;
+	/**
+	 * The shot's dose, grams → `bean_weight` (#899), so a dose edit reaches
+	 * the uploaded copy as a grind edit does. A free-account field. `None`,
+	 * zero or not finite leaves the remote value alone.
+	 */
+	beanWeight?: number;
 }
 
 /**

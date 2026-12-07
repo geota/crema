@@ -474,6 +474,8 @@ export interface ShotPatch {
 	 * already ends in it.
 	 */
 	grindRpm?: number;
+	/** The shot's dose, grams → `bean_weight` (#899): a dose edit reaches the uploaded copy. */
+	beanWeight?: number;
 	/**
 	 * Per-shot visibility. Sent as the same `privacy` vocabulary the upload
 	 * document uses; the PATCH schema's `shot` object is
@@ -831,7 +833,8 @@ export const ShotSyncLive = Layer.effect(
 				// (issue #16: a grind edit must reach the uploaded copy) —
 				// Android's patchEditedShot sends the same precedence.
 				grinderSetting: patch.grinderSetting ?? patch.bean?.grinderSetting ?? undefined,
-				grindRpm: patch.grindRpm
+				grindRpm: patch.grindRpm,
+				beanWeight: patch.beanWeight
 			};
 			// Fitted to the account tier in core, off the bean-sync premium flag
 			// (refreshed on sign-in, daily at start, on Test, and by every
@@ -1503,7 +1506,9 @@ export const ShotSyncLive = Layer.effect(
 				...(grinderModel != null ? { grinderModel } : {}),
 				...(grinderSetting != null ? { grinderSetting } : {}),
 				// A typed or observed speed rides on the grind text (REVIEW-554).
-				...(shot.grindRpm != null ? { grindRpm: shot.grindRpm } : {})
+				...(shot.grindRpm != null ? { grindRpm: shot.grindRpm } : {}),
+				// The dose → `bean_weight` (#899); the core skips none or zero.
+				...(shot.metadata.dose != null ? { beanWeight: shot.metadata.dose } : {})
 			};
 		};
 

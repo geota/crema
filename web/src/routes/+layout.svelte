@@ -35,7 +35,7 @@
 		type RestoreListener
 	} from '#lib/restore/tab-safety.js';
 	import { FLASH_HANDOVER, FLASH_RUNNING } from '#lib/firmware/firmware-update.svelte.js';
-	import { commitFrozenShots } from '#lib/history/shot-persistence.js';
+	import { commitFrozenShots, replayDoseEditsAtBoot } from '#lib/history/shot-persistence.js';
 	import { checkRestoreMarker } from '#lib/restore/boot.js';
 	import { sweepBackupTemp } from '#lib/backup/stream.js';
 	import PhoneTopBar from '#lib/shell/PhoneTopBar.svelte';
@@ -213,6 +213,8 @@
 		void bootChecked.then(() => {
 			if (restoreFrozen()) return;
 			void commitFrozenShots(bootRuntime);
+			// Dose edits whose bag moved before their row landed (#899).
+			void replayDoseEditsAtBoot();
 			// A restore this browser didn't finish, or deletes one still owes.
 			void checkRestoreMarker();
 			// Temporary backup files a closed tab left (#310 P2w).

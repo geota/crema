@@ -3420,14 +3420,22 @@ export class HistoryStore {
 	 * A machine shot's dose edit (#666): the core's new dose and source
 	 * (`edit_shot_dose`, see `#lib/history/dose-edit.js`). The weighed
 	 * capture, the yield and its target stay. A manual log edits its dose
-	 * through {@link updateManualBrew}.
+	 * through {@link updateManualBrew}. `bagDebit`, when given, is what the row
+	 * now took from its bag (`null` clears it), written in the same row write
+	 * as the dose (#899); absent, it stays.
 	 */
-	setShotDose(id: string, edit: { dose: number | null; doseSource: DoseSource | null }): void {
+	setShotDose(
+		id: string,
+		edit: { dose: number | null; doseSource: DoseSource | null },
+		bagDebit?: number | null
+	): void {
 		this.edit(id, (target) => {
 			if (isManualLog(this.rowOf(target))) return null;
 			const { dose: _dose, doseSource: _source, ...rest } = target.metadata;
+			const { bagDebit: _debit, ...row } = target;
+			const base = bagDebit === undefined ? target : bagDebit === null ? row : { ...row, bagDebit };
 			return {
-				...target,
+				...base,
 				metadata: {
 					...rest,
 					...(edit.dose != null ? { dose: edit.dose } : {}),
@@ -3980,8 +3988,12 @@ export class HistoryStore {
 		// A blank method patch means "no method given" — it never blanks the
 		// row's method (which would turn a manual log into a machine shot).
 		const method = patch.method?.trim() ? patch.method : undefined;
+		// What the row took from its bag, in the same write as its dose (#899).
+		const { bagDebit: _debit, ...withoutDebit } = shot;
+		const base =
+			patch.bagDebit === undefined ? shot : patch.bagDebit === null ? withoutDebit : { ...withoutDebit, bagDebit: patch.bagDebit };
 		const next: StoredShot = {
-			...shot,
+			...base,
 			...(method !== undefined ? { brewMethod: method } : {}),
 			...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
 			...(patch.brewTempC !== undefined ? { brewTempTarget: patch.brewTempC } : {}),
@@ -4079,6 +4091,8 @@ export interface ManualBrewPatch {
 	yieldOut?: number | null;
 	brewTempC?: number | null;
 	durationMs?: number | null;
+	/** What the row now took from its bag after a dose edit (`null` clears it); absent, it stays. */
+	bagDebit?: number | null;
 }
 
 /** The saved guided-series sample cap — the espresso storage posture. */

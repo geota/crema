@@ -2671,6 +2671,8 @@ internal fun shotPatchInputs(
     // Only after a barista edit ([sendBarista]); null = the core leaves the
     // remote value alone. Empty once cleared, so a clear reaches Visualizer.
     barista = if (sendBarista) baristaOf(shot) else null,
+    // The dose → `bean_weight` (#899): a dose edit reaches the uploaded copy.
+    beanWeight = shot.doseG?.toDouble()?.takeIf { sendJournal },
 )
 
 /**
