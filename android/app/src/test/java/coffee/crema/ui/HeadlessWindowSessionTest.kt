@@ -64,14 +64,23 @@ class HeadlessWindowSessionTest {
         NotificationSwitches.setBackgroundWake(app, true)
     }
 
-    /** A window started through the owner, on the session it built. */
-    private fun startWindow(reason: WindowReason = WindowReason.WidgetWake): MainViewModel {
-        val vm = VmHarness.buildWith {
-            assertTrue(app.startWindow(reason))
-            assertNotNull(app.liveSession())
+    /** Start through the owner before the remembered devices hydrate. With no
+     *  DE1 paired, a fast load could otherwise refuse the start before the
+     *  test can run the service. [beforeHydration] can exercise that held state. */
+    private fun startWindow(
+        reason: WindowReason = WindowReason.WidgetWake,
+        beforeHydration: (MainViewModel) -> Unit = {},
+    ): MainViewModel {
+        lateinit var vm: MainViewModel
+        VmHarness.holdingStartupLoad {
+            vm = VmHarness.buildWith {
+                assertTrue(app.startWindow(reason))
+                assertNotNull(app.liveSession())
+            }
+            VmHarness.idle()
+            QuitSleep.install { quitFires++; null }
+            beforeHydration(vm)
         }
-        VmHarness.idle()
-        QuitSleep.install { quitFires++; null }
         return vm
     }
 
@@ -161,7 +170,8 @@ class HeadlessWindowSessionTest {
         val vm = startWindow()
         De1ConnectionService.onForeground = null
         val service = runService().get()
-        VmHarness.idle()
+        VmHarness.awaitJob("startup with no paired DE1", vm.startupLoad)
+        assertEquals(HeadlessWindow.Phase.Starting, vm.windowForTest.phase)
         assertTrue(vm.windowUnattended)
         return vm to service
     }
@@ -238,15 +248,13 @@ class HeadlessWindowSessionTest {
      *  window ends at the hydration, not before. */
     @Test
     fun aWindowStartedBeforeTheDevicesHydrateWaitsThenEndsAtTheHydration() {
-        VmHarness.holdingStartupLoad { release ->
-            val vm = startWindow()
+        val vm = startWindow { held ->
             runService()
             VmHarness.idle()
-            assertTrue(vm.windowForTest.live, "the preflight waits for the hydration")
-            release.complete(Unit)
-            awaitWindowEnded(vm)
-            assertEquals(listOf("Crema couldn't wake your DE1: No DE1 is paired with Crema."), notices())
+            assertEquals(HeadlessWindow.Phase.Connecting, held.windowForTest.phase, "preflight waits for hydration")
         }
+        awaitWindowEnded(vm)
+        assertEquals(listOf("Crema couldn't wake your DE1: No DE1 is paired with Crema."), notices())
     }
 
     @Test
