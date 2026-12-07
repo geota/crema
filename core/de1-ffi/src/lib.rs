@@ -4984,6 +4984,13 @@ impl CremaBridge {
         self.core().followed_grinder_id()
     }
 
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`: a request's
+    /// reply deadline runs from its last frame written. See
+    /// [`de1_app::CremaCore::grinder_frame_written`].
+    pub fn grinder_frame_written(&self, now_ms: u64) {
+        self.core().grinder_frame_written(now_ms);
+    }
+
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):
     /// the grind it claimed goes back for the next shot. See
     /// [`de1_app::CremaCore::release_shot_grind`].

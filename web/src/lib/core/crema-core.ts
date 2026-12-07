@@ -3513,6 +3513,21 @@ export type Event =
 	write: GrinderWrite;
 	/** Why the grinder said no. */
 	error: GrinderWriteError;
+	/**
+	 * Both as a person reads them, for a log line or a notice:
+	 * "The grinder refused the grinding speed (900 rpm): it can't take
+	 * a change right now".
+	 */
+	message: string;
+}}
+	/**
+	 * What the connected grinder accepts changed: its firmware was
+	 * confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
+	 * `commands`. Replaces what `grinder_capabilities` said at identify.
+	 */
+	| { type: "GrinderCapabilitiesChanged", content: {
+	/** What it reports and accepts now. */
+	capabilities: GrinderCapabilities;
 }}
 	/** The grinder's stored presets, read once per connection. */
 	| { type: "GrinderPresets", content: {
@@ -11222,7 +11237,9 @@ export type GrinderWriteError =
 	| { type: "InvalidState", content?: undefined }
 	/** The grinder doesn't know the setting (`GENE_SETTING_KEY_UNSUPPORTED`). */
 	| { type: "KeyUnsupported", content?: undefined }
-	/** Any other code, as sent (at most 80 bytes; empty when none came). */
+	/** A `fail` reply with no code. */
+	| { type: "Unspecified", content?: undefined }
+	/** Any other code, as sent (at most 80 bytes). */
 	| { type: "Other", content: string };
 
 /**
