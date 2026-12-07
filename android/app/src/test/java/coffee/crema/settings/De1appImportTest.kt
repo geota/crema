@@ -29,7 +29,7 @@ class De1appImportTest {
         )
         assertTrue("Steam temperature: 148 °C → 160 °C" in review.body, review.body)
         assertTrue(
-            "Not imported, no Crema setting takes them: Yield, Grinder model, Grinder setting, Flush flow, Keep scale on, Bluetooth addresses." in review.body,
+            "Not imported, no Crema setting takes them: Awake window on a classic DE1 (it sleeps by Sleep after), Yield, Grinder model, Grinder setting, Flush flow, Keep scale on, Bluetooth addresses." in review.body,
             review.body,
         )
         assertEquals("Import 10 settings", review.confirmLabel)
@@ -40,7 +40,7 @@ class De1appImportTest {
         assertTrue(schedule.sleeps.isNullOrEmpty(), "no daily sleep from scheduler_sleep")
         val wake = schedule.wakes!!.single()
         assertEquals(listOf(7, 5), listOf(wake.hour.toInt(), wake.minute.toInt()))
-        assertEquals(listOf(720u, 720u, 720u), listOf(wake.keepAwakeMin, wake.sleepAfterUseMin, wake.sleepCapMin))
+        assertEquals(720u, wake.keepAwakeMin)
         assertEquals(60, after.idleSleepMin)
         assertEquals("smartHigh", after.usbChargingMode)
         assertEquals(18.5f, after.defaultDoseG)

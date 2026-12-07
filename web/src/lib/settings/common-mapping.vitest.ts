@@ -215,10 +215,9 @@ describe('common-settings mapping', () => {
 			const schedule = {
 				enabled: true,
 				wakes: [
-					{ hour: 7, minute: 0, days: [1, 2, 3, 4, 5], enabled: true, keepAwakeMin: 60, sleepAfterUseMin: 45, sleepCapMin: 150 }
+					{ hour: 7, minute: 0, days: [1, 2, 3, 4, 5], enabled: true, keepAwakeMin: 60 }
 				],
-				sleeps: [{ hour: 22, minute: 30, days: [], enabled: true }],
-				sleepAfterShotMin: 20
+				sleeps: [{ hour: 22, minute: 30, days: [], enabled: true }]
 			};
 			const on: Settings = { ...DEFAULT_SETTINGS, machineSchedule: schedule };
 			expect(applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS).machineSchedule).toEqual(schedule);

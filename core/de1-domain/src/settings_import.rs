@@ -317,10 +317,7 @@ mod tests {
         assert_eq!((r.wake_hour, r.wake_minute), (Some(7), Some(5)));
         assert_eq!(r.keep_awake_minutes, Some(720));
         let w = &r.machine_schedule.unwrap().wakes[0];
-        assert_eq!(
-            (w.keep_awake_min, w.sleep_after_use_min, w.sleep_cap_min),
-            (Some(720), Some(720), Some(720))
-        );
+        assert_eq!(w.keep_awake_min, Some(720));
         // A corrupt value near u32::MAX doesn't overflow.
         let r = import_settings_tdb("scheduler_wake 4294967295\nscheduler_sleep 0\n").unwrap();
         assert!(r.keep_awake_minutes.is_some_and(|m| m < 1440));

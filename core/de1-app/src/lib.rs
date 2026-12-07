@@ -1249,19 +1249,10 @@ pub struct CremaCore {
     /// A due wake waiting for the link or the machine's state, until this
     /// local time.
     schedule_pending_wake_until: Option<i64>,
-    /// The last shot's end on the core's clock, for the after-shot sleep,
-    /// until the next schedule tick hands it to the runner.
-    schedule_shot_ended: Option<Duration>,
     /// A due sleep waiting for an idle machine, until this local time.
     schedule_pending_sleep_until: Option<i64>,
-    /// The machine was last in use (steam, hot water, a flush, a tap on it)
-    /// on the core's clock, until the next schedule tick hands it on.
-    schedule_activity_at: Option<Duration>,
-    /// Someone used Crema since the last schedule tick, which stamps it.
-    schedule_touched: bool,
-    /// The last schedule tick found the machine inside a scheduled wake
-    /// window (a classic wake's rule running, or today's Bengle window):
-    /// idle sleep holds off (X18, #678).
+    /// The last schedule tick found a Bengle inside its scheduled wake
+    /// window: idle sleep holds off (X18, #678).
     schedule_hold: bool,
     /// What this link's Bengle holds of the schedule, and a push in flight.
     bengle_schedule: crate::schedule::BengleScheduleSync,
@@ -1669,10 +1660,7 @@ impl CremaCore {
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
             schedule_pending_wake_until: None,
-            schedule_shot_ended: None,
             schedule_pending_sleep_until: None,
-            schedule_activity_at: None,
-            schedule_touched: false,
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
         }
@@ -4633,9 +4621,6 @@ impl CremaCore {
         let schedule_pending = (
             self.schedule_pending_wake_until,
             self.schedule_pending_sleep_until,
-            self.schedule_shot_ended,
-            self.schedule_activity_at,
-            self.schedule_touched,
         );
         // Upload numbers stay unique across a reconnect (see the field).
         let next_upload_id = self.next_upload_id;
@@ -4662,9 +4647,6 @@ impl CremaCore {
         (
             self.schedule_pending_wake_until,
             self.schedule_pending_sleep_until,
-            self.schedule_shot_ended,
-            self.schedule_activity_at,
-            self.schedule_touched,
         ) = schedule_pending;
         self.firmware_flash = firmware_flash;
         self.read_only = read_only;
@@ -4830,7 +4812,7 @@ impl CremaCore {
             let prev_state = prev_info.map(|s| s.state);
             self.last_state = Some(info);
             self.idle_sleep.machine_state(info.state, info.substate);
-            self.schedule_on_machine_state(prev_state, info.state, now);
+            self.schedule_on_machine_state(prev_state, info.state);
             self.descale.on_state(prev_info, info, now);
             self.advance_maintenance(info, now, out);
             out.events.push(Event::MachineStateChanged {
@@ -7114,7 +7096,6 @@ impl CremaCore {
             }
             if register == MmrRegister::MachineModel {
                 self.de1_machine_model = Some(value);
-                self.schedule_on_machine_model(value);
             }
             if matches!(
                 register,
@@ -7623,7 +7604,6 @@ impl CremaCore {
                 // This cup (#659): what the shot ran is the cup at its stop;
                 // a change after it (in the drip settle) is the next cup's.
                 self.cup_shot_stopped();
-                self.schedule_on_shot_ended(now);
                 // Read BEFORE the reset two lines down: did this shot have a
                 // weight/volume/max-time target armed, yet the app never
                 // triggered its own stop? That means the DE1's own profile
