@@ -291,8 +291,17 @@ impl CremaCore {
         } else {
             MachineState::Idle
         };
-        if asleep(state) && self.request_state(target, Initiator::Core, out) {
-            out.events.push(Event::ScheduleWoke);
+        if asleep(state) {
+            if self.request_state(target, Initiator::Core, out) {
+                out.events.push(Event::ScheduleWoke);
+                // Nobody may come (X36, B1-sleep): with Sleep after = Never,
+                // this wake still sleeps after the unattended cap.
+                self.idle_sleep.note_unattended_wake();
+            }
+        } else if self.in_bengle_window(local_ms) {
+            // A Bengle woke itself for its window: unattended too (X36). The
+            // window's hold (X18) pins the countdown; the cap counts after it.
+            self.idle_sleep.note_unattended_wake();
         }
     }
 
@@ -742,6 +751,9 @@ mod tests {
         core.de1_machine_model = Some(1);
         core.idle_sleep(IdleSleepInput::Configure { minutes: 15 }, 0);
         core.set_machine_schedule(wake_only(), MONDAY);
+        // The timer ticks all night: the wake must start a new episode.
+        let (none, _) = run_idle(&mut core, MONDAY + 6 * H, MONDAY + 7 * H);
+        assert!(none.is_empty(), "{none:?}");
         let out = tick_at(&mut core, MONDAY + 7 * H);
         assert!(out.events.contains(&Event::ScheduleWoke));
         state_at(&mut core, 2, MONDAY + 7 * H + 2_000);
@@ -750,18 +762,71 @@ mod tests {
         assert_eq!(sleeps.len(), 1, "{sleeps:?}");
         let after = (sleeps[0] - MONDAY - 7 * H) / 60_000;
         assert!((15..=17).contains(&after), "Sleep after's 15 min: {after}");
-        // With Sleep after = Never, nothing in the schedule sleeps it (the
-        // unattended cap is the idle timer's, B1-3a).
-        let mut core = linked(0);
-        core.de1_machine_model = Some(1);
-        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
-        core.set_machine_schedule(wake_only(), MONDAY);
-        tick_at(&mut core, MONDAY + 7 * H);
-        state_at(&mut core, 2, MONDAY + 7 * H + 2_000);
-        for k in 1..=30 {
-            let out = tick_at(&mut core, MONDAY + 7 * H + k * 10 * 60_000);
-            assert!(state_writes(&out).is_empty(), "+{} min", k * 10);
+    }
+
+    /// X36 with Sleep after = Never: a classic DE1's scheduled wake is
+    /// unattended, so the idle timer's cap sleeps it 2 h after the wake
+    /// (#947 review must-fix 1), and use moves that sleep on. The timer
+    /// ticks all night first, so the wake must start a new idle episode.
+    #[test]
+    fn a_classic_scheduled_wake_sleeps_by_the_cap_when_never() {
+        for used in [false, true] {
+            let mut core = linked(0);
+            core.de1_machine_model = Some(1);
+            core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+            core.set_machine_schedule(wake_only(), MONDAY);
+            let (none, _) = run_idle(&mut core, MONDAY + 6 * H, MONDAY + 7 * H);
+            assert!(none.is_empty(), "{none:?}");
+            let out = tick_at(&mut core, MONDAY + 7 * H);
+            assert!(out.events.contains(&Event::ScheduleWoke));
+            state_at(&mut core, 2, MONDAY + 7 * H + 2_000);
+            let (mut sleeps, _) = run_idle(&mut core, MONDAY + 7 * H + 60_000, MONDAY + 8 * H);
+            if used {
+                core.idle_sleep(
+                    IdleSleepInput::Activity {
+                        kind: IdleActivity::Touch,
+                    },
+                    u64::try_from(8 * H).unwrap(),
+                );
+            }
+            let (later, blocked) = run_idle(&mut core, MONDAY + 8 * H, MONDAY + 12 * H);
+            sleeps.extend(later);
+            assert_eq!(blocked, 0);
+            assert_eq!(sleeps.len(), 1, "used={used}: {sleeps:?}");
+            let after = (sleeps[0] - MONDAY - 7 * H) / 60_000;
+            let want = if used { 180..=182 } else { 120..=122 };
+            assert!(want.contains(&after), "used={used}: slept at +{after} min");
         }
+    }
+
+    /// X36: a Bengle that woke itself for its window is unattended too.
+    /// With Never, the window's hold (X18) keeps it awake through the
+    /// window, and the cap sleeps it 2 h after the window ends.
+    #[test]
+    fn a_bengles_own_wake_sleeps_by_the_cap_after_its_window_when_never() {
+        let mut core = bengle(0);
+        let mut s = wake_only();
+        s.wakes[0].keep_awake_min = Some(60);
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+        core.set_machine_schedule(s, MONDAY);
+        let (none, _) = run_idle(&mut core, MONDAY + 6 * H, MONDAY + 7 * H - 60_000);
+        assert!(none.is_empty(), "{none:?}");
+        // The firmware wakes it at 07:00, before Crema's wake goes out.
+        state_at(&mut core, 2, MONDAY + 7 * H - 1_000);
+        let out = tick_at(&mut core, MONDAY + 7 * H);
+        assert!(
+            !out.events.contains(&Event::ScheduleWoke),
+            "nothing to wake"
+        );
+        let (sleeps, blocked) = run_idle(&mut core, MONDAY + 7 * H + 60_000, MONDAY + 12 * H);
+        assert_eq!(blocked, 0);
+        assert_eq!(sleeps.len(), 1, "{sleeps:?}");
+        let after_window = (sleeps[0] - MONDAY - 8 * H) / 60_000;
+        // The hold stamps the countdown up to its last tick in the window.
+        assert!(
+            (119..=122).contains(&after_window),
+            "slept {after_window} min after the window"
+        );
     }
 
     /// #678 item 2: during a flash, ticks across a due wake report at most
