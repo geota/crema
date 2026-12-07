@@ -53,7 +53,7 @@
 	import PeNumber from './PeNumber.svelte';
 	import { formatWeight, getSettingsStore } from '#lib/settings/index.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { currentPickLockInput, SaveOrigin, saveLoadPlan, showSaved } from '#lib/brew/load-verdict.js';
 	import { guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
@@ -375,7 +375,7 @@
 
 	/** Discard edits — revert the draft to its loaded baseline. */
 	async function discard(): Promise<void> {
-		if (dirty && !await confirmDialog({
+		if (dirty && !await confirmAction({ type: 'discardChanges' }, {
 			message: 'Discard all changes to this profile?',
 			confirmLabel: 'Discard'
 		})) return;
@@ -402,7 +402,7 @@
 
 	/** Back to wherever the user came from (Brew or Profiles per `returnPath`). */
 	async function back(): Promise<void> {
-		if (dirty && !await confirmDialog({
+		if (dirty && !await confirmAction({ type: 'discardChanges' }, {
 			message: 'Leave the editor? Unsaved changes will be lost.',
 			confirmLabel: 'Leave'
 		})) return;

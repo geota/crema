@@ -591,6 +591,11 @@ export interface CremaCore {
 	 * output may carry a `GrindCompleted` for a grind the drop cut off.
 	 */
 	disconnectGrinder(): Promise<CoreOutput>;
+	/**
+	 * One `WriteGrinder` frame went out at `nowMs`: a request's reply
+	 * deadline runs from its last frame written (#687).
+	 */
+	grinderFrameWritten(nowMs: number): Promise<void>;
 	/** The connected grinder's GATT UUIDs, or `undefined` with no grinder. */
 	grinderUuids(): Promise<GrinderUuids | undefined>;
 	/** What the connected grinder reports, or `undefined` with no grinder. */
@@ -1547,6 +1552,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async disconnectGrinder() {
 			return parseOutput(bridge.disconnect_grinder());
+		},
+		async grinderFrameWritten(nowMs) {
+			bridge.grinder_frame_written(nowMs);
 		},
 		async grinderUuids() {
 			const raw = bridge.grinder_uuids();

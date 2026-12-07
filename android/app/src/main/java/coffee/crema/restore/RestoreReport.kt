@@ -145,9 +145,18 @@ fun writtenStores(plan: RestorePlan, singletonsSkipped: Boolean): Set<String> {
     }
 }
 
+/** Replace's "Back up first" label, by where the backup goes: the core's words (#680), as web's. */
+fun backUpFirstLabel(to: coffee.crema.core.BackupDestination): String =
+    kotlinx.serialization.json.Json.decodeFromString(
+        kotlinx.serialization.serializer<String>(),
+        coffee.crema.core.backUpFirstLabelJson(kotlinx.serialization.json.Json.encodeToString(coffee.crema.core.BackupDestination.serializer(), to)),
+    )
+
 /** The line after a restore, whichever way it ended. */
 fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
     RestoreOutcome.Busy -> "A restore is already running."
+    // The words the report shows when Replace is pressed during a backup (#608 review).
+    is RestoreOutcome.BackupRunning -> "Replace waits while ${outcome.reason}."
     is RestoreOutcome.Refused -> refusalMessage(outcome.plan)
     is RestoreOutcome.Changed -> "This device changed while you were deciding. Here are the new numbers."
     is RestoreOutcome.Unconfirmed -> "Nothing was changed: this restore needs your yes first."

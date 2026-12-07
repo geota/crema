@@ -31,9 +31,10 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::{
-    Bean, BrewRecipe, ConfirmLevel, CustomBrewMethod, Roaster, STORED_SHOT_FORMAT_VERSION,
-    StoredShot, app_settings::CommonSettings, container::Container, crema_jsonl::BackupImportPlan,
-    grinder::Grinder, is_builtin_recipe, is_custom_method_id, visualizer_sync::VisualizerSyncPrefs,
+    Bean, BrewRecipe, ConfirmAction, ConfirmLevel, CustomBrewMethod, Roaster,
+    STORED_SHOT_FORMAT_VERSION, StoredShot, app_settings::CommonSettings, confirm_gate,
+    container::Container, crema_jsonl::BackupImportPlan, grinder::Grinder, is_builtin_recipe,
+    is_custom_method_id, visualizer_sync::VisualizerSyncPrefs,
 };
 
 /// The header kind this build writes and reads.
@@ -1915,10 +1916,12 @@ pub fn plan_restore(
 /// Merge, or one that won't run, asks nothing.
 fn confirm_level(mode: RestoreMode, verdict: Verdict, shots: &ShotPlan) -> ConfirmLevel {
     match (mode, verdict) {
-        (RestoreMode::Replace, _) => ConfirmLevel::replace(),
+        (RestoreMode::Replace, _) => confirm_gate(&ConfirmAction::RestoreReplace).level,
         (RestoreMode::Merge, Verdict::Refused) => ConfirmLevel::None,
-        (RestoreMode::Merge, Verdict::Confirm) => ConfirmLevel::Ask,
-        (RestoreMode::Merge, Verdict::Ok) if !shots.deleted_here.is_empty() => ConfirmLevel::Ask,
+        (RestoreMode::Merge, Verdict::Confirm) => confirm_gate(&ConfirmAction::RestoreMerge).level,
+        (RestoreMode::Merge, Verdict::Ok) if !shots.deleted_here.is_empty() => {
+            confirm_gate(&ConfirmAction::RestoreMerge).level
+        }
         (RestoreMode::Merge, Verdict::Ok) => ConfirmLevel::None,
     }
 }

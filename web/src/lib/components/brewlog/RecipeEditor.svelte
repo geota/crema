@@ -24,7 +24,7 @@
 	} from '#lib/brew/recipes.svelte.js';
 	import { brewMethodPresets, methodLabel } from '#lib/brew/methods.js';
 	import { DISCARD_CHANGES, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import RecipeCredit from './RecipeCredit.svelte';
 	import CustomMethodDialog from './CustomMethodDialog.svelte';
 
@@ -190,7 +190,7 @@
 		if (asking) return;
 		if (dirty) {
 			asking = true;
-			const discard = await confirmDialog(DISCARD_CHANGES);
+			const discard = await confirmAction({ type: 'discardChanges' }, DISCARD_CHANGES);
 			asking = false;
 			if (!discard) return;
 		}

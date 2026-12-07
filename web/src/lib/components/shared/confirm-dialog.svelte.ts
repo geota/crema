@@ -20,12 +20,16 @@
  * inside the panel, focuses the primary button (or the input) on open and
  * restores focus to the opener on close.
  *
- * `await confirmAt(level, { message })` is the confirm adapter (#602): a core
- * `ConfirmLevel` picks the gate, so a call site never writes a typed word.
- * `scripts/check-confirm-gates.sh` fails CI on a `requireTyped` literal
- * anywhere else.
+ * `await confirmAction(action, { message })` is the confirm adapter (#602):
+ * the core's table (`confirm_gate`) gives the action's gate (a plain yes, a
+ * destructive one, or a typed word), so no call site picks its own (#680).
+ * {@link confirmDialog} is a plain question: its options have no way to make
+ * it destructive or typed. A hand-rolled gate (the calibration form, the
+ * firmware flow, the mains modal) reads {@link gateFor} and matches with
+ * {@link typedMatches}. `scripts/check-confirm-gates.sh` backs the types up.
  */
-import type { ConfirmLevel } from '#lib/core/crema-core.js';
+import type { ConfirmAction, ConfirmGate } from '#lib/core/crema-core.js';
+import { confirmGateJson } from '#lib/wasm/de1_wasm.js';
 
 /** Shared options for a confirm or prompt dialog. */
 export interface ConfirmOptions {
@@ -37,15 +41,6 @@ export interface ConfirmOptions {
 	confirmLabel?: string;
 	/** Cancel-button label (default `"Cancel"`). */
 	cancelLabel?: string;
-	/** Render the confirm button as destructive (`st-btn-danger`). */
-	danger?: boolean;
-	/**
-	 * Type-to-confirm gate (GitHub delete-repo pattern): the confirm button
-	 * stays disabled until the user types this exact string. For the
-	 * highest-blast-radius actions (erase-all); plain confirms stay frictionless.
-	 * Set it through {@link confirmAt}, from a `ConfirmLevel`, not by hand.
-	 */
-	requireTyped?: string;
 	/**
 	 * Ignore every answer (buttons, Escape, the scrim) for this long after the
 	 * dialog opens, ms: a finger still on the screen as it appears must not
@@ -54,25 +49,65 @@ export interface ConfirmOptions {
 	armMs?: number;
 }
 
-/**
- * Reset app's gate. The core's per-action table (#602) doesn't carry it yet,
- * so it lives here, in the adapter, the one place a typed word may be written.
- */
-export const RESET_APP_CONFIRM: ConfirmLevel = { type: 'typed', content: 'ERASE' };
-
-/**
- * The dialog options for `level`: `typed` is a danger confirm that stays
- * disabled until its word is typed; `ask` and `none` are a plain confirm
- * (a caller that shows one has decided to ask).
- */
-export function gatedOptions(level: ConfirmLevel, options: Omit<ConfirmOptions, 'requireTyped'>): ConfirmOptions {
-	if (level.type !== 'typed') return { ...options };
-	return { ...options, danger: true, requireTyped: level.content };
+/** What the host renders: the words, plus the gate the core gave. */
+export interface DialogOptions extends ConfirmOptions {
+	/** Render the confirm button as destructive (`st-btn-danger`). */
+	danger?: boolean;
+	/**
+	 * Type-to-confirm (GitHub delete-repo pattern): the confirm button stays
+	 * disabled until the user types this word. Only from the core's gate.
+	 */
+	requireTyped?: string;
+	/** Match {@link requireTyped} in any case. */
+	typedIgnoreCase?: boolean;
 }
 
-/** {@link confirmDialog} at the gate `level` gives (see {@link gatedOptions}). */
-export function confirmAt(level: ConfirmLevel, options: Omit<ConfirmOptions, 'requireTyped'>): Promise<boolean> {
-	return confirmDialog(gatedOptions(level, options));
+/** The core's gate for `action` (#602): its level, danger and typed-word rule. */
+export function gateFor(action: ConfirmAction): ConfirmGate {
+	return JSON.parse(confirmGateJson(JSON.stringify(action))) as ConfirmGate;
+}
+
+/** The word `gate` asks the user to type, or `null`. */
+export function typedWord(gate: ConfirmGate): string | null {
+	return gate.level.type === 'typed' ? gate.level.content : null;
+}
+
+/** Whether `typed` passes `gate`'s word: trimmed, in any case where the gate allows. */
+export function typedMatches(gate: ConfirmGate, typed: string): boolean {
+	const word = typedWord(gate);
+	if (word == null) return true;
+	const got = typed.trim();
+	return gate.ignoreCase ? got.toLowerCase() === word.toLowerCase() : got === word;
+}
+
+/**
+ * The words in `options` and nothing else: a plain question can't turn
+ * destructive or typed by passing extra fields (structural typing lets a
+ * variable carry them past the type).
+ */
+function wordsOnly(options: ConfirmOptions): ConfirmOptions {
+	const { title, message, confirmLabel, cancelLabel, armMs } = options;
+	return { title, message, confirmLabel, cancelLabel, armMs };
+}
+
+/** The dialog options for `action`: the words, at the gate the core gives it. */
+export function gatedOptions(action: ConfirmAction, options: ConfirmOptions): DialogOptions {
+	const gate = gateFor(action);
+	const word = typedWord(gate);
+	return {
+		...wordsOnly(options),
+		danger: gate.danger,
+		...(word == null ? {} : { requireTyped: word, typedIgnoreCase: gate.ignoreCase })
+	};
+}
+
+/**
+ * Ask before `action` runs, at the gate the core's table gives it (#602).
+ * Resolves `true` on confirm. A `none` or `undo` action doesn't open a
+ * dialog: the caller runs it (and offers Undo) without asking.
+ */
+export function confirmAction(action: ConfirmAction, options: ConfirmOptions): Promise<boolean> {
+	return openConfirm(gatedOptions(action, options), options);
 }
 
 /** Prompt-only extras. */
@@ -102,7 +137,9 @@ export type DialogChoice = 'primary' | 'secondary';
 export interface ActiveDialog {
 	readonly kind: 'confirm' | 'prompt' | 'choice';
 	/** For a choice: `confirmLabel` = primary, `cancelLabel` = secondary. */
-	readonly options: ConfirmOptions & Partial<PromptOptions>;
+	readonly options: DialogOptions & Partial<PromptOptions>;
+	/** The options the caller passed, for {@link dismissConfirm}. */
+	readonly source?: object;
 	readonly resolve: (value: boolean | string | null) => void;
 }
 
@@ -128,18 +165,23 @@ function preempt(): void {
  * cancel / Escape / scrim click. The async sibling of native `confirm()`.
  */
 export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
+	return openConfirm(wordsOnly(options), options);
+}
+
+function openConfirm(options: DialogOptions, source: ConfirmOptions): Promise<boolean> {
 	preempt();
 	return new Promise<boolean>((resolve) => {
-		active = { kind: 'confirm', options, resolve: (v) => resolve(v === true) };
+		active = { kind: 'confirm', options, source, resolve: (v) => resolve(v === true) };
 	});
 }
 
 /**
- * Close the confirm dialog opened with `options`, as a cancel. A no-op once it
- * has closed or another dialog has replaced it.
+ * Close the confirm dialog opened with `options` (the caller's, or the
+ * active dialog's), as a cancel. A no-op once it has closed or another
+ * dialog has replaced it.
  */
 export function dismissConfirm(options: ConfirmOptions): void {
-	if (active?.options === options) preempt();
+	if (active != null && (active.options === options || active.source === options)) preempt();
 }
 
 /**
