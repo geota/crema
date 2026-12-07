@@ -12,8 +12,8 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import coffee.crema.R
-import coffee.crema.SessionEnd
 import coffee.crema.SessionOwner
+import coffee.crema.headless.WindowActionReceiver
 
 /**
  * A `connectedDevice` foreground service that keeps Crema's process — and thus
@@ -30,7 +30,13 @@ import coffee.crema.SessionOwner
  * [BackgroundConnectionController] owns when it runs — only while a DE1
  * connection is live/pursued, the user has opted in, AND the device is on
  * external power (so a battery device is never drained). It is not sticky and
- * stops itself if the app is swiped away, so "quit means quit".
+ * stops itself if the app is swiped away, so "quit means quit" — except during
+ * an unattended headless window, which a swipe doesn't end (X38).
+ *
+ * A headless window (#821) shows its own text and actions here, below a
+ * firmware flash's; the notification is always silent and low priority (X37).
+ * While the window is the only reason to run, the wake lock is timed to its
+ * deadline ([ServiceMode.wakeLockUntil]).
  */
 class De1ConnectionService : Service() {
 
@@ -52,16 +58,24 @@ class De1ConnectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val firmware = intent?.getBooleanExtra(EXTRA_FIRMWARE, false) == true
+        val mode = mode
         // Always go foreground first: a service started with
         // startForegroundService() that stops before calling startForeground()
         // crashes the app on Android 14+ (ForegroundServiceDidNotStartInTime).
-        startForeground(
-            NOTIF_ID,
-            buildNotification(this, firmware),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-        )
+        // A revoked Nearby devices permission (or a background start the
+        // platform no longer allows) refuses it: stop, and say so (row 18).
+        try {
+            goForeground(this, NOTIF_ID, buildNotification(this, mode))
+        } catch (e: Exception) {
+            // SecurityException, or ForegroundServiceStartNotAllowedException.
+            Log.w(TAG, "startForeground refused", e)
+            inForeground = false
+            onForeground?.invoke(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         inForeground = true
+        onForeground?.invoke(true)
         // The controller may have changed its mind while this start was in
         // flight (e.g. the DE1 link paused right after the setting turned on):
         // it leaves the stop to us, now that the promise is kept.
@@ -69,7 +83,8 @@ class De1ConnectionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        acquireWakeLock()
+        instance = this
+        acquireWakeLock(mode.wakeLockUntil)
         // NOT sticky: if the OS reclaims us, the controller re-decides on the next
         // app launch rather than restarting a bare keep-alive on its own.
         return START_NOT_STICKY
@@ -80,39 +95,57 @@ class De1ConnectionService : Service() {
      *  restart). Ending the session is a no-op on a normal swipe, whose
      *  activity finish already ended it; it matters after a destroy without
      *  finishing ("Don't keep activities", reclaim), when no activity is left
-     *  to finish and this service keeps the process alive past the swipe. */
+     *  to finish and this service keeps the process alive past the swipe.
+     *  The owner decides: an unattended headless window carries on (X38), and
+     *  so does this service. */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        (application as? SessionOwner)?.endSession(SessionEnd.Quit)
-        stopSelf()
+        if ((application as? SessionOwner)?.taskRemoved() != false) stopSelf()
     }
 
     override fun onDestroy() {
         inForeground = false
+        if (instance === this) instance = null
         releaseWakeLock()
         super.onDestroy()
     }
 
-    // No timeout on purpose: the lock lives exactly as long as this service
-    // (released in onDestroy), and the controller stops the service whenever
-    // its gates drop (setting, DE1 link, external power). A timeout would
-    // silently end the keep-alive on a wall tablet mid-day.
+    /**
+     * Hold the wake lock until monotonic [until], or for as long as the
+     * service runs (null). Untimed for the keep-alive and a firmware flash on
+     * purpose: the lock lives exactly as long as this service (released in
+     * onDestroy), and the controller stops the service whenever its gates
+     * drop (setting, DE1 link, external power); a timeout would silently end
+     * the keep-alive on a wall tablet mid-day. Timed while a headless window
+     * is the only reason to run, so nothing holds it past the window
+     * (session-holder deep dive §7.7, the 2 h vitals line).
+     */
     @android.annotation.SuppressLint("WakelockTimeout")
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+    private fun acquireWakeLock(until: Long?) {
         // A denied WAKE_LOCK (OEM AppOps quirk) must degrade to "no wake lock",
         // not crash the app (geota/crema#72) — the foreground service alone
         // still keeps the process unfrozen.
-        wakeLock = runCatching {
+        val lock = wakeLock ?: runCatching {
             getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_TAG)
-                .apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
+                .apply { setReferenceCounted(false) }
         }
             .onFailure { Log.w(TAG, "wake lock unavailable — continuing without it", it) }
             .getOrNull()
-        Log.i(TAG, "background-connection service started — wake lock ${if (wakeLock != null) "held" else "unavailable"}")
+            ?.also { wakeLock = it }
+        if (lock == null) {
+            Log.i(TAG, "background-connection service running — wake lock unavailable")
+            return
+        }
+        // Not reference counted: a re-acquire replaces the timeout, and an
+        // untimed acquire cancels one.
+        runCatching {
+            if (until == null) {
+                lock.acquire()
+            } else {
+                lock.acquire((until - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(MIN_WAKE_LOCK_MS))
+            }
+        }.onFailure { Log.w(TAG, "wake lock acquire failed", it) }
+        Log.i(TAG, "background-connection service running — wake lock ${if (until == null) "held" else "held until the window's deadline"}")
     }
 
     private fun releaseWakeLock() {
@@ -135,53 +168,77 @@ class De1ConnectionService : Service() {
         @Volatile
         internal var inForeground = false
 
+        /** What the service shows and how it holds the wake lock: set before
+         *  a start (read in onStartCommand) and by [update]. Main thread. */
+        @Volatile
+        internal var mode = ServiceMode()
+
+        /** The controller's answer for a start: foreground reached, or refused. */
+        @Volatile
+        internal var onForeground: ((Boolean) -> Unit)? = null
+
+        /** startForeground(), a seam: a test makes it throw as a revoked
+         *  permission does. */
+        @androidx.annotation.VisibleForTesting
+        internal var goForeground: (Service, Int, Notification) -> Unit = { service, id, notification ->
+            service.startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        }
+
+        /** The running instance, for [update]'s wake lock. Main thread. */
+        private var instance: De1ConnectionService? = null
+
         /**
-         * Swap the RUNNING service's notification text (firmware flash on/off)
-         * in place — same id, so it replaces the foreground notification. A
-         * no-op when the service isn't foreground (its next start reads the
-         * flag from the start intent instead).
+         * Swap the RUNNING service's notification (firmware flash, window,
+         * keep-alive) and wake lock in place — same id, so it replaces the
+         * foreground notification, never a restart. A no-op on the service
+         * when it isn't foreground (its start reads [mode]).
          */
-        // Crema doesn't request POST_NOTIFICATIONS; without it Android 13+
-        // silently drops this post, exactly as it hides the notification
-        // startForeground() shows. The service keeps running either way.
+        // Without POST_NOTIFICATIONS Android 13+ silently drops this post,
+        // exactly as it hides the notification startForeground() shows. The
+        // service keeps running either way.
         @android.annotation.SuppressLint("NotificationPermission")
-        fun updateNotification(context: Context, firmware: Boolean) {
+        fun update(context: Context, next: ServiceMode) {
+            mode = next
             if (!inForeground) return
             runCatching {
                 context.getSystemService(NotificationManager::class.java)
-                    .notify(NOTIF_ID, buildNotification(context, firmware))
+                    .notify(NOTIF_ID, buildNotification(context, next))
             }.onFailure { Log.w(TAG, "notification update failed", it) }
+            instance?.acquireWakeLock(next.wakeLockUntil)
         }
 
-        internal fun buildNotification(context: Context, firmware: Boolean): Notification =
-            NotificationCompat.Builder(context, CHANNEL_ID)
+        internal fun buildNotification(context: Context, mode: ServiceMode): Notification {
+            val window = mode.window.takeIf { !mode.firmware }
+            val (title, text) = when {
+                mode.firmware -> "Updating DE1 firmware" to "Keep the DE1 nearby. If it stops, the DE1 keeps its current firmware."
+                window != null -> window.title to window.text
+                else -> "Crema is keeping your DE1 connected" to "Reconnects the machine even while the screen is off."
+            }
+            val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
+                android.app.PendingIntent.getActivity(context, 0, launch, android.app.PendingIntent.FLAG_IMMUTABLE)
+            }
+            return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_bluetooth)
-                .setContentTitle(if (firmware) "Updating DE1 firmware" else "Crema is keeping your DE1 connected")
-                .setContentText(
-                    if (firmware) {
-                        "Keep the DE1 nearby. If it stops, the DE1 keeps its current firmware."
-                    } else {
-                        "Reconnects the machine even while the screen is off."
-                    },
-                )
-                .setContentIntent(
-                    context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
-                        android.app.PendingIntent.getActivity(
-                            context,
-                            0,
-                            launch,
-                            android.app.PendingIntent.FLAG_IMMUTABLE,
-                        )
-                    },
-                )
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(open)
+                .apply {
+                    if (window != null && window.actions) {
+                        addAction(0, "Sleep now", WindowActionReceiver.pending(context, WindowActionReceiver.ACTION_SLEEP_NOW, window.windowId))
+                        addAction(0, "Keep awake", WindowActionReceiver.pending(context, WindowActionReceiver.ACTION_KEEP_AWAKE, window.windowId))
+                        if (open != null) addAction(0, "Open", open)
+                    }
+                }
                 .setOngoing(true)
                 .setShowWhen(false)
+                .setSilent(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build()
+        }
 
-        /** `true` while a firmware flash runs — switches the notification text. */
-        const val EXTRA_FIRMWARE = "coffee.crema.extra.FIRMWARE"
+        /** A timed wake lock is never shorter than this. */
+        private const val MIN_WAKE_LOCK_MS = 60_000L
         private const val TAG = "De1ConnectionService"
         private const val CHANNEL_ID = "de1_background_connection"
         private const val NOTIF_ID = 4265

@@ -1,0 +1,228 @@
+package coffee.crema.ui
+
+import android.Manifest
+import android.app.NotificationManager
+import android.bluetooth.BluetoothManager
+import androidx.lifecycle.viewModelScope
+import androidx.test.core.app.ApplicationProvider
+import coffee.crema.NotificationSwitches
+import coffee.crema.SessionEnd
+import coffee.crema.SessionMode
+import coffee.crema.ble.De1ConnectionService
+import coffee.crema.headless.HeadlessWindow
+import coffee.crema.headless.WindowActionReceiver
+import coffee.crema.headless.WindowReason
+import android.content.Intent
+import kotlinx.coroutines.isActive
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowPowerManager
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+/**
+ * The headless window in a real session (#821; session-holder deep dive §7.3
+ * and §7.6 rows 18 and 20, review-b13's changes 5, 7, 8 and 11): started
+ * through the session owner, with the keep-alive service driven by
+ * Robolectric. The window's own state machine is [HeadlessWindowTest]'s.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = SessionTestApp::class, sdk = [35])
+class HeadlessWindowSessionTest {
+
+    private val app: SessionTestApp get() = ApplicationProvider.getApplicationContext()
+    private var quitFires = 0
+
+    @Before
+    fun setUp() {
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app.getSystemService(BluetoothManager::class.java).adapter).setEnabled(true)
+    }
+
+    @After
+    fun tearDown() {
+        app.endSession(SessionEnd.HeadlessDone)
+        VmHarness.idle()
+        VmHarness.settleEnded()
+        QuitSleep.reset()
+        De1ConnectionService.goForeground = DEFAULT_GO_FOREGROUND
+        De1ConnectionService.onForeground = null
+        // The service's statics outlive a Robolectric service that never got onDestroy.
+        De1ConnectionService.inForeground = false
+        De1ConnectionService.wanted = false
+        NotificationSwitches.setMaster(app, true)
+        NotificationSwitches.setBackgroundWake(app, true)
+    }
+
+    /** A window started through the owner, on the session it built. */
+    private fun startWindow(reason: WindowReason = WindowReason.WidgetWake): MainViewModel {
+        val vm = VmHarness.buildWith {
+            assertTrue(app.startWindow(reason))
+            assertNotNull(app.liveSession())
+        }
+        VmHarness.idle()
+        QuitSleep.install { quitFires++; null }
+        return vm
+    }
+
+    /** The keep-alive service's start, as the platform runs it. */
+    private fun runService() = Robolectric.buildService(De1ConnectionService::class.java).create().startCommand(0, 1)
+
+    private fun notices(): List<String> =
+        shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+            .filter { it.channelId == coffee.crema.WakeNotices.CHANNEL_ID }
+            .map { "${it.extras.getCharSequence("android.title")}: ${it.extras.getCharSequence("android.text")}" }
+
+    @Test
+    fun aWindowBuildsAHeadlessSessionAndStartsTheKeepAliveInsideTheCall() {
+        val vm = startWindow()
+        assertEquals(SessionMode.Headless, app.sessions.mode)
+        assertEquals(HeadlessWindow.Phase.Starting, vm.windowForTest.phase, "waits for the service")
+        val started = shadowOf(app).nextStartedService
+        assertEquals(De1ConnectionService::class.java.name, started?.component?.className)
+    }
+
+    @Test
+    fun noPairedDe1EndsTheWindowWithANoticeAndNoSleepOnQuit() {
+        startWindow()
+        runService()
+        VmHarness.idle()
+        assertNull(app.liveSession(), "the window ended the session it built")
+        assertEquals(0, quitFires, "HeadlessDone skips sleep-on-quit")
+        assertEquals(listOf("Crema couldn't wake your DE1: No DE1 is paired with Crema."), notices())
+    }
+
+    @Test
+    fun backgroundWakeUpdatesOffMeansNoNotice() {
+        NotificationSwitches.setBackgroundWake(app, false)
+        startWindow()
+        runService()
+        VmHarness.idle()
+        assertNull(app.liveSession())
+        assertTrue(notices().isEmpty())
+    }
+
+    @Test
+    fun theMasterSwitchOffMeansNoNoticeEither() {
+        NotificationSwitches.setMaster(app, false)
+        startWindow()
+        runService()
+        VmHarness.idle()
+        assertTrue(notices().isEmpty())
+    }
+
+    @Test
+    fun row18_aRefusedStartForegroundEndsWithANotice() {
+        De1ConnectionService.goForeground = { _, _, _ -> throw SecurityException("Nearby devices revoked") }
+        startWindow()
+        val service = runService().get()
+        VmHarness.idle()
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertNull(app.liveSession())
+        assertEquals(
+            listOf("Crema couldn't wake your DE1: Android didn't let Crema start in the background."),
+            notices(),
+        )
+    }
+
+    @Test
+    fun bluetoothOffFailsBeforeTheServiceStarts() {
+        shadowOf(app.getSystemService(BluetoothManager::class.java).adapter).setEnabled(false)
+        startWindow()
+        VmHarness.idle()
+        assertNull(shadowOf(app).nextStartedService)
+        assertNull(app.liveSession())
+        assertEquals(listOf("Crema couldn't wake your DE1: Bluetooth is off."), notices())
+    }
+
+    /** A window held in Starting: the service runs (wake lock held) but the
+     *  window never hears back, so it stays unattended. */
+    private fun unattendedWindow(): Pair<MainViewModel, De1ConnectionService> {
+        val vm = startWindow()
+        De1ConnectionService.onForeground = null
+        val service = runService().get()
+        VmHarness.idle()
+        assertTrue(vm.windowUnattended)
+        return vm to service
+    }
+
+    @Test
+    fun aSwipeDuringAnUnattendedWindowLeavesTheServiceTheWakeLockAndTheSession() {
+        val (vm, service) = unattendedWindow()
+        service.onTaskRemoved(null)
+        Robolectric.buildService(QuitSleepService::class.java).create().get().onTaskRemoved(null)
+        VmHarness.idle()
+        assertFalse(shadowOf(service).isStoppedBySelf, "the service carries on")
+        assertTrue(ShadowPowerManager.getLatestWakeLock()?.isHeld == true, "the wake lock is held")
+        assertSame(vm, app.liveSession())
+        assertTrue(vm.viewModelScope.isActive)
+        assertEquals(0, quitFires, "nothing slept")
+    }
+
+    @Test
+    fun row20_openingCremaAttachesAndALaterSwipeIsAQuit() {
+        val (vm, service) = unattendedWindow()
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        VmHarness.idle()
+        assertSame(vm, activity.viewModel, "no new session, no reconnect")
+        assertFalse(vm.windowUnattended, "the window detached")
+        assertFalse(vm.uiStartupWaitingForTest, "the deferred startup ran")
+        service.onTaskRemoved(null)
+        VmHarness.idle()
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertNull(app.liveSession(), "a swipe after opening is a quit")
+        assertEquals(1, quitFires)
+    }
+
+    @Test
+    fun withCremaOpenThereIsNoWindow() {
+        val vm = VmHarness.buildWith { app.session(SessionMode.Activity) }
+        VmHarness.idle()
+        assertTrue(app.startWindow(WindowReason.WidgetWake))
+        VmHarness.idle()
+        assertFalse(vm.windowForTest.live)
+        assertNull(shadowOf(app).nextStartedService, "no keep-alive for it")
+    }
+
+    @Test
+    fun aStaleActionWithNoSessionNeverBuildsOne() {
+        for (action in listOf(
+            WindowActionReceiver.ACTION_BACKSTOP,
+            WindowActionReceiver.ACTION_SLEEP_NOW,
+            WindowActionReceiver.ACTION_KEEP_AWAKE,
+        )) {
+            WindowActionReceiver().onReceive(
+                app,
+                Intent(action).putExtra(WindowActionReceiver.EXTRA_WINDOW_ID, 1),
+            )
+        }
+        VmHarness.idle()
+        assertNull(app.liveSession())
+    }
+
+    @Test
+    fun theBackstopIsArmedForTheWindowAndCancelledAtItsEnd() {
+        val vm = startWindow()
+        val alarms = shadowOf(app.getSystemService(android.app.AlarmManager::class.java))
+        val armed = assertNotNull(alarms.nextScheduledAlarm, "armed while the window runs")
+        assertEquals(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, armed.type)
+        assertEquals(vm.windowForTest.windowId, shadowOf(armed.operation).savedIntent.getIntExtra(WindowActionReceiver.EXTRA_WINDOW_ID, 0))
+        runService() // no paired DE1: the window ends
+        VmHarness.idle()
+        assertNull(alarms.nextScheduledAlarm, "cancelled at the end")
+    }
+
+    private companion object {
+        val DEFAULT_GO_FOREGROUND = De1ConnectionService.goForeground
+    }
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: drive a headless window from adb (#821). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- adb only: DUMP is a signature|privileged permission the shell
+             holds and no app can get. Arms a short exact alarm, so the window
+             starts on the real background-start exemption. -->
+        <receiver
+            android:name="coffee.crema.headless.DebugHeadlessReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="coffee.crema.debug.HEADLESS_WINDOW" />
+            </intent-filter>
+        </receiver>
+        <!-- The alarm's target: only Crema's own pending intent reaches it. -->
+        <receiver
+            android:name="coffee.crema.headless.DebugHeadlessAlarmReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

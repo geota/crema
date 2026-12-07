@@ -123,6 +123,9 @@ const val DISCONNECT_WHILE_POURING = "The machine is pouring. Disconnect, and Cr
 /** The least time between two grinder-driven snapshot pushes (§6.2: at most 2 Hz). */
 private const val GRINDER_SNAPSHOT_MIN_MS = 500L
 
+/** How often a running headless window checks its deadlines. */
+private const val WINDOW_CHECK_MS = 15_000L
+
 class MainViewModel @JvmOverloads constructor(
     app: Application,
     /** How the session owner started this session ([coffee.crema.SessionOwner]):
@@ -1349,6 +1352,29 @@ class MainViewModel @JvmOverloads constructor(
      *  review 2026-10-28, 04 P3-1). */
     private val timelineLogHook: (coffee.crema.ble.ReconnectTimeline) -> Unit = { appendLog(it.compactLine()) }
 
+    /**
+     * The headless window (#821, session-holder deep dive §7.3): a wake or
+     * sleep of the DE1 with no screen, started by the session owner
+     * ([coffee.crema.SessionOwner.startWindow]). Main thread; its core events
+     * come over from the lane. Built after [bgConnection], [presence] and
+     * [connection], whose members its port reaches only when called.
+     */
+    private val window: coffee.crema.headless.HeadlessWindow = coffee.crema.headless.HeadlessWindow(
+        coffee.crema.headless.AndroidWindowPort(
+            app = app,
+            bridge = bridge,
+            deliver = { lane.deliver(it) },
+            leg = bgConnection,
+            keepAwake = { presence.idleActivity(coffee.crema.core.IdleActivity.Command) },
+            preflight = { windowPreflight() },
+            endSession = { endWindowSession() },
+            appendLog = { appendLog(it) },
+        ),
+    )
+
+    /** The window's periodic deadline check while one runs. */
+    private var windowTicker: kotlinx.coroutines.Job? = null
+
     // ── Declared above every `init` block too (P3-2) ──────────────────────
     // Moved up from their feature sections below, in their original order,
     // so that no property is declared after an `init` block.
@@ -1384,6 +1410,27 @@ class MainViewModel @JvmOverloads constructor(
         guided.load()
         // Temporary backup files a killed process left (#310 P2a).
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { sweepBackupTemp(app.cacheDir, keepMs = 0) }
+    }
+
+    init {
+        // The headless window's inputs: the service's foreground answer (main
+        // thread), and the core's events, moved from the lane to Main.
+        bgConnection.onServiceForeground = { ok -> window.onServiceForeground(ok) }
+        lane.on<Event.MachineStateChanged> { event ->
+            val state = event.content.state
+            val asleep = state == coffee.crema.core.MachineState.Sleep || state == coffee.crema.core.MachineState.GoingToSleep
+            onMain { window.onMachineState(asleep) }
+        }
+        lane.on<Event.ScheduleWoke> { onMain { window.onScheduleWoke() } }
+        // The prefs decide the window's last checks (a paired DE1, the role).
+        viewModelScope.launch {
+            settings.ready.await()
+            window.check()
+        }
+        lane.on<Event.TimeToReady> { event ->
+            val minutes = event.content.view.secs?.toLong()?.takeIf { it > 0 }?.let { ((it + 59) / 60).toInt() }
+            onMain { window.onTimeToReady(minutes) }
+        }
     }
 
     init {
@@ -1845,6 +1892,7 @@ class MainViewModel @JvmOverloads constructor(
                     cs.de1 != De1BleManager.State.IDLE &&
                         cs.de1 != De1BleManager.State.DISCONNECTED,
                 )
+                window.onLink(cs.de1 == De1BleManager.State.READY)
             }
         }
         library.loadBuiltinProfiles()
@@ -4109,6 +4157,8 @@ class MainViewModel @JvmOverloads constructor(
                 awaitingForeground = null
                 work.forEach { it() }
             }
+            // Someone opened Crema: a headless window detaches (#821).
+            window.onAppForeground()
             presence.noteForegroundReturn()
             // Coming back is when a slow reconnect hurts: interrupt any
             // remembered device's backoff / 60 s lurk wait and try NOW (the
@@ -4118,6 +4168,79 @@ class MainViewModel @JvmOverloads constructor(
             // An association removed in system settings shows up here.
             if (settings.loaded) refreshCompanion()
         }
+    }
+
+    // ── The headless window (#821) ─────────────────────────────────────────
+
+    /**
+     * Start a headless window for [reason] ([coffee.crema.SessionOwner.startWindow]).
+     * [builtSession]: this start built the session, so the window may end
+     * it. With Crema in front there is no window, only the gated one-way
+     * call. Main thread, inside the caller's background-start exemption.
+     */
+    fun startWindow(reason: coffee.crema.headless.WindowReason, builtSession: Boolean) {
+        window.start(reason, builtSession, appInFront = presence.appInForeground)
+        if (window.live && windowTicker?.isActive != true) {
+            // Absolute deadlines, checked on every input and on this short
+            // tick; the backstop alarm covers Doze.
+            windowTicker = viewModelScope.launch {
+                while (window.live) {
+                    kotlinx.coroutines.delay(WINDOW_CHECK_MS)
+                    window.check()
+                }
+            }
+        }
+    }
+
+    /** An unattended headless window runs: a swipe from recents is ignored (X38). */
+    val windowUnattended: Boolean get() = window.unattended
+
+    /** A window notification action or its backstop ([coffee.crema.headless.WindowActionReceiver]). */
+    fun onWindowAction(action: String, windowId: Int) {
+        when (action) {
+            coffee.crema.headless.WindowActionReceiver.ACTION_SLEEP_NOW -> window.sleepNow(windowId)
+            coffee.crema.headless.WindowActionReceiver.ACTION_KEEP_AWAKE -> window.keepAwake(windowId)
+            coffee.crema.headless.WindowActionReceiver.ACTION_BACKSTOP -> window.onBackstop(windowId)
+        }
+    }
+
+    /** The window's state, for tests. */
+    @androidx.annotation.VisibleForTesting
+    internal val windowForTest: coffee.crema.headless.HeadlessWindow get() = window
+
+    /** What stops a window before it connects: no Bluetooth, no permission,
+     *  a remote, no DE1 to connect to. Wait while the prefs load. */
+    private fun windowPreflight(): coffee.crema.headless.Preflight {
+        val app = getApplication<Application>()
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            app,
+            android.Manifest.permission.BLUETOOTH_CONNECT,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) return coffee.crema.headless.Preflight.Fail("Nearby devices is off for Crema.")
+        val adapter = app.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+        if (adapter?.isEnabled != true) return coffee.crema.headless.Preflight.Fail("Bluetooth is off.")
+        if (!settings.loaded) return coffee.crema.headless.Preflight.Wait
+        if (_ui.value.proxyRole == "secondary") {
+            return coffee.crema.headless.Preflight.Fail("This device mirrors another Crema.")
+        }
+        if (connection.state.value.rememberedDe1Address == null) {
+            return coffee.crema.headless.Preflight.Fail("No DE1 is paired with Crema.")
+        }
+        return coffee.crema.headless.Preflight.Ok
+    }
+
+    /** The window's end, when it built this session: `endSession(HeadlessDone)`,
+     *  posted so the window's own call returns first. */
+    private fun endWindowSession() {
+        val owner = getApplication<Application>() as? coffee.crema.SessionOwner ?: return
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            if (owner.liveSession() === this) owner.endSession(coffee.crema.SessionEnd.HeadlessDone)
+        }
+    }
+
+    /** Run [block] on Main (from the lane). */
+    private fun onMain(block: () -> Unit) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) { block() }
     }
 
     /** "Retry now" on a reconnecting device row ([de1] = the DE1, else the scale). */
@@ -4533,6 +4656,8 @@ class MainViewModel @JvmOverloads constructor(
         // If the service's onTaskRemoved fired first, fire() hands back the
         // write it started, so the wait covers that one too.
         val quitWrite = if (quitSleepSkipped) null else QuitSleep.fire()
+        // A window cut short by a quit: its backstop goes with it.
+        if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {

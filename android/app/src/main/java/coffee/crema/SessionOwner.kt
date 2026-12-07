@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import coffee.crema.diag.CrashReporter
 import coffee.crema.diag.SafeMode
+import coffee.crema.headless.WindowReason
 import coffee.crema.ui.MainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -57,6 +58,23 @@ interface SessionOwner : ViewModelStoreOwner {
     /** End the live session, if there is one: its view model is cleared and
      *  the next [session] builds a new one. */
     fun endSession(reason: SessionEnd)
+
+    /**
+     * A headless window for [reason] (session-holder deep dive §7.3, #821),
+     * on the live session if there is one (it may then only drop its own
+     * leg at the end), else on a new [SessionMode.Headless] one it may end.
+     * Call it inside the caller's background-start exemption: the keep-alive
+     * starts in this call. False when the safe-mode gate held it back.
+     */
+    fun startWindow(reason: WindowReason): Boolean
+
+    /**
+     * Crema was swiped from recents. A quit, ending the session, unless an
+     * unattended headless window runs (a [SessionMode.Headless] session that
+     * nobody opened since): then it carries on (X38). Returns whether it was
+     * a quit; both services stop themselves only then.
+     */
+    fun taskRemoved(): Boolean
 }
 
 /**
@@ -108,6 +126,26 @@ class SessionHolder(private val app: Application) : SessionOwner {
             if (current === vm) SafeMode.bootStable(app)
         }
         return vm
+    }
+
+    override fun startWindow(reason: WindowReason): Boolean {
+        current?.let {
+            it.startWindow(reason, builtSession = false)
+            return true
+        }
+        val vm = startHeadless() ?: return false
+        vm.startWindow(reason, builtSession = true)
+        return true
+    }
+
+    override fun taskRemoved(): Boolean {
+        val vm = current ?: return true
+        if (mode == SessionMode.Headless && vm.windowUnattended) {
+            Log.i(TAG, "task removed during an unattended headless window: ignored")
+            return false
+        }
+        endSession(SessionEnd.Quit)
+        return true
     }
 
     override fun endSession(reason: SessionEnd) {
