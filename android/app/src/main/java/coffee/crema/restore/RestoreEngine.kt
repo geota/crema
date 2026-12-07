@@ -380,6 +380,14 @@ interface RestoreSink {
      */
     suspend fun restoreStarts() {}
 
+    /**
+     * Why a backup is being built now, or null. Asked once this run holds the
+     * engine (so a backup starting from here sees the restore and stops): a
+     * Replace waits for one already building, which would read the wipe and
+     * save a partial backup as the newest (#680).
+     */
+    fun backupRunning(): String? = null
+
     /** What the device holds, once the shots' telemetry has loaded. */
     suspend fun localState(): LocalState
     /** A shot runs, or a firmware flash holds the link. */
@@ -415,6 +423,8 @@ sealed interface RestoreOutcome {
     data class Unconfirmed(val plan: RestorePlan) : RestoreOutcome
     /** A restore is already running. */
     data object Busy : RestoreOutcome
+    /** A Replace found a backup being built once it held the engine ([RestoreSink.backupRunning]): nothing ran. */
+    data class BackupRunning(val reason: String) : RestoreOutcome
     data class Done(
         val plan: RestorePlan,
         val curvesFailed: Int,
@@ -499,6 +509,9 @@ class RestoreEngine(
     ): RestoreOutcome = withContext(NonCancellable) {
         if (!running.compareAndSet(false, true)) return@withContext RestoreOutcome.Busy
         try {
+            // Running from here, so a backup that starts now refuses; one that
+            // started before is seen here (#680).
+            if (kind == RestoreKind.REPLACE) sink.backupRunning()?.let { return@withContext RestoreOutcome.BackupRunning(it) }
             sink.restoreStarts()
             // Step 0: re-plan from the device as it is now.
             val plan = plan(prepared, kind, reviveDeleted)

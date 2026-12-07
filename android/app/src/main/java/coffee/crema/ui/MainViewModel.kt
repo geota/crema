@@ -593,6 +593,7 @@ class MainViewModel @JvmOverloads constructor(
         uiState = { _ui.value },
         effectiveState = { effectiveState() },
         driveBusy = { drive.state.value.busy },
+        restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
         updateUi = { transform -> _ui.update(transform) },
         editRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
@@ -2668,6 +2669,12 @@ class MainViewModel @JvmOverloads constructor(
         }
         beforeRestoreRun?.invoke()
         val outcome = restoreEngine.run(pending.prepared, pending.kind, pending.records, pending.revive, expected = pending.plan)
+        if (outcome is coffee.crema.restore.RestoreOutcome.BackupRunning) {
+            // A backup started between the report's check and the run (#680):
+            // the report stays, as when Replace is pressed during one.
+            showReport(pending, lead = coffee.crema.restore.outcomeMessage(outcome))
+            return
+        }
         if (outcome is coffee.crema.restore.RestoreOutcome.Changed) {
             // The newest pick wins (#413): a re-report for an older pick never
             // replaces a newer one. Its report goes, and its stage with it.

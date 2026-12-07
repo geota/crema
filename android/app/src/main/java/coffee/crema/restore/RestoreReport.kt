@@ -148,6 +148,8 @@ fun writtenStores(plan: RestorePlan, singletonsSkipped: Boolean): Set<String> {
 /** The line after a restore, whichever way it ended. */
 fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
     RestoreOutcome.Busy -> "A restore is already running."
+    // The words the report shows when Replace is pressed during a backup (#608 review).
+    is RestoreOutcome.BackupRunning -> "Replace waits while ${outcome.reason}."
     is RestoreOutcome.Refused -> refusalMessage(outcome.plan)
     is RestoreOutcome.Changed -> "This device changed while you were deciding. Here are the new numbers."
     is RestoreOutcome.Unconfirmed -> "Nothing was changed: this restore needs your yes first."

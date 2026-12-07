@@ -33,6 +33,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -412,6 +413,32 @@ class StreamedRestoreVmTest {
         // Done with, the stages go.
         val stages = File(app.noBackupFilesDir, "restore-photos")
         VmHarness.idleUntil("the stages go") { stages.listFiles().isNullOrEmpty() }
+    }
+
+    /** #680: a backup started while a restore runs builds nothing, so it can
+     *  never save a half-restored device as the newest backup. */
+    @Test
+    fun aBackupStartedMidRestoreBuildsNothing() {
+        val vm = vm()
+        val zip = File(app.cacheDir, "mid.crema.zip").apply {
+            writeBytes(File("../../core/de1-domain/tests/fixtures/backup/android-zipoutputstream.crema.zip").readBytes())
+        }
+        val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vm.afterRestoreSeries = {
+            reached.complete(Unit)
+            go.await()
+        }
+        vm.startRestoreFile(zip, "mid", MainViewModel.RestoreMode.WIPE)
+        VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
+        vm.confirmRestore()
+        VmHarness.idleUntil("the restore, mid-way", 60_000) { reached.isCompleted }
+        assertNull(VmHarness.backupBytes(vm), "no backup is built while the restore runs")
+        assertTrue("A restore is running. Back up once it's done." in vm.ui.value.userMessages, vm.ui.value.userMessages.toString())
+        val before = vm.ui.value.userMessages.size
+        go.complete(Unit)
+        VmHarness.idleUntil("the restore", 60_000) { vm.ui.value.userMessages.size > before }
+        assertNotNull(VmHarness.backupBytes(vm), "after it, a backup builds")
     }
 
     @Test
