@@ -3416,6 +3416,14 @@ pub fn archive_export_formats_json() -> String {
     de1_domain::archive_export_formats_json()
 }
 
+/// The `.crema.zip` member names as an `ArchiveLayout` JSON (#704). See
+/// `de1_domain::archive_layout`.
+#[wasm_bindgen(js_name = archiveLayoutJson)]
+#[must_use]
+pub fn archive_layout_json() -> String {
+    de1_domain::archive_layout_json()
+}
+
 /// Build a Crema JSONL export from an envelope JSON
 /// `{ "beans": [...], "roasters": [...], "shots": [...] }`. Returns
 /// the multi-line JSONL text — one record per line, header first.

@@ -187,13 +187,14 @@ pub mod yield_target;
 
 pub use archive_plan::{
     ARCHIVE_IMAGES_DIR, ArchiveEntry, ArchiveFormat, ArchiveFormatInfo, ArchiveImport,
-    ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
+    ArchiveLayout, ArchivePhoto, ArchivePhotoBinds, ArchiveRead, ArchiveReadPlan, ArchiveRefusal,
     ArchiveRefusalCode, ArchiveZip, BC_MAIN_MEMBER, BcArchivePlan, ImportedShotPlan,
     LIBRARY_JSONL_MEMBER, LibraryArchivePlan, archive_export_formats, archive_export_formats_json,
-    archive_photo_binds, archive_photo_binds_json, archive_read_plan, archive_read_plan_json,
-    archive_zip_read_plan, bc_archive_import, bc_archive_import_json, bc_archive_plan,
-    bc_archive_plan_json, imported_shot_plan, imported_shot_plan_json, library_archive_import,
-    library_archive_import_json, library_archive_plan, library_archive_plan_json,
+    archive_layout, archive_layout_json, archive_photo_binds, archive_photo_binds_json,
+    archive_read_plan, archive_read_plan_json, archive_zip_read_plan, bc_archive_import,
+    bc_archive_import_json, bc_archive_plan, bc_archive_plan_json, imported_shot_plan,
+    imported_shot_plan_json, library_archive_import, library_archive_import_json,
+    library_archive_plan, library_archive_plan_json,
 };
 pub use auto_tare::{
     AUTO_TARE_HOLDOFF_MS, AUTO_TARE_SETTLE_BAND_G, AUTO_TARE_SETTLE_SAMPLES,
