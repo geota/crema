@@ -126,6 +126,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import coffee.crema.history.deleting
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -2930,12 +2931,15 @@ class LibraryController(
         if (importedShots.isNotEmpty()) saveHistory()
         // The photos: a photo that fails leaves its bag without one; importing
         // the same file again finishes it (the core binds a photo to a bag that has none).
-        val stored = withContext(Dispatchers.IO) {
-            landed.photoBinds.mapNotNull { bind ->
-                val bytes = read.photoBytes[bind.source] ?: return@mapNotNull null
-                runCatching { BeanImageStore.put(app, bind.beanId, bytes) }.getOrNull()?.let { bind.beanId }
-            }.toHashSet()
-        }
+        // Each under the photo lock, and only onto a bag that still has none: a
+        // photo the user set meanwhile is never written over (#704).
+        val stored = landed.photoBinds.mapNotNull { bind ->
+            val bytes = read.photoBytes[bind.source] ?: return@mapNotNull null
+            photoWrites.withLock {
+                if (uiState().beans.any { it.id == bind.beanId && hasPhoto(it) }) return@withLock null
+                withContext(Dispatchers.IO) { runCatching { BeanImageStore.put(app, bind.beanId, bytes) }.getOrNull() }?.let { bind.beanId }
+            }
+        }.toHashSet()
         if (stored.isNotEmpty()) {
             val now = System.currentTimeMillis()
             editRows(
@@ -3195,6 +3199,13 @@ class LibraryController(
     }.getOrNull()
 
     /**
+     * Held across a bag photo's file write and its `imageRef` (#704): the
+     * user's set and clear, and an import's photo writes, which check under it
+     * that the bag still has none.
+     */
+    private val photoWrites = kotlinx.coroutines.sync.Mutex()
+
+    /**
      * Store a captured / picked bag photo for [beanId]: read the [uri]'s bytes,
      * write them via [BeanImageStore], and mark the bean (`imageRef` + `updatedAt`)
      * so the library + editor show it without an app restart. Handles both a
@@ -3204,13 +3215,15 @@ class LibraryController(
         scope.launch {
             val bytes = readUriBytes(uri)
             if (bytes == null || bytes.isEmpty()) { notify(readFailure("Couldn't read that image")); return@launch }
-            withContext(Dispatchers.IO) { BeanImageStore.put(app, beanId, bytes) }
-            val ref = BeanImageStore.refForBean(beanId)
-            val now = System.currentTimeMillis()
-            editRows(
-                { rows -> rows.copy(beans = rows.beans.mapped { if (it.id == beanId) it.copy(imageRef = ref, updatedAt = now) else it }) },
-                { st -> st.copy(draftBean = st.draftBean?.let { if (it.id == beanId) it.copy(imageRef = ref, updatedAt = now) else it }) },
-            )
+            photoWrites.withLock {
+                withContext(Dispatchers.IO) { BeanImageStore.put(app, beanId, bytes) }
+                val ref = BeanImageStore.refForBean(beanId)
+                val now = System.currentTimeMillis()
+                editRows(
+                    { rows -> rows.copy(beans = rows.beans.mapped { if (it.id == beanId) it.copy(imageRef = ref, updatedAt = now) else it }) },
+                    { st -> st.copy(draftBean = st.draftBean?.let { if (it.id == beanId) it.copy(imageRef = ref, updatedAt = now) else it }) },
+                )
+            }
             persistLibrary()
         }
     }
@@ -3218,12 +3231,14 @@ class LibraryController(
     /** Remove a bean's bag photo — delete the file + clear `imageRef`. Persisted. */
     fun clearBeanImage(beanId: String) {
         scope.launch {
-            withContext(Dispatchers.IO) { BeanImageStore.delete(app, beanId) }
-            val now = System.currentTimeMillis()
-            editRows(
-                { rows -> rows.copy(beans = rows.beans.mapped { if (it.id == beanId) it.copy(imageRef = null, updatedAt = now) else it }) },
-                { st -> st.copy(draftBean = st.draftBean?.let { if (it.id == beanId) it.copy(imageRef = null, updatedAt = now) else it }) },
-            )
+            photoWrites.withLock {
+                withContext(Dispatchers.IO) { BeanImageStore.delete(app, beanId) }
+                val now = System.currentTimeMillis()
+                editRows(
+                    { rows -> rows.copy(beans = rows.beans.mapped { if (it.id == beanId) it.copy(imageRef = null, updatedAt = now) else it }) },
+                    { st -> st.copy(draftBean = st.draftBean?.let { if (it.id == beanId) it.copy(imageRef = null, updatedAt = now) else it }) },
+                )
+            }
             persistLibrary()
         }
     }
