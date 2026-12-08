@@ -225,7 +225,12 @@ pub enum WaterSource {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartDetail {
     /// The shot row has the numbers.
-    Shot { shot_id: Option<String> },
+    Shot {
+        shot_id: Option<String>,
+        /// It ran on a profile other than the step's (an early press during
+        /// the upload, §3.9). Written only when true.
+        previous_profile: bool,
+    },
     Steam {
         target_g: Option<f32>,
         weighed_g: Option<f32>,
@@ -256,7 +261,7 @@ pub enum PartDetail {
 impl PartDetail {
     fn keys(&self) -> &'static [&'static str] {
         match self {
-            Self::Shot { .. } => &["shotId"],
+            Self::Shot { .. } => &["shotId", "previousProfile"],
             Self::Steam { .. } => &[
                 "targetG",
                 "weighedG",
@@ -319,6 +324,7 @@ impl RunPart {
         let detail = match kind.as_str() {
             "shot" => PartDetail::Shot {
                 shot_id: o.opt_str("shotId")?,
+                previous_profile: o.opt_parse("previousProfile")?.unwrap_or(false),
             },
             "steam" => PartDetail::Steam {
                 target_g: o.opt_f32("targetG")?,
@@ -368,7 +374,15 @@ impl Serialize for RunPart {
         m.serialize_entry("status", &p.status)?;
         m.serialize_entry("measured", &p.measured)?;
         match &p.detail {
-            PartDetail::Shot { shot_id } => m.serialize_entry("shotId", shot_id)?,
+            PartDetail::Shot {
+                shot_id,
+                previous_profile,
+            } => {
+                m.serialize_entry("shotId", shot_id)?;
+                if *previous_profile {
+                    m.serialize_entry("previousProfile", &true)?;
+                }
+            }
             PartDetail::Steam {
                 target_g,
                 weighed_g,
@@ -569,6 +583,27 @@ mod tests {
               "basis": "measured", "atMs": 30}],
             "mirror": false, "updatedAt": 30, "rating": 4
         })
+    }
+
+    #[test]
+    fn a_shot_on_the_previous_profile_keeps_its_tag_and_an_untagged_one_writes_none() {
+        let tagged = json!({"kind": "shot", "stepId": "s_1", "status": "done", "measured": [],
+                            "shotId": "shot:1", "previousProfile": true});
+        let p = RunPart::from_value(tagged.clone());
+        assert!(matches!(
+            &p,
+            RunPart::Known(PartRecord {
+                detail: PartDetail::Shot {
+                    previous_profile: true,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert_eq!(written(&p), tagged);
+        let plain = json!({"kind": "shot", "stepId": "s_1", "status": "done", "measured": [],
+                           "shotId": "shot:1"});
+        assert_eq!(written(&RunPart::from_value(plain.clone())), plain);
     }
 
     #[test]

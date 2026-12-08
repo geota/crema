@@ -4782,6 +4782,18 @@ export interface DeletingShot {
 	beanName?: string;
 }
 
+/**
+ * "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
+ * done, its flow can be taken out of the run, this one or (on the Done
+ * card) the run that just closed.
+ */
+export interface DetachOffer {
+	runId: string;
+	stepId: string;
+	/** Wall-clock ms the offer ends at. */
+	untilMs: number;
+}
+
 /** The Details group. */
 export interface DetailsView {
 	drinker?: string;
@@ -8041,6 +8053,13 @@ export enum StepStatus {
 	Current = "current",
 	Done = "done",
 	Skipped = "skipped",
+	/** Done again after a Redo: its new result replaced the old one. */
+	Redone = "redone",
+	/**
+	 * Its machine flow was running when the link to the DE1 was lost
+	 * (§3.9): Mark done, Redo or Skip settles it, or the flow's record does.
+	 */
+	Unconfirmed = "unconfirmed",
 	/** The run ended before the step ran. */
 	NotRun = "notRun",
 }
@@ -8051,6 +8070,8 @@ export interface StepActions {
 	skip: boolean;
 	back: boolean;
 	redo: boolean;
+	/** An Unconfirmed step: settle it as done with what was recorded. */
+	markDone: boolean;
 }
 
 /** How much an issue stops. */
@@ -8168,6 +8189,11 @@ export interface StepView {
 	actions: StepActions;
 	/** Why the last action on it was refused. */
 	refusalNote?: string;
+	/**
+	 * A line about how it ran: "Lost the DE1 during the shot", "Ran on the
+	 * previous profile".
+	 */
+	note?: string;
 	/** Its issues, in tier order (the editor's row). */
 	issues: RecipeIssue[];
 	detail?: StepDetail;
@@ -8276,6 +8302,11 @@ export enum RunPhase {
 	Done = "done",
 	/** Ended early (End, a pick, the timeout). */
 	Ended = "ended",
+	/**
+	 * Still selected but not armed: the DE1 slept while it was armed
+	 * (§3.12), so no flow counts for it until it is armed again.
+	 */
+	Parked = "parked",
 }
 
 /**
@@ -8344,6 +8375,8 @@ export interface RecipeRunView {
 	nextWakeMs?: number;
 	/** The last cup's card, on the next cup's armed view. */
 	done?: DoneCard;
+	/** "↺ Not part of this recipe" on the machine step just done (§3.9). */
+	detachOffer?: DetachOffer;
 }
 
 /** A recipe's estimated run time ([`BrewRecipe::estimated_duration`]). */
@@ -8568,8 +8601,9 @@ export interface ResolvedStep {
 	 */
 	waterG?: number;
 	/**
-	 * A Shot step's grams out: as poured, else its grams target, else its
-	 * ratio × its dose (or this cup's); `None` = the profile's.
+	 * A Shot step's target grams out: its grams target, else its ratio ×
+	 * its dose (or this cup's); `None` = the profile's. Its measured yield
+	 * instead feeds subsequent × shot Water steps.
 	 */
 	shotOutG?: number;
 	durationS?: number;
@@ -8934,6 +8968,14 @@ export enum RunActionKind {
 	Redo = "redo",
 	/** End the run as Partial. */
 	End = "end",
+	/** Settle an Unconfirmed step as done with what was recorded. */
+	MarkDone = "markDone",
+	/**
+	 * "↺ Not part of this recipe": take the flow of the machine step just
+	 * done out of the run, within [`DETACH_WINDOW_MS`]. Names the offer's
+	 * run, which may be the one that just closed.
+	 */
+	Detach = "detach",
 }
 
 /**
@@ -8943,9 +8985,9 @@ export enum RunActionKind {
 export interface RunAction {
 	runId: string;
 	/**
-	 * The step the action means: the current one for Next, Skip and Back,
-	 * the done step for Redo. Run actions (Start, Pause, Resume, End) don't
-	 * need one.
+	 * The step the action means: the current one for Next, Skip, Back and
+	 * Mark done, the done (or Unconfirmed) step for Redo, the offer's step
+	 * for Detach. Run actions (Start, Pause, Resume, End) don't need one.
 	 */
 	stepId?: string;
 	action: RunActionKind;
