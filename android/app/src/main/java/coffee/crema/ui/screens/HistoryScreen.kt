@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.grinderRailDot
 import kotlinx.coroutines.launch
 import coffee.crema.ui.fmt
@@ -1292,6 +1293,7 @@ private fun ShotDetail(
                 title = "Delete shot?",
                 body = deleteBody(shot),
                 what = "shot",
+                action = ConfirmAction.DeleteShot,
                 remoteAvailable = remoteDeleteAvailable,
                 onConfirm = { remote -> onDelete(remote); confirmDelete = false },
                 onDismiss = { confirmDelete = false },

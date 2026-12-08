@@ -11,7 +11,7 @@
  */
 
 import { beforeNavigate, goto } from '$app/navigation';
-import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 
 export { sameRecord } from '#lib/utils/same-record.js';
 
@@ -36,7 +36,7 @@ export function guardUnsavedChanges(isDirty: () => boolean, onDiscard?: () => vo
 		// The document unloads: cancelling it is what shows the browser's prompt.
 		if (nav.willUnload) return;
 		void (async () => {
-			if (!(await confirmDialog(DISCARD_CHANGES))) return;
+			if (!(await confirmAction({ type: 'discardChanges' }, DISCARD_CHANGES))) return;
 			released = true;
 			onDiscard?.();
 			if (nav.type === 'popstate') history.go(nav.delta);

@@ -2763,6 +2763,15 @@ pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
     de1_domain::filter_pills_json(input_json)
 }
 
+/// A Replace restore's "Back up first" label (#680). See `de1_domain::back_up_first_label`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = backUpFirstLabelJson)]
+pub fn back_up_first_label_json(input_json: &str) -> Result<String, String> {
+    de1_domain::back_up_first_label_json(input_json)
+}
+
 /// The Forget dialog's words (#618). See `de1_domain::forget_device_text`.
 ///
 /// # Errors
@@ -4668,6 +4677,13 @@ impl CremaBridge {
     /// `CremaCore::followed_grinder_id`.
     pub fn followed_grinder_id(&self) -> Option<String> {
         self.state().core.followed_grinder_id()
+    }
+
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`: a request's
+    /// reply deadline runs from its last frame written. See
+    /// `CremaCore::grinder_frame_written`.
+    pub fn grinder_frame_written(&self, now_ms: f64) {
+        self.state().core.grinder_frame_written(now_ms as u64);
     }
 
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):
@@ -7370,4 +7386,13 @@ mod history_oracle;
 #[wasm_bindgen(js_name = stepHoldsScreenJson)]
 pub fn step_holds_screen_json(input_json: &str) -> Result<String, String> {
     de1_domain::step_holds_screen_json(input_json)
+}
+
+/// An action's confirm gate, the core's table (#602). See `de1_domain::confirm_gate`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = confirmGateJson)]
+pub fn confirm_gate_json(input_json: &str) -> Result<String, String> {
+    de1_domain::confirm_gate_json(input_json)
 }

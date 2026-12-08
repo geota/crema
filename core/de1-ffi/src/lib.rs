@@ -2375,6 +2375,17 @@ pub fn calibration_row_text_json(input_json: String) -> Result<String, CremaErro
     de1_domain::calibration_row_text_json(&input_json).map_err(crema_err)
 }
 
+/// A Replace restore's "Back up first" label (#680): a `BackupDestination`
+/// JSON in (`"drive"` or `"file"`), the label as a JSON string out. See
+/// [`de1_domain::back_up_first_label`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn back_up_first_label_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::back_up_first_label_json(&input_json).map_err(crema_err)
+}
+
 /// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
 /// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
 ///
@@ -4984,6 +4995,13 @@ impl CremaBridge {
         self.core().followed_grinder_id()
     }
 
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`: a request's
+    /// reply deadline runs from its last frame written. See
+    /// [`de1_app::CremaCore::grinder_frame_written`].
+    pub fn grinder_frame_written(&self, now_ms: u64) {
+        self.core().grinder_frame_written(now_ms);
+    }
+
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):
     /// the grind it claimed goes back for the next shot. See
     /// [`de1_app::CremaCore::release_shot_grind`].
@@ -7515,4 +7533,13 @@ mod history;
 #[uniffi::export]
 pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::step_holds_screen_json(&input_json).map_err(crema_err)
+}
+
+/// [`de1_domain::confirm_gate`], the confirm table (#602).
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn confirm_gate_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::confirm_gate_json(&input_json).map_err(crema_err)
 }
