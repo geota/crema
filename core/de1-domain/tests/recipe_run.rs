@@ -453,7 +453,7 @@ fn end_records_what_was_done_and_waits_to_be_armed_again() {
     assert_eq!(v.steps[1].status, StepStatus::NotRun);
     // Nothing more happens until it is armed again.
     assert!(refused(&act_on(&mut run, RunActionKind::Start, None, 51_000)).is_some());
-    run.rearm_after_end(now(60_000));
+    run.arm_again(now(60_000));
     assert_eq!(run.phase(), RunPhase::Armed);
     assert_ne!(run.run_id(), "run:1");
 }
@@ -715,7 +715,7 @@ fn the_cup_ends_once_per_closed_run_and_never_mid_run() {
                     assert!(
                         c.record.parts.iter().all(|p| matches!(
                             p,
-                            RunPart::Known(k) if matches!(k.status, PartStatus::Done | PartStatus::Skipped)
+                            RunPart::Known(k) if matches!(k.status, PartStatus::Done | PartStatus::Redone | PartStatus::Skipped)
                         )),
                         "seed {seed}: done with a step left {statuses:?}"
                     );
@@ -773,7 +773,7 @@ fn an_ended_start_on_pour_run_armed_again_waits_for_the_cup_too() {
     weigh(&mut run, DeviceRole::CupScale, 3.0, 0);
     weigh(&mut run, DeviceRole::CupScale, 40.0, 1_000);
     act_on(&mut run, RunActionKind::End, None, 2_000);
-    run.rearm_after_end(now(3_000));
+    run.arm_again(now(3_000));
     assert!(weigh(&mut run, DeviceRole::CupScale, 40.0, 4_000).is_empty());
     assert!(weigh(&mut run, DeviceRole::CupScale, 41.0, 5_000).is_empty());
     assert_eq!(run.phase(), RunPhase::Armed);
@@ -892,4 +892,51 @@ fn an_empty_doc_draws_without_a_panic() {
     let run = armed(doc(json!([]), Value::Null), RunArm::default());
     let v = run.view(now(0));
     assert!(v.steps.is_empty() && v.next_wake_ms.is_none());
+}
+
+/// §3.10 on a hand step: after Back its result stands (a run ended there
+/// records it as it was, not the scale now); after Redo the next result
+/// replaces it, marked Redone.
+#[test]
+fn a_hand_steps_result_stands_until_its_next_result_replaces_it() {
+    let record = |evs: &[RunEvent]| closed(evs).unwrap().record.clone();
+    let known = |r: &de1_domain::RunRecord, id: &str| {
+        r.parts
+            .iter()
+            .find_map(|p| match p {
+                RunPart::Known(k) if k.step_id == id => Some(k.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut run = armed(v60(), RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Next, 1_000);
+    weigh(&mut run, DeviceRole::CupScale, 250.0, 2_000);
+    let done = known(
+        &record(&act(&mut run.clone(), RunActionKind::End, 3_000)),
+        "s_pour0001",
+    );
+    // Back, more water, End: the 250 g pour stands.
+    let mut back = run.clone();
+    act(&mut back, RunActionKind::Back, 3_000);
+    weigh(&mut back, DeviceRole::CupScale, 262.0, 4_000);
+    let p = known(
+        &record(&act(&mut back, RunActionKind::End, 5_000)),
+        "s_pour0001",
+    );
+    assert_eq!(p, done);
+    // Redo, then the next weight over the target: replaced, Redone.
+    act_on(
+        &mut run,
+        RunActionKind::Redo,
+        Some("s_pour0001".into()),
+        3_000,
+    );
+    weigh(&mut run, DeviceRole::CupScale, 255.0, 4_000);
+    let p = known(
+        &record(&act(&mut run, RunActionKind::End, 5_000)),
+        "s_pour0001",
+    );
+    assert_eq!(p.status, PartStatus::Redone);
 }

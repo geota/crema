@@ -1,7 +1,8 @@
 /**
  * The shared conformance suite (#652), web's runner: every vector file in
- * `core/de1-domain/tests/fixtures/conformance/` replayed through the wasm
- * bundle. The same files run in Rust (`core/de1-domain/tests/conformance.rs`)
+ * the vector folders under `core/de1-domain/tests/fixtures/` (each subfolder
+ * holding a `{ fn, cases }` file, found as Rust and Android find them, #692)
+ * replayed through the wasm bundle. The same files run in Rust (`core/de1-domain/tests/conformance.rs`)
  * and on Android (`ConformanceTest.kt`), so a rule can't pass on one shell
  * while the other lacks it.
  *
@@ -17,7 +18,7 @@
  * Adding a rule: see "Adding a rule" in `core/de1-domain/tests/conformance.rs`.
  */
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as wasm from '#lib/wasm/de1_wasm.js';
@@ -49,9 +50,31 @@ const dispatch: Dispatch = (fn) => {
 	return typeof f === 'function' ? (f as Bridge) : undefined;
 };
 
-/** The vector folders under the core's `tests/fixtures/`, each replayed in full. */
-const FOLDERS = ['conformance'];
 const FIXTURES = resolve(process.cwd(), '../core/de1-domain/tests/fixtures');
+
+/** A vector file: a JSON object with `fn` and `cases`. */
+function isVectorFile(path: string): boolean {
+	try {
+		const v: unknown = JSON.parse(readFileSync(path, 'utf8'));
+		return typeof v === 'object' && v !== null && !Array.isArray(v) && 'fn' in v && 'cases' in v;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The vector folders: the subfolders of `root` holding a vector file, sorted
+ * by name, found the same way by all three runners and `build.rs` (#692), so
+ * a new folder is replayed everywhere and no runner keeps a list.
+ */
+function vectorFolders(root: string): string[] {
+	return readdirSync(root)
+		.filter((name) => statSync(join(root, name)).isDirectory())
+		.filter((name) =>
+			readdirSync(join(root, name)).some((f) => f.endsWith('.json') && isVectorFile(join(root, name, f)))
+		)
+		.sort();
+}
 
 interface VectorFile {
 	fn: string;
@@ -69,6 +92,10 @@ function replay(dir: string, dispatch: Dispatch): number {
 	for (const f of files) {
 		const file = join(dir, f);
 		const vectors = JSON.parse(readFileSync(file, 'utf8')) as VectorFile;
+		if (!isVectorFile(file)) {
+			failures.push(`${file}: not a vector file`);
+			continue;
+		}
 		const call = typeof vectors.fn === 'string' ? dispatch(vectors.fn) : undefined;
 		if (!call) {
 			failures.push(`${file}: fn \`${vectors.fn}\` is not dispatched (no wasm export \`${bridgeName(String(vectors.fn))}\`)`);
@@ -121,8 +148,36 @@ function scratch(files: Record<string, string>): string {
 
 describe('conformance suite', () => {
 	it('replays every vector file through the wasm core', () => {
-		for (const folder of FOLDERS) {
+		const folders = vectorFolders(FIXTURES);
+		expect(folders).toContain('conformance');
+		for (const folder of folders) {
 			expect(replay(resolve(FIXTURES, folder), dispatch)).toBeGreaterThan(0);
+		}
+	});
+
+	it('finds and replays a new folder with one vector; other fixtures are no folder (#692)', () => {
+		const root = mkdtempSync(join(tmpdir(), 'crema-conformance-root-'));
+		try {
+			const vector = JSON.stringify({
+				fn: 'profile_load_verdict',
+				cases: [
+					{
+						name: 'idle',
+						input: { lock: { shotRunning: false, guidedBrewRunning: false } },
+						expected: { load: true, message: null }
+					}
+				]
+			});
+			for (const d of ['conformance', 'later', 'shots']) mkdirSync(join(root, d));
+			writeFileSync(join(root, 'conformance', 'profile_load_verdict.json'), vector);
+			writeFileSync(join(root, 'later', 'any_name.json'), vector);
+			writeFileSync(join(root, 'shots', 'shot.json'), '{"id":"shot:1"}');
+			expect(vectorFolders(root)).toEqual(['conformance', 'later']);
+			expect(replay(join(root, 'later'), dispatch)).toBe(1);
+			writeFileSync(join(root, 'later', 'notes.json'), '{"id":"x"}');
+			expect(() => replay(join(root, 'later'), dispatch)).toThrow(/notes\.json: not a vector file/);
+		} finally {
+			rmSync(root, { recursive: true });
 		}
 	});
 

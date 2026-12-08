@@ -40,6 +40,66 @@ pub struct RunRef {
     pub step_count: u32,
 }
 
+impl RunRef {
+    /// Reads a stored row's `run` leniently (#941 F6), so a partial or
+    /// damaged ref never makes the whole row unreadable to exports and
+    /// uploads: a step id that isn't a string reads as empty, and a step
+    /// number or count that isn't a whole number from 0 to `u32::MAX`
+    /// reads as 0. Only `runId` is required, as the history's derive reads
+    /// only that: `None` when it isn't a non-empty string, or when `run`
+    /// isn't an object.
+    #[must_use]
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let run_id = o
+            .get("runId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())?
+            .to_owned();
+        let count = |k: &str| -> u32 {
+            o.get(k)
+                .and_then(|n| {
+                    n.as_u64().or_else(|| {
+                        n.as_f64()
+                            .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f <= f64::from(u32::MAX))
+                            .map(|f| {
+                                // Whole and in range, checked just above.
+                                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                                let n = f as u64;
+                                n
+                            })
+                    })
+                })
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0)
+        };
+        Some(Self {
+            run_id,
+            step_id: o
+                .get("stepId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            step_no: count("stepNo"),
+            step_count: count("stepCount"),
+        })
+    }
+
+    /// [`Self::from_value`] for serde's `deserialize_with`: an absent or
+    /// null `run` and one that doesn't read are both `None`.
+    ///
+    /// # Errors
+    /// Only when the input isn't JSON at all.
+    pub fn deserialize_lenient<'de, D>(d: D) -> Result<Option<Self>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(Option::<Value>::deserialize(d)?
+            .as_ref()
+            .and_then(Self::from_value))
+    }
+}
+
 /// How a run ended. A status this build doesn't know is kept as
 /// [`RunStatus::Other`], so the record still reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,7 +285,12 @@ pub enum WaterSource {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartDetail {
     /// The shot row has the numbers.
-    Shot { shot_id: Option<String> },
+    Shot {
+        shot_id: Option<String>,
+        /// It ran on a profile other than the step's (an early press during
+        /// the upload, §3.9). Written only when true.
+        previous_profile: bool,
+    },
     Steam {
         target_g: Option<f32>,
         weighed_g: Option<f32>,
@@ -256,7 +321,7 @@ pub enum PartDetail {
 impl PartDetail {
     fn keys(&self) -> &'static [&'static str] {
         match self {
-            Self::Shot { .. } => &["shotId"],
+            Self::Shot { .. } => &["shotId", "previousProfile"],
             Self::Steam { .. } => &[
                 "targetG",
                 "weighedG",
@@ -319,6 +384,7 @@ impl RunPart {
         let detail = match kind.as_str() {
             "shot" => PartDetail::Shot {
                 shot_id: o.opt_str("shotId")?,
+                previous_profile: o.opt_parse("previousProfile")?.unwrap_or(false),
             },
             "steam" => PartDetail::Steam {
                 target_g: o.opt_f32("targetG")?,
@@ -368,7 +434,15 @@ impl Serialize for RunPart {
         m.serialize_entry("status", &p.status)?;
         m.serialize_entry("measured", &p.measured)?;
         match &p.detail {
-            PartDetail::Shot { shot_id } => m.serialize_entry("shotId", shot_id)?,
+            PartDetail::Shot {
+                shot_id,
+                previous_profile,
+            } => {
+                m.serialize_entry("shotId", shot_id)?;
+                if *previous_profile {
+                    m.serialize_entry("previousProfile", &true)?;
+                }
+            }
             PartDetail::Steam {
                 target_g,
                 weighed_g,
@@ -569,6 +643,27 @@ mod tests {
               "basis": "measured", "atMs": 30}],
             "mirror": false, "updatedAt": 30, "rating": 4
         })
+    }
+
+    #[test]
+    fn a_shot_on_the_previous_profile_keeps_its_tag_and_an_untagged_one_writes_none() {
+        let tagged = json!({"kind": "shot", "stepId": "s_1", "status": "done", "measured": [],
+                            "shotId": "shot:1", "previousProfile": true});
+        let p = RunPart::from_value(tagged.clone());
+        assert!(matches!(
+            &p,
+            RunPart::Known(PartRecord {
+                detail: PartDetail::Shot {
+                    previous_profile: true,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert_eq!(written(&p), tagged);
+        let plain = json!({"kind": "shot", "stepId": "s_1", "status": "done", "measured": [],
+                           "shotId": "shot:1"});
+        assert_eq!(written(&RunPart::from_value(plain.clone())), plain);
     }
 
     #[test]

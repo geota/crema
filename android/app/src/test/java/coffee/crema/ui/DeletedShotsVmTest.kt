@@ -92,6 +92,8 @@ class DeletedShotsVmTest {
 
         import(vm)
         assertEquals(1, shots(vm).size, "the deleted brew stays out, and the other isn't doubled")
+        // And the notice says so (#729).
+        assertEquals("Already imported — nothing new to add · 1 deleted shot left out", vm.ui.value.userMessages.last())
         assertFalse(shots(vm).any { it.completedAtMs == gone.completedAtMs })
 
         // The ledger is on disk: a fresh start still keeps it out, through the
@@ -114,6 +116,34 @@ class DeletedShotsVmTest {
         VmHarness.idleUntil("the ledger erased") { !ledgerFile().exists() && shots(vm).isEmpty() }
         import(vm)
         assertEquals(2, shots(vm).size)
+    }
+
+    /**
+     * #944 (X28): the ledger rides a backup, so a device restored from it, in
+     * either mode, doesn't re-import a shot deleted before the backup.
+     */
+    @Test
+    fun `a restored device keeps a deleted shot out of a re-import`() {
+        val vm = vmWith()
+        import(vm)
+        val gone = shots(vm).first()
+        deleteWritten(vm, gone.id)
+        val backup = checkNotNull(VmHarness.backupBytes(vm))
+        for (mode in listOf(MainViewModel.RestoreMode.MERGE, MainViewModel.RestoreMode.WIPE)) {
+            // The same history, but no ledger: what a device that never saw
+            // the delete holds.
+            VmHarness.end(store)
+            assertTrue(ledgerFile().delete())
+            val fresh = VmHarness.build(store)
+            VmHarness.awaitStartupLoaded(fresh)
+            assertFalse(ledgerFile().exists())
+            VmHarness.restore(fresh, backup, mode)
+            VmHarness.idleUntil("the ledger restored ($mode)") { ledgerFile().exists() }
+            assertEquals(1, shots(fresh).size, "$mode: the backup's one shot")
+            import(fresh)
+            assertEquals(1, shots(fresh).size, "$mode: the deleted brew stays out, and the other isn't doubled")
+            assertFalse(shots(fresh).any { it.completedAtMs == gone.completedAtMs })
+        }
     }
 
     @Test
@@ -161,6 +191,43 @@ class DeletedShotsVmTest {
         VmHarness.awaitStartupLoaded(again)
         assertFalse(shots(again).any { it.id == gone.id }, "the deleted shot stays deleted")
         assertEquals(1, shots(again).size)
+    }
+
+    /**
+     * #760: a delete held past its ViewModel's end, while a new ViewModel's
+     * store takes the history file over. The old store's delete fails Closed;
+     * it waits in the journal instead of throwing out of its job, and the
+     * next start applies it.
+     */
+    @Test
+    fun `a delete that finds the file taken over waits in the journal`() {
+        val vm = vmWith()
+        import(vm)
+        VmHarness.idleUntil("the import written") { VmHarness.truthIds(vm).size == 2 }
+        val gone = shots(vm).first()
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        VmHarness.library(vm).deleteSavedForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        val written = checkNotNull(vm.deleteShot(gone.id))
+        VmHarness.idleUntil("the delete held") { held.isCompleted }
+        store.clear()
+        // A new ViewModel's store takes the file over while the delete waits.
+        val second = ViewModelStore()
+        val taker = VmHarness.build(second)
+        VmHarness.awaitStartupLoaded(taker)
+        release.complete(Unit)
+        var failure: Throwable? = null
+        written.invokeOnCompletion { failure = it }
+        VmHarness.onMain("the delete done") { written.join() }
+        // Its scope ended, so a clean finish reads as a cancellation; a Closed thrown out of it wouldn't.
+        assertTrue(failure == null || failure is kotlinx.coroutines.CancellationException, "the delete threw: $failure")
+        VmHarness.end(second)
+        val again = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(again)
+        assertFalse(shots(again).any { it.id == gone.id }, "the journaled delete lands at the next start")
     }
 
     /**

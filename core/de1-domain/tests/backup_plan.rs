@@ -655,7 +655,7 @@ fn the_import_a_line_at_a_time_is_the_whole_import() {
             "hasHeader": true, "profiles": [], "beans": [], "roasters": [], "grinders": [], "containers": [], "shots": [],
             "recipes": [], "customMethods": [],
             "settings": null, "profileMeta": null, "maintenance": null,
-            "visualizerPrefs": null, "recipeMeta": null, "flowCalibration": null,
+            "visualizerPrefs": null, "recipeMeta": null, "flowCalibration": null, "deletedShots": null,
         });
         let lists = [
             ("shot", "shot", "shots"),
@@ -1367,7 +1367,8 @@ fn every_matrix_plan_has_the_gate_its_mode_and_report_need() {
 // ── Flow calibration (#673) ────────────────────────────────────────────────
 
 /// The flow-calibration ledger rides a backup as one opaque line, and the plan
-/// applies it on Replace or into an empty ledger, never over a merge's rows.
+/// applies it on Replace or into an empty ledger, and merges it into a
+/// ledger with rows (#697).
 #[test]
 fn the_flow_calibration_ledger_rides_a_backup() {
     use de1_domain::backup_plan::PlanAction;
@@ -1405,16 +1406,23 @@ fn the_flow_calibration_ledger_rides_a_backup() {
     let plan = |rows: Option<u32>, mode| {
         let mut local = device_with_rows();
         local.flow_calibration_rows = rows;
-        plan_restore(&m, &local, mode, RestoreOpts::default()).flow_calibration
+        let p = plan_restore(&m, &local, mode, RestoreOpts::default());
+        (p.flow_calibration, p.flow_calibration_merge)
     };
-    assert_eq!(plan(Some(0), RestoreMode::Merge), PlanAction::Apply);
-    assert_eq!(plan(Some(4), RestoreMode::Merge), PlanAction::Keep);
+    assert_eq!(
+        plan(Some(0), RestoreMode::Merge),
+        (PlanAction::Apply, false)
+    );
+    assert_eq!(plan(Some(4), RestoreMode::Merge), (PlanAction::Apply, true));
     assert_eq!(
         plan(None, RestoreMode::Merge),
-        PlanAction::Keep,
+        (PlanAction::Keep, false),
         "not reported"
     );
-    assert_eq!(plan(Some(4), RestoreMode::Replace), PlanAction::Apply);
+    assert_eq!(
+        plan(Some(4), RestoreMode::Replace),
+        (PlanAction::Apply, false)
+    );
     // A backup without the line keeps the device's.
     let plain = scan_backup_bytes(WEB);
     assert!(!plain.has_flow_calibration);
@@ -1430,25 +1438,194 @@ fn the_flow_calibration_ledger_rides_a_backup() {
     );
 }
 
-/// A backup ledger the core can't read is a bad line: the plan keeps the
-/// device's ledger, whatever the mode.
+// ── Deleted shots (#944, X28) ──────────────────────────────────────────────
+
+/// The deleted-shots ledger rides a backup as one line, after the other
+/// settings-like lines; the plan applies it in either mode, and applying it
+/// adds the backup's entries to the device's through `record_deleted_shots`.
+#[test]
+fn the_deleted_shots_ledger_rides_a_backup() {
+    use de1_domain::backup_plan::PlanAction;
+    use de1_domain::deleted_shots::{DeletedShot, RecordDeletedInput, record_deleted_shots};
+    let entries = json!([
+        { "completedAt": 1_700_000_123_000_i64, "beanName": "sample bag", "deletedAt": 20 },
+        { "completedAt": 1_700_000_456_000_i64, "beanName": "", "deletedAt": 10 }
+    ]);
+    let built = export_backup_jsonl_from_json(
+        &json!({
+            "flowCalibration": { "machines": {} },
+            // An entry that isn't one is left out, not the line.
+            "deletedShots": { "entries": [entries[0], entries[1], { "completedAt": "soon" }] }
+        })
+        .to_string(),
+        1,
+        "t",
+        "t",
+    )
+    .unwrap();
+    let lines: Vec<&str> = built.jsonl.lines().collect();
+    assert!(
+        lines[1].contains(r#""kind":"flowCalibration""#),
+        "{}",
+        built.jsonl
+    );
+    assert!(
+        lines[2].contains(r#""kind":"deletedShots""#),
+        "{}",
+        built.jsonl
+    );
+    let line_value = json!({ "entries": entries });
+    let bytes = built.jsonl.as_bytes();
+    let m = scan_backup_bytes(bytes);
+    assert!(m.has_deleted_shots && m.problems.is_empty(), "{m:?}");
+    assert_eq!(
+        import_backup_bytes(bytes).deleted_shots,
+        Some(line_value.clone())
+    );
+    assert_eq!(
+        parse_backup_jsonl(&built.jsonl).deleted_shots,
+        Some(line_value.clone())
+    );
+    // The line-by-line writer writes the same line.
+    let prelude = de1_domain::crema_jsonl::backup_prelude_jsonl(
+        &json!({ "deletedShots": { "entries": entries } }).to_string(),
+        0,
+        0,
+        1,
+        "t",
+        "t",
+    )
+    .unwrap();
+    assert!(
+        prelude
+            .jsonl
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains(r#""kind":"deletedShots""#)
+    );
+    // A read backup's line goes back in as it is.
+    let again = export_backup_jsonl_from_json(
+        &json!({ "deletedShots": line_value }).to_string(),
+        1,
+        "t",
+        "t",
+    )
+    .unwrap();
+    assert_eq!(again.jsonl.lines().nth(1), Some(lines[2]));
+    // An empty ledger writes no line.
+    let empty = export_backup_jsonl_from_json(
+        &json!({ "deletedShots": { "entries": [] } }).to_string(),
+        1,
+        "t",
+        "t",
+    )
+    .unwrap();
+    assert!(!empty.jsonl.contains("deletedShots"));
+
+    for mode in [RestoreMode::Merge, RestoreMode::Replace] {
+        assert_eq!(
+            plan_restore(&m, &device_with_rows(), mode, RestoreOpts::default()).deleted_shots,
+            PlanAction::Apply,
+            "{mode:?}"
+        );
+        let plain = scan_backup_bytes(WEB);
+        assert!(!plain.has_deleted_shots);
+        assert_eq!(
+            plan_restore(&plain, &device_with_rows(), mode, RestoreOpts::default()).deleted_shots,
+            PlanAction::Keep,
+            "{mode:?}: no line keeps the device's"
+        );
+    }
+
+    // Applying: the device's ledger and the backup's, one entry per key, the
+    // newer delete kept, re-keyed by the core.
+    let backup: Vec<DeletedShot> = serde_json::from_value(entries).unwrap();
+    let device = vec![
+        DeletedShot {
+            completed_at: 1_700_000_123_000,
+            bean_name: "sample bag".into(),
+            deleted_at: 30,
+        },
+        DeletedShot {
+            completed_at: 1_700_000_999_000,
+            bean_name: "other bag".into(),
+            deleted_at: 5,
+        },
+    ];
+    let merged = record_deleted_shots(&RecordDeletedInput {
+        ledger: device,
+        deleted: Vec::new(),
+        now_ms: 100,
+        restored: backup,
+    });
+    assert_eq!(
+        merged
+            .iter()
+            .map(|e| (e.completed_at, e.deleted_at))
+            .collect::<Vec<_>>(),
+        vec![
+            (1_700_000_123_000, 30),
+            (1_700_000_456_000, 10),
+            (1_700_000_999_000, 5)
+        ]
+    );
+}
+
+/// A deleted-shots line with an entry that isn't one is a bad line: the
+/// device's ledger is kept whole.
+#[test]
+fn a_corrupt_deleted_shots_line_keeps_the_devices() {
+    use de1_domain::backup_plan::PlanAction;
+    let mut lines = lines_of(WEB);
+    lines.push(json!({ "kind": "deletedShots", "entries": [{ "completedAt": "soon" }] }));
+    let bytes = to_bytes(&lines);
+    let m = scan_backup_bytes(&bytes);
+    assert!(!m.has_deleted_shots);
+    assert_eq!(m.bad_lines, 1);
+    assert_eq!(import_backup_bytes(&bytes).deleted_shots, None);
+    assert_eq!(
+        plan_restore(
+            &m,
+            &device_with_rows(),
+            RestoreMode::Replace,
+            RestoreOpts::default()
+        )
+        .deleted_shots,
+        PlanAction::Keep
+    );
+}
+
+/// A backup ledger the core can't read keeps the device's ledger, whatever
+/// the mode, with a warning: not a bad line, so a Replace still runs (#697).
 #[test]
 fn a_corrupt_backup_ledger_keeps_the_devices() {
-    use de1_domain::backup_plan::PlanAction;
+    use de1_domain::backup_plan::{PlanAction, PlanCode, Verdict};
     let mut lines = lines_of(WEB);
     lines.push(json!({ "kind": "flowCalibration", "machines": [1, 2] }));
     let bytes = to_bytes(&lines);
     let m = scan_backup_bytes(&bytes);
     assert!(!m.has_flow_calibration);
-    assert_eq!(m.bad_lines, 1);
+    assert!(m.flow_calibration_unreadable);
+    assert_eq!(m.bad_lines, 0);
     assert_eq!(import_backup_bytes(&bytes).flow_calibration, None);
     for mode in [RestoreMode::Merge, RestoreMode::Replace] {
         let mut local = device_with_rows();
         local.flow_calibration_rows = Some(0);
-        assert_eq!(
-            plan_restore(&m, &local, mode, RestoreOpts::default()).flow_calibration,
-            PlanAction::Keep,
-            "{mode:?}"
+        let plan = plan_restore(&m, &local, mode, RestoreOpts::default());
+        assert_eq!(plan.flow_calibration, PlanAction::Keep, "{mode:?}");
+        assert_ne!(
+            plan.verdict,
+            Verdict::Refused,
+            "{mode:?}: {:?}",
+            plan.refusals
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.code == PlanCode::FlowCalibrationKept),
+            "{mode:?}: {:?}",
+            plan.warnings
         );
     }
 }

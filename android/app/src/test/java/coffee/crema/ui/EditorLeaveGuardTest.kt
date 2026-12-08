@@ -23,11 +23,19 @@ import coffee.crema.beans.BeanLibrary
 import coffee.crema.beans.newBean
 import coffee.crema.beans.newRoaster
 import coffee.crema.profiles.CremaProfile
+import coffee.crema.ui.brewlog.BrewLogOwner
+import coffee.crema.ui.brewlog.LogBrewScreen
+import coffee.crema.ui.brewlog.LogBrewSheet
+import coffee.crema.ui.brewlog.MethodEditScreen
+import coffee.crema.ui.brewlog.MethodEditSheet
+import coffee.crema.ui.brewlog.MethodEditTarget
 import coffee.crema.ui.brewlog.RecipeEditOwner
 import coffee.crema.ui.brewlog.RecipeEditorScreen
 import coffee.crema.ui.brewlog.RecipeEditorSheet
 import coffee.crema.ui.components.DISCARD_CHANGES_CONFIRM
 import coffee.crema.ui.components.DISCARD_CHANGES_TITLE
+import coffee.crema.ui.components.LeaveGuard
+import coffee.crema.ui.components.LocalLeaveGuard
 import coffee.crema.ui.phone.PhoneBeanEditScreen
 import coffee.crema.ui.phone.PhoneProfileEditScreen
 import coffee.crema.ui.phone.PhoneRoasterEditScreen
@@ -191,6 +199,43 @@ class EditorLeaveGuardTest {
         assertEquals(2, left, "an unchanged bag leaves at once")
     }
 
+    /**
+     * #684: the tablet host's own ways out (a tab, the remote status chip, a
+     * route the app asks for) go through the open editor's question: a dirty
+     * editor asks, and only Discard lets the host navigate.
+     */
+    @Test
+    fun `the tablet host asks an open editor before it navigates`() {
+        val vm = vm()
+        vm.startEditBean(bag.id)
+        val guard = LeaveGuard()
+        var navigated = 0
+        show { onBack -> androidx.compose.runtime.CompositionLocalProvider(LocalLeaveGuard provides guard) { BeanEditScreen(vm, onBack = onBack) } }
+        editEverything()
+        compose.runOnUiThread { guard.leaveThen { navigated++ } }
+        compose.waitForIdle()
+        assertAsking(true)
+        back()
+        assertAsking(false)
+        assertEquals(0, navigated, "keeping the edits stays put")
+        assertEquals(0, left)
+        compose.runOnUiThread { guard.leaveThen { navigated++ } }
+        compose.waitForIdle()
+        compose.onNodeWithText(DISCARD_CHANGES_CONFIRM).performClick()
+        compose.waitForIdle()
+        assertEquals(1, navigated, "Discard, then the tab change")
+        bagUnchanged(vm)
+
+        // An unchanged editor lets the host go at once.
+        vm.startEditBean(bag.id)
+        reopen()
+        compose.runOnUiThread { guard.leaveThen { navigated++ } }
+        compose.waitForIdle()
+        assertAsking(false)
+        assertEquals(2, navigated)
+        assertEquals(2, left)
+    }
+
     @Test
     fun `tablet bag editor saves without asking`() {
         val vm = vm()
@@ -307,6 +352,46 @@ class EditorLeaveGuardTest {
         assertEquals(2, left, "an unchanged profile leaves at once")
     }
 
+    /**
+     * #684: Duplicate copies the profile as saved (web's Duplicate is from the
+     * list). With edits it asks first; Discard drops them, then the copy opens.
+     */
+    @Test
+    fun `duplicate asks before dropping a profile's edits`() {
+        val vm = vm()
+        val before = customProfile(vm)
+        show { ProfileEditScreen(vm, onBack = it) }
+        editEverything()
+        compose.onNodeWithText("Duplicate").performClick()
+        compose.waitForIdle()
+        assertAsking(true)
+        assertEquals("mine", vm.ui.value.editingProfileId, "no copy before an answer")
+        back()
+        assertAsking(false)
+        assertEquals("mine", vm.ui.value.editingProfileId, "keeping the edits stays on the profile")
+        compose.onAllNodesWithText("edited 0").onFirst().assertExists()
+        compose.onNodeWithText("Duplicate").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(DISCARD_CHANGES_CONFIRM).performClick()
+        compose.waitForIdle()
+        val copy = checkNotNull(vm.ui.value.draftProfile) { "the copy opened" }
+        assertEquals(copy.id, vm.ui.value.editingProfileId)
+        assertEquals(before.notes, copy.notes, "a copy of the profile as saved")
+        assertEquals(before, vm.ui.value.profiles.single { it.id == "mine" }, "the original wasn't written")
+        assertEquals(0, left)
+    }
+
+    @Test
+    fun `duplicate with no edits opens the copy at once`() {
+        val vm = vm()
+        customProfile(vm)
+        show { ProfileEditScreen(vm, onBack = it) }
+        compose.onNodeWithText("Duplicate").performClick()
+        compose.waitForIdle()
+        assertAsking(false)
+        assertTrue(vm.ui.value.editingProfileId != "mine", "the copy opened")
+    }
+
     @Test
     fun `discarding a new profile adds nothing`() {
         val vm = vm()
@@ -352,6 +437,99 @@ class EditorLeaveGuardTest {
         compose.waitForIdle()
         assertAsking(false)
         assertNull(vm.recipeEdit.value, "an unchanged recipe closes on a scrim tap")
+    }
+
+    // ── Brewing method (#684) ────────────────────────────────────────────
+
+    private fun openMethod(vm: MainViewModel) {
+        vm.openNewMethod(MethodEditTarget.MANAGE)
+        VmHarness.idle()
+    }
+
+    private fun methodUnchanged(vm: MainViewModel) {
+        assertNull(vm.methodEdit.value, "Discard closes the method editor")
+        assertTrue(VmHarness.ownState(vm).customMethods.isEmpty(), "no method was added")
+    }
+
+    @Test
+    fun `tablet method sheet asks before dropping edits`() {
+        val vm = vm()
+        openMethod(vm)
+        show { MethodEditSheet(vm) }
+        editEverything()
+        compose.onNodeWithTag("method-edit-scrim").performClick()
+        compose.waitForIdle()
+        assertAsking(false)
+        compose.onNodeWithTag("method-edit-sheet").assertExists()
+        dirtyLeave(cancel = { compose.onNodeWithContentDescription("Close").performClick() }) { methodUnchanged(vm) }
+
+        openMethod(vm)
+        compose.waitForIdle()
+        compose.onNodeWithTag("method-edit-scrim").performClick()
+        compose.waitForIdle()
+        assertAsking(false)
+        assertNull(vm.methodEdit.value, "an unchanged method closes on a scrim tap")
+    }
+
+    @Test
+    fun `phone method editor asks before dropping edits`() {
+        val vm = vm()
+        openMethod(vm)
+        show { MethodEditScreen(vm, onBack = it) }
+        dirtyLeave(cancel = ::clickCancel) { methodUnchanged(vm) }
+
+        openMethod(vm)
+        reopen()
+        back()
+        assertAsking(false)
+        assertNull(vm.methodEdit.value, "an unchanged method closes at once")
+    }
+
+    // ── Log a brew (#684) ────────────────────────────────────────────────
+
+    private fun openLog(vm: MainViewModel): Int {
+        vm.openLogBrew(BrewLogOwner.HISTORY)
+        VmHarness.idle()
+        return VmHarness.rows(vm).size
+    }
+
+    private fun logUnchanged(vm: MainViewModel, rows: Int) {
+        assertNull(vm.logBrew.value, "Discard closes the form")
+        assertEquals(rows, VmHarness.rows(vm).size, "no brew was logged")
+    }
+
+    @Test
+    fun `tablet log-brew sheet asks before dropping edits`() {
+        val vm = vm()
+        val rows = openLog(vm)
+        show { LogBrewSheet(vm, owner = BrewLogOwner.HISTORY) }
+        editEverything()
+        compose.onNodeWithTag("logbrew-scrim").performClick()
+        compose.waitForIdle()
+        assertAsking(false)
+        compose.onNodeWithTag("logbrew-body", useUnmergedTree = true).assertExists()
+        dirtyLeave(cancel = ::clickCancel) { logUnchanged(vm, rows) }
+
+        openLog(vm)
+        compose.waitForIdle()
+        compose.onNodeWithTag("logbrew-scrim").performClick()
+        compose.waitForIdle()
+        assertAsking(false)
+        assertNull(vm.logBrew.value, "an unchanged form closes on a scrim tap")
+    }
+
+    @Test
+    fun `phone log-brew form asks before dropping edits`() {
+        val vm = vm()
+        val rows = openLog(vm)
+        show { LogBrewScreen(vm, onBack = it) }
+        dirtyLeave(cancel = ::clickCancel) { logUnchanged(vm, rows) }
+
+        openLog(vm)
+        reopen()
+        back()
+        assertAsking(false)
+        assertNull(vm.logBrew.value, "an unchanged form closes at once")
     }
 
     @Test

@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -237,6 +238,95 @@ class BeanArchiveTest {
         assertEquals("import.zip", pickedArchiveName(null, zip))
         assertEquals("beans.crema.jsonl", pickedArchiveName("beans.crema.jsonl", "{}".toByteArray()))
         assertEquals(3, Shell().import(pickedArchiveName("export", zip), zip).first)
+    }
+
+    @Test
+    fun `a picked crema jsonl whose name lost or gained an extension is read as one (#704)`() {
+        val text = File(fixtures, "beans/android-beans.crema.jsonl").readBytes()
+        assertEquals("export.jsonl", pickedArchiveName("export", text))
+        assertEquals("x.crema.jsonl", pickedArchiveName("x.crema.jsonl.json", text))
+        assertEquals("x.crema.jsonl", pickedArchiveName("x.crema.jsonl", text))
+        assertEquals("import.jsonl", pickedArchiveName(null, text))
+        assertEquals(2, Shell().import(pickedArchiveName("x.crema.jsonl.json", text), text).first)
+        // Anything else keeps its name: a Beanconqueror export, a backup.
+        assertEquals("Beanconqueror.json", pickedArchiveName("Beanconqueror.json", "{\"BEANS\":[]}".toByteArray()))
+        assertEquals("b", pickedArchiveName("b", "{\"kind\":\"crema-backup/v1\"}\n".toByteArray()))
+    }
+
+    /**
+     * #704 (the #722 review): a picked zip is listed and read through its
+     * central directory, as on the web. An entry the plan doesn't read is
+     * never inflated, so one whose bytes are garbage changes nothing; the old
+     * local-header walk inflated every entry and refused the whole zip.
+     */
+    @Test
+    fun `an entry the import doesn't read is never inflated`() {
+        val out = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zout ->
+            for ((name, data) in unzip(libraryZip())) {
+                zout.putNextEntry(java.util.zip.ZipEntry(name))
+                zout.write(data)
+                zout.closeEntry()
+            }
+            zout.putNextEntry(java.util.zip.ZipEntry("notes.bin"))
+            zout.write(ByteArray(4096) { (it * 31).toByte() })
+            zout.closeEntry()
+        }
+        val zip = out.toByteArray()
+        // Garble notes.bin's deflated bytes, past its local header.
+        val name = "notes.bin".toByteArray()
+        val at = (0 until zip.size - name.size).first { i ->
+            zip[i] == 0x50.toByte() && zip[i + 1] == 0x4B.toByte() && zip[i + 2] == 0x03.toByte() && zip[i + 3] == 0x04.toByte() &&
+                zip.copyOfRange(i + 30, i + 30 + name.size).contentEquals(name)
+        }
+        for (i in at + 30 + name.size + 4 until at + 30 + name.size + 40) zip[i] = 0xFF.toByte()
+        val walked = runCatching { unzip(zip) }
+        assertTrue(walked.isFailure, "the local-header walk refuses it")
+        assertEquals(3, Shell().import("export.zip", zip).first)
+    }
+
+    @Test
+    fun `a shot deleted here is left out and counted apart from the duplicates (#729)`() {
+        val read = readArchive("crema-to-beanconqueror.zip", bcZip(), 1_795_000_000_000)
+        val keys = read.shots.map { s ->
+            val at = (s["storedShot"] as JsonObject).getValue("completedAt").jsonPrimitive.content.toDouble().toLong()
+            ShotKey(at, (s["beanName"] as? JsonPrimitive)?.content)
+        }
+        assertEquals(2, keys.size)
+        val plan = planArchiveApply(read, emptyList(), emptyList(), emptyList(), existing = keys.take(1), deleted = keys)
+        assertEquals(0, plan.shots.size)
+        // Already here counts as a duplicate, even when it's on the ledger too.
+        assertEquals(1, plan.shotDuplicates)
+        assertEquals(1, plan.shotsDeleted)
+    }
+
+    @Test
+    fun `Beanconqueror barista-mode brews beside the file are named in the read (#704)`() {
+        assertFalse(readArchive("bc.zip", bcZip(), 1_795_000_000_000).baristaModeSkipped)
+        val withBarista = ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { zout ->
+                for ((name, data) in unzip(bcZip()) + ("Beanconqueror_Baristamode_1.json" to "[]".toByteArray())) {
+                    zout.putNextEntry(java.util.zip.ZipEntry(name))
+                    zout.write(data)
+                    zout.closeEntry()
+                }
+            }
+        }.toByteArray()
+        val read = readArchive("bc.zip", withBarista, 1_795_000_000_000)
+        assertTrue(read.baristaModeSkipped)
+        assertEquals(3, read.beans.size, "the rest still imports")
+    }
+
+    @Test
+    fun `a minted photo name takes its photo's type (#704)`() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 1, 2, 3)
+        val zip = ByteArrayOutputStream().also {
+            writeBeanconquerorArchive(beans, roasters, fixtureShots, { b -> if (b.id == "bean:a") png else null }, nowMs, it)
+        }.toByteArray()
+        val entries = unzip(zip)
+        assertEquals(listOf("Beanconqueror.json", "photo_a.png"), entries.keys.toList())
+        assertTrue(entries.getValue("photo_a.png").contentEquals(png))
+        assertTrue(entries.getValue("Beanconqueror.json").decodeToString().contains("photo_a.png"))
     }
 
     // ── A stashed photo name is never trusted (#704, security) ─────────

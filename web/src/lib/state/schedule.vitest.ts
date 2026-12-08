@@ -3,7 +3,8 @@
  * sleeping DE1 once with an Idle write and nothing else (the profile stays),
  * and a time already past when the schedule is set never fires. A laptop
  * waking from sleep late doesn't wake the machine for a stale time, and a
- * touch in Crema restarts the wake's after-use sleep.
+ * scheduled wake sleeps by the one "Sleep after" (X36), which a touch in
+ * Crema moves on.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
@@ -65,18 +66,36 @@ describe('scheduled wake through the core', () => {
 		expect(writes(await core.scheduleTick(resumed, resumed - offset, 1_500))).toHaveLength(0);
 	});
 
-	it('a touch in Crema restarts the after-use sleep', async () => {
+	it('a scheduled wake sleeps by Sleep after, and a touch moves that sleep on (X36)', async () => {
 		await core.reset();
+		await core.idleSleep({ type: 'Configure', content: { minutes: 15 } }, 0);
 		await core.idleSleep({ type: 'Link', content: { ready: true } }, 0);
 		await core.onNotification('De1State', new Uint8Array([0, 0]), 10);
 		await core.setMachineSchedule({ ...schedule, wakes: [{ hour: 7, minute: 0, days: [], enabled: true }] }, MONDAY);
+		// Minutes from 07:00; the idle clock runs from midnight.
 		const at = (min: number) => MONDAY + 7 * H + min * 60_000;
-		const tick = (min: number) => core.scheduleTick(at(min), at(min), 10_000 + min * 60_000);
-		expect((await tick(0)).events.map((e) => e.type)).toContain('ScheduleWoke');
-		await core.onNotification('De1State', new Uint8Array([2, 0]), 12_000);
-		await core.idleSleep({ type: 'Activity', content: { kind: IdleActivity.Touch } }, 0);
-		await tick(20);
-		expect(writes(await tick(31))).toHaveLength(0);
-		expect(writes(await tick(51))).toHaveLength(1);
+		const clock = (min: number) => 7 * H + min * 60_000;
+		/** Both ticks at `min`; the state writes they made. */
+		const tick = async (min: number) => [
+			...writes(await core.scheduleTick(at(min), at(min), clock(min))),
+			...writes(await core.idleSleep({ type: 'Tick' }, clock(min)))
+		];
+		// The timer ticks all night before the wake.
+		for (let min = -60; min < 0; min++) expect(await tick(min)).toHaveLength(0);
+		const woke = await core.scheduleTick(at(0), at(0), clock(0));
+		expect(woke.events.map((e) => e.type)).toContain('ScheduleWoke');
+		await core.onNotification('De1State', new Uint8Array([2, 0]), clock(0) + 2_000);
+		const sleepsBetween = async (from: number, to: number) => {
+			const slept: number[] = [];
+			for (let min = from; min < to; min++) if ((await tick(min)).length > 0) slept.push(min);
+			return slept;
+		};
+		expect(await sleepsBetween(1, 10)).toEqual([]);
+		await core.idleSleep({ type: 'Activity', content: { kind: IdleActivity.Touch } }, clock(10));
+		// Without the touch it would sleep at +15; with it, 15 min after the
+		// touch. (The machine here never reports Sleep, so the timer resends.)
+		const slept = await sleepsBetween(10, 40);
+		expect(slept[0]).toBeGreaterThanOrEqual(25);
+		expect(slept[0]).toBeLessThanOrEqual(26);
 	});
 });

@@ -170,6 +170,7 @@ fn write_error(result: &Map<String, Value>) -> GrinderWriteError {
         "OUT_OF_RANGE" => GrinderWriteError::OutOfRange,
         "INVALID_STATE" => GrinderWriteError::InvalidState,
         "GENE_SETTING_KEY_UNSUPPORTED" => GrinderWriteError::KeyUnsupported,
+        "" => GrinderWriteError::Unspecified,
         other => GrinderWriteError::Other(truncated(other, MAX_ERROR_CODE_LEN).to_owned()),
     }
 }
@@ -601,7 +602,7 @@ impl Motto80 {
     }
 
     /// Whether a request may go out now (Sabotage1's `configure` gates).
-    fn may_send(&self) -> Result<(), GrinderWriteRefused> {
+    pub(crate) fn may_send(&self) -> Result<(), GrinderWriteRefused> {
         if !self.firmware_confirmed() {
             return Err(GrinderWriteRefused::FirmwareUnconfirmed);
         }
@@ -638,6 +639,14 @@ impl Motto80 {
         self.may_send()?;
         let (key, value) = wire(write);
         Ok(self.send(&set_request(key, value), Request::Write(write), now_ms))
+    }
+
+    /// One of the pending request's frames went out: its reply deadline
+    /// starts again from here, so it runs from the last frame written.
+    pub(crate) fn frame_written(&mut self, now_ms: u64) {
+        if let Some(pending) = &mut self.pending {
+            pending.sent_at = pending.sent_at.max(now_ms);
+        }
     }
 
     pub(crate) fn preset_export_writes(&mut self, now_ms: u64) -> Option<Vec<Vec<u8>>> {

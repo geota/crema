@@ -94,6 +94,8 @@ export interface ReadArchive {
 	readonly unboundPhotos: number;
 	/** Photo bytes by `ArchivePhoto.source`. */
 	readonly photoBytes: ReadonlyMap<string, Blob>;
+	/** Beanconqueror barista-mode brews were beside the file: not imported (#704). */
+	readonly baristaModeSkipped: boolean;
 }
 
 /** A fresh `ArrayBuffer` copy, for a strictly typed `BlobPart`. */
@@ -149,7 +151,15 @@ async function readPlanned(
 		const b = source.blob(p.source);
 		if (b) photoBytes.set(p.source, b);
 	}
-	return { format: plan.format, filename, plan: core, photos: out.photos, unboundPhotos: out.unboundPhotos, photoBytes };
+	return {
+		format: plan.format,
+		filename,
+		plan: core,
+		photos: out.photos,
+		unboundPhotos: out.unboundPhotos,
+		photoBytes,
+		baristaModeSkipped: plan.baristaModeSkipped ?? false
+	};
 }
 
 /** The picked files, by name: a size cap across the texts read. */
@@ -241,6 +251,8 @@ export interface ArchiveApplyPlan {
 	/** The import's shots that aren't here yet, in file order. */
 	readonly shots: CoreImportedShot[];
 	readonly shotDuplicates: number;
+	/** The import's shots deleted here (on the deleted-shots ledger), left out. */
+	readonly shotsDeleted: number;
 	/** `beanId` is the bag the photo lands on; `source` keys `photoBytes`. */
 	readonly photoBinds: ArchivePhoto[];
 }
@@ -249,7 +261,7 @@ export interface ArchiveApplyPlan {
 export function planArchiveApply(
 	read: ReadArchive,
 	library: LibraryRows,
-	existingShots: readonly ShotKeyRow[]
+	shotKeys: ShotKeys
 ): ArchiveApplyPlan {
 	const merge = mergeBeanImport(
 		read.plan.beans,
@@ -263,7 +275,8 @@ export function planArchiveApply(
 		importedShotPlanJson(
 			JSON.stringify({
 				incoming: read.plan.shots.map((s) => ({ completedAt: s.storedShot.completedAt, beanName: s.beanName })),
-				existing: existingShots
+				existing: shotKeys.existing,
+				deleted: shotKeys.deleted
 			})
 		)
 	) as ImportedShotPlan;
@@ -283,22 +296,36 @@ export function planArchiveApply(
 		merge,
 		shots: shotPlan.keep.map((i) => read.plan.shots[i]),
 		shotDuplicates: shotPlan.duplicates,
+		shotsDeleted: shotPlan.deleted ?? 0,
 		photoBinds: binds.binds
 	};
 }
 
+/** The shots here, as the core's `imported_shot_plan` takes them. */
+export interface ShotKeys {
+	/** The live rows: an import's copy of one is a duplicate. */
+	readonly existing: ShotKeyRow[];
+	/** The tombstones and the deleted-shots ledger: an import's copy of one is
+	 *  left out as deleted, and the summary says so. */
+	readonly deleted: ShotKeyRow[];
+}
+
 /**
- * Every shot row's dedupe key, tombstones included, and every deleted shot's
- * (#723): a shot removed outright, or whose tombstone has gone, is on the
- * deleted-shots ledger, and a re-import must not bring it back. Every id (the
- * sync projection, tombstones included), then those rows, from one state (W3).
+ * Every shot row's dedupe key, and every deleted shot's (#723): a shot
+ * removed outright, or whose tombstone has gone, is on the deleted-shots
+ * ledger, and a re-import must not bring it back. Every id (the sync
+ * projection, tombstones included), then those rows, from one state (W3).
  */
-export async function historyShotKeys(reads: Pick<HistoryReads, 'answer'> = getHistoryReads()): Promise<ShotKeyRow[]> {
+export async function historyShotKeys(reads: Pick<HistoryReads, 'answer'> = getHistoryReads()): Promise<ShotKeys> {
 	const rows = await reads.answer(rowsNamed(await reads.answer(everyId())));
-	return [
-		...rows.map((s) => ({ completedAt: s.completedAt, beanName: s.bean?.name ?? null })),
-		...deletedShots().map((d) => ({ completedAt: d.completedAt, beanName: d.beanName }))
-	];
+	const key = (s: (typeof rows)[number]): ShotKeyRow => ({ completedAt: s.completedAt, beanName: s.bean?.name ?? null });
+	return {
+		existing: rows.filter((s) => s.deletedAt == null).map(key),
+		deleted: [
+			...rows.filter((s) => s.deletedAt != null).map(key),
+			...deletedShots().map((d) => ({ completedAt: d.completedAt, beanName: d.beanName }))
+		]
+	};
 }
 
 /** Where an import lands: the shell's stores, read and written at commit time. */
@@ -306,7 +333,7 @@ export interface ArchiveTarget {
 	/** The library as it stands now, tombstones too. */
 	rows(): LibraryRows;
 	/** Every shot row as it stands now, deleted ones too ({@link historyShotKeys}). */
-	shotKeys(): Promise<ShotKeyRow[]>;
+	shotKeys(): Promise<ShotKeys>;
 	/** Grinder records first (the bags' saved grinds name them), then bags and roasters, upserted by id. */
 	writeRecords(grinders: Grinder[], beans: Bean[], roasters: Roaster[]): void;
 	insertShots(shots: StoredShot[]): { kept: number; dropped: number };

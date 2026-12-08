@@ -58,21 +58,28 @@ const UPSERT_RUN: &str = "INSERT INTO run (id, recipe_id, started_at, status, up
      VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
      ON CONFLICT(id) DO UPDATE SET recipe_id = excluded.recipe_id, \
      started_at = excluded.started_at, status = excluded.status, \
-     updated_at = excluded.updated_at, row_json = excluded.row_json";
+     updated_at = excluded.updated_at, row_json = excluded.row_json \
+     WHERE excluded.updated_at >= run.updated_at";
 
 impl Store {
     /// Writes one run's record, keyed by its `id`: a new run, or a new
     /// version of one (a late measurement, a detach). `row_json` is kept as
     /// given.
     ///
+    /// A stored record with a later `updatedAt` stays (§4.4: a restore
+    /// merges by `updated_at`, so an older backup never replaces a newer
+    /// record); an equal one is replaced. Answers whether the record was
+    /// written. A record kept back writes nothing and leaves the write
+    /// sequence where it was.
+    ///
     /// # Errors
     /// [`StoreError::Refused`] when `row_json` isn't a JSON object with a
     /// non-empty string `id`; otherwise as any write.
-    pub fn put_run(&mut self, row_json: &str) -> Result<()> {
+    pub fn put_run(&mut self, row_json: &str) -> Result<bool> {
         let c = cols(row_json).map_err(StoreError::Refused)?;
         self.write("run.commit", "run.committed", |tx, st, f| {
             f.hit("run.row")?;
-            tx.prepare_cached(UPSERT_RUN)?.execute((
+            let n = tx.prepare_cached(UPSERT_RUN)?.execute((
                 &c.id,
                 &c.recipe_id,
                 c.started_at,
@@ -80,10 +87,12 @@ impl Store {
                 c.updated_at,
                 row_json,
             ))?;
-            st.next();
-            Ok::<_, Fail>(())
-        })?;
-        Ok(())
+            if n > 0 {
+                st.next();
+            }
+            Ok::<_, Fail>(n > 0)
+        })
+        .map(|(written, _)| written)
     }
 
     /// One run's record, exactly as it was written, or `None`.

@@ -16,6 +16,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -179,6 +181,84 @@ class ShotCaptureVmTest {
         val vm = vmWith(listOf(shot("a", 1_000)))
         assertFalse(runBlocking { vm.hasShotCaptures() })
         assertTrue(vm.ui.value.userMessages.last().startsWith("No replayable captures found"))
+    }
+
+    // ── The shot-context line (#872) ─────────────────────────────────────
+
+    private fun sampleIn(frame: Int): ByteArray = intArrayOf(
+        0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00,
+        0x60, 0x40, frame, 0x96,
+    ).map { it.toByte() }.toByteArray()
+
+    private fun apply(vm: MainViewModel, raw: String) {
+        VmHarness.deliverCoreOutput(vm, raw)
+        VmHarness.idle()
+    }
+
+    /** A 12 s pour, then Idle: a recorded shot. Its bytes are stamped in the
+     *  12.5 s before the clock's now, so they fall inside the slice the shell
+     *  takes (shot start minus its 15 s lead, to now). */
+    private fun pour(vm: MainViewModel) {
+        val bridge = VmHarness.bridge(vm)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(30))
+        val base = android.os.SystemClock.elapsedRealtime() - 12_500
+        apply(vm, bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(4, 5), base.toULong()))
+        for (i in 1..48) {
+            apply(vm, bridge.onNotification(coffee.crema.core.NotificationSource.DE1_SHOT_SAMPLE, sampleIn(listOf(0, 2, 2, 3)[minOf(i - 1, 3)]), (base + 250 * i).toULong()))
+        }
+        apply(vm, bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(2, 0), (base + 250 * 49).toULong()))
+    }
+
+    @Test
+    fun `a recorded shot's capture ends with the core's context line, which the replay reads and folds`() {
+        val grinder = coffee.crema.core.Grinder(id = "grinder:test", name = "Test Grinder 64", scale = coffee.crema.core.GrindScale(0f, 30f, 0.5f, ""), updatedAt = 1L)
+        val bag = coffee.crema.beans.newBean("House Blend", null, 6, "2026-11-20", 0L).copy(id = "bean:house", remaining = 200f, bagSize = 250f, updatedAt = 1L)
+        val dir = VmHarness.app().filesDir
+        File(dir, "beanLibrary.json").writeText(
+            coreJson.encodeToString(BeanLibrary.serializer(), BeanLibrary(listOf(bag), emptyList(), bag.id, grinders = listOf(grinder), activeGrinderId = grinder.id)),
+        )
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the history settled") { VmHarness.library(vm).historySettled }
+        pour(vm)
+        VmHarness.idleUntil("the shot recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
+        val id = VmHarness.rows(vm).single().id
+        VmHarness.idleUntil("the capture written", 5_000) { id in captures.ids() }
+        val body = captures.read(id)!!
+        val last = body.trimEnd('\n').lineSequence().last()
+        val entry = coreJson.parseToJsonElement(last).jsonObject
+        assertEquals("META", entry["src"]!!.jsonPrimitive.content)
+        val meta = entry["meta"]!!.jsonObject
+        assertEquals("House Blend", meta["bean"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+        assertEquals("Test Grinder 64", meta["grinderModel"]!!.jsonPrimitive.content)
+        assertEquals(vm.ui.value.stopOnWeight, meta["stopOnWeight"]!!.jsonPrimitive.content.toBoolean())
+        // The replay transport reads the whole capture, the context line included.
+        val lines = coffee.crema.ble.proxy.ReplayBleTransport.parse(body)
+        assertEquals("META", lines.last().src)
+        // And the core folds every META line onto one view, the context's on top.
+        val metas = body.lineSequence().filter { it.isNotBlank() }
+            .map { coreJson.parseToJsonElement(it).jsonObject }
+            .filter { it["src"]?.jsonPrimitive?.content == "META" }
+            .mapNotNull { it["meta"] }
+            .toList()
+        val folded = coreJson.decodeFromString(
+            coffee.crema.core.ReplayMeta.serializer(),
+            coffee.crema.core.foldReplayMetaJsonl(kotlinx.serialization.json.JsonArray(metas).toString()),
+        )
+        assertEquals("House Blend", folded.bean?.name)
+        assertEquals("Test Grinder 64", folded.grinderModel)
+    }
+
+    @Test
+    fun `the at-start context reads the profile, the resolved cup and the switches`() {
+        val vm = vmWith(listOf(shot("a", 1_000)))
+        val ctx = shotStartContextOf(vm.ui.value)
+        assertEquals(vm.ui.value.activeProfile()?.name, ctx.profileName)
+        assertEquals(vm.ui.value.resolvedCup?.yieldG?.value?.toDouble(), ctx.yieldTarget)
+        assertEquals(vm.ui.value.autoTare, ctx.autoTare)
+        assertEquals(vm.ui.value.stopOnWeight, ctx.stopOnWeight)
     }
 
     @Test

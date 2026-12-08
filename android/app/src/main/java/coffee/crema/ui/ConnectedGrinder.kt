@@ -45,6 +45,9 @@ data class ConnectedGrinderUi(
     val model: String? = null,
     /** The dial's unit from the grinder's capabilities ("μm"), or null. */
     val unit: String? = null,
+    /** The writes it accepts now: empty until its firmware is confirmed,
+     *  then the core's `GrinderCapabilitiesChanged` fills them (#687). */
+    val commands: coffee.crema.core.GrinderCommands? = null,
     val firmware: String? = null,
     /** The serial's last four characters; the whole serial is never kept
      *  in the UI state, logged or persisted. */

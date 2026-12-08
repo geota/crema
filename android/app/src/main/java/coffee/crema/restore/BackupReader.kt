@@ -1,5 +1,6 @@
 package coffee.crema.restore
 
+import coffee.crema.persist.readBytesCapped
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -537,6 +538,66 @@ internal fun walkBackupZip(
     } catch (e: java.io.EOFException) {
         throw damaged("it's cut short")
     }
+}
+
+/**
+ * A picked archive's entry names (#704, from the #722 review), from the zip
+ * [file]'s central directory as a backup's are, and as the web lists them:
+ * nothing is inflated to list them, so a crafted zip lists alike on both
+ * shells and a zip bomb costs nothing here. Folders are left out. Throws
+ * [BackupReadException] for a zip that doesn't read, or holds more than
+ * [maxEntries] entries.
+ */
+internal fun archiveZipNames(file: File, maxEntries: Int): List<String> =
+    readCentralDirectory(file, BackupReadLimits(maxEntries = maxEntries)).entries
+        .map { it.name }
+        .filterNot { it.endsWith("/") }
+
+/**
+ * The bytes of [file]'s entries named in [wanted], read through its central
+ * directory as [walkBackupZip] reads a backup's: each from exactly the bytes
+ * the directory gives it, its size and CRC checked. No other entry is
+ * inflated. Each stops at [maxEntryBytes] and all of them at [maxTotalBytes]
+ * ([ImportTooLargeException][coffee.crema.persist.ImportTooLargeException]);
+ * a name listed twice is damaged.
+ */
+internal fun readArchiveZipEntries(
+    file: File,
+    wanted: Set<String>,
+    maxEntries: Int,
+    maxEntryBytes: Long,
+    maxTotalBytes: Long,
+): Map<String, ByteArray> {
+    val entries = readCentralDirectory(file, BackupReadLimits(maxEntries = maxEntries)).entries
+    val out = HashMap<String, ByteArray>()
+    var total = 0L
+    try {
+        RandomAccessFile(file, "r").use { raf ->
+            for (e in entries) {
+                if (e.name !in wanted) continue
+                if (e.name in out) throw damaged("\"${e.name}\" twice")
+                val bytes = EntryStream(raf, e).use { data ->
+                    val remaining = maxTotalBytes - total
+                    if (remaining < maxEntryBytes) {
+                        try {
+                            data.readBytesCapped(remaining, "\"${e.name}\"")
+                        } catch (x: coffee.crema.persist.ImportTooLargeException) {
+                            throw coffee.crema.persist.ImportTooLargeException(
+                                "The archive unpacks to more than ${coffee.crema.persist.ImportLimits.mb(maxTotalBytes)}, too large to import.",
+                            )
+                        }
+                    } else {
+                        data.readBytesCapped(maxEntryBytes, "\"${e.name}\" in the archive")
+                    }
+                }
+                total += bytes.size
+                out[e.name] = bytes
+            }
+        }
+    } catch (x: java.io.EOFException) {
+        throw damaged("it's cut short")
+    }
+    return out
 }
 
 internal enum class EntryKind { BACKUP, PHOTO }

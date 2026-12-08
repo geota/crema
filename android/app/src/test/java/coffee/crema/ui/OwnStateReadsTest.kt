@@ -61,7 +61,9 @@ class OwnStateReadsTest {
         "MachineSessionController.kt" to mapOf(
             // Holder logic, already gated by `authoritative`.
             // The calibration reply folds into this device's own readout (#631).
-            "init" to setOf("preFlush", "steamPurge", "de1MachineInfo", "de1Calibration"),
+            // The capture context line freezes this device's own profile and brew
+            // params at ShotStarted: only the recording device keeps a capture (#872).
+            "init" to setOf("preFlush", "steamPurge", "de1MachineInfo", "de1Calibration", "shotStartContextOf()"),
             // The machine's identity (its serial register), not a setting.
             "checkStolenSerial" to setOf("de1MachineInfo"),
             // Holder writes: on a remote they never reach the machine.

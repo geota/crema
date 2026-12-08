@@ -37,6 +37,7 @@
 	import { getMachineReadout, type CremaApp } from '#lib/state/index.js';
 	import { CalTarget, MmrRegister } from '#lib/core/index.js';
 	import { CALIBRATION_BANDS, CalibrationRefusedError, calibrationRowText } from '#lib/calibration/refusal.js';
+	import { gateFor, typedMatches as gateTypedMatches, typedWord } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { INITIAL_SNAPSHOT } from '#lib/state/index.js';
 
 	const machine = getMachineReadout();
@@ -180,8 +181,18 @@
 	/** Why the core refused the last Confirm (Sleep / Idle gate, value bands). */
 	let refusal = $state<string | null>(null);
 
-	const expectedTyped = $derived(editing ? nameOf(editing.target) : '');
-	const typedMatches = $derived(typed.trim().toLowerCase() === expectedTyped);
+	/** The write's gate, from the core's table (#602): the sensor's name, in any case. */
+	const calGate = $derived(
+		editing
+			? gateFor(
+					editing.mode === 'reset'
+						? { type: 'resetSensorCalibration', content: editing.target }
+						: { type: 'calibrateSensor', content: editing.target }
+				)
+			: null
+	);
+	const expectedTyped = $derived((calGate && typedWord(calGate)) ?? '');
+	const typedMatches = $derived(calGate != null && gateTypedMatches(calGate, typed));
 
 	function openApply(target: CalTarget): void {
 		const current = cal[target]?.current ?? null;
@@ -362,8 +373,10 @@
 	const flowTargetValue = $derived(
 		flowEditing === 'reset' ? FLOW_DEFAULT : clampFlow(flowDraft)
 	);
-	const flowExpectedTyped = 'flow';
-	const flowTypedMatches = $derived(flowTyped.trim().toLowerCase() === flowExpectedTyped);
+	/** The machine default's gate, from the core's table (#602): "flow", in any case. */
+	const flowGate = $derived(gateFor({ type: flowEditing === 'reset' ? 'resetFlowDefault' : 'setFlowDefault' }));
+	const flowExpectedTyped = $derived(typedWord(flowGate) ?? '');
+	const flowTypedMatches = $derived(gateTypedMatches(flowGate, flowTyped));
 
 	function openFlowApply(): void {
 		if (!connected || !flowDirty) return;
@@ -711,7 +724,7 @@
 				</button>
 				<button
 					type="button"
-					class={['st-btn', mode === 'reset' ? 'st-btn-danger' : 'st-btn-primary']}
+					class={['st-btn', calGate?.danger ? 'st-btn-danger' : 'st-btn-primary']}
 					onclick={confirmAction}
 					disabled={applying || !connected || !typedMatches}
 				>
@@ -836,7 +849,7 @@
 				</button>
 				<button
 					type="button"
-					class={['st-btn', flowEditing === 'reset' ? 'st-btn-danger' : 'st-btn-primary']}
+					class={['st-btn', flowGate.danger ? 'st-btn-danger' : 'st-btn-primary']}
 					onclick={confirmFlowAction}
 					disabled={flowApplying || !connected || !flowTypedMatches}
 				>

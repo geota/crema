@@ -41,8 +41,10 @@ fun recordDeletedShots(
     deleted: List<DeletingShot>,
     nowMs: Long,
     core: (String) -> String = ::coreRecordDeletedShots,
+    /** A backup's entries (#944): the core holds each time to [nowMs] at most. */
+    restored: List<DeletedShot> = emptyList(),
 ): List<DeletedShot> = runCatching {
-    val input = ledgerJson.encodeToString(RecordDeletedInput.serializer(), RecordDeletedInput(ledger, deleted, nowMs))
+    val input = ledgerJson.encodeToString(RecordDeletedInput.serializer(), RecordDeletedInput(ledger, deleted, nowMs, restored))
     ledgerJson.decodeFromString(ledgerSerializer, core(input))
 }.getOrDefault(ledger)
 

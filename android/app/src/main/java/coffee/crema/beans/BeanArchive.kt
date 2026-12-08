@@ -24,10 +24,11 @@ import coffee.crema.core.libraryArchiveImportJson
 import coffee.crema.core.libraryArchivePlanJson
 import coffee.crema.persist.ImportLimits
 import coffee.crema.persist.ImportTooLargeException
-import coffee.crema.persist.readZipCapped
 import coffee.crema.persist.writeZip
+import coffee.crema.restore.archiveZipNames
+import coffee.crema.restore.readArchiveZipEntries
+import java.io.File
 import java.io.OutputStream
-import java.util.zip.ZipInputStream
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -134,6 +135,13 @@ fun writeBeanconquerorArchive(
         put("roasters", roastersJson(roasters))
         put("shots", JsonArray(shots))
         putJsonArray("photoBeanIds") { photos.keys.forEach { add(JsonPrimitive(it)) } }
+        // Each photo's first bytes: the core names a minted photo by what it is (#704).
+        put(
+            "photoHeads",
+            buildJsonObject {
+                photos.forEach { (id, bytes) -> putJsonArray(id) { bytes.take(photoHeadBytes).forEach { add(JsonPrimitive(it.toInt() and 0xff)) } } }
+            },
+        )
         put("nowMs", nowMs)
     }
     val plan = archiveJson.decodeFromString(BcArchivePlan.serializer(), bcArchivePlanJson(input.toString()))
@@ -144,6 +152,11 @@ fun writeBeanconquerorArchive(
 }
 
 // ── Import ──────────────────────────────────────────────────────────────
+
+/** How many of a photo's first bytes the core reads for its type (`photoHeads`, #704). */
+private val photoHeadBytes: Int by lazy {
+    archiveJson.decodeFromString(coffee.crema.core.ArchiveLayout.serializer(), coffee.crema.core.archiveLayoutJson()).photoHeadBytes.toInt()
+}
 
 /** An import refused whole: nothing of it is applied. [message] is the core's, for the user. */
 class ArchiveRefused(message: String) : Exception(message)
@@ -158,6 +171,8 @@ class ReadArchive(
     val photos: List<ArchivePhoto>,
     /** Photo bytes by [ArchivePhoto.source]. */
     val photoBytes: Map<String, ByteArray>,
+    /** Beanconqueror barista-mode brews were beside the file: not imported (#704). */
+    val baristaModeSkipped: Boolean = false,
 ) {
     private fun <T> list(key: String, ser: kotlinx.serialization.KSerializer<T>): List<T> =
         archiveJson.decodeFromJsonElement(ListSerializer(ser), plan[key] ?: JsonArray(emptyList()))
@@ -218,37 +233,41 @@ private fun readPlanned(
         accepted(bcArchiveImportJson(input.toString()))
     }
     val photoBytes = photos.mapNotNull { p -> bytes(p.source)?.let { p.source to it } }.toMap()
-    return ReadArchive(plan.format, filename, core, photos, photoBytes)
+    return ReadArchive(plan.format, filename, core, photos, photoBytes, plan.baristaModeSkipped == true)
 }
 
 /**
  * A picked file's name as the core's read plan reads it: [shown] (the
  * provider's display name, else the Uri's last segment). A zip whose name
  * doesn't say so (some providers drop the extension) gets `.zip`, so the plan
- * opens it.
+ * opens it. A Crema library JSONL (its first line the `crema/v1` header)
+ * whose name doesn't end in `.jsonl` gets it (#704, from the #722 review): a
+ * name that lost its extension gains `.jsonl`, and the `.json` a provider
+ * appends to `x.crema.jsonl` comes off.
  */
 fun pickedArchiveName(shown: String?, bytes: ByteArray): String {
     val name = shown?.takeIf { it.isNotBlank() } ?: "import"
+    val lower = name.lowercase()
     val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
         bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
-    return if (isZip && !name.lowercase().endsWith(".zip")) "$name.zip" else name
+    return when {
+        isZip -> if (lower.endsWith(".zip")) name else "$name.zip"
+        lower.endsWith(".jsonl") || !startsWithLibraryHeader(bytes) -> name
+        lower.endsWith(".jsonl.json") -> name.dropLast(".json".length)
+        else -> "$name.jsonl"
+    }
 }
 
-/** A zip's entry names, without keeping any bytes. Throws on a damaged archive. */
-private fun zipNames(bytes: ByteArray): List<String> {
-    val names = ArrayList<String>()
-    ZipInputStream(bytes.inputStream()).use { zin ->
-        var entry = zin.nextEntry
-        while (entry != null) {
-            if (!entry.isDirectory) names += entry.name
-            if (names.size > ImportLimits.MAX_ENTRIES * 2) {
-                throw ImportTooLargeException("The archive has more than ${ImportLimits.MAX_ENTRIES} files to import.")
-            }
-            zin.closeEntry()
-            entry = zin.nextEntry
-        }
-    }
-    return names
+/** The longest first line [startsWithLibraryHeader] reads: a header is short. */
+private const val HEADER_LINE_MAX = 64 * 1024
+
+/** Whether [bytes]' first line is a JSON object whose `kind` is `crema/v1`. */
+private fun startsWithLibraryHeader(bytes: ByteArray): Boolean {
+    val end = bytes.indexOfFirst { it == '\n'.code.toByte() }.let { if (it < 0) bytes.size else it }
+    if (end > HEADER_LINE_MAX) return false
+    val line = bytes.copyOfRange(0, end).toString(Charsets.UTF_8).removePrefix("\uFEFF")
+    val kind = runCatching { (archiveJson.parseToJsonElement(line).jsonObject["kind"] as? JsonPrimitive)?.content }.getOrNull()
+    return kind == "crema/v1"
 }
 
 /**
@@ -264,37 +283,45 @@ fun readArchive(name: String, bytes: ByteArray, nowMs: Long): ReadArchive {
         val text = bytes.toString(Charsets.UTF_8)
         return readPlanned(plan, name, nowMs, text = { if (it == name) text else throw ArchiveRefused("$it can't be read; nothing was imported.") }, bytes = { null })
     }
-    val names = try {
-        zipNames(bytes)
-    } catch (e: ImportTooLargeException) {
-        throw e
-    } catch (e: Exception) {
-        throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
-    }
-    // A damaged zip can read as one with no entries at all.
-    if (names.isEmpty()) throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
-    val plan = askPlan(names, zip.siblings).plan ?: throw ArchiveRefused("Nothing to import in \"$name\".")
-    val inZip = names.toHashSet()
-    val wanted = (listOf(plan.mainEntry) + plan.chunkEntries + plan.imageEntries.map { it.entry } + plan.photoEntries)
-        .filter { it in inZip }
-        .toHashSet()
-    val entries = HashMap<String, ByteArray>()
-    try {
-        ZipInputStream(bytes.inputStream()).use { zin ->
-            readZipCapped(zin, accept = { it in wanted }) { entry, data -> entries[entry] = data }
+    // Read through the zip's central directory, as the web reads it and as a
+    // backup is read (#704): the two shells list a crafted zip alike, and
+    // nothing is inflated but the entries the plan reads.
+    val file = File.createTempFile("archive", ".zip")
+    val entries = try {
+        file.writeBytes(bytes)
+        val names = try {
+            archiveZipNames(file, ImportLimits.MAX_ENTRIES * 2)
+        } catch (e: Exception) {
+            throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
         }
-    } catch (e: ImportTooLargeException) {
-        throw e
-    } catch (e: Exception) {
-        throw ArchiveRefused("\"$name\" is damaged and can't be unpacked; nothing was imported.")
+        val plan = askPlan(names, zip.siblings).plan ?: throw ArchiveRefused("Nothing to import in \"$name\".")
+        val inZip = names.toHashSet()
+        val wanted = (listOf(plan.mainEntry) + plan.chunkEntries + plan.imageEntries.map { it.entry } + plan.photoEntries)
+            .filter { it in inZip }
+            .toHashSet()
+        val got = try {
+            readArchiveZipEntries(
+                file, wanted, ImportLimits.MAX_ENTRIES * 2,
+                maxEntryBytes = ImportLimits.MAX_ENTRY_BYTES,
+                maxTotalBytes = ImportLimits.MAX_TOTAL_BYTES,
+            )
+        } catch (e: ImportTooLargeException) {
+            throw e
+        } catch (e: Exception) {
+            throw ArchiveRefused("\"$name\" is damaged and can't be unpacked; nothing was imported.")
+        }
+        wanted.firstOrNull { it !in got }?.let {
+            throw ArchiveRefused("\"$name\" is damaged: $it can't be read; nothing was imported.")
+        }
+        plan to got
+    } finally {
+        file.delete()
     }
-    wanted.firstOrNull { it !in entries }?.let {
-        throw ArchiveRefused("\"$name\" is damaged: $it can't be read; nothing was imported.")
-    }
+    val (plan, got) = entries
     return readPlanned(
         plan, name, nowMs,
-        text = { entries.getValue(it).toString(Charsets.UTF_8) },
-        bytes = { entries[it] },
+        text = { got.getValue(it).toString(Charsets.UTF_8) },
+        bytes = { got[it] },
     )
 }
 
@@ -307,13 +334,16 @@ class ArchiveApplyPlan(
     /** The core `ImportedShot` objects that aren't here yet, in file order. */
     val shots: List<JsonObject>,
     val shotDuplicates: Int,
+    /** The import's shots deleted here (on the deleted-shots ledger), left out (#729). */
+    val shotsDeleted: Int,
     /** `beanId` is the bag the photo lands on; `source` keys [ReadArchive.photoBytes]. */
     val photoBinds: List<ArchivePhoto>,
 )
 
 /**
  * Merge the records into the library (every row, tombstones included), drop
- * the shots already here ([existing], every stored row) and bind the photos:
+ * the shots already here ([existing], every stored row) or deleted here
+ * ([deleted], the ledger) and bind the photos:
  * the core's rules, as web plans them.
  */
 fun planArchiveApply(
@@ -322,6 +352,9 @@ fun planArchiveApply(
     libRoasters: List<Roaster>,
     libGrinders: List<Grinder>,
     existing: List<ShotKey>,
+    /** The deleted-shots ledger's keys: an import's copy of one is left out
+     *  and counted apart from the duplicates. */
+    deleted: List<ShotKey> = emptyList(),
     /** Whether a library bag has its photo (the controller also checks its file is there). */
     hasPhoto: (Bean) -> Boolean = { it.imageRef != null },
 ): ArchiveApplyPlan {
@@ -339,6 +372,7 @@ fun planArchiveApply(
             }
         })
         put("existing", buildJsonArray { existing.forEach { add(key(it.completedAtMs, it.beanName)) } })
+        put("deleted", buildJsonArray { deleted.forEach { add(key(it.completedAtMs, it.beanName)) } })
     }
     val shotPlan = archiveJson.decodeFromString(ImportedShotPlan.serializer(), importedShotPlanJson(shotInput.toString()))
     val bindInput = buildJsonObject {
@@ -354,6 +388,7 @@ fun planArchiveApply(
         merge = merge,
         shots = shotPlan.keep.map { read.shots[it.toInt()] },
         shotDuplicates = shotPlan.duplicates.toInt(),
+        shotsDeleted = (shotPlan.deleted ?: 0u).toInt(),
         photoBinds = binds.binds,
     )
 }

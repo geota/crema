@@ -1,0 +1,95 @@
+{
+	"fn": "shot_capture_context",
+	"cases": [
+		{
+			"name": "a shot with a bag, a grind and a grinder carries them with the at-start context",
+			"input": {
+				"shot": {
+					"id": "shot:0193a1b2-0000-7000-8000-000000000001",
+					"profileName": "Adaptive v2",
+					"bean": {
+						"beanId": "bean:0193a1b2-0000-7000-8000-0000000000b1",
+						"name": " House Blend ",
+						"roasterName": "Sample Roasters",
+						"roastedOn": "2026-11-20",
+						"roastLevel": 6,
+						"tags": ["fruity"],
+						"notes": "Stone fruit"
+					},
+					"metadata": { "grinderSetting": " 12.5 ", "dose": 18 },
+					"grinderModel": "Test Grinder 64"
+				},
+				"atStart": {
+					"profileName": "Adaptive v2",
+					"yieldTarget": 36,
+					"brewTemp": 93.5,
+					"preinfuseTarget": 8,
+					"stopOnWeight": true,
+					"autoTare": false
+				},
+				"tMs": 5000
+			},
+			"expected": {
+				"t": 5000,
+				"dir": "in",
+				"src": "META",
+				"hex": "",
+				"meta": {
+					"profileName": "Adaptive v2",
+					"yieldTarget": 36.0,
+					"brewTemp": 93.5,
+					"preinfuseTarget": 8.0,
+					"stopOnWeight": true,
+					"autoTare": false,
+					"bean": {
+						"name": "House Blend",
+						"roaster": "Sample Roasters",
+						"roastedOn": "2026-11-20",
+						"roastLevel": 6.0,
+						"notes": "Stone fruit",
+						"grinderSetting": "12.5"
+					},
+					"grinderModel": "Test Grinder 64",
+					"grind": "12.5"
+				}
+			}
+		},
+		{
+			"name": "a shot with no bag, grind or grinder and no context writes no line",
+			"input": {
+				"shot": { "id": "shot:0193a1b2-0000-7000-8000-000000000002", "metadata": {} },
+				"atStart": {},
+				"tMs": 5000
+			},
+			"expected": null
+		},
+		{
+			"name": "a grind with no bag is the top-level grind",
+			"input": {
+				"shot": { "id": "shot:0193a1b2-0000-7000-8000-000000000003", "metadata": { "grinderSetting": "9" } },
+				"tMs": 1200
+			},
+			"expected": { "t": 1200, "dir": "in", "src": "META", "hex": "", "meta": { "grind": "9" } }
+		},
+		{
+			"name": "blank names, an emptied bag and a blank grinder are left out",
+			"input": {
+				"shot": {
+					"id": "shot:0193a1b2-0000-7000-8000-000000000004",
+					"bean": { "name": "  ", "roasterName": " ", "roastedOn": "", "notes": "" },
+					"metadata": { "grinderSetting": "  " },
+					"grinderModel": "   "
+				},
+				"atStart": { "profileName": "Blooming", "stopOnWeight": false },
+				"tMs": 300
+			},
+			"expected": {
+				"t": 300,
+				"dir": "in",
+				"src": "META",
+				"hex": "",
+				"meta": { "profileName": "Blooming", "stopOnWeight": false }
+			}
+		}
+	]
+}

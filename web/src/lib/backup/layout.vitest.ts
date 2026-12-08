@@ -10,7 +10,8 @@ describe('the .crema.zip layout', () => {
 		expect(archiveLayout()).toEqual({
 			libraryJsonlMember: 'crema.jsonl',
 			backupJsonlMember: 'backup.jsonl',
-			imagesDir: 'images/'
+			imagesDir: 'images/',
+			photoHeadBytes: 16
 		});
 	});
 

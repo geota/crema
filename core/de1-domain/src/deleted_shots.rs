@@ -10,9 +10,17 @@
 //!
 //! Each shell keeps the ledger on the device and adds an entry on every shot
 //! delete ([`record_deleted_shots`]). An import passes the ledger's entries
-//! with its live rows as `existing`: an entry has the shape of a shot key
-//! (`completedAt`, `beanName`), so it goes in as it is. Erase all data clears
-//! it. It is not in backups (a format change, left for later).
+//! as `deleted`, with its tombstones (its live rows go as `existing`): an
+//! entry has the shape of a shot key (`completedAt`, `beanName`), so it goes
+//! in as it is, and the import's summary counts the shots left out. Erase all
+//! data clears it.
+//!
+//! It travels in backups (#944, X28), as a `deletedShots` line
+//! ([`crate::backup_plan::DeletedShotsLine`]), so a restored or new device
+//! doesn't re-import a shot deleted on the old one. A restore adds the
+//! backup's entries to the device's, in either mode: `ledger` is both
+//! ledgers and `deleted` is empty, so each key keeps its newer delete and the
+//! cap holds.
 //!
 //! - One entry per dedupe key: deleting the same shot again (a shot imported
 //!   twice and deleted twice) refreshes its time.
@@ -30,7 +38,7 @@ use crate::archive_plan::ShotKey;
 pub const DELETED_SHOTS_CAP: usize = 5000;
 
 /// One deleted shot, as the ledger keeps it. Its first two fields are a shot
-/// key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+/// key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,7 +66,7 @@ pub struct DeletingShot {
     pub bean_name: Option<String>,
 }
 
-/// [`record_deleted_shots`]' input. Every field is required.
+/// [`record_deleted_shots`]' input. Every field but `restored` is required.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +78,12 @@ pub struct RecordDeletedInput {
     /// Now, Unix ms: the entries' `deletedAt`.
     #[typeshare(serialized_as = "I64")]
     pub now_ms: i64,
+    /// A backup's entries, added on a restore (#944). Each `deletedAt` is
+    /// held to `nowMs` at most: a file from a device whose clock ran ahead
+    /// would otherwise pin every later delete's time to its future one, and
+    /// at the cap its entries would outlast this device's own.
+    #[serde(default)]
+    pub restored: Vec<DeletedShot>,
 }
 
 fn key_of(completed_at: i64, bean_name: Option<&str>) -> (u64, String) {
@@ -81,25 +95,45 @@ fn key_of(completed_at: i64, bean_name: Option<&str>) -> (u64, String) {
 }
 
 /// The ledger with `deleted` added: see the module docs. Newest delete first.
+///
+/// A new entry's `deletedAt` is never older than any entry already held: a
+/// device clock that jumped back would otherwise sort a fresh delete as the
+/// oldest, and the cap would drop it first (#729).
 #[must_use]
 pub fn record_deleted_shots(input: &RecordDeletedInput) -> Vec<DeletedShot> {
     let mut by_key: HashMap<(u64, String), DeletedShot> = HashMap::new();
-    let incoming = input.deleted.iter().map(|d| {
-        let key = key_of(d.completed_at, d.bean_name.as_deref());
+    let now = input
+        .ledger
+        .iter()
+        .map(|e| e.deleted_at)
+        .fold(input.now_ms, i64::max);
+    // Every entry is keyed again, held ones too: a backup's entries (#944)
+    // come from a file, so their time and name are put in the key's form.
+    let entry_of = |key: (u64, String), deleted_at: i64| {
         let entry = DeletedShot {
             completed_at: i64::try_from(key.0)
                 .unwrap_or(i64::MAX)
                 .saturating_mul(1000),
             bean_name: key.1.clone(),
-            deleted_at: input.now_ms,
+            deleted_at,
         };
         (key, entry)
-    });
+    };
+    let incoming = input
+        .deleted
+        .iter()
+        .map(|d| entry_of(key_of(d.completed_at, d.bean_name.as_deref()), now));
     let kept = input
         .ledger
         .iter()
-        .map(|e| (key_of(e.completed_at, Some(&e.bean_name)), e.clone()));
-    for (key, entry) in kept.chain(incoming) {
+        .map(|e| entry_of(key_of(e.completed_at, Some(&e.bean_name)), e.deleted_at));
+    let restored = input.restored.iter().map(|e| {
+        entry_of(
+            key_of(e.completed_at, Some(&e.bean_name)),
+            e.deleted_at.min(input.now_ms),
+        )
+    });
+    for (key, entry) in kept.chain(restored).chain(incoming) {
         match by_key.get(&key) {
             Some(held) if held.deleted_at >= entry.deleted_at => {}
             _ => {
@@ -150,7 +184,39 @@ mod tests {
             ledger,
             deleted,
             now_ms,
+            restored: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_restored_entry_from_the_future_is_held_to_now() {
+        let entry = |completed_at: i64, deleted_at: i64| DeletedShot {
+            completed_at,
+            bean_name: "sample bag".into(),
+            deleted_at,
+        };
+        let l = record_deleted_shots(&RecordDeletedInput {
+            ledger: vec![entry(1_000, 50)],
+            deleted: Vec::new(),
+            now_ms: 100,
+            restored: vec![entry(2_000, 9_999), entry(3_000, 70)],
+        });
+        assert_eq!(
+            l.iter()
+                .map(|e| (e.completed_at, e.deleted_at))
+                .collect::<Vec<_>>(),
+            vec![(2_000, 100), (3_000, 70), (1_000, 50)]
+        );
+        // The next delete here isn't pinned to the file's future time.
+        let next = record(
+            l,
+            vec![DeletingShot {
+                completed_at: 4_000,
+                bean_name: None,
+            }],
+            110,
+        );
+        assert_eq!(next[0].deleted_at, 110);
     }
 
     #[test]
@@ -196,6 +262,29 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_jumped_back_still_keeps_the_newest_delete() {
+        let full: Vec<DeletedShot> = (0..DELETED_SHOTS_CAP as i64)
+            .map(|i| DeletedShot {
+                completed_at: i * 1000,
+                bean_name: String::new(),
+                deleted_at: 1_000_000 + i,
+            })
+            .collect();
+        // Now reads earlier than every entry held.
+        let l = record(full, vec![deleting(99_999_000, Some("new"))], 5);
+        assert_eq!(l.len(), DELETED_SHOTS_CAP);
+        assert_eq!(
+            l[0].bean_name, "new",
+            "the fresh delete is kept, as the newest"
+        );
+        assert_eq!(l[0].deleted_at, 1_000_000 + DELETED_SHOTS_CAP as i64 - 1);
+        assert!(
+            l.iter().all(|e| e.deleted_at != 1_000_000),
+            "the oldest went"
+        );
+    }
+
+    #[test]
     fn a_ledger_entry_keeps_a_reimported_shot_out() {
         let l = record(
             Vec::new(),
@@ -204,6 +293,7 @@ mod tests {
         );
         let existing: Vec<ShotKey> =
             serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        // The ledger passed as `deleted` (#729): counted apart.
         let plan = imported_shot_plan(&ImportedShotInput {
             incoming: vec![
                 ShotKey {
@@ -215,10 +305,11 @@ mod tests {
                     bean_name: Some("Kenya".into()),
                 },
             ],
-            existing,
+            existing: Vec::new(),
+            deleted: existing,
         });
         assert_eq!(plan.keep, vec![1]);
-        assert_eq!(plan.duplicates, 1);
+        assert_eq!((plan.duplicates, plan.deleted), (0, 1));
     }
 
     #[test]

@@ -64,6 +64,8 @@ internal class BackupSnapshot(
     private val source: coffee.crema.history.HistorySource? = null,
     /** The flow-calibration ledger (#673), the core's opaque blob, or null. */
     val flowCalibration: String? = null,
+    /** The deleted-shots ledger (#944, X28): a restored or new device won't re-import these. */
+    val deletedShots: List<coffee.crema.core.DeletedShot> = emptyList(),
 ) {
     /** The history the streamed backup reads ([streamBackupZip]). */
     val history: coffee.crema.history.HistorySource get() = source ?: coffee.crema.history.ShotsDbSource(shots, full)
@@ -248,6 +250,14 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json, withShots: Boolean
         snap.flowCalibration
             ?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() as? JsonObject }
             ?.let { put("flowCalibration", it) }
+        // The deleted-shots ledger (#944, X28), in the line's shape; the core
+        // writes no line for an empty one.
+        put(
+            "deletedShots",
+            buildJsonObject {
+                put("entries", json.encodeToJsonElement(ListSerializer(coffee.crema.core.DeletedShot.serializer()), snap.deletedShots))
+            },
+        )
     }.toString()
     return envelope
 }
@@ -284,6 +294,8 @@ data class ParsedBackup(
     val customMethods: List<coffee.crema.core.CustomBrewMethod> = emptyList(),
     /** The flow-calibration ledger (#673), the core's opaque blob. */
     val flowCalibration: JsonObject? = null,
+    /** The deleted-shots ledger's entries (#944), as the core read them, or null. */
+    val deletedShots: List<coffee.crema.core.DeletedShot>? = null,
 )
 
 /**
@@ -352,6 +364,10 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         recipeMeta = obj("recipeMeta"),
         customMethods = typed("customMethods", coffee.crema.core.CustomBrewMethod.serializer()),
         flowCalibration = obj("flowCalibration"),
+        // The core checked every entry: a line with one that isn't is never here.
+        deletedShots = obj("deletedShots")?.get("entries")?.let { entries ->
+            runCatching { json.decodeFromJsonElement(ListSerializer(coffee.crema.core.DeletedShot.serializer()), entries) }.getOrNull()
+        },
     )
 }
 

@@ -18,7 +18,10 @@ vi.mock('#lib/utils/download.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/utils/download.js')>()),
 	downloadBlob: vi.fn()
 }));
-vi.mock('#lib/components/shared/confirm-dialog.svelte.js', () => ({ confirmDialog: vi.fn(async () => true) }));
+vi.mock('#lib/components/shared/confirm-dialog.svelte.js', () => ({
+	confirmDialog: vi.fn(async () => true),
+	confirmAction: vi.fn(async () => true)
+}));
 let current: HistoryStore | null = null;
 vi.mock('#lib/history/index.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/history/index.js')>()),

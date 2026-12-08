@@ -43,6 +43,31 @@ fn a_run_record_is_kept_exactly_as_written_readable_or_not() {
 }
 
 #[test]
+fn an_older_record_never_replaces_a_newer_one() {
+    // §4.4: a restore merges by `updatedAt`, so an older backup's record
+    // keeps back and writes nothing; an equal or later one replaces it.
+    let d = dir();
+    let mut store = create(&file(&d, "history.db"));
+    let at = |t: i64, note: &str| json!({"id": "run:1", "updatedAt": t, "note": note}).to_string();
+    assert!(store.put_run(&at(20, "first")).expect("writes"));
+    let seq = store.write_seq();
+    assert!(!store.put_run(&at(19, "older")).expect("writes"));
+    assert_eq!(store.write_seq(), seq, "nothing written");
+    assert_eq!(store.get_run("run:1").unwrap(), Some(at(20, "first")));
+    // A record with no `updatedAt` reads as 0: older than any stamped one.
+    assert!(
+        !store
+            .put_run(r#"{"id":"run:1","note":"unstamped"}"#)
+            .expect("writes")
+    );
+    assert!(store.put_run(&at(20, "same ms")).expect("writes"));
+    assert_eq!(store.get_run("run:1").unwrap(), Some(at(20, "same ms")));
+    assert!(store.put_run(&at(21, "newer")).expect("writes"));
+    assert_eq!(store.get_run("run:1").unwrap(), Some(at(21, "newer")));
+    assert_eq!(store.write_seq(), seq + 2);
+}
+
+#[test]
 fn a_record_without_an_id_is_refused_and_nothing_is_written() {
     let d = dir();
     let mut store = create(&file(&d, "history.db"));

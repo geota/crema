@@ -13,7 +13,7 @@
 //!
 //! | de1app key | Crema setting |
 //! |---|---|
-//! | `scheduler_enable`, `scheduler_wake`, `scheduler_sleep` | `machineSchedule` ([`schedule_from_de1app`]: a daily wake held awake for the window, no sleep time) |
+//! | `scheduler_enable`, `scheduler_wake`, `scheduler_sleep` | `machineSchedule` ([`schedule_from_de1app`]: a daily wake, the window a Bengle's firmware window, no sleep time; a classic DE1 sleeps by `idleSleepMin`, X36, and the window is listed as skipped for it) |
 //! | `screen_saver_delay` (minutes, `0` never; `gui.tcl:882-888`) | `idleSleepMin`, snapped to a choice |
 //! | `smart_battery_charging` `0` / `1` / `2` (`utils.tcl:258-275`: always on, 55–65 %, 90–95 %) | `usbChargingMode` `alwaysOn` / `smart` / `smartHigh` |
 //! | `grinder_dose_weight` | `defaultDoseG` |
@@ -34,6 +34,9 @@ use crate::hot_water::HotWaterMode;
 use crate::idle_sleep::DEFAULT_IDLE_SLEEP_MIN;
 use crate::settings_import::{ImportedDe1AppSettings, import_settings_tdb};
 use crate::wake_schedule::MachineSchedule;
+
+/// The skipped line for de1app's awake window on a classic DE1 (X36).
+pub const CLASSIC_WINDOW_SKIPPED: &str = "Awake window on a classic DE1 (it sleeps by Sleep after)";
 
 /// What the shells say when the file doesn't parse.
 pub const NOT_A_SETTINGS_TDB: &str = "This isn't a de1app settings.tdb file.";
@@ -180,7 +183,9 @@ fn days(days: &[u8]) -> String {
         .join(", ")
 }
 
-/// A schedule in one line: `On: wake 07:05 every day, awake 12 h`.
+/// A schedule in one line: `On: wake 07:05 every day, Bengle awake 12 h`.
+/// The keep-awake is a Bengle's firmware window only: a classic DE1 sleeps
+/// by "Sleep after" after any wake (X36).
 fn schedule(s: Option<&MachineSchedule>) -> String {
     let Some(s) = s else {
         return "Off".to_owned();
@@ -189,7 +194,7 @@ fn schedule(s: Option<&MachineSchedule>) -> String {
     for w in &s.wakes {
         let mut p = format!("wake {:02}:{:02} {}", w.hour, w.minute, days(&w.days));
         if let Some(m) = w.keep_awake_min.filter(|m| *m > 0) {
-            p.push_str(&format!(", awake {}", duration(m)));
+            p.push_str(&format!(", Bengle awake {}", duration(m)));
         }
         if !w.enabled {
             p.push_str(" (off)");
@@ -202,9 +207,6 @@ fn schedule(s: Option<&MachineSchedule>) -> String {
             p.push_str(" (off)");
         }
         parts.push(p);
-    }
-    if let Some(m) = s.sleep_after_shot_min.filter(|m| *m > 0) {
-        parts.push(format!("sleep {} after a shot", duration(m)));
     }
     let state = if s.enabled { "On" } else { "Off" };
     if parts.is_empty() {
@@ -373,7 +375,14 @@ pub fn plan_import(
         seconds(after.qc_flush_time_s),
         before.qc_flush_time_s.to_bits() == after.qc_flush_time_s.to_bits(),
     );
+    // de1app holds a classic DE1 awake for the window too; Crema doesn't
+    // (X36): it sleeps by "Sleep after". The window stays a Bengle's.
+    let classic_window = i
+        .machine_schedule
+        .as_ref()
+        .is_some_and(|s| s.wakes.iter().any(|w| w.keep_awake_min.is_some()));
     let skipped = [
+        (classic_window, CLASSIC_WINDOW_SKIPPED),
         (i.target_yield_g.is_some(), "Yield"),
         (i.grinder_model.is_some(), "Grinder model"),
         (i.grinder_setting.is_some(), "Grinder setting"),
@@ -495,7 +504,7 @@ mod tests {
         let c = &p.common;
         let s = c.machine_schedule.as_ref().unwrap();
         assert!(s.enabled && s.sleeps.is_empty());
-        assert_eq!(s.wakes[0].sleep_cap_min, Some(720));
+        assert_eq!(s.wakes[0].keep_awake_min, Some(720));
         assert_eq!(c.idle_sleep_min, Some(60));
         assert_eq!(c.usb_charging_mode.as_deref(), Some("smart"));
         assert!((c.default_dose_g - 18.5).abs() < f32::EPSILON);
@@ -511,7 +520,10 @@ mod tests {
             ("Steam temperature", "148 °C", "160 °C")
         );
         assert_eq!(p.changes[0].from, "Off");
-        assert_eq!(p.changes[0].to, "On: wake 07:05 every day, awake 12 h");
+        assert_eq!(
+            p.changes[0].to,
+            "On: wake 07:05 every day, Bengle awake 12 h"
+        );
         assert_eq!(p.changes[2].to, "Smart (55–65 %)");
     }
 
@@ -545,6 +557,7 @@ mod tests {
         assert_eq!(
             p.skipped,
             vec![
+                CLASSIC_WINDOW_SKIPPED,
                 "Yield",
                 "Grinder model",
                 "Grinder setting",
@@ -584,7 +597,8 @@ mod tests {
             &default_common_settings(),
         );
         assert_eq!(p.changes.len(), 10);
-        assert_eq!(p.skipped.len(), 6);
+        assert_eq!(p.skipped.len(), 7);
+        assert_eq!(p.skipped[0], CLASSIC_WINDOW_SKIPPED);
         assert_eq!(p.common.usb_charging_mode.as_deref(), Some("smartHigh"));
         let w = &p.common.machine_schedule.unwrap().wakes[0];
         assert_eq!(w.keep_awake_min, Some(720), "07:05:30 → 19:05:00");
@@ -655,8 +669,6 @@ mod tests {
                 days: vec![1, 2, 3, 4, 5],
                 enabled: true,
                 keep_awake_min: Some(90),
-                sleep_after_use_min: None,
-                sleep_cap_min: None,
             }],
             sleeps: vec![crate::wake_schedule::SleepTime {
                 hour: 22,
@@ -664,11 +676,10 @@ mod tests {
                 days: vec![],
                 enabled: true,
             }],
-            sleep_after_shot_min: Some(20),
         };
         assert_eq!(
             schedule(Some(&s)),
-            "Off: wake 06:00 Mon, Tue, Wed, Thu, Fri, awake 1 h 30 min; sleep 22:30 every day; sleep 20 min after a shot"
+            "Off: wake 06:00 Mon, Tue, Wed, Thu, Fri, Bengle awake 1 h 30 min; sleep 22:30 every day"
         );
     }
 }

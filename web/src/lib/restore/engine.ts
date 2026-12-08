@@ -48,10 +48,15 @@ import { getProfileStore } from '#lib/profiles/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { getCustomMethodStore, isCustomMethodId } from '#lib/brew/custom-methods.svelte.js';
-import type { BrewRecipe, CustomBrewMethod } from '#lib/core/crema-core.js';
+import type { BrewRecipe, CustomBrewMethod, DeletedShot } from '#lib/core/crema-core.js';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
-import { flowCalibrationRowCount } from '#lib/state/flow-calibration-store.js';
+import {
+	FLOW_CALIBRATION_KEY,
+	flowCalibrationRowCount,
+	readFlowCalibrationBlob
+} from '#lib/state/flow-calibration-store.js';
+import { deletedShotsLine, restoreDeletedShots } from '#lib/history/deleted-shots.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
 import { cancelUnboundTombstone, releaseRemoteOut } from '#lib/visualizer/upload-marks.js';
@@ -382,6 +387,9 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 	const photos = await storedPhotoBeans(beans.beans);
 	const profileMeta = profiles.backupMeta();
 	const recipeMeta = recipes.backupMeta();
+	// The ledger is read when it's asked for: a key storage won't read refuses
+	// the plan, so a restore never writes over rows it couldn't see (#697).
+	readFlowCalibrationBlob();
 	const health: { store: string; health: string }[] = (
 		[
 			['beans', 'crema.beans.v1'],
@@ -393,7 +401,8 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 			['profileMeta', 'crema.profiles.builtinOverrides.v1'],
 			['profileMeta', 'crema.profiles.hiddenBuiltins.v1'],
 			['recipeMeta', 'crema.brewRecipes.lastUsed.v1'],
-			['recipeMeta', 'crema.brewRecipes.hiddenBuiltins.v1']
+			['recipeMeta', 'crema.brewRecipes.hiddenBuiltins.v1'],
+			['flowCalibration', FLOW_CALIBRATION_KEY]
 		] as const
 	).map(([store, key]) => ({ store, health: storeHealth(key) }));
 	// The rows' health is the history store's: `crema-history`, or the old copy on the legacy backend.
@@ -481,6 +490,8 @@ export interface BackupRecords {
 	visualizerPrefs: Record<string, unknown> | null;
 	/** The flow-calibration ledger (#673), the core's opaque blob. */
 	flowCalibration: Record<string, unknown> | null;
+	/** The deleted-shots ledger's entries (#944). */
+	deletedShots: DeletedShot[] | null;
 }
 
 /** A record the core's importer gives for a line: `BackupRecord`, tagged by `line`. */
@@ -518,7 +529,8 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 		settings: null,
 		maintenance: null,
 		visualizerPrefs: null,
-		flowCalibration: null
+		flowCalibration: null,
+		deletedShots: null
 	};
 	const obj = (v: unknown) => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null);
 	/** A row the stores keep as the core typed it: an object with an id. */
@@ -577,6 +589,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 					else if (r.kind === 'maintenance') out.maintenance = obj(r.value);
 					else if (r.kind === 'visualizerPrefs') out.visualizerPrefs = obj(r.value);
 					else if (r.kind === 'flowCalibration') out.flowCalibration = obj(r.value);
+					else if (r.kind === 'deletedShots') out.deletedShots = deletedShotsLine(r.value);
 					break;
 				default: {
 					const never: never = r;
@@ -685,6 +698,8 @@ export type RestoreOutcome =
 			settingsApplied: boolean;
 			/** The marker couldn't be moved to `finishing`, so it was removed. */
 			markerDropped: boolean;
+			/** The backup's deleted shots didn't all land on this device's ledger (a full localStorage). */
+			ledgerFailed: boolean;
 	  }
 	| { kind: 'stopped'; plan: RestorePlan; at: RestoreStep; landed: RestoreStep[] };
 
@@ -693,8 +708,12 @@ export interface SingletonSink {
 	settings(settings: Record<string, unknown>, plan: RestorePlan['settings'], replace: boolean): boolean;
 	maintenance(state: Record<string, unknown>): boolean;
 	visualizerPrefs(prefs: Record<string, unknown>): boolean;
-	/** The flow-calibration ledger (#673): stored and seeded into the core. */
-	flowCalibration(state: Record<string, unknown>): boolean;
+	/**
+	 * The flow-calibration ledger (#673): stored and seeded into the core, or
+	 * with `merge` (a merge into a ledger with rows, #697) merged into the
+	 * core's and stored.
+	 */
+	flowCalibration(state: Record<string, unknown>, merge: boolean): boolean | Promise<boolean>;
 }
 
 export interface RestoreDeps {
@@ -789,7 +808,7 @@ async function machineFree(locks: LockManagerLike | undefined, announce: () => v
 async function underMachine(
 	locks: LockManagerLike | undefined,
 	ms: number,
-	run: () => void
+	run: () => void | Promise<void>
 ): Promise<boolean> {
 	if (!locks) {
 		const until = Date.now() + ms;
@@ -797,18 +816,18 @@ async function underMachine(
 			if (Date.now() > until) return false;
 			await new Promise((r) => setTimeout(r, 250));
 		}
-		run();
+		await run();
 		return true;
 	}
 	const abort = new AbortController();
 	const timer = setTimeout(() => abort.abort(), ms);
 	try {
 		let ran = false;
-		await locks.request(MACHINE_BUSY_LOCK, { mode: 'exclusive', signal: abort.signal }, () => {
+		await locks.request(MACHINE_BUSY_LOCK, { mode: 'exclusive', signal: abort.signal }, async () => {
 			// Rule 6: this lock says no shot holds it now, not that none will
 			// start; one that does is refused the lock and kept by its tab.
 			if (shotIsOpen() || getMachineBusy().busy) return;
-			run();
+			await run();
 			ran = true;
 		});
 		return ran;
@@ -991,6 +1010,7 @@ async function applyPlan(
 
 	// 7. Series, then rows, with nothing deleted.
 	let curvesFailed = 0;
+	let ledgerFailed = false;
 	if (
 		!(await step('shots', async () => {
 			// The P3 store computes it again after the series land, over
@@ -1006,14 +1026,21 @@ async function applyPlan(
 				writeSeries: deps.writeSeries
 			});
 			curvesFailed = r.curvesFailed;
-			if (r.stored) {
-				// A shot Free up space removed is back: pulls may take it again (#437 N5).
-				const written = shotsTheRunWrites(plan);
-				releaseRemoteOut(
-					records.shots.filter((s) => written.has(s.id) && !!s.visualizerId).map((s) => s.visualizerId as string)
-				);
+			if (!r.stored) return false;
+			// A shot Free up space removed is back: pulls may take it again (#437 N5).
+			const written = shotsTheRunWrites(plan);
+			releaseRemoteOut(
+				records.shots.filter((s) => written.has(s.id) && !!s.visualizerId).map((s) => s.visualizerId as string)
+			);
+			// The deleted-shots ledger (#944, X28), with the history: the backup's
+			// entries are added to this device's, in either mode. No machine
+			// write, so not behind step 8's wait, which may skip. Best-effort, as
+			// every ledger write is: one that didn't land is a warning, and the
+			// restore goes on (#956 review).
+			if (records.deletedShots && plan.deletedShots === PlanAction.Apply) {
+				ledgerFailed = !restoreDeletedShots(records.deletedShots, now());
 			}
-			return r.stored;
+			return true;
 		}))
 	) {
 		return stopped('shots');
@@ -1031,7 +1058,7 @@ async function applyPlan(
 	let singletonsSkipped = false;
 	if (wantsSingletons) {
 		if (deps.failAt === 'settings') return stopped('settings');
-		const ran = await underMachine(locks, deps.machineWaitMs ?? MACHINE_WAIT_MS, () => {
+		const ran = await underMachine(locks, deps.machineWaitMs ?? MACHINE_WAIT_MS, async () => {
 			if (records.settings && plan.settings.common === PlanAction.Apply) {
 				singletonsOk = deps.singletons.settings(records.settings, plan.settings, replace) && singletonsOk;
 				settingsApplied = true;
@@ -1043,7 +1070,9 @@ async function applyPlan(
 				singletonsOk = deps.singletons.visualizerPrefs(records.visualizerPrefs) && singletonsOk;
 			}
 			if (records.flowCalibration && plan.flowCalibration === PlanAction.Apply) {
-				singletonsOk = deps.singletons.flowCalibration(records.flowCalibration) && singletonsOk;
+				singletonsOk =
+					(await deps.singletons.flowCalibration(records.flowCalibration, plan.flowCalibrationMerge ?? false)) &&
+					singletonsOk;
 			}
 		});
 		singletonsSkipped = !ran;
@@ -1059,5 +1088,5 @@ async function applyPlan(
 		dropMarker();
 		markerDropped = true;
 	}
-	return { kind: 'done', plan, curvesFailed, singletonsSkipped, settingsApplied, markerDropped };
+	return { kind: 'done', plan, curvesFailed, singletonsSkipped, settingsApplied, markerDropped, ledgerFailed };
 }

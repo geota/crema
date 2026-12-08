@@ -7,7 +7,8 @@
           0,
           2,
           3
-        ]
+        ],
+        "deleted": 0
       },
       "input": {
         "existing": [
@@ -48,7 +49,8 @@
     {
       "expected": {
         "duplicates": 2,
-        "keep": []
+        "keep": [],
+        "deleted": 0
       },
       "input": {
         "existing": [
@@ -79,7 +81,8 @@
         "duplicates": 2,
         "keep": [
           2
-        ]
+        ],
+        "deleted": 0
       },
       "input": {
         "existing": [
@@ -115,7 +118,8 @@
         "keep": [
           0,
           1
-        ]
+        ],
+        "deleted": 0
       },
       "input": {
         "existing": [],
@@ -156,7 +160,54 @@
         "keep": [
           1
         ],
-        "duplicates": 1
+        "duplicates": 1,
+        "deleted": 0
+      }
+    },
+    {
+      "name": "a shot on the deleted-shots ledger is left out and counted apart; one also here is a duplicate (#729)",
+      "input": {
+        "existing": [
+          {
+            "beanName": "Placeholder A",
+            "completedAt": 1790000001000
+          }
+        ],
+        "deleted": [
+          {
+            "beanName": "placeholder a",
+            "completedAt": 1790000001000
+          },
+          {
+            "beanName": "placeholder b",
+            "completedAt": 1790000002000
+          }
+        ],
+        "incoming": [
+          {
+            "beanName": "Placeholder A",
+            "completedAt": 1790000001400
+          },
+          {
+            "beanName": " PLACEHOLDER B ",
+            "completedAt": 1790000002999
+          },
+          {
+            "beanName": "Placeholder B",
+            "completedAt": 1790000002000
+          },
+          {
+            "beanName": "Placeholder C",
+            "completedAt": 1790000003000
+          }
+        ]
+      },
+      "expected": {
+        "keep": [
+          3
+        ],
+        "duplicates": 2,
+        "deleted": 1
       }
     }
   ],

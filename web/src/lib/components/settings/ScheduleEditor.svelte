@@ -60,34 +60,13 @@
 		{ iso: 7, label: 'S' }
 	];
 	const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-	/** A wake on a classic DE1 always ends in sleep (decision B1-sleep):
-	 *  after its last use, 30 min by default, and by its cap, 2 h by default.
-	 *  Unset = the default. */
-	const afterUseOptions = [
-		{ value: '15', label: 'Sleep 15 min after use' },
-		{ value: '', label: 'Sleep 30 min after use' },
-		{ value: '60', label: 'Sleep 1 h after use' },
-		{ value: '90', label: 'Sleep 90 min after use' }
-	];
-	const capOptions = [
-		{ value: '60', label: 'at most 1 h' },
-		{ value: '', label: 'at most 2 h' },
-		{ value: '180', label: 'at most 3 h' },
-		{ value: '240', label: 'at most 4 h' }
-	];
-	/** A Bengle's own firmware window, ending sooner at the next sleep. */
+	/** A Bengle's own firmware window, ending sooner at the next sleep. A
+	 *  classic DE1's wake has none: "Sleep after" sleeps it (X36). */
 	const keepAwakeOptions = [
 		{ value: '', label: 'Bengle awake 4 h' },
 		{ value: '30', label: 'Bengle awake 30 min' },
 		{ value: '60', label: 'Bengle awake 1 h' },
 		{ value: '120', label: 'Bengle awake 2 h' }
-	];
-	const afterShotOptions = [
-		{ value: '', label: 'Off' },
-		{ value: '10', label: '10 min' },
-		{ value: '20', label: '20 min' },
-		{ value: '30', label: '30 min' },
-		{ value: '60', label: '1 h' }
 	];
 
 	function hhmm(t: { hour: number; minute: number }): string {
@@ -119,7 +98,7 @@
 	<p class="sched-note">
 		Works while Crema is open in this tab.{#if isBengle}
 			This Bengle also keeps the wake times itself, so it wakes with Crema closed, and stays awake for its window.{:else}
-			Each wake sleeps the machine again after use.{/if} A wake never changes the selected profile.
+			After a wake, the machine sleeps by Sleep after.{/if} A wake never changes the selected profile.
 	</p>
 
 	{#each current.wakes as w, i (i)}
@@ -149,23 +128,11 @@
 				{/each}
 			</div>
 			{#if isBengle}
-				<!-- A Bengle's firmware window is its keep-awake: the core runs no
-				     after-use sleep on one. -->
+				<!-- A Bengle's firmware window is its keep-awake (X18). -->
 				<StSelect
 					value={w.keepAwakeMin != null ? String(w.keepAwakeMin) : ''}
 					options={keepAwakeOptions}
 					onChange={(v) => setWake(i, { keepAwakeMin: v ? Number(v) : undefined })}
-				/>
-			{:else}
-				<StSelect
-					value={w.sleepAfterUseMin != null && w.sleepAfterUseMin !== 30 ? String(w.sleepAfterUseMin) : ''}
-					options={afterUseOptions}
-					onChange={(v) => setWake(i, { sleepAfterUseMin: v ? Number(v) : undefined })}
-				/>
-				<StSelect
-					value={w.sleepCapMin != null && w.sleepCapMin !== 120 ? String(w.sleepCapMin) : ''}
-					options={capOptions}
-					onChange={(v) => setWake(i, { sleepCapMin: v ? Number(v) : undefined })}
 				/>
 			{/if}
 			<StToggle on={w.enabled} onChange={(v) => setWake(i, { enabled: v })} label="Wake time on" />
@@ -228,14 +195,6 @@
 		>
 			Add sleep time
 		</button>
-	</div>
-	<div class="sched-row">
-		<span class="sched-label">Sleep after the last shot</span>
-		<StSelect
-			value={current.sleepAfterShotMin != null ? String(current.sleepAfterShotMin) : ''}
-			options={afterShotOptions}
-			onChange={(v) => set({ sleepAfterShotMin: v ? Number(v) : undefined })}
-		/>
 	</div>
 </div>
 

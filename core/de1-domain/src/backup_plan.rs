@@ -31,9 +31,10 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::{
-    Bean, BrewRecipe, ConfirmLevel, CustomBrewMethod, Roaster, STORED_SHOT_FORMAT_VERSION,
-    StoredShot, app_settings::CommonSettings, container::Container, crema_jsonl::BackupImportPlan,
-    grinder::Grinder, is_builtin_recipe, is_custom_method_id, visualizer_sync::VisualizerSyncPrefs,
+    Bean, BrewRecipe, ConfirmAction, ConfirmLevel, CustomBrewMethod, Roaster,
+    STORED_SHOT_FORMAT_VERSION, StoredShot, app_settings::CommonSettings, confirm_gate,
+    container::Container, crema_jsonl::BackupImportPlan, grinder::Grinder, is_builtin_recipe,
+    is_custom_method_id, visualizer_sync::VisualizerSyncPrefs,
 };
 
 /// The header kind this build writes and reads.
@@ -91,6 +92,17 @@ pub enum Singleton {
     VisualizerPrefs,
     /// The flow-calibration ledger (#673), opaque: the core's own blob.
     FlowCalibration,
+    /// The deleted-shots ledger (#944, X28): `{entries:[DeletedShot]}`.
+    DeletedShots,
+}
+
+/// The deleted-shots line (#944, `kind` removed): the ledger's entries, as
+/// [`crate::deleted_shots::record_deleted_shots`] keeps them.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedShotsLine {
+    pub entries: Vec<crate::deleted_shots::DeletedShot>,
 }
 
 /// One line of a backup, read.
@@ -113,6 +125,10 @@ pub enum BackupLine {
     Singleton(Singleton, serde_json::Value),
     /// A `kind` this build doesn't know: skipped, and noted.
     Unknown(String),
+    /// A flow-calibration ledger the core can't read: skipped, and the
+    /// device keeps its own (#697). Not a bad line, so it never refuses a
+    /// Replace.
+    UnreadableFlowCalibration,
     /// The header of a shots export (`crema/v1`): not a backup.
     ShotsExport,
 }
@@ -178,7 +194,8 @@ pub enum ParsedBackupLine {
         profile: serde_json::Value,
     },
     /// A settings-like line by its kind (`settings`, `profileMeta`,
-    /// `recipeMeta`, `maintenance`, `visualizerPrefs`, `flowCalibration`),
+    /// `recipeMeta`, `maintenance`, `visualizerPrefs`, `flowCalibration`,
+    /// `deletedShots`),
     /// verbatim.
     Singleton {
         kind: &'static str,
@@ -207,6 +224,7 @@ impl Singleton {
             Self::Maintenance => "maintenance",
             Self::VisualizerPrefs => "visualizerPrefs",
             Self::FlowCalibration => "flowCalibration",
+            Self::DeletedShots => "deletedShots",
         }
     }
 }
@@ -230,6 +248,9 @@ pub fn parse_backup_line_parsed(line: &[u8]) -> ParsedBackupLine {
             value,
         },
         Ok(BackupLine::Unknown(kind)) => ParsedBackupLine::Unknown { kind },
+        Ok(BackupLine::UnreadableFlowCalibration) => ParsedBackupLine::Unknown {
+            kind: Singleton::FlowCalibration.kind().to_owned(),
+        },
         Ok(BackupLine::ShotsExport) => ParsedBackupLine::ShotsExport,
     }
 }
@@ -277,18 +298,27 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
         "maintenance" => Some(Singleton::Maintenance),
         "visualizerPrefs" => Some(Singleton::VisualizerPrefs),
         "flowCalibration" => Some(Singleton::FlowCalibration),
+        "deletedShots" => Some(Singleton::DeletedShots),
         _ => None,
     };
     if let Some(singleton) = singleton {
         map.remove("kind");
         let value = serde_json::Value::Object(map);
-        // A flow-calibration ledger the core can't read is a bad line, not a
-        // ledger to write over the device's (#673): the plan keeps the device's.
+        // A flow-calibration ledger the core can't read is never written over
+        // the device's (#673): the plan keeps the device's, and says so
+        // (#697).
         if singleton == Singleton::FlowCalibration
             && serde_json::from_value::<crate::flow_calibration::FlowCalibrationState>(
                 value.clone(),
             )
             .is_err()
+        {
+            return Ok(BackupLine::UnreadableFlowCalibration);
+        }
+        // So is a deleted-shots ledger with an entry that isn't one (#944):
+        // the device's ledger is kept whole.
+        if singleton == Singleton::DeletedShots
+            && serde_json::from_value::<DeletedShotsLine>(value.clone()).is_err()
         {
             return Err(LineError::BadRow);
         }
@@ -561,6 +591,12 @@ pub struct BackupManifest {
     /// The backup carries a flow-calibration ledger (#673).
     #[serde(default)]
     pub has_flow_calibration: bool,
+    /// The backup's flow-calibration ledger can't be read (#697).
+    #[serde(default)]
+    pub flow_calibration_unreadable: bool,
+    /// The backup carries a deleted-shots ledger (#944).
+    #[serde(default)]
+    pub has_deleted_shots: bool,
     /// The first [`PROBLEMS_LISTED`] problems.
     pub problems: Vec<LineProblem>,
     pub bad_lines: u32,
@@ -639,6 +675,7 @@ enum SingletonKey {
     Maintenance,
     VisualizerPrefs,
     FlowCalibration,
+    DeletedShots,
 }
 
 impl SingletonKey {
@@ -650,6 +687,7 @@ impl SingletonKey {
             Singleton::Maintenance => Self::Maintenance,
             Singleton::VisualizerPrefs => Self::VisualizerPrefs,
             Singleton::FlowCalibration => Self::FlowCalibration,
+            Singleton::DeletedShots => Self::DeletedShots,
         }
     }
 }
@@ -747,6 +785,9 @@ impl BackupScan {
                 self.problem(LineIssue::UnknownKind, None);
                 return;
             }
+            BackupLine::UnreadableFlowCalibration => {
+                self.manifest.flow_calibration_unreadable = true;
+            }
             BackupLine::Shot(shot, pinned) => {
                 if self.row(RowStore::Shots, &shot.id) {
                     self.manifest.shots.push(ManifestShot {
@@ -830,6 +871,7 @@ impl BackupScan {
             Singleton::Maintenance => m.has_maintenance = true,
             Singleton::VisualizerPrefs => m.has_visualizer_prefs = true,
             Singleton::FlowCalibration => m.has_flow_calibration = true,
+            Singleton::DeletedShots => m.has_deleted_shots = true,
         }
     }
 
@@ -990,7 +1032,9 @@ impl BackupImport {
                 self.singletons.push(key);
                 Some(BackupRecord::Singleton { kind, value })
             }
-            BackupLine::Unknown(_) | BackupLine::ShotsExport => None,
+            BackupLine::Unknown(_)
+            | BackupLine::UnreadableFlowCalibration
+            | BackupLine::ShotsExport => None,
         }
     }
 
@@ -1035,6 +1079,7 @@ pub fn import_backup_bytes(bytes: &[u8]) -> BackupImportPlan {
                     Singleton::Maintenance => &mut plan.maintenance,
                     Singleton::VisualizerPrefs => &mut plan.visualizer_prefs,
                     Singleton::FlowCalibration => &mut plan.flow_calibration,
+                    Singleton::DeletedShots => &mut plan.deleted_shots,
                 };
                 *slot = Some(value);
             }
@@ -1249,6 +1294,9 @@ pub enum PlanCode {
     UnknownKinds,
     Duplicates,
     DeletedHere,
+    /// The backup's flow calibration can't be read: this device keeps its
+    /// own (#697). A warning, never a refusal.
+    FlowCalibrationKept,
 }
 
 /// One refusal or warning.
@@ -1496,9 +1544,23 @@ pub struct RestorePlan {
     pub maintenance: PlanAction,
     pub visualizer_prefs: PlanAction,
     /// The flow-calibration ledger (#673): the backup's replaces the device's
-    /// on Replace, or on a merge into an empty one.
+    /// on Replace, or on a merge into an empty one, and merges into it on a
+    /// merge (#697, [`flow_calibration_merge`](Self::flow_calibration_merge)).
     #[serde(default = "plan_keep")]
     pub flow_calibration: PlanAction,
+    /// Apply [`flow_calibration`](Self::flow_calibration) by merging the
+    /// backup's rows into the device's ledger
+    /// ([`FlowCalibrationState::merge`](crate::flow_calibration::FlowCalibrationState::merge)),
+    /// not by replacing it.
+    #[serde(default)]
+    pub flow_calibration_merge: bool,
+    /// The deleted-shots ledger (#944, X28): Apply whenever the backup carries
+    /// one, in either mode. Applying adds its entries to the device's
+    /// ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
+    /// replaces them: an entry dropped would let a re-import bring a deleted
+    /// shot back.
+    #[serde(default = "plan_keep")]
+    pub deleted_shots: PlanAction,
     pub profile_meta: ProfileMetaPlan,
     pub recipe_meta: RecipeMetaPlan,
     /// Replace clears an active bean the backup doesn't have.
@@ -1685,6 +1747,9 @@ pub fn plan_restore(
             warnings.push(note);
         }
     }
+    if m.flow_calibration_unreadable {
+        warnings.push(PlanNote::new(PlanCode::FlowCalibrationKept));
+    }
     for c in &m.count_mismatches {
         let note = PlanNote::new(PlanCode::CountMismatch)
             .count32(c.lines)
@@ -1797,12 +1862,21 @@ pub fn plan_restore(
     } else {
         PlanAction::Keep
     };
+    // A merge into a ledger with rows merges them (#697); one the shell
+    // didn't report keeps the device's.
+    let flow_calibration_merge =
+        m.has_flow_calibration && !replace && local.flow_calibration_rows.is_some_and(|r| r > 0);
     let flow_calibration =
-        if m.has_flow_calibration && (replace || local.flow_calibration_rows == Some(0)) {
+        if m.has_flow_calibration && (replace || local.flow_calibration_rows.is_some()) {
             PlanAction::Apply
         } else {
             PlanAction::Keep
         };
+    let deleted_shots = if m.has_deleted_shots {
+        PlanAction::Apply
+    } else {
+        PlanAction::Keep
+    };
     let profile_meta = profile_meta_plan(m.profile_meta.as_ref(), &local.profile_meta, mode);
     let recipe_meta = recipe_meta_plan(m.recipe_meta.as_ref(), &local.recipe_meta, mode);
     let clear_active_bean = replace
@@ -1860,6 +1934,8 @@ pub fn plan_restore(
         maintenance,
         visualizer_prefs,
         flow_calibration,
+        flow_calibration_merge,
+        deleted_shots,
         profile_meta,
         recipe_meta,
         clear_active_bean,
@@ -1874,10 +1950,12 @@ pub fn plan_restore(
 /// Merge, or one that won't run, asks nothing.
 fn confirm_level(mode: RestoreMode, verdict: Verdict, shots: &ShotPlan) -> ConfirmLevel {
     match (mode, verdict) {
-        (RestoreMode::Replace, _) => ConfirmLevel::replace(),
+        (RestoreMode::Replace, _) => confirm_gate(&ConfirmAction::RestoreReplace).level,
         (RestoreMode::Merge, Verdict::Refused) => ConfirmLevel::None,
-        (RestoreMode::Merge, Verdict::Confirm) => ConfirmLevel::Ask,
-        (RestoreMode::Merge, Verdict::Ok) if !shots.deleted_here.is_empty() => ConfirmLevel::Ask,
+        (RestoreMode::Merge, Verdict::Confirm) => confirm_gate(&ConfirmAction::RestoreMerge).level,
+        (RestoreMode::Merge, Verdict::Ok) if !shots.deleted_here.is_empty() => {
+            confirm_gate(&ConfirmAction::RestoreMerge).level
+        }
         (RestoreMode::Merge, Verdict::Ok) => ConfirmLevel::None,
     }
 }

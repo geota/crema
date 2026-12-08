@@ -2763,6 +2763,15 @@ pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
     de1_domain::filter_pills_json(input_json)
 }
 
+/// A Replace restore's "Back up first" label (#680). See `de1_domain::back_up_first_label`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = backUpFirstLabelJson)]
+pub fn back_up_first_label_json(input_json: &str) -> Result<String, String> {
+    de1_domain::back_up_first_label_json(input_json)
+}
+
 /// The Forget dialog's words (#618). See `de1_domain::forget_device_text`.
 ///
 /// # Errors
@@ -3325,6 +3334,17 @@ pub fn guess_scale_from_first_weight_packet(bytes: &[u8]) -> Option<String> {
 #[wasm_bindgen(js_name = foldReplayMetaJsonl)]
 pub fn fold_replay_meta_jsonl(payloads_json: &str) -> Result<String, String> {
     de1_domain::fold_meta_jsonl_json(payloads_json)
+}
+
+/// The shot-context `META` capture entry (#872): `{ shot, atStart, tMs }`
+/// in, the entry or `null` out. See `de1_domain::shot_capture_context_json`.
+///
+/// # Errors
+///
+/// The parse error when the input isn't that shape.
+#[wasm_bindgen(js_name = shotCaptureContextJson)]
+pub fn shot_capture_context_json(input_json: &str) -> Result<String, String> {
+    de1_domain::shot_capture_context_json(input_json)
 }
 
 /// Build a Beanconqueror main JSON from a Crema envelope. The shell
@@ -4659,6 +4679,13 @@ impl CremaBridge {
         self.state().core.followed_grinder_id()
     }
 
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`: a request's
+    /// reply deadline runs from its last frame written. See
+    /// `CremaCore::grinder_frame_written`.
+    pub fn grinder_frame_written(&self, now_ms: f64) {
+        self.state().core.grinder_frame_written(now_ms as u64);
+    }
+
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):
     /// the grind it claimed goes back for the next shot. See
     /// `CremaCore::release_shot_grind`.
@@ -4967,9 +4994,11 @@ impl CremaBridge {
 
     /// The learned SAW drip model as a JSON blob — the shell persists it
     /// in localStorage and re-seeds it at startup via
-    /// [`load_saw_model_json`](Self::load_saw_model_json).
+    /// [`load_saw_model_json`](Self::load_saw_model_json). Always the live
+    /// core's: during a replay the shadow core's model is empty, and saving
+    /// it would erase the stored one (#697).
     pub fn saw_model_json(&self) -> String {
-        self.state().core.saw_model_json()
+        self.state().live_core().saw_model_json()
     }
 
     /// Seed the learned SAW drip model from its persisted blob (`None` when
@@ -4979,7 +5008,10 @@ impl CremaBridge {
     /// the model starts fresh and the shell must quarantine `raw` before its
     /// next save (Decenza 95146a0c). See `de1_domain::saw_learning`.
     pub fn load_saw_model_json(&self, json: Option<String>) -> String {
-        let outcome = self.state().core.load_saw_model_json(json.as_deref());
+        let outcome = self
+            .state()
+            .live_core()
+            .load_saw_model_json(json.as_deref());
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
 
@@ -5145,6 +5177,14 @@ impl CremaBridge {
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
 
+    /// Merge a restored backup's flow-calibration ledger into the live one
+    /// (a restore's merge, #697); save
+    /// [`flow_calibration_json`](Self::flow_calibration_json) after. `false`
+    /// changes nothing. See `CremaCore::merge_flow_calibration_json`.
+    pub fn merge_flow_calibration_json(&self, json: String) -> bool {
+        self.state().live_core().merge_flow_calibration_json(&json)
+    }
+
     /// The flow-calibration view of the connected DE1, as a JSON
     /// `FlowCalView` (#674). Always the live core's.
     pub fn flow_cal_view_json(&self) -> String {
@@ -5234,6 +5274,16 @@ impl CremaBridge {
     /// `RetentionView` (#675). Refresh it on each `FlowCalibrationChanged`.
     pub fn retention_view_json(&self) -> String {
         self.state().live_core().retention_view_json()
+    }
+
+    /// On a remote, the hub's "Weight estimate model" view (a JSON
+    /// `RetentionView`, from the hub's relay snapshot; `None` when it sends
+    /// none): the remote's estimate and row show the hub's (#747). See
+    /// `CremaCore::set_hub_retention_json`.
+    pub fn set_hub_retention_json(&self, json: Option<String>) {
+        self.state()
+            .live_core()
+            .set_hub_retention_json(json.as_deref());
     }
 
     /// What a stored shot's estimate line adds for the model that made it
@@ -6566,6 +6616,30 @@ mod tests {
         assert_eq!(bridge.flow_calibration_json(), ledger);
     }
 
+    /// #697: the SAW model a save reads during a replay is the live core's,
+    /// not the shadow's empty one, and a seed goes to the live core.
+    #[test]
+    fn the_saw_model_stays_the_live_cores_through_a_replay() {
+        let bridge = CremaBridge::new();
+        let empty = bridge.saw_model_json();
+        let model = empty.replace(r#""bootstrapLag":{}"#, r#""bootstrapLag":{"Bookoo":0.42}"#);
+        assert_ne!(model, empty, "{empty}");
+        assert!(
+            bridge
+                .load_saw_model_json(Some(model.clone()))
+                .contains("Loaded")
+        );
+        assert_eq!(bridge.saw_model_json(), model);
+        bridge.begin_replay().unwrap();
+        assert_eq!(
+            bridge.saw_model_json(),
+            model,
+            "the live model, not the shadow's"
+        );
+        bridge.end_replay();
+        assert_eq!(bridge.saw_model_json(), model);
+    }
+
     // ── Panic recovery (cohort review 2026-10-25, report 01 P2-3) ─────
 
     /// What a wasm trap does to the bridge: the call's guard is never
@@ -7359,4 +7433,13 @@ mod history_oracle;
 #[wasm_bindgen(js_name = stepHoldsScreenJson)]
 pub fn step_holds_screen_json(input_json: &str) -> Result<String, String> {
     de1_domain::step_holds_screen_json(input_json)
+}
+
+/// An action's confirm gate, the core's table (#602). See `de1_domain::confirm_gate`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = confirmGateJson)]
+pub fn confirm_gate_json(input_json: &str) -> Result<String, String> {
+    de1_domain::confirm_gate_json(input_json)
 }

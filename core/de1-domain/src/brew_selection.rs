@@ -298,10 +298,12 @@ pub fn pick_brew_selection_json(input_json: &str) -> Result<String, String> {
 
 // ── The lock (§4) ────────────────────────────────────────────────────
 
-/// What runs, for [`brew_pick_lock`].
+/// What runs, for [`brew_pick_lock`]. Both fields are required and no other
+/// is accepted (#692): a missing or misspelt one is an error, never "idle",
+/// so a verdict can't say load while something runs.
 #[typeshare]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrewPickLockInput {
     /// A DE1 espresso shot is running on the machine this device shows: its
     /// own, or on a remote the hub's (from the relayed machine state).
@@ -606,7 +608,10 @@ mod tests {
     #[test]
     fn nothing_running_leaves_the_rows_enabled() {
         assert_eq!(brew_pick_lock(BrewPickLockInput::default()), None);
-        assert_eq!(brew_pick_lock_json("{}").unwrap(), None);
+        assert_eq!(
+            brew_pick_lock_json(r#"{"shotRunning":false,"guidedBrewRunning":false}"#).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -638,7 +643,7 @@ mod tests {
             assert_eq!(brew.note, LOCK_NOTE_BREW);
         }
         assert_eq!(
-            brew_pick_lock_json(r#"{"guidedBrewRunning":true}"#)
+            brew_pick_lock_json(r#"{"shotRunning":false,"guidedBrewRunning":true}"#)
                 .unwrap()
                 .unwrap(),
             r#"{"reason":"guidedBrew","recipesLocked":true,"note":"Finish the current brew first"}"#

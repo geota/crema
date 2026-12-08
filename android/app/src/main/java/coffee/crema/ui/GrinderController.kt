@@ -206,6 +206,16 @@ class GrinderController internal constructor(
                 ))
             }
         }
+        // The firmware is confirmed: what it accepts replaces what identify
+        // read before the firmware was known (#687).
+        lane.on<Event.GrinderCapabilitiesChanged> { e ->
+            val caps = e.content.capabilities
+            updateUi { s ->
+                s.copy(connectedGrinder = s.connectedGrinder.copy(unit = caps.setting?.unit, commands = caps.commands))
+            }
+        }
+        // A refused write, as the core words it.
+        lane.on<Event.GrinderWriteFailed> { e -> appendLog(e.content.message) }
         lane.on<Event.GrinderLinkDead> { e ->
             val reason = e.content.reason
             appendLog("Grinder link dead: ${reason.string}")
@@ -544,10 +554,12 @@ class GrinderController internal constructor(
 
     /** The manager identified the grinder: its model and the dial's unit. */
     internal fun onIdentified(model: String, capabilitiesJson: String?) {
-        val unit = capabilitiesJson?.let {
-            runCatching { json.decodeFromString(coffee.crema.core.GrinderCapabilities.serializer(), it).setting?.unit }.getOrNull()
+        val caps = capabilitiesJson?.let {
+            runCatching { json.decodeFromString(coffee.crema.core.GrinderCapabilities.serializer(), it) }.getOrNull()
         }
-        updateUi { s -> s.copy(connectedGrinder = s.connectedGrinder.copy(model = model, unit = unit)) }
+        updateUi { s ->
+            s.copy(connectedGrinder = s.connectedGrinder.copy(model = model, unit = caps?.setting?.unit, commands = caps?.commands))
+        }
     }
 
     /** The manager's mismatch callback. */

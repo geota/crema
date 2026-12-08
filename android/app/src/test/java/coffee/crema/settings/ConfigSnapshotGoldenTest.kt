@@ -44,6 +44,8 @@ class ConfigSnapshotGoldenTest {
             status = TtrStatus.Estimating, secs = 170u, readyAtMs = 1_170_000L, headC = 80f, targetC = 88f,
             progress = 0.5f, source = TtrSource.Blend, priorRows = 6u,
         ),
+        // #747: the hub's weight estimate model, for a remote's estimate.
+        retention = HUB_RETENTION,
         // #663: the hub's cup, its changes and what they resolve to.
         cup = coffee.crema.ui.RemoteFixture.hubCupWith(null, coffee.crema.core.CupChanges(dose = 20f, yield = 40f, brewTemp = 94f, preinf = 6f)),
         primaryName = "Old tablet",
@@ -70,6 +72,15 @@ class ConfigSnapshotGoldenTest {
             sleeps = listOf(coffee.crema.core.SleepTime(hour = 22u, minute = 0u, days = emptyList(), enabled = true)),
         ),
     )
+
+    /** #747: the hub's weight estimate model rides the snapshot; an older hub's has none. */
+    @Test
+    fun `the hub's weight estimate model reaches a remote`() {
+        val decoded = coreJson.decodeFromString(ConfigSnapshot.serializer(), Golden.require("config-snapshot/schema.json"))
+        kotlin.test.assertEquals(HUB_RETENTION, decoded.retention)
+        val older = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject - "retention"
+        kotlin.test.assertNull(coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(older).toString()).retention)
+    }
 
     /** #671: a remote shows the hub's time to ready from the snapshot (its own
      *  read-only core never runs the tracker), and an older hub's has none. */
@@ -243,5 +254,14 @@ class ConfigSnapshotGoldenTest {
         // The rev is required, as a snapshot's is.
         assertFailsWith<SerializationException> { coreJson.decodeFromString(DoseFollowUpdate.serializer(), """{"doseFollow":null}""") }
     }
-}
 
+    companion object {
+        /** A hub that learned 9 g from 12 weighed shots (#747). */
+        val HUB_RETENTION = coffee.crema.core.RetentionView(
+            machine = coffee.crema.core.FlowCalMachine.Ready, useDefaults = false,
+            fit = coffee.crema.core.RetentionFit(baseG = 9f, shots = 12u, maeFit = 1.1f, maeDefault = 2.4f, adopted = true),
+            baseInUseG = 9f, row = "Learned from 12 weighed shots.", button = "Use defaults", buttonEnabled = true,
+            useDefaultsToast = "Weight estimate uses the defaults.",
+        )
+    }
+}

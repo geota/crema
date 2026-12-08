@@ -19,7 +19,7 @@
  */
 
 import { Effect } from 'effect';
-import { brew_ratio, shotEffectsJson } from '#lib/wasm/de1_wasm.js';
+import { brew_ratio, shotCaptureContextJson, shotEffectsJson } from '#lib/wasm/de1_wasm.js';
 import type { CaptureEntry } from '#lib/capture/index.js';
 import { getCaptureStore } from '#lib/capture/index.js';
 import { getBeanStore } from '#lib/bean/index.js';
@@ -30,7 +30,7 @@ import { toast } from '#lib/components/shared/toast.svelte.js';
 import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getActiveShotStore, type ActiveShotData } from '#lib/state/active-shot.svelte.js';
-import type { ShotCaptureContext, ShotEffects, ShotEffectsInput } from '#lib/core/crema-core.js';
+import type { ShotCaptureContext, ShotEffects, ShotEffectsInput, ShotStartContext } from '#lib/core/crema-core.js';
 import { ShotDisposition } from '#lib/core/crema-core.js';
 import { appendSyncLog, directionPushes, readSyncConfig } from '#lib/visualizer/index.js';
 import { uploadsHeld } from '#lib/visualizer/sync-config.js';
@@ -493,7 +493,7 @@ function fireShotWebhook(
  */
 async function persistCaptureSlice(
 	shot: StoredShot,
-	activeMeta: Record<string, unknown>,
+	activeMeta: ShotStartContext,
 	fromMs: number,
 	toMs: number,
 	sliceJsonl: (fromMs: number, toMs: number) => Promise<string>
@@ -529,11 +529,11 @@ async function persistCaptureSlice(
 }
 
 /**
- * The at-shot-start META fields the active shot holds: the profile name and
+ * The at-shot-start context the active shot holds: the profile name and
  * the Quick Sheet values. Read at the completion, before the store clears.
  */
-function atShotStartMeta(active: ActiveShotData | null): Record<string, unknown> {
-	const meta: Record<string, unknown> = {};
+function atShotStartMeta(active: ActiveShotData | null): ShotStartContext {
+	const meta: ShotStartContext = {};
 	if (!active) return meta;
 	if (active.profileName) meta.profileName = active.profileName;
 	const brewParams = active.brewParams;
@@ -548,48 +548,25 @@ function atShotStartMeta(active: ActiveShotData | null): Record<string, unknown>
 }
 
 /**
- * The at-shot-start META `CaptureEntry` appended after the core's
- * connect-phase META prelude. Two META lines is intentional: the
- * core's is wire-side identity the replay driver needs BEFORE the
- * bytes that follow; this one is the shot's context, which a replay
- * hands back to the core as its selections (REVIEW-CORE H3).
- * `foldMeta` in `lib/replay/capture.ts` merges both onto one
- * `ReplayMeta` view.
- *
- * The bag, grinder and grind are the ones the shot recorded (the core
- * froze them at shot start). The grind is the top-level `grind`, so a shot
- * with no bag replays with it too (PLAN follow-up 36); the bag block's
- * `grinderSetting` keeps it as well, for readers from before that key.
- *
- * `profileBytesHex` is deliberately absent — the core doesn't surface
- * the byte-exact upload payload and caching it shell-side is multi-file
- * plumbing deferred per the task spec.
+ * The shot-context META `CaptureEntry` appended after the core's
+ * connect-phase META prelude: the core's `shot_capture_context` (#872), the
+ * line Android writes too. Two META lines is intentional: the core's is
+ * wire-side identity the replay driver needs BEFORE the bytes that follow;
+ * this one is the shot's context, which a replay hands back to the core as
+ * its selections (REVIEW-CORE H3). `foldMeta` in `lib/replay/capture.ts`
+ * merges both onto one `ReplayMeta` view. Null when there's nothing to say,
+ * or when the core can't read the shot.
  */
-export function buildAtShotStartMeta(
-	tMs: number,
-	shot: StoredShot,
-	activeMeta: Record<string, unknown>
-): CaptureEntry | null {
-	const meta: Record<string, unknown> = { ...activeMeta };
-	if (shot.bean) {
-		const bean: Record<string, unknown> = {};
-		const name = shot.bean.name?.trim() ?? '';
-		const roaster = shot.bean.roasterName?.trim() ?? '';
-		if (name) bean.name = name;
-		if (roaster) bean.roaster = roaster;
-		if (shot.bean.roastedOn) bean.roastedOn = shot.bean.roastedOn;
-		if (shot.bean.roastLevel != null) bean.roastLevel = shot.bean.roastLevel;
-		if (shot.bean.notes) bean.notes = shot.bean.notes;
-		const grind = shot.metadata?.grinderSetting?.trim();
-		if (grind) bean.grinderSetting = grind;
-		if (Object.keys(bean).length > 0) meta.bean = bean;
+export function buildAtShotStartMeta(tMs: number, shot: StoredShot, atStart: ShotStartContext): CaptureEntry | null {
+	try {
+		const out = shotCaptureContextJson(
+			JSON.stringify({ shot, atStart, tMs: Math.max(0, Math.round(tMs)) })
+		);
+		return JSON.parse(out) as CaptureEntry | null;
+	} catch (err) {
+		console.warn('[capture gate] no shot-context line', { shotId: shot.id, err });
+		return null;
 	}
-	const grinder = shot.grinderModel?.trim();
-	if (grinder) meta.grinderModel = grinder;
-	const grind = shot.metadata?.grinderSetting?.trim();
-	if (grind) meta.grind = grind;
-	if (Object.keys(meta).length === 0) return null;
-	return { t: Math.round(tMs), dir: 'in', src: 'META', hex: '', meta };
 }
 
 /** Every failure `ShotSync.uploadShot` can surface. */

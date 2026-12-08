@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.core.ConfirmAction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -358,7 +359,7 @@ private fun GrinderSettings(vm: MainViewModel, ui: MainUiState, g: Grinder, wide
             title = "Remove ${g.name}?",
             body = "It leaves Devices and the pickers. Shots and bags keep it, and you can restore it from Archived.",
             confirmLabel = "Remove",
-            danger = true,
+            action = ConfirmAction.RemoveGrinder,
             onConfirm = { removing = false; vm.archiveGrinder(g.id) },
             onDismiss = { removing = false },
         )

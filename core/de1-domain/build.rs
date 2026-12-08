@@ -1,49 +1,91 @@
 //! Generates the conformance suite's dispatch (`tests/conformance.rs`) from
 //! the vector files, so adding a rule never edits a shared list.
 //!
-//! Each `tests/fixtures/conformance/*.json` names a `fn`; the generated
-//! `$OUT_DIR/conformance_dispatch.rs` maps it to `de1_domain::{fn}_json`. A
-//! vector whose bridge doesn't exist is a compile error in the test, naming
-//! the missing function. A recipe function (`de1_domain::RECIPE_CALL_FNS`)
-//! has its `{fn}_json` too, though the runner calls it through
-//! `recipe_call`, as the shells do. Library builds include nothing from here: only the
-//! integration test reads the file.
+//! The vector folders are the subfolders of `tests/fixtures/` that hold a
+//! vector file (a JSON object with `fn` and `cases`). All three runners find
+//! them the same way (#692), so none keeps a folder list. Each vector file
+//! names a `fn`; the generated `$OUT_DIR/conformance_dispatch.rs` maps it to
+//! `de1_domain::{fn}_json`. A vector whose bridge doesn't exist is a compile
+//! error in the test, naming the missing function. A recipe function
+//! (`de1_domain::RECIPE_CALL_FNS`) has its `{fn}_json` too, though the runner
+//! calls it through `recipe_call`, as the shells do. Library builds include
+//! nothing from here: only the integration test reads the file.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-const VECTORS: &str = "tests/fixtures/conformance";
+const FIXTURES: &str = "tests/fixtures";
+
+/// The `.json` files in `dir`, sorted.
+fn json_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "json"))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    files
+}
+
+/// A vector file: a JSON object with `fn` and `cases`.
+fn is_vector_file(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| {
+            v.as_object()
+                .map(|o| o.contains_key("fn") && o.contains_key("cases"))
+        })
+        .unwrap_or(false)
+}
+
+/// The subfolders of `root` holding a vector file, sorted, as the runners
+/// find them.
+fn vector_folders(root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_dir())
+                .filter(|d| json_files(d).iter().any(|f| is_vector_file(f)))
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.sort();
+    dirs
+}
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    // A directory path makes cargo rescan it, so a new file reruns this too.
-    println!("cargo::rerun-if-changed={VECTORS}");
+    // A directory path makes cargo rescan it, so a new file or folder reruns
+    // this too.
+    println!("cargo::rerun-if-changed={FIXTURES}");
 
     let mut funcs: Vec<String> = Vec::new();
-    // A missing folder (a packaged crate) generates an empty dispatch; the
-    // test then fails on the folder itself.
-    if let Ok(entries) = fs::read_dir(VECTORS) {
-        for entry in entries {
-            let path = entry.expect("read conformance folder").path();
-            if path.extension().is_none_or(|x| x != "json") {
-                continue;
-            }
-            let text =
-                fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let value: serde_json::Value = serde_json::from_str(&text)
-                .unwrap_or_else(|e| panic!("{}: not JSON: {e}", path.display()));
-            let func = value
-                .get("fn")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_else(|| panic!("{}: no string `fn`", path.display()));
-            assert!(
-                is_ident(func),
-                "{}: `fn` {func:?} is not a snake_case Rust identifier",
-                path.display()
-            );
-            funcs.push(func.to_owned());
-        }
+    // No folders (a packaged crate) generates an empty dispatch; the test
+    // then fails on the missing folders.
+    for path in vector_folders(Path::new(FIXTURES))
+        .iter()
+        .flat_map(|d| json_files(d))
+    {
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("{}: not JSON: {e}", path.display()));
+        // A file in a vector folder that isn't a vector fails the runners,
+        // naming it; there is nothing to dispatch for it here.
+        let Some(func) = value.get("fn").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        assert!(
+            is_ident(func),
+            "{}: `fn` {func:?} is not a snake_case Rust identifier",
+            path.display()
+        );
+        funcs.push(func.to_owned());
     }
     funcs.sort();
     funcs.dedup();
@@ -54,7 +96,7 @@ fn main() {
     }
     let code = format!(
         "/// The core's JSON bridge for `func`, or `None` when no vector names it.\n\
-         /// Generated by `build.rs` from `{VECTORS}/*.json`.\n\
+         /// Generated by `build.rs` from the vector folders under `{FIXTURES}`.\n\
          fn json_bridge(func: &str) -> Option<JsonBridge> {{\n    \
              Some(match func {{\n{arms}        _ => return None,\n    }})\n}}\n"
     );

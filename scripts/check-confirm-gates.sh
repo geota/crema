@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# #602 G5 / #608: a typed confirm word is written in one place per shell, the
-# confirm adapter, which renders a `ConfirmLevel` (from the core where it
-# decides one, such as the restore plan's `confirm`). Any other call site that
-# hard-codes `requireTyped` with a string literal fails, and so does one that
-# builds a typed level by hand, so the next destructive action can't pick its
-# own gate.
+# #602 / #680: a confirm's gate comes from the core's table (`confirm_gate`),
+# through each shell's confirm adapter, which takes a `ConfirmAction`. The
+# types already stop a call site from making a confirm destructive or typed by
+# hand: web's `ConfirmOptions` and Android's `CremaConfirmDialog` have no
+# `danger`, `requireTyped` or `level`. This grep backs them up: it fails on a
+# typed word written in shell code (a `requireTyped` literal, a hand-built
+# typed level, or the core's words ERASE / UPDATE quoted outside the
+# generated bindings), so the next destructive action can't pick its own gate.
 #
 #   web:     web/src/lib/components/shared/confirm-dialog.svelte.ts
 #   Android: android/app/src/main/java/coffee/crema/ui/components/CremaComponents.kt
@@ -20,24 +22,24 @@ ANDROID_ADAPTER='android/app/src/main/java/coffee/crema/ui/components/CremaCompo
 status=0
 
 # web: `requireTyped: 'ERASE'`, `requireTyped = "x"`, a template literal, one
-# behind a condition (`requireTyped: wipe ? 'ERASE' : undefined`), or a
-# hand-built `{ type: 'typed', … }` level.
-if git grep -nE "requireTyped[[:space:]]*[:=][^,;]*['\"\`]|type:[[:space:]]*['\"]typed['\"]" -- \
+# behind a condition (`requireTyped: wipe ? 'ERASE' : undefined`), a
+# hand-built `{ type: 'typed', … }` level, or the word itself.
+if git grep -nE "requireTyped[[:space:]]*[:=][^,;]*['\"\`]|type:[[:space:]]*['\"]typed['\"]|['\"](ERASE|UPDATE)['\"]" -- \
 	'web/src/*.ts' 'web/src/*.svelte' 'web/src/*.js' \
 	":!$WEB_ADAPTER" ':!web/src/lib/core/crema-core.ts' \
 	':!*.vitest.ts' ':!*.test.ts' ':!*.spec.ts'; then
-	echo "::error::A typed confirm word above is hard-coded outside $WEB_ADAPTER: take the level from the core plan, or add a named level there (#602)." >&2
+	echo "::error::A typed confirm word above is hard-coded in web: pass a ConfirmAction to confirmAction (or gateFor), and add the action to the core's confirm_gate table if it's new (#602)." >&2
 	status=1
 fi
 
 # Android: `requireTyped = "ERASE"` (and a raw string), one behind a condition
-# (`requireTyped = if (wipe) "ERASE" else null`), or a hand-built
-# `ConfirmLevel.Typed("…")`.
-if git grep -nE 'requireTyped[[:space:]]*=[^,]*"|ConfirmLevel\.Typed\([[:space:]]*"' -- \
-	'android/app/src/main/*.kt' ":!$ANDROID_ADAPTER"; then
-	echo "::error::A typed confirm word above is hard-coded outside $ANDROID_ADAPTER: pass a ConfirmLevel as \`level\` (#602)." >&2
+# (`requireTyped = if (wipe) "ERASE" else null`), a hand-built
+# `ConfirmLevel.Typed("…")`, or the word itself.
+if git grep -nE 'requireTyped[[:space:]]*=[^,]*"|ConfirmLevel\.Typed\([[:space:]]*"|"(ERASE|UPDATE)"' -- \
+	'android/app/src/main/*.kt' ":!$ANDROID_ADAPTER" ':!android/app/src/main/java/coffee/crema/core/*'; then
+	echo "::error::A typed confirm word above is hard-coded in Android: pass a ConfirmAction as \`action\` (or use confirmGate), and add the action to the core's confirm_gate table if it's new (#602)." >&2
 	status=1
 fi
 
-[ "$status" -eq 0 ] && echo "confirm gates: typed words only in the adapters"
+[ "$status" -eq 0 ] && echo "confirm gates: every typed word comes from the core"
 exit "$status"

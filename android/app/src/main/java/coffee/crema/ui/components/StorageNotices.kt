@@ -1,5 +1,6 @@
 package coffee.crema.ui.components
 
+import coffee.crema.core.ConfirmAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -185,7 +186,7 @@ fun FreeUpSpaceDialog(
             backup == FreeUpBackup.NONE -> "Delete $n shot${if (n == 1) "" else "s"}"
             else -> "Back up, then delete $n"
         },
-        danger = true,
+        action = ConfirmAction.FreeUpSpace,
         icon = "trash",
         armed = !counting && !busy && plan != null && n > 0,
         onConfirm = {

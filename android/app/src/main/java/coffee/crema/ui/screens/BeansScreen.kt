@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.core.ConfirmAction
 import coffee.crema.beans.archiveFormat
 import coffee.crema.core.ArchiveFormat
 import coffee.crema.ui.grinderRailDot
@@ -53,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -214,7 +216,9 @@ fun BeansScreen(
     }
     // Beans → Export: the core's archive plans (#612, #613), saved through the
     // picker. octet-stream keeps the suggested name as given.
-    var pendingExport by remember { mutableStateOf<ArchiveFormat?>(null) }
+    // Saveable: the save picker can outlive this activity, and its answer then
+    // lands in a new one that must still know which archive to write (#704).
+    var pendingExport by rememberSaveable { mutableStateOf<ArchiveFormat?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val f = pendingExport; pendingExport = null
         if (uri != null && f != null) vm.exportBeansArchive(uri, f)
@@ -781,6 +785,7 @@ private fun BeanCard(
             title = "Delete bean?",
             body = "“${bean.name}” will be removed. This can’t be undone.",
             what = "bag",
+            action = ConfirmAction.DeleteBag,
             remoteAvailable = remoteDeleteAvailable,
             onConfirm = { remote -> onDelete(remote); confirmDelete = false },
             onDismiss = { confirmDelete = false },

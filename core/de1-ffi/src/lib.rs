@@ -2375,6 +2375,17 @@ pub fn calibration_row_text_json(input_json: String) -> Result<String, CremaErro
     de1_domain::calibration_row_text_json(&input_json).map_err(crema_err)
 }
 
+/// A Replace restore's "Back up first" label (#680): a `BackupDestination`
+/// JSON in (`"drive"` or `"file"`), the label as a JSON string out. See
+/// [`de1_domain::back_up_first_label`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn back_up_first_label_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::back_up_first_label_json(&input_json).map_err(crema_err)
+}
+
 /// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
 /// `ForgetDeviceText` JSON out. See [`de1_domain::forget_device_text`].
 ///
@@ -3629,6 +3640,17 @@ pub fn identify_device(advertised_name: String, service_uuids: Vec<String>) -> O
 #[uniffi::export]
 pub fn fold_replay_meta_jsonl(payloads_json: String) -> Result<String, CremaError> {
     de1_domain::fold_meta_jsonl_json(&payloads_json).map_err(crema_err)
+}
+
+/// The shot-context `META` capture entry (#872): `{ shot, atStart, tMs }`
+/// in, the entry or `null` out. See [`de1_domain::shot_capture_context_json`].
+///
+/// # Errors
+///
+/// The parse error when the input isn't that shape.
+#[uniffi::export]
+pub fn shot_capture_context_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::shot_capture_context_json(&input_json).map_err(crema_err)
 }
 
 /// Build a Beanconqueror main JSON from a Crema envelope. See
@@ -4973,6 +4995,13 @@ impl CremaBridge {
         self.core().followed_grinder_id()
     }
 
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`: a request's
+    /// reply deadline runs from its last frame written. See
+    /// [`de1_app::CremaCore::grinder_frame_written`].
+    pub fn grinder_frame_written(&self, now_ms: u64) {
+        self.core().grinder_frame_written(now_ms);
+    }
+
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):
     /// the grind it claimed goes back for the next shot. See
     /// [`de1_app::CremaCore::release_shot_grind`].
@@ -5441,6 +5470,13 @@ impl CremaBridge {
         serde_json::to_string(&outcome).unwrap_or_else(|_| r#"{"type":"Absent"}"#.to_owned())
     }
 
+    /// Merge a restored backup's flow-calibration ledger into this one (a
+    /// restore's merge, #697); save `flow_calibration_json` after. `false`
+    /// changes nothing. See `CremaCore::merge_flow_calibration_json`.
+    pub fn merge_flow_calibration_json(&self, json: String) -> bool {
+        self.core().merge_flow_calibration_json(&json)
+    }
+
     /// The flow-calibration view of the connected DE1, as a JSON
     /// `FlowCalView` (#674). Refresh it on each `FlowCalibrationChanged`.
     pub fn flow_cal_view_json(&self) -> String {
@@ -5509,6 +5545,14 @@ impl CremaBridge {
     /// `RetentionView` (#675). Refresh it on each `FlowCalibrationChanged`.
     pub fn retention_view_json(&self) -> String {
         self.core().retention_view_json()
+    }
+
+    /// On a remote, the hub's "Weight estimate model" view (a JSON
+    /// `RetentionView`, from the hub's relay snapshot; `None` when it sends
+    /// none): the remote's estimate and row show the hub's (#747). See
+    /// `CremaCore::set_hub_retention_json`.
+    pub fn set_hub_retention_json(&self, json: Option<String>) {
+        self.core().set_hub_retention_json(json.as_deref());
     }
 
     /// What a stored shot's estimate line adds for the model that made it
@@ -7504,4 +7548,13 @@ mod history;
 #[uniffi::export]
 pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::step_holds_screen_json(&input_json).map_err(crema_err)
+}
+
+/// [`de1_domain::confirm_gate`], the confirm table (#602).
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn confirm_gate_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::confirm_gate_json(&input_json).map_err(crema_err)
 }

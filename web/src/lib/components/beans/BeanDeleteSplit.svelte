@@ -19,7 +19,7 @@
 	import { bestEffortRemoteDelete } from '#lib/visualizer/index.js';
 	import { useVisualizerConnection } from '#lib/visualizer/useVisualizerConnection.svelte.js';
 	import SplitButton from '#lib/components/shared/SplitButton.svelte';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import PhoneOverflowSheet from '#lib/shell/PhoneOverflowSheet.svelte';
 
 	let {
@@ -58,7 +58,7 @@
 		const msg = remote
 			? `Delete "${beanName}" from this device and Visualizer? This cannot be undone.`
 			: `Delete "${beanName}" from this device? This cannot be undone.`;
-		if (!(await confirmDialog({ message: msg, confirmLabel: 'Delete', danger: true }))) return;
+		if (!(await confirmAction({ type: 'deleteBag' }, { message: msg, confirmLabel: 'Delete' }))) return;
 		// Capture the remote id BEFORE the local delete removes the row.
 		const visualizerId = remote ? (library.getBean(beanId)?.visualizerId ?? null) : null;
 		library.deleteBean(beanId);

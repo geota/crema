@@ -401,7 +401,12 @@ fun SettingsScreen(
                             CremaSettingsRow("Stop on weight", "End the shot once the target yield is reached.", gate = ui.gate(Setting.STOP_ON_WEIGHT)) { CremaSwitch(ui.stopOnWeight, vm::setStopOnWeight) }
                             CremaSettingsRow("Volume stop with scale", "Also stop at the profile's max volume while a scale is connected. Off = volume only applies without a scale.", gate = ui.gate(Setting.VOLUME_STOP_WITH_SCALE)) { CremaSwitch(ui.volumeStopWithScale, vm::setVolumeStopWithScale) }
                             CremaSettingsRow(coffee.crema.ui.CoreCopy.flowEstimateStop.title, coffee.crema.ui.CoreCopy.flowEstimateStop.sub, gate = ui.gate(Setting.FLOW_ESTIMATE_STOP)) { CremaSwitch(ui.flowEstimateStop, vm::setFlowEstimateStop) }
-                            coffee.crema.ui.components.RetentionRow(flowCalUi.retention, vm.flowCal::useRetentionDefaults, vm.flowCal::learnRetentionAgain)
+                            coffee.crema.ui.components.RetentionRow(
+                                flowCalUi.retention,
+                                vm.flowCal::useRetentionDefaults,
+                                vm.flowCal::learnRetentionAgain,
+                                remoteNote = "Change on ${ui.remoteHubLabel()}",
+                            )
                             CremaSettingsRow("Require scale to start", "Refuse to start a shot that has a weight target while no scale is connected — instead of the default warn-and-continue.", gate = ui.gate(Setting.REQUIRE_SCALE)) { CremaSwitch(ui.requireScale, vm::setRequireScale) }
                             // Max shot duration — persisted in AppPrefs + read from
                             // ui.maxShotDurationS so it survives + shows on Brew's stop

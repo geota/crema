@@ -444,6 +444,9 @@ pub struct BackupImportPlan {
     /// The flow-calibration ledger (#673, `kind` stripped): the core's own
     /// blob, opaque here.
     pub flow_calibration: Option<serde_json::Value>,
+    /// The deleted-shots ledger (#944, `kind` stripped):
+    /// [`crate::backup_plan::DeletedShotsLine`].
+    pub deleted_shots: Option<serde_json::Value>,
     /// Visualizer SYNC preferences (NOT tokens; `kind` stripped). Shell-native
     /// shape, `_shell`-tagged; the shell applies it only on a matching shell.
     pub visualizer_prefs: Option<serde_json::Value>,
@@ -471,7 +474,7 @@ pub struct BackupImportPlan {
 }
 
 /// Build a backup bundle (JSONL): `crema-backup/v1` header → settings →
-/// profileMeta → recipeMeta → maintenance → visualizerPrefs → flowCalibration →
+/// profileMeta → recipeMeta → maintenance → visualizerPrefs → flowCalibration → deletedShots →
 /// roasters →
 /// beans → shots → brewMethods → recipes → profiles. Built-in recipes
 /// ([`is_builtin_recipe`]) are skipped — they ship with the app. Profiles + the four config blobs ride as verbatim JSON;
@@ -481,7 +484,8 @@ pub struct BackupImportPlan {
 /// `envelope_json` = `{profiles:[…], beans:[Bean], roasters:[Roaster],
 /// shots:[StoredShot], recipes:[BrewRecipe], customMethods:[CustomBrewMethod],
 /// settings:{…}, profileMeta:{…},
-/// recipeMeta:{…}, maintenance:{…}, visualizerPrefs:{…}, flowCalibration:{…}}`. The last three are opaque to the core — it just
+/// recipeMeta:{…}, maintenance:{…}, visualizerPrefs:{…}, flowCalibration:{…},
+/// deletedShots:{entries:[DeletedShot]}}`. The last three are opaque to the core — it just
 /// line-tags and passes them through so both shells emit identical bytes.
 ///
 /// **One bad row can't block a backup.** Each row of `profiles`, `beans`,
@@ -535,6 +539,8 @@ pub fn export_backup_jsonl_from_json(
         visualizer_prefs: serde_json::Value,
         #[serde(default, rename = "flowCalibration")]
         flow_calibration: serde_json::Value,
+        #[serde(default, rename = "deletedShots")]
+        deleted_shots: serde_json::Value,
     }
     let inp: In = serde_json::from_str(envelope_json).map_err(|e| e.to_string())?;
     let mut omitted = Vec::new();
@@ -599,6 +605,7 @@ pub fn export_backup_jsonl_from_json(
     if inp.flow_calibration.is_object() {
         push_tagged_line(&mut out, "flowCalibration", &inp.flow_calibration);
     }
+    push_deleted_shots_line(&mut out, &inp.deleted_shots);
     for r in &roasters {
         push_tagged_line(&mut out, "roaster", r);
     }
@@ -702,6 +709,31 @@ struct EnvelopeRows {
     visualizer_prefs: serde_json::Value,
     #[serde(default, rename = "flowCalibration")]
     flow_calibration: serde_json::Value,
+    #[serde(default, rename = "deletedShots")]
+    deleted_shots: serde_json::Value,
+}
+
+/// The deleted-shots line (#944, X28), after the other settings-like lines.
+/// The envelope's `deletedShots` has the line's shape,
+/// `{entries:[DeletedShot]}` ([`crate::backup_plan::DeletedShotsLine`]), so a
+/// read backup's `deletedShots` goes back in as it is. Each entry is read on
+/// its own and one that doesn't read is left out (the ledger is the core's
+/// own output, so none should); no ledger, or an empty one, writes no line.
+fn push_deleted_shots_line(out: &mut String, ledger: &serde_json::Value) {
+    let entries: Vec<crate::deleted_shots::DeletedShot> = ledger
+        .get("entries")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| serde_json::from_value(row.clone()).ok())
+        .collect();
+    if !entries.is_empty() {
+        push_tagged_line(
+            out,
+            "deletedShots",
+            &crate::backup_plan::DeletedShotsLine { entries },
+        );
+    }
 }
 
 /// The rows of each kind after the shots, read as the full export reads them.
@@ -828,6 +860,7 @@ pub fn backup_prelude_jsonl(
             push_tagged_line(&mut out, kind, blob);
         }
     }
+    push_deleted_shots_line(&mut out, &inp.deleted_shots);
     for r in &roasters {
         push_tagged_line(&mut out, "roaster", r);
     }
@@ -994,6 +1027,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
     let mut maintenance = None;
     let mut visualizer_prefs = None;
     let mut flow_calibration = None;
+    let mut deleted_shots = None;
     let mut recipe_meta = None;
     let mut shots = Vec::new();
     let mut recipes = Vec::new();
@@ -1081,6 +1115,16 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
                 }
                 flow_calibration = Some(value);
             }
+            "deletedShots" => {
+                if let Some(map) = value.as_object_mut() {
+                    map.remove("kind");
+                }
+                if serde_json::from_value::<crate::backup_plan::DeletedShotsLine>(value.clone())
+                    .is_ok()
+                {
+                    deleted_shots = Some(value);
+                }
+            }
             "shot" => {
                 // The full core wire shape, incl. the `bean` snapshot. Parse
                 // straight into StoredShot (the `kind` field is ignored as an
@@ -1100,6 +1144,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
         profile_meta,
         maintenance,
         flow_calibration,
+        deleted_shots,
         visualizer_prefs,
         beans: library.beans,
         roasters: library.roasters,

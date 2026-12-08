@@ -380,6 +380,14 @@ interface RestoreSink {
      */
     suspend fun restoreStarts() {}
 
+    /**
+     * Why a backup is being built now, or null. Asked once this run holds the
+     * engine (so a backup starting from here sees the restore and stops): a
+     * Replace waits for one already building, which would read the wipe and
+     * save a partial backup as the newest (#680).
+     */
+    fun backupRunning(): String? = null
+
     /** What the device holds, once the shots' telemetry has loaded. */
     suspend fun localState(): LocalState
     /** A shot runs, or a firmware flash holds the link. */
@@ -391,6 +399,9 @@ interface RestoreSink {
     suspend fun applyProfiles(plan: RestorePlan, records: RestoreRecords): Boolean
     /** Step 7: series first, then the rows, computed after the series land. Returns curves that failed, or null when the rows didn't land. */
     suspend fun applyShots(plan: RestorePlan, records: RestoreRecords): Int?
+    /** After step 7: the backup's deleted shots onto this device's ledger (#944).
+     *  Best-effort, as every ledger write is: false is a warning, not a stop. */
+    suspend fun applyDeletedShots(plan: RestorePlan, records: RestoreRecords): Boolean = true
     /** Step 8's three writes. */
     suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords): Boolean
     /** Step 9: the deletes the marker owes, only for ids no longer listed. False when a store
@@ -412,11 +423,15 @@ sealed interface RestoreOutcome {
     data class Unconfirmed(val plan: RestorePlan) : RestoreOutcome
     /** A restore is already running. */
     data object Busy : RestoreOutcome
+    /** A Replace found a backup being built once it held the engine ([RestoreSink.backupRunning]): nothing ran. */
+    data class BackupRunning(val reason: String) : RestoreOutcome
     data class Done(
         val plan: RestorePlan,
         val curvesFailed: Int,
         /** Step 8 timed out: settings, maintenance and Visualizer prefs weren't changed. */
         val singletonsSkipped: Boolean,
+        /** The backup's deleted shots didn't all land on this device's ledger. */
+        val ledgerFailed: Boolean = false,
     ) : RestoreOutcome
     data class Stopped(val plan: RestorePlan, val at: RestoreStep, val landed: List<RestoreStep>) : RestoreOutcome
 }
@@ -494,6 +509,9 @@ class RestoreEngine(
     ): RestoreOutcome = withContext(NonCancellable) {
         if (!running.compareAndSet(false, true)) return@withContext RestoreOutcome.Busy
         try {
+            // Running from here, so a backup that starts now refuses; one that
+            // started before is seen here (#680).
+            if (kind == RestoreKind.REPLACE) sink.backupRunning()?.let { return@withContext RestoreOutcome.BackupRunning(it) }
             sink.restoreStarts()
             // Step 0: re-plan from the device as it is now.
             val plan = plan(prepared, kind, reviveDeleted)
@@ -565,6 +583,9 @@ class RestoreEngine(
         if (!step(RestoreStep.SHOTS) { sink.applyShots(plan, records)?.also { curvesFailed = it } != null }) {
             return stopped(RestoreStep.SHOTS)
         }
+        // The deleted-shots ledger, with the history; no machine write, so not
+        // behind step 8's wait. One that didn't land is a warning (#956 review).
+        val ledgerFailed = !sink.applyDeletedShots(plan, records)
         // 8. Never mid-shot or mid-flash: a settings push writes to the machine. At most two minutes.
         var skipped = false
         if (records.hasSingletons(plan)) {
@@ -585,7 +606,7 @@ class RestoreEngine(
         withContext(Dispatchers.IO) { sink.changedDirs().forEach(::syncDir) }
         val owed = marker.read()?.deletes
         if (owed == null || sink.runDeletes(owed)) marker.clear()
-        return RestoreOutcome.Done(plan, curvesFailed, skipped)
+        return RestoreOutcome.Done(plan, curvesFailed, skipped, ledgerFailed)
     }
 
     companion object {

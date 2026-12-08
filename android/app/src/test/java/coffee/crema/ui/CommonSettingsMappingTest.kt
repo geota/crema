@@ -51,7 +51,7 @@ class CommonSettingsMappingTest {
             wakes = listOf(
                 coffee.crema.core.WakeTime(
                     hour = 7u.toUByte(), minute = 0u.toUByte(), days = listOf(1u.toUByte()), enabled = true,
-                    keepAwakeMin = 60u, sleepAfterUseMin = 45u, sleepCapMin = 150u,
+                    keepAwakeMin = 60u,
                 ),
             ),
         ),
