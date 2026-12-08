@@ -2128,7 +2128,8 @@ class LibraryController(
          * with `merge` (a merge into a ledger with rows, #697), merge it into the core's
          * and store the result.
          */
-        val restoreFlowCalibration: suspend (blob: String, merge: Boolean) -> Boolean = { _, _ -> true },
+        val restoreFlowCalibration: suspend (blob: String, merge: Boolean) -> coffee.crema.settings.FlowCalibrationStore.RestoreResult =
+            { _, _ -> coffee.crema.settings.FlowCalibrationStore.RestoreResult.Applied },
     )
 
     /** Test seam: runs between step 7's series writes and its rows. */
@@ -2371,9 +2372,10 @@ class LibraryController(
             )
         }
 
-        override suspend fun applySingletons(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
+        override suspend fun applySingletons(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): coffee.crema.restore.SingletonRestoreResult {
             val p = records.parsed
             var ok = true
+            var flowCalibrationKept = false
             restoreHeldWebhook = null
             if (plan.settings.common == coffee.crema.core.PlanAction.Apply) {
                 val extras = plan.settings.extras == coffee.crema.core.PlanAction.Apply
@@ -2397,7 +2399,11 @@ class LibraryController(
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
             }
             if (plan.flowCalibration == coffee.crema.core.PlanAction.Apply) {
-                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString(), plan.flowCalibrationMerge == true) && ok }
+                p.flowCalibration?.let {
+                    val result = deps.restoreFlowCalibration(it.toString(), plan.flowCalibrationMerge == true)
+                    flowCalibrationKept = result == coffee.crema.settings.FlowCalibrationStore.RestoreResult.Kept
+                    ok = result != coffee.crema.settings.FlowCalibrationStore.RestoreResult.Failed && ok
+                }
             }
             if (plan.visualizerPrefs == coffee.crema.core.PlanAction.Apply) {
                 p.visualizerPrefs?.let { incoming ->
@@ -2407,7 +2413,7 @@ class LibraryController(
                     restoreHeldSharing = guarded.held
                 }
             }
-            return ok
+            return coffee.crema.restore.SingletonRestoreResult(ok, flowCalibrationKept)
         }
 
         override suspend fun runDeletes(deletes: coffee.crema.restore.MarkerDeletes): Boolean {

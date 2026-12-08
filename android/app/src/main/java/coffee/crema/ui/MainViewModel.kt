@@ -1753,18 +1753,11 @@ class MainViewModel @JvmOverloads constructor(
                     },
                     restoreFlowCalibration = { blob, merge ->
                         runCatching {
-                            if (merge) {
-                                // A ledger the core can't merge (it isn't loaded) keeps the
-                                // device's: nothing is lost, and the restore can run again.
-                                if (!bridge.mergeFlowCalibrationJson(blob)) {
-                                    appendLog("Flow calibration: the backup's ledger wasn't merged; this device keeps its own")
-                                }
-                            } else {
-                                flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
-                            }
-                            flowCalibrationStore.save(bridge.flowCalibrationJson())
-                            flowCal.refresh()
-                        }.isSuccess
+                            flowCalibrationStore.restore(
+                                blob, merge, bridge::loadFlowCalibrationJson,
+                                bridge::mergeFlowCalibrationJson, bridge::flowCalibrationJson, ::appendLog,
+                            ).also { if (it == FlowCalibrationStore.RestoreResult.Applied) flowCal.refresh() }
+                        }.getOrDefault(FlowCalibrationStore.RestoreResult.Failed)
                     },
                 ),
             ),

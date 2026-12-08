@@ -172,12 +172,76 @@ describe('flow-calibration ledger follow-ups (#697)', () => {
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(theirs);
 	});
 
+	it('pauses saves while another tab’s ledger is being adopted, then resumes', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		const load = core.loadFlowCalibrationJson;
+		core.loadFlowCalibrationJson = async (blob) => {
+			await held;
+			return load(blob);
+		};
+		const theirs = ROWS.replace('"a"}', '"a"},{"shotId":"c"}');
+		localStorage.setItem(FLOW_CALIBRATION_KEY, theirs);
+		window.dispatchEvent(new StorageEvent('storage', { key: FLOW_CALIBRATION_KEY, newValue: theirs }));
+		try {
+			// The core is still stale while the follower awaits its load.
+			expect(core.ledger).toBe(ROWS);
+			await saveFlowCalibration(core);
+			expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(theirs);
+		} finally {
+			release();
+		}
+		await vi.waitFor(() => expect(core.ledger).toBe(theirs));
+		core.ledger = theirs.replace('"c"}', '"c"},{"shotId":"d"}');
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(core.ledger);
+	});
+
+	it('keeps saves off after another tab’s ledger is corrupt to the core', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		// Valid outer JSON, but unreadable by the core: the failed load leaves
+		// an empty core. The stored bytes must survive future save attempts.
+		const bad = '{"machines":{"1790":{"rows":"unreadable"}}}';
+		core.loadFlowCalibrationJson = async () => {
+			core.ledger = EMPTY;
+			return { type: 'Corrupt', content: { raw: bad, error: 'invalid rows' } };
+		};
+		localStorage.setItem(FLOW_CALIBRATION_KEY, bad);
+		window.dispatchEvent(new StorageEvent('storage', { key: FLOW_CALIBRATION_KEY, newValue: bad }));
+		await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+		expect(core.ledger).toBe(EMPTY);
+		await saveFlowCalibration(core);
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(bad);
+	});
+
+	it('seeding after an early panic records that reset count and allows learning to save', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		core.resets = 2;
+		await seedFlowCalibration(core);
+		core.ledger = ROWS.replace('"a"}', '"a"},{"shotId":"b"}');
+		await saveFlowCalibration(core);
+		const learned = core.ledger;
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(learned);
+		core.resets += 1;
+		core.ledger = EMPTY;
+		await saveFlowCalibration(core);
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(learned);
+	});
+
 	it('a merge restore merges into the core\'s ledger and stores the result', async () => {
 		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
 		const core = mergingCore();
 		await seedFlowCalibration(core);
 		const backup = { machines: { '1790': { rows: [{ shotId: 'b' }], nextSeq: 1, checks: {} } } };
-		expect(await restoreFlowCalibration(backup, true)).toBe(true);
+		expect(await restoreFlowCalibration(backup, true)).toBe('applied');
 		expect(core.merged).toEqual([JSON.stringify(backup)]);
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(core.ledger);
 		expect(core.ledger).toContain('"b"');
@@ -195,7 +259,7 @@ describe('flow-calibration ledger follow-ups (#697)', () => {
 			core.ledger = EMPTY;
 			return core.ledger;
 		};
-		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe(true);
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('kept');
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
 	});
 
@@ -211,10 +275,40 @@ describe('flow-calibration ledger follow-ups (#697)', () => {
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
 	});
 
+	it('a refused merge keeps the bytes and never reads or saves the declined core', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		core.mergeFlowCalibrationJson = async () => false;
+		const read = vi.spyOn(core, 'flowCalibrationJson');
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('kept');
+		expect(read).not.toHaveBeenCalled();
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
+	it('an exceptional core failure reports failed and leaves the stored ledger alone', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		core.mergeFlowCalibrationJson = async () => { throw new Error('core unavailable'); };
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('failed');
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
+	it('a merged blob that cannot land is failed, not kept or applied', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('failed');
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
 	it('a merge with no core holding the stored ledger keeps the device\'s', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
-		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe(true);
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('kept');
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
 	});
 });

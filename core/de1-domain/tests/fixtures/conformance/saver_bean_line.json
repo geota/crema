@@ -1,0 +1,50 @@
+{
+  "fn": "saver_bean_line",
+  "cases": [
+    {
+      "name": "No bag hides overlay",
+      "input": {"bag":null,"dose":18,"nowUnixMs":1036800000},
+      "expected": null
+    },
+    {
+      "name": "Best window and nine shots at the current dose",
+      "input": {"bag":{"id":"bean:demo","name":"Sample roast","roastedOn":"1970-01-01","roastLevel":5,"remaining":163,"bagSize":250,"metadata":null,"createdAt":0,"updatedAt":0},"dose":18,"nowUnixMs":1036800000},
+      "expected": {"text":"Sample roast · day 12 · in its best window","freshness":"best","shotsLeft":"≈ 9 shots left"}
+    },
+    {
+      "name": "Undated untracked bag shows its name only",
+      "input": {"bag":{"id":"bean:demo","name":"Sample roast","metadata":null,"createdAt":0,"updatedAt":0},"dose":18,"nowUnixMs":1036800000},
+      "expected": {"text":"Sample roast","freshness":"unknown","shotsLeft":null}
+    },
+    {
+      "name": "Sized empty bag shows zero rather than unknown",
+      "input": {"bag":{"id":"bean:demo","name":"Sample roast","bagSize":250,"metadata":null,"createdAt":0,"updatedAt":0},"dose":18,"nowUnixMs":1036800000},
+      "expected": {"text":"Sample roast","freshness":"unknown","shotsLeft":"≈ 0 shots left"}
+    },
+    {
+      "name": "Imported weight is tracked without a declared size",
+      "input": {"bag":{"id":"bean:demo","name":"Sample roast","remaining":18,"metadata":null,"createdAt":0,"updatedAt":0},"dose":18,"nowUnixMs":1036800000},
+      "expected": {"text":"Sample roast","freshness":"unknown","shotsLeft":"≈ 1 shot left"}
+    },
+    {
+      "name": "No dose means no invented stock estimate",
+      "input": {"bag":{"id":"bean:demo","name":"Sample roast","roastedOn":"1970-01-01","remaining":163,"bagSize":250,"metadata":null,"createdAt":0,"updatedAt":0},"dose":null,"nowUnixMs":1036800000},
+      "expected": {"text":"Sample roast · day 12 · in its best window","freshness":"best","shotsLeft":null}
+    },
+    {
+      "name": "Frozen bag pauses age and uses frozen palette",
+      "input": {"bag":{"id":"bean:demo","name":"Sample roast","roastedOn":"1970-01-01","frozenOn":"1970-01-07","roastLevel":5,"metadata":null,"createdAt":0,"updatedAt":0},"dose":18,"nowUnixMs":1036800000},
+      "expected": {"text":"Sample roast · day 6 · frozen","freshness":"frozen","shotsLeft":null}
+    },
+    {
+      "name": "Thawed bag excludes its frozen days",
+      "input": {"bag":{"id":"bean:demo","name":"Sample roast","roastedOn":"1970-01-01","frozenOn":"1970-01-04","defrostedOn":"1970-01-07","roastLevel":5,"metadata":null,"createdAt":0,"updatedAt":0},"dose":18,"nowUnixMs":1036800000},
+      "expected": {"text":"Sample roast · day 9 · in its best window","freshness":"best","shotsLeft":null}
+    },
+    {
+      "name": "Stale verdict comes from roast band and age",
+      "input": {"bag":{"id":"bean:demo","name":"Sample roast","roastedOn":"1970-01-01","roastLevel":10,"metadata":null,"createdAt":0,"updatedAt":0},"dose":0,"nowUnixMs":1728000000},
+      "expected": {"text":"Sample roast · day 20 · stale","freshness":"bad","shotsLeft":null}
+    }
+  ]
+}

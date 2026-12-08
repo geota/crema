@@ -402,8 +402,8 @@ interface RestoreSink {
     /** After step 7: the backup's deleted shots onto this device's ledger (#944).
      *  Best-effort, as every ledger write is: false is a warning, not a stop. */
     suspend fun applyDeletedShots(plan: RestorePlan, records: RestoreRecords): Boolean = true
-    /** Step 8's three writes. */
-    suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords): Boolean
+    /** Step 8's writes; a declined flow merge keeps the device's ledger and need not stop the restore. */
+    suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords): SingletonRestoreResult
     /** Step 9: the deletes the marker owes, only for ids no longer listed. False when a store
      *  they depend on didn't load, so they wait, with the marker, for a launch where it does. */
     suspend fun runDeletes(deletes: MarkerDeletes): Boolean
@@ -413,6 +413,9 @@ interface RestoreSink {
     /** Step 9: the directories whose renames must be durable before any delete. */
     fun changedDirs(): List<File>
 }
+
+/** Step 8's write acknowledgement and any non-fatal declined merge. */
+data class SingletonRestoreResult(val stored: Boolean, val flowCalibrationKept: Boolean = false)
 
 /** How a restore ended. */
 sealed interface RestoreOutcome {
@@ -432,6 +435,8 @@ sealed interface RestoreOutcome {
         val singletonsSkipped: Boolean,
         /** The backup's deleted shots didn't all land on this device's ledger. */
         val ledgerFailed: Boolean = false,
+        /** A declined merge kept this device's flow-calibration ledger. */
+        val flowCalibrationKept: Boolean = false,
     ) : RestoreOutcome
     data class Stopped(val plan: RestorePlan, val at: RestoreStep, val landed: List<RestoreStep>) : RestoreOutcome
 }
@@ -588,6 +593,7 @@ class RestoreEngine(
         val ledgerFailed = !sink.applyDeletedShots(plan, records)
         // 8. Never mid-shot or mid-flash: a settings push writes to the machine. At most two minutes.
         var skipped = false
+        var flowCalibrationKept = false
         if (records.hasSingletons(plan)) {
             if (failAt == RestoreStep.SETTINGS) return stopped(RestoreStep.SETTINGS)
             // Off the main thread, on the wall clock: the wait mustn't hold anything else up.
@@ -597,7 +603,12 @@ class RestoreEngine(
             }
             if (sink.machineBusy()) {
                 skipped = true
-            } else if (!step(RestoreStep.SETTINGS) { sink.applySingletons(plan, records) }) {
+            } else if (!step(RestoreStep.SETTINGS) {
+                    val result = sink.applySingletons(plan, records)
+                    flowCalibrationKept = result.flowCalibrationKept
+                    result.stored
+                }
+            ) {
                 return stopped(RestoreStep.SETTINGS)
             }
         }
@@ -606,7 +617,7 @@ class RestoreEngine(
         withContext(Dispatchers.IO) { sink.changedDirs().forEach(::syncDir) }
         val owed = marker.read()?.deletes
         if (owed == null || sink.runDeletes(owed)) marker.clear()
-        return RestoreOutcome.Done(plan, curvesFailed, skipped, ledgerFailed)
+        return RestoreOutcome.Done(plan, curvesFailed, skipped, ledgerFailed, flowCalibrationKept)
     }
 
     companion object {
