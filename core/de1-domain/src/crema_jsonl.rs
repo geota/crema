@@ -363,6 +363,8 @@ pub struct BackupHeader {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_count: Option<usize>,
     pub shot_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_count: Option<usize>,
     /// User brew recipes in the bundle (built-ins are never written).
     /// Absent in bundles made before recipes were backed up.
     #[serde(default)]
@@ -461,6 +463,9 @@ pub struct BackupImportPlan {
     /// Shot history — the full [`StoredShot`] wire shape (including the `bean`
     /// snapshot), parsed straight off the `shot` lines so a restore is verbatim.
     pub shots: Vec<StoredShot>,
+    /// Raw run records, including opaque ones; the store merges by updatedAt.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<String>,
     /// The user's guided-brew recipes (copies and their own), `credit` /
     /// `sourceUrl` intact. Built-in recipes are bundled with the app, so a
     /// `recipe` line naming a built-in id is ignored.
@@ -524,6 +529,8 @@ pub fn export_backup_jsonl_from_json(
         #[serde(default)]
         shots: Vec<serde_json::Value>,
         #[serde(default)]
+        runs: Option<Vec<String>>,
+        #[serde(default)]
         recipes: Vec<serde_json::Value>,
         #[serde(default, rename = "customMethods")]
         custom_methods: Vec<serde_json::Value>,
@@ -567,6 +574,7 @@ pub fn export_backup_jsonl_from_json(
         .iter()
         .filter(|r| !is_builtin_recipe(&r.id))
         .collect();
+    let run_lines = run_backup_lines(inp.runs.as_deref())?;
     let header = BackupHeader {
         kind: "crema-backup/v1".to_owned(),
         created_at: created_at_unix_ms,
@@ -578,6 +586,7 @@ pub fn export_backup_jsonl_from_json(
         grinder_count: grinders.as_ref().map(Vec::len),
         container_count: containers.as_ref().map(Vec::len),
         shot_count: shots.len(),
+        run_count: run_lines.as_ref().map(Vec::len),
         recipe_count: recipes.len(),
         custom_method_count: custom_methods.len(),
         omitted_count: omitted.len(),
@@ -621,6 +630,7 @@ pub fn export_backup_jsonl_from_json(
     for s in &shots {
         push_tagged_line(&mut out, "shot", &s.shot);
     }
+    append_run_lines(&mut out, run_lines.as_deref());
     // Custom methods before recipes: a restore that reads top-down meets a
     // recipe's `custom:` method after the method itself.
     for m in &custom_methods {
@@ -680,6 +690,22 @@ fn read_containers(
 // The header goes first and counts the shots, so the shell snapshots its row
 // list before the walk, and counts any shot it couldn't write as left out.
 
+fn run_backup_lines(rows: Option<&[String]>) -> Result<Option<Vec<String>>, String> {
+    rows.map(|rows| {
+        rows.iter()
+            .map(|r| crate::backup_plan::backup_run_line(r))
+            .collect()
+    })
+    .transpose()
+}
+
+fn append_run_lines(out: &mut String, lines: Option<&[String]>) {
+    for line in lines.into_iter().flatten() {
+        out.push_str(line);
+        out.push('\n');
+    }
+}
+
 /// The envelope rows the line-by-line pieces read: everything but the shots.
 #[derive(Deserialize)]
 struct EnvelopeRows {
@@ -693,6 +719,8 @@ struct EnvelopeRows {
     grinders: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     containers: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    runs: Option<Vec<String>>,
     #[serde(default)]
     recipes: Vec<serde_json::Value>,
     #[serde(default, rename = "customMethods")]
@@ -831,6 +859,7 @@ pub fn backup_prelude_jsonl(
         .transpose()?;
     let containers = read_containers(inp.containers.take(), &mut omitted)?;
     let tail = read_tail(&mut inp, &mut omitted)?;
+    let run_lines = run_backup_lines(inp.runs.as_deref())?;
     let header = BackupHeader {
         kind: "crema-backup/v1".to_owned(),
         created_at: created_at_unix_ms,
@@ -842,6 +871,7 @@ pub fn backup_prelude_jsonl(
         grinder_count: grinders.as_ref().map(Vec::len),
         container_count: containers.as_ref().map(Vec::len),
         shot_count,
+        run_count: run_lines.as_ref().map(Vec::len),
         recipe_count: tail.recipes.len(),
         custom_method_count: tail.custom_methods.len(),
         omitted_count: omitted.len() + shots_omitted,
@@ -925,6 +955,8 @@ pub fn backup_tail_jsonl(envelope_json: &str) -> Result<String, String> {
     let mut inp: EnvelopeRows = serde_json::from_str(envelope_json).map_err(|e| e.to_string())?;
     let tail = read_tail(&mut inp, &mut Vec::new())?;
     let mut out = String::new();
+    let run_lines = run_backup_lines(inp.runs.as_deref())?;
+    append_run_lines(&mut out, run_lines.as_deref());
     for m in &tail.custom_methods {
         push_tagged_line(&mut out, "brewMethod", m);
     }
@@ -1030,6 +1062,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
     let mut deleted_shots = None;
     let mut recipe_meta = None;
     let mut shots = Vec::new();
+    let mut runs = Vec::new();
     let mut recipes = Vec::new();
     let mut custom_methods = Vec::new();
     let mut containers = Vec::new();
@@ -1125,6 +1158,13 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
                     deleted_shots = Some(value);
                 }
             }
+            "run" => {
+                if let Ok(crate::backup_plan::BackupLine::Run(raw, _)) =
+                    crate::backup_plan::parse_backup_line(trimmed.as_bytes())
+                {
+                    runs.push(raw);
+                }
+            }
             "shot" => {
                 // The full core wire shape, incl. the `bean` snapshot. Parse
                 // straight into StoredShot (the `kind` field is ignored as an
@@ -1151,6 +1191,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
         grinders: library.grinders,
         containers,
         shots,
+        runs,
         recipes,
         recipe_meta,
         custom_methods,

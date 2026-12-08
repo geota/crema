@@ -9,11 +9,13 @@
 //! can't read (a newer build's, or a damaged one) is written back exactly as
 //! it came (opaque run rows).
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
 
-use super::Store;
 use super::error::{Fail, Result, StoreError};
+use super::faults::Faults;
+use super::write::{RowIn, Written, upsert_in};
+use super::{Store, TxState};
 
 /// The index columns of one run row, read from its record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +29,9 @@ struct RunCols {
 
 /// A whole number of ms, from a JSON number; anything else is 0.
 fn ms(v: Option<&Value>) -> i64 {
+    if let Some(n) = v.and_then(Value::as_i64) {
+        return n;
+    }
     v.and_then(Value::as_f64)
         .filter(|n| n.is_finite())
         .map_or(0, |n| {
@@ -61,7 +66,130 @@ const UPSERT_RUN: &str = "INSERT INTO run (id, recipe_id, started_at, status, up
      updated_at = excluded.updated_at, row_json = excluded.row_json \
      WHERE excluded.updated_at >= run.updated_at";
 
+fn put_run_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    c: &RunCols,
+    row_json: &str,
+) -> std::result::Result<bool, Fail> {
+    f.hit("run.row")?;
+    let n = tx.prepare_cached(UPSERT_RUN)?.execute((
+        &c.id,
+        &c.recipe_id,
+        c.started_at,
+        &c.status,
+        c.updated_at,
+        row_json,
+    ))?;
+    if n > 0 {
+        st.next();
+    }
+    Ok(n > 0)
+}
+
 impl Store {
+    /// Merges a bounded batch of raw backup run records by updatedAt in one transaction.
+    /// Unknown records with an id are accepted without a typed decode.
+    ///
+    /// # Errors
+    /// Malformed identity or a store error. No partial batch is committed.
+    pub fn merge_runs(&mut self, records: &[String]) -> Result<u32> {
+        let columns = records
+            .iter()
+            .map(|r| cols(r).map_err(StoreError::Refused))
+            .collect::<Result<Vec<_>>>()?;
+        self.write("runs.commit", "runs.committed", |tx, st, f| {
+            let mut count = 0_u32;
+            for (c, row) in columns.iter().zip(records) {
+                if put_run_in(tx, st, f, c, row)? {
+                    count = count.saturating_add(1);
+                }
+            }
+            Ok::<_, Fail>(count)
+        })
+        .map(|(n, _)| n)
+    }
+
+    /// Keyset page of raw run records for the backup walk. No typed decode.
+    ///
+    /// # Errors
+    /// As any read.
+    pub fn runs_after(&mut self, after_id: &str, limit: u32) -> Result<Vec<String>> {
+        self.read(|conn, _, _| {
+            Ok(conn
+                .prepare_cached("SELECT row_json FROM run WHERE id > ?1 ORDER BY id LIMIT ?2")?
+                .query_map((after_id, limit.clamp(1, 500)), |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
+    /// Detach a positively owned shot from its closed run. Read both truth
+    /// records and apply the domain plan inside the same transaction.
+    ///
+    /// # Errors
+    /// Missing, deleted, held, unreadable or inconsistently linked row/run;
+    /// or a store error. Neither record changes on failure.
+    pub fn detach_from_run(&mut self, shot_id: &str, now_ms: i64) -> Result<Written> {
+        let (out, st) = self.write("detach.commit", "detach.committed", |tx, st, f| {
+            let read: Option<String> = tx.prepare_cached("SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL")?
+                .query_row([shot_id], |r| r.get(0)).optional()?;
+            let raw = read.ok_or_else(|| StoreError::Refused("Shot not found".into()))?;
+            let shot: Value = serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
+            let link = shot.get("run").and_then(de1_domain::RunRef::from_value)
+                .ok_or_else(|| StoreError::Refused("Shot has no recipe run".into()))?;
+            let raw: Option<String> = tx.prepare_cached("SELECT row_json FROM run WHERE id = ?1")?.query_row([&link.run_id], |r| r.get(0)).optional()?;
+            let raw = raw.ok_or_else(|| StoreError::Refused("Run not found".into()))?;
+            let record = serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
+            let plan = de1_domain::detach_run_shot(shot, record, now_ms).map_err(StoreError::Refused)?;
+            let updated = plan.run.to_string();
+            let c = cols(&updated).map_err(StoreError::Refused)?;
+            if !put_run_in(tx, st, f, &c, &updated)? {
+                return Err(StoreError::Refused("Run changed before detach".into()).into());
+            }
+            f.hit("detach.run")?;
+            upsert_in(tx, st, f, &[RowIn::new(plan.shot.to_string())])
+        })?;
+        Ok(out.written(&st))
+    }
+
+    /// Append a reading to a closed run against the current record, never a
+    /// stale caller-supplied copy. Returns the updated raw record.
+    ///
+    /// # Errors
+    /// Invalid reading/target or unreadable/missing record; as any write.
+    pub fn run_add_measurement(
+        &mut self,
+        run_id: &str,
+        step_id: Option<&str>,
+        measurement: &Value,
+        now_ms: i64,
+    ) -> Result<String> {
+        self.write(
+            "measurement.commit",
+            "measurement.committed",
+            |tx, st, f| {
+                let raw: Option<String> = tx
+                    .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
+                    .query_row([run_id], |r| r.get(0))
+                    .optional()?;
+                let raw = raw.ok_or_else(|| StoreError::Refused("Run not found".into()))?;
+                let record =
+                    serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
+                let updated =
+                    de1_domain::run_add_measurement(record, step_id, measurement.clone(), now_ms)
+                        .map_err(StoreError::Refused)?
+                        .to_string();
+                let c = cols(&updated).map_err(StoreError::Refused)?;
+                if c.id != run_id || !put_run_in(tx, st, f, &c, &updated)? {
+                    return Err(StoreError::Refused("Run changed before measurement".into()).into());
+                }
+                Ok(updated)
+            },
+        )
+        .map(|(r, _)| r)
+    }
+
     /// Writes one run's record, keyed by its `id`: a new run, or a new
     /// version of one (a late measurement, a detach). `row_json` is kept as
     /// given.
@@ -78,19 +206,7 @@ impl Store {
     pub fn put_run(&mut self, row_json: &str) -> Result<bool> {
         let c = cols(row_json).map_err(StoreError::Refused)?;
         self.write("run.commit", "run.committed", |tx, st, f| {
-            f.hit("run.row")?;
-            let n = tx.prepare_cached(UPSERT_RUN)?.execute((
-                &c.id,
-                &c.recipe_id,
-                c.started_at,
-                &c.status,
-                c.updated_at,
-                row_json,
-            ))?;
-            if n > 0 {
-                st.next();
-            }
-            Ok::<_, Fail>(n > 0)
+            put_run_in(tx, st, f, &c, row_json)
         })
         .map(|(written, _)| written)
     }

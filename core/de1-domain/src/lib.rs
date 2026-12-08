@@ -144,6 +144,7 @@ pub mod recipe_validate;
 pub mod recipe_view;
 pub mod replay;
 pub mod retention_fit;
+pub mod run_history;
 pub mod run_record;
 pub mod saw_learning;
 pub mod scale_buttons;
@@ -207,9 +208,9 @@ pub use backup_due::{
 pub use backup_plan::{
     BackupImport, BackupLine, BackupManifest, BackupRecord, BackupScan, LineError, LocalState,
     MAX_BACKUP_LINE_BYTES, ParsedBackupLine, RestoreMode, RestoreOpts, RestorePlan,
-    common_is_pristine, common_is_pristine_json, import_backup_bytes, import_backup_bytes_json,
-    parse_backup_line, parse_backup_line_json, parse_backup_line_parsed, plan_restore,
-    plan_restore_json, scan_backup_bytes, scan_backup_bytes_json,
+    backup_run_line, common_is_pristine, common_is_pristine_json, import_backup_bytes,
+    import_backup_bytes_json, parse_backup_line, parse_backup_line_json, parse_backup_line_parsed,
+    plan_restore, plan_restore_json, scan_backup_bytes, scan_backup_bytes_json,
 };
 pub use backup_retention::{
     AutoBackupName, AutoBackupRetention, BackupCounts, BackupFile, BackupFileInfo, BackupShrink,
@@ -571,6 +572,10 @@ pub use recipe_view::{
 pub use replay::{
     ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,
     shot_capture_context, shot_capture_context_json,
+};
+pub use run_history::{
+    DetachRunShot, LegacyRunView, detach_run_shot, legacy_run_view, legacy_run_view_json,
+    run_add_measurement,
 };
 pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,

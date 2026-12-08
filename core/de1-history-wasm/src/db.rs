@@ -714,6 +714,73 @@ impl HistoryDb {
         self.slot(move |s| s.delete_held(&ids))
     }
 
+    /// Store a raw run, ordered by updatedAt.
+    #[wasm_bindgen(js_name = putRun)]
+    pub fn put_run(&self, row_json: String) -> Promise {
+        self.slot(move |s| s.put_run(&row_json))
+    }
+
+    /// A raw run or null.
+    #[wasm_bindgen(js_name = getRun)]
+    pub fn get_run(&self, id: &str) -> Result<String, JsValue> {
+        self.sync(|s| s.get_run(id))
+    }
+
+    /// Keyset page of records, preserving opaque rows.
+    #[wasm_bindgen(js_name = runsAfter)]
+    pub fn runs_after(&self, after_id: &str, limit: u32) -> Result<String, JsValue> {
+        self.sync(|s| s.runs_after(after_id, limit))
+    }
+
+    /// Timestamp-ordered merge of raw backup records.
+    #[wasm_bindgen(js_name = mergeRuns)]
+    pub fn merge_runs(&self, records_json: &str) -> Promise {
+        let records: Vec<String> = match parse(records_json) {
+            Ok(r) => r,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.merge_runs(&records))
+    }
+
+    /// Atomically detach a shot and the matching part of its run.
+    #[wasm_bindgen(js_name = detachFromRun)]
+    pub fn detach_from_run(&self, json: &str) -> Promise {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            shot_id: String,
+            now_ms: i64,
+        }
+        let a: Args = match parse(json) {
+            Ok(a) => a,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| {
+            s.detach_from_run(&a.shot_id, a.now_ms)
+                .map(WrittenJson::from)
+        })
+    }
+
+    /// Append a late measurement by current closed run id.
+    #[wasm_bindgen(js_name = runAddMeasurement)]
+    pub fn run_add_measurement(&self, json: &str) -> Promise {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            run_id: String,
+            step_id: Option<String>,
+            measurement: serde_json::Value,
+            now_ms: i64,
+        }
+        let a: Args = match parse(json) {
+            Ok(a) => a,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| {
+            s.run_add_measurement(&a.run_id, a.step_id.as_deref(), &a.measurement, a.now_ms)
+        })
+    }
+
     /// `restore_begin()` → `begin_seq`.
     #[wasm_bindgen(js_name = restoreBegin)]
     pub fn restore_begin(&self) -> Result<String, JsValue> {

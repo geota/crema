@@ -1,0 +1,202 @@
+//! Pure history operations for closed runs (§4.3–4.5). The store supplies the
+//! current records from inside its transaction. Mutate only owned JSON keys:
+//! a shot roundtrip through StoredShot would discard fields this build doesn't
+//! know, and even a readable run can contain opaque parts.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::brew::StageMark;
+use crate::run_record::{MeasurementEntry, PartDetail, RunPart, RunRecord, RunRef, RunStatus};
+/// Read-only legacy detail; no synthetic run id or invented measurements.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyRunView {
+    pub recipe_name: String,
+    pub stage_marks: Vec<StageMark>,
+}
+
+/// Read only the snapshot fields used by the legacy view. No shot decode,
+/// sample allocation or id minting is required.
+///
+/// # Errors
+/// A malformed stage-mark list.
+pub fn legacy_run_view(row: &Value) -> Result<Option<LegacyRunView>, String> {
+    if row.get("run").is_some_and(|v| !v.is_null())
+        || row.get("runOnly").and_then(Value::as_bool) == Some(true)
+    {
+        return Ok(None);
+    }
+    let Some(name) = row
+        .get("recipeName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let stage_marks = match row.pointer("/brewSeries/stageMarks") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| e.to_string())?,
+    };
+    Ok(Some(LegacyRunView {
+        recipe_name: name.to_owned(),
+        stage_marks,
+    }))
+}
+
+/// # Errors
+/// Malformed input or an unreadable shot row.
+pub fn legacy_run_view_json(input: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Input {
+        row: Value,
+    }
+    let input: Input = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    serde_json::to_string(&legacy_run_view(&input.row)?).map_err(|e| e.to_string())
+}
+
+fn closed_record(record: &Value) -> Result<RunRecord, String> {
+    let run = RunRecord::from_value(record.clone()).map_err(|e| e.to_string())?;
+    if run.id.trim().is_empty() || !matches!(run.status, RunStatus::Complete | RunStatus::Partial) {
+        return Err("This run cannot be edited".into());
+    }
+    Ok(run)
+}
+
+fn bumped(run: &RunRecord, now_ms: i64) -> Result<i64, String> {
+    run.updated_at
+        .checked_add(1)
+        .map(|t| t.max(now_ms))
+        .ok_or_else(|| "Run timestamp overflow".into())
+}
+
+/// Look up a uniquely named part, counting unknown parts too. An unknown part
+/// with the same step id is an ambiguous owner, not one we can ignore.
+fn part_index(value: &Value, step_id: &str) -> Result<usize, String> {
+    if step_id.trim().is_empty() {
+        return Err("Missing step id".into());
+    }
+    let parts = value
+        .get("parts")
+        .and_then(Value::as_array)
+        .ok_or("Missing run parts")?;
+    let mut matches = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.get("stepId").and_then(Value::as_str) == Some(step_id));
+    let (i, _) = matches.next().ok_or("Step isn't in this run")?;
+    if matches.next().is_some() {
+        return Err("Ambiguous step in this run".into());
+    }
+    Ok(i)
+}
+
+/// Outputs of a successful detach. Apply both in one store transaction.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DetachRunShot {
+    pub shot: Value,
+    pub run: Value,
+}
+
+/// Removes only a shot with a unique positive reverse link. Preserve its
+/// samples, metadata, bag debit and every unrelated run part. Never fabricate
+/// a link for a run-only or hand-brew row.
+///
+/// # Errors
+/// An unreadable record, inconsistent ownership, or uneditable row/part.
+pub fn detach_run_shot(
+    mut shot: Value,
+    mut record: Value,
+    now_ms: i64,
+) -> Result<DetachRunShot, String> {
+    let run = closed_record(&record)?;
+    if shot.get("runOnly").and_then(Value::as_bool) == Some(true)
+        || shot.get("brewMethod").and_then(Value::as_str).is_some()
+    {
+        return Err("This row cannot be detached as a shot".into());
+    }
+    let shot_id = shot
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing shot id")?;
+    let link = shot
+        .get("run")
+        .and_then(RunRef::from_value)
+        .ok_or("Shot has no run link")?;
+    if link.run_id != run.id {
+        return Err("Shot belongs to another run".into());
+    }
+    let i = part_index(&record, &link.step_id)?;
+    if !matches!(&run.parts[i], RunPart::Known(p) if matches!(&p.detail, PartDetail::Shot { shot_id: Some(id) } if id == shot_id))
+    {
+        return Err("Run no longer owns this shot".into());
+    }
+    // The reverse link must also be unique across all (including unknown)
+    // parts. A corrupted or partial redo must never clear a different shot.
+    let count = record["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("shotId").and_then(Value::as_str) == Some(shot_id))
+        .count();
+    if count != 1 {
+        return Err("Shot has ambiguous run links".into());
+    }
+    if shot
+        .get("recipeName")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name != run.recipe_name)
+    {
+        return Err("Shot has a different recipe name".into());
+    }
+    let updated = bumped(&run, now_ms)?;
+    let row = shot.as_object_mut().ok_or("Shot isn't an object")?;
+    row.remove("run");
+    row.remove("recipeName");
+    record["parts"][i]["shotId"] = Value::Null;
+    record["parts"][i]["status"] = json!("notRun");
+    record["status"] = json!("partial");
+    record["updatedAt"] = json!(updated);
+    Ok(DetachRunShot { shot, run: record })
+}
+
+/// Append an existing-device or typed reading to a closed run. The target
+/// is either the whole drink or a part with no shot row (§4.4).
+///
+/// # Errors
+/// Unknown measurement, unreadable record, unknown/ambiguous target, a shot
+/// part with its own row, or a timestamp that cannot be bumped.
+pub fn run_add_measurement(
+    mut record: Value,
+    step_id: Option<&str>,
+    measurement: Value,
+    now_ms: i64,
+) -> Result<Value, String> {
+    let run = closed_record(&record)?;
+    if !matches!(MeasurementEntry::from_value(measurement.clone()), MeasurementEntry::Known(m) if !m.quantity.trim().is_empty() && m.value.is_finite() && m.asked.is_none_or(f32::is_finite))
+    {
+        return Err("Invalid measurement".into());
+    }
+    let updated = bumped(&run, now_ms)?;
+    let place = if let Some(id) = step_id {
+        let i = part_index(&record, id)?;
+        match &run.parts[i] {
+            RunPart::Known(p) if !matches!(&p.detail, PartDetail::Shot { shot_id: Some(_) }) => {
+                &mut record["parts"][i]
+            }
+            _ => return Err("Reading belongs on its own row or an unreadable step".into()),
+        }
+    } else {
+        &mut record
+    };
+    let root = place.as_object_mut().ok_or("Not an object")?;
+    let list = root
+        .entry("measured")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or("Malformed measurement list")?;
+    list.push(measurement);
+    record["updatedAt"] = json!(updated);
+    Ok(record)
+}

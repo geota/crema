@@ -1394,6 +1394,57 @@ impl HistoryDb {
         self.with(|s| s.upsert(&rows)).map(Into::into)
     }
 
+    /// Store a raw run; older records never replace later records.
+    /// # Errors
+    /// A store error class.
+    pub fn put_run(&self, row_json: String) -> HResult<bool> {
+        self.with(|s| s.put_run(&row_json))
+    }
+
+    /// Read a run without decoding its contents.
+    /// # Errors
+    /// A store error class.
+    pub fn get_run(&self, id: String) -> HResult<Option<String>> {
+        self.with(|s| s.get_run(&id))
+    }
+
+    /// Keyset page for backup, raw records.
+    /// # Errors
+    /// A store error class.
+    pub fn runs_after(&self, after_id: String, limit: u32) -> HResult<Vec<String>> {
+        self.with(|s| s.runs_after(&after_id, limit))
+    }
+
+    /// Restore a batch of run records, merging by updatedAt.
+    /// # Errors
+    /// A store error class.
+    pub fn merge_runs(&self, records: Vec<String>) -> HResult<u32> {
+        self.with(|s| s.merge_runs(&records))
+    }
+
+    /// Atomically detach a shot and its run's matching part.
+    /// # Errors
+    /// A store error class; inconsistent or opaque ownership is refused.
+    pub fn detach_from_run(&self, shot_id: String, now_ms: i64) -> HResult<HistoryWritten> {
+        self.with(|s| s.detach_from_run(&shot_id, now_ms))
+            .map(Into::into)
+    }
+
+    /// Append a measurement against the current closed record.
+    /// # Errors
+    /// A store error class; invalid measurement is refused.
+    pub fn run_add_measurement(
+        &self,
+        run_id: String,
+        step_id: Option<String>,
+        measurement_json: String,
+        now_ms: i64,
+    ) -> HResult<String> {
+        let measurement =
+            serde_json::from_str(&measurement_json).map_err(|e| refused(&e.to_string()))?;
+        self.with(|s| s.run_add_measurement(&run_id, step_id.as_deref(), &measurement, now_ms))
+    }
+
     /// Deletes rows by name (rule 1), children first. During an export walk
     /// a row is held instead, until [`HistoryDb::release_holds`].
     ///

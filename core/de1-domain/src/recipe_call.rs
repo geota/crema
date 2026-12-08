@@ -40,6 +40,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_from_template",
     "resolve_steps",
     "step_end",
+    "legacy_run_view",
 ];
 
 /// Call the recipe function `fn_name` with a JSON input; its JSON output.
@@ -61,6 +62,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_from_template" => recipe_from_template_json(input_json),
         "resolve_steps" => resolve_steps_json(input_json),
         "step_end" => step_end_json(input_json),
+        "legacy_run_view" => crate::legacy_run_view_json(input_json),
         _ => Err(format!("recipe_call: no function `{fn_name}`")),
     }
 }

@@ -110,6 +110,8 @@ pub enum BackupLine {
     Header(ManifestHeader),
     /// A shot, and whether its raw line said it was pinned.
     Shot(Box<StoredShot>, bool),
+    /// Raw run JSON and its id. Preserve even an unreadable run verbatim.
+    Run(String, String),
     Bean(Box<Bean>),
     Roaster(Box<Roaster>),
     /// A grinder record (#488).
@@ -145,6 +147,8 @@ pub struct ManifestHeader {
     /// backup whose shell has no container store yet.
     pub container_count: Option<u32>,
     pub shot_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_count: Option<u32>,
     pub recipe_count: Option<u32>,
     pub custom_method_count: Option<u32>,
     pub omitted_count: u32,
@@ -162,6 +166,10 @@ pub enum ParsedBackupLine {
     Shot {
         shot: Box<StoredShot>,
         pinned: bool,
+    },
+    Run {
+        #[serde(rename = "rowJson")]
+        row_json: String,
     },
     Bean {
         bean: Box<Bean>,
@@ -231,6 +239,7 @@ pub fn parse_backup_line_parsed(line: &[u8]) -> ParsedBackupLine {
         Err(error) => ParsedBackupLine::Error { error },
         Ok(BackupLine::Header(header)) => ParsedBackupLine::Header { header },
         Ok(BackupLine::Shot(shot, pinned)) => ParsedBackupLine::Shot { shot, pinned },
+        Ok(BackupLine::Run(row_json, _)) => ParsedBackupLine::Run { row_json },
         Ok(BackupLine::Bean(bean)) => ParsedBackupLine::Bean { bean },
         Ok(BackupLine::Roaster(roaster)) => ParsedBackupLine::Roaster { roaster },
         Ok(BackupLine::Grinder(grinder)) => ParsedBackupLine::Grinder { grinder },
@@ -335,6 +344,14 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
             let shot: StoredShot = typed(row)?;
             Ok(BackupLine::Shot(Box::new(shot), pinned))
         }
+        "run" => {
+            let raw = row
+                .get("rowJson")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(LineError::BadRow)?;
+            let id = read_run_id(raw)?;
+            Ok(BackupLine::Run(raw.to_owned(), id))
+        }
         "bean" => Ok(BackupLine::Bean(Box::new(typed(row)?))),
         "roaster" => Ok(BackupLine::Roaster(Box::new(typed(row)?))),
         "grinder" => crate::bean_coerce::coerce_grinder(&row)
@@ -401,10 +418,37 @@ fn read_header(
         grinder_count: count("grinderCount")?,
         container_count: count("containerCount")?,
         shot_count: count("shotCount")?,
+        run_count: count("runCount")?,
         recipe_count: count("recipeCount")?,
         custom_method_count: count("customMethodCount")?,
         omitted_count: count("omittedCount")?.unwrap_or(0),
     })
+}
+
+/// Validate identity only. An opaque run with a stable id can be backed up.
+fn read_run_id(raw: &str) -> Result<String, LineError> {
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| LineError::BadRow)?;
+    value
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or(LineError::BadRow)
+}
+
+/// One portable run backup line. `rowJson` preserves the complete record,
+/// including future unknown fields and formatting, and avoids colliding with
+/// a future run's own `kind` field.
+///
+/// # Errors
+/// An invalid/missing id or a line larger than the reader's bound.
+pub fn backup_run_line(row_json: &str) -> Result<String, String> {
+    read_run_id(row_json).map_err(|_| "Run has no readable id".to_owned())?;
+    let line = serde_json::json!({"kind":"run","rowJson":row_json}).to_string();
+    if line.len() > MAX_BACKUP_LINE_BYTES {
+        return Err("Run backup line is too large".into());
+    }
+    Ok(line)
 }
 
 // ── The manifest ───────────────────────────────────────────────────────────
@@ -420,18 +464,20 @@ pub enum RowStore {
     /// Container records (#668).
     Containers,
     Shots,
+    Runs,
     Profiles,
     Recipes,
     CustomMethods,
 }
 
 impl RowStore {
-    const ALL: [RowStore; 8] = [
+    const ALL: [RowStore; 9] = [
         RowStore::Beans,
         RowStore::Roasters,
         RowStore::Grinders,
         RowStore::Containers,
         RowStore::Shots,
+        RowStore::Runs,
         RowStore::Profiles,
         RowStore::Recipes,
         RowStore::CustomMethods,
@@ -446,6 +492,7 @@ impl RowStore {
             RowStore::Grinders => "grinders",
             RowStore::Containers => "containers",
             RowStore::Shots => "shots",
+            RowStore::Runs => "runs",
             RowStore::Profiles => "profiles",
             RowStore::Recipes => "recipes",
             RowStore::CustomMethods => "customMethods",
@@ -459,6 +506,7 @@ impl RowStore {
             RowStore::Grinders => h.grinder_count,
             RowStore::Containers => h.container_count,
             RowStore::Shots => h.shot_count,
+            RowStore::Runs => h.run_count,
             RowStore::Profiles => h.profile_count,
             RowStore::Recipes => h.recipe_count,
             RowStore::CustomMethods => h.custom_method_count,
@@ -557,6 +605,8 @@ pub struct BackupManifest {
     pub recipes: Vec<String>,
     pub custom_methods: Vec<String>,
     pub shots: Vec<ManifestShot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<String>,
     /// Bean ids whose row has no `grinds` (written by an app from before
     /// #488): a Replace keeps the device's saved grinds on them (review F7).
     #[serde(default)]
@@ -614,6 +664,7 @@ impl BackupManifest {
             RowStore::Recipes => &self.recipes,
             RowStore::CustomMethods => &self.custom_methods,
             RowStore::Shots => return self.shots.iter().map(|s| s.id.as_str()).collect(),
+            RowStore::Runs => &self.runs,
         };
         list.iter().map(String::as_str).collect()
     }
@@ -784,6 +835,11 @@ impl BackupScan {
                     });
                 }
             }
+            BackupLine::Run(_, id) => {
+                if self.row(RowStore::Runs, &id) {
+                    self.manifest.runs.push(id);
+                }
+            }
             BackupLine::Bean(b) => {
                 if self.row(RowStore::Beans, &b.id) {
                     if b.grinds.is_none() {
@@ -916,6 +972,10 @@ pub enum BackupRecord {
     Shot {
         shot: Box<StoredShot>,
     },
+    Run {
+        #[serde(rename = "rowJson")]
+        row_json: String,
+    },
     Bean {
         bean: Box<Bean>,
     },
@@ -988,6 +1048,9 @@ impl BackupImport {
             BackupLine::Shot(shot, _) => self
                 .fresh(RowStore::Shots, &shot.id)
                 .then_some(BackupRecord::Shot { shot }),
+            // The store orders all run versions by updatedAt, not by their
+            // position in the backup. Do not discard a later duplicate here.
+            BackupLine::Run(row_json, _) => Some(BackupRecord::Run { row_json }),
             BackupLine::Bean(bean) => self
                 .fresh(RowStore::Beans, &bean.id)
                 .then_some(BackupRecord::Bean { bean }),
@@ -1047,6 +1110,7 @@ pub fn import_backup_bytes(bytes: &[u8]) -> BackupImportPlan {
         };
         match record {
             BackupRecord::Shot { shot } => plan.shots.push(*shot),
+            BackupRecord::Run { row_json } => plan.runs.push(row_json),
             BackupRecord::Bean { bean } => plan.beans.push(*bean),
             BackupRecord::Roaster { roaster } => plan.roasters.push(*roaster),
             BackupRecord::Grinder { grinder } => plan.grinders.push(*grinder),
@@ -1169,6 +1233,8 @@ pub struct LocalState {
     /// Tombstones included.
     pub custom_methods: Vec<String>,
     pub shots: Vec<LocalShot>,
+    #[serde(default)]
+    pub runs: Vec<String>,
     /// Bean ids with a stored photo.
     pub photos: Vec<String>,
     /// Bean ids whose row names a photo that isn't there.
@@ -1208,6 +1274,7 @@ impl LocalState {
             RowStore::Profiles => &self.profiles,
             RowStore::Recipes => &self.recipes,
             RowStore::CustomMethods => &self.custom_methods,
+            RowStore::Runs => &self.runs,
             RowStore::Shots => {
                 return self
                     .shots
