@@ -481,9 +481,7 @@ impl CremaCore {
         let session_open = self.session.is_some();
         if state == MachineState::Idle && session_open {
             out.commands.push(Command::Stop);
-            if account {
-                self.note_state_written(state);
-            }
+            self.note_state_written(state);
             return true;
         }
         if state == MachineState::Sleep && session_open && initiator != Initiator::User {
