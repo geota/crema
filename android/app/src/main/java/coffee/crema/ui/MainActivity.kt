@@ -162,9 +162,9 @@ class MainActivity : ComponentActivity() {
         if (gatePassed) enterForeground()
     }
 
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+    override fun onUserInteraction() {
+        super.onUserInteraction()
         if (gatePassed) viewModel.noteDisplayActivity()
-        return super.dispatchKeyEvent(event)
     }
 
     override fun onStop() {

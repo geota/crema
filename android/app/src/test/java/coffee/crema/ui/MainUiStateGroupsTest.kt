@@ -49,6 +49,18 @@ class MainUiStateGroupsTest {
     }
 
     @Test
+    fun `display idle settings read their group without changing defaults`() {
+        val defaults = MainUiState()
+        assertEquals(30, defaults.screensaverAfterMin)
+        assertEquals(null, defaults.screenOffAfterMin)
+        assertEquals(true, defaults.wakeMachineWithSaver)
+        val ui = MainUiState(displayIdle = DisplayIdleUi(137, 203, false))
+        assertEquals(137, ui.screensaverAfterMin)
+        assertEquals(203, ui.screenOffAfterMin)
+        assertEquals(false, ui.wakeMachineWithSaver)
+    }
+
+    @Test
     fun `the constructor stays clear of the JVM's argument limit`() {
         val n = MainUiState::class.primaryConstructor!!.parameters.size
         // The generated copy and constructor take each parameter plus default
