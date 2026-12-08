@@ -477,6 +477,45 @@ class GrinderLibraryVmTest {
         assertEquals(before, vm.own().beans, "a second import changes nothing")
     }
 
+    @Test
+    fun `a clear queued after imported photo bytes land wins over their refs`() {
+        val vm = freshDevice()
+        val library = VmHarness.library(vm)
+        val images = coffee.crema.beans.BeanImageStore
+        val zip = File(app.cacheDir, "library.crema.zip").apply {
+            writeBytes(File("../../core/de1-domain/tests/fixtures/archives/web-library.crema.zip").readBytes())
+        }
+        val written = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        library.importPhotosWrittenForTest = {
+            written.complete(Unit)
+            release.await()
+        }
+        try {
+            vm.importBeanconquerorUri(Uri.fromFile(zip))
+            VmHarness.idleUntil("photo bytes written, before ref edit") { written.isCompleted }
+            assertEquals("photo of bean:a", images.beanImageFile(app, "bean:a").readText())
+            vm.clearBeanImage("bean:a")
+            VmHarness.idle()
+            assertTrue(images.exists(app, "bean:a"), "clear waits for the file and ref edit")
+        } finally {
+            release.complete(Unit)
+            library.importPhotosWrittenForTest = {}
+        }
+        VmHarness.idleUntil("the clear and the import finish") {
+            vm.ui.value.status.startsWith("Imported") && !images.exists(app, "bean:a") && vm.bean("bean:a").imageRef == null
+        }
+        assertEquals(images.refForBean("bean:b"), vm.bean("bean:b").imageRef)
+        assertEquals("photo of bean:b", images.beanImageFile(app, "bean:b").readText())
+        awaitLibrarySaved("photo refs after the clear") { lib ->
+            lib.beans.single { it.id == "bean:a" }.imageRef == null && lib.beans.single { it.id == "bean:b" }.imageRef == images.refForBean("bean:b")
+        }
+        val again = reopen()
+        assertNull(again.bean("bean:a").imageRef)
+        assertFalse(images.exists(app, "bean:a"))
+        assertEquals(images.refForBean("bean:b"), again.bean("bean:b").imageRef)
+    }
+
     /**
      * #722 review: a crafted bag `bean_a` used to land on `bean:a`'s photo file
      * (the old file name mapped both to `bean_a`); deleting it deleted both.
