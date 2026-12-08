@@ -530,11 +530,12 @@ pub use quick_save::{
     quick_save_undo_json,
 };
 pub use recipe::{
-    CoffeeRef, DecodeError, GrinderSettingsFor, HandBrew, KNOWN_RECIPE_TAGS, KNOWN_STEP_TAGS,
-    ManualKind, ManualStep, MilkKind, ProfileChoice, Provenance, RECIPE_DOC_V, RecipeDoc,
-    RecipeEntry, RecipeIcon, RecipeStep, RecipeYield, ShotStep, SteamStep, StepGroup, StepKind,
-    StepKindInfo, StepKindName, StepTarget, Texture, Usually, WaterAmount, WaterAmountKind,
-    WaterStep, derived_step_id, json_value_eq, migrated_step_id, repair_step_ids, step_kind_info,
+    CoffeeRef, DecodeError, GrinderSettingsFor, HandBrew, HandWater, HandWaterTarget,
+    KNOWN_RECIPE_TAGS, KNOWN_STEP_TAGS, ManualKind, ManualStep, MilkKind, PourPattern,
+    PourSettings, ProfileChoice, Provenance, RECIPE_DOC_V, RecipeDoc, RecipeEntry, RecipeIcon,
+    RecipeStep, RecipeYield, ShotStep, SteamStep, StepGroup, StepKind, StepKindInfo, StepKindName,
+    StepTarget, Texture, Usually, VesselSnapshot, WaterAmount, WaterAmountKind, WaterStep,
+    derived_step_id, json_value_eq, migrated_step_id, repair_step_ids, step_kind_info,
     step_kind_table,
 };
 pub use recipe_call::{RECIPE_CALL_FNS, recipe_call, recipe_call_fns};

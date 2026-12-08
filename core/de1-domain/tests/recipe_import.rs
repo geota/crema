@@ -81,6 +81,11 @@ fn milk_favorite_retains_steam_and_is_unarmable() {
     assert_eq!(v["steps"][1]["kind"], "steam");
     assert_eq!(v["steps"][1]["steamS"], 37.0);
     assert_eq!(v["steps"][1]["flowMlPerSec"], 2.5);
+    assert_eq!(v["steps"][1]["disabled"], false);
+    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "step-example");
+    assert!(
+        matches!(step.kind, StepKind::Steam(s) if s.disabled == Some(false) && s.flow_ml_per_sec == Some(2.5))
+    );
     assert_eq!(v["importSource"], source);
 }
 
@@ -124,6 +129,13 @@ fn decenza_native_and_mcp_flow_units_match_and_water_order_is_explicit() {
     assert_eq!(steps[0]["kind"], "water");
     assert_eq!(steps[0]["flowMlPerSec"], 6.5);
     assert_eq!(steps[0]["vesselId"], "cup-a");
+    let step = de1_domain::RecipeStep::from_value(steps[0].clone(), "s_water");
+    let StepKind::Water(w) = step.kind else {
+        panic!("typed water")
+    };
+    let snapshot = w.vessel_snapshot.unwrap();
+    assert_eq!(snapshot.name, "Example cup");
+    assert_eq!(snapshot.empty_g, Some(123.4));
     assert_eq!(steps[1]["yieldTarget"]["mode"], "ratio");
     assert_eq!(
         result["recipes"][0]["usually"]["coffee"]["coffeeKey"],
@@ -185,11 +197,92 @@ fn xbloom_pours_keep_per_pour_settings_and_pause_after_pour() {
     .unwrap();
     let output = serde_json::to_value(recipe_import_apply(&preview, &choices()).unwrap()).unwrap();
     let recipe = &output["recipes"][0];
-    assert_eq!(recipe["steps"][0]["targetVolumeMl"], 40.0);
+    assert_eq!(recipe["steps"][0]["pourSettings"]["volumeMl"], 40.0);
+    assert_eq!(
+        recipe["brew"]["water"],
+        json!({"mode":"volumeMl","value":240.0,"ratioMlPerG":16.0})
+    );
+    assert_eq!(recipe["steps"][0]["pourSettings"]["agitateBefore"], false);
     assert_eq!(recipe["steps"][1]["kind"], "wait");
     assert_eq!(recipe["steps"][1]["durationS"], 30);
     assert_eq!(recipe["steps"][2]["sourcePour"], source["pours"][1]);
     assert_eq!(recipe["importSource"], source);
+}
+
+#[test]
+fn decenza_explicit_heater_off_is_not_an_absent_steam_setting() {
+    let file = json!({"id":1,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":false,"heaterOff":true}});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(p.needs_newer_crema);
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    let RecipeEntry::Opaque(v) = &r.recipes[0] else {
+        panic!("explicit heater intent must gate cup")
+    };
+    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "s_steam");
+    assert!(
+        matches!(step.kind, StepKind::Steam(s) if s.heater_off == Some(true) && s.steam_temp_c.is_none())
+    );
+    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"pitcherName":"Example pitcher","milkWeightG":130,"durationSec":30}});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    let RecipeEntry::Opaque(v) = &r.recipes[0] else {
+        panic!("steam gated")
+    };
+    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "s_steam");
+    let StepKind::Steam(s) = step.kind else {
+        panic!("typed steam")
+    };
+    assert_eq!(s.heater_off, None);
+    assert!(s.vessel_id.is_none());
+    assert_eq!(s.vessel_snapshot.unwrap().empty_g, None);
+}
+
+#[test]
+fn xbloom_bypass_and_agitation_keep_distinct_per_pour_facts() {
+    let mut source = json!({"name":"Example filter","dose_g":15,"ratio":"1:16","water_ratio":240,"pours":[{"volume_ml":40,"temperature_c":93,"pattern":2,"flow_rate":3,"pause_s":30,"agitate_before":1,"agitate_after":2},{"volume_ml":200,"temperature_c":90,"pattern":3,"flow_rate":4,"pause_s":0,"agitate_before":2,"agitate_after":1}],"bypass_water_enabled":1,"bypass_volume_ml":20,"bypass_temp_c":85});
+    let p = recipe_import_preview(
+        source.to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    let RecipeEntry::Opaque(v) = &r.recipes[0] else {
+        panic!("pour settings gated")
+    };
+    assert_eq!(v["steps"].as_array().unwrap().len(), 4);
+    let settings = |i: usize| {
+        let step = de1_domain::RecipeStep::from_value(v["steps"][i].clone(), "s_pour");
+        let StepKind::Manual(m) = step.kind else {
+            panic!("typed pour")
+        };
+        assert!(m.target.is_none());
+        m.pour_settings.unwrap()
+    };
+    let first = settings(0);
+    assert_eq!(first.pattern, Some(de1_domain::PourPattern::Spiral));
+    assert_eq!(first.agitate_before, Some(true));
+    assert_eq!(first.agitate_after, Some(false));
+    let second = settings(2);
+    assert_eq!(second.pattern, Some(de1_domain::PourPattern::Circular));
+    assert_eq!(second.temp_c, Some(90.0));
+    assert_eq!(second.flow_ml_per_sec, Some(4.0));
+    assert_eq!(second.agitate_before, Some(false));
+    assert_eq!(second.agitate_after, Some(true));
+    let bypass = settings(3);
+    assert_eq!(bypass.bypass, Some(true));
+    assert_eq!(bypass.volume_ml, Some(20.0));
+    assert_eq!(bypass.temp_c, Some(85.0));
+    assert_eq!(v["importSource"], source);
+    source["pours"][0]["agitate_before"] = json!(99);
+    assert!(
+        recipe_import_preview(
+            source.to_string().as_bytes(),
+            &ImportLibraryFacts::default()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -199,6 +292,7 @@ fn malformed_file_returns_no_preview_or_write_plan() {
         "app { profile_title x } skin {",
         "{\"id\":1,\"profileTitle\":\"Example\",\"name\":\"Drink\",\"hotWaterJson\":\"{oops\"}",
         "{\"id\":1,\"profileTitle\":\"Example\",\"name\":\"Drink\",\"steam\":{\"hasMilk\":\"true\"}}",
+        r#"{"id":1,"name":"Example","profileTitle":"Example","hotWater":{"hasWater":true,"volume":120,"mode":"weight","flowMlPerSec":"bad"}}"#,
     ] {
         assert!(
             recipe_import_preview(source.as_bytes(), &ImportLibraryFacts::default()).is_err(),

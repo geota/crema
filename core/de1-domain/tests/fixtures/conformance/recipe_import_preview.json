@@ -236,7 +236,7 @@
 						"yieldTarget": null
 					},
 					{
-						"disabled": "0",
+						"disabled": false,
 						"flowMlPerSec": 2.5,
 						"jugAuto": "1",
 						"jugSize": "s",
@@ -462,7 +462,11 @@
 							"vesselName": "Example cup",
 							"volume": 110
 						},
-						"tempC": 88.0
+						"tempC": 88.0,
+						"vesselSnapshot": {
+							"emptyG": null,
+							"name": "Example cup"
+						}
 					},
 					{
 						"doseG": 19.0,
@@ -480,6 +484,7 @@
 					},
 					{
 						"flowMlPerSec": 2.5,
+						"heaterOff": null,
 						"kind": "steam",
 						"milkG": 125.0,
 						"sourceVessel": {
@@ -491,7 +496,11 @@
 							"temperatureC": 150
 						},
 						"steamS": 32.0,
-						"steamTempC": 150.0
+						"steamTempC": 150.0,
+						"vesselSnapshot": {
+							"emptyG": null,
+							"name": "Example pitcher"
+						}
 					}
 				],
 				"unknownParts": [
@@ -682,7 +691,11 @@
 							"vesselName": "Example cup",
 							"volumeMl": 100
 						},
-						"tempC": 88.0
+						"tempC": 88.0,
+						"vesselSnapshot": {
+							"emptyG": null,
+							"name": "Example cup"
+						}
 					},
 					{
 						"doseG": 18.0,
@@ -936,11 +949,15 @@
 				"steps": [
 					{
 						"advance": "auto",
-						"agitateAfter": 2,
-						"agitateBefore": 2,
-						"flowMlPerSec": 3.0,
 						"kind": "pour",
-						"pattern": "centered",
+						"pourSettings": {
+							"agitateAfter": false,
+							"agitateBefore": false,
+							"flowMlPerSec": 3.0,
+							"pattern": "centered",
+							"tempC": 93.0,
+							"volumeMl": 40.0
+						},
 						"sourcePour": {
 							"agitate_after": 2,
 							"agitate_before": 2,
@@ -952,9 +969,7 @@
 							"recipe_id": 0,
 							"temperature_c": 93,
 							"volume_ml": 40
-						},
-						"targetVolumeMl": 40.0,
-						"tempC": 93.0
+						}
 					},
 					{
 						"advance": "auto",
@@ -963,11 +978,15 @@
 					},
 					{
 						"advance": "auto",
-						"agitateAfter": 2,
-						"agitateBefore": 2,
-						"flowMlPerSec": 3.0,
 						"kind": "pour",
-						"pattern": "centered",
+						"pourSettings": {
+							"agitateAfter": false,
+							"agitateBefore": false,
+							"flowMlPerSec": 3.0,
+							"pattern": "centered",
+							"tempC": 90.0,
+							"volumeMl": 200.0
+						},
 						"sourcePour": {
 							"agitate_after": 2,
 							"agitate_before": 2,
@@ -979,9 +998,7 @@
 							"recipe_id": 0,
 							"temperature_c": 90,
 							"volume_ml": 200
-						},
-						"targetVolumeMl": 200.0,
-						"tempC": 90.0
+						}
 					}
 				],
 				"unknownParts": [

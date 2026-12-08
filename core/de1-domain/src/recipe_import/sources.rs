@@ -36,6 +36,15 @@ fn number(v: &Value) -> Option<f32> {
     n.is_finite().then_some(n)
 }
 
+fn optional_number(v: &Value, key: &str) -> Result<Option<f32>, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(raw) => number(raw)
+            .map(Some)
+            .ok_or_else(|| format!("{key}: expected finite number")),
+    }
+}
+
 fn positive(v: &Value) -> Option<f32> {
     number(v).filter(|n| *n > 0.0)
 }
@@ -105,11 +114,17 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
             }
         }
         "latte" => {
+            let disabled = match app.get("steam_disabled") {
+                None => None,
+                Some("0") => Some(false),
+                Some("1") => Some(true),
+                _ => return Err("DSx2: invalid steam_disabled flag".into()),
+            };
             d.steps.push(shot);
             d.steps.push(json!({"kind":"steam", "steamS":app.get_f32("steam_timeout").filter(|n| n.is_finite()),
                 "steamTempC":app.get_f32("steam_temperature").filter(|n| n.is_finite()),
                 "flowMlPerSec":app.get_f32("steam_flow").filter(|n| n.is_finite()).map(|n| n / 100.0),
-                "disabled":app.get("steam_disabled"), "jugSize":skin.get("jug_size"), "jugAuto":skin.get("jug_auto")}));
+                "disabled":disabled, "jugSize":skin.get("jug_size"), "jugAuto":skin.get("jug_auto")}));
             d.require("steam");
         }
         _ => return Err(format!("DSx2: unsupported workflow {workflow:?}")),
@@ -151,11 +166,32 @@ fn block(v: &Value, object: &str, native: &str) -> Result<Value, String> {
     }
 }
 
+fn optional_bool(b: &Value, key: &str) -> Result<Option<bool>, String> {
+    match b.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(active)) => Ok(Some(*active)),
+        _ => Err(format!("{key}: expected bool")),
+    }
+}
 fn active(b: &Value, key: &str) -> Result<bool, String> {
     match b.get(key) {
         None => Ok(false),
         Some(Value::Bool(active)) => Ok(*active),
         _ => Err(format!("{key}: expected bool")),
+    }
+}
+
+fn vessel_snapshot(name: Option<&str>, empty_g: Option<f32>) -> Value {
+    name.map_or(Value::Null, |name| json!({"name": name, "emptyG": empty_g}))
+}
+
+/// The documented xBloom flag convention is 1 = on, 2 = off.
+fn xbloom_flag(v: &Value, key: &str) -> Result<Option<bool>, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) if n.as_u64() == Some(1) => Ok(Some(true)),
+        Some(n) if n.as_u64() == Some(2) => Ok(Some(false)),
+        _ => Err(format!("xBloom: invalid {key}")),
     }
 }
 
@@ -234,40 +270,40 @@ pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
             }
             _ => return Err("Decenza: unsupported water mode".into()),
         };
-        let flow =
-            number(&water["flowMlPerSec"]).or_else(|| number(&water["flowRate"]).map(|f| f / 10.0));
+        let flow = optional_number(&water, "flowMlPerSec")?
+            .or(optional_number(&water, "flowRate")?.map(|f| f / 10.0));
         if flow.is_some() {
             d.require("water-flow");
         }
+        let vessel_name = text(&water["vesselName"]);
+        let empty_g = positive(&water["emptyWeightG"]);
         let w = json!({"kind":"water", "amount":{"mode":mode, "value":amount},
-            "tempC":number(&water["temperatureC"]), "flowMlPerSec":flow, "sourceVessel":water});
+            "tempC":number(&water["temperatureC"]), "flowMlPerSec":flow,
+            "vesselSnapshot":vessel_snapshot(vessel_name, empty_g), "sourceVessel":water});
         let index = match text(&water["order"]) {
             None | Some("after") => d.steps.len(),
             Some("before") => 0,
             _ => return Err("Decenza: unsupported water order".into()),
         };
         d.steps.insert(index, w);
-        if let Some(n) = text(&water["vesselName"]) {
-            d.containers.push(Reference::container(
-                index,
-                n,
-                positive(&water["emptyWeightG"]),
-            ));
+        if let Some(n) = vessel_name {
+            d.containers.push(Reference::container(index, n, empty_g));
         }
     }
-    if active(&steam, "hasMilk")? {
+    let heater_off = optional_bool(&steam, "heaterOff")?;
+    if active(&steam, "hasMilk")? || heater_off == Some(true) {
+        let name = text(&steam["pitcherName"]);
+        let empty_g =
+            positive(&steam["pitcherWeightG"]).or_else(|| positive(&steam["emptyWeightG"]));
         let index = d.steps.len();
         d.steps.push(
             json!({"kind":"steam", "milkG":positive(&steam["milkWeightG"]),
             "steamS":positive(&steam["durationSec"]), "steamTempC":number(&steam["temperatureC"]),
-            "flowMlPerSec":number(&steam["flow"]).map(|n| n / 100.0), "sourceVessel":steam}),
+            "flowMlPerSec":optional_number(&steam, "flow")?.map(|n| n / 100.0), "heaterOff":heater_off,
+            "vesselSnapshot":vessel_snapshot(name, empty_g), "sourceVessel":steam}),
         );
-        if let Some(n) = text(&steam["pitcherName"]) {
-            d.containers.push(Reference::container(
-                index,
-                n,
-                positive(&steam["pitcherWeightG"]).or_else(|| positive(&steam["emptyWeightG"])),
-            ));
+        if let Some(n) = name {
+            d.containers.push(Reference::container(index, n, empty_g));
         }
         d.require("steam");
     }
@@ -313,7 +349,7 @@ pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
     );
     // decaid's ShotSequencer uses a context volume override before the
     // profile's targetVolume, independently of targetYield.
-    if let Some(volume) = positive(&c["targetWaterVolume"]) {
+    if let Some(volume) = optional_number(c, "targetWaterVolume")?.filter(|n| *n > 0.0) {
         step["targetVolumeMl"] = json!(volume);
         d.require("shot-volume");
     }
@@ -354,7 +390,14 @@ pub(super) fn xbloom(v: &Value) -> Result<Draft, String> {
         .filter(|a| !a.is_empty())
         .ok_or("xBloom: missing pours")?;
     let mut d = Draft::new("xbloom", name, v.clone());
-    d.brew = json!({"method":"pourover", "doseG":dose,"water":{"mode":"ratio","value":ratio}});
+    let volume = positive(&v["water_ratio"]).ok_or("xBloom: invalid total water volume")?;
+    // Source API reports absolute mL rounded to a tenth alongside ratio mL/g.
+    // Validate their consistency without substituting a calculated volume.
+    if (volume - dose * ratio).abs() > 0.051 {
+        return Err("xBloom: inconsistent water volume and ratio".into());
+    }
+    d.brew = json!({"method":"pourover", "doseG":dose,
+        "water":{"mode":"volumeMl","value":volume,"ratioMlPerG":ratio}});
     for p in pours {
         let volume = positive(&p["volume_ml"]).ok_or("xBloom: invalid pour volume")?;
         let pattern = match p["pattern"].as_u64() {
@@ -363,10 +406,10 @@ pub(super) fn xbloom(v: &Value) -> Result<Draft, String> {
             Some(3) => "circular",
             _ => return Err("xBloom: invalid pour pattern".into()),
         };
-        d.steps.push(json!({"kind":"pour", "targetVolumeMl":volume,
-            "advance":"auto", "tempC":number(&p["temperature_c"]), "pattern":pattern,
-            "flowMlPerSec":number(&p["flow_rate"]), "agitateBefore":p["agitate_before"],
-            "agitateAfter":p["agitate_after"], "sourcePour":p}));
+        d.steps.push(json!({"kind":"pour", "advance":"auto", "pourSettings": {
+            "volumeMl":volume, "tempC":optional_number(p,"temperature_c")?, "pattern":pattern,
+            "flowMlPerSec":optional_number(p,"flow_rate")?, "agitateBefore":xbloom_flag(p,"agitate_before")?,
+            "agitateAfter":xbloom_flag(p,"agitate_after")?}, "sourcePour":p}));
         let pause = p["pause_s"]
             .as_u64()
             .filter(|n| *n <= u64::from(u32::MAX))
@@ -376,11 +419,11 @@ pub(super) fn xbloom(v: &Value) -> Result<Draft, String> {
                 .push(json!({"kind":"wait", "durationS":pause,"advance":"auto"}));
         }
     }
-    if v["bypass_water_enabled"] == 1 {
+    if xbloom_flag(v, "bypass_water_enabled")? == Some(true) {
         let volume = positive(&v["bypass_volume_ml"]).ok_or("xBloom: invalid bypass volume")?;
         d.steps.push(
-            json!({"kind":"pour", "targetVolumeMl":volume, "bypass":true,
-            "tempC":number(&v["bypass_temp_c"])}),
+            json!({"kind":"pour", "pourSettings":{"volumeMl":volume,"bypass":true,
+            "tempC":optional_number(v,"bypass_temp_c")?}}),
         );
     }
     if let Some(grind) = positive(&v["grind_size"]) {
@@ -392,7 +435,7 @@ pub(super) fn xbloom(v: &Value) -> Result<Draft, String> {
         ));
     }
     // A bypass block and per-pour temperature/flow/pattern are real semantics,
-    // not mere presentation; until the hand model carries them, keep it whole.
+    // not mere presentation; until the runner supports them, keep it whole.
     d.require("xbloom-pour-settings");
     Ok(d)
 }

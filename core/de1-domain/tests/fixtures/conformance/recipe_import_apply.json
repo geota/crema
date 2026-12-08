@@ -229,7 +229,7 @@
 								"yieldTarget": null
 							},
 							{
-								"disabled": "0",
+								"disabled": false,
 								"flowMlPerSec": 2.5,
 								"id": "s_nxowcjnc",
 								"jugAuto": "1",
@@ -508,7 +508,11 @@
 									"volume": 110
 								},
 								"tempC": 88.0,
-								"vesselId": "container:example"
+								"vesselId": "container:example",
+								"vesselSnapshot": {
+									"emptyG": null,
+									"name": "Example cup"
+								}
 							},
 							{
 								"doseG": 19.0,
@@ -527,6 +531,7 @@
 							},
 							{
 								"flowMlPerSec": 2.5,
+								"heaterOff": null,
 								"id": "s_5xn66pt7",
 								"kind": "steam",
 								"milkG": 125.0,
@@ -539,7 +544,11 @@
 									"temperatureC": 150
 								},
 								"steamS": 32.0,
-								"steamTempC": 150.0
+								"steamTempC": 150.0,
+								"vesselSnapshot": {
+									"emptyG": null,
+									"name": "Example pitcher"
+								}
 							}
 						],
 						"updatedAt": 1790000000000,
@@ -975,7 +984,11 @@
 									"vesselName": "Example cup",
 									"volumeMl": 100
 								},
-								"tempC": 88.0
+								"tempC": 88.0,
+								"vesselSnapshot": {
+									"emptyG": null,
+									"name": "Example cup"
+								}
 							},
 							{
 								"doseG": 18.0,
@@ -1360,8 +1373,9 @@
 							"doseG": 15.0,
 							"method": "pourover",
 							"water": {
-								"mode": "ratio",
-								"value": 16.0
+								"mode": "volumeMl",
+								"ratioMlPerG": 16.0,
+								"value": 240.0
 							}
 						},
 						"createdAt": 1790000000000,
@@ -1425,12 +1439,16 @@
 						"steps": [
 							{
 								"advance": "auto",
-								"agitateAfter": 2,
-								"agitateBefore": 2,
-								"flowMlPerSec": 3.0,
 								"id": "s_ywaddz8p",
 								"kind": "pour",
-								"pattern": "centered",
+								"pourSettings": {
+									"agitateAfter": false,
+									"agitateBefore": false,
+									"flowMlPerSec": 3.0,
+									"pattern": "centered",
+									"tempC": 93.0,
+									"volumeMl": 40.0
+								},
 								"sourcePour": {
 									"agitate_after": 2,
 									"agitate_before": 2,
@@ -1442,9 +1460,7 @@
 									"recipe_id": 0,
 									"temperature_c": 93,
 									"volume_ml": 40
-								},
-								"targetVolumeMl": 40.0,
-								"tempC": 93.0
+								}
 							},
 							{
 								"advance": "auto",
@@ -1454,12 +1470,16 @@
 							},
 							{
 								"advance": "auto",
-								"agitateAfter": 2,
-								"agitateBefore": 2,
-								"flowMlPerSec": 3.0,
 								"id": "s_5xn66pt7",
 								"kind": "pour",
-								"pattern": "centered",
+								"pourSettings": {
+									"agitateAfter": false,
+									"agitateBefore": false,
+									"flowMlPerSec": 3.0,
+									"pattern": "centered",
+									"tempC": 90.0,
+									"volumeMl": 200.0
+								},
 								"sourcePour": {
 									"agitate_after": 2,
 									"agitate_before": 2,
@@ -1471,9 +1491,7 @@
 									"recipe_id": 0,
 									"temperature_c": 90,
 									"volume_ml": 200
-								},
-								"targetVolumeMl": 200.0,
-								"tempC": 90.0
+								}
 							}
 						],
 						"updatedAt": 1790000000000,
