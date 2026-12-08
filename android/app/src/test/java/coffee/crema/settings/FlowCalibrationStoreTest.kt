@@ -48,6 +48,59 @@ class FlowCalibrationStoreTest {
     }
 
     @Test
+    fun aDeclinedMergeKeepsTheStoredLedgerWithoutReadingTheUnloadedCore() = runTest {
+        val store = store()
+        store.save(ledger)
+        val backup = """{"machines":{}}"""
+        assertEquals(
+            FlowCalibrationStore.RestoreResult.Kept,
+            store.restore(
+                backup, merge = true,
+                loadIntoCore = { error("a merge must not replace the seed") },
+                mergeIntoCore = { assertEquals(backup, it); false },
+                readCore = { error("a declined merge must not read the core") },
+                log = {},
+            ),
+        )
+        assertEquals(ledger, stored().readText())
+    }
+
+    @Test
+    fun aSuccessfulMergeSavesTheMergedLedger() = runTest {
+        val store = store()
+        store.save(ledger)
+        val backup = """{"machines":{"1790":{"rows":[{"shotId":"c"}],"nextSeq":1,"checks":{}}}}"""
+        val merged = """{"machines":{"1790":{"rows":[{"shotId":"a"},{"shotId":"b"},{"shotId":"c"}],"nextSeq":3,"checks":{}}}}"""
+        assertEquals(
+            FlowCalibrationStore.RestoreResult.Applied,
+            store.restore(
+                backup, merge = true,
+                loadIntoCore = { error("a merge must not replace the seed") },
+                mergeIntoCore = { assertEquals(backup, it); true },
+                readCore = { merged },
+                log = {},
+            ),
+        )
+        assertEquals(merged, stored().readText())
+    }
+
+    @Test
+    fun aFailedSaveReportsFailedRatherThanAppliedOrKept() = runTest {
+        val notDir = tmp.newFile("not-a-directory")
+        val store = FlowCalibrationStore(notDir)
+        assertEquals(
+            FlowCalibrationStore.RestoreResult.Failed,
+            store.restore(
+                ledger, merge = true,
+                loadIntoCore = { error("a merge must not replace the seed") },
+                mergeIntoCore = { true },
+                readCore = { ledger },
+                log = {},
+            ),
+        )
+    }
+
+    @Test
     fun rowCountSumsEveryMachine() {
         assertEquals(2, FlowCalibrationStore.rowCount(ledger))
         assertEquals(0, FlowCalibrationStore.rowCount("""{"machines":{}}"""))

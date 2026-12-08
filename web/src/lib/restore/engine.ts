@@ -54,7 +54,8 @@ import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import {
 	FLOW_CALIBRATION_KEY,
 	flowCalibrationRowCount,
-	readFlowCalibrationBlob
+	readFlowCalibrationBlob,
+	type FlowCalibrationRestoreResult
 } from '#lib/state/flow-calibration-store.js';
 import { deletedShotsLine, restoreDeletedShots } from '#lib/history/deleted-shots.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
@@ -707,6 +708,8 @@ export type RestoreOutcome =
 			markerDropped: boolean;
 			/** The backup's deleted shots didn't all land on this device's ledger (a full localStorage). */
 			ledgerFailed: boolean;
+			/** A declined merge kept the device ledger intact. */
+			flowCalibrationKept: boolean;
 	  }
 	| { kind: 'stopped'; plan: RestorePlan; at: RestoreStep; landed: RestoreStep[] };
 
@@ -720,7 +723,7 @@ export interface SingletonSink {
 	 * with `merge` (a merge into a ledger with rows, #697) merged into the
 	 * core's and stored.
 	 */
-	flowCalibration(state: Record<string, unknown>, merge: boolean): boolean | Promise<boolean>;
+	flowCalibration(state: Record<string, unknown>, merge: boolean): FlowCalibrationRestoreResult | Promise<FlowCalibrationRestoreResult>;
 }
 
 export interface RestoreDeps {
@@ -1071,6 +1074,7 @@ async function applyPlan(
 		(records.visualizerPrefs && plan.visualizerPrefs === PlanAction.Apply) ||
 		(records.flowCalibration && plan.flowCalibration === PlanAction.Apply);
 	let singletonsSkipped = false;
+	let flowCalibrationKept = false;
 	if (wantsSingletons) {
 		if (deps.failAt === 'settings') return stopped('settings');
 		const ran = await underMachine(locks, deps.machineWaitMs ?? MACHINE_WAIT_MS, async () => {
@@ -1085,9 +1089,9 @@ async function applyPlan(
 				singletonsOk = deps.singletons.visualizerPrefs(records.visualizerPrefs) && singletonsOk;
 			}
 			if (records.flowCalibration && plan.flowCalibration === PlanAction.Apply) {
-				singletonsOk =
-					(await deps.singletons.flowCalibration(records.flowCalibration, plan.flowCalibrationMerge ?? false)) &&
-					singletonsOk;
+				const result = await deps.singletons.flowCalibration(records.flowCalibration, plan.flowCalibrationMerge ?? false);
+				flowCalibrationKept = result === 'kept';
+				singletonsOk = result !== 'failed' && singletonsOk;
 			}
 		});
 		singletonsSkipped = !ran;
@@ -1103,5 +1107,5 @@ async function applyPlan(
 		dropMarker();
 		markerDropped = true;
 	}
-	return { kind: 'done', plan, curvesFailed, singletonsSkipped, settingsApplied, markerDropped, ledgerFailed };
+	return { kind: 'done', plan, curvesFailed, singletonsSkipped, settingsApplied, markerDropped, ledgerFailed, flowCalibrationKept };
 }

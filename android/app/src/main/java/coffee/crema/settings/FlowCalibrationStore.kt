@@ -23,6 +23,8 @@ import java.io.File
  * [QUARANTINE_FILE_NAME] before the store is deleted, as the SAW model's is.
  */
 class FlowCalibrationStore(private val dir: File) {
+    enum class RestoreResult { Applied, Kept, Failed }
+
     constructor(context: Context) : this(context.filesDir)
 
     private val file get() = File(dir, FILE_NAME)
@@ -32,10 +34,29 @@ class FlowCalibrationStore(private val dir: File) {
         (loadItem(file, what = null, open = true) { Json.parseToJsonElement(it); it } as? SafeLoad.Loaded)?.value
     }
 
-    suspend fun save(json: String) {
-        inSaveOrder(file) {
-            runCatching { SafeFile.write(file, json) }
+    /** Whether the blob landed; ordinary learning saves may retry on the next shot. */
+    suspend fun save(json: String): Boolean = inSaveOrder(file) {
+        runCatching { SafeFile.write(file, json) }.isSuccess
+    }
+
+    /** A declined merge must not read or save the core's potentially unloaded ledger. */
+    suspend fun restore(
+        blob: String,
+        merge: Boolean,
+        loadIntoCore: (String?) -> String,
+        mergeIntoCore: (String) -> Boolean,
+        readCore: () -> String,
+        log: (String) -> Unit,
+    ): RestoreResult {
+        if (merge) {
+            if (!mergeIntoCore(blob)) {
+                log("Flow calibration: the backup's ledger wasn't merged; this device keeps its own")
+                return RestoreResult.Kept
+            }
+        } else {
+            seed(loadIntoCore, log, blob)
         }
+        return if (save(readCore())) RestoreResult.Applied else RestoreResult.Failed
     }
 
     /** Delete the ledger, its backup and any quarantined copy (Erase all data). */

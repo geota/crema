@@ -79,6 +79,7 @@ class RestoreEngineTest {
         val pausedAt = mutableListOf<String>()
         var beforeLibrary: suspend () -> Unit = {}
         var ledgerOk = true
+        var singletonResult = SingletonRestoreResult(true)
         var backup: String? = null
         var restoreStarted = false
         override fun backupRunning() = backup
@@ -99,7 +100,7 @@ class RestoreEngineTest {
             if (paused > 0) pausedAt += "shots"
         }
         override suspend fun applyDeletedShots(plan: RestorePlan, records: RestoreRecords) = ledgerOk.also { calls += "ledger" }
-        override suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords) = true.also { calls += "settings" }
+        override suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords) = singletonResult.also { calls += "settings" }
         override suspend fun runDeletes(deletes: MarkerDeletes): Boolean {
             deleted = deletes
             calls += "deletes"
@@ -156,6 +157,34 @@ class RestoreEngineTest {
         assertTrue("deletes" in sink.calls, "${sink.calls}")
         assertNull(marker.read())
         assertTrue("The deleted-shots list wasn't fully restored." in outcomeMessage(out), outcomeMessage(out))
+    }
+
+    @Test
+    fun aDeclinedFlowMergeFinishesTheRestoreButReportsTheKeptCalibration() = runBlocking<Unit> {
+        val withLedger = backup.decodeToString().trimEnd('\n') + "\n" +
+            """{"kind":"flowCalibration","machines":{}}""" + "\n"
+        val p = prepareBackup(withLedger.toByteArray(), "test", File(dir, "stage"))
+        val kept = "Flow calibration wasn’t merged. Your device kept its calibration. Try Merge again."
+        for (result in listOf(SingletonRestoreResult(true, true), SingletonRestoreResult(true), SingletonRestoreResult(false))) {
+            marker.clear()
+            val sink = FakeSink(local(beans = emptyList()).copy(flowCalibrationRows = 1u)).apply { singletonResult = result }
+            val e = engine(sink)
+            val plan = e.plan(p, RestoreKind.MERGE)
+            assertEquals(true, plan.flowCalibrationMerge)
+            val out = e.run(p, RestoreKind.MERGE, records(p), expected = plan)
+            if (result.stored) {
+                assertIs<RestoreOutcome.Done>(out)
+                assertEquals(result.flowCalibrationKept, out.flowCalibrationKept)
+                assertEquals(result.flowCalibrationKept, kept in outcomeMessage(out))
+                assertTrue("shots" in sink.calls && "deletes" in sink.calls, "${sink.calls}")
+                assertNull(marker.read())
+            } else {
+                assertIs<RestoreOutcome.Stopped>(out)
+                assertEquals(RestoreStep.SETTINGS, out.at)
+                assertTrue(kept !in outcomeMessage(out))
+                assertEquals(RestoreMarkerStore.PHASE_APPLYING, marker.read()?.phase)
+            }
+        }
     }
 
     @Test

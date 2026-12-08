@@ -241,7 +241,7 @@ describe('flow-calibration ledger follow-ups (#697)', () => {
 		const core = mergingCore();
 		await seedFlowCalibration(core);
 		const backup = { machines: { '1790': { rows: [{ shotId: 'b' }], nextSeq: 1, checks: {} } } };
-		expect(await restoreFlowCalibration(backup, true)).toBe(true);
+		expect(await restoreFlowCalibration(backup, true)).toBe('applied');
 		expect(core.merged).toEqual([JSON.stringify(backup)]);
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(core.ledger);
 		expect(core.ledger).toContain('"b"');
@@ -259,7 +259,7 @@ describe('flow-calibration ledger follow-ups (#697)', () => {
 			core.ledger = EMPTY;
 			return core.ledger;
 		};
-		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe(true);
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('kept');
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
 	});
 
@@ -275,10 +275,40 @@ describe('flow-calibration ledger follow-ups (#697)', () => {
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
 	});
 
+	it('a refused merge keeps the bytes and never reads or saves the declined core', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		core.mergeFlowCalibrationJson = async () => false;
+		const read = vi.spyOn(core, 'flowCalibrationJson');
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('kept');
+		expect(read).not.toHaveBeenCalled();
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
+	it('an exceptional core failure reports failed and leaves the stored ledger alone', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		core.mergeFlowCalibrationJson = async () => { throw new Error('core unavailable'); };
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('failed');
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
+	it('a merged blob that cannot land is failed, not kept or applied', async () => {
+		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
+		const core = mergingCore();
+		await seedFlowCalibration(core);
+		vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('failed');
+		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
+	});
+
 	it('a merge with no core holding the stored ledger keeps the device\'s', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		localStorage.setItem(FLOW_CALIBRATION_KEY, ROWS);
-		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe(true);
+		expect(await restoreFlowCalibration({ machines: {} }, true)).toBe('kept');
 		expect(localStorage.getItem(FLOW_CALIBRATION_KEY)).toBe(ROWS);
 	});
 });
