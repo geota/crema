@@ -28,6 +28,29 @@ class KeepAliveLockTest {
     }
 
     @Test
+    fun `the longest valid sleep setting follows real activity`() {
+        linkedAwake()
+        val maxSleep = KeepAliveLock.NO_TIMER_LOCK_MS - HeadlessWindow.CEILING_SLACK_MS
+        assertEquals(ceilMinute(now + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(now + maxSleep))
+        now += 60 * minute
+        assertEquals(ceilMinute(now + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(now + maxSleep), "a new valid due time can move the hold")
+    }
+
+    @Test
+    fun `an implausible future due time cannot extend the fixed awake episode fallback`() {
+        linkedAwake()
+        val woke = now
+        val end = ceilMinute(woke + KeepAliveLock.NO_TIMER_LOCK_MS)
+        assertEquals(end, lock.until(now + 24 * 60 * minute))
+        assertEquals(end, lock.until(Long.MAX_VALUE), "no overflow adding the slack")
+        now += 60 * minute
+        lock.onMachineState(asleep = false)
+        assertEquals(end, lock.until(now + 24 * 60 * minute), "not a moving cap")
+        now = woke + KeepAliveLock.NO_TIMER_LOCK_MS
+        assertNull(lock.until(Long.MAX_VALUE), "an invalid due time cannot reacquire after expiry")
+    }
+
+    @Test
     fun `an asleep DE1 holds none`() {
         linkedAwake()
         lock.onMachineState(asleep = true)

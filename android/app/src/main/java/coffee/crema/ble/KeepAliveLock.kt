@@ -60,14 +60,22 @@ class KeepAliveLock(private val now: () -> Long) {
      * the core's idle-sleep time (`idle_sleep_due_ms`), null when none.
      */
     fun until(sleepDueMs: Long?): Long? {
+        val at = now()
+        // The normal maximum Sleep after is 120 min, but stored prefs can
+        // contain off-list values. An implausible future deadline must not
+        // turn into an effectively untimed lock (or overflow when adding
+        // slack). Use the fixed awake-episode fallback, not a sliding cap.
+        val due = sleepDueMs?.takeIf {
+            it <= at + NO_TIMER_LOCK_MS - HeadlessWindow.CEILING_SLACK_MS
+        }
         val end = when {
             !linkReady -> linkLostAt?.plus(RECONNECT_LOCK_MS)
             asleep -> null
-            sleepDueMs != null -> sleepDueMs + HeadlessWindow.CEILING_SLACK_MS
+            due != null -> due + HeadlessWindow.CEILING_SLACK_MS
             else -> awakeSince?.plus(NO_TIMER_LOCK_MS)
         }
         val minuteMs = 1.minutes.inWholeMilliseconds
-        return end?.takeIf { it > now() }?.let { (it + minuteMs - 1) / minuteMs * minuteMs }
+        return end?.takeIf { it > at }?.let { (it + minuteMs - 1) / minuteMs * minuteMs }
     }
 
     companion object {

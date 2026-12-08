@@ -120,7 +120,14 @@ class De1ConnectionService : Service() {
      */
     @android.annotation.SuppressLint("WakelockTimeout")
     private fun holdWakeLock(hold: WakeHold) {
-        if (hold == WakeHold.None) {
+        val at = android.os.SystemClock.elapsedRealtime()
+        val timeoutMs = (hold as? WakeHold.Until)?.atMs?.let { end ->
+            if (end <= at) 0L else end - at
+        }
+        // A notification change can replay a timed mode after its deadline.
+        // Never reacquire then, or extend a short remaining hold by rounding
+        // its timeout up again; the controller already rounded its deadline.
+        if (hold == WakeHold.None || timeoutMs == 0L) {
             runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
                 .onFailure { Log.w(TAG, "wake lock release failed", it) }
             Log.i(TAG, "background-connection service running — no wake lock")
@@ -144,12 +151,9 @@ class De1ConnectionService : Service() {
         // Not reference counted: a re-acquire replaces the timeout, and an
         // untimed acquire cancels one.
         runCatching {
-            when (hold) {
-                is WakeHold.Until -> lock.acquire((hold.atMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(MIN_WAKE_LOCK_MS))
-                else -> lock.acquire()
-            }
+            if (timeoutMs == null) lock.acquire() else lock.acquire(timeoutMs)
         }.onFailure { Log.w(TAG, "wake lock acquire failed", it) }
-        Log.i(TAG, "background-connection service running — wake lock ${if (hold is WakeHold.Until) "held for ${(hold.atMs - android.os.SystemClock.elapsedRealtime()) / 1000} s" else "held"}")
+        Log.i(TAG, "background-connection service running — wake lock ${if (timeoutMs != null) "held for ${timeoutMs / 1000} s" else "held"}")
     }
 
     private fun releaseWakeLock() {
@@ -241,8 +245,6 @@ class De1ConnectionService : Service() {
                 .build()
         }
 
-        /** A timed wake lock is never shorter than this. */
-        private const val MIN_WAKE_LOCK_MS = 60_000L
         private const val TAG = "De1ConnectionService"
         private const val CHANNEL_ID = "de1_background_connection"
         private const val NOTIF_ID = 4265
