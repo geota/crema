@@ -475,3 +475,173 @@ fn a_landed_link_mismatch_refuses_the_whole_capture_before_receipt() {
     assert_eq!(s.write_seq(), seq);
     assert!(!s.recipe_capture_committed(&c).unwrap());
 }
+
+#[test]
+fn portable_cut_skips_every_active_linked_row_and_keeps_the_cut_across_close() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let c = bind(&mut s, active());
+    assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
+    // An earlier kept row from a redone step can still link the run without
+    // being its current positive owner. Exclusion must be by run ID, not
+    // just the current part's positive shot ID.
+    let mut older: Value = serde_json::from_str(&c.rows[0].row_json).unwrap();
+    older["id"] = json!("shot:earlier");
+    older["completedAt"] = json!(9);
+    let ordinary = json!({"id":"shot:ordinary","completedAt":3,"future":true}).to_string();
+    let orphan=json!({"id":"shot:orphan","completedAt":4,"run":{"runId":"run:missing","stepId":"s","stepNo":1,"stepCount":1}}).to_string();
+    s.upsert(&[
+        RowIn::new(older.to_string()),
+        RowIn::new(ordinary.clone()),
+        RowIn::new(orphan),
+    ])
+    .unwrap();
+    let opaque = r#"{ "id": "run:future", "updatedAt": 1, "future": [1,2] }"#;
+    s.put_run(opaque).unwrap();
+    let old = s.portable_export_begin().unwrap();
+    assert_eq!(old.count, 1);
+    assert_eq!(
+        s.portable_export_runs_after(old.token, "", 250).unwrap(),
+        vec![opaque]
+    );
+    let full = s.export_begin().unwrap();
+    assert_eq!(full.count, 4);
+    assert_eq!(s.export_next(full.token, 10).unwrap().len(), 4);
+    s.export_end(full.token).unwrap();
+    let close = close_after(&mut s, &c);
+    assert!(matches!(apply(&mut s, "tab", 2, &close), Applied::Done(_)));
+    assert_eq!(
+        s.portable_export_runs_after(old.token, "", 250).unwrap(),
+        vec![opaque]
+    );
+    let rows = s.export_next(old.token, 10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].row_json, ordinary);
+    s.export_rewind(old.token).unwrap();
+    assert_eq!(s.export_next(old.token, 10).unwrap(), rows);
+    let new = s.portable_export_begin().unwrap();
+    assert_eq!(new.count, 3);
+    let new_runs = s.portable_export_runs_after(new.token, "", 1).unwrap();
+    assert_eq!(new_runs, vec![closed_record()]);
+    assert_eq!(
+        s.portable_export_runs_after(new.token, RUN, 1).unwrap(),
+        vec![opaque]
+    );
+    let rows = s.export_next(new.token, 10).unwrap();
+    assert!(rows.iter().any(|row| row.id == SHOT));
+    assert!(rows.iter().any(|row| row.id == "shot:earlier"));
+    assert!(!rows.iter().any(|row| row.id == "shot:orphan"));
+    s.export_end(old.token).unwrap();
+    s.export_end(new.token).unwrap();
+    assert!(s.portable_export_runs_after(new.token, "", 1).is_err());
+}
+
+#[test]
+fn portable_cut_preserves_exact_old_links_and_run_version_during_detach() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let c = bind(&mut s, close_now());
+    assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
+    let before = s.portable_export_begin().unwrap();
+    let ordinary_walk = s.export_begin().unwrap();
+    assert_eq!(
+        s.export_next(before.token, 1).unwrap()[0].row_json,
+        c.rows[0].row_json
+    );
+    s.detach_from_run(SHOT, 100).unwrap();
+    let after = s.portable_export_begin().unwrap();
+    let detached = s.get(&[SHOT.into()]).unwrap()[0].row_json.clone();
+    let updated = s.get_run(RUN).unwrap().unwrap();
+    assert_eq!(
+        s.portable_export_runs_after(before.token, "", 10).unwrap(),
+        vec![closed_record()]
+    );
+    s.export_rewind(before.token).unwrap();
+    assert_eq!(
+        s.export_next(before.token, 1).unwrap()[0].row_json,
+        c.rows[0].row_json
+    );
+    assert_eq!(
+        s.export_next(ordinary_walk.token, 1).unwrap()[0].row_json,
+        detached
+    );
+    assert_eq!(
+        s.portable_export_runs_after(after.token, "", 10).unwrap(),
+        vec![updated]
+    );
+    assert_eq!(s.export_next(after.token, 1).unwrap()[0].row_json, detached);
+    s.export_end(before.token).unwrap();
+    s.export_end(after.token).unwrap();
+    s.export_end(ordinary_walk.token).unwrap();
+}
+
+#[test]
+fn portable_cut_does_not_rewrite_an_ordinary_row_that_later_acquires_a_link() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let ordinary = json!({"id":SHOT,"completedAt":3,"future":{"opaque":1}}).to_string();
+    s.upsert(&[RowIn::new(ordinary.clone())]).unwrap();
+    let cut = s.portable_export_begin().unwrap();
+    s.merge_runs(&[closed_record()]).unwrap();
+    // A restore may add a link after the cut. The previous exact row bytes
+    // are retained by the walk, so it never exports a post-cut orphan.
+    s.upsert(&[capture_row()]).unwrap();
+    assert!(
+        s.portable_export_runs_after(cut.token, "", 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(s.export_next(cut.token, 10).unwrap()[0].row_json, ordinary);
+    s.export_end(cut.token).unwrap();
+    let next = s.portable_export_begin().unwrap();
+    assert_eq!(
+        s.portable_export_runs_after(next.token, "", 10).unwrap(),
+        vec![closed_record()]
+    );
+    assert_eq!(
+        s.export_next(next.token, 10).unwrap()[0].row_json,
+        capture_row().row_json
+    );
+    s.export_end(next.token).unwrap();
+}
+
+#[test]
+fn portable_cut_uses_the_same_ownership_parser_as_history() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    // Historical raw row with repeated JSON keys: serde/derive uses the
+    // last value. The cut must agree with that parser, not a first-key
+    // JSON-path lookup that could include an orphan.
+    let row = r#"{"id":"shot:raw","completedAt":1,"run":null,"run":{"runId":"run:missing"}}"#;
+    s.upsert(&[RowIn::new(row)]).unwrap();
+    let cut = s.portable_export_begin().unwrap();
+    assert_eq!(cut.count, 0);
+    s.export_end(cut.token).unwrap();
+    let full = s.export_begin().unwrap();
+    assert_eq!(full.count, 1);
+    s.export_end(full.token).unwrap();
+}
+
+#[test]
+fn local_authority_snapshot_does_not_filter_out_active_capture_or_checkpoint() {
+    let d = dir();
+    let path = file(&d, "test.db");
+    let snap = file(&d, "snapshot.db");
+    let mut s = create(&path);
+    let c = bind(&mut s, active());
+    assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
+    let cut = s.portable_export_begin().unwrap();
+    assert_eq!(cut.count, 0);
+    s.copy_to(&snap, None, common::journal()).unwrap();
+    s.export_end(cut.token).unwrap();
+    let mut snapshot = reopen(&snap);
+    assert_eq!(
+        snapshot.get(&[SHOT.into()]).unwrap()[0].row_json,
+        c.rows[0].row_json
+    );
+    assert_eq!(
+        snapshot.recipe_capture_checkpoint().unwrap(),
+        Some(c.checkpoint.clone())
+    );
+    assert!(snapshot.recipe_capture_committed(&c).unwrap());
+}
