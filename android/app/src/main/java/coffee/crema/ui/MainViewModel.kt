@@ -4033,6 +4033,9 @@ class MainViewModel @JvmOverloads constructor(
 
     /** A shot kept here: Shot done, when Crema isn't on screen (#825). */
     private fun onShotKept(shot: coffee.crema.history.StoredShot) {
+        // Every newer kept local shot supersedes the old notice, even when
+        // this one will not be posted because Crema is on screen.
+        coffee.crema.MachineNotices.clearShotDone(getApplication())
         if (presence.appInForeground) return
         val text = coffee.crema.shotDoneText(shot.yieldG, shot.durationMs, shot.profileName, _ui.value.weightUnit)
         val machine = noticeMachine()?.takeIf(::noticeMachineReady)

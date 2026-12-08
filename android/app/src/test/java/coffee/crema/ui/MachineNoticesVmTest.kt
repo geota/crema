@@ -97,6 +97,21 @@ class MachineNoticesVmTest {
     }
 
     @Test
+    fun `a newer kept foreground shot clears the previous background notice`() {
+        val vm = vm()
+        vm.setAppForeground(false)
+        pour(vm)
+        VmHarness.idleUntil("Shot done", 5_000) { shadowOf(manager).getNotification(MachineNotices.SHOT_DONE_ID) != null }
+        assertNotNull(shadowOf(manager).getNotification(MachineNotices.SHOT_DONE_ID))
+        vm.setAppForeground(true)
+        pour(vm, at = 20_000)
+        VmHarness.idleUntil("both shots recorded", 5_000) { VmHarness.rows(vm).size == 2 }
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertNull(shadowOf(manager).getNotification(MachineNotices.SHOT_DONE_ID))
+    }
+
+    @Test
     fun `forgetting the remembered DE1 revokes its notice at the actual settings boundary`() {
         val app = VmHarness.app()
         runBlocking {

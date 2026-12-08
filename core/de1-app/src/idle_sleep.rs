@@ -87,7 +87,12 @@ impl CremaCore {
                     }
                 }
             }
-            IdleSleepInput::Link { ready } => self.idle_sleep.link(ready),
+            IdleSleepInput::Link { ready } => {
+                if !ready {
+                    self.invalidate_prepared_state();
+                }
+                self.idle_sleep.link(ready);
+            }
             IdleSleepInput::Tick => {
                 if !self.read_only {
                     // A Bengle's scheduled wake window pins the countdown like

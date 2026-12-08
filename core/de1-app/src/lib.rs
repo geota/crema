@@ -2292,6 +2292,7 @@ impl CremaCore {
     /// never held. Idle during a flow is [`Command::Stop`]. A read-only mirror
     /// sends nothing. See [`machine_requests`].
     pub fn request_machine_state(&mut self, state: MachineState) -> CoreOutput {
+        self.invalidate_prepared_state();
         if let Some(out) = self.refuse_if_firmware_locked("request_machine_state") {
             return out;
         }
@@ -4047,6 +4048,9 @@ impl CremaCore {
     /// Mark this core as a read-only mirror (secondary) or restore it to a
     /// normal authoritative core. See [`read_only`](Self::read_only).
     pub fn set_read_only(&mut self, value: bool) {
+        if self.read_only != value {
+            self.invalidate_prepared_state();
+        }
         self.read_only = value;
     }
 
@@ -4771,6 +4775,9 @@ impl CremaCore {
         // A steam rinse this core asked for stays one when the firmware
         // reports it as Steam (build 1359; Decenza `063464fb`).
         let info = self.read_requested_rinse(info);
+        if self.last_state != Some(info) {
+            self.invalidate_prepared_state();
+        }
         if info.substate == SubState::Unknown
             && let Some(&byte) = data.get(1)
             && self.unknown_substates_reported.insert(byte)

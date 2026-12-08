@@ -380,6 +380,7 @@ impl CremaCore {
         qc: &CupChanges,
         now: Duration,
     ) -> StartShotResult {
+        self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         if let Some(refusal) = self.start_refusal(profile, qc) {

@@ -40,12 +40,19 @@ internal class AndroidWindowPort(
     }
 
     override fun sleep(receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome = call("Headless sleep") {
-        val guard = receipt?.let { { notificationAuthorized(it) } }
-        if (guard != null && !guard()) {
+        if (receipt == null) {
+            bridge.headlessSleep(now().toULong()).also { deliver(it.output, null) }.outcome
+        } else if (!notificationAuthorized(receipt)) {
             appendLog("Sleep now: the notice is no longer authorized")
             HeadlessOutcome.READ_ONLY
         } else {
-            bridge.headlessSleep(now().toULong()).also { deliver(it.output, guard) }.outcome
+            val prepared = bridge.prepareHeadlessSleep(receipt.token, now().toULong())
+            // Same command, accepted only at the existing BLE transport entry.
+            // A newer request or state report can invalidate it while queued.
+            deliver(prepared.output) {
+                notificationAuthorized(receipt) && bridge.acceptHeadlessSleep(receipt.token, now().toULong())
+            }
+            prepared.outcome
         }
     }
 
