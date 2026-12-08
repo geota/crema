@@ -389,7 +389,7 @@ impl CremaCore {
         let mut out = CoreOutput::default();
         // This cup (#659): another profile ends it, a maintenance one sets it
         // aside; its changes go over the shell's Quick Controls.
-        self.shell_qc = *qc;
+        self.user_session.shell_qc = *qc;
         if pick {
             self.cup_profile_picked(profile, &mut out);
         }
@@ -450,7 +450,7 @@ impl CremaCore {
                 self.target_hold = Some(TargetHold(held));
             }
         } else if old_id != new_id {
-            self.weight_target_disabled = false;
+            self.user_session.weight_target_disabled = false;
         }
         self.profile_sync.set_desired(desired, self.clock);
         self.refresh_auto_stop_targets();
@@ -477,7 +477,7 @@ impl CremaCore {
             .desired_profile()
             .map(|(p, _)| p.id.as_str());
         if held_id != desired_id {
-            self.weight_target_disabled = false;
+            self.user_session.weight_target_disabled = false;
         }
         self.refresh_auto_stop_targets();
     }

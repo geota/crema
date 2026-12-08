@@ -1049,6 +1049,14 @@ impl RecipeRun {
         self.tick_at(now, end_reason::TIMED_OUT)
     }
 
+    /// The old guided-brew facade had no inactivity deadline. Until the
+    /// shells consume unified close reasons and run history, drive exactly
+    /// its countdowns without silently logging a timed-out legacy session.
+    pub fn tick_legacy_brew(&mut self, now: RunNow) -> Vec<RunEvent> {
+        let now = self.local(now);
+        self.timer_tick(now)
+    }
+
     fn tick_at(&mut self, now: RunNow, timeout: &str) -> Vec<RunEvent> {
         if self.done_fades_mono.is_some_and(|at| now.mono_ms >= at) {
             self.done = None;

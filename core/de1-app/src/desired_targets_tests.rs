@@ -228,11 +228,17 @@ fn a_pick_mid_shot_leaves_the_dot_until_the_shots_end() {
         &CupChanges::default(),
         Duration::from_millis(300),
     );
-    assert!(core.weight_target_disabled, "the dot stays off");
+    assert!(
+        core.user_session.weight_target_disabled,
+        "the dot stays off"
+    );
     assert_eq!(armed(&core), None);
     core.on_notification(Source::De1State, &[2, 0], 5_000);
     core.on_tick(9_000);
-    assert!(!core.weight_target_disabled, "another profile turns it on");
+    assert!(
+        !core.user_session.weight_target_disabled,
+        "another profile turns it on"
+    );
     assert_eq!(core.effective_target_weight(), Some(30.0));
 }
 

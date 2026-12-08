@@ -51,7 +51,7 @@ use std::time::Duration;
 
 use de1_domain::is_run_now_state;
 use de1_domain::{
-    BrewSessionPhase, ButtonAction, ButtonContext, ButtonMapEntry, ScaleRole, StopReason,
+    ButtonAction, ButtonContext, ButtonMapEntry, RunPhase, ScaleRole, StopReason,
     resolve_button_action,
 };
 use de1_protocol::{MachineState, sleep_request_latches_in_refill};
@@ -323,12 +323,10 @@ impl CremaCore {
 
     /// A guided brew session is running or paused.
     fn brew_session_live(&self) -> bool {
-        self.brew_session.as_ref().is_some_and(|s| {
-            matches!(
-                s.phase(),
-                BrewSessionPhase::Running | BrewSessionPhase::Paused
-            )
-        })
+        self.user_session
+            .recipe_run
+            .as_ref()
+            .is_some_and(|s| matches!(s.phase(), RunPhase::Running | RunPhase::Paused))
     }
 
     /// Sleep would interrupt a maintenance cycle, or be latched by older
@@ -424,10 +422,10 @@ impl CremaCore {
                 "Shot stopped"
             });
         }
-        if self.brew_session.as_ref().is_some_and(|s| {
+        if self.user_session.recipe_run.as_ref().is_some_and(|s| {
             matches!(
                 s.phase(),
-                BrewSessionPhase::Armed | BrewSessionPhase::Running | BrewSessionPhase::Paused
+                RunPhase::Armed | RunPhase::Running | RunPhase::Paused
             )
         }) {
             return Err(ButtonRefusal::InRecipe);

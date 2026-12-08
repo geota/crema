@@ -183,7 +183,9 @@ impl CremaCore {
             // a load once it holds still, and the anomaly waits for that
             // re-tare to land; unresolved at first flow, the shot is blind
             // (X30). No settle. A mirror's hub judges its own preheat.
-            Baseline::Tared if mode == Some(ActiveMode::Espresso) && self.auto_tare => {
+            Baseline::Tared
+                if mode == Some(ActiveMode::Espresso) && self.user_session.auto_tare =>
+            {
                 if !self.read_only {
                     self.preheat_anomaly_at = Some(now);
                 }
