@@ -21,7 +21,8 @@ describe('DisplaySection (#616)', () => {
 		document.body.appendChild(target);
 		component = mount(DisplaySection, { target, props: {} });
 		flushSync();
-		expect(target.textContent).toContain('Keep screen on');
+		expect(target.textContent).toContain('Keep screen on during brewing');
+		expect(target.textContent).toContain('Screen off after');
 		expect(target.textContent).not.toContain('Screensaver');
 		expect(getSettingsStore().current).toHaveProperty('screensaver');
 	});

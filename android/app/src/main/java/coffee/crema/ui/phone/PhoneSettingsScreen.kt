@@ -185,6 +185,7 @@ fun PhoneSettingsScreen(
                             vm, ui.themeMode, ui.keepScreenOnBrew,
                             density, { density = it },
                             screensaverAfterMin = ui.screensaverAfterMin,
+                            screenOffAfterMin = ui.screenOffAfterMin,
                             wakeMachineWithSaver = ui.wakeMachineWithSaver,
                             tempUnit = ui.tempUnit,
                             weightUnit = ui.weightUnit,
@@ -820,6 +821,7 @@ private fun DisplaySection(
     keepScreenOnBrew: Boolean,
     density: String, onDensity: (String) -> Unit,
     screensaverAfterMin: Int,
+    screenOffAfterMin: Int?,
     wakeMachineWithSaver: Boolean,
     tempUnit: String,
     weightUnit: String,
@@ -846,11 +848,9 @@ private fun DisplaySection(
         }
     }
     SettingsGroup("Screensaver") {
-        CremaSettingsRow("Screensaver", SCREENSAVER_HINT, dot = true, dotOn = screensaverAfterMin > 0, onDot = { vm.setScreensaverAfterMin(if (screensaverAfterMin > 0) 0 else 30) }) {
-            CremaStepper(value = screensaverAfterMin.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 120.0, fmt = { if (it <= 0.0) "Off" else fmt("%.0f", it) }, style = CremaStepperStyle.BareCompact, onChange = { vm.setScreensaverAfterMin(it.toInt()) })
-        }
+        DisplayIdleRows(screensaverAfterMin, vm::setScreensaverAfterMin, screenOffAfterMin, vm::setScreenOffAfterMin, CremaStepperStyle.BareCompact)
         CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
-        CremaSettingsRow("Keep screen on during a shot", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
+        CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
     }
     SettingsGroup("Guided brew cues") {
         val ui by vm.ui.collectAsStateWithLifecycle()

@@ -1084,6 +1084,16 @@ pub fn holds_screen_json(input_json: &str) -> Result<String, String> {
     de1_domain::holds_screen_json(input_json)
 }
 
+/// Display-only idle deadlines (#961): `IdleDisplayInput` JSON in,
+/// `IdleDisplayDecision` JSON out.
+///
+/// # Errors
+/// On malformed input.
+#[wasm_bindgen(js_name = idleDisplayJson)]
+pub fn idle_display_json(input_json: &str) -> Result<String, String> {
+    de1_domain::idle_display_json(input_json)
+}
+
 /// A setting row's words (#782): a `SettingCopyInput` JSON in, a
 /// `SettingCopy` JSON out. See `de1_domain::setting_copy`.
 ///

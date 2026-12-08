@@ -340,6 +340,28 @@ describe('pre-unification flat settings go through the core sanitize too (F15)',
 		localStorage.clear();
 	});
 
+	it('reads device-local screen off minutes without changing common settings', async () => {
+		const { SettingsStore, settingsToCommon } = await import('./store.svelte');
+		localStorage.setItem('crema.settings.v1', JSON.stringify({ theme: 'light' }));
+		try {
+			const store = new SettingsStore();
+			expect(store.current.screenOffAfterMin).toBeNull();
+			for (const minutes of [137, 0, null]) {
+				store.set('screenOffAfterMin', minutes);
+				expect(new SettingsStore().current.screenOffAfterMin).toBe(minutes);
+				expect(settingsToCommon(store.current)).not.toHaveProperty('screenOffAfterMin');
+			}
+			for (const invalid of [-1, 1.5, 2147483648, '12', true]) {
+				localStorage.setItem('crema.settings.v1', JSON.stringify({ common: { themeMode: 'light' }, screenOffAfterMin: invalid }));
+				const prefs = new SettingsStore().current;
+				expect(prefs.screenOffAfterMin).toBeNull();
+				expect(prefs.theme).toBe('light');
+			}
+		} finally {
+			localStorage.removeItem('crema.settings.v1');
+		}
+	});
+
 	it('an old flat web backup line restores sanitized', async () => {
 		const { getSettingsStore } = await import('./store.svelte');
 		const { restoreBackup } = await import('#lib/backup/index.js');

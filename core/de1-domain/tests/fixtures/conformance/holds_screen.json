@@ -9,7 +9,7 @@
         "machineState": "Idle",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -21,7 +21,7 @@
         "machineState": "Idle",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -33,7 +33,7 @@
         "machineState": "Espresso",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -45,7 +45,7 @@
         "machineState": "Espresso",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -57,7 +57,7 @@
         "machineState": "Idle",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -69,7 +69,7 @@
         "machineState": "Espresso",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -81,7 +81,7 @@
         "machineState": "Steam",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -93,7 +93,7 @@
         "machineState": "Steam",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -105,7 +105,7 @@
         "machineState": "HotWater",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -117,7 +117,7 @@
         "machineState": "HotWater",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -129,7 +129,7 @@
         "machineState": "HotWaterRinse",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -141,7 +141,7 @@
         "machineState": "HotWaterRinse",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -153,7 +153,7 @@
         "machineState": "SteamRinse",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -165,7 +165,7 @@
         "machineState": "Descale",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -177,7 +177,7 @@
         "machineState": "Clean",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -189,7 +189,7 @@
         "machineState": "Sleep",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -201,7 +201,7 @@
         "machineState": null,
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -213,7 +213,7 @@
         "machineState": "Idle",
         "runHoldsScreen": true,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -225,7 +225,7 @@
         "machineState": "Idle",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": false
     },
@@ -237,7 +237,7 @@
         "machineState": "Espresso",
         "runHoldsScreen": true,
         "firmwareFlashing": false,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -249,7 +249,7 @@
         "machineState": "FwUpgrade",
         "runHoldsScreen": false,
         "firmwareFlashing": true,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -261,7 +261,7 @@
         "machineState": null,
         "runHoldsScreen": false,
         "firmwareFlashing": true,
-        "saverVisible": false
+        "idleHoldsScreen": false
       },
       "expected": true
     },
@@ -273,7 +273,7 @@
         "machineState": "Sleep",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": true
+        "idleHoldsScreen": true
       },
       "expected": true
     },
@@ -285,7 +285,7 @@
         "machineState": "Idle",
         "runHoldsScreen": false,
         "firmwareFlashing": false,
-        "saverVisible": true
+        "idleHoldsScreen": true
       },
       "expected": true
     }

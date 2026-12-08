@@ -36,7 +36,7 @@ describe('holdsScreen', () => {
 	});
 
 	it('holds nothing when the core refuses the input', () => {
-		expect(holdsScreen({ saverVisible: true } as unknown as ScreenHoldInput)).toBe(false);
+		expect(holdsScreen({ idleHoldsScreen: true } as unknown as ScreenHoldInput)).toBe(false);
 	});
 });
 
@@ -56,4 +56,38 @@ describe('setScreenWakeLock', () => {
 		setScreenWakeLock(false);
 		expect(release).toHaveBeenCalledTimes(1);
 	});
+
+	it('releases a late grant after the hold expires, without duplicate requests', async () => {
+		const release = vi.fn(async () => undefined);
+		let grant!: (value: unknown) => void;
+		const request = vi.fn(() => new Promise((resolve) => { grant = resolve; }));
+		vi.stubGlobal('navigator', { ...navigator, wakeLock: { request } });
+		vi.resetModules();
+		const { setScreenWakeLock } = await import('./wake-lock');
+		setScreenWakeLock(true);
+		setScreenWakeLock(true);
+		expect(request).toHaveBeenCalledTimes(1);
+		setScreenWakeLock(false);
+		grant({ release, addEventListener: () => undefined });
+		await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+	});
+
+	it('discards a late grant if the browser has become hidden', async () => {
+		const release = vi.fn(async () => undefined);
+		let grant!: (value: unknown) => void;
+		const request = vi.fn(() => new Promise((resolve) => { grant = resolve; }));
+		vi.stubGlobal('navigator', { ...navigator, wakeLock: { request } });
+		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+		try {
+			vi.resetModules();
+			const { setScreenWakeLock } = await import('./wake-lock');
+			setScreenWakeLock(true);
+			visibility.mockReturnValue('hidden');
+			grant({ release, addEventListener: () => undefined });
+			await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+		} finally {
+			visibility.mockRestore();
+		}
+	});
+
 });

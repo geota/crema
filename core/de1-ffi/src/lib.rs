@@ -1406,6 +1406,16 @@ pub fn holds_screen_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::holds_screen_json(&input_json).map_err(crema_err)
 }
 
+/// Display-only idle deadlines (#961): `IdleDisplayInput` JSON in,
+/// `IdleDisplayDecision` JSON out.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn idle_display_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::idle_display_json(&input_json).map_err(crema_err)
+}
+
 /// A setting row's words (#782): a `SettingCopyInput` JSON in, a
 /// `SettingCopy` JSON out. See [`de1_domain::setting_copy`].
 ///

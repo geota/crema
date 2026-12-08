@@ -27,6 +27,7 @@
 	import StToggle from '../StToggle.svelte';
 	import StSegment from '../StSegment.svelte';
 	import StSelect from '../StSelect.svelte';
+	import StStepper from '../StStepper.svelte';
 
 	const settings = getSettingsStore();
 	const prefs = $derived(settings.current);
@@ -98,7 +99,7 @@
 	     label as Android. Disabled with a note on browsers without the API
 	     (pre-16.4 Safari, insecure contexts). -->
 	<StRow
-		title="Keep screen on during a shot"
+		title="Keep screen on during brewing"
 		sub={wakeLockSupported
 			? 'Holds the display awake while a shot, steam, hot water or a flush runs.'
 			: 'Not supported by this browser \u2014 needs the Screen Wake Lock API.'}
@@ -108,8 +109,32 @@
 				on={prefs.keepScreenOnBrew}
 				onChange={(v) => settings.set('keepScreenOnBrew', v)}
 				disabled={!wakeLockSupported}
-				label="Keep screen on during a shot"
+				label="Keep screen on during brewing"
 			/>
+		{/snippet}
+	</StRow>
+	<StRow
+		title="Screen off after"
+		sub={wakeLockSupported
+			? 'System default follows the device timeout. Never holds while Crema is visible. After releases the hold once that many idle minutes have passed; the device turns the screen off. Brewing and required recipe or firmware holds still apply.'
+			: 'Not supported by this browser — needs the Screen Wake Lock API.'}
+	>
+		{#snippet control()}
+			<div class="idle-off-control">
+				<StSelect
+					value={prefs.screenOffAfterMin === null ? 'system' : prefs.screenOffAfterMin === 0 ? 'never' : 'after'}
+					options={[
+						{ value: 'system', label: 'System default' },
+						{ value: 'never', label: 'Never' },
+						{ value: 'after', label: 'After' }
+					]}
+					disabled={!wakeLockSupported}
+					onChange={(v) => settings.set('screenOffAfterMin', v === 'system' ? null : v === 'never' ? 0 : prefs.screenOffAfterMin || 30)}
+				/>
+				{#if wakeLockSupported && prefs.screenOffAfterMin !== null && prefs.screenOffAfterMin > 0}
+					<StStepper value={prefs.screenOffAfterMin} label="Idle minutes" unit=" min" min={1} max={2147483647} onCommit={(v) => settings.set('screenOffAfterMin', Math.round(v))} />
+				{/if}
+			</div>
 		{/snippet}
 	</StRow>
 	<!-- Guided-brew cues (issue #10) — Brew's Manual mode signals step
@@ -209,3 +234,12 @@
 		{/snippet}
 	</StRow>
 </StGroup>
+
+<style>
+	.idle-off-control {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 8px;
+	}
+</style>

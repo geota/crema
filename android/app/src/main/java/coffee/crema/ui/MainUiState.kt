@@ -390,6 +390,8 @@ data class MainUiState(
     /** Idle minutes before the screensaver shows; 0 = never. Display only —
      *  machine sleep is [idleSleepMin]'s. */
     val screensaverAfterMin: Int = 30,
+    /** Null follows OS timeout, 0 holds while visible, positive is idle minutes. */
+    val screenOffAfterMin: Int? = null,
     /** Wake a sleeping DE1 when the saver is tapped (de1app's saver button runs
      *  `start_idle`; Decenza's ScreensaverPage wakes too). OFF = the tap only
      *  dismisses; the machine stays asleep until the power button. */

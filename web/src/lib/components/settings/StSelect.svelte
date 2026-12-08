@@ -5,6 +5,7 @@
 	 * design's `StSelect` (`settings-page.jsx`).
 	 */
 	import { tick } from 'svelte';
+	import { getStRowContext, hasStRowContext } from './st-row-context.js';
 
 	interface Option {
 		value: string;
@@ -23,6 +24,7 @@
 		disabled?: boolean;
 	} = $props();
 
+	const rowTitleId = hasStRowContext() ? getStRowContext().titleId : undefined;
 	let selectEl: HTMLSelectElement | undefined;
 
 	// Re-sync DOM .value to the controlled `value` prop after every change.
@@ -44,6 +46,7 @@
 	<select
 		bind:this={selectEl}
 		class="st-select"
+		aria-labelledby={rowTitleId}
 		{value}
 		{disabled}
 		onchange={handleChange}

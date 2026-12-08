@@ -603,7 +603,10 @@ pub use scale_buttons::{
     button_actions_for_json, button_pill_ms, default_button_action, offered_on_dose,
     resolve_button_action,
 };
-pub use screen_hold::{ScreenHoldInput, holds_screen, holds_screen_json};
+pub use screen_hold::{
+    IdleDisplayDecision, IdleDisplayInput, ScreenHoldInput, holds_screen, holds_screen_json,
+    idle_display, idle_display_json,
+};
 pub use session::SessionTimer;
 pub use setting_copy::{SettingCopy, SettingCopyInput, setting_copy, setting_copy_json};
 pub use settings_import::{ImportedDe1AppSettings, import_settings_tdb};

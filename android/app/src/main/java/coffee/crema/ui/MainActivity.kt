@@ -57,6 +57,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import android.os.SystemClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -154,6 +160,11 @@ class MainActivity : ComponentActivity() {
         // Behind the crash-recovery screen nothing touches the session: the
         // gate replays this once it opens ([passGate]).
         if (gatePassed) enterForeground()
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (gatePassed) viewModel.noteDisplayActivity()
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStop() {
@@ -570,16 +581,23 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                // "Keep screen on" (#615): the core's holds_screen decides from
-                // the setting, what the machine runs, the guided brew, a running
-                // firmware flash (the user must see the power-cycle prompt) and
-                // the saver (a wall-tablet clock must not go dark underneath).
-                val firmwareFlashing = viewModel.firmware.ui.collectAsStateWithLifecycle().value.running
-                val screenHold = ui.screenHoldInput(firmwareFlashing)
-                val keepOn = remember(screenHold) { holdsScreen(screenHold) }
-                LaunchedEffect(keepOn) {
-                    if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                // Display holds are visible-window only (#961). A finite off
+                // deadline is scheduled from activity, not saver entry or telemetry.
+                LaunchedEffect(viewModel) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        try {
+                            combine(viewModel.ui, viewModel.firmware.ui, viewModel.displayLastActivity) { s, firmware, lastActivity ->
+                                Triple(s.screenHoldInput(firmware.running), s.screenOffAfterMin, lastActivity)
+                            }.distinctUntilChanged().collectLatest { (input, screenOff, lastActivity) ->
+                                followIdleScreenHold(lastActivity, screenOff, input, SystemClock::elapsedRealtime) { keepOn ->
+                                    if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                }
+                            }
+                        } finally {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
                 }
                 // The firmware-update flow, app-wide: leaving Settings never
                 // hides a running flash or its power-cycle step (web parity,
@@ -648,7 +666,7 @@ class MainActivity : ComponentActivity() {
                         // Screensaver + idle-sleep activity: observe EVERY touch
                         // on the Initial pass (before children), never consuming —
                         // the docs/41 C2 "bump on interaction" design. Cheap: one
-                        // volatile write per pointer event; the idle-sleep feed is
+                        // timestamp update per pointer event; the idle-sleep feed is
                         // throttled to one a second.
                         .pointerInput(Unit) {
                             awaitPointerEventScope {

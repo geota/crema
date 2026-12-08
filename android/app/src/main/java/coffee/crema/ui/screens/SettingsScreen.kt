@@ -102,7 +102,7 @@ import coffee.crema.ui.components.IdleSleepRow
 import coffee.crema.settings.Setting
 import coffee.crema.ui.gate
 import coffee.crema.ui.resetPreferencesTitle
-import coffee.crema.ui.components.SCREENSAVER_HINT
+import coffee.crema.ui.components.DisplayIdleRows
 import coffee.crema.ui.components.WAKE_WITH_SAVER_HINT
 import coffee.crema.ui.components.CremaSwitch
 import coffee.crema.ui.components.CremaValueUnit
@@ -773,11 +773,9 @@ fun SettingsScreen(
                             }
                         }
                         SetGroup("Screensaver") {
-                            CremaSettingsRow("Screensaver", SCREENSAVER_HINT, dot = true, dotOn = ui.screensaverAfterMin > 0, onDot = { vm.setScreensaverAfterMin(if (ui.screensaverAfterMin > 0) 0 else 30) }) {
-                                CremaStepper(value = ui.screensaverAfterMin.toDouble(), unit = "min", step = 5.0, min = 0.0, max = 120.0, fmt = { if (it <= 0.0) "Off" else fmt("%.0f", it) }, style = CremaStepperStyle.Bare, onChange = { vm.setScreensaverAfterMin(it.toInt()) })
-                            }
+                            DisplayIdleRows(ui.screensaverAfterMin, vm::setScreensaverAfterMin, ui.screenOffAfterMin, vm::setScreenOffAfterMin, CremaStepperStyle.Bare)
                             CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(ui.wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
-                            CremaSettingsRow("Keep screen on during a shot", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(ui.keepScreenOnBrew, vm::setKeepScreenOnBrew) }
+                            CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(ui.keepScreenOnBrew, vm::setKeepScreenOnBrew) }
                         }
                         SetGroup("Guided brew cues") {
                             CremaSettingsRow("Cue sound", "A short tone at step changes and before a pour target. Off by default — the step card always flashes.") {

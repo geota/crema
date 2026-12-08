@@ -6756,6 +6756,37 @@ export interface HubProfileInput {
 	hubProfileId?: string;
 }
 
+/** Idle display decision. Required brew, recipe and flash holds are separate. */
+export interface IdleDisplayDecision {
+	/**
+	 * True at the saver deadline, unless the finite screen-off deadline won.
+	 * The shell still applies its existing saver activity/busy guards.
+	 */
+	saverDue: boolean;
+	/**
+	 * Passed to `holds_screen`; the visible app holds only while this is true
+	 * or a required hold applies. The OS alone blanks the display.
+	 */
+	idleHoldsScreen: boolean;
+	/** Delay to the next idle hold transition, if the finite deadline is ahead. */
+	screenOffInMs?: number;
+}
+
+/**
+ * Display-only idle choices. Both deadlines count from the same activity.
+ * The shell supplies elapsed monotonic time, not a wall-clock timestamp.
+ */
+export interface IdleDisplayInput {
+	idleMs: number;
+	/** Zero means the saver never starts on the idle clock. */
+	screensaverAfterMin: number;
+	/**
+	 * None follows the system timeout, zero means Never, positive means
+	 * release the app's idle hold after this many minutes.
+	 */
+	screenOffAfterMin?: number;
+}
+
 /** Which imported shots land. */
 export interface ImportedShotPlan {
 	/** Indexes into `incoming`, in order. */
@@ -9423,8 +9454,8 @@ export interface ScreenHoldInput {
 	runHoldsScreen: boolean;
 	/** A firmware flash is running. */
 	firmwareFlashing: boolean;
-	/** The screensaver is showing. */
-	saverVisible: boolean;
+	/** The idle display policy holds the screen, independently of the saver. */
+	idleHoldsScreen: boolean;
 }
 
 /** One row that matched, with its relevance score and what it matched on. */

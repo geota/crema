@@ -75,7 +75,8 @@ internal class SettingsController(
             grindAutoSave = p.grindAutoSave,
             idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
             machineSchedule = p.machineSchedule,
-            screensaverAfterMin = p.screensaverAfterMin,
+            screensaverAfterMin = p.screensaverAfterMin.coerceAtLeast(0),
+            screenOffAfterMin = p.screenOffAfterMin?.takeIf { it >= 0 },
             wakeMachineWithSaver = p.wakeMachineWithSaver,
             sleepOnQuit = p.sleepOnQuit,
             // Resolve the nullable pref against the form-factor default (#65).
@@ -229,6 +230,7 @@ internal class SettingsController(
         idleSleepMin = uiState().idleSleepMin,
         machineSchedule = uiState().machineSchedule,
         screensaverAfterMin = uiState().screensaverAfterMin,
+        screenOffAfterMin = uiState().screenOffAfterMin,
         wakeMachineWithSaver = uiState().wakeMachineWithSaver,
         sleepOnQuit = uiState().sleepOnQuit,
         keepConnectedScreenOff = uiState().keepConnectedScreenOff,
@@ -470,7 +472,13 @@ internal class SettingsController(
 
     /** Set the screensaver idle timeout, minutes (0 = never). Persisted. */
     fun setScreensaverAfterMin(minutes: Int) {
-        updateUi { it.copy(screensaverAfterMin = minutes.coerceIn(0, 120)) }
+        updateUi { it.copy(screensaverAfterMin = minutes.coerceAtLeast(0)) }
+        persistPrefs()
+    }
+
+    /** Device-local display hold; never changes the DE1 sleep timer. */
+    fun setScreenOffAfterMin(minutes: Int?) {
+        updateUi { it.copy(screenOffAfterMin = minutes?.takeIf { value -> value >= 0 }) }
         persistPrefs()
     }
 
