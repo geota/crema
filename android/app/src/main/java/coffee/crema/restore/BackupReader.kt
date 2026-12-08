@@ -50,7 +50,11 @@ data class BackupReadLimits(
  * [message] is the user's. [damaged] is the first kind, which an earlier
  * directory may still read (REVIEW-410 should-fix 3).
  */
-class BackupReadException(message: String, internal val damaged: Boolean = false) : IOException(message)
+open class BackupReadException(message: String, internal val damaged: Boolean = false) : IOException(message)
+
+/** Keep the entry-count refusal distinct when the same reader opens an import archive. */
+internal class BackupEntryLimitException(val maxEntries: Int) :
+    BackupReadException("This backup holds more than $maxEntries files.")
 
 private fun mb(bytes: Long) = "${(bytes + BackupReadLimits.MIB - 1) / BackupReadLimits.MIB} MB"
 
@@ -238,7 +242,7 @@ private fun parseDirectory(raf: RandomAccessFile, eocdAt: Long, end: ByteArray, 
         throw BackupReadException("This backup is too large to restore (zip64).")
     }
     if (u16(end, 4) != 0 || u16(end, 6) != 0 || count != countHere) throw damaged("a split archive")
-    if (count > limits.maxEntries) throw BackupReadException("This backup holds more than ${limits.maxEntries} files.")
+    if (count > limits.maxEntries) throw BackupEntryLimitException(limits.maxEntries)
     if (count == 0) throw damaged("no files in the zip")
     if (cdOffset + cdSize > eocdAt) throw damaged("the central directory is out of place")
     if (exact && cdOffset + cdSize != eocdAt) throw damaged("the central directory is out of place")
