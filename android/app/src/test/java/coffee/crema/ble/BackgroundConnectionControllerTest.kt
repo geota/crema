@@ -1,6 +1,8 @@
 package coffee.crema.ble
 
 import android.content.ContextWrapper
+import coffee.crema.headless.LegStart
+import coffee.crema.headless.WindowView
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -18,14 +20,20 @@ class BackgroundConnectionControllerTest {
         override var wanted = false
         override var inForeground = false
         var refuseStarts = false
+
+        /** The start returns before onStartCommand runs. */
+        var deferForeground = false
+        override var onForeground: ((Boolean) -> Unit)? = null
         val starts = mutableListOf<Boolean>()
         val notificationUpdates = mutableListOf<Boolean>()
+        val modes = mutableListOf<ServiceMode>()
         var stops = 0
 
-        override fun start(firmware: Boolean): Boolean {
-            starts += firmware
+        override fun start(mode: ServiceMode): Boolean {
+            starts += mode.firmware
+            modes += mode
             if (refuseStarts) return false
-            inForeground = true // the service's onStartCommand
+            if (!deferForeground) inForeground = true // the service's onStartCommand
             return true
         }
 
@@ -34,8 +42,9 @@ class BackgroundConnectionControllerTest {
             inForeground = false
         }
 
-        override fun updateNotification(firmware: Boolean) {
-            notificationUpdates += firmware
+        override fun update(mode: ServiceMode) {
+            notificationUpdates += mode.firmware
+            modes += mode
         }
     }
 
@@ -102,5 +111,104 @@ class BackgroundConnectionControllerTest {
         c.setForeground(false)
         c.setForeground(true)
         assertEquals(2, svc.starts.size)
+    }
+
+    // ── The headless window's leg (#821) ──────────────────────────────────
+
+    private val view = WindowView(windowId = 7, title = "Waking your DE1", text = "Connecting…", actions = false)
+
+    @Test
+    fun aWindowStartsTheServiceFromTheBackgroundOnceWithItsExemption() {
+        val svc = FakeService()
+        val c = controller(svc)
+        c.setForeground(false)
+        assertEquals(LegStart.Running, c.startHeadlessLeg())
+        assertEquals(1, svc.starts.size, "started inside the exempt call")
+        c.stopHeadlessLeg()
+        assertEquals(1, svc.stops)
+        // The exemption was used up: the keep-alive's own legs still wait
+        // for the foreground.
+        c.setEnabled(true)
+        c.setDe1Active(true)
+        c.onPowerChanged(true)
+        assertEquals(1, svc.starts.size)
+    }
+
+    @Test
+    fun aWindowIgnoresTheSettingAndTheChargingGate() {
+        val svc = FakeService()
+        val c = controller(svc)
+        c.setForeground(false)
+        c.startHeadlessLeg()
+        c.setEnabled(false)
+        c.onPowerChanged(false)
+        assertEquals(0, svc.stops)
+        assertTrue(svc.wanted)
+    }
+
+    @Test
+    fun aStartStillInFlightIsPendingAndARefusedOneSaysSo() {
+        val pending = FakeService().apply { deferForeground = true }
+        assertEquals(LegStart.Pending, controller(pending).startHeadlessLeg())
+        val refused = FakeService().apply { refuseStarts = true }
+        val c = controller(refused)
+        c.setForeground(false)
+        assertEquals(LegStart.Refused, c.startHeadlessLeg())
+        assertTrue(!refused.wanted)
+    }
+
+    @Test
+    fun theServiceTellsTheWindowWhenItIsInTheForeground() {
+        val svc = FakeService().apply { deferForeground = true }
+        val c = controller(svc)
+        val answers = mutableListOf<Boolean>()
+        c.onServiceForeground = { answers += it }
+        c.startHeadlessLeg()
+        svc.onForeground?.invoke(true)
+        assertEquals(listOf(true), answers)
+    }
+
+    @Test
+    fun theWakeLockIsTimedOnlyWhileTheWindowIsTheOnlyLeg() {
+        val svc = FakeService()
+        val c = controller(svc)
+        c.startHeadlessLeg()
+        c.showWindow(view, lockUntil = 5_000L)
+        assertEquals(ServiceMode(window = view, wakeLockUntil = 5_000L), svc.modes.last())
+        // The keep-alive's own leg comes on: untimed, as the keep-alive is.
+        c.setEnabled(true)
+        c.setDe1Active(true)
+        c.onPowerChanged(true)
+        assertEquals(ServiceMode(window = view, wakeLockUntil = null), svc.modes.last())
+        c.onPowerChanged(false)
+        assertEquals(5_000L, svc.modes.last().wakeLockUntil)
+        // A firmware flash: untimed, and its text first.
+        c.setFirmwareFlashActive(true)
+        assertEquals(ServiceMode(firmware = true, window = view, wakeLockUntil = null), svc.modes.last())
+    }
+
+    @Test
+    fun theWindowsTextChangesInPlace() {
+        val svc = FakeService()
+        val c = controller(svc)
+        c.startHeadlessLeg()
+        c.showWindow(view, lockUntil = 5_000L)
+        c.showWindow(view.copy(title = "Ready"), lockUntil = 5_000L)
+        assertEquals(1, svc.starts.size, "never a restart")
+        assertEquals("Ready", svc.modes.last().window?.title)
+    }
+
+    @Test
+    fun theWindowsLegOffKeepsAnotherLegRunning() {
+        val svc = FakeService()
+        val c = controller(svc)
+        c.setEnabled(true)
+        c.setDe1Active(true)
+        c.onPowerChanged(true)
+        c.startHeadlessLeg()
+        c.showWindow(view, lockUntil = 5_000L)
+        c.stopHeadlessLeg()
+        assertEquals(0, svc.stops)
+        assertEquals(ServiceMode(), svc.modes.last())
     }
 }

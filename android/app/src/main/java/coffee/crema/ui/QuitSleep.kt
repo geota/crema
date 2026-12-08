@@ -37,7 +37,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *     kill the task without destroying the activity, and the only signal
  *     after a destroy without finishing. It ends the session (so the VM's
  *     teardown fires), and so does the keep-alive's own `onTaskRemoved`
- *     ([coffee.crema.ble.De1ConnectionService]). On the emulator the
+ *     ([coffee.crema.ble.De1ConnectionService]). Both ask the session
+ *     owner first ([coffee.crema.SessionOwner.taskRemoved]): during an
+ *     unattended headless window a swipe is ignored and nothing sleeps
+ *     (X38). On the emulator the
  *     process died 4 ms after this callback, so it is strictly a backup;
  *     [MainActivity] re-starts the service on every foreground entry
  *     because the system stops idle background services.
@@ -205,14 +208,20 @@ class QuitSleepService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // The in-app event log dies with the task — logcat is the only
         // place this path can leave a trace for field debugging.
-        android.util.Log.i(TAG, "task removed — firing sleep-on-quit")
         // A task removal is a quit: end the session. After a normal swipe the
         // activity's finish already ended it and this is a no-op; after a
         // destroy without finishing no activity is left to finish, so this
         // is what ends it (its teardown fires sleep-on-quit). Where the task
         // is killed without destroying the activity, the session ends here
         // too, and its teardown waits for the write as on a normal quit.
-        (application as? coffee.crema.SessionOwner)?.endSession(coffee.crema.SessionEnd.Quit)
+        // The owner decides: an unattended headless window ignores the swipe
+        // (X38), and nothing is slept.
+        if ((application as? coffee.crema.SessionOwner)?.taskRemoved() == false) {
+            android.util.Log.i(TAG, "task removed during an unattended headless window — ignored")
+            stopSelf()
+            return
+        }
+        android.util.Log.i(TAG, "task removed — firing sleep-on-quit")
         // Already latched by the teardown above when a session was live;
         // otherwise hands back a write still in flight, or does nothing.
         QuitSleep.fire()
