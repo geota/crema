@@ -56,6 +56,8 @@ class NotificationSettingsTest {
         VmHarness.end(store)
         NotificationSwitches.setMaster(app, true)
         NotificationSwitches.setBackgroundWake(app, true)
+        NotificationSwitches.setShotDone(app, true)
+        NotificationSwitches.setDescaleDue(app, true)
         shadowOf(manager).setNotificationsEnabled(true)
     }
 
@@ -73,8 +75,42 @@ class NotificationSettingsTest {
     }
 
     private fun switch(row: String) = compose.onNodeWithTag(
-        if (row == "Notifications") coffee.crema.ui.components.TAG_MASTER else coffee.crema.ui.components.TAG_BACKGROUND_WAKE,
+        when (row) {
+            "Notifications" -> coffee.crema.ui.components.TAG_MASTER
+            "Shot done" -> coffee.crema.ui.components.TAG_SHOT_DONE
+            "Descale due" -> coffee.crema.ui.components.TAG_DESCALE_DUE
+            else -> coffee.crema.ui.components.TAG_BACKGROUND_WAKE
+        },
     )
+
+    /** #825: Shot done and Descale due, each its own channel, on by default, dimmed with the master off. */
+    @Test
+    fun shotDoneAndDescaleDueHaveTheirOwnSwitchesAndChannels() {
+        show()
+        switch("Shot done").assertIsOn().assertIsEnabled()
+        switch("Descale due").assertIsOn().assertIsEnabled()
+        assertEquals("Shot done", manager.getNotificationChannel(NotificationSwitches.SHOT_DONE_CHANNEL)?.name)
+        assertEquals("Descale due", manager.getNotificationChannel(NotificationSwitches.DESCALE_DUE_CHANNEL)?.name)
+        switch("Shot done").performClick()
+        compose.waitForIdle()
+        assertFalse(NotificationSwitches.shotDone(app))
+        assertTrue(NotificationSwitches.descaleDue(app), "one kind's switch leaves the other")
+        switch("Shot done").assertIsOff()
+        switch("Descale due").performClick()
+        compose.waitForIdle()
+        assertFalse(NotificationSwitches.descaleDueNotices(app))
+        switch("Notifications").performClick()
+        compose.waitForIdle()
+        switch("Shot done").assertIsNotEnabled()
+        switch("Descale due").assertIsNotEnabled()
+        // A channel blocked in Android's settings reads as off.
+        manager.createNotificationChannel(
+            NotificationChannel(NotificationSwitches.DESCALE_DUE_CHANNEL, "Descale due", NotificationManager.IMPORTANCE_NONE),
+        )
+        NotificationSwitches.setDescaleDue(app, true)
+        val n = NotificationSwitches.state(app)
+        assertTrue(n.descaleDue && n.descaleDueBlocked)
+    }
 
     @Test
     fun allOnByDefault() {

@@ -47,7 +47,9 @@ class HeadlessWindowTest {
             wakes += unattended
             return wakeAnswer
         }
-        override fun sleep(): HeadlessOutcome {
+        val sleepReceipts = mutableListOf<coffee.crema.ShotSleepReceipt?>()
+        override fun sleep(receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome {
+            sleepReceipts += receipt
             sleeps++
             return sleepAnswer
         }
@@ -79,6 +81,36 @@ class HeadlessWindowTest {
 
     private val port = FakePort()
     private val window = HeadlessWindow(port)
+
+    private fun receipt() = coffee.crema.ShotSleepReceipt(
+        "test-token", "shot:01919999-0000-7000-8000-000000000001",
+        coffee.crema.NoticeMachine("02:00:00:00:00:01", "normal"),
+    )
+
+    @Test fun notificationSleepForwardsItsReceiptWhenCremaIsOpen() {
+        val binding = receipt()
+        window.start(WindowReason.NotificationAction(binding), builtSession = false, appInFront = true)
+        assertEquals(binding, port.sleepReceipts.single())
+        assertFalse(window.live)
+    }
+
+    @Test fun notificationSleepRechecksPreflightWhenAssociationChangesWhileConnecting() {
+        val binding = receipt()
+        window.start(WindowReason.NotificationAction(binding), builtSession = true, appInFront = false)
+        assertEquals(binding, window.notificationReceipt)
+        port.preflight = Preflight.Fail("Machine association changed")
+        window.onLink(true)
+        assertTrue(port.sleepReceipts.isEmpty())
+        assertFalse(window.live)
+    }
+
+    @Test fun notificationSleepForwardsItsReceiptAfterConnectionWait() {
+        val binding = receipt()
+        window.start(WindowReason.NotificationAction(binding), builtSession = true, appInFront = false)
+        assertTrue(port.sleepReceipts.isEmpty())
+        window.onLink(true)
+        assertEquals(binding, port.sleepReceipts.single())
+    }
 
     private fun startWake(reason: WindowReason = WindowReason.WidgetWake, built: Boolean = true) =
         window.start(reason, builtSession = built, appInFront = false)

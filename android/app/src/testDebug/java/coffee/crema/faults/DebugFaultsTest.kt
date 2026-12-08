@@ -82,7 +82,7 @@ class DebugFaultsTest {
         scope = this,
         json = coreJson,
         log = { log += it },
-        writeDe1 = { target, _, urgent, _ -> de1 += target to urgent; true },
+        writeDe1 = { target, _, urgent, _, _ -> de1 += target to urgent; true },
         writeScale = {},
         profileWriteFailed = { """{"events":[],"commands":[]}""" },
         faults = faults,

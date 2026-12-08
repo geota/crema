@@ -27,6 +27,8 @@ import coffee.crema.ui.NotificationsUi
 
 internal const val TAG_MASTER = "notifications-master"
 internal const val TAG_BACKGROUND_WAKE = "notifications-background-wake"
+internal const val TAG_SHOT_DONE = "notifications-shot-done"
+internal const val TAG_DESCALE_DUE = "notifications-descale-due"
 
 /** A row that can't be changed right now. */
 private const val DIMMED = 0.4f
@@ -38,7 +40,8 @@ const val NOTIFICATIONS_MASTER_HINT =
 /**
  * Settings › Notifications (X37), shared by the tablet and phone settings:
  * the permission row while Android won't let Crema post, the master switch,
- * and Background wake updates dimmed under it. [group] is the shell's
+ * and one switch per kind dimmed under it (Shot done, Descale due,
+ * Background wake updates). [group] is the shell's
  * settings card. Android's side (the permission, a channel the user blocked)
  * is read again on every resume, so a trip to Android's settings shows on
  * return.
@@ -81,21 +84,44 @@ fun NotificationSettingsRows(
                 CremaSwitch(n.master, vm::setNotificationsOn, Modifier.testTag(TAG_MASTER), enabled = n.masterEnabled)
             }
         }
-        Column(Modifier.alpha(if (n.backgroundWakeEnabled) 1f else DIMMED)) {
-            CremaSettingsRow("Background wake updates", "Waking, couldn't reach, still awake.", last = true) {
-                CremaSwitch(
-                    n.backgroundWakeShown,
-                    { on ->
-                        vm.setBackgroundWakeUpdates(on)
-                        // Blocked in Android's settings: only Android can unblock it.
-                        if (on && n.backgroundWakeBlocked) {
-                            openSettings(context, NotificationSwitches.BACKGROUND_WAKE_CHANNEL)
-                        }
-                    },
-                    Modifier.testTag(TAG_BACKGROUND_WAKE),
-                    enabled = n.backgroundWakeEnabled,
-                )
-            }
+        KindRow(n, "Shot done", NotificationSwitches.SHOT_DONE_HINT, n.shotDone, n.shotDoneBlocked, NotificationSwitches.SHOT_DONE_CHANNEL, TAG_SHOT_DONE, vm::setShotDoneNotices)
+        KindRow(n, "Descale due", NotificationSwitches.DESCALE_DUE_HINT, n.descaleDue, n.descaleDueBlocked, NotificationSwitches.DESCALE_DUE_CHANNEL, TAG_DESCALE_DUE, vm::setDescaleDueNotices)
+        KindRow(
+            n, "Background wake updates", NotificationSwitches.BACKGROUND_WAKE_HINT, n.backgroundWake, n.backgroundWakeBlocked,
+            NotificationSwitches.BACKGROUND_WAKE_CHANNEL, TAG_BACKGROUND_WAKE, vm::setBackgroundWakeUpdates, last = true,
+        )
+    }
+}
+
+/**
+ * One kind's switch, dimmed and fixed while Android won't let Crema post or
+ * the master is off. A channel blocked in Android's settings reads as off;
+ * turning it on opens that channel's settings, as only Android can unblock it.
+ */
+@Composable
+private fun KindRow(
+    n: NotificationsUi,
+    title: String,
+    hint: String,
+    stored: Boolean,
+    blocked: Boolean,
+    channel: String,
+    tag: String,
+    set: (Boolean) -> Unit,
+    last: Boolean = false,
+) {
+    val context = LocalContext.current
+    Column(Modifier.alpha(if (n.kindsEnabled) 1f else DIMMED)) {
+        CremaSettingsRow(title, hint, last = last) {
+            CremaSwitch(
+                stored && !blocked,
+                { on ->
+                    set(on)
+                    if (on && blocked) openSettings(context, channel)
+                },
+                Modifier.testTag(tag),
+                enabled = n.kindsEnabled,
+            )
         }
     }
 }

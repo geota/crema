@@ -195,6 +195,10 @@ class MainActivity : ComponentActivity() {
     /** An OAuth redirect that arrived behind the recovery screen; handled at [passGate]. */
     private var pendingCallback: Intent? = null
 
+    /** A Settings section to open once (the remote status chip, a Descale
+     *  due tap); each shell clears it when shown. */
+    private var settingsSection by mutableStateOf<String?>(null)
+
     /** The user left the recovery screen: build the session, deliver what
      *  waited, and, if the activity is already started, enter the foreground
      *  as onStart would have. */
@@ -206,6 +210,7 @@ class MainActivity : ComponentActivity() {
             pendingCallback = null
             handleVisualizerCallback(pending)
             handleDriveCallback(pending)
+            handleNoticeOpen(pending)
         }
         if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) enterForeground()
     }
@@ -327,6 +332,8 @@ class MainActivity : ComponentActivity() {
         if (gatePassed) {
             handleVisualizerCallback(intent)
             handleDriveCallback(intent)
+            // Not again on a recreation: the tap was handled the first time.
+            if (savedInstanceState == null) handleNoticeOpen(intent)
         } else {
             pendingCallback = intent
         }
@@ -868,7 +875,10 @@ class MainActivity : ComponentActivity() {
                             PhoneHistoryScreen(viewModel, onNav = navTo, onConnect = onRailConnect)
                         },
                         settingsContent = { navTo ->
-                            PhoneSettingsScreen(viewModel, onNav = navTo, onConnect = onRailConnect)
+                            PhoneSettingsScreen(
+                                viewModel, onNav = navTo, onConnect = onRailConnect,
+                                openSection = settingsSection, onSectionOpened = { settingsSection = null },
+                            )
                         },
                         profileEditContent = { back ->
                             PhoneProfileEditScreen(viewModel, onBack = back)
@@ -903,7 +913,6 @@ class MainActivity : ComponentActivity() {
                 var showDevices by remember { mutableStateOf(false) }
                 val openDevices: (String) -> Unit = { showDevices = true }
                 // The remote status chip opens Settings ▸ Advanced, home of Multi-device.
-                var settingsSection by remember { mutableStateOf<String?>(null) }
                 AppNavHost(
                     topBar = { navTo ->
                         ui.remoteStatus()?.let { status ->
@@ -1042,6 +1051,23 @@ class MainActivity : ComponentActivity() {
         }
         handleVisualizerCallback(intent)
         handleDriveCallback(intent)
+        handleNoticeOpen(intent)
+    }
+
+    /** A Shot done or Descale due tap (#825): the shot in History, or a Settings section. */
+    private fun handleNoticeOpen(intent: Intent?) {
+        intent ?: return
+        when (val destination = coffee.crema.MachineNotices.takeDestination(intent)) {
+            is coffee.crema.MachineNotices.Destination.History -> {
+                viewModel.openShotInHistory(destination.shotId)
+                viewModel.requestNav("history")
+            }
+            coffee.crema.MachineNotices.Destination.Maintenance -> {
+                settingsSection = coffee.crema.MachineNotices.MAINTENANCE_SECTION
+                viewModel.requestNav("settings")
+            }
+            null -> Unit
+        }
     }
 
     /** Route a `crema://visualizer/callback?code&state` redirect to the controller. */

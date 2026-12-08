@@ -44,7 +44,7 @@ class MachineConfigControllerTest {
             scope = scope,
             json = coreJson,
             log = { logs += it },
-            writeDe1 = { _, _, _, _ -> true },
+            writeDe1 = { _, _, _, _, _ -> true },
             writeScale = {},
             profileWriteFailed = { "" },
             dispatcher = laneDispatcher,
