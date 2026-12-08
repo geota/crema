@@ -78,7 +78,7 @@
 		type SelectionPin
 	} from '#lib/history/index.js';
 	import type { AnyShot, ManualBrewPatch, ShotRow as Row, StoredShot } from '#lib/history/index.js';
-	import { saveManualBrew as saveManualBrewEdit, saveShotDose } from '#lib/history/dose-edit.js';
+	import { saveShotDose } from '#lib/history/dose-edit.js';
 	import { ShotRow, ShotDetail, CompareOverlay } from '#lib/components/history/index.js';
 	import PhoneShotRow from '#lib/components/history/PhoneShotRow.svelte';
 	import VirtualShotList from '#lib/components/history/VirtualShotList.svelte';
@@ -677,18 +677,28 @@
 		syncEditToVisualizer(id);
 		scheduleDecentReplaceAfterEdit(id);
 	}
-	/** The stores a dose edit moves together (#899). */
-	const doseStores = { history: store, beans: beanLibrary };
 	function saveManualBrew(id: string, patch: ManualBrewPatch): void {
-		if (!liveShot(store.get(id))) return;
+		const shot = liveShot(store.get(id));
+		if (!shot) return;
 		// Manual rows keep their facts editable; a dose change re-settles the
 		// bag through the core rule (credit old, debit new — a no-op when the
-		// dose is unchanged), saved with the row as one step (#899).
-		markForVisualizer(id, 'annotations');
-		saveManualBrewEdit(id, patch, doseStores);
-		syncEditToVisualizer(id);
-		// The Decent copy carries the dose and the other facts (#899).
-		scheduleDecentReplaceAfterEdit(id);
+		// dose is unchanged).
+		const beanId = shot.bean?.beanId ?? null;
+		if (patch.dose !== undefined) markForVisualizer(id, 'annotations');
+		if (patch.dose !== undefined && beanId) {
+			const taken = beanLibrary.resettleBean(
+				beanId,
+				shot.bagDebit ?? null,
+				shot.metadata.dose ?? null,
+				patch.dose
+			);
+			store.setBagDebit(id, taken);
+		}
+		store.updateManualBrew(id, patch);
+		if (patch.dose !== undefined) {
+			syncEditToVisualizer(id);
+			scheduleDecentReplaceAfterEdit(id);
+		}
 		// A new date can move the brew out of the range: its detail stays open
 		// until a filter changes, the same way a just-saved brew's does.
 		if (patch.completedAt !== undefined) {
@@ -696,11 +706,12 @@
 			pin = { id, scope: filterScope };
 		}
 	}
-	/** Shot detail's dose edit (#666): the bag with it, and the remote copies after it (#899). */
+	/** Shot detail's dose edit: update eligible remote copies too (#899). */
 	function saveDose(id: string, doseG: number): void {
-		if (!isLive(id)) return;
+		const shot = liveShot(store.get(id));
+		if (!shot || isManualLog(shot)) return;
 		markForVisualizer(id, 'annotations');
-		saveShotDose(id, doseG, doseStores);
+		saveShotDose(id, doseG, { history: store, beans: beanLibrary });
 		syncEditToVisualizer(id);
 		scheduleDecentReplaceAfterEdit(id);
 	}

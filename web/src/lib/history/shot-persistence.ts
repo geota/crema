@@ -62,7 +62,6 @@ import {
 	retryDelayMs
 } from '#lib/services/visualizer-call.js';
 import { UploadQueue } from '#lib/services/upload-queue.js';
-import { replayDoseEdits } from './dose-edit';
 import { getHistoryStore } from './store.svelte';
 import type { StoredShot } from './model';
 import { readCaptureKeep } from '#lib/capture/limit.js';
@@ -339,16 +338,6 @@ export async function commitFrozenShots(
 	} catch {
 		// The lock was refused (an opaque origin): the stash stays for a later boot.
 	}
-}
-
-/**
- * Dose edits whose bag moved before their row landed (#899), once the rows
- * are loaded: not loaded is not empty, and the replay reads each row first.
- */
-export async function replayDoseEditsAtBoot(): Promise<void> {
-	if (!(await getHistoryStore().readyWithin())) return;
-	if (restoreFrozen()) return;
-	await replayDoseEdits(getHistoryStore());
 }
 
 function commitFrozenShotsNow(runtime: AppRuntime | null): void {
