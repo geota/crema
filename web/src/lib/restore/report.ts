@@ -36,7 +36,8 @@ const STORE_NAMES: Record<string, string> = {
 	beans: 'bean library',
 	profiles: 'custom profiles',
 	recipes: 'brew recipes',
-	customMethods: 'brew methods'
+	customMethods: 'brew methods',
+	flowCalibration: 'flow calibration'
 };
 
 /** Why nothing was changed. */
@@ -105,6 +106,9 @@ function warningLines(plan: RestorePlan): string[] {
 			}
 			case PlanCode.Omitted:
 				lines.push(`This backup left out ${plural(w.count ?? 0, 'item')}.`);
+				break;
+			case PlanCode.FlowCalibrationKept:
+				lines.push("This backup's flow calibration can't be read, so this device keeps its own.");
 				break;
 			default:
 				break;

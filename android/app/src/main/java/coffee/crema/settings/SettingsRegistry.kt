@@ -370,6 +370,9 @@ val SNAPSHOT_META: Set<String> = setOf(
     // The hub's dose follow and dose scale (#667): readouts of its core's
     // capture, never adopted.
     "doseFollow", "doseScale",
+    // The hub's learned weight estimate (#747): a readout of its model,
+    // not a setting, never adopted.
+    "retention",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

@@ -1560,3 +1560,17 @@ fn the_machine_line_follows_a_ready_scale() {
         "Connect a scale to keep learning. Learned values stay in use."
     );
 }
+
+/// #697: a read sent before a write (the connect sweep's) that arrives after
+/// it never sets the read-back to the old value: a shot starting then runs
+/// with no multiplier, and the write is read again before it's confirmed.
+#[test]
+fn a_read_sent_before_a_write_never_reads_back_the_old_value() {
+    let mut core = auto_hub(1352, 1000);
+    core.flow_cal_set_fixed("b", Some(1.4), 1);
+    assert_eq!(writes(&activate(&mut core, "b")), vec![1400]);
+    let _ = read(&mut core, 1000);
+    assert!(control(&core).attention.is_none(), "not an outside change");
+    start_shot(&mut core, 1_000);
+    assert_eq!(core.flow_cal_shot_multiplier(), None);
+}
