@@ -864,6 +864,20 @@ fn open_conn(path: &Path, opts: &OpenOptions, check: Check) -> Result<(Connectio
         let (schema_v, min_writer_v) = upgrade(&conn, info.schema_v).map_err(open_err)?;
         info.schema_v = schema_v;
         info.min_writer_v = info.min_writer_v.max(min_writer_v);
+        // Read again under the write lock: a newer build may have upgraded
+        // the file since the read above, past what this build may write.
+        // Then it opens read-only, as if that had been read first.
+        if info.min_writer_v > SCHEMA_V {
+            return Ok((
+                conn,
+                Opened {
+                    info,
+                    writable: false,
+                    write_seq,
+                    quick_checked,
+                },
+            ));
+        }
     }
     {
         let tx =
@@ -952,7 +966,21 @@ fn upgrade(conn: &Connection, schema_v: u32) -> rusqlite::Result<(u32, u32)> {
             tx.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))?;
         Ok(v.parse().unwrap_or(schema_v))
     };
+    #[cfg(feature = "faults")]
+    if faults::RACE_UPGRADE_FOR_TEST.load(std::sync::atomic::Ordering::Relaxed) {
+        // A newer build upgraded the file between the open's read and this
+        // lock.
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key IN ('schema_v', 'min_writer_v')",
+            [(SCHEMA_V + 1).to_string()],
+        )?;
+    }
     let from = meta_v("schema_v")?;
+    let min_writer_v = meta_v("min_writer_v")?;
+    if min_writer_v > SCHEMA_V {
+        // Not this build's to upgrade: dropped without a commit.
+        return Ok((from, min_writer_v));
+    }
     let out = apply_upgrades(&tx, from)?;
     #[cfg(feature = "faults")]
     if faults::FAIL_UPGRADE_FOR_TEST.load(std::sync::atomic::Ordering::Relaxed) {

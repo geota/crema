@@ -58,6 +58,8 @@ tempfile = "3"
 # on SQLite's in-memory VFS (`memvfs`).
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
 wasm-bindgen-test = "0.3"
+# The clock for `store_upgrade_time` (`Instant` panics on wasm32).
+js-sys = "0.3"
 
 [lints]
 workspace = true

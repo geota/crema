@@ -121,7 +121,14 @@ fn old_step(r: &mut Rng, extras: bool) -> Value {
     }
     opt(r, &mut m, "label", |r| json!(text(r)));
     opt(r, &mut m, "targetWaterG", |r| grams(r, 1000));
-    opt(r, &mut m, "durationS", |r| json!(r.below(900)));
+    opt(r, &mut m, "durationS", |r| {
+        if r.chance(20) {
+            // The web editor's number field takes a fraction (#930).
+            json!(f64::from(u32::try_from(r.below(9000)).unwrap()) / 10.0)
+        } else {
+            json!(r.below(900))
+        }
+    });
     if r.chance(80) {
         m.insert("advance".into(), json!(r.pick(&["auto", "manual"])));
     }
@@ -329,10 +336,23 @@ fn every_old_guided_brew_migrates_with_nothing_lost() {
                 same_text(os.get("label"), ns.get("label")),
                 "step {i}: {ctx}"
             );
-            assert!(
-                same_num(os.get("durationS"), ns.get("durationS")),
-                "step {i}: {ctx}"
-            );
+            match os.get("durationS").and_then(Value::as_f64) {
+                Some(d) if d.fract() != 0.0 => {
+                    // Rounded to whole seconds; the value as stored is kept.
+                    assert!(
+                        json_value_eq(&ns["durationS"], &json!(d.round())),
+                        "step {i}: {ctx}"
+                    );
+                    assert!(
+                        json_value_eq(&ns[LEGACY_FIELDS_KEY]["durationS"], &os["durationS"]),
+                        "step {i}: {ctx}"
+                    );
+                }
+                _ => assert!(
+                    same_num(os.get("durationS"), ns.get("durationS")),
+                    "step {i}: {ctx}"
+                ),
+            }
             let advance = os.get("advance").cloned().unwrap_or(json!("auto"));
             assert_eq!(ns["advance"], advance, "step {i}: {ctx}");
             match os.get("targetWaterG").filter(|v| !v.is_null()) {
@@ -511,5 +531,41 @@ fn any_json_as_a_step_or_a_recipe_is_kept() {
                 "seed {seed}: an opaque row is kept as it is"
             );
         }
+    }
+}
+
+#[test]
+fn a_known_step_without_an_id_settles_in_one_load() {
+    // #930: an import or a hand edit drops a step's id. The step reads as
+    // its kind on the first load (not as Unknown until the repaired id is
+    // written), so the load that writes the id is the only one that writes.
+    for seed in 0..200 {
+        let mut r = Rng(seed ^ 0x1d);
+        let old = old_recipe(&mut r, false);
+        let mut doc = load(&json!({"oldRecipes": [old]}))["library"][0].clone();
+        let steps = doc["steps"].as_array_mut().unwrap();
+        steps.push(machine_step(&mut r, 0));
+        for s in steps.iter_mut() {
+            let m = s.as_object_mut().unwrap();
+            m.remove("id");
+            // A stored group isn't trusted, and an import may leave it out:
+            // a step read as Unknown would be written back without it.
+            m.remove("group");
+        }
+        let ctx = format!("seed {seed}\n  in {doc}");
+        let RecipeEntry::Doc(d) = RecipeEntry::from_value(doc.clone()) else {
+            panic!("opaque: {ctx}")
+        };
+        assert!(
+            d.steps
+                .iter()
+                .all(|s| !matches!(s.kind, de1_domain::StepKind::Unknown(_)) && !s.id.is_empty()),
+            "{ctx}"
+        );
+        let first = load(&json!({"newRecipes": [doc]}));
+        assert_eq!(first["writeNew"], true, "{ctx}");
+        let again = load(&json!({"newRecipes": first["library"]}));
+        assert_eq!(again["writeNew"], false, "{ctx}");
+        assert_eq!(again["library"], first["library"], "{ctx}");
     }
 }
