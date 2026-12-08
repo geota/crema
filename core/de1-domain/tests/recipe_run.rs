@@ -747,15 +747,24 @@ fn a_start_on_pour_run_after_done_waits_for_the_cup_to_come_off() {
     let evs = act(&mut run, RunActionKind::Next, 150_000);
     assert!(closed(&evs).is_some());
     assert_eq!(run.phase(), RunPhase::Armed);
-    // The finished brew sits there: nothing starts.
+    // The finished brew sits there: nothing starts, and the view says why
+    // (#940), with Start still there.
     for t in 0..10 {
         let evs = weigh(&mut run, DeviceRole::CupScale, 251.0, 151_000 + t * 500);
         assert!(evs.is_empty(), "{evs:?}");
     }
+    let v = run.view(now(160_000));
+    assert_eq!(
+        v.start_note.as_deref(),
+        Some("Lift the cup or tare to start on the pour")
+    );
+    let mut tapped = run.clone();
+    assert!(act(&mut tapped, RunActionKind::Start, 160_000).contains(&RunEvent::Started));
     assert!(run.tick(now(151_000 + RUN_TIMEOUT_MS)).is_empty());
     assert_eq!(run.phase(), RunPhase::Armed);
     // The cup comes off; a new pour starts the next cup.
     weigh(&mut run, DeviceRole::CupScale, 0.3, 2_000_000);
+    assert_eq!(run.view(now(2_000_000)).start_note, None);
     weigh(&mut run, DeviceRole::CupScale, 2.5, 2_001_000);
     let evs = weigh(&mut run, DeviceRole::CupScale, 4.0, 2_002_000);
     assert!(evs.contains(&RunEvent::Started), "{evs:?}");
@@ -817,6 +826,73 @@ fn a_slow_pour_to_weight_never_times_out_while_it_rises() {
         }
     }
     assert!(timed_out);
+}
+
+/// #940: once a pour that holds for a tap has met its target, weight is no
+/// longer progress, so a scale drifting up can't hold the run open.
+#[test]
+fn a_scale_drifting_up_after_the_target_doesnt_hold_the_run_open() {
+    let d = doc(
+        json!([{"id": "s_hold0001", "kind": "pour", "target": {"mode": "total", "g": 100, "on": "cupScale"}, "advance": "manual"}]),
+        Value::Null,
+    );
+    let mut run = armed(d, RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    weigh(&mut run, DeviceRole::CupScale, 100.0, 10_000);
+    assert_eq!(run.phase(), RunPhase::Running, "it holds for a tap");
+    // 1.5 g more every 10 minutes: each a new high, none of it progress.
+    let mut ended = None;
+    for k in 1..=12u64 {
+        let at = 10_000 + k * 600_000;
+        #[allow(clippy::cast_precision_loss)]
+        let w = 100.0 + (k as f32) * 1.5;
+        let mut evs = weigh(&mut run, DeviceRole::CupScale, w, at);
+        evs.extend(run.tick(now(at)));
+        if let Some(c) = closed(&evs) {
+            ended = Some((at, c.record.end_reason.clone()));
+            break;
+        }
+    }
+    assert_eq!(
+        ended,
+        Some((10_000 + 2 * 600_000, Some("timedOut".to_owned()))),
+        "20 minutes after the target"
+    );
+}
+
+/// #940: the reached high starts again at each step. A slow Add after a
+/// 200 g pour counts from its own baseline, so it doesn't time out while it
+/// rises.
+#[test]
+fn a_slow_add_after_a_heavy_pour_never_times_out_while_it_rises() {
+    let d = doc(
+        json!([
+            {"id": "s_pour0001", "kind": "pour", "target": {"mode": "total", "g": 200, "on": "cupScale"}},
+            {"id": "s_add00001", "kind": "add", "contents": "milk", "target": {"mode": "add", "g": 30, "on": "cupScale"}}
+        ]),
+        Value::Null,
+    );
+    let mut run = armed(d, RunArm::default());
+    act(&mut run, RunActionKind::Start, 0);
+    weigh(&mut run, DeviceRole::CupScale, 200.0, 10_000);
+    assert_eq!(current(&run).as_deref(), Some("s_add00001"));
+    // 1 g every 15 minutes: under the timeout each time.
+    let mut done = None;
+    for k in 1..=40u64 {
+        let at = 10_000 + k * 900_000;
+        #[allow(clippy::cast_precision_loss)]
+        let w = 200.0 + k as f32;
+        let mut evs = weigh(&mut run, DeviceRole::CupScale, w, at);
+        evs.extend(run.tick(now(at)));
+        if let Some(c) = closed(&evs) {
+            done = Some((c.record.status.clone(), c.record.end_reason.clone(), k));
+            break;
+        }
+    }
+    assert_eq!(
+        done,
+        Some((RunStatus::Complete, Some("done".to_owned()), 30))
+    );
 }
 
 /// Must-fix 3: a timer end that is already due when a late tick comes is
