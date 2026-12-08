@@ -34,7 +34,6 @@
 			"android/app/src/main/java/coffee/crema/ui/MainViewModel.kt: * and leaves Manual on, as web does (#531) and as follow_hub_profile does.",
 			"android/app/src/main/java/coffee/crema/ui/ProfileWriteGenerations.kt: * (cohort review 2026-10-28, #2 N2 / #6 #3). Mirrors the web",
 			"android/app/src/main/java/coffee/crema/ui/TelemetrySample.kt: * One buffered telemetry row — the chart's data shape. Mirrors the web shell's",
-			"android/app/src/main/java/coffee/crema/ui/components/CremaComponents.kt: /** Match [requireTyped] in any case (the flow-calibration word, as web does). */",
 			"android/app/src/main/java/coffee/crema/ui/components/CremaComponents.kt: // So the filter row reads as one cohesive set of chips + sort. Mirrors the web",
 			"android/app/src/main/java/coffee/crema/ui/components/CremaComponents.kt: // a flat fill. Mirrors the web `.sortpill-menu` / `.sb-menu` (rounded rows,",
 			"android/app/src/main/java/coffee/crema/ui/components/RoastPicker.kt: * core `roastBand5`, and the numeric `\"$value /10 · band\"` readout. Mirrors the web",
