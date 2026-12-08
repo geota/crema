@@ -327,3 +327,20 @@ fn run_merge_journal_replays_without_changing_rows_or_sequence() {
     assert_eq!(store.write_seq(), seq);
     assert!(row(&store).get("run").is_none());
 }
+
+#[test]
+fn a_newer_explicit_owner_is_not_cleared_by_an_old_detach() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    store.detach_from_run("shot:example", 30).unwrap();
+    let mut newer = record();
+    newer["updatedAt"] = json!(40);
+    store.merge_runs(&[newer.to_string()]).unwrap();
+    store.merge_runs(&[detached_record().to_string()]).unwrap();
+    store
+        .restore_batch(&[RowIn::new(shot().to_string())])
+        .unwrap();
+    assert_eq!(row(&store), shot());
+    assert_eq!(stored_run(&mut store), newer);
+}

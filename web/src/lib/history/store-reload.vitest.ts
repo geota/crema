@@ -160,6 +160,8 @@ describe('HistoryStore reload', () => {
 			brewMethod: 'custom:abc',
 			brewMethodLabel: 'My method',
 			recipeName: 'Hoffmann V60',
+			run: { runId: 'run:example', stepId: 's_example', stepNo: 1, stepCount: 2 },
+			runOnly: true,
 			brewSeries: {
 				samples: [{ elapsedMs: 1000, weightG: 12.5, flowGS: 2 }],
 				stageMarks: [{ elapsedMs: 0, stepIndex: 0 }]
