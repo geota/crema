@@ -429,6 +429,7 @@ fn authority_rebuild_or_erased_recreated_file_fences_old_payload() {
         Store::create_recovery(&path, OpenOptions::new(Role::Authority).create(1), &init).unwrap();
     let c = bind(&mut s, active());
     assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
+    let rescued = s.get(&[SHOT.into()]).unwrap()[0].row_json.clone();
     // Actual recovery adoption of a finished local authority with copied metadata.
     s.set_recovery(2, &init).unwrap();
     assert!(s.recipe_capture_checkpoint().unwrap().is_none());
@@ -441,6 +442,18 @@ fn authority_rebuild_or_erased_recreated_file_fences_old_payload() {
         Applied::Refused { .. }
     ));
     assert!(!s.recipe_capture_committed(&c).unwrap());
+    // Rescued rows that retain the old run link are no longer linked to
+    // an active local run. They must remain eligible for portable backups.
+    let cut = s.portable_export_begin().unwrap();
+    assert_eq!(cut.count, 1);
+    assert_eq!(cut.omitted_active, 0);
+    assert_eq!(s.export_next(cut.token, 10).unwrap()[0].row_json, rescued);
+    assert!(
+        s.portable_export_runs_after(cut.token, "", 10)
+            .unwrap()
+            .is_empty()
+    );
+    s.export_end(cut.token).unwrap();
     // An erased/recreated authority can reuse the very same generation.
     // A distinct epoch prevents reintroducing the old capture anyway.
     let mut fresh = create(&file(&d, "fresh.db"));
@@ -493,13 +506,14 @@ fn portable_cut_skips_every_active_linked_row_and_keeps_the_cut_across_close() {
     s.upsert(&[
         RowIn::new(older.to_string()),
         RowIn::new(ordinary.clone()),
-        RowIn::new(orphan),
+        RowIn::new(orphan.clone()),
     ])
     .unwrap();
     let opaque = r#"{ "id": "run:future", "updatedAt": 1, "future": [1,2] }"#;
     s.put_run(opaque).unwrap();
     let old = s.portable_export_begin().unwrap();
-    assert_eq!(old.count, 1);
+    assert_eq!(old.count, 2);
+    assert_eq!(old.omitted_active, 2);
     assert_eq!(
         s.portable_export_runs_after(old.token, "", 250).unwrap(),
         vec![opaque]
@@ -515,12 +529,14 @@ fn portable_cut_skips_every_active_linked_row_and_keeps_the_cut_across_close() {
         vec![opaque]
     );
     let rows = s.export_next(old.token, 10).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].row_json, ordinary);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].row_json, orphan);
+    assert_eq!(rows[1].row_json, ordinary);
     s.export_rewind(old.token).unwrap();
     assert_eq!(s.export_next(old.token, 10).unwrap(), rows);
     let new = s.portable_export_begin().unwrap();
-    assert_eq!(new.count, 3);
+    assert_eq!(new.count, 4);
+    assert_eq!(new.omitted_active, 0);
     let new_runs = s.portable_export_runs_after(new.token, "", 1).unwrap();
     assert_eq!(new_runs, vec![closed_record()]);
     assert_eq!(
@@ -530,7 +546,13 @@ fn portable_cut_skips_every_active_linked_row_and_keeps_the_cut_across_close() {
     let rows = s.export_next(new.token, 10).unwrap();
     assert!(rows.iter().any(|row| row.id == SHOT));
     assert!(rows.iter().any(|row| row.id == "shot:earlier"));
-    assert!(!rows.iter().any(|row| row.id == "shot:orphan"));
+    assert_eq!(
+        rows.iter()
+            .find(|row| row.id == "shot:orphan")
+            .unwrap()
+            .row_json,
+        orphan
+    );
     s.export_end(old.token).unwrap();
     s.export_end(new.token).unwrap();
     assert!(s.portable_export_runs_after(new.token, "", 1).is_err());
@@ -609,16 +631,25 @@ fn portable_cut_does_not_rewrite_an_ordinary_row_that_later_acquires_a_link() {
 fn portable_cut_uses_the_same_ownership_parser_as_history() {
     let d = dir();
     let mut s = create(&file(&d, "test.db"));
-    // Historical raw row with repeated JSON keys: serde/derive uses the
-    // last value. The cut must agree with that parser, not a first-key
-    // JSON-path lookup that could include an orphan.
-    let row = r#"{"id":"shot:raw","completedAt":1,"run":null,"run":{"runId":"run:missing"}}"#;
-    s.upsert(&[RowIn::new(row)]).unwrap();
+    let c = bind(&mut s, active());
+    assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
+    // The cut agrees with the historical raw row parser even for repeated
+    // JSON keys. It does not rewrite the retained raw value.
+    let active_link =
+        r#"{"id":"shot:raw","completedAt":1,"run":null,"run":{"runId":"run:example"}}"#;
+    let orphan_link = r#"{"id":"shot:orphan","completedAt":2,"run":{"runId":"run:missing"}}"#;
+    s.upsert(&[RowIn::new(active_link), RowIn::new(orphan_link)])
+        .unwrap();
     let cut = s.portable_export_begin().unwrap();
-    assert_eq!(cut.count, 0);
+    assert_eq!(cut.count, 1);
+    assert_eq!(cut.omitted_active, 2);
+    assert_eq!(
+        s.export_next(cut.token, 10).unwrap()[0].row_json,
+        orphan_link
+    );
     s.export_end(cut.token).unwrap();
     let full = s.export_begin().unwrap();
-    assert_eq!(full.count, 1);
+    assert_eq!(full.count, 3);
     s.export_end(full.token).unwrap();
 }
 
@@ -632,6 +663,7 @@ fn local_authority_snapshot_does_not_filter_out_active_capture_or_checkpoint() {
     assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
     let cut = s.portable_export_begin().unwrap();
     assert_eq!(cut.count, 0);
+    assert_eq!(cut.omitted_active, 1);
     s.copy_to(&snap, None, common::journal()).unwrap();
     s.export_end(cut.token).unwrap();
     let mut snapshot = reopen(&snap);
@@ -644,4 +676,33 @@ fn local_authority_snapshot_does_not_filter_out_active_capture_or_checkpoint() {
         Some(c.checkpoint.clone())
     );
     assert!(snapshot.recipe_capture_committed(&c).unwrap());
+}
+
+#[test]
+fn portable_cut_cleanup_failure_leaves_walk_open_and_retryable() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let c = bind(&mut s, close_now());
+    assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
+    let cut = s.portable_export_begin().unwrap();
+    s.detach_from_run(SHOT, 100).unwrap();
+    // Inject failure midway through the TEMP cleanup, after deleting the
+    // membership and saved row bytes. The transaction must roll back.
+    s.raw().execute_batch("CREATE TEMP TRIGGER test_cleanup_fault BEFORE DELETE ON portable_run BEGIN SELECT RAISE(ABORT, 'cleanup fault'); END;").unwrap();
+    assert!(s.export_end(cut.token).is_err());
+    assert_eq!(
+        s.portable_export_runs_after(cut.token, "", 10).unwrap(),
+        vec![closed_record()]
+    );
+    s.export_rewind(cut.token).unwrap();
+    assert_eq!(
+        s.export_next(cut.token, 10).unwrap()[0].row_json,
+        c.rows[0].row_json
+    );
+    s.raw()
+        .execute_batch("DROP TRIGGER temp.test_cleanup_fault")
+        .unwrap();
+    s.export_end(cut.token).unwrap();
+    assert!(s.export_rewind(cut.token).is_err());
+    assert!(s.portable_export_runs_after(cut.token, "", 10).is_err());
 }

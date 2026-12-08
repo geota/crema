@@ -107,6 +107,17 @@ pub struct ExportWalk {
     pub count: u32,
 }
 
+/// A portable export cut, with active-group omissions counted separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortableExportWalk {
+    /// Names both the shot and run walks at this cut.
+    pub token: u64,
+    /// The rows the shot walk will return.
+    pub count: u32,
+    /// Live shot rows excluded because they link to the current active run.
+    pub omitted_active: u32,
+}
+
 /// A row's `rid` and id, for paging by `rid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RidId {
@@ -186,16 +197,16 @@ impl Store {
         })
     }
 
-    /// Begins a portable backup cut (X42). In-progress run ownership and
-    /// absent run details cannot enter the backup as orphaned linked rows.
-    /// The closed/opaque run table and eligible shot membership are read in
-    /// the same transaction. Local recovery copies use the full authority,
-    /// not this filtered export. Legacy callers remain unchanged until they
-    /// consume [Self::portable_export_runs_after] with this same token.
+    /// Begins a portable backup cut (X42), omitting exactly the current
+    /// active run and its linked shots, including older redo rows. Existing
+    /// dangling links outside that group are preserved verbatim.
+    /// The run table and eligible shot membership are read in the same
+    /// transaction. Local recovery copies use the full authority. Consumers
+    /// must use [Self::portable_export_runs_after] with this same token.
     ///
     /// # Errors
     /// Not an authority, invalid local checkpoint, or a SQLite error.
-    pub fn portable_export_begin(&mut self) -> Result<ExportWalk> {
+    pub fn portable_export_begin(&mut self) -> Result<PortableExportWalk> {
         self.usable()?;
         if self.info.role != super::Role::Authority {
             return Err(StoreError::Refused(
@@ -206,7 +217,7 @@ impl Store {
         let token = self.walks.base + self.walks.issued;
         let token_i =
             i64::try_from(token).map_err(|_| StoreError::Refused("token range".into()))?;
-        let run = || -> std::result::Result<usize, super::error::Fail> {
+        let run = || -> std::result::Result<(usize, usize), super::error::Fail> {
             let tx = self.conn.unchecked_transaction()?;
             tx.execute_batch(WALK_SET)?;
             tx.execute_batch(PORTABLE_SET)?;
@@ -217,14 +228,12 @@ impl Store {
             // history, not a potentially stale derive or SQLite's JSON path
             // interpretation of repeated keys. No full shot data is copied.
             tx.execute("DELETE FROM portable_skip", [])?;
-            {
+            let mut omitted_active = 0;
+            if let Some(active_id) = active.as_deref() {
                 let mut q = tx.prepare(
                     "SELECT rid,row_json FROM shot WHERE deleted_at IS NULL AND hold_delete=0",
                 )?;
                 let mut rows = q.query([])?;
-                let mut have = tx.prepare(
-                    "SELECT EXISTS(SELECT 1 FROM portable_run WHERE token=?1 AND id=?2)",
-                )?;
                 let mut skip = tx.prepare("INSERT INTO portable_skip(rid) VALUES (?1)")?;
                 while let Some(row) = rows.next()? {
                     let rid: i64 = row.get(0)?;
@@ -235,9 +244,9 @@ impl Store {
                         continue;
                     };
                     if let Some(link) = v.get("run").and_then(de1_domain::RunRef::from_value)
-                        && !have.query_row((token_i, &link.run_id), |r| r.get::<_, bool>(0))?
+                        && link.run_id == active_id
                     {
-                        skip.execute([rid])?;
+                        omitted_active += skip.execute([rid])?;
                     }
                 }
             }
@@ -246,17 +255,18 @@ impl Store {
                 WHERE deleted_at IS NULL AND hold_delete=0 AND rid NOT IN(SELECT rid FROM portable_skip)", [token_i])?;
             tx.execute("DELETE FROM portable_skip", [])?;
             tx.commit()?;
-            Ok(n)
+            Ok((n, omitted_active))
         };
-        let n = run().map_err(|e| match e {
+        let (n, omitted_active) = run().map_err(|e| match e {
             super::error::Fail::Store(e) => e,
             super::error::Fail::Sql(e, source) => error_of(&e, source),
         })?;
         self.walks.active.insert(token, 0);
         self.walks.portable.insert(token);
-        Ok(ExportWalk {
+        Ok(PortableExportWalk {
             token,
             count: u32::try_from(n).unwrap_or(u32::MAX),
+            omitted_active: u32::try_from(omitted_active).unwrap_or(u32::MAX),
         })
     }
 
@@ -356,30 +366,32 @@ impl Store {
     /// [`StoreError::UnknownWalk`] for a token that isn't open.
     pub fn export_end(&mut self, token: u64) -> Result<()> {
         self.usable()?;
-        if self.walks.active.remove(&token).is_none() {
+        if !self.walks.active.contains_key(&token) {
             return Err(StoreError::UnknownWalk(token));
         }
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
-        let portable = self.walks.portable.remove(&token);
-        if !portable {
-            return self
-                .conn
+        if self.walks.portable.contains(&token) {
+            let run = || -> rusqlite::Result<()> {
+                let tx = self.conn.unchecked_transaction()?;
+                tx.execute("DELETE FROM temp.walk_set WHERE token=?1", [token_i])?;
+                tx.execute("DELETE FROM temp.portable_row WHERE token=?1", [token_i])?;
+                tx.execute("DELETE FROM temp.portable_run WHERE token=?1", [token_i])?;
+                tx.execute("DELETE FROM temp.portable_token WHERE token=?1", [token_i])?;
+                if self.walks.portable.len() == 1 {
+                    tx.execute_batch("DROP TRIGGER IF EXISTS temp.portable_row_before_update")?;
+                }
+                tx.commit()
+            };
+            run().map_err(|e| error_of(&e, Source::Session))?;
+        } else {
+            self.conn
                 .execute("DELETE FROM temp.walk_set WHERE token=?1", [token_i])
-                .map(|_| ())
-                .map_err(|e| error_of(&e, Source::Session));
+                .map_err(|e| error_of(&e, Source::Session))?;
         }
-        let run = || -> rusqlite::Result<()> {
-            let tx = self.conn.unchecked_transaction()?;
-            tx.execute("DELETE FROM temp.walk_set WHERE token=?1", [token_i])?;
-            tx.execute("DELETE FROM temp.portable_row WHERE token=?1", [token_i])?;
-            tx.execute("DELETE FROM temp.portable_run WHERE token=?1", [token_i])?;
-            tx.execute("DELETE FROM temp.portable_token WHERE token=?1", [token_i])?;
-            if self.walks.portable.is_empty() {
-                tx.execute_batch("DROP TRIGGER IF EXISTS temp.portable_row_before_update")?;
-            }
-            tx.commit()
-        };
-        run().map_err(|e| error_of(&e, Source::Session))
+        // A failed TEMP cleanup must leave the walk open and retryable.
+        self.walks.active.remove(&token);
+        self.walks.portable.remove(&token);
+        Ok(())
     }
 
     /// The ids of rows held by a delete during a walk that no open walk still

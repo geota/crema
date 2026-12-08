@@ -39,7 +39,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, Transactio
 
 pub use backup::{FlipInit, Recovery};
 pub use error::{Result, StoreError};
-pub use export::{ExportWalk, RidId};
+pub use export::{ExportWalk, PortableExportWalk, RidId};
 pub use faults::Faults;
 pub use fts::{FtsCheck, FtsStatus, Maintained};
 pub use index::{ABSENT_BATCH_ROWS, AbsentError, AbsentStep, IndexState, IndexWrite};
