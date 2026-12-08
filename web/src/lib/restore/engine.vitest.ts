@@ -33,6 +33,7 @@ import {
 import { gatedOptions, gateFor } from '#lib/components/shared/confirm-dialog.svelte.js';
 import type { ConfirmLevel } from '#lib/core/crema-core.js';
 import { readStore } from '#lib/utils/storage.js';
+import { resetFlowCalibrationStoreForTest, seedFlowCalibration } from '#lib/state/flow-calibration-store.js';
 import { coerceBean } from '#lib/bean/model.js';
 import { DELETE_AFTER_MS, MARKER_KEY, beginMarker, checkMarkerAtBoot, readMarker } from './marker';
 import { confirmText, outcomeMessage, refusalMessage } from './report';
@@ -1058,32 +1059,76 @@ describe('nothing to back up', () => {
 
 describe('the flow-calibration ledger (#673)', () => {
 	const LEDGER = { machines: { '1790': { rows: [{ shotId: 'shot:1' }], nextSeq: 1, checks: {} } } };
+	const MINE = { machines: { '7': { rows: [{ shotId: 'mine' }], nextSeq: 1, checks: {} } } };
+	const KEY = 'crema.flow-calibration.v1';
+	const KEPT = 'Flow calibration wasn’t merged. Your device kept its calibration. Try Merge again.';
 
-	it('rides a backup and lands on an empty device; a merge into rows is merged, never written over them', async () => {
+	beforeEach(resetFlowCalibrationStoreForTest);
+	afterEach(() => {
+		resetFlowCalibrationStoreForTest();
+		vi.restoreAllMocks();
+	});
+
+	async function preparedLedger() {
 		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Bean b1' }], []);
-		localStorage.setItem('crema.flow-calibration.v1', JSON.stringify(LEDGER));
+		localStorage.setItem(KEY, JSON.stringify(LEDGER));
 		const built = (await buildBackupJsonl())!;
 		expect(built.jsonl).toContain('"kind":"flowCalibration"');
 		resetAll();
-		const prepared = prepareBackup(built.jsonl, 'test backup');
+		return prepareBackup(built.jsonl, 'test backup');
+	}
+
+	it('rides a backup and lands on an empty device, without a kept warning', async () => {
+		const prepared = await preparedLedger();
 		const out = await runRestore(prepared, 'merge', {}, deps(new FakeLocks()));
-		expect(out.kind).toBe('done');
-		expect(JSON.parse(localStorage.getItem('crema.flow-calibration.v1')!)).toEqual(LEDGER);
+		expect(out).toMatchObject({ kind: 'done', flowCalibrationKept: false });
+		expect(outcomeMessage(out)).not.toContain(KEPT);
+		expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual(LEDGER);
+	});
 
-		// A device with its own rows keeps them on a merge: with no core
-		// holding them, nothing is merged.
+	it('with no held seed, a merge keeps the rows, restores the other data and reports it', async () => {
+		const prepared = await preparedLedger();
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-		const mine = { machines: { '7': { rows: [{ shotId: 'mine' }], nextSeq: 1, checks: {} } } };
-		localStorage.setItem('crema.flow-calibration.v1', JSON.stringify(mine));
-		await runRestore(prepareBackup(built.jsonl, 'again'), 'merge', {}, deps(new FakeLocks()));
-		expect(JSON.parse(localStorage.getItem('crema.flow-calibration.v1')!)).toEqual(mine);
+		localStorage.setItem(KEY, JSON.stringify(MINE));
+		const out = await runRestore(prepared, 'merge', {}, deps(new FakeLocks()));
+		expect(out).toMatchObject({ kind: 'done', flowCalibrationKept: true });
+		expect(outcomeMessage(out)).toContain(KEPT);
+		expect(localStorage.getItem(KEY)).toBe(JSON.stringify(MINE));
+		expect(getBeanStore().beans.map((b) => b.id)).toEqual(['b1']);
+		expect(readMarker()?.phase).toBe('finishing');
+	});
 
-		// The sink is asked to merge (#697), not to replace.
-		const sink = webSingletons().sink;
-		const asked: boolean[] = [];
-		const spy = { ...sink, flowCalibration: (_: Record<string, unknown>, merge: boolean) => (asked.push(merge), true) };
-		await runRestore(prepareBackup(built.jsonl, 'third'), 'merge', {}, deps(new FakeLocks(), { singletons: spy }));
-		expect(asked).toEqual([true]);
+	it('a successful merge stores both sets of rows and has no kept warning', async () => {
+		const prepared = await preparedLedger();
+		localStorage.setItem(KEY, JSON.stringify(MINE));
+		const merged = { machines: { ...MINE.machines, ...LEDGER.machines } };
+		let blob = JSON.stringify(MINE);
+		const core = {
+			loadFlowCalibrationJson: async () => ({ type: 'Loaded' } as const),
+			flowCalibrationJson: async () => blob,
+			mergeFlowCalibrationJson: vi.fn(async (incoming: string) => {
+				expect(JSON.parse(incoming)).toEqual(LEDGER);
+				blob = JSON.stringify(merged);
+				return true;
+			})
+		};
+		await seedFlowCalibration(core);
+		const out = await runRestore(prepared, 'merge', {}, deps(new FakeLocks()));
+		expect(core.mergeFlowCalibrationJson).toHaveBeenCalledOnce();
+		expect(out).toMatchObject({ kind: 'done', flowCalibrationKept: false });
+		expect(outcomeMessage(out)).not.toContain(KEPT);
+		expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual(merged);
+	});
+
+	it('a failed write still stops at settings, rather than reporting kept', async () => {
+		const prepared = await preparedLedger();
+		localStorage.setItem(KEY, JSON.stringify(MINE));
+		const sink = { ...webSingletons().sink, flowCalibration: vi.fn(() => 'failed' as const) };
+		const out = await runRestore(prepared, 'merge', {}, deps(new FakeLocks(), { singletons: sink }));
+		expect(out).toMatchObject({ kind: 'stopped', at: 'settings' });
+		expect(outcomeMessage(out)).not.toContain(KEPT);
+		expect(sink.flowCalibration).toHaveBeenCalledWith(LEDGER, true);
+		expect(localStorage.getItem(KEY)).toBe(JSON.stringify(MINE));
 	});
 });
 
