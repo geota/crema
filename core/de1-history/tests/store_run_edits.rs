@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 fn record() -> Value {
     json!({"id":"run:example","recipeId":"recipe:example","recipeName":"Example drink",
         "startedAt":10,"endedAt":20,"updatedAt":20,"status":"complete","recipe":{"v":99},
-        "parts":[{"kind":"shot","stepId":"s_shot","status":"done","shotId":"shot:example","future":{"x":1}},
+        "parts":[{"kind":"shot","stepId":"s_shot","status":"done","shotId":"shot:example","previousProfile":true,"future":{"x":1}},
             {"kind":"water","stepId":"s_water","status":"done","measured":[{"future":42}]},
             {"kind":"future","stepId":"s_unknown","payload":{"values":[1,2,3]}}],"future":{"untouched":true}})
 }

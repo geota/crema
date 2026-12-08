@@ -131,7 +131,7 @@ pub fn detach_run_shot(
         return Err("Shot belongs to another run".into());
     }
     let i = part_index(&record, &link.step_id)?;
-    if !matches!(&run.parts[i], RunPart::Known(p) if matches!(&p.detail, PartDetail::Shot { shot_id: Some(id) } if id == shot_id))
+    if !matches!(&run.parts[i], RunPart::Known(p) if matches!(&p.detail, PartDetail::Shot { shot_id: Some(id), .. } if id == shot_id))
     {
         return Err("Run no longer owns this shot".into());
     }
@@ -205,7 +205,7 @@ pub fn clear_detached_run_ref(shot: &mut Value, record: &Value) -> bool {
     let Ok(i) = part_index(record, &link.step_id) else {
         return false;
     };
-    if !matches!(&run.parts[i], RunPart::Known(p) if p.status == PartStatus::NotRun && matches!(p.detail, PartDetail::Shot { shot_id: None }))
+    if !matches!(&run.parts[i], RunPart::Known(p) if p.status == PartStatus::NotRun && matches!(p.detail, PartDetail::Shot { shot_id: None, .. }))
         || record["parts"][i]
             .get("detachedShotId")
             .and_then(Value::as_str)
@@ -260,7 +260,15 @@ pub fn run_add_measurement(
     let place = if let Some(id) = step_id {
         let i = part_index(&record, id)?;
         match &run.parts[i] {
-            RunPart::Known(p) if !matches!(&p.detail, PartDetail::Shot { shot_id: Some(_) }) => {
+            RunPart::Known(p)
+                if !matches!(
+                    &p.detail,
+                    PartDetail::Shot {
+                        shot_id: Some(_),
+                        ..
+                    }
+                ) =>
+            {
                 &mut record["parts"][i]
             }
             _ => return Err("Reading belongs on its own row or an unreadable step".into()),
