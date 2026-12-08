@@ -169,22 +169,45 @@ class BackgroundConnectionControllerTest {
     }
 
     @Test
-    fun theWakeLockIsTimedOnlyWhileTheWindowIsTheOnlyLeg() {
+    fun theWakeLockIsUntimedOnlyForAFirmwareFlash() {
         val svc = FakeService()
         val c = controller(svc)
         c.startHeadlessLeg()
         c.showWindow(view, lockUntil = 5_000L)
-        assertEquals(ServiceMode(window = view, wakeLockUntil = 5_000L), svc.modes.last())
-        // The keep-alive's own leg comes on: untimed, as the keep-alive is.
+        assertEquals(ServiceMode(window = view, wakeLock = WakeHold.Until(5_000L)), svc.modes.last())
+        // The keep-alive's own leg comes on with no lock of its own: the window's stands.
         c.setEnabled(true)
         c.setDe1Active(true)
         c.onPowerChanged(true)
-        assertEquals(ServiceMode(window = view, wakeLockUntil = null), svc.modes.last())
+        assertEquals(WakeHold.Until(5_000L), svc.modes.last().wakeLock)
+        // Its lock runs later: the later end.
+        c.setKeepAliveLockUntil(9_000L)
+        assertEquals(WakeHold.Until(9_000L), svc.modes.last().wakeLock)
         c.onPowerChanged(false)
-        assertEquals(5_000L, svc.modes.last().wakeLockUntil)
+        assertEquals(WakeHold.Until(5_000L), svc.modes.last().wakeLock, "off the charger, only the window's")
         // A firmware flash: untimed, and its text first.
         c.setFirmwareFlashActive(true)
-        assertEquals(ServiceMode(firmware = true, window = view, wakeLockUntil = null), svc.modes.last())
+        assertEquals(ServiceMode(firmware = true, window = view, wakeLock = WakeHold.Untimed), svc.modes.last())
+    }
+
+    /** B1-wakelock (#822): the charging keep-alive never holds an untimed lock. */
+    @Test
+    fun theChargingKeepAlivesLockIsTimedOrNone() {
+        val svc = FakeService()
+        val c = controller(svc)
+        c.setEnabled(true)
+        c.setDe1Active(true)
+        c.onPowerChanged(true)
+        assertEquals(1, svc.starts.size)
+        assertEquals(WakeHold.None, svc.modes.last().wakeLock, "none until it's told an end")
+        c.setKeepAliveLockUntil(7_000L)
+        assertEquals(WakeHold.Until(7_000L), svc.modes.last().wakeLock)
+        val updates = svc.modes.size
+        c.setKeepAliveLockUntil(7_000L)
+        assertEquals(updates, svc.modes.size, "the same end isn't sent again")
+        c.setKeepAliveLockUntil(null)
+        assertEquals(WakeHold.None, svc.modes.last().wakeLock, "the DE1 slept: released, the service runs on")
+        assertEquals(0, svc.stops)
     }
 
     @Test
@@ -209,6 +232,6 @@ class BackgroundConnectionControllerTest {
         c.showWindow(view, lockUntil = 5_000L)
         c.stopHeadlessLeg()
         assertEquals(0, svc.stops)
-        assertEquals(ServiceMode(), svc.modes.last())
+        assertEquals(ServiceMode(), svc.modes.last(), "back to the keep-alive, which was told no lock")
     }
 }
