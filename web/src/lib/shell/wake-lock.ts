@@ -22,6 +22,8 @@ let sentinel: WakeLockSentinel | null = null;
 /** The desired state — drives visibility re-acquire. */
 let wantActive = false;
 let acquiring = false;
+/** A new request to hold arrived while an older one was still pending. */
+let reacquirePending = false;
 
 function visible(): boolean {
 	return typeof document !== 'undefined' && document.visibilityState === 'visible';
@@ -50,6 +52,7 @@ export function holdsScreen(input: ScreenHoldInput): boolean {
 async function acquire(): Promise<void> {
 	if (!wakeLockSupported || acquiring || sentinel !== null || !wantActive || !visible()) return;
 	acquiring = true;
+	reacquirePending = false;
 	try {
 		const granted = await navigator.wakeLock.request('screen');
 		// The idle deadline can expire, or the tab can hide, while permission
@@ -67,12 +70,21 @@ async function acquire(): Promise<void> {
 		// Battery saver / permission policy: degrade to the OS timeout.
 	} finally {
 		acquiring = false;
+		// A hide/show or policy off/on may have coalesced into this older
+		// request. Its rejection or released grant must not swallow the new
+		// foreground hold. Consume that transition once; an ordinary refusal
+		// must never cause a self-sustaining permission retry loop.
+		const retry = reacquirePending;
+		reacquirePending = false;
+		if (retry && sentinel === null && wantActive && visible()) void acquire();
 	}
 }
 
 /** Hold the visible screen or let the OS sleep it. */
 export function setScreenWakeLock(active: boolean): void {
-	wantActive = active && visible();
+	const next = active && visible();
+	if (next && !wantActive && acquiring) reacquirePending = true;
+	wantActive = next;
 	if (wantActive) void acquire();
 	else releaseHeld();
 }
