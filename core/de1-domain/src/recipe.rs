@@ -28,9 +28,12 @@
 //! - **A recipe that won't decode at all** (a broken envelope, a `v` above
 //!   [`RECIPE_DOC_V`], or an unknown recipe-level `requires` tag) is kept as
 //!   [`RecipeEntry::Opaque`]: never run, written back unchanged, deletable.
+//!   Known but unsupported imported capability fields also keep the whole
+//!   recipe opaque, even if the `requires` tag was removed or malformed.
 //!
-//! **Every known field is always written**, `null` when it has no value, so
-//! the shape is fixed and any Crema build's output reads back value-equal.
+//! Original v1 known fields are always written, `null` when unset. Additive
+//! imported fields are written only when present, preserving the canonical
+//! v1 bytes for existing recipes.
 //! Numbers are written straight from their `f32` (never through a
 //! `serde_json::Value`, which would widen 15.3 to 15.300000190734863).
 //!
@@ -212,7 +215,7 @@ pub(crate) fn write_extra<M: SerializeMap>(
 
 // ── Small nested objects ────────────────────────────────────────────
 
-/// A yield or a hand brew's water (`g | 1:x`): dual-scale's [`YieldTarget`]
+/// A shot yield (`g | 1:x`): dual-scale's [`YieldTarget`]
 /// with this object's unknown keys. Written `{"mode":"grams","value":250.0}`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecipeYield {
@@ -374,11 +377,12 @@ pub struct WaterAmount {
     pub extra: Map<String, Value>,
 }
 
-/// The two ways a Water step's amount is set.
+/// The amount of a Water step; imported volume is not a weight target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WaterAmountKind {
     Grams(f32),
     TimesShot(f32),
+    VolumeMl(f32),
 }
 
 impl WaterAmount {
@@ -391,6 +395,7 @@ impl WaterAmount {
         let amount = match mode.as_str() {
             "grams" => WaterAmountKind::Grams(value),
             "timesShot" => WaterAmountKind::TimesShot(value),
+            "volumeMl" => WaterAmountKind::VolumeMl(value),
             other => return Err(DecodeError::new(format!("water amount mode {other:?}"))),
         };
         Ok(Self {
@@ -405,6 +410,7 @@ impl Serialize for WaterAmount {
         let (mode, value) = match self.amount {
             WaterAmountKind::Grams(g) => ("grams", g),
             WaterAmountKind::TimesShot(x) => ("timesShot", x),
+            WaterAmountKind::VolumeMl(ml) => ("volumeMl", ml),
         };
         let mut m = s.serialize_map(None)?;
         m.serialize_entry("mode", mode)?;
@@ -724,10 +730,19 @@ pub struct ShotStep {
     /// Offset from the profile's temperature anchor.
     pub temp_offset_c: Option<f32>,
     pub preinf_s: Option<f32>,
+    /// Independent imported volume override, not shot yield.
+    pub target_volume_ml: Option<f32>,
 }
 
 impl ShotStep {
-    const KEYS: &[&str] = &["profile", "doseG", "yieldTarget", "tempOffsetC", "preinfS"];
+    const KEYS: &[&str] = &[
+        "profile",
+        "doseG",
+        "yieldTarget",
+        "tempOffsetC",
+        "preinfS",
+        "targetVolumeMl",
+    ];
 
     fn read(o: &mut Obj) -> Decoded<Self> {
         Ok(Self {
@@ -742,6 +757,7 @@ impl ShotStep {
                 .transpose()?,
             temp_offset_c: o.opt_f32("tempOffsetC")?,
             preinf_s: o.opt_f32("preinfS")?,
+            target_volume_ml: o.opt_f32("targetVolumeMl")?,
         })
     }
 
@@ -750,7 +766,43 @@ impl ShotStep {
         m.serialize_entry("doseG", &self.dose_g)?;
         m.serialize_entry("yieldTarget", &self.yield_target)?;
         m.serialize_entry("tempOffsetC", &self.temp_offset_c)?;
-        m.serialize_entry("preinfS", &self.preinf_s)
+        m.serialize_entry("preinfS", &self.preinf_s)?;
+        if let Some(ml) = self.target_volume_ml {
+            m.serialize_entry("targetVolumeMl", &ml)?;
+        }
+        Ok(())
+    }
+}
+
+/// Informational snapshot of a foreign container, not a local vessel assignment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VesselSnapshot {
+    pub name: String,
+    pub empty_g: Option<f32>,
+    pub extra: Map<String, Value>,
+}
+
+impl VesselSnapshot {
+    const KEYS: &[&str] = &["name", "emptyG"];
+    fn from_value(v: Value) -> Decoded<Self> {
+        let mut o = Obj::new(v, "vesselSnapshot")?;
+        Ok(Self {
+            name: o.req_str("name")?,
+            empty_g: o.opt_f32("emptyG")?,
+            extra: o.rest(),
+        })
+    }
+}
+
+impl Serialize for VesselSnapshot {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("name", &self.name)?;
+        if let Some(g) = self.empty_g {
+            m.serialize_entry("emptyG", &g)?;
+        }
+        write_extra(&mut m, &self.extra, Self::KEYS)?;
+        m.end()
     }
 }
 
@@ -769,6 +821,11 @@ pub struct SteamStep {
     pub finish_c: Option<f32>,
     pub texture: Option<Texture>,
     pub vessel_id: Option<String>,
+    pub flow_ml_per_sec: Option<f32>,
+    /// Explicit foreign intent, distinct from no temperature supplied.
+    pub heater_off: Option<bool>,
+    pub disabled: Option<bool>,
+    pub vessel_snapshot: Option<VesselSnapshot>,
 }
 
 impl SteamStep {
@@ -780,6 +837,10 @@ impl SteamStep {
         "finishC",
         "texture",
         "vesselId",
+        "flowMlPerSec",
+        "heaterOff",
+        "disabled",
+        "vesselSnapshot",
     ];
 
     fn read(o: &mut Obj) -> Decoded<Self> {
@@ -791,6 +852,13 @@ impl SteamStep {
             finish_c: o.opt_f32("finishC")?,
             texture: o.opt_parse("texture")?,
             vessel_id: o.opt_str("vesselId")?,
+            flow_ml_per_sec: o.opt_f32("flowMlPerSec")?,
+            heater_off: o.opt_parse("heaterOff")?,
+            disabled: o.opt_parse("disabled")?,
+            vessel_snapshot: o
+                .take("vesselSnapshot")
+                .map(VesselSnapshot::from_value)
+                .transpose()?,
         })
     }
 
@@ -801,7 +869,20 @@ impl SteamStep {
         m.serialize_entry("milk", &self.milk)?;
         m.serialize_entry("finishC", &self.finish_c)?;
         m.serialize_entry("texture", &self.texture)?;
-        m.serialize_entry("vesselId", &self.vessel_id)
+        m.serialize_entry("vesselId", &self.vessel_id)?;
+        if let Some(flow) = self.flow_ml_per_sec {
+            m.serialize_entry("flowMlPerSec", &flow)?;
+        }
+        if let Some(off) = self.heater_off {
+            m.serialize_entry("heaterOff", &off)?;
+        }
+        if let Some(disabled) = self.disabled {
+            m.serialize_entry("disabled", &disabled)?;
+        }
+        if let Some(vessel) = &self.vessel_snapshot {
+            m.serialize_entry("vesselSnapshot", vessel)?;
+        }
+        Ok(())
     }
 }
 
@@ -812,10 +893,18 @@ pub struct WaterStep {
     /// `None` = the machine's.
     pub temp_c: Option<f32>,
     pub vessel_id: Option<String>,
+    pub flow_ml_per_sec: Option<f32>,
+    pub vessel_snapshot: Option<VesselSnapshot>,
 }
 
 impl WaterStep {
-    const KEYS: &[&str] = &["amount", "tempC", "vesselId"];
+    const KEYS: &[&str] = &[
+        "amount",
+        "tempC",
+        "vesselId",
+        "flowMlPerSec",
+        "vesselSnapshot",
+    ];
 
     fn read(o: &mut Obj) -> Decoded<Self> {
         Ok(Self {
@@ -825,13 +914,99 @@ impl WaterStep {
             )?,
             temp_c: o.opt_f32("tempC")?,
             vessel_id: o.opt_str("vesselId")?,
+            flow_ml_per_sec: o.opt_f32("flowMlPerSec")?,
+            vessel_snapshot: o
+                .take("vesselSnapshot")
+                .map(VesselSnapshot::from_value)
+                .transpose()?,
         })
     }
 
     fn write<M: SerializeMap>(&self, m: &mut M) -> Result<(), M::Error> {
         m.serialize_entry("amount", &self.amount)?;
         m.serialize_entry("tempC", &self.temp_c)?;
-        m.serialize_entry("vesselId", &self.vessel_id)
+        m.serialize_entry("vesselId", &self.vessel_id)?;
+        if let Some(flow) = self.flow_ml_per_sec {
+            m.serialize_entry("flowMlPerSec", &flow)?;
+        }
+        if let Some(vessel) = &self.vessel_snapshot {
+            m.serialize_entry("vesselSnapshot", vessel)?;
+        }
+        Ok(())
+    }
+}
+
+/// Foreign pouring pattern. No machine control is implied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PourPattern {
+    Centered,
+    Spiral,
+    Circular,
+}
+
+/// Additional pour intent, separate from mass-based StepTarget.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PourSettings {
+    pub volume_ml: Option<f32>,
+    pub temp_c: Option<f32>,
+    pub pattern: Option<PourPattern>,
+    pub flow_ml_per_sec: Option<f32>,
+    pub agitate_before: Option<bool>,
+    pub agitate_after: Option<bool>,
+    pub bypass: Option<bool>,
+    pub extra: Map<String, Value>,
+}
+impl PourSettings {
+    const KEYS: &[&str] = &[
+        "volumeMl",
+        "tempC",
+        "pattern",
+        "flowMlPerSec",
+        "agitateBefore",
+        "agitateAfter",
+        "bypass",
+    ];
+    fn from_value(v: Value) -> Decoded<Self> {
+        let mut o = Obj::new(v, "pourSettings")?;
+        Ok(Self {
+            volume_ml: o.opt_f32("volumeMl")?,
+            temp_c: o.opt_f32("tempC")?,
+            pattern: o.opt_parse("pattern")?,
+            flow_ml_per_sec: o.opt_f32("flowMlPerSec")?,
+            agitate_before: o.opt_parse("agitateBefore")?,
+            agitate_after: o.opt_parse("agitateAfter")?,
+            bypass: o.opt_parse("bypass")?,
+            extra: o.rest(),
+        })
+    }
+}
+impl Serialize for PourSettings {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        if let Some(v) = self.volume_ml {
+            m.serialize_entry("volumeMl", &v)?;
+        }
+        if let Some(v) = self.temp_c {
+            m.serialize_entry("tempC", &v)?;
+        }
+        if let Some(v) = self.pattern {
+            m.serialize_entry("pattern", &v)?;
+        }
+        if let Some(v) = self.flow_ml_per_sec {
+            m.serialize_entry("flowMlPerSec", &v)?;
+        }
+        if let Some(v) = self.agitate_before {
+            m.serialize_entry("agitateBefore", &v)?;
+        }
+        if let Some(v) = self.agitate_after {
+            m.serialize_entry("agitateAfter", &v)?;
+        }
+        if let Some(v) = self.bypass {
+            m.serialize_entry("bypass", &v)?;
+        }
+        write_extra(&mut m, &self.extra, Self::KEYS)?;
+        m.end()
     }
 }
 
@@ -847,6 +1022,7 @@ pub struct ManualStep {
     pub duration_s: Option<u32>,
     pub advance: StepAdvance,
     pub vessel_id: Option<String>,
+    pub pour_settings: Option<PourSettings>,
 }
 
 impl ManualStep {
@@ -857,9 +1033,17 @@ impl ManualStep {
         "durationS",
         "advance",
         "vesselId",
+        "pourSettings",
     ];
 
     fn read(kind: ManualKind, o: &mut Obj) -> Decoded<Self> {
+        let pour_settings = o
+            .take("pourSettings")
+            .map(PourSettings::from_value)
+            .transpose()?;
+        if pour_settings.is_some() && !matches!(kind, ManualKind::Pour | ManualKind::Bloom) {
+            return Err(DecodeError::new("pourSettings belongs to Pour or Bloom"));
+        }
         Ok(Self {
             kind,
             body: o.opt_str("body")?,
@@ -868,6 +1052,7 @@ impl ManualStep {
             duration_s: o.opt_u32("durationS")?,
             advance: o.opt_parse("advance")?.unwrap_or_default(),
             vessel_id: o.opt_str("vesselId")?,
+            pour_settings,
         })
     }
 
@@ -877,7 +1062,11 @@ impl ManualStep {
         m.serialize_entry("contents", &self.contents)?;
         m.serialize_entry("durationS", &self.duration_s)?;
         m.serialize_entry("advance", &self.advance)?;
-        m.serialize_entry("vesselId", &self.vessel_id)
+        m.serialize_entry("vesselId", &self.vessel_id)?;
+        if let Some(settings) = &self.pour_settings {
+            m.serialize_entry("pourSettings", settings)?;
+        }
+        Ok(())
     }
 }
 
@@ -1127,7 +1316,120 @@ pub fn repair_step_ids(recipe_id: &str, steps: &mut [RecipeStep]) -> bool {
     changed
 }
 
+// Typed storage does not enable any of these capabilities. If decoding a
+// step fails, inspect its raw known field names as well: otherwise a bad
+// value could become a skippable Unknown step despite required semantics.
+pub(crate) fn import_step_unsupported(step: &RecipeStep) -> bool {
+    const KEYS: &[&str] = &[
+        "targetVolumeMl",
+        "flowMlPerSec",
+        "heaterOff",
+        "disabled",
+        "pourSettings",
+        "vesselSnapshot",
+    ];
+    // A known field on the wrong kind must not silently become display-only extra.
+    let nonnull = |obj: &Map<String, Value>| {
+        KEYS.iter()
+            .any(|k| obj.get(*k).is_some_and(|v| !v.is_null()))
+    };
+    if nonnull(&step.extra) {
+        return true;
+    }
+    match &step.kind {
+        StepKind::Shot(s) => s.target_volume_ml.is_some(),
+        StepKind::Water(w) => {
+            matches!(w.amount.amount, WaterAmountKind::VolumeMl(_)) || w.flow_ml_per_sec.is_some()
+        }
+        StepKind::Steam(s) => {
+            s.flow_ml_per_sec.is_some() || s.disabled.is_some() || s.heater_off.is_some()
+        }
+        StepKind::Manual(m) => m.pour_settings.is_some(),
+        StepKind::Unknown(raw) => {
+            raw.as_object().is_some_and(nonnull)
+                || raw.pointer("/amount/mode").is_some_and(|v| v == "volumeMl")
+                || raw
+                    .get("requires")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tags| {
+                        tags.iter().any(|tag| {
+                            tag.as_str().is_some_and(|t| {
+                                matches!(
+                                    t,
+                                    "steam"
+                                        | "water-volume"
+                                        | "water-flow"
+                                        | "shot-volume"
+                                        | "direct-control-profile"
+                                        | "xbloom-pour-settings"
+                                )
+                            })
+                        })
+                    })
+        }
+    }
+}
+
 // ── The recipe document ─────────────────────────────────────────────
+
+/// Hand water is mass-based or an explicitly imported volume. The volume
+/// is fixed; a reported mL/g ratio is informational, not a scaling command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HandWaterTarget {
+    Mass(YieldTarget),
+    VolumeMl(f32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandWater {
+    pub target: HandWaterTarget,
+    pub ratio_ml_per_g: Option<f32>,
+    pub extra: Map<String, Value>,
+}
+impl HandWater {
+    const KEYS: &[&str] = &["mode", "value", "ratioMlPerG"];
+    #[must_use]
+    pub fn new(target: YieldTarget) -> Self {
+        Self {
+            target: HandWaterTarget::Mass(target),
+            ratio_ml_per_g: None,
+            extra: Map::new(),
+        }
+    }
+    pub(crate) fn from_value(v: Value) -> Decoded<Self> {
+        let mut o = Obj::new(v, "water")?;
+        let mode = o.req_str("mode")?;
+        let value = o.req_f32("value")?;
+        let target = match mode.as_str() {
+            "grams" => HandWaterTarget::Mass(YieldTarget::Grams(value)),
+            "ratio" => HandWaterTarget::Mass(YieldTarget::Ratio(value)),
+            "volumeMl" => HandWaterTarget::VolumeMl(value),
+            other => return Err(DecodeError::new(format!("hand water mode {other:?}"))),
+        };
+        Ok(Self {
+            target,
+            ratio_ml_per_g: o.opt_f32("ratioMlPerG")?,
+            extra: o.rest(),
+        })
+    }
+}
+impl Serialize for HandWater {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let (mode, value) = match self.target {
+            HandWaterTarget::Mass(YieldTarget::Grams(g)) => ("grams", g),
+            HandWaterTarget::Mass(YieldTarget::Ratio(r)) => ("ratio", r),
+            HandWaterTarget::VolumeMl(ml) => ("volumeMl", ml),
+        };
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("mode", mode)?;
+        m.serialize_entry("value", &value)?;
+        if let Some(r) = self.ratio_ml_per_g {
+            m.serialize_entry("ratioMlPerG", &r)?;
+        }
+        write_extra(&mut m, &self.extra, Self::KEYS)?;
+        m.end()
+    }
+}
 
 /// A recipe's coffee made by hand: one bed of coffee shared by its pours.
 /// Explicit, never inferred from the steps (§2.8).
@@ -1139,7 +1441,7 @@ pub struct HandBrew {
     /// The recipe-level dose; this cup's dose beats it.
     pub dose_g: f32,
     /// Grams or a ratio: the A1 `g | 1:x` toggle.
-    pub water: RecipeYield,
+    pub water: HandWater,
     /// The kettle; display and history only.
     pub temp_c: Option<f32>,
     pub extra: Map<String, Value>,
@@ -1153,7 +1455,7 @@ impl HandBrew {
         Ok(Self {
             method: o.req_str("method")?,
             dose_g: o.req_f32("doseG")?,
-            water: RecipeYield::from_value(
+            water: HandWater::from_value(
                 o.take("water")
                     .ok_or_else(|| DecodeError::new("water: missing"))?,
             )?,
@@ -1435,8 +1737,8 @@ impl RecipeDoc {
 
     /// Decode a new-shape recipe. `Err` means it must be kept opaque: not an
     /// object, a `v` this build doesn't read, an unknown recipe-level
-    /// `requires` tag, or a broken envelope. Steps never fail it: each one
-    /// that won't decode is [`StepKind::Unknown`]. Missing or duplicate step
+    /// `requires` tag, a known unsupported imported capability, or a broken
+    /// envelope. Other steps that won't decode become [`StepKind::Unknown`]. Missing or duplicate step
     /// ids are repaired deterministically ([`repair_step_ids`]).
     ///
     /// # Errors
@@ -1467,6 +1769,12 @@ impl RecipeDoc {
             .into_iter()
             .map(|s| RecipeStep::from_value(s, ""))
             .collect();
+        // Knowing these field shapes does not give this build their runtime
+        // capability. In particular a malformed step must not fall back to
+        // an Unknown step that an otherwise runnable recipe can skip.
+        if steps.iter().any(import_step_unsupported) {
+            return Err(DecodeError::new("unsupported imported step semantics"));
+        }
         repair_step_ids(&id, &mut steps);
         let grinder_settings = match o.take("grinderSettings") {
             None => Vec::new(),
@@ -1476,13 +1784,22 @@ impl RecipeDoc {
                 .collect::<Decoded<_>>()?,
             Some(_) => return Err(DecodeError::new("grinderSettings: not a list")),
         };
+        let brew = o.take("brew").map(HandBrew::from_value).transpose()?;
+        if brew.as_ref().is_some_and(|b| {
+            matches!(b.water.target, HandWaterTarget::VolumeMl(_))
+                || b.water.ratio_ml_per_g.is_some()
+        }) {
+            return Err(DecodeError::new(
+                "unsupported imported hand water semantics",
+            ));
+        }
         Ok(Self {
             v: ver,
             requires,
             id,
             name,
             steps,
-            brew: o.take("brew").map(HandBrew::from_value).transpose()?,
+            brew,
             usually: o
                 .take("usually")
                 .map(Usually::from_value)
@@ -1617,6 +1934,106 @@ mod tests {
             "doseG": 18.0, "yieldTarget": {"mode": "ratio", "value": 2.0},
             "tempOffsetC": null, "preinfS": null
         })
+    }
+
+    #[test]
+    fn imported_water_and_shot_volumes_are_typed_and_not_mass() {
+        let mut raw = shot_step();
+        raw["targetVolumeMl"] = json!(42.0);
+        let step = RecipeStep::from_value(raw.clone(), "x");
+        let StepKind::Shot(s) = &step.kind else {
+            panic!("typed shot")
+        };
+        assert_eq!(s.target_volume_ml, Some(42.0));
+        assert_eq!(
+            s.yield_target.as_ref().unwrap().target,
+            YieldTarget::Ratio(2.0)
+        );
+        assert_eq!(to_value(&step), raw);
+        let raw = json!({"id":"s_water", "kind":"water", "amount":{"mode":"volumeMl","value":42.0,"future":17},"flowMlPerSec":6.5,"vesselSnapshot":{"name":"Example cup","future":"retained"}});
+        let step = RecipeStep::from_value(raw, "x");
+        let StepKind::Water(w) = &step.kind else {
+            panic!("typed water")
+        };
+        assert_eq!(w.amount.amount, WaterAmountKind::VolumeMl(42.0));
+        assert_ne!(w.amount.amount, WaterAmountKind::Grams(42.0));
+        let snapshot = w.vessel_snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.empty_g, None);
+        assert_eq!(snapshot.extra["future"], "retained");
+        assert!(w.vessel_id.is_none());
+        let saved = to_value(&step);
+        assert_eq!(saved["amount"]["future"], 17);
+        assert_eq!(saved["vesselSnapshot"]["future"], "retained");
+        assert_eq!(RecipeStep::from_value(saved, "x"), step);
+        let water = HandWater::from_value(
+            json!({"mode":"volumeMl","value":42.0,"ratioMlPerG":2.0,"future":3}),
+        )
+        .unwrap();
+        assert_eq!(water.target, HandWaterTarget::VolumeMl(42.0));
+        assert_eq!(water.ratio_ml_per_g, Some(2.0));
+        assert_eq!(
+            to_value(&water),
+            json!({"mode":"volumeMl","value":42.0,"ratioMlPerG":2.0,"future":3})
+        );
+        assert_eq!(
+            to_value(&HandWater::new(YieldTarget::Grams(42.0))),
+            to_value(&RecipeYield::new(YieldTarget::Grams(42.0)))
+        );
+    }
+
+    #[test]
+    fn imported_capability_fields_keep_entire_document_opaque_without_requires() {
+        for step in [
+            json!({"kind":"shot", "profile":{"type":"profile","id":"p1","name":"Example"}, "targetVolumeMl":42}),
+            json!({"kind":"shot", "profile":{"type":"profile","id":"p1","name":"Example"}, "targetVolumeMl":"invalid"}),
+            json!({"kind":"water", "amount":{"mode":"volumeMl","value":42}}),
+            json!({"kind":"water", "amount":{"mode":"volumeMl","value":"invalid"}}),
+            json!({"kind":"water", "amount":{"mode":"grams","value":42}, "flowMlPerSec":6.5}),
+            json!({"kind":"water", "amount":{"mode":"grams","value":42}, "flowMlPerSec":{}}),
+            json!({"kind":"steam", "heaterOff":false}),
+            json!({"kind":"steam", "disabled":false}),
+            json!({"kind":"steam", "disabled":"invalid"}),
+            json!({"kind":"pour", "pourSettings":{"volumeMl":42,"pattern":"spiral"}}),
+            json!({"kind":"pour", "pourSettings":{"pattern":"unknown"}}),
+            json!({"kind":"wait", "pourSettings":{"volumeMl":42}}),
+            json!({"kind":"wait", "targetVolumeMl":42}),
+            json!({"kind":"water", "amount":{"mode":"grams","value":42}, "vesselSnapshot":42}),
+            json!({"kind":"water", "amount":{"mode":"grams","value":42}, "requires":["water-volume"]}),
+        ] {
+            // A second ordinary shot must not make the affected cup armable.
+            let raw = json!({"v":1,"id":"recipe:example","name":"Example cup","steps":[shot_step(),step]});
+            assert!(RecipeDoc::from_value(raw.clone()).is_err(), "{raw}");
+            let entry = RecipeEntry::from_value(raw.clone());
+            assert!(matches!(entry, RecipeEntry::Opaque(_)));
+            assert_eq!(to_value(&entry), raw);
+        }
+        for water in [
+            json!({"mode":"volumeMl","value":250}),
+            json!({"mode":"grams","value":250,"ratioMlPerG":16}),
+            json!({"mode":"volumeMl","value":{}}),
+        ] {
+            let raw = json!({"v":1,"id":"recipe:example","name":"Example cup","steps":[shot_step()],"brew":{"method":"pourover","doseG":15,"water":water}});
+            assert!(
+                matches!(RecipeEntry::from_value(raw.clone()), RecipeEntry::Opaque(v) if v == raw)
+            );
+        }
+    }
+
+    #[test]
+    fn imported_pour_settings_are_typed_and_roundtrip_unknown_nested_fields() {
+        let raw = json!({"kind":"pour","pourSettings":{"volumeMl":40,"tempC":93,"pattern":"spiral","flowMlPerSec":3.5,"agitateBefore":true,"agitateAfter":false,"future":[1,2]},"id":"s_pour"});
+        let step = RecipeStep::from_value(raw, "x");
+        let StepKind::Manual(m) = &step.kind else {
+            panic!("typed pour")
+        };
+        assert!(m.target.is_none());
+        let settings = m.pour_settings.as_ref().unwrap();
+        assert_eq!(settings.pattern, Some(PourPattern::Spiral));
+        assert_eq!(settings.volume_ml, Some(40.0));
+        assert_eq!(settings.agitate_before, Some(true));
+        assert_eq!(settings.agitate_after, Some(false));
+        assert_eq!(to_value(&step)["pourSettings"]["future"], json!([1, 2]));
+        assert_eq!(RecipeStep::from_value(to_value(&step), "x"), step);
     }
 
     #[test]

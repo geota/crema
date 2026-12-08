@@ -1,0 +1,9 @@
+{
+  "id": 8,
+  "name": "Example espresso",
+  "profileTitle": "Example profile",
+  "profileJson": "{\"version\":\"2\",\"title\":\"Example profile\",\"notes\":\"\",\"author\":\"\",\"beverage_type\":\"espresso\",\"steps\":[{\"name\":\"Pull\",\"temperature\":92,\"sensor\":\"coffee\",\"pump\":\"pressure\",\"transition\":\"fast\",\"pressure\":9,\"seconds\":25,\"volume\":0}],\"target_volume\":0,\"target_weight\":36,\"target_volume_count_start\":0,\"tank_temperature\":0,\"has_recommended_dose\":true,\"recommended_dose\":\"20.0\"}",
+  "doseG": 0,
+  "yieldMode": "none",
+  "yieldValue": 0
+}

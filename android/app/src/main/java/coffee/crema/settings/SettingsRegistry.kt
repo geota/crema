@@ -359,6 +359,7 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "ConnectionController.setFirmwareFlashActive(Boolean)" to "scale pause input (a firmware flash runs)",
     "BackgroundConnectionController.setForeground(Boolean)" to "service gate input",
     "BackgroundConnectionController.setBackgroundStartAllowed(Boolean)" to "service gate input",
+    "BackgroundConnectionController.setKeepAliveLockUntil(Long?)" to "runtime wake-lock deadline (not persisted)",
 )
 
 /** Snapshot fields that are not settings: identity and bookkeeping. */

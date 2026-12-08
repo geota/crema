@@ -8469,6 +8469,8 @@ enum class IssueCode(val string: String) {
 	HandBrewNoPours("handBrewNoPours"),
 	@SerialName("overStepCap")
 	OverStepCap("overStepCap"),
+	@SerialName("unsupportedImport")
+	UnsupportedImport("unsupportedImport"),
 }
 
 /// One issue: its tier, the step it sits on (`None` = the recipe), and the
@@ -10309,7 +10311,11 @@ data class ShotPatchInputs (
 	/// any other edit, so a rating change never overwrites — or, for a shot
 	/// whose barista was set elsewhere, wipes — the remote barista (final
 	/// review 06 #1).
-	val barista: String? = null
+	val barista: String? = null,
+	/// The shot's dose, grams → `bean_weight` (#899), so a dose edit reaches
+	/// the uploaded copy as a grind edit does. A free-account field. `None`,
+	/// zero or not finite leaves the remote value alone.
+	val beanWeight: Double? = null
 )
 
 /// Pre-computed summary peaks over a [`ShotRecord`]'s telemetry —

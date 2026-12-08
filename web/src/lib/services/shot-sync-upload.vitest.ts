@@ -390,6 +390,14 @@ describe('ShotSync.patchEditedShot — pending-only PATCHes', () => {
 		expect(calls.map((c) => c.method)).toEqual(['PATCH']);
 	});
 
+	it('a dose edit reaches Visualizer as bean_weight, on a free account too (#899)', async () => {
+		setPremium(false);
+		const { layer, calls } = mkHttp(() => ({ ok: true, json: {} }));
+		const exit = await editAndPush(edited({ metadata: { rating: 4, notes: 'juicy', dose: 18.4 } } as Partial<StoredShot>), layer);
+		expect(Exit.isSuccess(exit)).toBe(true);
+		expect(patchBodies(calls)[0]).toMatchObject({ bean_weight: 18.4 });
+	});
+
 	it('a premium journal edit still sends private_notes and flavor', async () => {
 		setPremium(true);
 		const { layer, calls } = mkHttp(() => ({ ok: true, json: {} }));

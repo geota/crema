@@ -521,6 +521,9 @@ jobs:
           # The Motto 80 grinder driver: its own cargo-fuzz project.
           - crate: de1-grinder
             targets: fuzz_motto_notifications fuzz_motto_round_trip
+          # Foreign recipe imports: the same parser as the preview/apply bridges.
+          - crate: de1-domain
+            targets: fuzz_recipe_import
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
