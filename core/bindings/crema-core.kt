@@ -7235,6 +7235,7 @@ data class LocalState (
 	/// Tombstones included.
 	val customMethods: List<String>,
 	val shots: List<LocalShot>,
+	val runs: List<String>? = null,
 	/// Bean ids with a stored photo.
 	val photos: List<String>,
 	/// Bean ids whose row names a photo that isn't there.

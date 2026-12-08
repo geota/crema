@@ -6922,6 +6922,7 @@ export interface LocalState {
 	/** Tombstones included. */
 	customMethods: string[];
 	shots: LocalShot[];
+	runs?: string[];
 	/** Bean ids with a stored photo. */
 	photos: string[];
 	/** Bean ids whose row names a photo that isn't there. */
