@@ -566,10 +566,13 @@ class LibraryController(
     suspend fun loadLibrary() {
         val lib = library.load()
         // Photos stored under the old, colliding file names move to the new
-        // ones before anything reads them (#722 review); those with a photo first.
+        // ones before anything reads them (#722 review), only for bags that
+        // still have a photo (#730); then any a migration set aside that a
+        // bag still names comes back.
         withContext(Dispatchers.IO) {
             runCatching {
-                BeanImageStore.migrateLegacyNames(app, lib.beans.sortedByDescending { it.imageRef != null }.map { it.id }) { appendLog(it) }
+                BeanImageStore.migrateLegacyNames(app, BeanImageStore.photoClaimants(lib.beans)) { appendLog(it) }
+                BeanImageStore.recoverSetAside(app, lib.beans) { appendLog(it) }
             }
                 .onFailure { appendLog("Bag photos: couldn't move to the new file names: ${it.message}") }
         }
@@ -2502,11 +2505,21 @@ class LibraryController(
         val syncKept = plan.ids.count { id -> id in named && id !in ids && findShot(id)?.let(::unsent) == true }
         if (ids.isEmpty()) return coffee.crema.history.FreeUpResult(0, backupKept, syncKept)
         historyStore.forget(ids)
-        persistHistory()
-        historyStore.delete(ids)
-        // The space is there now: a curve held in memory after a failed write goes to disk (REVIEW-440 N2).
-        if (historyUnsaved.isNotEmpty()) persistHistory()
-        checkStorage()
+        // Gone from memory now, so the disk half must land even if the
+        // ViewModel ends meanwhile, as a single delete's does (#754, #760):
+        // started whatever the scope's state, and not cancelled by it.
+        val disk = scope.launch(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                persistHistory()
+                freeUpSavedForTest()
+                historyStore.delete(ids)
+                // The space is there now: a curve held in memory after a failed write goes to disk (REVIEW-440 N2).
+                if (historyUnsaved.isNotEmpty()) persistHistory()
+                checkStorage()
+            }
+        }
+        freeUpDiskForTest = disk
+        disk.join()
         return coffee.crema.history.FreeUpResult(ids.size, backupKept, syncKept)
     }
 
@@ -2544,6 +2557,14 @@ class LibraryController(
     /** Test seam: how the backup writes a shot's line ([streamBackupZip]'s default in the app). */
     @androidx.annotation.VisibleForTesting
     internal var backupShotJson: (StoredShot) -> String = { coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
+
+    /** Test seam: runs between Free up space's history save and its rows' delete (#760). */
+    @androidx.annotation.VisibleForTesting
+    internal var freeUpSavedForTest: suspend () -> Unit = {}
+
+    /** Test seam: the last Free up space's disk half, to wait on (#760). */
+    @androidx.annotation.VisibleForTesting
+    internal var freeUpDiskForTest: Job? = null
 
     /** Test seam: runs between a delete's history save and the row's delete (#754). */
     @androidx.annotation.VisibleForTesting

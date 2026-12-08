@@ -284,6 +284,41 @@ class HistoryNoCapVmTest {
         assertEquals(remaining, next.ui.value.beans.single().remaining)
     }
 
+    /**
+     * #760: the shots are gone from memory and the user leaves before the
+     * disk half lands. The delete still lands, so the freed shots don't come
+     * back at the next launch.
+     */
+    @Test
+    fun freeUpSpaceReachesTheDiskThoughTheViewModelEndsPartway() {
+        val cutoff = now - 365 * day
+        val old = oldShots(4, cutoff)
+        val recent = light(3, start = now, prefix = "new")
+        plant(old + recent)
+        val vm = vm()
+        val plan = assertNotNull(onMain(vm, "the plan") { vm.planFreeUp(cutoff) })
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val library = VmHarness.library(vm)
+        library.freeUpSavedForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        vm.freeUpSpace(plan, FreeUpBackup.NONE)
+        VmHarness.idleUntil("the delete held") { held.isCompleted }
+        assertEquals(7, dbIds().size, "still on disk")
+        val disk = checkNotNull(library.freeUpDiskForTest)
+        // The app leaves: the ViewModel's scope ends, then the delete goes on.
+        store.clear()
+        release.complete(Unit)
+        VmHarness.onMain("the delete written") { disk.join() }
+        assertEquals(recent.map { it.id }.toSet(), dbIds(), "the freed shots are off the disk")
+        store = ViewModelStore()
+        SafeFile.resetForTest()
+        val next = vm()
+        assertEquals(recent.map { it.id }.toSet(), VmHarness.rows(next).map { it.id }.toSet(), "and stay gone")
+    }
+
     @Test
     fun freeUpSpaceWaitsWhileAnUnreadRowCouldBePinned() {
         plant(light(10, start = now - 800 * day))

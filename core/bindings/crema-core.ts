@@ -1674,7 +1674,11 @@ export interface BrewPickLock {
 	note: string;
 }
 
-/** What runs, for [`brew_pick_lock`]. */
+/**
+ * What runs, for [`brew_pick_lock`]. Both fields are required and no other
+ * is accepted (#692): a missing or misspelt one is an error, never "idle",
+ * so a verdict can't say load while something runs.
+ */
 export interface BrewPickLockInput {
 	/**
 	 * A DE1 espresso shot is running on the machine this device shows: its
@@ -7516,7 +7520,10 @@ export interface ProfileLibraryView {
 	facetChips: ProfileChip[];
 }
 
-/** [`profile_load_verdict`]'s input. `lock` is required. */
+/**
+ * [`profile_load_verdict`]'s input. `lock` is required, and no other field
+ * is accepted (#692).
+ */
 export interface ProfileLoadInput {
 	/** What runs now, as [`brew_pick_lock`] reads it. */
 	lock: BrewPickLockInput;
@@ -9031,7 +9038,10 @@ export enum SaveOrigin {
 	Import = "import",
 }
 
-/** [`save_load_plan`]'s input. Both fields are required. */
+/**
+ * [`save_load_plan`]'s input. Both fields are required, and no other is
+ * accepted (#692).
+ */
 export interface SaveLoadInput {
 	origin: SaveOrigin;
 	/** What runs now, as [`brew_pick_lock`] reads it. */
