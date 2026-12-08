@@ -75,13 +75,17 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
         name: title.to_owned(),
         embedded: None,
     });
-    let shot = shot(
-        title,
-        app.get_f32("grinder_dose_weight")
-            .filter(|g| g.is_finite() && *g > 0.0),
-        Value::Null,
-        None,
-    );
+    let dose = match app.get("grinder_dose_weight") {
+        None => None,
+        Some(raw) => Some(
+            raw.parse::<f32>()
+                .ok()
+                .filter(|g| g.is_finite() && *g >= 0.0)
+                .ok_or("DSx2: invalid grinder_dose_weight")?,
+        ),
+    }
+    .filter(|g| *g > 0.0);
+    let shot = shot(title, dose, Value::Null, None);
     let water = || -> Result<Value, String> {
         let amount = app
             .get_f32("water_volume")
@@ -145,6 +149,9 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
 /// not a silently disabled ingredient.
 fn block(v: &Value, object: &str, native: &str) -> Result<Value, String> {
     if let Some(b) = v.get(object) {
+        if v.get(native).is_some() {
+            return Err(format!("{object}: mixed block encodings"));
+        }
         return if b.is_object() {
             Ok(b.clone())
         } else {
@@ -195,12 +202,83 @@ fn xbloom_flag(v: &Value, key: &str) -> Result<Option<bool>, String> {
     }
 }
 
+/// Decenza's exporters write JSON numbers, not coercible strings. Missing is
+/// sparse; an explicitly malformed value is not permission to use defaults.
+fn decenza_number(v: &Value, key: &str) -> Result<Option<f32>, String> {
+    match v.get(key) {
+        None => Ok(None),
+        Some(raw) if raw.is_number() => number(raw)
+            .map(Some)
+            .ok_or_else(|| format!("Decenza: invalid {key}")),
+        _ => Err(format!("Decenza: invalid {key}")),
+    }
+}
+
+/// Native storage emits mode + value; HTTP/MCP emits exactly one sparse
+/// anchor, or neither. Their documented write-side 0/negative clears an
+/// anchor. Do not turn invalid or contradictory values into a default.
+fn decenza_yield(v: &Value) -> Result<Value, String> {
+    let sparse = match (
+        decenza_number(v, "yieldG")?,
+        decenza_number(v, "yieldRatio")?,
+    ) {
+        (Some(_), Some(_)) => return Err("Decenza: both grams and ratio yield".into()),
+        (Some(g), None) => Some(("grams", g)),
+        (None, Some(r)) => Some(("ratio", r)),
+        (None, None) => None,
+    };
+    let native = decenza_number(v, "yieldValue")?;
+    if let Some((mode, value)) = sparse {
+        if v.get("yieldMode").is_some() || native.is_some() {
+            return Err("Decenza: mixed yield encodings".into());
+        }
+        return Ok(if value > 0.0 {
+            json!({"mode":mode,"value":value})
+        } else {
+            Value::Null
+        });
+    }
+    let y = match (v.get("yieldMode"), native) {
+        (None, None) => Value::Null,
+        (Some(Value::String(mode)), value) if mode == "none" && value.is_none_or(|n| n == 0.0) => {
+            Value::Null
+        }
+        (Some(Value::String(mode)), Some(value)) if mode == "absolute" && value > 0.0 => {
+            json!({"mode":"grams","value":value})
+        }
+        (Some(Value::String(mode)), Some(value)) if mode == "ratio" && value > 0.0 => {
+            json!({"mode":"ratio","value":value})
+        }
+        _ => return Err("Decenza: invalid or incomplete yieldMode/yieldValue".into()),
+    };
+    Ok(y)
+}
+
 /// Decenza's actual recipe JSON, not a drink type guessed from its name.
 /// See `src/network/shotserver_recipes.cpp`, `src/mcp/mcptools_recipes.cpp`,
 /// and `src/history/recipestorage.cpp`.
 pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
     let name = text(&v["name"]).ok_or("Decenza: missing name")?;
-    let title = text(&v["profileTitle"]);
+    let title = match v.get("profileTitle") {
+        None => None,
+        Some(Value::String(s)) => Some(s.as_str()).filter(|s| !s.trim().is_empty()),
+        _ => return Err("Decenza: invalid profileTitle".into()),
+    };
+    if v.get("temperatureOverrideC").is_some() {
+        return Err(
+            "Decenza: absolute temperatureOverrideC cannot be interpreted as tempOffsetC".into(),
+        );
+    }
+    let dose = decenza_number(v, "doseG")?;
+    if dose.is_some_and(|g| g < 0.0) {
+        return Err("Decenza: invalid doseG".into());
+    }
+    let dose = dose.filter(|g| *g > 0.0); // documented 0 = unset
+    let y = decenza_yield(v)?;
+    let offset = decenza_number(v, "tempOffsetC")?;
+    if title.is_none() && (dose.is_some() || !y.is_null() || offset.is_some_and(|n| n != 0.0)) {
+        return Err("Decenza: shot facts without a profile".into());
+    }
     let steam = block(v, "steam", "steamJson")?;
     let water = block(v, "hotWater", "hotWaterJson")?;
     let mut d = Draft::new("decenza", name, v.clone());
@@ -236,32 +314,16 @@ pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
             name: title.to_owned(),
             embedded,
         });
-        let grams = positive(&v["yieldG"]);
-        let ratio = positive(&v["yieldRatio"]);
-        if v.get("yieldG").is_some() && v.get("yieldRatio").is_some() {
-            return Err("Decenza: both grams and ratio yield".into());
-        }
-        let native = positive(&v["yieldValue"]);
-        let y = match (grams, ratio, text(&v["yieldMode"]), native) {
-            (Some(g), _, _, _) | (_, _, Some("absolute"), Some(g)) => {
-                json!({"mode":"grams", "value":g})
-            }
-            (_, Some(r), _, _) | (_, _, Some("ratio"), Some(r)) => {
-                json!({"mode":"ratio", "value":r})
-            }
-            _ => Value::Null,
-        };
-        d.steps.push(shot(
-            title,
-            positive(&v["doseG"]),
-            y,
-            number(&v["tempOffsetC"]),
-        ));
+        d.steps.push(shot(title, dose, y, offset));
     }
     if active(&water, "hasWater")? {
-        let amount = positive(&water["volume"])
-            .or_else(|| positive(&water["volumeMl"]))
-            .ok_or("Decenza: missing or invalid water amount")?;
+        let amount = match (
+            decenza_number(&water, "volume")?,
+            decenza_number(&water, "volumeMl")?,
+        ) {
+            (Some(n), None) | (None, Some(n)) if n > 0.0 => n,
+            _ => return Err("Decenza: missing, ambiguous or invalid water amount".into()),
+        };
         let mode = match text(&water["mode"]) {
             Some("weight") => "grams",
             Some("volume") => {
@@ -270,19 +332,30 @@ pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
             }
             _ => return Err("Decenza: unsupported water mode".into()),
         };
-        let flow = optional_number(&water, "flowMlPerSec")?
-            .or(optional_number(&water, "flowRate")?.map(|f| f / 10.0));
+        let flow = match (
+            decenza_number(&water, "flowMlPerSec")?,
+            decenza_number(&water, "flowRate")?,
+        ) {
+            (None, native) => native.map(|f| f / 10.0),
+            (mcp @ Some(_), None) => mcp,
+            (Some(_), Some(_)) => return Err("Decenza: mixed water flow encodings".into()),
+        };
         if flow.is_some() {
             d.require("water-flow");
         }
-        let vessel_name = text(&water["vesselName"]);
-        let empty_g = positive(&water["emptyWeightG"]);
+        let vessel_name = match water.get("vesselName") {
+            None => None,
+            Some(Value::String(s)) => Some(s.as_str()).filter(|s| !s.trim().is_empty()),
+            _ => return Err("Decenza: invalid vesselName".into()),
+        };
+        let empty_g = decenza_number(&water, "emptyWeightG")?.filter(|g| *g > 0.0);
         let w = json!({"kind":"water", "amount":{"mode":mode, "value":amount},
-            "tempC":number(&water["temperatureC"]), "flowMlPerSec":flow,
+            "tempC":decenza_number(&water,"temperatureC")?, "flowMlPerSec":flow,
             "vesselSnapshot":vessel_snapshot(vessel_name, empty_g), "sourceVessel":water});
-        let index = match text(&water["order"]) {
-            None | Some("after") => d.steps.len(),
-            Some("before") => 0,
+        let index = match water.get("order") {
+            None => d.steps.len(), // documented default
+            Some(Value::String(s)) if s == "after" => d.steps.len(),
+            Some(Value::String(s)) if s == "before" => 0,
             _ => return Err("Decenza: unsupported water order".into()),
         };
         d.steps.insert(index, w);
@@ -334,13 +407,28 @@ pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
     let profile = super::read_profile(&v["profile"].to_string())?;
     let title = profile.name.clone();
     let c = &v["context"];
+    if !c.is_null() && !c.is_object() {
+        return Err("decaid: invalid context".into());
+    }
     let mut d = Draft::new("decaid", name, v.clone());
     d.profile = Some(ProfileRef {
         name: title.clone(),
         embedded: Some(profile),
     });
-    let dose = positive(&c["targetDoseWeight"]).or_else(|| positive(&v["doseData"]["doseIn"]));
-    let y = positive(&c["targetYield"]).or_else(|| positive(&v["doseData"]["doseOut"]));
+    let dose = optional_number(c, "targetDoseWeight")?;
+    if dose.is_some_and(|g| g < 0.0) {
+        return Err("decaid: invalid targetDoseWeight".into());
+    }
+    let dose = dose
+        .filter(|g| *g > 0.0)
+        .or(optional_number(&v["doseData"], "doseIn")?.filter(|g| *g > 0.0));
+    let target_yield = optional_number(c, "targetYield")?;
+    if target_yield.is_some_and(|g| g <= 0.0) {
+        // The sequencer's explicit nonpositive target disables its weight
+        // stop; substituting a profile/observed yield would change intent.
+        return Err("decaid: explicit disabled shot yield is unsupported".into());
+    }
+    let y = target_yield.or(optional_number(&v["doseData"], "doseOut")?.filter(|g| *g > 0.0));
     let mut step = shot(
         &title,
         dose,
@@ -349,7 +437,9 @@ pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
     );
     // decaid's ShotSequencer uses a context volume override before the
     // profile's targetVolume, independently of targetYield.
-    if let Some(volume) = optional_number(c, "targetWaterVolume")?.filter(|n| *n > 0.0) {
+    // Explicit zero disables the sequencer's volume stop, while absence
+    // inherits the profile. Keep the exact override and gate the cup.
+    if let Some(volume) = optional_number(c, "targetWaterVolume")? {
         step["targetVolumeMl"] = json!(volume);
         d.require("shot-volume");
     }
