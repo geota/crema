@@ -1441,7 +1441,7 @@ impl HistoryDb {
         now_ms: i64,
     ) -> HResult<String> {
         let measurement =
-            serde_json::from_str(&measurement_json).map_err(|e| refused(&e.to_string()))?;
+            serde_json::from_str(&measurement_json).map_err(|e| refused(e.to_string()))?;
         self.with(|s| s.run_add_measurement(&run_id, step_id.as_deref(), &measurement, now_ms))
     }
 
