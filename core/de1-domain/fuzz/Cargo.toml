@@ -1,0 +1,22 @@
+# Foreign recipe import: arbitrary files through preview and apply.
+[package]
+name = "de1-domain-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+de1-domain = { path = ".." }
+
+[[bin]]
+name = "fuzz_recipe_import"
+path = "fuzz_targets/fuzz_recipe_import.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

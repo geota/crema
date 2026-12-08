@@ -8111,6 +8111,7 @@ export enum IssueCode {
 	TotalAboveWater = "totalAboveWater",
 	HandBrewNoPours = "handBrewNoPours",
 	OverStepCap = "overStepCap",
+	UnsupportedImport = "unsupportedImport",
 }
 
 /**

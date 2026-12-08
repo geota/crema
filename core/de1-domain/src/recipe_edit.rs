@@ -19,10 +19,10 @@ use crate::brew::{StepAdvance, brew_method_preset, normalize_brew_method};
 use crate::container::{Contents, Target, TargetMode};
 use crate::hot_water::HOT_WATER_DEFAULT_RATIO;
 use crate::recipe::{
-    CoffeeRef, GrinderSettingsFor, HandBrew, ManualKind, ManualStep, MilkKind, ProfileChoice,
-    RecipeDoc, RecipeIcon, RecipeStep, RecipeYield, ShotStep, SteamStep, StepKind, StepKindName,
-    StepTarget, Texture, WaterAmount, WaterAmountKind, WaterStep, derived_step_id, json_value_eq,
-    step_kind_info,
+    CoffeeRef, GrinderSettingsFor, HandBrew, HandWater, HandWaterTarget, ManualKind, ManualStep,
+    MilkKind, ProfileChoice, RecipeDoc, RecipeIcon, RecipeStep, RecipeYield, ShotStep, SteamStep,
+    StepKind, StepKindName, StepTarget, Texture, WaterAmount, WaterAmountKind, WaterStep,
+    derived_step_id, json_value_eq, step_kind_info,
 };
 use crate::recipe_rules::RECIPE_STEP_CAP;
 use crate::recipe_validate::RecipeFacts;
@@ -316,17 +316,18 @@ fn new_hand_brew(method: Option<&str>) -> HandBrew {
             normalize_brew_method(raw).unwrap_or_else(|| raw.to_owned())
         },
         dose_g: preset.as_ref().map_or(FALLBACK_DOSE_G, |p| p.seed_dose_g),
-        water: RecipeYield::new(YieldTarget::Grams(water)),
+        water: HandWater::new(YieldTarget::Grams(water)),
         temp_c: preset.and_then(|p| p.seed_temp_c),
         extra: Map::new(),
     }
 }
 
 /// The hand brew's water in grams at its own dose.
-fn brew_water_g(b: &HandBrew) -> f32 {
+fn brew_water_g(b: &HandBrew) -> Option<f32> {
     match b.water.target {
-        YieldTarget::Grams(g) => g,
-        YieldTarget::Ratio(r) => (b.dose_g * r).round(),
+        HandWaterTarget::Mass(YieldTarget::Grams(g)) => Some(g),
+        HandWaterTarget::Mass(YieldTarget::Ratio(r)) => Some((b.dose_g * r).round()),
+        HandWaterTarget::VolumeMl(_) => None,
     }
 }
 
@@ -354,6 +355,7 @@ fn new_step(
             yield_target: None,
             temp_offset_c: None,
             preinf_s: None,
+            target_volume_ml: None,
         }),
         StepKindName::Steam => StepKind::Steam(SteamStep {
             milk_g: Some(NEW_STEAM_MILK_G),
@@ -374,6 +376,8 @@ fn new_step(
                 },
                 temp_c: None,
                 vessel_id: None,
+                flow_ml_per_sec: None,
+                vessel_snapshot: None,
             })
         }
         other => {
@@ -388,7 +392,7 @@ fn new_step(
             };
             let (target, duration_s, advance) = match mk {
                 ManualKind::Pour => (
-                    brew.and_then(|b| total(brew_water_g(b))),
+                    brew.and_then(brew_water_g).and_then(total),
                     None,
                     StepAdvance::Auto,
                 ),
@@ -520,16 +524,24 @@ fn set_brew(b: &mut HandBrew, change: BrewChange) -> Edit {
         BrewChange::Water { water } => {
             let (YieldTarget::Grams(v) | YieldTarget::Ratio(v)) = water;
             finite(v)?;
-            b.water.target = water;
+            if !matches!(b.water.target, HandWaterTarget::Mass(_)) {
+                return Err(EditRefusal::BadValue);
+            }
+            b.water.target = HandWaterTarget::Mass(water);
         }
         BrewChange::WaterMode { mode } => {
-            b.water.target = match (mode, b.water.target) {
-                (YieldMode::Grams, YieldTarget::Ratio(_)) => YieldTarget::Grams(brew_water_g(b)),
+            let HandWaterTarget::Mass(target) = b.water.target else {
+                return Err(EditRefusal::BadValue);
+            };
+            b.water.target = HandWaterTarget::Mass(match (mode, target) {
+                (YieldMode::Grams, YieldTarget::Ratio(r)) => {
+                    YieldTarget::Grams((b.dose_g * r).round())
+                }
                 (YieldMode::Ratio, YieldTarget::Grams(g)) if b.dose_g > 0.0 => {
                     YieldTarget::Ratio(((g / b.dose_g) * 10.0).round() / 10.0)
                 }
                 (_, same) => same,
-            };
+            });
         }
         BrewChange::TempC { c } => b.temp_c = opt_finite(c)?,
     }

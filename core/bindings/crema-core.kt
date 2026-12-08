@@ -8469,6 +8469,8 @@ enum class IssueCode(val string: String) {
 	HandBrewNoPours("handBrewNoPours"),
 	@SerialName("overStepCap")
 	OverStepCap("overStepCap"),
+	@SerialName("unsupportedImport")
+	UnsupportedImport("unsupportedImport"),
 }
 
 /// One issue: its tier, the step it sits on (`None` = the recipe), and the
