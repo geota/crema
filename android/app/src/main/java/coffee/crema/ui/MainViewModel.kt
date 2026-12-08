@@ -638,6 +638,7 @@ class MainViewModel @JvmOverloads constructor(
             change.grind?.value?.let { machine.execute(MachineCommand.SetGrind(it)) }
         },
         onShotGround = { grinderId, dose -> maintenance.recordShot(grinderId, dose) },
+        onShotKept = { onShotKept(it) },
     )
 
     // ── Guided brew sessions, recipes, custom methods and the Brew Log ────
@@ -874,6 +875,7 @@ class MainViewModel @JvmOverloads constructor(
         isRelayedDevice = { address -> !grinderController.isGrinderAddress(address) },
         firmwareHoldsLink = { runCatching { bridge.firmwareLocksWrites() }.getOrDefault(false) },
         onRoleStarting = { role, refind ->
+            coffee.crema.MachineNotices.revokeIfRoleChanged(app, role)
             remoteConfig.onRoleStarting(role, refind)
             // A remote holds no dose link (#665): dropped before the remote's
             // transport takes over.
@@ -1388,7 +1390,8 @@ class MainViewModel @JvmOverloads constructor(
         coffee.crema.headless.AndroidWindowPort(
             app = app,
             bridge = bridge,
-            deliver = { lane.deliver(it) },
+            deliver = { raw, guard -> lane.deliver(raw, beforeDe1Write = guard) },
+            notificationAuthorized = { receipt -> notificationSleepAuthorized(receipt) },
             leg = bgConnection,
             keepAwake = { presence.idleActivity(coffee.crema.core.IdleActivity.Command) },
             preflight = { windowPreflight() },
@@ -2020,6 +2023,12 @@ class MainViewModel @JvmOverloads constructor(
                 // (geota/crema#56). Pure core state; safe while disconnected.
                 session.pushStopTargets()
                 maintenance.load()
+                // Descale due, from here on (after the prefs gave the device's role) (#825).
+                viewModelScope.launch {
+                    _ui.state.map { it.maintenance to it.maintenanceReadout }
+                        .distinctUntilChanged()
+                        .collect { (state, readout) -> checkDescaleDue(state, readout) }
+                }
                 // A restore a kill left part-way says so; one that finished runs its deletes.
                 restoreEngine.checkAtBoot()?.let { name ->
                     _ui.update { it.copy(interruptedRestore = name) }
@@ -3667,7 +3676,10 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Persist the current prefs snapshot ([SettingsController.persistPrefs]);
      *  a no-op until the initial load. */
-    private fun persistPrefs() = settings.persistPrefs()
+    private fun persistPrefs() {
+        if (devicesHydrated) coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
+        settings.persistPrefs()
+    }
 
     /** Queue a user-facing message (snackbar) + keep it in the log. Public so the
      *  Activity can surface e.g. a denied BLE permission — a connect tap must never
@@ -4005,6 +4017,62 @@ class MainViewModel @JvmOverloads constructor(
         refreshNotifications()
     }
 
+    fun setShotDoneNotices(on: Boolean) {
+        coffee.crema.NotificationSwitches.setShotDone(getApplication(), on)
+        refreshNotifications()
+    }
+
+    fun setDescaleDueNotices(on: Boolean) {
+        coffee.crema.NotificationSwitches.setDescaleDue(getApplication(), on)
+        refreshNotifications()
+    }
+
+    /** The association the notice may name. Never infer a target from a remote,
+     * replay, partial cold hydration, or a role in transition. */
+    internal fun noticeMachine(): coffee.crema.NoticeMachine? {
+        val state = _ui.value
+        if (!devicesHydrated || state.mirror != null || proxy.state.value.role != state.proxyRole) return null
+        return coffee.crema.NoticeMachine.of(connection.state.value.rememberedDe1Address, state.proxyRole, state.replayPrimary)
+    }
+
+    private fun noticeMachineReady(machine: coffee.crema.NoticeMachine): Boolean {
+        val link = connection.state.value
+        return link.de1 == De1BleManager.State.READY && link.de1Address.equals(machine.address, ignoreCase = true) &&
+            ble.connectedAddress.equals(machine.address, ignoreCase = true)
+    }
+
+    private fun notificationSleepAuthorized(receipt: coffee.crema.ShotSleepReceipt): Boolean =
+        noticeMachineReady(receipt.machine) && coffee.crema.MachineNotices.acceptedSleep(getApplication(), receipt, noticeMachine())
+
+    /** A shot kept here: Shot done, when Crema isn't on screen (#825). */
+    private fun onShotKept(shot: coffee.crema.history.StoredShot) {
+        // Every newer kept local shot supersedes the old notice, even when
+        // this one will not be posted because Crema is on screen.
+        coffee.crema.MachineNotices.clearShotDone(getApplication())
+        if (presence.appInForeground) return
+        val text = coffee.crema.shotDoneText(shot.yieldG, shot.durationMs, shot.profileName, _ui.value.weightUnit)
+        val machine = noticeMachine()?.takeIf(::noticeMachineReady)
+        coffee.crema.MachineNotices.shotDone(getApplication(), shot.id, text, machine)
+    }
+
+    /**
+     * Descale due, once per descale cycle (#825), on the device that drives
+     * the DE1: a remote shows the hub's maintenance but never posts it. A
+     * cycle found due with the notice off counts as handled, so turning it on
+     * later doesn't post a stale reminder.
+     */
+    private fun checkDescaleDue(state: coffee.crema.core.MaintenanceState, readout: coffee.crema.core.MaintenanceReadout?) {
+        if (readout == null || _ui.value.mirror != null || _ui.value.proxyRole == "secondary") return
+        val app = getApplication<Application>()
+        val notified = coffee.crema.NotificationSwitches.descaleNotifiedFor(app)
+        if (!coffee.crema.descaleNoticeDue(readout.descaleEnabled, readout.descaleOk, state.descaleAtMs, notified)) return
+        coffee.crema.NotificationSwitches.setDescaleNotifiedFor(app, state.descaleAtMs)
+        coffee.crema.MachineNotices.descaleDue(app, readout.descaleSinceLitres)
+    }
+
+    /** Ask Crema's navigation for [dest] (a notification's tap). */
+    fun requestNav(dest: String) = _ui.update { it.copy(navRequest = dest) }
+
     /** Guided-brew cue sound (Settings → Display, the Brew setup bell). Persisted as an explicit choice. */
     fun setBrewCueSound(enabled: Boolean) = settings.setBrewCueSound(enabled)
 
@@ -4164,6 +4232,7 @@ class MainViewModel @JvmOverloads constructor(
         connection.hydrateRemembered(p.de1Address, p.scaleAddress, p.scaleName)
         // A headless window waits for this to know whether a DE1 is paired.
         devicesHydrated = true
+        coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
         _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew)) }
@@ -4185,14 +4254,19 @@ class MainViewModel @JvmOverloads constructor(
         presence.companionTargetAddress(device)
 
     /** The system dialog created the association. */
-    fun onCompanionAssociated(device: coffee.crema.ble.companion.CompanionDevice, address: String, id: Int?) =
+    fun onCompanionAssociated(device: coffee.crema.ble.companion.CompanionDevice, address: String, id: Int?) {
+        if (device == coffee.crema.ble.companion.CompanionDevice.DE1) coffee.crema.MachineNotices.clearShotDone(getApplication())
         presence.onCompanionAssociated(device, address, id)
+    }
 
     /** The association didn't happen (cancelled, not found, unsupported). */
     fun onCompanionSetupEnded(reason: String?) = presence.onCompanionSetupEnded(reason)
 
     /** Settings → "Remove": stop watching for the device and drop the association. */
-    fun removeCompanion(device: coffee.crema.ble.companion.CompanionDevice) = presence.removeCompanion(device)
+    fun removeCompanion(device: coffee.crema.ble.companion.CompanionDevice) {
+        if (device == coffee.crema.ble.companion.CompanionDevice.DE1) coffee.crema.MachineNotices.clearShotDone(getApplication())
+        presence.removeCompanion(device)
+    }
 
     /** Default barista name (free text), stamped on each new shot and brew log. Persisted. */
     fun setBaristaName(name: String) = settings.setBaristaName(name)
@@ -4356,6 +4430,11 @@ class MainViewModel @JvmOverloads constructor(
         val adapter = app.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
         if (adapter?.isEnabled != true) return coffee.crema.headless.Preflight.Fail("Bluetooth is off.")
         if (!devicesHydrated) return coffee.crema.headless.Preflight.Wait
+        window.notificationReceipt?.let {
+            if (!coffee.crema.MachineNotices.acceptedSleep(app, it, noticeMachine())) {
+                return coffee.crema.headless.Preflight.Fail("The Shot done notice is no longer current for this machine.")
+            }
+        }
         if (_ui.value.proxyRole == "secondary") {
             return coffee.crema.headless.Preflight.Fail("This device is a remote: its hub drives the DE1.")
         }
@@ -4517,7 +4596,10 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Debug: replay a captured shot as a fake DE1 when primary (emulator demos).
      *  Restart-to-apply (read at primary-start). Off = a real primary uses live BT. */
-    fun setReplayPrimary(enabled: Boolean) = settings.setReplayPrimary(enabled)
+    fun setReplayPrimary(enabled: Boolean) {
+        if (enabled != _ui.value.replayPrimary) coffee.crema.MachineNotices.clearShotDone(getApplication())
+        settings.setReplayPrimary(enabled)
+    }
 
     /** Set the theme mode (`"system"` / `"light"` / `"dark"`) and persist. */
     fun setThemeMode(mode: String) = settings.setThemeMode(mode)
@@ -4588,6 +4670,7 @@ class MainViewModel @JvmOverloads constructor(
      * after their tokens are gone from disk.
      */
     fun eraseAll(): Job {
+        coffee.crema.MachineNotices.clearShotDone(getApplication())
         // Reset the maintenance counters too (a fresh-install state).
         val freshMaintenance = maintenance.erase()
         // A fresh stop-at-weight model (null = start learning again).

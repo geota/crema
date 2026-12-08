@@ -37,7 +37,7 @@ use de1_domain::wake_schedule::{
 };
 use de1_protocol::{MachineState, MmrRegister, is_bengle_model, is_classic_model};
 
-use crate::machine_requests::{Guard, Initiator};
+use crate::machine_requests::Initiator;
 use crate::{CoreOutput, CremaCore, Event, mmr_write_command};
 
 /// How often the Bengle's clock is re-sent (de1app `machine_clock_resync`,
@@ -151,14 +151,10 @@ impl BengleScheduleSync {
     }
 }
 
-/// The shell already owns the durable occurrence; this is only the core's
-/// one prepared command, fenced by the current state/request generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PreparedManagedWake {
-    occurrence: i64,
-    resolved_utc: i64,
-    model: u32,
-    target: MachineState,
+/// Bind the prepared command to the exact claimed occurrence. The shared
+/// request guard also binds it to the requested target state.
+fn managed_wake_token(occurrence: i64, resolved_utc: i64, model: u32) -> String {
+    format!("schedule:{occurrence}:{resolved_utc}:{model}")
 }
 
 /// Asleep or going to sleep.
@@ -181,7 +177,7 @@ impl CremaCore {
         }
         self.schedule_runner.rebase(local_ms);
         self.schedule_pending_wake_until = None;
-        self.schedule_dispatch_pending = None;
+        self.invalidate_prepared_state();
         self.schedule_pending_sleep_until = None;
         self.schedule = schedule;
         // The hold follows the new schedule at once, not a tick later (review
@@ -300,14 +296,11 @@ impl CremaCore {
             return out;
         }
         let target = self.scheduled_wake_target();
-        if self.prepare_scheduled_state(target, &mut out) {
-            self.schedule_dispatch_pending = Some(PreparedManagedWake {
-                occurrence,
-                resolved_utc,
-                model: expected_model,
-                target,
-            });
-        }
+        self.prepare_guarded_state(
+            target,
+            managed_wake_token(occurrence, resolved_utc, expected_model),
+            &mut out,
+        );
         out
     }
 
@@ -325,21 +318,18 @@ impl CremaCore {
         now: Duration,
     ) -> CoreOutput {
         let mut out = CoreOutput::default();
-        let expected = PreparedManagedWake {
-            occurrence,
-            resolved_utc,
-            model: expected_model,
-            target: self.scheduled_wake_target(),
-        };
-        if self.schedule_dispatch_pending != Some(expected) {
+        let target = self.scheduled_wake_target();
+        if !self.take_prepared_state(
+            target,
+            &managed_wake_token(occurrence, resolved_utc, expected_model),
+        ) {
             return out;
         }
-        self.schedule_dispatch_pending = None;
         self.clock = self.clock.max(now);
         if !self.managed_wake_gate(occurrence, resolved_utc, expected_model, local_ms, utc_ms) {
             return out;
         }
-        self.note_state_written(expected.target);
+        self.note_state_written(target);
         self.schedule_pending_sleep_until = None;
         out.events.push(Event::ScheduleDue {
             action: ScheduleAction::Wake,
@@ -357,18 +347,10 @@ impl CremaCore {
         local_ms: i64,
         utc_ms: i64,
     ) -> bool {
-        !self.read_only
+        self.quiet_dispatch_ready()
             && is_classic_model(expected_model)
             && self.de1_machine_model == Some(expected_model)
-            && self.link.state_seen
-            && !self.link.headless_written
-            && self.idle_sleep.link_ready()
             && self.last_state.is_some_and(|info| asleep(info.state))
-            && self.session.is_none()
-            && !self.state_request_outstanding()
-            && !self.request_held()
-            && self.guard() == Guard::Clear
-            && !self.firmware_locks_writes()
             && utc_ms
                 .checked_sub(resolved_utc)
                 .is_some_and(|age| (0..=SCHEDULE_GRACE_MS).contains(&age))

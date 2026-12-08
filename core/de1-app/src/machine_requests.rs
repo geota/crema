@@ -127,6 +127,9 @@ pub(crate) struct RequestGuard {
     wake_sent: Option<Duration>,
     /// A steam rinse this core asked for, so a `Steam` report is read as it.
     steam_rinse: Option<SteamRinseIntent>,
+    /// A one-way quiet state command prepared for the shell's queued write.
+    /// It has no write accounting until the matching dispatch is accepted.
+    prepared: Option<(MachineState, String)>,
 }
 
 /// How long a requested steam rinse may take to start: past this, a `Steam`
@@ -310,7 +313,7 @@ impl CremaCore {
         initiator: Initiator,
         out: &mut CoreOutput,
     ) {
-        self.schedule_dispatch_pending = None;
+        self.invalidate_prepared_state();
         if state == MachineState::Idle || self.guard() == Guard::Clear {
             self.request_guard.held = None;
             self.request_state(state, initiator, out);
@@ -400,14 +403,58 @@ impl CremaCore {
         self.request_state_inner(state, initiator, out, true)
     }
 
-    /// Prepare a scheduled wake through the same request gate, but don't
-    /// account for it until the shell accepts the prepared dispatch.
-    pub(crate) fn prepare_scheduled_state(
+    /// Shared admission fence for delayed one-way commands (notification
+    /// sleep, scheduled wake). No core state request or shot may be pending.
+    pub(crate) fn quiet_dispatch_ready(&self) -> bool {
+        !self.read_only
+            && self.link.state_seen
+            && !self.link.headless_written
+            && self.idle_sleep.link_ready()
+            && self.session.is_none()
+            && !self.state_request_outstanding()
+            && !self.request_held()
+            && self.guard() == Guard::Clear
+            && !self.firmware_locks_writes()
+    }
+
+    /// Build the usual request, but defer its write accounting until the
+    /// shell reaches transport entry. Only one such quiet command can stand.
+    /// The caller binds its own immutable receipt to this preparation.
+    pub(crate) fn prepare_guarded_state(
         &mut self,
         state: MachineState,
+        token: String,
         out: &mut CoreOutput,
     ) -> bool {
-        self.request_state_inner(state, Initiator::Core, out, false)
+        if !matches!(
+            state,
+            MachineState::Sleep | MachineState::Idle | MachineState::SchedIdle
+        ) || !self.quiet_dispatch_ready()
+            || !self.request_state_inner(state, Initiator::Core, out, false)
+        {
+            return false;
+        }
+        self.request_guard.prepared = Some((state, token));
+        true
+    }
+
+    /// Consume only the matching preparation. Recheck the caller's current
+    /// state-specific gate before accounting; this never builds another write.
+    pub(crate) fn take_prepared_state(&mut self, state: MachineState, token: &str) -> bool {
+        if !self
+            .request_guard
+            .prepared
+            .as_ref()
+            .is_some_and(|(target, key)| *target == state && key == token)
+        {
+            return false;
+        }
+        self.invalidate_prepared_state();
+        true
+    }
+
+    pub(crate) fn invalidate_prepared_state(&mut self) {
+        self.request_guard.prepared = None;
     }
 
     fn request_state_inner(
@@ -417,7 +464,7 @@ impl CremaCore {
         out: &mut CoreOutput,
         account: bool,
     ) -> bool {
-        self.schedule_dispatch_pending = None;
+        self.invalidate_prepared_state();
         if self.read_only {
             return false;
         }
@@ -505,7 +552,7 @@ impl CremaCore {
     /// The link is gone: a held request is for a machine that is no longer
     /// there.
     pub(crate) fn drop_held_request(&mut self) {
-        self.schedule_dispatch_pending = None;
+        self.invalidate_prepared_state();
         self.request_guard.held = None;
         self.request_guard.wake_sent = None;
     }

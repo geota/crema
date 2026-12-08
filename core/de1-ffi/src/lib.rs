@@ -5759,6 +5759,25 @@ impl CremaBridge {
         }
     }
 
+    /// Prepare the bound notification sleep; the shell must accept this exact
+    /// preparation at transport entry, before transmitting the prepared output.
+    pub fn prepare_headless_sleep(&self, token: String, now_ms: u64) -> HeadlessResult {
+        let (outcome, out) = self
+            .core()
+            .prepare_headless_sleep(token, std::time::Duration::from_millis(now_ms));
+        HeadlessResult {
+            outcome: outcome.into(),
+            output: self.emit(out),
+        }
+    }
+
+    /// Check and account for the current prepared notification sleep. No
+    /// second command is emitted.
+    pub fn accept_headless_sleep(&self, token: String, now_ms: u64) -> bool {
+        self.core()
+            .accept_headless_sleep(&token, std::time::Duration::from_millis(now_ms))
+    }
+
     /// Set the wake / sleep schedule (a `MachineSchedule` JSON) at local
     /// wall-clock `local_ms` (Unix ms plus the zone's offset). A Bengle gets
     /// its firmware windows now. See `CremaCore::set_machine_schedule`.

@@ -160,6 +160,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- Shot done's Sleep now (#825): a headless sleep through the core's gate. -->
+        <receiver
+            android:name=".NotificationActionReceiver"
+            android:exported="false" />
+
         <!-- Companion-device presence callbacks (see the permissions above).
              Bound only by the system (BIND_COMPANION_DEVICE_SERVICE). -->
         <service

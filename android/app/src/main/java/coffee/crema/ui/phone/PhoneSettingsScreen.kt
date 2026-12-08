@@ -122,11 +122,20 @@ fun PhoneSettingsScreen(
     vm: MainViewModel,
     onNav: (String) -> Unit,
     onConnect: (String) -> Unit,
+    /** A section to open once (a Descale due tap opens "water", #825). */
+    openSection: String? = null,
+    onSectionOpened: () -> Unit = {},
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
     var section by rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(openSection) {
+        if (openSection != null) {
+            section = openSection
+            onSectionOpened()
+        }
+    }
 
     // Staged destructive-action confirms + SAF export — shared with the tablet
     // shell (issue 27). Rows flip confirm.* flags; SettingsConfirmDialogs renders.

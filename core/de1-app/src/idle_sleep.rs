@@ -89,7 +89,7 @@ impl CremaCore {
             }
             IdleSleepInput::Link { ready } => {
                 if !ready {
-                    self.schedule_dispatch_pending = None;
+                    self.invalidate_prepared_state();
                 }
                 self.idle_sleep.link(ready);
             }

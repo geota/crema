@@ -1285,9 +1285,6 @@ pub struct CremaCore {
     /// A due wake waiting for the link or the machine's state, until this
     /// local time.
     schedule_pending_wake_until: Option<i64>,
-    /// The one durably claimed Android wake prepared for the shell's write
-    /// queue. A state transition or another request invalidates it.
-    schedule_dispatch_pending: Option<schedule::PreparedManagedWake>,
     /// A due sleep waiting for an idle machine, until this local time.
     schedule_pending_sleep_until: Option<i64>,
     /// The last schedule tick found a Bengle inside its scheduled wake
@@ -1687,7 +1684,6 @@ impl CremaCore {
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
             schedule_pending_wake_until: None,
-            schedule_dispatch_pending: None,
             schedule_pending_sleep_until: None,
             schedule_hold: false,
             bengle_schedule: crate::schedule::BengleScheduleSync::default(),
@@ -2318,7 +2314,7 @@ impl CremaCore {
     /// never held. Idle during a flow is [`Command::Stop`]. A read-only mirror
     /// sends nothing. See [`machine_requests`].
     pub fn request_machine_state(&mut self, state: MachineState) -> CoreOutput {
-        self.schedule_dispatch_pending = None;
+        self.invalidate_prepared_state();
         if let Some(out) = self.refuse_if_firmware_locked("request_machine_state") {
             return out;
         }
@@ -3918,7 +3914,7 @@ impl CremaCore {
     /// normal authoritative core. See [`read_only`](Self::read_only).
     pub fn set_read_only(&mut self, value: bool) {
         if self.read_only != value {
-            self.schedule_dispatch_pending = None;
+            self.invalidate_prepared_state();
         }
         self.read_only = value;
     }
@@ -4576,6 +4572,9 @@ impl CremaCore {
         // A steam rinse this core asked for stays one when the firmware
         // reports it as Steam (build 1359; Decenza `063464fb`).
         let info = self.read_requested_rinse(info);
+        if self.last_state != Some(info) {
+            self.invalidate_prepared_state();
+        }
         if info.substate == SubState::Unknown
             && let Some(&byte) = data.get(1)
             && self.unknown_substates_reported.insert(byte)
@@ -4614,7 +4613,6 @@ impl CremaCore {
             }
         }
         if self.last_state != Some(info) {
-            self.schedule_dispatch_pending = None;
             let prev_info = self.last_state;
             let prev_state = prev_info.map(|s| s.state);
             self.last_state = Some(info);

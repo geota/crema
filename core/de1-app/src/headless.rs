@@ -106,25 +106,77 @@ impl CremaCore {
     pub fn headless_sleep(&mut self, now: Duration) -> (HeadlessOutcome, CoreOutput) {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
-        let outcome = match self.headless_gate() {
+        let outcome = match self.headless_sleep_gate() {
             Err(outcome) => outcome,
-            Ok(MachineState::Sleep | MachineState::GoingToSleep) => HeadlessOutcome::AlreadyThere,
-            Ok(MachineState::Idle | MachineState::SchedIdle)
-                if !self.shot_starting() && self.session.is_none() && !self.sleep_blocked() =>
-            {
-                if self.guard() != Guard::Clear {
-                    HeadlessOutcome::NotReady
-                } else if self.request_state(MachineState::Sleep, Initiator::Core, &mut out) {
-                    self.link.headless_written = true;
-                    self.idle_sleep.note_app_sleep();
+            Ok(()) => {
+                if self.request_state(MachineState::Sleep, Initiator::Core, &mut out) {
+                    self.note_headless_sleep();
                     HeadlessOutcome::Sent
                 } else {
                     HeadlessOutcome::Busy
                 }
             }
-            Ok(_) => HeadlessOutcome::Busy,
         };
         (outcome, out)
+    }
+
+    /// Prepare a notification's one-way sleep through the same request gate.
+    /// Android's output lane may run later; the token binds this preparation
+    /// and only accepted dispatch records the sleep.
+    pub fn prepare_headless_sleep(
+        &mut self,
+        token: String,
+        now: Duration,
+    ) -> (HeadlessOutcome, CoreOutput) {
+        self.clock = self.clock.max(now);
+        let mut out = CoreOutput::default();
+        let outcome = match self.headless_sleep_gate() {
+            Err(outcome) => outcome,
+            Ok(()) => {
+                if self.prepare_guarded_state(MachineState::Sleep, token, &mut out) {
+                    HeadlessOutcome::Sent
+                } else {
+                    HeadlessOutcome::Busy
+                }
+            }
+        };
+        (outcome, out)
+    }
+
+    /// Final admission for the already-prepared command, not a second write.
+    /// A state transition, new request or lost link invalidates the token.
+    pub fn accept_headless_sleep(&mut self, token: &str, now: Duration) -> bool {
+        self.clock = self.clock.max(now);
+        if !self.take_prepared_state(MachineState::Sleep, token)
+            || self.headless_sleep_gate().is_err()
+            || !self.quiet_dispatch_ready()
+        {
+            return false;
+        }
+        self.note_state_written(MachineState::Sleep);
+        self.note_headless_sleep();
+        true
+    }
+
+    fn note_headless_sleep(&mut self) {
+        self.link.headless_written = true;
+        self.idle_sleep.note_app_sleep();
+    }
+
+    fn headless_sleep_gate(&self) -> Result<(), HeadlessOutcome> {
+        match self.headless_gate()? {
+            MachineState::Sleep | MachineState::GoingToSleep => Err(HeadlessOutcome::AlreadyThere),
+            MachineState::Idle | MachineState::SchedIdle
+                if !self.shot_starting() && self.session.is_none() && !self.sleep_blocked() =>
+            {
+                if self.guard() == Guard::Clear {
+                    Ok(())
+                } else {
+                    Err(HeadlessOutcome::NotReady)
+                }
+            }
+            _ => Err(HeadlessOutcome::Busy),
+        }
     }
 
     /// When the idle-sleep timer will next sleep the DE1, on the shell's
@@ -338,6 +390,66 @@ mod tests {
             assert_eq!(outcome, HeadlessOutcome::Sent, "{idle:?}");
             assert_eq!(requested(&out), vec![byte(MachineState::Sleep)], "{idle:?}");
         }
+    }
+
+    #[test]
+    fn prepared_sleep_accounts_only_on_matching_admission() {
+        let mut core = linked(IDLE);
+        let (outcome, out) = core.prepare_headless_sleep("notice-a".into(), T);
+        assert_eq!(outcome, HeadlessOutcome::Sent);
+        assert_eq!(requested(&out), vec![byte(MachineState::Sleep)]);
+        assert!(!core.link.headless_written);
+        assert!(!core.accept_headless_sleep("other-notice", T));
+        assert!(!core.link.headless_written);
+        assert!(core.accept_headless_sleep("notice-a", T));
+        assert!(core.link.headless_written);
+        assert!(!core.accept_headless_sleep("notice-a", T));
+    }
+
+    #[test]
+    fn prepared_sleep_requires_current_quiet_state() {
+        for busy in [BUSY, ESPRESSO, STEAM, DESCALE] {
+            let mut core = linked(IDLE);
+            assert_eq!(
+                core.prepare_headless_sleep("notice-a".into(), T).0,
+                HeadlessOutcome::Sent
+            );
+            let _ = core.on_notification(Source::De1State, &busy, 2_100);
+            assert!(!core.accept_headless_sleep("notice-a", T));
+            assert!(!core.link.headless_written);
+        }
+    }
+
+    #[test]
+    fn a_newer_state_request_supersedes_prepared_sleep() {
+        let mut core = linked(IDLE);
+        assert_eq!(
+            core.prepare_headless_sleep("notice-a".into(), T).0,
+            HeadlessOutcome::Sent
+        );
+        let _ = core.request_machine_state(MachineState::Idle);
+        assert!(!core.accept_headless_sleep("notice-a", T));
+        assert!(!core.link.headless_written);
+    }
+
+    #[test]
+    fn prepared_sleep_does_not_survive_a_link_or_authority_change() {
+        let mut core = linked(IDLE);
+        assert_eq!(
+            core.prepare_headless_sleep("notice-a".into(), T).0,
+            HeadlessOutcome::Sent
+        );
+        core.idle_sleep(IdleSleepInput::Link { ready: false }, 2_100);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 2_200);
+        assert!(!core.accept_headless_sleep("notice-a", T));
+        assert_eq!(
+            core.prepare_headless_sleep("notice-b".into(), T).0,
+            HeadlessOutcome::Sent
+        );
+        core.set_read_only(true);
+        core.set_read_only(false);
+        assert!(!core.accept_headless_sleep("notice-b", T));
+        assert!(!core.link.headless_written);
     }
 
     #[test]
