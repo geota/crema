@@ -95,4 +95,150 @@ class EraseAllDataTest {
 
         VmHarness.end(store)
     }
+
+    /**
+     * #760: memory is wiped and the user leaves before the disk half ends.
+     * The ViewModel's scope ends with the stores still on disk; the erase
+     * still finishes, so the next start doesn't read the old data back.
+     */
+    @Test
+    fun eraseFinishesOnDiskThoughTheViewModelEndsPartway() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = ViewModelStore()
+        val vm = VmHarness.build(store)
+        shadowOf(Looper.getMainLooper()).idle()
+        VmHarness.awaitStartupLoaded(vm)
+        val files = app.filesDir
+        // Not prefs.json: the memory reset writes it again before the hold.
+        val later = listOf("maintenance.json", "visualizer.json", "drive.json")
+        for (name in later) File(files, name).writeText(old)
+        // Hold the disk half after the history's erase: where a slow erase
+        // leaves it when the user leaves.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vm.eraseHeldForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        val erased = vm.eraseAll()
+        VmHarness.idleUntil("the erase held") { held.isCompleted }
+        assertEquals(later, later.filter { File(files, it).exists() && File(files, it).readText() == old }, "not erased yet")
+        store.clear()
+        release.complete(Unit)
+        VmHarness.onMain("the erase finished") { erased.join() }
+        val leftovers = later.filter { File(files, it).exists() && File(files, it).readText().contains(old) }
+        assertEquals(emptyList(), leftovers, "files still holding pre-erase data")
+    }
+
+    /**
+     * review-947 follow-up 1: the user taps Erase, leaves and comes back
+     * while its disk half still runs. The new ViewModel's load and a restore
+     * started on it wait for the erase under the process-wide StoreLock, so
+     * the old erase can't delete what the restore wrote.
+     */
+    @Test
+    fun aRestoreStartedDuringAnEraseLandsAfterItAndSurvives() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val first = ViewModelStore()
+        val second = ViewModelStore()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val maintenanceFile = File(app.filesDir, "maintenance.json")
+        val maintenanceOnLoad = kotlinx.coroutines.CompletableDeferred<Pair<String?, Boolean>>()
+        val safeFile = coffee.crema.persist.SafeFile
+        val previousAfterLoad = safeFile.afterLoad
+        fun prefs() = File(app.filesDir, "prefs.json").takeIf { it.exists() }?.readText().orEmpty()
+        try {
+            val vm = VmHarness.build(first)
+            shadowOf(Looper.getMainLooper()).idle()
+            VmHarness.awaitStartupLoaded(vm)
+            vm.setBaristaName("Sam Placeholder")
+            VmHarness.idleUntil("the name saved") { "Sam Placeholder" in prefs() }
+            val backup = kotlin.test.assertNotNull(VmHarness.backupBytes(vm))
+            val capture = File(app.filesDir, "captures/session-20261001-120000.jsonl").apply {
+                parentFile!!.mkdirs()
+                writeText(old)
+            }
+            // Hold the erase after the history, before the settings' erase.
+            val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+            vm.eraseHeldForTest = {
+                held.complete(Unit)
+                release.await()
+            }
+            val erased = vm.eraseAll()
+            val freshMaintenance = vm.ui.value.maintenance
+            VmHarness.idleUntil("the erase held") { held.isCompleted }
+            // Observe the returning VM's first maintenance load, before a
+            // restore can replace the baseline. The save floor must still be
+            // closed for that load; the old Erase isn't opening it for us.
+            safeFile.afterLoad = { file ->
+                previousAfterLoad(file)
+                if (file == maintenanceFile) {
+                    maintenanceOnLoad.complete(file.takeIf { it.isFile }?.readText() to safeFile.savesOpen(file))
+                }
+            }
+            // Leave and come back: a new ViewModel, and a restore on it.
+            first.clear()
+            val back = VmHarness.build(second)
+            VmHarness.idle()
+            val before = VmHarness.restoredCount(back)
+            back.restoreBackupFromText(jsonlOf(backup), MainViewModel.RestoreMode.WIPE)
+            repeat(20) { VmHarness.idle(); Thread.sleep(5) }
+            assertTrue(!back.startupLoad.isCompleted, "the new ViewModel loaded beside the erase")
+            assertEquals(before, VmHarness.restoredCount(back), "a restore ran beside the erase")
+            release.complete(Unit)
+            VmHarness.onMain("the erase finished") { erased.join() }
+            assertTrue(!capture.exists(), "the erase stopped before deleting BLE captures")
+            val (rawMaintenance, savesWereOpen) = VmHarness.onMain("the returning VM's maintenance load") {
+                maintenanceOnLoad.await()
+            }
+            assertTrue(!savesWereOpen, "Erase opened the new ViewModel's save floor before its load")
+            val raw = kotlin.test.assertNotNull(rawMaintenance, "the fresh maintenance baseline was not stored")
+            val reread = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(
+                coffee.crema.core.MaintenanceState.serializer(), raw,
+            )
+            assertEquals(freshMaintenance, reread)
+            VmHarness.awaitRestored(back, before)
+            VmHarness.idleUntil("the restored name on disk") { "Sam Placeholder" in prefs() }
+            assertEquals("Sam Placeholder", back.ui.value.baristaName)
+        } finally {
+            release.complete(Unit)
+            safeFile.afterLoad = previousAfterLoad
+            VmHarness.end(first)
+            VmHarness.end(second)
+        }
+    }
+
+    /** A restore's run takes the StoreLock: it waits while a holder (an erase) runs. */
+    @Test
+    fun aRestoreRunWaitsForTheStoreLock() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = ViewModelStore()
+        fun prefs() = File(app.filesDir, "prefs.json").takeIf { it.exists() }?.readText().orEmpty()
+        try {
+            val vm = VmHarness.build(store)
+            shadowOf(Looper.getMainLooper()).idle()
+            VmHarness.awaitStartupLoaded(vm)
+            vm.setBaristaName("Sam Placeholder")
+            VmHarness.idleUntil("the name saved") { "Sam Placeholder" in prefs() }
+            val backup = kotlin.test.assertNotNull(VmHarness.backupBytes(vm))
+            vm.setBaristaName("Alex Placeholder")
+            VmHarness.idleUntil("the new name saved") { "Alex Placeholder" in prefs() }
+            val lock = coffee.crema.persist.StoreLock.mutex
+            kotlin.test.assertTrue(lock.tryLock(), "the lock is free")
+            val before = VmHarness.restoredCount(vm)
+            vm.restoreBackupFromText(jsonlOf(backup), MainViewModel.RestoreMode.WIPE)
+            repeat(20) { VmHarness.idle(); Thread.sleep(5) }
+            assertEquals(before, VmHarness.restoredCount(vm), "a restore ran while the lock was held")
+            lock.unlock()
+            VmHarness.awaitRestored(vm, before)
+            assertEquals("Sam Placeholder", vm.ui.value.baristaName)
+        } finally {
+            VmHarness.end(store)
+        }
+    }
+
+    private fun jsonlOf(zip: ByteArray): String = java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zip)).use { z ->
+        generateSequence { z.nextEntry }.first { it.name.endsWith(".jsonl") }
+        z.readBytes().decodeToString()
+    }
 }

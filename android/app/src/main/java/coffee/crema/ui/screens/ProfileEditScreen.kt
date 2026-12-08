@@ -177,7 +177,13 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
         )
     }
     // Back, the back arrow and "Discard changes" ask first when there are edits (#609).
-    val confirmLeave = rememberConfirmLeave(dirty = rememberDirty(profile.id, draft()), onLeave = back)
+    val dirty = rememberDirty(profile.id, draft())
+    val confirmLeave = rememberConfirmLeave(dirty = dirty, onLeave = back)
+    // Duplicate copies the profile as saved, as web's does from the list: with
+    // edits it asks first, and Discard drops them before the copy opens (#684).
+    val confirmDuplicate = rememberConfirmLeave(dirty = dirty, handleBack = false, guardsHost = false) {
+        vm.duplicateInEditor(profile.id)
+    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
@@ -192,7 +198,7 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
             )
             CremaButton(onClick = confirmLeave, variant = CremaButtonVariant.Text, label = "Discard changes")
             CremaButton(
-                onClick = { vm.duplicateInEditor(profile.id) },
+                onClick = confirmDuplicate,
                 variant = CremaButtonVariant.Tonal,
                 icon = "copy",
                 label = "Duplicate",

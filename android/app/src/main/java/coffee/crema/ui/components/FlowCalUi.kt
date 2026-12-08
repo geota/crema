@@ -66,9 +66,16 @@ private val mono = TextStyle(fontFamily = JetBrainsMono, fontSize = 13.sp, fontF
  * ledger). Nothing before the core has a view.
  */
 @Composable
-internal fun RetentionRow(view: RetentionView?, onUseDefaults: () -> Unit, onLearnAgain: () -> Unit) {
+internal fun RetentionRow(
+    view: RetentionView?,
+    onUseDefaults: () -> Unit,
+    onLearnAgain: () -> Unit,
+    /** "Change on ‹hub›": a remote shows the hub's model (#747), never changes it. */
+    remoteNote: String? = null,
+) {
     view ?: return
-    CremaSettingsRow("Weight estimate model", view.row) {
+    val row = if (view.machine == FlowCalMachine.Remote && remoteNote != null) "${view.row}\n$remoteNote" else view.row
+    CremaSettingsRow("Weight estimate model", row) {
         CremaButton(
             onClick = { if (view.useDefaults) onLearnAgain() else onUseDefaults() },
             variant = CremaButtonVariant.Outlined,

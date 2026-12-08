@@ -35,7 +35,7 @@
 		type GrindScale
 	} from '#lib/bean/grinder.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
-	import { choiceDialog, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { choiceDialog, confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import GrinderTypeOrPick from './GrinderTypeOrPick.svelte';
@@ -228,11 +228,10 @@
 		if (!selected) return;
 		const { id, name } = selected;
 		closeEditors();
-		const ok = await confirmDialog({
+		const ok = await confirmAction({ type: 'removeGrinder' }, {
 			title: `Remove ${name}?`,
 			message: 'It leaves Devices and the pickers. Shots and bags keep it, and you can restore it from Archived.',
 			confirmLabel: 'Remove',
-			danger: true
 		});
 		if (!ok) return;
 		lib.archiveGrinder(id);

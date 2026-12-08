@@ -190,6 +190,8 @@ class LibraryController(
     private val effectiveState: () -> MainUiState = uiState,
     /** Whether Google Drive is busy now: its own state, not the UI's mirror, which can lag (REVIEW-440 R1). */
     private val driveBusy: () -> Boolean = { uiState().drive.busy },
+    /** A restore holds the engine: a backup built now would read its writes (#680). */
+    private val restoreRunning: () -> Boolean = { false },
     /** Synchronously update the UI snapshot (the VM's `_ui.update`). Keeps the rows. */
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /** Change the history or the bean library: [UiStore.edit]. */
@@ -564,10 +566,13 @@ class LibraryController(
     suspend fun loadLibrary() {
         val lib = library.load()
         // Photos stored under the old, colliding file names move to the new
-        // ones before anything reads them (#722 review); those with a photo first.
+        // ones before anything reads them (#722 review), only for bags that
+        // still have a photo (#730); then any a migration set aside that a
+        // bag still names comes back.
         withContext(Dispatchers.IO) {
             runCatching {
-                BeanImageStore.migrateLegacyNames(app, lib.beans.sortedByDescending { it.imageRef != null }.map { it.id }) { appendLog(it) }
+                BeanImageStore.migrateLegacyNames(app, BeanImageStore.photoClaimants(lib.beans)) { appendLog(it) }
+                BeanImageStore.recoverSetAside(app, lib.beans) { appendLog(it) }
             }
                 .onFailure { appendLog("Bag photos: couldn't move to the new file names: ${it.message}") }
         }
@@ -1942,6 +1947,13 @@ class LibraryController(
         // still load isn't lost (#391 review).
         val cancel = backupRuns.start(kind)
         try {
+            // Marked running first, then the restore checked: a Replace that
+            // starts from here sees this build and waits ([backupRunning]), and
+            // one already running is seen here (#680).
+            if (restoreRunning()) {
+                notify("A restore is running. Back up once it's done.")
+                return null
+            }
             // Never back up before the rows are in (F10 validation P1-2: the
             // startup auto-backup ran during the load). Each shot's curve is
             // read as the walk reaches it (#310 P4a).
@@ -2107,8 +2119,12 @@ class LibraryController(
         val restoreMaintenance: suspend (MaintenanceState) -> Boolean,
         /** Rows in the device's flow-calibration ledger (#673), or null when unknown. */
         val flowCalibrationRows: () -> Int? = { null },
-        /** Store a backup's flow-calibration ledger and seed the core with it (#673). */
-        val restoreFlowCalibration: suspend (String) -> Boolean = { true },
+        /**
+         * Store a backup's flow-calibration ledger and seed the core with it (#673), or,
+         * with `merge` (a merge into a ledger with rows, #697), merge it into the core's
+         * and store the result.
+         */
+        val restoreFlowCalibration: suspend (blob: String, merge: Boolean) -> Boolean = { _, _ -> true },
     )
 
     /** Test seam: runs between step 7's series writes and its rows. */
@@ -2294,6 +2310,8 @@ class LibraryController(
             return ok
         }
 
+        override fun backupRunning(): String? = this@LibraryController.backupRunning()
+
         override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? =
             applyShotRows(plan, records)
 
@@ -2373,7 +2391,7 @@ class LibraryController(
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
             }
             if (plan.flowCalibration == coffee.crema.core.PlanAction.Apply) {
-                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString()) && ok }
+                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString(), plan.flowCalibrationMerge == true) && ok }
             }
             if (plan.visualizerPrefs == coffee.crema.core.PlanAction.Apply) {
                 p.visualizerPrefs?.let { incoming ->
@@ -2487,11 +2505,21 @@ class LibraryController(
         val syncKept = plan.ids.count { id -> id in named && id !in ids && findShot(id)?.let(::unsent) == true }
         if (ids.isEmpty()) return coffee.crema.history.FreeUpResult(0, backupKept, syncKept)
         historyStore.forget(ids)
-        persistHistory()
-        historyStore.delete(ids)
-        // The space is there now: a curve held in memory after a failed write goes to disk (REVIEW-440 N2).
-        if (historyUnsaved.isNotEmpty()) persistHistory()
-        checkStorage()
+        // Gone from memory now, so the disk half must land even if the
+        // ViewModel ends meanwhile, as a single delete's does (#754, #760):
+        // started whatever the scope's state, and not cancelled by it.
+        val disk = scope.launch(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                persistHistory()
+                freeUpSavedForTest()
+                historyStore.delete(ids)
+                // The space is there now: a curve held in memory after a failed write goes to disk (REVIEW-440 N2).
+                if (historyUnsaved.isNotEmpty()) persistHistory()
+                checkStorage()
+            }
+        }
+        freeUpDiskForTest = disk
+        disk.join()
         return coffee.crema.history.FreeUpResult(ids.size, backupKept, syncKept)
     }
 
@@ -2529,6 +2557,14 @@ class LibraryController(
     /** Test seam: how the backup writes a shot's line ([streamBackupZip]'s default in the app). */
     @androidx.annotation.VisibleForTesting
     internal var backupShotJson: (StoredShot) -> String = { coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
+
+    /** Test seam: runs between Free up space's history save and its rows' delete (#760). */
+    @androidx.annotation.VisibleForTesting
+    internal var freeUpSavedForTest: suspend () -> Unit = {}
+
+    /** Test seam: the last Free up space's disk half, to wait on (#760). */
+    @androidx.annotation.VisibleForTesting
+    internal var freeUpDiskForTest: Job? = null
 
     /** Test seam: runs between a delete's history save and the row's delete (#754). */
     @androidx.annotation.VisibleForTesting

@@ -96,6 +96,14 @@ interface ShotMeta {
     val recipeName: String?
     val waterG: Float?
     val brewTempC: Float?
+    /** The recipe run this row was part of (core `StoredShot.run`, a
+     *  `RunRef`): stamped by the core and never rewritten here. Kept as the
+     *  JSON it came in, so a newer build's fields survive a re-save and a
+     *  damaged ref never makes the row unreadable; null = not in a run. */
+    val run: kotlinx.serialization.json.JsonElement?
+    /** The one light row of a run with neither a shot nor a brew (core
+     *  `StoredShot.run_only`). */
+    val runOnly: Boolean
 }
 
 /** One History row: a [StoredShot] without its series, profile and brew series, with its [summary]. */
@@ -148,6 +156,8 @@ data class ShotRow(
     override val recipeName: String? = null,
     override val waterG: Float? = null,
     override val brewTempC: Float? = null,
+    override val run: kotlinx.serialization.json.JsonElement? = null,
+    override val runOnly: Boolean = false,
     /** Peaks, sample counts and the row chart, from the core when the series was last written. */
     val summary: ShotSummary,
 ) : ShotMeta
@@ -165,7 +175,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
     brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG, brewTempC = brewTempC,
-    summary = summary,
+    run = run, runOnly = runOnly, summary = summary,
 )
 
 /**
@@ -189,7 +199,7 @@ fun ShotRow.withHeavy(
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
     machineSerial = machineSerial, machineFirmware = machineFirmware, machineModel = machineModel,
     brewMethod = brewMethod, brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG,
-    brewTempC = brewTempC, brewSeries = brewSeries,
+    brewTempC = brewTempC, run = run, runOnly = runOnly, brewSeries = brewSeries,
 )
 
 /** [full]'s heavy parts under this row's fields: a loaded shot as the row now stands (an edit since the load wins). */

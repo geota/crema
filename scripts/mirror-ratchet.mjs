@@ -13,16 +13,24 @@
 //                   `const X =` / `export const X =`), intersected.
 //
 // Generated files (the typeshare bindings, the wasm bundle) and tests are not
-// counted. A count above the baseline fails and prints the new matches: move
-// the rule into the core rather than rewording the comment. A count below the
-// baseline fails too, until the baseline is lowered in the same change
-// (`--write`), so it only goes down.
+// counted. The baseline lists every match, not only totals (#692): each
+// comment as `file: text` (no line number, so an edit above it doesn't move
+// it) and each shared constant by name. A match not in the baseline fails and
+// prints it: move the rule into the core rather than rewording the comment. A
+// baseline entry that's gone fails too, until the baseline is rewritten in
+// the same change (`--write`). So rewording one comment and adding another
+// elsewhere shows as one removed and one added, never as an unchanged total.
 //
-//   node scripts/mirror-ratchet.mjs            check against the baseline
-//   node scripts/mirror-ratchet.mjs --write    write the current counts
-//   --root DIR --baseline FILE                 another tree (the unit test)
+// `--against REF` (CI) also fails when the baseline holds more of any kind
+// than REF's baseline does: a change can't raise the ratchet by rewriting it.
+//
+//   node scripts/mirror-ratchet.mjs                    check against the baseline
+//   node scripts/mirror-ratchet.mjs --against REF      and the baseline no higher than REF's
+//   node scripts/mirror-ratchet.mjs --write            write the current matches
+//   --root DIR --baseline FILE                         another tree (the unit test)
 //
 // Node built-ins only; runs from anywhere (CI web job, pre-push hook).
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,7 +107,28 @@ export function scan(root) {
 	return { comments, shared };
 }
 
-/** The numbers the baseline holds. */
+/** A comment match (`file:line: text`) as the baseline keeps it: `file: text`. */
+function commentKey(match) {
+	const m = /^(.*?):\d+: (.*)$/.exec(match);
+	return m ? `${m[1]}: ${m[2]}` : match;
+}
+
+/** A shared-constant match (`NAME (web at, android at)`) as the baseline keeps it: `NAME`. */
+function constantKey(match) {
+	return match.split(' ')[0];
+}
+
+/** What the baseline holds for a scan: every match, sorted. */
+export function entries({ comments, shared }) {
+	return {
+		mirrorComments: Object.fromEntries(
+			Object.entries(comments).map(([k, v]) => [k, v.map(commentKey).sort()])
+		),
+		sharedConstants: shared.map(constantKey).sort()
+	};
+}
+
+/** The totals, for the summary line. */
 export function counts({ comments, shared }) {
 	return {
 		mirrorComments: Object.fromEntries(Object.entries(comments).map(([k, v]) => [k, v.length])),
@@ -107,28 +136,101 @@ export function counts({ comments, shared }) {
 	};
 }
 
+/** `a` minus `b`, as multisets (a comment can appear twice in a file). */
+function minus(a, b) {
+	const left = new Map();
+	for (const x of b) left.set(x, (left.get(x) ?? 0) + 1);
+	const out = [];
+	for (const x of a) {
+		const n = left.get(x) ?? 0;
+		if (n > 0) left.set(x, n - 1);
+		else out.push(x);
+	}
+	return out;
+}
+
+/** A baseline list, or `null` for one in the old count-only form. */
+function listOf(value) {
+	if (Array.isArray(value)) return value;
+	return value === undefined ? [] : null;
+}
+
 /** Compare a scan with a baseline: the failure lines, empty when it holds. */
 export function check(result, baseline) {
-	const now = counts(result);
+	const now = entries(result);
 	const failures = [];
-	const compare = (label, got, base, matches) => {
-		if (got > base) {
-			failures.push(`${label}: ${got}, above the baseline ${base}. Move the rule into the core instead:`);
-			for (const m of matches) failures.push(`  ${m}`);
-		} else if (got < base) {
-			failures.push(`${label}: ${got}, below the baseline ${base}. Lower the baseline in this change (--write).`);
+	const compare = (label, got, base, matches, keyOf) => {
+		if (base === null) {
+			failures.push(`${label}: the baseline holds a count, not the matches. Rewrite it in this change (--write).`);
+			return;
+		}
+		const added = minus(got, base);
+		const removed = minus(base, got);
+		if (added.length > 0) {
+			failures.push(`${label}: ${added.length} not in the baseline. Move the rule into the core instead:`);
+			const shown = new Set();
+			for (const m of matches) {
+				const key = keyOf(m);
+				if (added.includes(key) && !shown.has(m)) {
+					shown.add(m);
+					failures.push(`  + ${m}`);
+				}
+			}
+		}
+		if (removed.length > 0) {
+			failures.push(`${label}: ${removed.length} in the baseline and gone. Rewrite the baseline in this change (--write):`);
+			for (const r of removed) failures.push(`  - ${r}`);
 		}
 	};
 	for (const shell of Object.keys(SHELLS)) {
 		compare(
 			`mirror comments (${shell})`,
 			now.mirrorComments[shell],
-			baseline.mirrorComments?.[shell] ?? 0,
-			result.comments[shell]
+			listOf(baseline.mirrorComments?.[shell]),
+			result.comments[shell],
+			commentKey
 		);
 	}
-	compare('constants defined in both shells', now.sharedConstants, baseline.sharedConstants ?? 0, result.shared);
+	compare(
+		'constants defined in both shells',
+		now.sharedConstants,
+		listOf(baseline.sharedConstants),
+		result.shared,
+		constantKey
+	);
 	return failures;
+}
+
+/** How many of each kind a baseline holds, either form. */
+function totals(baseline) {
+	const n = (v) => (Array.isArray(v) ? v.length : typeof v === 'number' ? v : 0);
+	return {
+		...Object.fromEntries(Object.keys(SHELLS).map((s) => [`mirror comments (${s})`, n(baseline.mirrorComments?.[s])])),
+		'constants defined in both shells': n(baseline.sharedConstants)
+	};
+}
+
+/**
+ * The baseline against the one at the base ref: the failure lines when it
+ * holds more of any kind (#692). A base in the old count-only form compares
+ * by its counts.
+ */
+export function checkAgainst(baseline, base) {
+	const now = totals(baseline);
+	const was = totals(base);
+	const failures = [];
+	for (const [label, n] of Object.entries(now)) {
+		if (n > was[label]) {
+			failures.push(`${label}: the baseline holds ${n}, above the base branch's ${was[label]}. The ratchet only goes down.`);
+		}
+	}
+	return failures;
+}
+
+/** The baseline file at git `ref`, read in `root`'s repository. */
+function baselineAt(root, ref, path) {
+	const rel = relative(root, path).split('\\').join('/');
+	return JSON.parse(execFileSync('git', ['-C', root, 'show', `${ref}:${rel}`], { encoding: 'utf8' }));
 }
 
 function main(argv) {
@@ -141,7 +243,7 @@ function main(argv) {
 	const baselinePath = resolve(arg('--baseline') ?? join(here, 'mirror-ratchet.baseline.json'));
 	const result = scan(root);
 	if (argv.includes('--write')) {
-		writeFileSync(baselinePath, `${JSON.stringify(counts(result), null, '\t')}\n`);
+		writeFileSync(baselinePath, `${JSON.stringify(entries(result), null, '\t')}\n`);
 		console.log(`mirror ratchet: wrote ${relative(process.cwd(), baselinePath) || baselinePath}`);
 		return 0;
 	}
@@ -149,16 +251,27 @@ function main(argv) {
 		console.error(`::error::mirror ratchet: no baseline at ${baselinePath}`);
 		return 1;
 	}
-	const failures = check(result, JSON.parse(readFileSync(baselinePath, 'utf8')));
+	const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
+	const failures = check(result, baseline);
+	const against = arg('--against');
+	if (against) {
+		let base;
+		try {
+			base = baselineAt(root, against, baselinePath);
+		} catch (e) {
+			console.error(`::error::mirror ratchet: couldn't read the baseline at ${against}: ${e.message}`);
+			return 1;
+		}
+		failures.push(...checkAgainst(baseline, base));
+	}
 	if (failures.length > 0) {
 		console.error(`::error::mirror ratchet (#652) failed:\n${failures.join('\n')}`);
 		return 1;
 	}
-	console.log(`mirror ratchet: at the baseline ${JSON.stringify(counts(result))}`);
+	console.log(`mirror ratchet: at the baseline ${JSON.stringify(counts(result))}${against ? `, none above ${against}` : ''}`);
 	return 0;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	process.exit(main(process.argv.slice(2)));
 }
-

@@ -59,6 +59,9 @@ data class MethodEditDraft(
     val error: String? = null,
 ) {
     val isNew: Boolean get() = base == null
+
+    /** The draft as the unsaved-changes check compares it: the user's input only (#684). */
+    fun forLeaveCheck(): MethodEditDraft = copy(error = null)
     val heading: String get() = if (isNew) "New brewing method" else "Edit ${base?.label ?: "method"}"
 
     /** The pushed route the dialog sits on top of on the phone, if any. */

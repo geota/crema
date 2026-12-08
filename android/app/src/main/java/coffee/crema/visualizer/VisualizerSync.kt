@@ -1265,8 +1265,10 @@ class VisualizerSync(
         val sentTags = edit.tags.takeIf { it.hasMarks() && persisted.premium == true && !edit.tierSignal }
         var pushed: List<String>? = null
         if (sentTags != null) {
+            // A failed GET is classified as a failed PATCH is (web, #907): a
+            // shot gone from Visualizer (404) clears the mark, not retried forever.
             val remote = runCatchingCancellable { withFreshToken { t -> client.fetchShotDetail(t, vid) } }.getOrElse { e ->
-                backOff(localId, e, fromEdit)
+                editFailed(localId, shot, e, fromEdit)
                 return e
             }
             // A detail with no `tags` array isn't an empty list: read as one,
@@ -1309,6 +1311,16 @@ class VisualizerSync(
             settleSentEdit(localId, edit, inputs, sentTags, pushed, reply)
             return null
         }
+        editFailed(localId, shot, failure, fromEdit)
+        return failure
+    }
+
+    /**
+     * A request for [localId]'s edit failed, the GET before a tag push or the
+     * PATCH: terminal (the shot is gone, the edit refused) drops the mark and
+     * logs it; a Premium gate re-reads the tier; anything else backs off.
+     */
+    private suspend fun editFailed(localId: String, shot: ShotRow, failure: Throwable, fromEdit: Boolean) {
         val tier = if (failure is VisualizerError.PremiumGated) checkTierFor(localId) else null
         if (uploadPolicy.editFailureIsTerminal(failure) || tier == true) {
             pendingEdits.remove(localId)
@@ -1323,7 +1335,6 @@ class VisualizerSync(
         } else {
             backOff(localId, failure, fromEdit)
         }
-        return failure
     }
 
     /** A failed push of [localId]'s edit that may still land: the mark stays, backed off on the core's schedule. */

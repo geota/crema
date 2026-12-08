@@ -245,6 +245,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -273,6 +274,7 @@
 							"kind": null,
 							"label": "Flush",
 							"labelIsDefault": false,
+							"note": null,
 							"number": 1,
 							"prep": null,
 							"primary": null,
@@ -285,6 +287,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -324,6 +327,7 @@
 							"kind": "shot",
 							"label": "Shot",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 2,
 							"prep": null,
 							"primary": "18 → 36 g",
@@ -336,6 +340,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -369,6 +374,7 @@
 							"kind": "water",
 							"label": "Hot water",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 3,
 							"prep": null,
 							"primary": "120 g",
@@ -698,6 +704,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -737,6 +744,7 @@
 							"kind": "shot",
 							"label": "Shot",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 1,
 							"prep": null,
 							"primary": "18 → 36 g",
@@ -749,6 +757,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -777,6 +786,7 @@
 							"kind": null,
 							"label": "Shake",
 							"labelIsDefault": false,
+							"note": null,
 							"number": 2,
 							"prep": null,
 							"primary": null,
@@ -1097,6 +1107,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -1125,6 +1136,7 @@
 							"kind": null,
 							"label": "pour",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 1,
 							"prep": null,
 							"primary": null,
@@ -1419,6 +1431,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -1447,6 +1460,7 @@
 							"kind": null,
 							"label": "steep",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 1,
 							"prep": null,
 							"primary": null,
@@ -1878,6 +1892,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -1917,6 +1932,7 @@
 							"kind": "shot",
 							"label": "Shot",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 1,
 							"prep": null,
 							"primary": "18 → 36 g",
@@ -1929,6 +1945,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -1962,6 +1979,7 @@
 							"kind": "water",
 							"label": "Hot water",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 2,
 							"prep": null,
 							"primary": "120 g",
@@ -1974,6 +1992,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -2016,6 +2035,7 @@
 							"kind": "add",
 							"label": "Add",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 3,
 							"prep": null,
 							"primary": "+100 g",
@@ -2035,6 +2055,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -2077,6 +2098,7 @@
 							"kind": "instruction",
 							"label": "Stir in cocoa",
 							"labelIsDefault": false,
+							"note": null,
 							"number": 4,
 							"prep": "Small spoon ready",
 							"primary": "+20 g · 0:15",
@@ -2096,6 +2118,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -2132,6 +2155,7 @@
 							"kind": "steam",
 							"label": "Steam",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 5,
 							"prep": null,
 							"primary": "130 g milk",
@@ -2531,6 +2555,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -2570,6 +2595,7 @@
 							"kind": "shot",
 							"label": "Shot",
 							"labelIsDefault": true,
+							"note": null,
 							"number": 1,
 							"prep": null,
 							"primary": "18 → 36 g",
@@ -2862,6 +2888,7 @@
 						{
 							"actions": {
 								"back": false,
+								"markDone": false,
 								"next": false,
 								"redo": false,
 								"skip": false
@@ -2890,6 +2917,7 @@
 							"kind": null,
 							"label": "Flush",
 							"labelIsDefault": false,
+							"note": null,
 							"number": 1,
 							"prep": null,
 							"primary": null,

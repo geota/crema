@@ -54,7 +54,7 @@
 	import { profileLibraryView, profileSortKeys } from '#lib/profiles/library-view.js';
 	import { ProfileSort, ProfileStatus as CoreProfileStatus } from '#lib/core/crema-core.js';
 	import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getBeanStore } from '#lib/bean/index.js';
 	import { bagsPreferring, profileDeleteMessage } from '#lib/profiles/delete-confirm.js';
@@ -352,7 +352,7 @@
 		}
 		// Deleting clears every bag's preference for it (REVIEW-FINAL-2 N3): say how many.
 		const message = profileDeleteMessage(profile.name, bagsPreferring(getBeanStore().allBeans, id));
-		if (await confirmDialog({ message, confirmLabel: 'Delete', danger: true })) {
+		if (await confirmAction({ type: 'deleteProfile' }, { message, confirmLabel: 'Delete' })) {
 			store.delete(id);
 		}
 	}
@@ -630,10 +630,9 @@
 		const recipesNote =
 			n === 0 ? '' : ` Your ${n === 1 ? 'recipe' : `${n} recipes`} for it stay${n === 1 ? 's' : ''} and still run${n === 1 ? 's' : ''}.`;
 		if (
-			await confirmDialog({
+			await confirmAction({ type: 'deleteBrewMethod' }, {
 				message: `Delete the "${m.label}" method? Past brews keep the name.${recipesNote}`,
 				confirmLabel: 'Delete',
-				danger: true
 			})
 		) {
 			customMethods.remove(m.id);
@@ -657,10 +656,9 @@
 
 	async function removeRecipe(r: BrewRecipe): Promise<void> {
 		if (
-			await confirmDialog({
+			await confirmAction({ type: 'deleteRecipe' }, {
 				message: `Delete the "${r.name}" recipe?`,
 				confirmLabel: 'Delete',
-				danger: true
 			})
 		) {
 			recipeStore.remove(r.id);

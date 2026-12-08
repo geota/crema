@@ -34,6 +34,20 @@
 //! Numbers are written straight from their `f32` (never through a
 //! `serde_json::Value`, which would widen 15.3 to 15.300000190734863).
 //!
+//! **What a save canonicalises** (#930). "Value-equal" holds for what this
+//! build reads as it is. Two kinds of known field are rewritten on the
+//! first save, the same way by every build, and then stay put:
+//!
+//! - **A known number is narrowed to `f32`.** A value with more than about
+//!   7 significant digits (18.123456789) reads back as its nearest `f32`
+//!   (18.123457). Recipe numbers are grams, seconds and degrees typed with a
+//!   few decimals, which `f32` holds exactly as written. Unknown fields and
+//!   Unknown steps keep their numbers as they came.
+//! - **`contents` is written canonical** ([`Contents::from_wire`]): a known
+//!   name in lower case (`"Milk"` → `"milk"`), and an Other name trimmed,
+//!   with each run of control characters and the spaces around it as one
+//!   space (`" Oat\nmilk "` → `"Oat milk"`).
+//!
 //! The shared [`Contents`], [`Target`] and [`DeviceRole`] come from
 //! [`crate::container`]; the yield is dual-scale's [`YieldTarget`].
 
@@ -936,7 +950,7 @@ impl RecipeStep {
     /// `id` (the caller repairs duplicates).
     #[must_use]
     pub fn from_value(v: Value, fallback_id: &str) -> Self {
-        match Self::typed(v.clone()) {
+        match Self::typed(v.clone(), fallback_id) {
             Ok(step) => step,
             Err(_) => Self::unknown(v, fallback_id),
         }
@@ -958,9 +972,16 @@ impl RecipeStep {
         }
     }
 
-    fn typed(v: Value) -> Decoded<Self> {
+    fn typed(v: Value, fallback_id: &str) -> Decoded<Self> {
         let mut o = Obj::new(v, "step")?;
-        let id = o.req_str("id")?;
+        // An id that is missing or not a string is the caller's to repair,
+        // as for an Unknown step: it never makes a known step Unknown, so a
+        // step reads the same on its first load as after the repair is
+        // written (#930).
+        let id = match o.take("id") {
+            Some(Value::String(id)) => id,
+            _ => fallback_id.to_owned(),
+        };
         let label = o.opt_str("label")?;
         let prep = o.opt_str("prep")?;
         let requires = o.str_list("requires")?;
@@ -1607,12 +1628,62 @@ mod tests {
     }
 
     #[test]
+    fn a_known_step_without_an_id_stays_known_and_takes_the_fallback() {
+        for id in [None, Some(json!(7)), Some(json!(null))] {
+            let mut v = shot_step();
+            match &id {
+                None => {
+                    v.as_object_mut().unwrap().remove("id");
+                }
+                Some(bad) => v["id"] = bad.clone(),
+            }
+            let step = RecipeStep::from_value(v.clone(), "s_fallback");
+            assert!(matches!(step.kind, StepKind::Shot(_)), "{id:?}");
+            assert_eq!(step.id, "s_fallback");
+            v["id"] = json!("s_fallback");
+            assert_eq!(to_value(&step), v, "{id:?}");
+        }
+    }
+
+    #[test]
     fn numbers_are_written_from_f32_not_widened() {
         let mut v = shot_step();
         v["doseG"] = json!(15.3);
         let step = RecipeStep::from_value(v.clone(), "x");
         assert!(serde_json::to_string(&step).unwrap().contains("15.3,"));
         assert_eq!(to_value(&step), v);
+    }
+
+    #[test]
+    fn a_save_narrows_known_numbers_to_f32_and_writes_contents_canonical() {
+        let mut v = shot_step();
+        v["doseG"] = json!(18.123_456_789);
+        let step = RecipeStep::from_value(v, "x");
+        assert!(
+            serde_json::to_string(&step)
+                .unwrap()
+                .contains("\"doseG\":18.123457,")
+        );
+        let hand = |contents: &str| {
+            json!({"id": "s_1", "group": "hand", "label": null, "prep": null, "requires": [],
+                "kind": "add", "body": null, "target": null, "contents": contents,
+                "durationS": null, "advance": "manual", "vesselId": null})
+        };
+        for (stored, saved) in [
+            ("Milk", "milk"),
+            ("ICE", "ice"),
+            (" Oat\nmilk ", "Oat milk"),
+            ("oat milk", "oat milk"),
+        ] {
+            let step = RecipeStep::from_value(hand(stored), "x");
+            assert!(!matches!(step.kind, StepKind::Unknown(_)), "{stored:?}");
+            assert_eq!(to_value(&step), hand(saved), "{stored:?}");
+            // And then it stays put.
+            assert_eq!(
+                to_value(&RecipeStep::from_value(hand(saved), "x")),
+                hand(saved)
+            );
+        }
     }
 
     #[test]

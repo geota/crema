@@ -48,6 +48,10 @@ internal class RemoteConfigController(
     /** A pending edit was refused or dropped: the views built over it (this
      *  remote's cup) read the hub's values again (#662). */
     private val onPendingSettled: () -> Unit = {},
+    /** The hub's weight estimate model row (#747), for the snapshot. */
+    private val hubRetention: () -> coffee.crema.core.RetentionView? = { null },
+    /** A remote got the hub's model (#747): its core and its row take it. */
+    private val onHubRetention: (coffee.crema.core.RetentionView?) -> Unit = {},
 ) {
     // ── The hub's snapshot ───────────────────────────────────────────────────
 
@@ -112,6 +116,7 @@ internal class RemoteConfigController(
                 qcHotWaterRatio = ui.qcHotWaterRatio,
                 hotWaterTarget = ui.hotWaterTarget,
                 timeToReady = ui.timeToReady,
+                retention = hubRetention(),
                 qcFlushTimeS = ui.qcFlushTimeS,
                 qcFlushTempC = ui.qcFlushTempC,
                 qcGrind = ui.qcGrind,
@@ -202,6 +207,7 @@ internal class RemoteConfigController(
         }
         // The remote's core follows the hub's values (§7.4).
         pushCoreInputs(effectiveState())
+        onHubRetention(cfg.retention)
         appendLog("Config from the hub applied (profile ${cfg.activeProfileId})")
     }
 

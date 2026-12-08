@@ -79,6 +79,10 @@ class RestoreEngineTest {
         val pausedAt = mutableListOf<String>()
         var beforeLibrary: suspend () -> Unit = {}
         var ledgerOk = true
+        var backup: String? = null
+        var restoreStarted = false
+        override fun backupRunning() = backup
+        override suspend fun restoreStarts() { restoreStarted = true }
         override suspend fun localState() = state
         override fun machineBusy() = busy
         override suspend fun cancelTombstones(ids: List<String>) = true.also { calls += "tombstones" }
@@ -176,6 +180,33 @@ class RestoreEngineTest {
             assertIs<RestoreOutcome.Done>(e.run(p, RestoreKind.REPLACE, records(p), expected = e.plan(p, RestoreKind.REPLACE)), "re-run after $step")
             assertNull(marker.read())
         }
+    }
+
+    /** #680: a backup that started after the report's check but before the run
+     *  holds the engine is seen once it does: a Replace waits, a Merge runs. */
+    @Test
+    fun aReplaceWaitsForABackupStillBeingBuilt() = runBlocking<Unit> {
+        val sink = FakeSink(local()).apply { backup = "a backup is being made" }
+        val e = engine(sink)
+        val p = prepared()
+        val out = e.run(p, RestoreKind.REPLACE, records(p), expected = e.plan(p, RestoreKind.REPLACE))
+        assertEquals(RestoreOutcome.BackupRunning("a backup is being made"), out)
+        assertEquals("Replace waits while a backup is being made.", outcomeMessage(out))
+        assertEquals(emptyList(), sink.calls)
+        assertTrue(!sink.restoreStarted, "nothing ran")
+        assertNull(marker.read())
+        assertEquals(RestoreState.IDLE, e.state())
+        // A Merge wipes nothing: it runs.
+        val merge = FakeSink(local(beans = listOf(BEAN))).apply { backup = "a backup is being made" }
+        val m = engine(merge)
+        assertIs<RestoreOutcome.Done>(m.run(p, RestoreKind.MERGE, records(p), expected = m.plan(p, RestoreKind.MERGE)))
+    }
+
+    /** #680: the "Back up first" label is the core's, as web's. */
+    @Test
+    fun backUpFirstSaysWhereItGoes() {
+        assertEquals("Back up to Drive first", backUpFirstLabel(coffee.crema.core.BackupDestination.Drive))
+        assertEquals("Back up to a file first", backUpFirstLabel(coffee.crema.core.BackupDestination.File))
     }
 
     @Test

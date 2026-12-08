@@ -1,6 +1,8 @@
 package coffee.crema.ui.components
 
 import coffee.crema.ui.fmt
+import coffee.crema.core.ConfirmAction
+import coffee.crema.core.ConfirmGate
 import coffee.crema.core.ConfirmLevel
 import coffee.crema.ui.GrinderDot
 import androidx.compose.foundation.BorderStroke
@@ -748,19 +750,18 @@ fun CremaSlider(
 }
 
 // ── Confirm dialog — the single espresso-themed destructive-action confirm ──
-// A 1:1 port of the PWA `confirmDialog({ title, message, confirmLabel, danger })`
-// contract onto an M3 AlertDialog (M3 gives scrim/elevation/back-dismiss/a11y
-// for free; we just theme it + bake in the danger/Cancel pair). Caller owns
-// visibility: render inside `if (showConfirm) { … }`, clear the flag in both
-// onConfirm and onDismiss. Pass a core [ConfirmLevel] as `level`: `Typed` makes
-// it a danger confirm that stays disabled until the user types the exact word.
-// This is the confirm adapter (#602): a typed word is written nowhere else, and
-// scripts/check-confirm-gates.sh fails CI on a `requireTyped = "…"` literal
-// outside this file. `requireTyped` is for a word the user chose (the mains
-// voltage / frequency they type back), never a fixed one. Pass
-// `onCancel` when the second button is an answer of its own, distinct from
-// dismissing (back / tap outside) — e.g. the catalogue clash prompt's "Use
-// catalogue" vs dismiss = apply nothing.
+// A 1:1 port of the PWA `confirmDialog` / `confirmAction` contract onto an M3
+// AlertDialog (M3 gives scrim/elevation/back-dismiss/a11y for free; we just
+// theme it + bake in the danger/Cancel pair). Caller owns visibility: render
+// inside `if (showConfirm) { … }`, clear the flag in both onConfirm and
+// onDismiss. This is the confirm adapter (#602, #680): pass the [ConfirmAction]
+// and the core's table (`confirm_gate`) gives its gate — destructive or not,
+// and a word to type, matched exactly or in any case. Without an action it's a
+// plain question: nothing here can make one destructive or typed by hand.
+// scripts/check-confirm-gates.sh backs that up. Pass `onCancel` when the second
+// button is an answer of its own, distinct from dismissing (back / tap
+// outside) — e.g. the catalogue clash prompt's "Use catalogue" vs dismiss =
+// apply nothing.
 @Composable
 fun CremaConfirmDialog(
     title: String,
@@ -769,18 +770,9 @@ fun CremaConfirmDialog(
     onDismiss: () -> Unit,
     confirmLabel: String = "Confirm",
     cancelLabel: String = "Cancel",
-    danger: Boolean = false,
+    /** The action this confirms: its gate comes from the core's table. Null asks a plain question. */
+    action: ConfirmAction? = null,
     icon: String? = null,
-    /** The gate, from the core where it decides one (the restore plan's `confirm`) or [ConfirmGates]. */
-    level: ConfirmLevel = ConfirmLevel.Ask,
-    /**
-     * A word typed as a deliberate input, not a destructive gate: a value the
-     * user chose (mains voltage / frequency), or one of [ConfirmGates]' words.
-     * A destructive gate's word comes from [level].
-     */
-    requireTyped: String? = null,
-    /** Match [requireTyped] in any case (the flow-calibration word, as web does). */
-    typedIgnoreCase: Boolean = false,
     /** Optional extra content under the body (e.g. an "also delete on Visualizer" option). */
     extra: (@Composable () -> Unit)? = null,
     /** The second button's action; defaults to [onDismiss]. */
@@ -788,10 +780,11 @@ fun CremaConfirmDialog(
     /** False keeps the confirm button disabled, whatever else allows it. */
     armed: Boolean = true,
 ) {
-    val word = requireTyped ?: level.typedWord()
-    val isDanger = danger || level is ConfirmLevel.Typed
+    val gate = remember(action) { action?.let(::confirmGate) }
+    val word = gate?.level?.typedWord()
+    val isDanger = gate?.danger == true
     var typed by remember { mutableStateOf("") }
-    val confirmEnabled = confirmArmed(armed, word, typed, ignoreCase = typedIgnoreCase && requireTyped != null)
+    val confirmEnabled = armed && (gate == null || typedMatches(gate, typed))
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -833,24 +826,21 @@ fun CremaConfirmDialog(
 /** The word a [ConfirmLevel] asks the user to type, or null. */
 fun ConfirmLevel.typedWord(): String? = (this as? ConfirmLevel.Typed)?.content
 
-/** Whether [CremaConfirmDialog]'s confirm is enabled: armed, and the word typed where one is asked. */
-internal fun confirmArmed(armed: Boolean, requireTyped: String?, typed: String, ignoreCase: Boolean = false): Boolean =
-    armed && (requireTyped == null || typed.trim().equals(requireTyped, ignoreCase = ignoreCase))
+private val gateJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
-/**
- * Gates for actions the core's per-action table (#602) doesn't carry yet. They
- * live here, in the adapter, the one place a typed word may be written.
- */
-object ConfirmGates {
-    /** Settings › Erase all data. */
-    val EraseAll: ConfirmLevel = ConfirmLevel.Typed("ERASE")
+/** The core's gate for [action] (#602): its level, danger and typed-word rule. */
+fun confirmGate(
+    action: ConfirmAction,
+    core: (String) -> String = { coffee.crema.core.confirmGateJson(it) },
+): ConfirmGate = gateJson.decodeFromString(
+    ConfirmGate.serializer(),
+    core(gateJson.encodeToString(ConfirmAction.serializer(), action)),
+)
 
-    /**
-     * The flow-calibration write's word: a deliberate input, not a destructive
-     * gate, so it goes as `requireTyped` (no danger styling), matched in any
-     * case as web's Calibration section does.
-     */
-    const val FLOW_WORD = "flow"
+/** Whether [typed] passes [gate]'s word: trimmed, in any case where the gate allows. True when it asks for none. */
+fun typedMatches(gate: ConfirmGate, typed: String): Boolean {
+    val word = gate.level.typedWord() ?: return true
+    return typed.trim().equals(word, ignoreCase = gate.ignoreCase)
 }
 
 // ── Overflow (⋮) menu — circular tonal kebab + bordered anchored popup ───────

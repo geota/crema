@@ -42,7 +42,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.ble.De1BleManager
+import coffee.crema.core.ConfirmAction
 import coffee.crema.core.FirmwareBuildStatus
+import coffee.crema.ui.components.confirmGate
+import coffee.crema.ui.components.typedMatches
+import coffee.crema.ui.components.typedWord
 import coffee.crema.core.FlashPhase
 import coffee.crema.firmware.ALPHA_POINTS
 import coffee.crema.firmware.ERASE_SETTLING
@@ -268,11 +272,13 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
     if (relation(a.build, installed)?.second == true) Banner("This rolls the DE1 back to an older build.")
     if (ui.blockers.isNotEmpty()) Banner(ui.blockers.joinToString("\n") { "• " + blockerText(it) })
     ui.startProblem?.let { Banner(it) }
+    // The flash's gate, from the core's table (#602): its word, in any case.
+    val gate = remember { confirmGate(ConfirmAction.FirmwareUpdate) }
     OutlinedTextField(
         value = typed,
         onValueChange = { typed = it },
         singleLine = true,
-        label = { Text("Type “UPDATE” to start") },
+        label = { Text("Type “${gate.level.typedWord()}” to start") },
         modifier = Modifier.fillMaxWidth(),
     )
     Footer(
@@ -283,7 +289,7 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
             }
             CremaButton(
                 onClick = { flow.start() },
-                enabled = typed.trim().uppercase() == "UPDATE" && ui.blockers.isEmpty(),
+                enabled = typedMatches(gate, typed) && ui.blockers.isEmpty(),
                 label = "Update firmware",
             )
         },

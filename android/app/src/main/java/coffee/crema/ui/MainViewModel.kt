@@ -593,6 +593,7 @@ class MainViewModel @JvmOverloads constructor(
         uiState = { _ui.value },
         effectiveState = { effectiveState() },
         driveBusy = { drive.state.value.busy },
+        restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
         updateUi = { transform -> _ui.update(transform) },
         editRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
@@ -960,6 +961,12 @@ class MainViewModel @JvmOverloads constructor(
         persistLibraryNow = { library.persistLibraryNow() },
         grinderReading = { _live.value.grinderReading },
         onPendingSettled = { session.refreshCupNow() },
+        hubRetention = { flowCal.ui.value.retention },
+        onHubRetention = { view ->
+            runCatching { bridge.setHubRetentionJson(view?.let { json.encodeToString(coffee.crema.core.RetentionView.serializer(), it) }) }
+                .onFailure { appendLog("Hub weight estimate model failed: ${it.message}") }
+            flowCal.refresh()
+        },
     )
 
     /**
@@ -1429,6 +1436,13 @@ class MainViewModel @JvmOverloads constructor(
                 .distinctUntilChanged()
                 .collect { proxy.pushConfig() }
         }
+        // The hub's weight estimate model rides the snapshot (#747): a change
+        // to it re-sends it, so a remote's estimate follows the hub's.
+        viewModelScope.launch {
+            flowCal.ui.map { it.retention }
+                .distinctUntilChanged()
+                .collect { if (_ui.value.mirror == null) proxy.pushConfig() }
+        }
         // Each finished reconnect episode → one compact line in the event log
         // (and so the diagnostics ring buffer).
         coffee.crema.diag.ReconnectTimelines.recorder.onFinished = timelineLogHook
@@ -1689,9 +1703,17 @@ class MainViewModel @JvmOverloads constructor(
                     flowCalibrationRows = {
                         runCatching { FlowCalibrationStore.rowCount(bridge.flowCalibrationJson()) }.getOrNull()
                     },
-                    restoreFlowCalibration = { blob ->
+                    restoreFlowCalibration = { blob, merge ->
                         runCatching {
-                            flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
+                            if (merge) {
+                                // A ledger the core can't merge (it isn't loaded) keeps the
+                                // device's: nothing is lost, and the restore can run again.
+                                if (!bridge.mergeFlowCalibrationJson(blob)) {
+                                    appendLog("Flow calibration: the backup's ledger wasn't merged; this device keeps its own")
+                                }
+                            } else {
+                                flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
+                            }
                             flowCalibrationStore.save(bridge.flowCalibrationJson())
                             flowCal.refresh()
                         }.isSuccess
@@ -1861,6 +1883,10 @@ class MainViewModel @JvmOverloads constructor(
         // rows land atomically (UiStore.edit) and merge with what's there.
         historyLoad = viewModelScope.launch {
             holdStartupLoad?.await()
+            // Not under an erase or a restore another ViewModel still runs
+            // (review-947 follow-up 1). Only waits: the startup load holds the
+            // lock meanwhile, and prefs never wait on the history (#310 P3a).
+            coffee.crema.persist.StoreLock.awaitFree()
             library.loadHistory()
         }
         // The stage-1 index (#310 A1) once the rows are in: its boot check, and
@@ -1892,56 +1918,60 @@ class MainViewModel @JvmOverloads constructor(
         // The other persisted stores in one coroutine, sequentially.
         startupLoad = viewModelScope.launch {
             holdStartupLoad?.await()
-            library.loadLibrary()
-            loadPrefs()
-            // Grinder records and bag grinds (#488): once the library and the
-            // settings (whose grinderModel it reads) are in.
-            library.migrateGrinderLibrary()
-            // Seed the learned SAW drip model into the core (it survives
-            // bridge.reset() in-core, so startup is the only seed point).
-            // A corrupt blob is quarantined, not lost (SawModelStore.seed).
-            runCatching { sawModelStore.seed(bridge::loadSawModelJson, ::appendLog) }
-                .onFailure { appendLog("SAW model seed failed: ${it.message}") }
-            // The flow-calibration ledger (#673), the same way.
-            runCatching { flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog) }
-                .onFailure { appendLog("Flow calibration seed failed: ${it.message}") }
-            flowCal.refresh()
-            // The learned warm-ups (#671); an unparsable blob loads empty.
-            runCatching { warmupModelStore.load().let { bridge.loadWarmupModelJson(it) } }
-                .onFailure { appendLog("Warm-up model seed failed: ${it.message}") }
-            library.loadProfileMeta()
-            library.loadCustomProfiles()
-            // Seed the core's stop targets from the profile just restored.
-            // Startup restore doesn't go through setActiveProfile, so without
-            // this the core holds no weight/volume/max-time target until the
-            // first app-started shot — and a shot started at the machine's GHC
-            // never triggers that push, so it would arm nothing at all
-            // (geota/crema#56). Pure core state; safe while disconnected.
-            session.pushStopTargets()
-            maintenance.load()
-            // A restore a kill left part-way says so; one that finished runs its deletes.
-            restoreEngine.checkAtBoot()?.let { name ->
-                _ui.update { it.copy(interruptedRestore = name) }
-                notifyUser("Your last restore from $name didn't finish. Run it again to complete it.")
-            }
-            // UI-only work: a headless session runs it at its first foreground.
-            afterFirstForeground {
-                // Uploads that failed last time retry now (F17).
-                visualizer.drainSoon()
-                // Daily Visualizer Premium check (gates the edit sync's Premium-only fields).
-                visualizer.refreshPremiumIfStale()
-                sharing.start()
-                // Daily automatic Drive backup (issue #36) — after the prefs (the
-                // toggle); it waits for the Drive tokens itself, and for the rows.
-                // The rows land whatever the store's health: what holds the backup
-                // back from a store that came up lost or unavailable is
-                // `Stores.unhealthy()`, which the store's health is recorded in.
-                viewModelScope.launch {
-                    library.awaitRows()
-                    drive.autoBackupIfDue(_ui.value.autoDriveBackup, _ui.value.driveBackupWeekly, _ui.value.driveBackupWifiOnly)
+            // After an erase another ViewModel still runs, never beside it
+            // (review-947 follow-up 1).
+            coffee.crema.persist.StoreLock.mutex.withLock {
+                library.loadLibrary()
+                loadPrefs()
+                // Grinder records and bag grinds (#488): once the library and the
+                // settings (whose grinderModel it reads) are in.
+                library.migrateGrinderLibrary()
+                // Seed the learned SAW drip model into the core (it survives
+                // bridge.reset() in-core, so startup is the only seed point).
+                // A corrupt blob is quarantined, not lost (SawModelStore.seed).
+                runCatching { sawModelStore.seed(bridge::loadSawModelJson, ::appendLog) }
+                    .onFailure { appendLog("SAW model seed failed: ${it.message}") }
+                // The flow-calibration ledger (#673), the same way.
+                runCatching { flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog) }
+                    .onFailure { appendLog("Flow calibration seed failed: ${it.message}") }
+                flowCal.refresh()
+                // The learned warm-ups (#671); an unparsable blob loads empty.
+                runCatching { warmupModelStore.load().let { bridge.loadWarmupModelJson(it) } }
+                    .onFailure { appendLog("Warm-up model seed failed: ${it.message}") }
+                library.loadProfileMeta()
+                library.loadCustomProfiles()
+                // Seed the core's stop targets from the profile just restored.
+                // Startup restore doesn't go through setActiveProfile, so without
+                // this the core holds no weight/volume/max-time target until the
+                // first app-started shot — and a shot started at the machine's GHC
+                // never triggers that push, so it would arm nothing at all
+                // (geota/crema#56). Pure core state; safe while disconnected.
+                session.pushStopTargets()
+                maintenance.load()
+                // A restore a kill left part-way says so; one that finished runs its deletes.
+                restoreEngine.checkAtBoot()?.let { name ->
+                    _ui.update { it.copy(interruptedRestore = name) }
+                    notifyUser("Your last restore from $name didn't finish. Run it again to complete it.")
                 }
-                // Daily automatic release check (opt-in, default off).
-                maybeAutoUpdateCheck()
+                // UI-only work: a headless session runs it at its first foreground.
+                afterFirstForeground {
+                    // Uploads that failed last time retry now (F17).
+                    visualizer.drainSoon()
+                    // Daily Visualizer Premium check (gates the edit sync's Premium-only fields).
+                    visualizer.refreshPremiumIfStale()
+                    sharing.start()
+                    // Daily automatic Drive backup (issue #36) — after the prefs (the
+                    // toggle); it waits for the Drive tokens itself, and for the rows.
+                    // The rows land whatever the store's health: what holds the backup
+                    // back from a store that came up lost or unavailable is
+                    // `Stores.unhealthy()`, which the store's health is recorded in.
+                    viewModelScope.launch {
+                        library.awaitRows()
+                        drive.autoBackupIfDue(_ui.value.autoDriveBackup, _ui.value.driveBackupWeekly, _ui.value.driveBackupWifiOnly)
+                    }
+                    // Daily automatic release check (opt-in, default off).
+                    maybeAutoUpdateCheck()
+                }
             }
         }
         startupLoad.invokeOnCompletion {
@@ -1972,6 +2002,8 @@ class MainViewModel @JvmOverloads constructor(
     /** One controller's own-state load. A failure is logged here: the controller
      *  has already let its waiters go, refusing, so nothing runs on its defaults. */
     private fun loadOwnState(service: String, load: suspend () -> Unit) = viewModelScope.launch {
+        // Not under an erase another ViewModel still runs (review-947 follow-up 1).
+        coffee.crema.persist.StoreLock.awaitFree()
         runCatchingCancellable { load() }.onFailure { appendLog("$service state load failed: ${it.message}") }
     }
 
@@ -2481,6 +2513,7 @@ class MainViewModel @JvmOverloads constructor(
                 val kind = kindOf(mode)
                 val prepared = runCatching { withContext(Dispatchers.IO) { prepare(stage) } }
                     .getOrElse { notifyUser(if (it is IncomingUnread) it.message.orEmpty() else "Restore failed: ${it.message}"); return@launch }
+                awaitStoresLoaded()
                 beforeRestorePlan?.invoke()
                 // The plan first: its verdict says whether this is a backup at all.
                 val plan = restoreEngine.plan(prepared, kind)
@@ -2560,7 +2593,7 @@ class MainViewModel @JvmOverloads constructor(
         _ui.update { it.copy(restoreReport = it.restoreReport?.copy(backingUp = true)) }
         viewModelScope.launch {
             val line = try {
-                backUpBeforeRestore(toDrive)
+                backUpBeforeRestore(toDrive) { pendingRestore === pending && _ui.value.restoreReport != null }
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -2580,13 +2613,30 @@ class MainViewModel @JvmOverloads constructor(
         restoreSaveReply?.complete(uri)
     }
 
-    /** [restoreBackUpFirst]'s backup: the line the report leads with. */
-    private suspend fun backUpBeforeRestore(toDrive: Boolean): String {
+    /** The save picker couldn't open (no app handles it): the backup ends with a line, and Replace is armed again (#680). */
+    fun restoreSavePickerFailed() {
+        restoreSavePickerFailed = true
+        restoreSaveReply?.complete(null)
+    }
+
+    @Volatile private var restoreSavePickerFailed = false
+
+    /**
+     * [restoreBackUpFirst]'s backup: the line the report leads with. A report
+     * dismissed while the file backup builds ([reportOpen] false) opens no
+     * save picker afterwards: nothing is waiting for it (#680).
+     */
+    private suspend fun backUpBeforeRestore(toDrive: Boolean, reportOpen: () -> Boolean): String {
         if (toDrive) {
             return if (drive.backupNowAwait() != null) "Backed up to Google Drive."
             else "The Drive backup didn't finish, so nothing was saved there."
         }
         val zip = library.buildBackupZip(BackupKind.FILE) ?: return "No backup was made, so nothing was saved."
+        if (!reportOpen()) {
+            coffee.crema.ui.releaseBackupFile(zip.file)
+            return "No backup was made, so nothing was saved."
+        }
+        restoreSavePickerFailed = false
         val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { restoreSaveReply = it }
         _ui.update { it.copy(restoreSave = library.backupFileName()) }
         val uri = try {
@@ -2596,6 +2646,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         if (uri == null) {
             coffee.crema.ui.releaseBackupFile(zip.file)
+            if (restoreSavePickerFailed) return "The save picker couldn't open, so nothing was saved."
             return "The backup wasn't saved: the save picker was closed."
         }
         if (!library.saveBackupFile(uri, zip.file)) return "The backup couldn't be written, so nothing was saved."
@@ -2638,6 +2689,16 @@ class MainViewModel @JvmOverloads constructor(
         _ui.update { it.copy(restoreReport = null) }
     }
 
+    /**
+     * A restore plans against loaded stores: one picked while they load (or
+     * while an erase another ViewModel still runs holds the loads back,
+     * review-947 follow-up 1) waits for them instead of refusing.
+     */
+    private suspend fun awaitStoresLoaded() {
+        startupLoad.join()
+        historyLoad.join()
+    }
+
     /** The records a run of [plan] needs, read off the main thread. */
     private suspend fun readRecords(prepared: coffee.crema.restore.PreparedBackup, plan: coffee.crema.core.RestorePlan) =
         withContext(Dispatchers.IO) {
@@ -2651,7 +2712,9 @@ class MainViewModel @JvmOverloads constructor(
         pending.stage?.let(::holdStage)
         picksRunning += pending.pick
         try {
-            runPendingHeld(pending)
+            // Never beside an erase, even one an earlier ViewModel still runs:
+            // it would delete what this restores (review-947 follow-up 1).
+            coffee.crema.persist.StoreLock.mutex.withLock { runPendingHeld(pending) }
         } finally {
             picksRunning -= pending.pick
             pending.stage?.let(::releaseStage)
@@ -2668,6 +2731,12 @@ class MainViewModel @JvmOverloads constructor(
         }
         beforeRestoreRun?.invoke()
         val outcome = restoreEngine.run(pending.prepared, pending.kind, pending.records, pending.revive, expected = pending.plan)
+        if (outcome is coffee.crema.restore.RestoreOutcome.BackupRunning) {
+            // A backup started between the report's check and the run (#680):
+            // the report stays, as when Replace is pressed during one.
+            showReport(pending, lead = coffee.crema.restore.outcomeMessage(outcome))
+            return
+        }
         if (outcome is coffee.crema.restore.RestoreOutcome.Changed) {
             // The newest pick wins (#413): a re-report for an older pick never
             // replaces a newer one. Its report goes, and its stage with it.
@@ -2729,6 +2798,7 @@ class MainViewModel @JvmOverloads constructor(
         val stage = newRestoreStage()
         try {
             val prepared = coffee.crema.restore.prepareBackup(bytes, "a backup", photosIn(stage))
+            awaitStoresLoaded()
             val plan = restoreEngine.plan(prepared, kind)
             if (plan.verdict == coffee.crema.core.Verdict.Refused) {
                 notifyUser(coffee.crema.restore.refusalMessage(plan))
@@ -4255,7 +4325,7 @@ class MainViewModel @JvmOverloads constructor(
      * in-flight save left behind. The Visualizer and Drive grants are revoked
      * after their tokens are gone from disk.
      */
-    fun eraseAll() {
+    fun eraseAll(): Job {
         // Reset the maintenance counters too (a fresh-install state).
         val freshMaintenance = maintenance.erase()
         // A fresh stop-at-weight model (null = start learning again).
@@ -4274,28 +4344,51 @@ class MainViewModel @JvmOverloads constructor(
         // The library/history/custom-profile share (UI rows + the
         // active-profile reseed via refreshProfiles).
         library.eraseAll()
-        viewModelScope.launch {
-            val historyStayed = library.eraseStoredData()
-            guided.eraseStoredData()
-            settings.erase()
-            maintenance.eraseStored(freshMaintenance)
-            sawModelStore.erase()
-            flowCalibrationStore.erase()
-            warmupModelStore.erase()
-            cupStore.erase()
-            // Sign-ins are personal data too (review 05 P2-1), and so are the
-            // sync logs, settings and cursors (final review 04 P3-3).
-            visualizer.eraseAll()
-            decent.eraseAll()
-            drive.eraseAll()
-            // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
-            proxy.eraseRelayData()
-            val left = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                bleRecorder.eraseCaptures()
-                historyStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
-            }
-            if (left.isNotEmpty()) appendLog("Erase: couldn't delete ${left.joinToString()}")
-            notifyUser(eraseNotice(left))
+        // Memory is wiped: the disk half must finish even if the ViewModel
+        // ends meanwhile, or the next launch reads the old data back (#760).
+        // Started whatever the scope's state, and not cancelled by it (#754).
+        return viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { eraseStored(freshMaintenance) }
+        }
+    }
+
+    /** Test seam: runs between Erase's history erase and the rest of its disk half (#760). */
+    @androidx.annotation.VisibleForTesting
+    internal var eraseHeldForTest: suspend () -> Unit = {}
+
+    /**
+     * [eraseAll]'s disk half, every store and copy, then the notice. Under
+     * [coffee.crema.persist.StoreLock]: a ViewModel built meanwhile (a quick
+     * leave-and-return) loads after it, and its restore lands after it,
+     * never into the half it hasn't reached yet (review-947 follow-up 1).
+     */
+    private suspend fun eraseStored(freshMaintenance: coffee.crema.core.MaintenanceState) {
+        val left = coffee.crema.persist.StoreLock.mutex.withLock { eraseStoredLocked(freshMaintenance) }
+        if (left.isNotEmpty()) appendLog("Erase: couldn't delete ${left.joinToString()}")
+        notifyUser(eraseNotice(left))
+    }
+
+    /** [eraseStored] under the lock: what couldn't be deleted. */
+    private suspend fun eraseStoredLocked(freshMaintenance: coffee.crema.core.MaintenanceState): List<String> {
+        val historyStayed = library.eraseStoredData()
+        eraseHeldForTest()
+        guided.eraseStoredData()
+        settings.erase()
+        maintenance.eraseStored(freshMaintenance)
+        sawModelStore.erase()
+        flowCalibrationStore.erase()
+        warmupModelStore.erase()
+        cupStore.erase()
+        // Sign-ins are personal data too (review 05 P2-1), and so are the
+        // sync logs, settings and cursors (final review 04 P3-3).
+        visualizer.eraseAll()
+        decent.eraseAll()
+        drive.eraseAll()
+        // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
+        proxy.eraseRelayData()
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            bleRecorder.eraseCaptures()
+            historyStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
         }
     }
 

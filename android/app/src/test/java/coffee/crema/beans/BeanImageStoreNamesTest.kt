@@ -104,4 +104,55 @@ class BeanImageStoreNamesTest {
         assertEquals("one", photo("bean:1"))
         assertFalse(legacy.exists())
     }
+
+    // ── #730 ─────────────────────────────────────────────────────────────
+
+    private fun bag(id: String, photo: Boolean) =
+        newBean("Bag $id", null, null, null, 0L).copy(id = id, imageRef = if (photo) BeanImageStore.refForBean(id) else null)
+
+    private fun oldPhoto(id: String, text: String = "photo of $id") =
+        File(legacy, BeanImageStore.legacyName(id)).apply { parentFile!!.mkdirs(); writeText(text) }
+
+    @Test
+    fun `a bag missing from a recovered library gets its set-aside photo back`() {
+        oldPhoto("bean:a")
+        oldPhoto("bean:b")
+        // The library loaded from an older copy: bean:b, added in the last save, isn't in it.
+        migrate(listOf("bean:a"))
+        assertEquals("photo of bean:a", photo("bean:a"))
+        assertEquals(null, photo("bean:b"), "nothing claimed it")
+        assertTrue(File(done, BeanImageStore.legacyName("bean:b")).isFile, "set aside, not lost")
+        // A later load has bean:b back, with its photo ref.
+        val log = mutableListOf<String>()
+        BeanImageStore.recoverSetAsideIn(v2, listOf(done), BeanImageStore.photoClaimants(listOf(bag("bean:a", true), bag("bean:b", true))), { log += it })
+        assertEquals("photo of bean:b", photo("bean:b"))
+        assertFalse(File(done, BeanImageStore.legacyName("bean:b")).exists())
+        assertTrue(log.single().contains("brought bean:b's photo back"), "$log")
+        // Nothing missing: nothing moves, nothing logged.
+        log.clear()
+        BeanImageStore.recoverSetAsideIn(v2, listOf(done), listOf("bean:a", "bean:b"), { log += it })
+        assertTrue(log.isEmpty())
+    }
+
+    @Test
+    fun `a photo whose move failed comes back from the set-aside folder`() {
+        // A single rename that failed leaves the file in the old folder, set aside with it.
+        File(done, BeanImageStore.legacyName("bean:c")).apply { parentFile!!.mkdirs(); writeText("photo of bean:c") }
+        val older = File(tmp.root, "bean-images-old-2").apply { mkdirs() }
+        BeanImageStore.recoverSetAsideIn(v2, listOf(done, older), listOf("bean:c"))
+        assertEquals("photo of bean:c", photo("bean:c"))
+    }
+
+    @Test
+    fun `a bag whose photo was removed gets no file back`() {
+        oldPhoto("bean:a")
+        oldPhoto("bean:gone")
+        val beans = listOf(bag("bean:gone", false), bag("bean:a", true))
+        assertEquals(listOf("bean:a"), BeanImageStore.photoClaimants(beans))
+        migrate(BeanImageStore.photoClaimants(beans))
+        assertEquals("photo of bean:a", photo("bean:a"))
+        assertEquals(null, photo("bean:gone"), "a removed photo stays out of v2, so out of backups")
+        BeanImageStore.recoverSetAsideIn(v2, listOf(done), BeanImageStore.photoClaimants(beans))
+        assertEquals(null, photo("bean:gone"), "and isn't brought back either")
+    }
 }

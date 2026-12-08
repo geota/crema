@@ -2,14 +2,14 @@
 import '#lib/testing/dom-stubs.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { getBeanStore, type Bean } from '#lib/bean/index.js';
 import BeanDeleteSplit from './BeanDeleteSplit.svelte';
 import PhoneBeanCard from './PhoneBeanCard.svelte';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 
 vi.mock('#lib/components/shared/confirm-dialog.svelte.js', () => ({
-	confirmDialog: vi.fn()
+	confirmAction: vi.fn()
 }));
 Element.prototype.animate = vi.fn(
 	() => ({ cancel: vi.fn(), finish: vi.fn() }) as unknown as Animation
@@ -98,7 +98,7 @@ describe('BeanDeleteSplit as a sheet', () => {
 		if (host) unmount(host);
 		host = null;
 		document.body.innerHTML = '';
-		vi.mocked(confirmDialog).mockReset();
+		vi.mocked(confirmAction).mockReset();
 	});
 
 	it('keeps the confirmation: Cancel deletes nothing, Delete deletes the bag', async () => {
@@ -118,13 +118,14 @@ describe('BeanDeleteSplit as a sheet', () => {
 				b.textContent?.includes('Delete from this device')
 			)!;
 
-		vi.mocked(confirmDialog).mockResolvedValueOnce(false);
+		vi.mocked(confirmAction).mockResolvedValueOnce(false);
 		local().click();
-		await vi.waitFor(() => expect(confirmDialog).toHaveBeenCalledOnce());
+		await vi.waitFor(() => expect(confirmAction).toHaveBeenCalledOnce());
+		expect(vi.mocked(confirmAction).mock.calls[0][0]).toEqual({ type: 'deleteBag' });
 		await Promise.resolve();
 		expect(library.getBean(id)).toBeTruthy();
 
-		vi.mocked(confirmDialog).mockResolvedValueOnce(true);
+		vi.mocked(confirmAction).mockResolvedValueOnce(true);
 		local().click();
 		await vi.waitFor(() => expect(library.getBean(id)).toBeFalsy());
 	});
