@@ -1,0 +1,75 @@
+{
+  "fn": "saver_status_lines",
+  "cases": [
+    {
+      "name": "Disconnected ignores a stale Idle and tank reading",
+      "input": {"snapshot": {"state":"Idle", "tankDepthMm":8, "refillThresholdMm":5}},
+      "expected": [{"text":"Disconnected", "tone":"normal"}]
+    },
+    {
+      "name": "Connected before the first state",
+      "input": {"snapshot": {"connected":true}},
+      "expected": [{"text":"Connecting…", "tone":"normal"}]
+    },
+    {
+      "name": "Asleep with wake allowed",
+      "input": {"snapshot": {"connected":true, "state":"Sleep", "wakeWithSaver":true}},
+      "expected": [{"text":"Asleep · tap to wake", "tone":"normal"}]
+    },
+    {
+      "name": "Asleep without promising wake when disabled",
+      "input": {"snapshot": {"connected":true, "state":"GoingToSleep"}},
+      "expected": [{"text":"Asleep", "tone":"normal"}]
+    },
+    {
+      "name": "Estimated wall time is shell-localised",
+      "input": {"snapshot": {"connected":true, "state":"SchedIdle", "substate":"Heating", "readyTime":"7:42"}, "ttr":{"status":"Estimating", "secs":120, "priorRows":1}},
+      "expected": [{"text":"Heating · ready about 7:42", "tone":"warm"}]
+    },
+    {
+      "name": "No estimate uses plain Heating, even with a stale time label",
+      "input": {"snapshot": {"connected":true, "state":"Idle", "substate":"Heating", "readyTime":"7:42"}, "ttr":{"status":"NoEstimate", "priorRows":0}},
+      "expected": [{"text":"Heating", "tone":"warm"}]
+    },
+    {
+      "name": "Ready without maintenance",
+      "input": {"snapshot": {"connected":true, "state":"Idle", "substate":"Ready"}},
+      "expected": [{"text":"Ready", "tone":"normal"}]
+    },
+    {
+      "name": "Firmware Ready outranks a stale estimate",
+      "input": {"snapshot": {"connected":true, "state":"Idle", "substate":"Ready", "readyTime":"7:42"}, "ttr":{"status":"AlmostReady", "secs":20, "priorRows":1}},
+      "expected": [{"text":"Ready", "tone":"normal"}]
+    },
+    {
+      "name": "Machine fault takes the main warning line",
+      "input": {"snapshot": {"connected":true, "state":"FatalError", "machineError":"A temperature sensor failed or is reading out of range."}},
+      "expected": [{"text":"Machine error", "tone":"warning"}]
+    },
+    {
+      "name": "Tank low is second warning line",
+      "input": {"snapshot":{"connected":true, "state":"Idle", "substate":"Ready", "tankDepthMm":8, "refillThresholdMm":5}},
+      "expected": [{"text":"Ready", "tone":"normal"}, {"text":"Water low · refill", "tone":"warning"}]
+    },
+    {
+      "name": "Descale due without a low tank",
+      "input": {"snapshot":{"connected":true, "state":"Idle", "substate":"Ready", "tankDepthMm":35, "refillThresholdMm":5, "maintenance":{"filterUsedLitres":1,"filterPercent":98,"filterOk":true,"descaleSinceLitres":130,"descaleOk":false,"cleanSinceHours":0,"cleanOk":true,"filterEnabled":true,"descaleEnabled":true,"cleanEnabled":true,"screenSinceShots":0,"screenSinceDays":0,"screenIntervalShots":100,"screenIntervalDays":7,"screenAtMs":0,"screenOk":true,"screenEnabled":true,"burrs":[]}}},
+      "expected": [{"text":"Ready", "tone":"normal"}, {"text":"Descale due", "tone":"warning"}]
+    },
+    {
+      "name": "Filter due without a low tank or descale",
+      "input": {"snapshot":{"connected":true,"state":"Idle","substate":"Ready","maintenance":{"filterUsedLitres":60,"filterPercent":0,"filterOk":false,"descaleSinceLitres":1,"descaleOk":true,"cleanSinceHours":72,"cleanOk":false,"filterEnabled":true,"descaleEnabled":true,"cleanEnabled":true,"screenSinceShots":150,"screenSinceDays":8,"screenIntervalShots":100,"screenIntervalDays":7,"screenAtMs":0,"screenOk":false,"screenEnabled":true,"burrs":[]}}},
+      "expected": [{"text":"Ready", "tone":"normal"}, {"text":"Filter due", "tone":"warning"}]
+    },
+    {
+      "name": "Only the spec's maintenance categories appear",
+      "input": {"snapshot":{"connected":true,"state":"Idle","substate":"Ready","maintenance":{"filterUsedLitres":1,"filterPercent":98,"filterOk":true,"descaleSinceLitres":1,"descaleOk":true,"cleanSinceHours":72,"cleanOk":false,"filterEnabled":true,"descaleEnabled":true,"cleanEnabled":true,"screenSinceShots":150,"screenSinceDays":8,"screenIntervalShots":100,"screenIntervalDays":7,"screenAtMs":0,"screenOk":false,"screenEnabled":true,"burrs":[]}}},
+      "expected": [{"text":"Ready", "tone":"normal"}]
+    },
+    {
+      "name": "Low tank wins over simultaneous descale and filter",
+      "input": {"snapshot":{"connected":true,"state":"Idle", "substate":"Ready", "tankDepthMm":8,"refillThresholdMm":5,"maintenance":{"filterUsedLitres":60,"filterPercent":0,"filterOk":false,"descaleSinceLitres":130,"descaleOk":false,"cleanSinceHours":0,"cleanOk":true,"filterEnabled":true,"descaleEnabled":true,"cleanEnabled":true,"screenSinceShots":0,"screenSinceDays":0,"screenIntervalShots":100,"screenIntervalDays":7,"screenAtMs":0,"screenOk":true,"screenEnabled":true,"burrs":[]}}},
+      "expected": [{"text":"Ready", "tone":"normal"}, {"text":"Water low · refill", "tone":"warning"}]
+    }
+  ]
+}

@@ -43,8 +43,8 @@ use crate::brew::{BrewRecipe, BrewStep, BrewStepKind, StepAdvance, brew_method_p
 use crate::brew_builtin::{default_builtin_recipe_id, is_builtin_recipe, is_legacy_default_recipe};
 use crate::container::{Contents, DeviceRole, Target, TargetMode};
 use crate::recipe::{
-    DecodeError, HandBrew, ManualKind, ManualStep, RECIPE_DOC_V, RecipeDoc, RecipeEntry,
-    RecipeStep, RecipeYield, StepKind, StepTarget, Usually, finite_f32, json_value_eq,
+    DecodeError, HandBrew, HandWater, HandWaterTarget, ManualKind, ManualStep, RECIPE_DOC_V,
+    RecipeDoc, RecipeEntry, RecipeStep, StepKind, StepTarget, Usually, finite_f32, json_value_eq,
     migrated_step_id,
 };
 use crate::yield_target::YieldTarget;
@@ -150,6 +150,13 @@ const NEW_STEP_KEYS: &[&str] = &[
     "durationS",
     "advance",
     "vesselId",
+    // Old arbitrary extras must not be mistaken for imported capability intent.
+    "pourSettings",
+    "targetVolumeMl",
+    "flowMlPerSec",
+    "heaterOff",
+    "disabled",
+    "vesselSnapshot",
 ];
 
 /// Split `map` into the keys the migration reads and the rest; the rest
@@ -287,6 +294,7 @@ fn migrate_step_typed(v: &Value, id: String) -> Result<RecipeStep, DecodeError> 
             duration_s,
             advance,
             vessel_id: None,
+            pour_settings: None,
         }),
         extra: {
             let mut extra = leftover(map, OLD_STEP_KEYS, NEW_STEP_KEYS);
@@ -366,7 +374,7 @@ pub fn migrate_recipe(v: &Value, ctx: MigrateCtx) -> Result<RecipeDoc, DecodeErr
     let brew = HandBrew {
         method: req_str(map, "method")?,
         dose_g: req_f32(map, "doseG")?,
-        water: RecipeYield::new(YieldTarget::Grams(water_g)),
+        water: HandWater::new(YieldTarget::Grams(water_g)),
         temp_c: get_f32(map, "tempC")?,
         extra: Map::new(),
     };
@@ -612,11 +620,12 @@ pub fn recipe_store_load_json(input_json: &str) -> Result<String, String> {
 #[must_use]
 pub fn legacy_brew_recipe(doc: &RecipeDoc) -> Option<BrewRecipe> {
     let brew = doc.brew.as_ref()?;
-    let YieldTarget::Grams(water_g) = brew.water.target else {
+    let HandWaterTarget::Mass(YieldTarget::Grams(water_g)) = brew.water.target else {
         return None;
     };
     let plain = brew.extra.is_empty()
         && brew.water.extra.is_empty()
+        && brew.water.ratio_ml_per_g.is_none()
         && doc.extra.is_empty()
         && doc.requires.is_empty()
         && doc.usually == Usually::default()
@@ -639,6 +648,7 @@ pub fn legacy_brew_recipe(doc: &RecipeDoc) -> Option<BrewRecipe> {
                 || !s.extra.is_empty()
                 || m.body.is_some()
                 || m.vessel_id.is_some()
+                || m.pour_settings.is_some()
                 || !ids.insert(s.id.as_str())
             {
                 return None;

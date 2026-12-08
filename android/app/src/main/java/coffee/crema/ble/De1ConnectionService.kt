@@ -35,8 +35,8 @@ import coffee.crema.headless.WindowActionReceiver
  *
  * A headless window (#821) shows its own text and actions here, below a
  * firmware flash's; the notification is always silent and low priority (X37).
- * While the window is the only reason to run, the wake lock is timed to its
- * deadline ([ServiceMode.wakeLockUntil]).
+ * The wake lock is held as [ServiceMode.wakeLock] says: untimed only for a
+ * firmware flash, otherwise timed or not held (B1-wakelock).
  */
 class De1ConnectionService : Service() {
 
@@ -84,7 +84,7 @@ class De1ConnectionService : Service() {
             return START_NOT_STICKY
         }
         instance = this
-        acquireWakeLock(mode.wakeLockUntil)
+        holdWakeLock(mode.wakeLock)
         // NOT sticky: if the OS reclaims us, the controller re-decides on the next
         // app launch rather than restarting a bare keep-alive on its own.
         return START_NOT_STICKY
@@ -110,17 +110,29 @@ class De1ConnectionService : Service() {
     }
 
     /**
-     * Hold the wake lock until monotonic [until], or for as long as the
-     * service runs (null). Untimed for the keep-alive and a firmware flash on
-     * purpose: the lock lives exactly as long as this service (released in
-     * onDestroy), and the controller stops the service whenever its gates
-     * drop (setting, DE1 link, external power); a timeout would silently end
-     * the keep-alive on a wall tablet mid-day. Timed while a headless window
-     * is the only reason to run, so nothing holds it past the window
-     * (session-holder deep dive §7.7, the 2 h vitals line).
+     * Hold the wake lock as [hold] says. Untimed only for a firmware flash,
+     * which must not stall mid-write and ends on its own; the lock still
+     * lives no longer than this service (released in onDestroy). A headless
+     * window's is timed to its deadline and the charging keep-alive's to
+     * [KeepAliveLock]'s, or not held, so a wall tablet stays under Android
+     * vitals' 2 h line (session-holder deep dive §7.7, B1-wakelock). A lapsed
+     * lock never stops the service: only the CPU may sleep.
      */
     @android.annotation.SuppressLint("WakelockTimeout")
-    private fun acquireWakeLock(until: Long?) {
+    private fun holdWakeLock(hold: WakeHold) {
+        val at = android.os.SystemClock.elapsedRealtime()
+        val timeoutMs = (hold as? WakeHold.Until)?.atMs?.let { end ->
+            if (end <= at) 0L else end - at
+        }
+        // A notification change can replay a timed mode after its deadline.
+        // Never reacquire then, or extend a short remaining hold by rounding
+        // its timeout up again; the controller already rounded its deadline.
+        if (hold == WakeHold.None || timeoutMs == 0L) {
+            runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+                .onFailure { Log.w(TAG, "wake lock release failed", it) }
+            Log.i(TAG, "background-connection service running — no wake lock")
+            return
+        }
         // A denied WAKE_LOCK (OEM AppOps quirk) must degrade to "no wake lock",
         // not crash the app (geota/crema#72) — the foreground service alone
         // still keeps the process unfrozen.
@@ -139,13 +151,9 @@ class De1ConnectionService : Service() {
         // Not reference counted: a re-acquire replaces the timeout, and an
         // untimed acquire cancels one.
         runCatching {
-            if (until == null) {
-                lock.acquire()
-            } else {
-                lock.acquire((until - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(MIN_WAKE_LOCK_MS))
-            }
+            if (timeoutMs == null) lock.acquire() else lock.acquire(timeoutMs)
         }.onFailure { Log.w(TAG, "wake lock acquire failed", it) }
-        Log.i(TAG, "background-connection service running — wake lock ${if (until == null) "held" else "held until the window's deadline"}")
+        Log.i(TAG, "background-connection service running — wake lock ${if (timeoutMs != null) "held for ${timeoutMs / 1000} s" else "held"}")
     }
 
     private fun releaseWakeLock() {
@@ -204,7 +212,7 @@ class De1ConnectionService : Service() {
                 context.getSystemService(NotificationManager::class.java)
                     .notify(NOTIF_ID, buildNotification(context, next))
             }.onFailure { Log.w(TAG, "notification update failed", it) }
-            instance?.acquireWakeLock(next.wakeLockUntil)
+            instance?.holdWakeLock(next.wakeLock)
         }
 
         internal fun buildNotification(context: Context, mode: ServiceMode): Notification {
@@ -240,8 +248,6 @@ class De1ConnectionService : Service() {
                 .build()
         }
 
-        /** A timed wake lock is never shorter than this. */
-        private const val MIN_WAKE_LOCK_MS = 60_000L
         private const val TAG = "De1ConnectionService"
         private const val CHANNEL_ID = "de1_background_connection"
         private const val NOTIF_ID = 4265

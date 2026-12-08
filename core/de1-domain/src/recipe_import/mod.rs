@@ -1,0 +1,648 @@
+//! Pure preview/apply for foreign recipe files (§7.3). No command, selected
+//! recipe, or current machine setting is changed by an import.
+
+mod sources;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::crema_profile::{CremaProfile, ProfileSource, from_wire, to_wire};
+use crate::recipe::{RecipeEntry, migrated_step_id};
+
+/// An imported profile reference with no content match or explicit local choice.
+/// Not a profile id; the editor can replace it with a real profile.
+pub(crate) const UNRESOLVED_PROFILE_ID: &str = "import:unresolved-profile";
+
+/// Foreign profile references may only have a title, or carry a frozen copy.
+#[derive(Debug, Clone)]
+struct ProfileRef {
+    name: String,
+    embedded: Option<CremaProfile>,
+}
+
+/// A normalized reference and the source values that depend on it.
+#[derive(Debug, Clone)]
+struct Reference {
+    name: Option<String>,
+    qualifier: Option<String>,
+    weight_g: Option<f32>,
+    step: Option<usize>,
+    settings: Value,
+}
+
+impl Reference {
+    fn coffee(name: &str, roaster: Option<&str>) -> Self {
+        Self {
+            name: Some(name.into()),
+            qualifier: roaster.map(str::to_owned),
+            weight_g: None,
+            step: None,
+            settings: Value::Null,
+        }
+    }
+    fn grinder(preset: Option<&str>, name: Option<&str>, settings: Value) -> Self {
+        Self {
+            name: name.map(str::to_owned),
+            qualifier: preset.map(str::to_owned),
+            weight_g: None,
+            step: None,
+            settings,
+        }
+    }
+    fn container(step: usize, name: &str, weight_g: Option<f32>) -> Self {
+        Self {
+            name: Some(name.into()),
+            qualifier: None,
+            weight_g,
+            step: Some(step),
+            settings: Value::Null,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Draft {
+    format: String,
+    name: String,
+    source: Value,
+    steps: Vec<Value>,
+    brew: Value,
+    notes: Option<String>,
+    drinker: Option<String>,
+    profile: Option<ProfileRef>,
+    coffee: Option<Reference>,
+    grinder: Option<Reference>,
+    grind: Option<String>,
+    containers: Vec<Reference>,
+    requires: Vec<String>,
+    unknown_parts: Vec<String>,
+}
+
+impl Draft {
+    fn new(format: &str, name: &str, source: Value) -> Self {
+        Self {
+            format: format.into(),
+            name: name.trim().into(),
+            source,
+            steps: Vec::new(),
+            brew: Value::Null,
+            notes: None,
+            drinker: None,
+            profile: None,
+            coffee: None,
+            grinder: None,
+            grind: None,
+            containers: Vec::new(),
+            requires: Vec::new(),
+            unknown_parts: Vec::new(),
+        }
+    }
+    fn require(&mut self, tag: &str) {
+        if !self.requires.iter().any(|s| s == tag) {
+            self.requires.push(tag.into());
+            self.unknown_parts.push(tag.into());
+        }
+    }
+}
+
+/// Facts supplied by a library snapshot. The existing validation facts are
+/// an id-only view; import needs the identifying content as well.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ImportLibraryFacts {
+    pub recipe_names: Vec<String>,
+    pub recipe_ids: Vec<String>,
+    pub profiles: Vec<CremaProfile>,
+    pub coffees: Vec<ImportCoffee>,
+    pub grinders: Vec<ImportGrinder>,
+    pub containers: Vec<ImportContainer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCoffee {
+    pub coffee_key: String,
+    pub name: String,
+    pub roaster: Option<String>,
+    /// The open bags of this coffee. Only an explicit bag choice writes grind.
+    #[serde(default)]
+    pub bag_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportGrinder {
+    pub id: String,
+    pub name: String,
+    pub preset_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportContainer {
+    pub id: String,
+    pub name: String,
+    pub empty_weight_g: f32,
+}
+
+/// A candidate is identified locally, never by an outside app's row id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportMatch {
+    pub key: String,
+    pub name: Option<String>,
+    pub candidates: Vec<String>,
+    /// The recipe needs this reference to run. Other matches are optional.
+    pub required: bool,
+    /// Default only for a unique content match. A profile's title alone is
+    /// never evidence the two profiles are the same.
+    pub suggested_id: Option<String>,
+}
+
+/// A complete normalized draft plus its proposed local matches. Retaining
+/// this snapshot makes apply deterministic even if a caller's UI re-renders.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    pub format: String,
+    pub name: String,
+    pub matches: Vec<ImportMatch>,
+    pub clashes: Vec<String>,
+    pub unknown_parts: Vec<String>,
+    pub needs_newer_crema: bool,
+    pub grind: Option<String>,
+    /// Normalized proposed steps for display only. Apply reconstructs them
+    /// from the retained source, rather than trusting a modified preview.
+    pub steps: Vec<Value>,
+    source: String,
+    library: ImportLibraryFacts,
+}
+
+/// Caller-minted identity and timestamp; no clock or entropy inside apply.
+/// The reference map is keyed by `ImportMatch.key`. A null explicitly leaves
+/// it unmatched (or creates an embedded profile as a new copy), while an
+/// omitted choice accepts only a unique suggestion. The caller must re-preview
+/// if the library snapshot changed before these writes are persisted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportChoices {
+    pub recipe_id: String,
+    pub now_ms: i64,
+    pub new_profile_id: Option<String>,
+    /// Opt-in, specific bag on which to save the source grind.
+    pub grind_bag_id: Option<String>,
+    #[serde(default)]
+    pub references: std::collections::BTreeMap<String, Option<String>>,
+}
+
+/// Records to persist together; no active selection or machine writes.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub recipes: Vec<RecipeEntry>,
+    pub profiles: Vec<CremaProfile>,
+    pub writes: Vec<ImportWrite>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ImportWrite {
+    Profile {
+        id: String,
+    },
+    Recipe {
+        id: String,
+    },
+    BagGrind {
+        bag_id: String,
+        grinder_id: String,
+        family: String,
+        grind: String,
+    },
+}
+
+fn read_profile(source: &str) -> Result<CremaProfile, String> {
+    let wire = crate::profile_import::import_v2_json(source).map_err(|e| e.to_string())?;
+    let mut p = from_wire(&wire);
+    p.source = ProfileSource::Custom;
+    p.tags.retain(|s| s != "Built-in");
+    Ok(p)
+}
+
+/// Compare the operational profile, not local profile/segment IDs, title or
+/// author. Unlike the upload-cache fingerprint this works across libraries.
+#[must_use]
+pub fn import_profile_fingerprint(p: &CremaProfile) -> String {
+    let mut wire = to_wire(p);
+    for step in &mut wire.steps {
+        step.name.clear();
+    }
+    let content = json!({"steps": wire.steps, "preinfuse": wire.preinfuse_step_count,
+        "volume": wire.max_total_volume_ml, "tank": wire.tank_temperature,
+        "dose": wire.dose, "yield": wire.target_weight, "yieldMode": wire.yield_mode,
+        "targetRatio":wire.target_ratio, "beverageType":wire.beverage_type,
+        "stopOnWeight":p.stop_on_weight, "autoTare":p.auto_tare});
+    crate::firmware_image::sha256_hex(content.to_string().as_bytes())
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+fn unique_name(name: &str, existing: &[String]) -> String {
+    if !existing.iter().any(|s| same(s, name)) {
+        return name.into();
+    }
+    // Each occupied name consumes one candidate, so this loop is bounded.
+    for i in 2..=existing.len() + 2 {
+        let n = format!("{name} ({i})");
+        if !existing.iter().any(|s| same(s, &n)) {
+            return n;
+        }
+    }
+    name.into()
+}
+
+fn matches(
+    key: &str,
+    name: Option<String>,
+    mut candidates: Vec<String>,
+    automatic: bool,
+) -> ImportMatch {
+    candidates.sort();
+    candidates.dedup();
+    let suggested_id = if automatic && candidates.len() == 1 {
+        candidates.first().cloned()
+    } else {
+        None
+    };
+    ImportMatch {
+        key: key.into(),
+        name,
+        candidates,
+        required: key == "profile",
+        suggested_id,
+    }
+}
+
+fn find_matches(d: &Draft, l: &ImportLibraryFacts) -> Vec<ImportMatch> {
+    let mut out = Vec::new();
+    if let Some(p) = &d.profile {
+        let fp = p.embedded.as_ref().map(import_profile_fingerprint);
+        let mut candidates: Vec<String> = l
+            .profiles
+            .iter()
+            .filter(|local| {
+                fp.as_ref()
+                    .is_some_and(|fp| *fp == import_profile_fingerprint(local))
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        let automatic = !candidates.is_empty();
+        if fp.is_none() {
+            // Without an embedded profile only title matches can be shown;
+            // also allow choosing a different installed profile explicitly.
+            candidates = l.profiles.iter().map(|p| p.id.clone()).collect();
+        }
+        out.push(matches(
+            "profile",
+            Some(p.name.clone()),
+            candidates,
+            automatic,
+        ));
+    }
+    if let Some(r) = &d.coffee {
+        let candidates = l
+            .coffees
+            .iter()
+            .filter(|c| {
+                r.name.as_ref().is_some_and(|n| same(n, &c.name))
+                    && same(
+                        r.qualifier.as_deref().unwrap_or(""),
+                        c.roaster.as_deref().unwrap_or(""),
+                    )
+            })
+            .map(|c| c.coffee_key.clone())
+            .collect();
+        out.push(matches("coffee", r.name.clone(), candidates, true));
+    }
+    if let Some(r) = &d.grinder {
+        let mut candidates: Vec<String> = l
+            .grinders
+            .iter()
+            .filter(|g| {
+                r.qualifier
+                    .as_ref()
+                    .zip(g.preset_id.as_ref())
+                    .is_some_and(|(a, b)| same(a, b))
+            })
+            .map(|g| g.id.clone())
+            .collect();
+        if candidates.is_empty() {
+            candidates = l
+                .grinders
+                .iter()
+                .filter(|g| r.name.as_ref().is_some_and(|n| same(n, &g.name)))
+                .map(|g| g.id.clone())
+                .collect();
+        }
+        let automatic = !candidates.is_empty();
+        if !automatic && r.name.is_none() && r.qualifier.is_none() {
+            candidates = l.grinders.iter().map(|g| g.id.clone()).collect();
+        }
+        out.push(matches("grinder", r.name.clone(), candidates, automatic));
+    }
+    for r in &d.containers {
+        let candidates = l
+            .containers
+            .iter()
+            .filter(|c| {
+                r.name.as_ref().is_some_and(|n| same(n, &c.name))
+                    && r.weight_g
+                        .is_none_or(|g| (g - c.empty_weight_g).abs() < 0.05)
+            })
+            .map(|c| c.id.clone())
+            .collect();
+        out.push(matches(
+            &format!("container:{}", r.step.unwrap_or_default()),
+            r.name.clone(),
+            candidates,
+            r.weight_g.is_some(),
+        ));
+    }
+    out
+}
+
+fn parse_source(original: &str) -> Result<Draft, String> {
+    let source = original.trim_start_matches('\u{feff}').trim();
+    if source.starts_with('{') {
+        let v: Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
+        if v.get("profileTitle").is_some() && v.get("id").is_some() {
+            sources::decenza(&v)
+        } else if v.get("profile").is_some() && v.get("steamSettings").is_some() {
+            sources::decaid(&v)
+        } else if v.get("pours").is_some() && v.get("dose_g").is_some() {
+            sources::xbloom(&v)
+        } else {
+            Err("Unrecognized recipe format".into())
+        }
+    } else {
+        let mut draft = sources::dsx2(source)?;
+        draft.source = json!(original);
+        Ok(draft)
+    }
+}
+
+/// Parse one foreign file. Every error refuses the file, with no partial
+/// result and no write plan. Format discrimination uses the real source keys.
+///
+/// # Errors
+/// The file is malformed, unsupported or does not describe a complete recipe.
+pub fn recipe_import_preview(
+    bytes: &[u8],
+    library: &ImportLibraryFacts,
+) -> Result<ImportPreview, String> {
+    let original = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let draft = parse_source(original)?;
+    let name = unique_name(&draft.name, &library.recipe_names);
+    let clashes = if name == draft.name {
+        Vec::new()
+    } else {
+        vec![draft.name.clone()]
+    };
+    Ok(ImportPreview {
+        format: draft.format.clone(),
+        name,
+        matches: find_matches(&draft, library),
+        clashes,
+        unknown_parts: draft.unknown_parts.clone(),
+        needs_newer_crema: !draft.requires.is_empty(),
+        grind: draft.grind,
+        steps: draft.steps,
+        source: original.into(),
+        library: library.clone(),
+    })
+}
+
+fn selected<'a>(
+    key: &str,
+    matches: &'a [ImportMatch],
+    choices: &'a ImportChoices,
+) -> Result<Option<&'a str>, String> {
+    let Some(m) = matches.iter().find(|m| m.key == key) else {
+        return Ok(None);
+    };
+    match choices.references.get(key) {
+        Some(None) => Ok(None),
+        Some(Some(id)) if m.candidates.contains(id) => Ok(Some(id)),
+        Some(Some(_)) => Err(format!("Unknown choice for {key}")),
+        None => Ok(m.suggested_id.as_deref()),
+    }
+}
+
+/// Apply preview choices into a pure save plan. No selection or activation.
+///
+/// # Errors
+/// Invalid selection or missing identity for a new embedded profile.
+pub fn recipe_import_apply(
+    preview: &ImportPreview,
+    choices: &ImportChoices,
+) -> Result<ImportResult, String> {
+    let d = parse_source(&preview.source)?;
+    let library = &preview.library;
+    let matches = find_matches(&d, library);
+    if !choices
+        .recipe_id
+        .strip_prefix("recipe:")
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 7))
+    {
+        return Err("A fresh recipe UUID v7 is needed".into());
+    }
+    if library.recipe_ids.contains(&choices.recipe_id) {
+        return Err("Recipe id already exists".into());
+    }
+    if choices
+        .references
+        .keys()
+        .any(|k| !matches.iter().any(|m| m.key == *k))
+    {
+        return Err("Unknown reference choice".into());
+    }
+    let mut steps = d.steps.clone();
+    let mut profiles = Vec::new();
+    if let Some(p) = &d.profile {
+        let (profile_id, profile_name) = if let Some(id) = selected("profile", &matches, choices)? {
+            let local = library
+                .profiles
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or("Profile choice no longer exists")?;
+            (id.to_owned(), local.name.clone())
+        } else if let Some(embedded) = &p.embedded {
+            if !choices.references.contains_key("profile")
+                && matches
+                    .iter()
+                    .any(|m| m.key == "profile" && !m.candidates.is_empty())
+            {
+                return Err("Choose an existing or new profile".into());
+            }
+            let id = choices
+                .new_profile_id
+                .as_deref()
+                .filter(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 7))
+                .ok_or("A fresh profile UUID v7 is needed")?;
+            if library.profiles.iter().any(|p| p.id == id) {
+                return Err("Profile id already exists".into());
+            }
+            let mut p = embedded.clone();
+            p.id = id.into();
+            p.name = unique_name(
+                &p.name,
+                &library
+                    .profiles
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect::<Vec<_>>(),
+            );
+            let name = p.name.clone();
+            profiles.push(p);
+            (id.to_owned(), name)
+        } else {
+            (UNRESOLVED_PROFILE_ID.into(), p.name.clone())
+        };
+        for step in &mut steps {
+            if step["kind"] == "shot" {
+                step["profile"]["id"] = json!(profile_id);
+                step["profile"]["name"] = json!(profile_name);
+            }
+        }
+    }
+    let mut usually = json!({});
+    if let Some(id) = selected("coffee", &matches, choices)?
+        && let Some(c) = library.coffees.iter().find(|c| c.coffee_key == id)
+    {
+        usually["coffee"] = json!({"coffeeKey":id, "name":c.name, "roaster":c.roaster});
+    }
+    let mut grinder_settings = Vec::new();
+    let grinder_id = selected("grinder", &matches, choices)?;
+    if let Some(id) = grinder_id
+        && let (Some(g), Some(r)) = (library.grinders.iter().find(|g| g.id == id), &d.grinder)
+    {
+        usually["grinderId"] = json!(id);
+        if let Some(preset) = &g.preset_id
+            && r.settings.as_object().is_some_and(|s| !s.is_empty())
+        {
+            grinder_settings.push(json!({"grinderModel":preset, "settings":r.settings}));
+        }
+    }
+    for (i, step) in steps.iter_mut().enumerate() {
+        step["id"] = json!(migrated_step_id(&choices.recipe_id, i));
+        if let Some(id) = selected(&format!("container:{i}"), &matches, choices)? {
+            step["vesselId"] = json!(id);
+        }
+    }
+    let raw = json!({"v":1,"id":choices.recipe_id,"name":unique_name(&d.name,&library.recipe_names),
+        "steps":steps,"brew":d.brew,"usually":usually,"grinderSettings":grinder_settings,
+        "requires":d.requires,"notes":d.notes,"drinker":d.drinker,"createdAt":choices.now_ms,"updatedAt":choices.now_ms,
+        "provenance":{"type":"imported","format":d.format},"importSource":d.source});
+    let recipe = RecipeEntry::from_value(raw);
+    if d.requires.is_empty()
+        && !matches!(&recipe, RecipeEntry::Doc(doc) if doc.steps.iter().all(|s| !matches!(s.kind, crate::recipe::StepKind::Unknown(_))))
+    {
+        return Err("Imported recipe does not fit the recipe model".into());
+    }
+    let mut writes: Vec<_> = profiles
+        .iter()
+        .map(|p| ImportWrite::Profile { id: p.id.clone() })
+        .collect();
+    writes.push(ImportWrite::Recipe {
+        id: choices.recipe_id.clone(),
+    });
+    if let Some(bag_id) = &choices.grind_bag_id {
+        let grind = d.grind.ok_or("The source has no grind")?;
+        let grinder_id = grinder_id.ok_or("Choose a grinder for the saved grind")?;
+        let bag_coffee = library
+            .coffees
+            .iter()
+            .find(|c| c.bag_ids.contains(bag_id))
+            .ok_or("Choose an open bag")?;
+        if d.coffee.is_some()
+            && selected("coffee", &matches, choices)? != Some(bag_coffee.coffee_key.as_str())
+        {
+            return Err("The grind bag does not match the chosen coffee".into());
+        }
+        writes.push(ImportWrite::BagGrind {
+            bag_id: bag_id.clone(),
+            grinder_id: grinder_id.into(),
+            family: d.brew["method"].as_str().unwrap_or("espresso").into(),
+            grind,
+        });
+    }
+    Ok(ImportResult {
+        recipes: vec![recipe],
+        profiles,
+        writes,
+    })
+}
+
+/// JSON bridge: UTF-8 file content in `text`, local library snapshot in `library`.
+/// # Errors
+/// Malformed request or foreign file.
+pub fn recipe_import_preview_json(input: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Input {
+        text: String,
+        #[serde(default)]
+        library: ImportLibraryFacts,
+    }
+    let i: Input = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    serde_json::to_string(&recipe_import_preview(i.text.as_bytes(), &i.library)?)
+        .map_err(|e| e.to_string())
+}
+
+/// JSON bridge: preview and explicit choices in, pure write plan out.
+/// # Errors
+/// Malformed request or invalid choice.
+pub fn recipe_import_apply_json(input: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Input {
+        preview: ImportPreview,
+        choices: ImportChoices,
+    }
+    let i: Input = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    serde_json::to_string(&recipe_import_apply(&i.preview, &i.choices)?).map_err(|e| e.to_string())
+}
+
+/// Import arbitrary UTF-8 foreign documents. The nightly target and stable
+/// corpus runner share this pure entry point: accepted documents must apply
+/// deterministically, and unsupported required semantics remain opaque.
+#[doc(hidden)]
+pub fn fuzz_import(data: &[u8]) {
+    let library = ImportLibraryFacts::default();
+    let Ok(preview) = recipe_import_preview(data, &library) else {
+        return;
+    };
+    let choices = ImportChoices {
+        recipe_id: "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00".into(),
+        new_profile_id: Some("01910f80-7a3b-7c54-b2d1-23a4f8e9cd01".into()),
+        now_ms: 1790000000000,
+        grind_bag_id: None,
+        references: Default::default(),
+    };
+    let result = recipe_import_apply(&preview, &choices)
+        .expect("an accepted preview applies with fresh ids");
+    let repeated = recipe_import_apply(&preview, &choices).expect("repeat apply");
+    assert_eq!(
+        serde_json::to_string(&result).expect("serialize recipe"),
+        serde_json::to_string(&repeated).expect("serialize repeated recipe")
+    );
+    assert_eq!(result.recipes.len(), 1);
+    assert_eq!(result.writes.len(), 1 + result.profiles.len());
+    if preview.needs_newer_crema {
+        assert!(matches!(result.recipes[0], RecipeEntry::Opaque(_)));
+    }
+}

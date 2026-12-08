@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::container::{Contents, DeviceRole, TargetMode};
-use crate::recipe::{ManualKind, ProfileChoice, RecipeDoc, StepGroup, StepKind, WaterAmountKind};
+use crate::recipe::{
+    HandWaterTarget, ManualKind, ProfileChoice, RecipeDoc, StepGroup, StepKind, WaterAmountKind,
+};
 use crate::recipe_rules::{RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G, RECIPE_STEP_CAP};
 use crate::yield_target::YieldTarget;
 
@@ -49,6 +51,7 @@ pub enum IssueCode {
     TotalAboveWater,
     HandBrewNoPours,
     OverStepCap,
+    UnsupportedImport,
 }
 
 /// One issue: its tier, the step it sits on (`None` = the recipe), and the
@@ -137,6 +140,16 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
     use IssueCode as C;
     use IssueTier as T;
     let mut out = Vec::new();
+    if doc.brew.as_ref().is_some_and(|b| {
+        matches!(b.water.target, HandWaterTarget::VolumeMl(_)) || b.water.ratio_ml_per_g.is_some()
+    }) {
+        out.push(issue(
+            T::BlocksRun,
+            C::UnsupportedImport,
+            None,
+            "Imported hand water needs a newer Crema",
+        ));
+    }
     if doc.steps.is_empty() {
         out.push(issue(T::BlocksSave, C::NoSteps, None, "Add a step to save"));
     }
@@ -215,14 +228,22 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
     // The water the hand brew's totals are checked against, in grams mode
     // (a ratio has no fixed grams to compare).
     let brew_water = doc.brew.as_ref().and_then(|b| match b.water.target {
-        YieldTarget::Grams(g) => Some(g),
-        YieldTarget::Ratio(_) => None,
+        HandWaterTarget::Mass(YieldTarget::Grams(g)) => Some(g),
+        _ => None,
     });
     let mut shots = 0usize;
     // The last Total target on each scale.
     let mut last_total: Vec<(DeviceRole, f32)> = Vec::new();
     for step in &doc.steps {
         let id = Some(step.id.as_str());
+        if crate::recipe::import_step_unsupported(step) {
+            out.push(issue(
+                T::BlocksRun,
+                C::UnsupportedImport,
+                id,
+                "Imported step needs a newer Crema",
+            ));
+        }
         match &step.kind {
             StepKind::Unknown(_) => {
                 let how = match step.group() {
@@ -246,23 +267,26 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
                         format!("{RECIPE_MAX_SHOTS} shots is the most"),
                     ));
                 }
-                if let Some(lib) = &facts.library {
-                    let (pid, name) = match &s.profile {
-                        ProfileChoice::Profile { id, name, .. } => (id, name),
-                        ProfileChoice::BeanProfile {
-                            fallback_id,
-                            fallback_name,
-                            ..
-                        } => (fallback_id, fallback_name),
-                    };
-                    if !lib.profile_ids.contains(pid) {
-                        out.push(issue(
-                            T::BlocksRun,
-                            C::ProfileMissing,
-                            id,
-                            format!("{} isn't in your profiles", name.trim()),
-                        ));
-                    }
+                let (pid, name) = match &s.profile {
+                    ProfileChoice::Profile { id, name, .. } => (id, name),
+                    ProfileChoice::BeanProfile {
+                        fallback_id,
+                        fallback_name,
+                        ..
+                    } => (fallback_id, fallback_name),
+                };
+                if pid == crate::recipe_import::UNRESOLVED_PROFILE_ID
+                    || facts
+                        .library
+                        .as_ref()
+                        .is_some_and(|lib| !lib.profile_ids.contains(pid))
+                {
+                    out.push(issue(
+                        T::BlocksRun,
+                        C::ProfileMissing,
+                        id,
+                        format!("{} isn't in your profiles", name.trim()),
+                    ));
                 }
             }
             StepKind::Water(w) => match w.amount.amount {

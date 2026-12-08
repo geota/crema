@@ -24,8 +24,8 @@ use typeshare::typeshare;
 use crate::brew::StepAdvance;
 use crate::container::{DeviceRole, Target, TargetMode};
 use crate::recipe::{
-    ManualKind, ManualStep, RecipeDoc, RecipeStep, StepGroup, StepKind, StepKindName,
-    WaterAmountKind,
+    HandWaterTarget, ManualKind, ManualStep, RecipeDoc, RecipeStep, StepGroup, StepKind,
+    StepKindName, WaterAmountKind,
 };
 use crate::yield_target::YieldTarget;
 
@@ -326,8 +326,9 @@ fn resolve_brew(doc: &RecipeDoc, cup: &ResolveCup) -> Option<ResolvedBrew> {
         None => (b.dose_g, CupDoseFrom::Recipe),
     };
     let (water_g, ratio, factor) = match b.water.target {
-        YieldTarget::Grams(g) => (g, None, 1.0),
-        YieldTarget::Ratio(r) => {
+        HandWaterTarget::VolumeMl(_) => return None,
+        HandWaterTarget::Mass(YieldTarget::Grams(g)) => (g, None, 1.0),
+        HandWaterTarget::Mass(YieldTarget::Ratio(r)) => {
             let factor = match finite_pos(Some(b.dose_g)) {
                 Some(recipe_dose) => dose_g / recipe_dose,
                 None => 1.0,
@@ -373,6 +374,7 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
             StepKind::Water(w) => {
                 water_g = match w.amount.amount {
                     WaterAmountKind::Grams(g) => Some(g),
+                    WaterAmountKind::VolumeMl(_) => None,
                     WaterAmountKind::TimesShot(x) => last_shot_out
                         .flatten()
                         .map(|out| (out * x).round())

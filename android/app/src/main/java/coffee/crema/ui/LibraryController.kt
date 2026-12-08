@@ -2125,7 +2125,8 @@ class LibraryController(
          * with `merge` (a merge into a ledger with rows, #697), merge it into the core's
          * and store the result.
          */
-        val restoreFlowCalibration: suspend (blob: String, merge: Boolean) -> Boolean = { _, _ -> true },
+        val restoreFlowCalibration: suspend (blob: String, merge: Boolean) -> coffee.crema.settings.FlowCalibrationStore.RestoreResult =
+            { _, _ -> coffee.crema.settings.FlowCalibrationStore.RestoreResult.Applied },
     )
 
     /** Test seam: runs between step 7's series writes and its rows. */
@@ -2368,9 +2369,10 @@ class LibraryController(
             )
         }
 
-        override suspend fun applySingletons(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
+        override suspend fun applySingletons(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): coffee.crema.restore.SingletonRestoreResult {
             val p = records.parsed
             var ok = true
+            var flowCalibrationKept = false
             restoreHeldWebhook = null
             if (plan.settings.common == coffee.crema.core.PlanAction.Apply) {
                 val extras = plan.settings.extras == coffee.crema.core.PlanAction.Apply
@@ -2394,7 +2396,11 @@ class LibraryController(
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
             }
             if (plan.flowCalibration == coffee.crema.core.PlanAction.Apply) {
-                p.flowCalibration?.let { ok = deps.restoreFlowCalibration(it.toString(), plan.flowCalibrationMerge == true) && ok }
+                p.flowCalibration?.let {
+                    val result = deps.restoreFlowCalibration(it.toString(), plan.flowCalibrationMerge == true)
+                    flowCalibrationKept = result == coffee.crema.settings.FlowCalibrationStore.RestoreResult.Kept
+                    ok = result != coffee.crema.settings.FlowCalibrationStore.RestoreResult.Failed && ok
+                }
             }
             if (plan.visualizerPrefs == coffee.crema.core.PlanAction.Apply) {
                 p.visualizerPrefs?.let { incoming ->
@@ -2404,7 +2410,7 @@ class LibraryController(
                     restoreHeldSharing = guarded.held
                 }
             }
-            return ok
+            return coffee.crema.restore.SingletonRestoreResult(ok, flowCalibrationKept)
         }
 
         override suspend fun runDeletes(deletes: coffee.crema.restore.MarkerDeletes): Boolean {
@@ -2986,23 +2992,26 @@ class LibraryController(
         if (importedShots.isNotEmpty()) saveHistory()
         // The photos: a photo that fails leaves its bag without one; importing
         // the same file again finishes it (the core binds a photo to a bag that has none).
-        // Each under the photo lock, and only onto a bag that still has none: a
-        // photo the user set meanwhile is never written over (#704).
-        val stored = landed.photoBinds.mapNotNull { bind ->
-            val bytes = read.photoBytes[bind.source] ?: return@mapNotNull null
-            photoWrites.withLock {
-                if (uiState().beans.any { it.id == bind.beanId && hasPhoto(it) }) return@withLock null
+        // Hold the photo lock through both the writes and the batch row edit:
+        // neither a user's set nor clear can land between a file and its ref
+        // (#704, #965). Keep the edit batched for large libraries.
+        val stored = photoWrites.withLock {
+            val written = landed.photoBinds.mapNotNull { bind ->
+                val bytes = read.photoBytes[bind.source] ?: return@mapNotNull null
+                if (uiState().beans.any { it.id == bind.beanId && hasPhoto(it) }) return@mapNotNull null
                 withContext(Dispatchers.IO) { runCatching { BeanImageStore.put(app, bind.beanId, bytes) }.getOrNull() }?.let { bind.beanId }
+            }.toHashSet()
+            if (written.isNotEmpty()) {
+                importPhotosWrittenForTest()
+                val now = System.currentTimeMillis()
+                editRows(
+                    { rows -> rows.copy(beans = rows.beans.mapped { if (it.id in written) it.copy(imageRef = BeanImageStore.refForBean(it.id), updatedAt = now) else it }) },
+                    { it },
+                )
             }
-        }.toHashSet()
-        if (stored.isNotEmpty()) {
-            val now = System.currentTimeMillis()
-            editRows(
-                { rows -> rows.copy(beans = rows.beans.mapped { if (it.id in stored) it.copy(imageRef = BeanImageStore.refForBean(it.id), updatedAt = now) else it }) },
-                { it },
-            )
-            persistLibrary()
+            written
         }
+        if (stored.isNotEmpty()) persistLibrary()
         // The grinders the import names (#488): its bags' old grinder fields
         // become records and saved grinds (the library migration), and its
         // shots' grinder names get records too.
@@ -3260,6 +3269,10 @@ class LibraryController(
      * that the bag still has none.
      */
     private val photoWrites = kotlinx.coroutines.sync.Mutex()
+
+    /** Test seam: imported bytes landed, before their refs are published under the lock. */
+    @androidx.annotation.VisibleForTesting
+    internal var importPhotosWrittenForTest: suspend () -> Unit = {}
 
     /**
      * Store a captured / picked bag photo for [beanId]: read the [uri]'s bytes,

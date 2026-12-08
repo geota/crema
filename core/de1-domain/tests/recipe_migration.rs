@@ -569,3 +569,36 @@ fn a_known_step_without_an_id_settles_in_one_load() {
         assert_eq!(again["library"], first["library"], "{ctx}");
     }
 }
+
+#[test]
+fn old_import_named_extras_remain_legacy_metadata_not_runtime_intent() {
+    let legacy = json!({"id":"legacy:example","name":"Example brew","method":"pourover","doseG":15,"waterG":250,"createdAt":1,"updatedAt":1,"steps":[{"kind":"pour","targetWaterG":250,"pourSettings":{"old":"metadata"},"flowMlPerSec":"old value"}]});
+    let out = load(&json!({"oldRecipes":[legacy],"now":1}));
+    let raw = &out["library"][0];
+    assert!(matches!(
+        RecipeEntry::from_value(raw.clone()),
+        RecipeEntry::Doc(_)
+    ));
+    let step = &raw["steps"][0];
+    assert_eq!(
+        step[LEGACY_FIELDS_KEY]["pourSettings"],
+        json!({"old":"metadata"})
+    );
+    assert_eq!(step[LEGACY_FIELDS_KEY]["flowMlPerSec"], "old value");
+    let again = load(&json!({"newRecipes":out["library"],"now":2}));
+    assert_eq!(again["writeNew"], false);
+    assert_eq!(again["library"], out["library"]);
+}
+
+#[test]
+fn unsupported_typed_and_malformed_ingredients_are_opaque_in_the_store() {
+    let raw = json!({"v":1,"id":"recipe:example","name":"Example drink","requires":[],"steps":[{"id":"s_shot","kind":"shot","profile":{"type":"profile","id":"example-profile","name":"Example profile"}},{"id":"s_water","kind":"water","amount":{"mode":"volumeMl","value":120}}],"importSource":{"intact":true}});
+    let mut malformed = raw.clone();
+    malformed["id"] = json!("recipe:example-2");
+    malformed["steps"][1]["amount"]["value"] = json!({"future":120});
+    let input = json!([raw, malformed]);
+    let out = load(&json!({"newRecipes":input,"now":1}));
+    assert_eq!(out["notes"]["opaque"], 2);
+    assert_eq!(out["writeNew"], false);
+    assert_eq!(out["library"], input);
+}

@@ -270,10 +270,15 @@ impl CremaCore {
     /// shot that started after it spends it.
     pub fn set_cup_dose_reading(&mut self, g: f32, now: Duration, wall_ms: u64) -> CoreOutput {
         self.note_wall_clock(now, wall_ms);
-        let seq = self.cup.seq;
+        let seq = self.user_session.cup.seq;
         let out = self.cup_event(&CupEvent::Weigh { g, now_ms: wall_ms }, now);
-        if self.cup.dose_reading.is_some_and(|r| r.seq > seq) {
-            self.cup_reading_at = Some(now);
+        if self
+            .user_session
+            .cup
+            .dose_reading
+            .is_some_and(|r| r.seq > seq)
+        {
+            self.user_session.cup_reading_at = Some(now);
         }
         out
     }
@@ -283,7 +288,7 @@ impl CremaCore {
     /// any other reading.
     pub(crate) fn cup_unspend_reading(&mut self, seq: u64, now: Duration) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(reading) = &mut self.cup.dose_reading
+        if let Some(reading) = &mut self.user_session.cup.dose_reading
             && reading.seq == seq
             && reading.spent
         {
@@ -309,21 +314,26 @@ impl CremaCore {
     /// The shot a weigh was held for is over: the held weigh is this cup's
     /// reading now, set at `now` (a kept shot after it spends it).
     pub(crate) fn cup_release_held(&mut self, now: Duration) -> CoreOutput {
-        let Some(held) = self.cup.held_reading else {
+        let Some(held) = self.user_session.cup.held_reading else {
             return CoreOutput::default();
         };
         let out = self.cup_event(&CupEvent::ReleaseHeld, now);
         // Only when the held weigh became the reading (a newer one keeps its
         // own time).
-        if self.cup.dose_reading.is_some_and(|r| r.seq == held.seq) {
-            self.cup_reading_at = Some(now);
+        if self
+            .user_session
+            .cup
+            .dose_reading
+            .is_some_and(|r| r.seq == held.seq)
+        {
+            self.user_session.cup_reading_at = Some(now);
         }
         out
     }
 
     /// Let a held weigh go ("Fill Brew's dose" off).
     pub(crate) fn cup_drop_held(&mut self, now: Duration) -> CoreOutput {
-        if self.cup.held_reading.is_none() {
+        if self.user_session.cup.held_reading.is_none() {
             return CoreOutput::default();
         }
         self.cup_event(&CupEvent::DropHeld, now)
@@ -344,7 +354,7 @@ impl CremaCore {
     pub fn cup_saved(&mut self, saved: Option<&CremaProfile>, now: Duration) -> CoreOutput {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
-        let before = persisted(&self.cup);
+        let before = persisted(&self.user_session.cup);
         // What a re-send of the saved profile normalised away was saved too.
         let away = self.cup_normalized_away.take();
         // Only a cup that applies to the saved or the desired profile was
@@ -352,20 +362,23 @@ impl CremaCore {
         // profile isn't) stays (#662).
         let desired = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
         let applies = |p: Option<&CremaProfile>| {
-            p.is_some_and(|p| !is_maintenance(p) && self.cup.applies_to(Some(p.id.as_str())))
+            p.is_some_and(|p| {
+                !is_maintenance(p) && self.user_session.cup.applies_to(Some(p.id.as_str()))
+            })
         };
         let saves = applies(saved) || applies(desired.as_ref());
         let away = away.filter(|_| saves);
         let ended = if saves {
-            self.cup.apply(&CupEvent::Saved)
+            self.user_session.cup.apply(&CupEvent::Saved)
         } else {
             None
         };
         let report = match (ended, away) {
-            (Some(e), None) => Some((e.ended, self.cup.last_ended.clone())),
+            (Some(e), None) => Some((e.ended, self.user_session.cup.last_ended.clone())),
             (Some(e), Some(away)) => {
                 let all = with_gaps_from(e.ended, away.changes);
                 let undo = self
+                    .user_session
                     .cup
                     .last_ended
                     .clone()
@@ -376,21 +389,21 @@ impl CremaCore {
             (None, None) => None,
         };
         if let Some((ended, undo)) = report {
-            self.cup.last_ended = undo;
+            self.user_session.cup.last_ended = undo;
             self.cup_ended_at = Some(self.clock);
             out.events.push(Event::CupEnded {
                 reason: de1_domain::CupEndReason::Saved,
                 ended,
             });
         }
-        if persisted(&self.cup) != before {
+        if persisted(&self.user_session.cup) != before {
             out.events.push(Event::CupChanged);
         }
         let profile = saved
             .cloned()
             .or_else(|| self.profile_sync.desired_profile().map(|(p, _)| p.clone()));
         if let Some(profile) = profile {
-            let shell = self.shell_qc;
+            let shell = self.user_session.shell_qc;
             let o = self.set_desired_profile_settling(Some(&profile), &shell, now, true);
             out.events.extend(o.events);
             out.commands.extend(o.commands);
@@ -427,7 +440,7 @@ impl CremaCore {
             .cup_ended_at
             .is_some_and(|at| now.saturating_sub(at) > CUP_UNDO_WINDOW)
         {
-            self.cup.last_ended = None;
+            self.user_session.cup.last_ended = None;
         }
         self.cup_event(&CupEvent::Undo, now)
     }
@@ -435,12 +448,13 @@ impl CremaCore {
     /// This cup as a JSON `CupState`, for the shell to persist on each
     /// [`Event::CupChanged`] until the cup ends.
     pub fn cup_json(&self) -> String {
-        serde_json::to_string(&persisted(&self.cup)).unwrap_or_else(|_| "{}".to_owned())
+        serde_json::to_string(&persisted(&self.user_session.cup))
+            .unwrap_or_else(|_| "{}".to_owned())
     }
 
     /// This cup as it is now.
     pub fn cup(&self) -> &CupState {
-        &self.cup
+        &self.user_session.cup
     }
 
     /// The next cup's values with their sources (#662): `resolve_cup` over
@@ -451,17 +465,25 @@ impl CremaCore {
     pub fn resolved_cup(&self, defaults: &BrewDefaults) -> ResolvedCup {
         let profile = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
         let maintenance = profile.as_ref().is_some_and(is_maintenance);
-        let applies = !maintenance && self.cup.applies_to(profile.as_ref().map(|p| p.id.as_str()));
+        let applies = !maintenance
+            && self
+                .user_session
+                .cup
+                .applies_to(profile.as_ref().map(|p| p.id.as_str()));
         let changes = if applies {
-            self.cup.changes
+            self.user_session.cup.changes
         } else {
             CupChanges::default()
         };
         resolve_cup(&CupInputs {
             changes,
-            dose_typed_seq: self.cup.dose_typed_seq.filter(|_| changes.dose.is_some()),
+            dose_typed_seq: self
+                .user_session
+                .cup
+                .dose_typed_seq
+                .filter(|_| changes.dose.is_some()),
             profile,
-            dose_reading: self.cup.dose_reading.filter(|_| !maintenance),
+            dose_reading: self.user_session.cup.dose_reading.filter(|_| !maintenance),
             defaults: *defaults,
         })
     }
@@ -489,6 +511,7 @@ impl CremaCore {
         // Its lines offer what Undo brings back: only while Undo can (X20,
         // #806 review), judged on the view's wall clock.
         let ended = self
+            .user_session
             .cup
             .last_ended
             .clone()
@@ -496,7 +519,7 @@ impl CremaCore {
             .filter(|_| self.cup_undo_open_at_wall(input.now_ms));
         cup_view(&CupViewInput {
             cup,
-            changed_at_ms: self.cup.changed_at_ms,
+            changed_at_ms: self.user_session.cup.changed_at_ms,
             ended,
             grind: input.grind.clone(),
             now_ms: input.now_ms,
@@ -520,11 +543,11 @@ impl CremaCore {
     /// unparsable blob starts an empty cup: the changes are one-offs, so
     /// losing them loses no stored data. The desired profile follows.
     pub fn load_cup_json(&mut self, json: Option<&str>, now: Duration) -> CoreOutput {
-        self.cup = json
+        self.user_session.cup = json
             .and_then(|j| serde_json::from_str::<CupState>(j).ok())
             .map(|c| persisted(&c))
             .unwrap_or_default();
-        self.cup_reading_at = None;
+        self.user_session.cup_reading_at = None;
         self.cup_normalized_away = None;
         let mut out = CoreOutput::default();
         // A weigh held for a shot (#664) stays held: the machine may still be
@@ -539,8 +562,8 @@ impl CremaCore {
     fn cup_event(&mut self, event: &CupEvent, now: Duration) -> CoreOutput {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
-        let before = persisted(&self.cup);
-        if let Some(ended) = self.cup.apply(event) {
+        let before = persisted(&self.user_session.cup);
+        if let Some(ended) = self.user_session.cup.apply(event) {
             self.cup_ended_at = Some(self.clock);
             out.events.push(Event::CupEnded {
                 reason: ended.reason,
@@ -550,7 +573,7 @@ impl CremaCore {
         if let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) {
             self.normalize_cup(&profile);
         }
-        if persisted(&self.cup) != before {
+        if persisted(&self.user_session.cup) != before {
             self.cup_normalized_away = None;
             out.events.push(Event::CupChanged);
             self.refresh_cup_targets(now, &mut out);
@@ -564,7 +587,7 @@ impl CremaCore {
         let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) else {
             return;
         };
-        let shell = self.shell_qc;
+        let shell = self.user_session.shell_qc;
         let o = self.set_desired_profile_as(Some(&profile), &shell, now, true, false);
         out.events.extend(o.events);
         out.commands.extend(o.commands);
@@ -575,7 +598,7 @@ impl CremaCore {
     /// that will run (#735). A typed dose stays while it is older than a
     /// reading, or typed over one.
     fn normalize_cup(&mut self, profile: &CremaProfile) {
-        let cup = &mut self.cup;
+        let cup = &mut self.user_session.cup;
         if cup.changes.is_empty() || cup.profile_id.as_deref() != Some(profile.id.as_str()) {
             return;
         }
@@ -616,9 +639,9 @@ impl CremaCore {
         profile: Option<&CremaProfile>,
         out: &mut CoreOutput,
     ) {
-        let before = persisted(&self.cup);
-        let pending = self.cup.clone();
-        if let Some(ended) = self.cup.apply(&CupEvent::ProfilePicked {
+        let before = persisted(&self.user_session.cup);
+        let pending = self.user_session.cup.clone();
+        if let Some(ended) = self.user_session.cup.apply(&CupEvent::ProfilePicked {
             profile_id: profile.map(|p| p.id.clone()),
             maintenance: profile.is_some_and(is_maintenance),
         }) {
@@ -631,11 +654,11 @@ impl CremaCore {
         if let Some(p) = profile {
             self.normalize_cup(p);
         }
-        if persisted(&self.cup) != before {
+        if persisted(&self.user_session.cup) != before {
             // The same profile re-sent, with changes now its own: what was
             // normalised away, for a Save that re-sent first.
-            let dropped = dropped_from(pending.changes, self.cup.changes);
-            self.cup_normalized_away = (self.cup.last_ended == pending.last_ended
+            let dropped = dropped_from(pending.changes, self.user_session.cup.changes);
+            self.cup_normalized_away = (self.user_session.cup.last_ended == pending.last_ended
                 && !dropped.is_empty())
             .then(|| EndedCup {
                 changes: with_gaps_from(
@@ -660,7 +683,7 @@ impl CremaCore {
     /// and ratio move as one (one target at a time). A maintenance profile
     /// takes none of the cup's, not even its reading.
     pub(crate) fn cup_qc(&self, profile: Option<&CremaProfile>) -> CupChanges {
-        self.cup_qc_over(profile, &self.shell_qc)
+        self.cup_qc_over(profile, &self.user_session.shell_qc)
     }
 
     /// [`cup_qc`](Self::cup_qc) over the shell's Quick Controls `shell`
@@ -674,15 +697,23 @@ impl CremaCore {
         let Some(profile) = profile.filter(|p| !is_maintenance(p)) else {
             return shell;
         };
-        let changes = if self.cup.applies_to(Some(profile.id.as_str())) {
-            self.cup.changes
+        let changes = if self.user_session.cup.applies_to(Some(profile.id.as_str())) {
+            self.user_session.cup.changes
         } else {
             CupChanges::default()
         };
-        let typed_seq = self.cup.dose_typed_seq.filter(|_| changes.dose.is_some());
-        let dose = cup_dose(changes.dose, typed_seq, self.cup.dose_reading.as_ref())
-            .map(|(g, _)| g)
-            .or(shell.dose);
+        let typed_seq = self
+            .user_session
+            .cup
+            .dose_typed_seq
+            .filter(|_| changes.dose.is_some());
+        let dose = cup_dose(
+            changes.dose,
+            typed_seq,
+            self.user_session.cup.dose_reading.as_ref(),
+        )
+        .map(|(g, _)| g)
+        .or(shell.dose);
         let (yield_g, ratio) = if changes.yield_target().is_some() {
             (changes.yield_g, changes.ratio)
         } else {
@@ -710,14 +741,14 @@ impl CremaCore {
             started_at: now,
             at_stop: None,
         });
-        self.cup.apply(&CupEvent::ShotStarted);
+        self.user_session.cup.apply(&CupEvent::ShotStarted);
     }
 
     /// The shot stopped (the machine left the espresso): what it ran is the
     /// cup now.
     pub(crate) fn cup_shot_stopped(&mut self) {
         if let Some(shot) = &mut self.shot_cup {
-            shot.at_stop = Some(self.cup.changes);
+            shot.at_stop = Some(self.user_session.cup.changes);
         }
     }
 
@@ -734,7 +765,10 @@ impl CremaCore {
             // known, so nothing ends.
             return;
         };
-        let reading_before_start = self.cup_reading_at.is_none_or(|at| at <= shot.started_at);
+        let reading_before_start = self
+            .user_session
+            .cup_reading_at
+            .is_none_or(|at| at <= shot.started_at);
         let o = self.cup_event(
             &CupEvent::ShotCompleted {
                 disposition,

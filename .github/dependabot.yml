@@ -22,6 +22,7 @@ updates:
       - /core/de1-relay/fuzz
       - /core/de1-relay-app/fuzz
       - /core/de1-grinder/fuzz
+      - /core/de1-domain/fuzz
       - /core/de1-model
       - /core/de1-history-model
       - /core/de1-relay-app-model

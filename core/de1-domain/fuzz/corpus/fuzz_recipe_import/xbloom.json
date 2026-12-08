@@ -1,0 +1,45 @@
+{
+  "id": "local-example",
+  "name": "Example filter",
+  "dose_g": 15,
+  "ratio": "1:16",
+  "water_ratio": 240,
+  "grind_size": 55,
+  "grinder_size": 55,
+  "grinder_size_enabled": 1,
+  "grinder_speed_rpm": 80,
+  "rpm": 80,
+  "pour_count": 2,
+  "cup_type": 1,
+  "cup_type_name": "xPod",
+  "bypass_water_enabled": 2,
+  "pours": [
+    {
+      "id": 0,
+      "recipe_id": 0,
+      "name": "",
+      "volume_ml": 40,
+      "temperature_c": 93,
+      "pattern": 1,
+      "flow_rate": 3,
+      "pause_s": 30,
+      "agitate_before": 2,
+      "agitate_after": 2
+    },
+    {
+      "id": 1,
+      "recipe_id": 0,
+      "name": "",
+      "volume_ml": 200,
+      "temperature_c": 90,
+      "pattern": 1,
+      "flow_rate": 3,
+      "pause_s": 0,
+      "agitate_before": 2,
+      "agitate_after": 2
+    }
+  ],
+  "meta": {
+    "created_locally": true
+  }
+}

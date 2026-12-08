@@ -187,6 +187,7 @@ fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
             },
             outcome.curvesFailed.takeIf { it > 0 }?.let { "${plural(it, "curve")} couldn't be saved." },
             if (outcome.ledgerFailed) "The deleted-shots list wasn't fully restored." else null,
+            if (outcome.flowCalibrationKept) "Flow calibration wasn’t merged. Your device kept its calibration. Try Merge again." else null,
             if (outcome.singletonsSkipped) "A shot was still running, so settings and maintenance weren't changed. Run it again to apply them." else null,
         ).joinToString(" ")
     }

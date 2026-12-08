@@ -138,7 +138,7 @@ impl CremaCore {
 
     /// Keep `targets`, the dose clamped.
     pub(crate) fn store_steam_hotwater_targets(&mut self, targets: &SteamHotWaterTargets) {
-        self.steam_hotwater_targets = Some(SteamHotWaterTargets {
+        self.user_session.steam_hotwater_targets = Some(SteamHotWaterTargets {
             hot_water: sanitize_hot_water_dose(&targets.hot_water, &HOT_WATER_FIRMWARE),
             ..targets.clone()
         });
@@ -154,7 +154,7 @@ impl CremaCore {
     /// yield and whether a scale is operational. `None` until a dose is set.
     #[must_use]
     pub fn hot_water_target(&self) -> Option<HotWaterTarget> {
-        let targets = self.steam_hotwater_targets.as_ref()?;
+        let targets = self.user_session.steam_hotwater_targets.as_ref()?;
         Some(resolve_hot_water(
             &targets.hot_water,
             &HotWaterContext {
@@ -183,7 +183,7 @@ impl CremaCore {
     /// The packet Crema wants on the machine, before the eco and
     /// maintenance steam overrides, or `None` with no targets.
     fn shot_settings_intent(&self) -> Option<(ShotSettings, HotWaterTarget)> {
-        let targets = self.steam_hotwater_targets.as_ref()?;
+        let targets = self.user_session.steam_hotwater_targets.as_ref()?;
         let hot_water = self.hot_water_target()?;
         let baseline = self.steam_hotwater_settings.clone().unwrap_or_default();
         let packet = Self::clamp_shot_settings(ShotSettings {
@@ -317,7 +317,7 @@ impl CremaCore {
         // A 0 °C steam target read back during a maintenance cycle is our own
         // temporary override, not the user's setting — show the real one, so
         // the shells' snapshot doesn't adopt it.
-        let shown_steam = match &self.steam_hotwater_targets {
+        let shown_steam = match &self.user_session.steam_hotwater_targets {
             Some(t) if self.maintenance_steam_off && settings.steam_temp_c == 0.0 => t.steam_temp_c,
             _ => settings.steam_temp_c,
         };

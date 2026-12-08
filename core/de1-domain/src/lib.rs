@@ -136,6 +136,8 @@ pub mod quick_save;
 pub mod recipe;
 pub mod recipe_call;
 pub mod recipe_edit;
+pub mod recipe_import;
+
 pub mod recipe_rules;
 pub mod recipe_run;
 pub mod recipe_store;
@@ -146,6 +148,7 @@ pub mod replay;
 pub mod retention_fit;
 pub mod run_history;
 pub mod run_record;
+pub mod saver;
 pub mod saw_learning;
 pub mod scale_buttons;
 pub mod scale_trust;
@@ -529,17 +532,23 @@ pub use quick_save::{
     quick_save_undo_json,
 };
 pub use recipe::{
-    CoffeeRef, DecodeError, GrinderSettingsFor, HandBrew, KNOWN_RECIPE_TAGS, KNOWN_STEP_TAGS,
-    ManualKind, ManualStep, MilkKind, ProfileChoice, Provenance, RECIPE_DOC_V, RecipeDoc,
-    RecipeEntry, RecipeIcon, RecipeStep, RecipeYield, ShotStep, SteamStep, StepGroup, StepKind,
-    StepKindInfo, StepKindName, StepTarget, Texture, Usually, WaterAmount, WaterAmountKind,
-    WaterStep, derived_step_id, json_value_eq, migrated_step_id, repair_step_ids, step_kind_info,
+    CoffeeRef, DecodeError, GrinderSettingsFor, HandBrew, HandWater, HandWaterTarget,
+    KNOWN_RECIPE_TAGS, KNOWN_STEP_TAGS, ManualKind, ManualStep, MilkKind, PourPattern,
+    PourSettings, ProfileChoice, Provenance, RECIPE_DOC_V, RecipeDoc, RecipeEntry, RecipeIcon,
+    RecipeStep, RecipeYield, ShotStep, SteamStep, StepGroup, StepKind, StepKindInfo, StepKindName,
+    StepTarget, Texture, Usually, VesselSnapshot, WaterAmount, WaterAmountKind, WaterStep,
+    derived_step_id, json_value_eq, migrated_step_id, repair_step_ids, step_kind_info,
     step_kind_table,
 };
 pub use recipe_call::{RECIPE_CALL_FNS, recipe_call, recipe_call_fns};
 pub use recipe_edit::{
     BrewChange, EditRefusal, RecipeEditOp, RecipeEditResult, ShotProfile, StepField, UsualCoffee,
     recipe_dirty, recipe_dirty_json, recipe_edit, recipe_edit_json, recipe_editor_view_json,
+};
+pub use recipe_import::{
+    ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts, ImportMatch,
+    ImportPreview, ImportResult, ImportWrite, import_profile_fingerprint, recipe_import_apply,
+    recipe_import_apply_json, recipe_import_preview, recipe_import_preview_json,
 };
 pub use recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,
@@ -583,6 +592,10 @@ pub use run_history::{
 pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,
     PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterBasis, WaterSource,
+};
+pub use saver::{
+    SaverBeanLine, SaverFreshness, SaverLine, SaverSnapshot, SaverTone, saver_bean_line,
+    saver_bean_line_json, saver_status_lines, saver_status_lines_json,
 };
 pub use scale_buttons::{
     BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,

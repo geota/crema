@@ -18,8 +18,9 @@ use crate::brew_selection::RecipeSummary;
 use crate::container::{Contents, DeviceRole, Target, TargetMode};
 use crate::cup_lines::{num, temp, weight};
 use crate::recipe::{
-    ManualKind, ProfileChoice, RecipeDoc, RecipeIcon, RecipeStep, StepGroup, StepKind,
-    StepKindInfo, StepKindName, Texture, WaterAmountKind, step_kind_info, step_kind_table,
+    HandWaterTarget, ManualKind, ProfileChoice, RecipeDoc, RecipeIcon, RecipeStep, StepGroup,
+    StepKind, StepKindInfo, StepKindName, Texture, WaterAmountKind, step_kind_info,
+    step_kind_table,
 };
 use crate::recipe_rules::{
     RECIPE_STEP_CAP, ResolveCup, ResolvedRecipe, ResolvedStep, ResolvedTarget, StepEnd,
@@ -258,6 +259,7 @@ fn detail(step: &RecipeStep) -> Option<StepDetail> {
             let (mode, value) = match w.amount.amount {
                 WaterAmountKind::Grams(g) => (WaterMode::Grams, g),
                 WaterAmountKind::TimesShot(x) => (WaterMode::TimesShot, x),
+                WaterAmountKind::VolumeMl(_) => return None,
             };
             StepDetail::Water {
                 mode,
@@ -320,6 +322,7 @@ fn values(step: &RecipeStep, r: &ResolvedStep, u: &ViewUnits) -> (Option<String>
         StepKind::Water(wa) => {
             let primary = match wa.amount.amount {
                 WaterAmountKind::Grams(g) => w(g),
+                WaterAmountKind::VolumeMl(ml) => format!("{} mL", num(ml, 1)),
                 WaterAmountKind::TimesShot(x) => match r.water_g {
                     Some(g) => format!("× {} the shot · {}", num(x, 1), w(g)),
                     None => format!("× {} the shot", num(x, 1)),
@@ -617,12 +620,17 @@ pub fn recipe_editor_view(
         .brew
         .as_ref()
         .zip(resolved.brew.as_ref())
-        .map(|(b, r)| HandBrewView {
-            method: b.method.clone(),
-            dose_g: b.dose_g,
-            water: b.water.target,
-            water_g: r.water_g,
-            temp_c: b.temp_c,
+        .and_then(|(b, r)| {
+            let HandWaterTarget::Mass(water) = b.water.target else {
+                return None;
+            };
+            Some(HandBrewView {
+                method: b.method.clone(),
+                dose_g: b.dose_g,
+                water,
+                water_g: r.water_g,
+                temp_c: b.temp_c,
+            })
         });
     let coffee = doc.usually.coffee.as_ref();
     RecipeEditorView {
@@ -803,6 +811,10 @@ pub struct RecipeRunView {
     pub done: Option<DoneCard>,
     /// "↺ Not part of this recipe" on the machine step just done (§3.9).
     pub detach_offer: Option<DetachOffer>,
+    /// Why an armed start-on-pour run hasn't started on a pour (#940): the
+    /// last cup is still on the cup scale, so it waits for the scale to read
+    /// under the threshold. Start stays available. `None` otherwise.
+    pub start_note: Option<String>,
 }
 
 /// "↺ Not part of this recipe" (§3.9): for a minute after a machine step is
@@ -845,6 +857,7 @@ pub fn recipe_armed_view(
         next_wake_ms: None,
         done: None,
         detach_offer: None,
+        start_note: None,
     }
 }
 

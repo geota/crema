@@ -630,7 +630,7 @@ impl CremaCore {
             DoseFollowStatus::Paused
         } else if f.quiet {
             DoseFollowStatus::Stale
-        } else if self.cup.held_reading.is_some() {
+        } else if self.user_session.cup.held_reading.is_some() {
             DoseFollowStatus::Held
         } else if weighing && f.fill {
             DoseFollowStatus::Weighing
@@ -642,7 +642,7 @@ impl CremaCore {
                 None => DoseFollowStatus::Waiting,
             }
         };
-        let held = self.cup.held_reading;
+        let held = self.user_session.cup.held_reading;
         let shown_at = held
             .map(|h| {
                 f.held
@@ -860,6 +860,7 @@ impl CremaCore {
         }
         // Under a tenth from the last unused capture (or the held one): noise.
         let last = self
+            .user_session
             .cup
             .held_reading
             .map(|h| h.g)
@@ -883,7 +884,7 @@ impl CremaCore {
             out.events.extend(o.events);
             out.commands.extend(o.commands);
             self.dose_follow.held = Some(Capture {
-                seq: self.cup.held_reading.map(|h| h.seq),
+                seq: self.user_session.cup.held_reading.map(|h| h.seq),
                 ..capture
             });
             return;
@@ -896,7 +897,7 @@ impl CremaCore {
         let o = self.set_cup_dose_reading(capture.g, now, capture.wall_ms);
         out.events.extend(o.events);
         out.commands.extend(o.commands);
-        capture.seq = self.cup.dose_reading.map(|r| r.seq);
+        capture.seq = self.user_session.cup.dose_reading.map(|r| r.seq);
         self.dose_follow.capture = Some(capture);
         out.events.push(Event::FollowDose { dose_g: capture.g });
     }
@@ -926,19 +927,27 @@ impl CremaCore {
                 de1_domain::BeverageType::Cleaning | de1_domain::BeverageType::Calibrate
             )
         });
-        let typed = if self.cup.applies_to(profile.map(|p| p.id.as_str())) {
-            self.cup.changes.dose
+        let typed = if self
+            .user_session
+            .cup
+            .applies_to(profile.map(|p| p.id.as_str()))
+        {
+            self.user_session.cup.changes.dose
         } else {
             None
         };
-        let typed_seq = self.cup.dose_typed_seq.filter(|_| typed.is_some());
-        let reading = self.cup.dose_reading.filter(|_| !maintenance);
+        let typed_seq = self
+            .user_session
+            .cup
+            .dose_typed_seq
+            .filter(|_| typed.is_some());
+        let reading = self.user_session.cup.dose_reading.filter(|_| !maintenance);
         (typed, typed_seq, reading)
     }
 
     fn capture_used(&self, c: &Capture) -> bool {
         let f = &self.dose_follow;
-        let reading = self.cup.dose_reading;
+        let reading = self.user_session.cup.dose_reading;
         c.seq.is_none_or(|seq| {
             f.claimed_seq == Some(seq)
                 || f.expired_seq == Some(seq)
@@ -983,7 +992,7 @@ impl CremaCore {
     /// typed after the weigh already beats it, so then nothing is written:
     /// the capture just stops counting as weighed.
     pub(crate) fn expire_dose_capture(&mut self, now: Duration, out: &mut CoreOutput) {
-        let Some(r) = self.cup.dose_reading.filter(|r| !r.spent) else {
+        let Some(r) = self.user_session.cup.dose_reading.filter(|r| !r.spent) else {
             return;
         };
         let f = &self.dose_follow;
@@ -1006,8 +1015,12 @@ impl CremaCore {
             return;
         }
         self.dose_follow.expired_seq = Some(r.seq);
-        let typed_newer = self.cup.changes.dose.is_some()
-            && self.cup.dose_typed_seq.is_some_and(|seq| seq > r.seq);
+        let typed_newer = self.user_session.cup.changes.dose.is_some()
+            && self
+                .user_session
+                .cup
+                .dose_typed_seq
+                .is_some_and(|seq| seq > r.seq);
         if typed_newer {
             return;
         }
@@ -1025,7 +1038,7 @@ impl CremaCore {
     pub(crate) fn dose_shot_started(&mut self) {
         let lock = self.dose_lock_now();
         if lock.source == DoseSource::Scale
-            && let Some(seq) = self.cup.dose_reading.map(|r| r.seq)
+            && let Some(seq) = self.user_session.cup.dose_reading.map(|r| r.seq)
         {
             let wall = self.wall_ms_at(self.clock);
             self.dose_follow.claim = Some(Claim {
@@ -1076,7 +1089,11 @@ impl CremaCore {
             }
             Some((_, false)) => typed_lock,
             None => {
-                let shell = self.shell_qc.dose.filter(|d| d.is_finite() && *d > 0.0);
+                let shell = self
+                    .user_session
+                    .shell_qc
+                    .dose
+                    .filter(|d| d.is_finite() && *d > 0.0);
                 let own = profile.map(|p| p.dose);
                 match shell {
                     Some(d) if own.is_none_or(|o| (o - d).abs() >= 0.05) => typed_lock,
@@ -1101,13 +1118,18 @@ impl CremaCore {
     /// The shot completed: a capture held during it applies now, after the
     /// cup spent what the shot used.
     pub(crate) fn dose_shot_completed(&mut self, now: Duration, out: &mut CoreOutput) {
-        if let Some(h) = self.cup.held_reading {
+        if let Some(h) = self.user_session.cup.held_reading {
             let o = self.cup_release_held(now);
             out.events.extend(o.events);
             out.commands.extend(o.commands);
             let held = self.dose_follow.held.take();
             // Dropped for a newer weigh since: that one stays the capture.
-            if self.cup.dose_reading.is_some_and(|r| r.seq == h.seq) {
+            if self
+                .user_session
+                .cup
+                .dose_reading
+                .is_some_and(|r| r.seq == h.seq)
+            {
                 let capture = held.filter(|c| c.seq == Some(h.seq)).unwrap_or(Capture {
                     g: h.g,
                     at: now,

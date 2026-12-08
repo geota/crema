@@ -1019,6 +1019,18 @@ class MainViewModel @JvmOverloads constructor(
         foreground = startMode == coffee.crema.SessionMode.Activity,
     )
 
+    /** When the keep-alive holds its wake lock (B1-wakelock, #822): fed the
+     *  link and the machine's sleep state, read with the core's sleep time. */
+    private val keepAliveLock = coffee.crema.ble.KeepAliveLock { android.os.SystemClock.elapsedRealtime() }
+
+    /** Hand the keep-alive its current wake-lock end: on a link or machine
+     *  state change, and as Crema goes to the background (the sleep time
+     *  moves with use, which needs the screen). */
+    private fun pushKeepAliveLock() {
+        val due = runCatching { bridge.idleSleepDueMs()?.toLong() }.getOrNull()
+        bgConnection.setKeepAliveLockUntil(keepAliveLock.until(due))
+    }
+
     /**
      * Firmware updates (alpha, [FirmwareController]): the flash driver's scope,
      * its link surface and the Settings flow ([firmware]). Built after [ble],
@@ -1442,6 +1454,8 @@ class MainViewModel @JvmOverloads constructor(
             val asleep = state == coffee.crema.core.MachineState.Sleep || state == coffee.crema.core.MachineState.GoingToSleep
             onMain {
                 window.onMachineState(asleep)
+                keepAliveLock.onMachineState(asleep)
+                pushKeepAliveLock()
                 tryManagedWake()
             }
         }
@@ -1766,18 +1780,11 @@ class MainViewModel @JvmOverloads constructor(
                     },
                     restoreFlowCalibration = { blob, merge ->
                         runCatching {
-                            if (merge) {
-                                // A ledger the core can't merge (it isn't loaded) keeps the
-                                // device's: nothing is lost, and the restore can run again.
-                                if (!bridge.mergeFlowCalibrationJson(blob)) {
-                                    appendLog("Flow calibration: the backup's ledger wasn't merged; this device keeps its own")
-                                }
-                            } else {
-                                flowCalibrationStore.seed(bridge::loadFlowCalibrationJson, ::appendLog, blob)
-                            }
-                            flowCalibrationStore.save(bridge.flowCalibrationJson())
-                            flowCal.refresh()
-                        }.isSuccess
+                            flowCalibrationStore.restore(
+                                blob, merge, bridge::loadFlowCalibrationJson,
+                                bridge::mergeFlowCalibrationJson, bridge::flowCalibrationJson, ::appendLog,
+                            ).also { if (it == FlowCalibrationStore.RestoreResult.Applied) flowCal.refresh() }
+                        }.getOrDefault(FlowCalibrationStore.RestoreResult.Failed)
                     },
                 ),
             ),
@@ -1929,6 +1936,8 @@ class MainViewModel @JvmOverloads constructor(
                         cs.de1 != De1BleManager.State.DISCONNECTED,
                 )
                 window.onLink(cs.de1 == De1BleManager.State.READY)
+                keepAliveLock.onLink(cs.de1 == De1BleManager.State.READY)
+                pushKeepAliveLock()
                 tryManagedWake()
             }
         }
@@ -4259,6 +4268,7 @@ class MainViewModel @JvmOverloads constructor(
         // A foreground service may only be STARTED from the foreground (Android
         // 12+); the keep-alive is therefore armed while visible and survives the
         // screen turning off after (#65).
+        if (!foreground) pushKeepAliveLock()
         bgConnection.setForeground(foreground)
         if (foreground) {
             // A headless session's first foreground: the UI-only startup it held back.

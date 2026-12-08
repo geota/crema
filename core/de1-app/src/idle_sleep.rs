@@ -17,7 +17,7 @@
 //! never ticks the timer, because only the device holding the BLE link can
 //! put the machine to sleep.
 
-use de1_domain::BrewSessionPhase;
+use de1_domain::RunPhase;
 use de1_domain::idle_sleep::{
     BENGLE_MAX_SLEEP_TIMEOUT_MIN, IdleActivity, IdleSleepAction, IdleSleepInput,
 };
@@ -142,12 +142,16 @@ impl CremaCore {
             || self.shot_started.is_some()
             || self.post_shot_settle.is_some()
             || self.profile_upload_in_progress()
-            || self.brew_session.as_ref().is_some_and(|session| {
-                matches!(
-                    session.phase(),
-                    BrewSessionPhase::Armed | BrewSessionPhase::Running | BrewSessionPhase::Paused
-                )
-            })
+            || self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|session| {
+                    matches!(
+                        session.phase(),
+                        RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+                    )
+                })
             || self.maintenance.is_some()
     }
 

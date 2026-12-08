@@ -215,7 +215,7 @@ impl CremaCore {
         }
         let profile = self.last_active_profile_title.as_deref().unwrap_or("");
         let scale_label = self.scale.codec.as_ref().map_or("", |s| s.label());
-        let snapshot = self.saw_model.snapshot(profile, scale_label);
+        let snapshot = self.user_session.saw_model.snapshot(profile, scale_label);
         let lag = self
             .scale
             .codec
