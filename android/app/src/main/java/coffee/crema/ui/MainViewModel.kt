@@ -4399,14 +4399,16 @@ class MainViewModel @JvmOverloads constructor(
     val windowUnattended: Boolean get() = window.unattended
 
     /** A window notification action or its backstop ([coffee.crema.headless.WindowActionReceiver]). */
-    fun onWindowAction(action: String, windowId: Int) {
+    internal fun onWindowAction(action: String, binding: coffee.crema.headless.WindowActionBinding) {
+        if (!window.matchesAction(binding)) return
+        val windowId = binding.windowId
         when (action) {
             coffee.crema.headless.WindowActionReceiver.ACTION_SLEEP_NOW -> window.sleepNow(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_KEEP_AWAKE -> window.keepAwake(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_BACKSTOP -> window.onBackstop(windowId)
             coffee.crema.headless.WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE -> {
                 val receipt = window.scheduledReceipt
-                if (receipt != null && window.canTurnOffSchedule(windowId) &&
+                if (receipt != null && window.canTurnOffSchedule(binding) &&
                     WakeAlarms.sameRevision(getApplication<Application>(), wakeConfig(), receipt)) {
                     _ui.value.machineSchedule?.let { setMachineSchedule(it.copy(enabled = false)) }
                 }
@@ -4971,8 +4973,9 @@ class MainViewModel @JvmOverloads constructor(
         // If the service's onTaskRemoved fired first, fire() hands back the
         // write it started, so the wait covers that one too.
         val quitWrite = if (quitSleepSkipped) null else QuitSleep.fire()
-        // A window cut short by a quit: its backstop goes with it.
-        if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
+        // A window cut short by a quit revokes the same actions/backstop
+        // as at ordinary window end, without recursively ending the session.
+        window.sessionCleared()
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {

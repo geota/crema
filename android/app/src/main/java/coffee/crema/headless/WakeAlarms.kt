@@ -46,7 +46,9 @@ data class WakeAlarmToken(
     val address: String,
     val model: UInt,
     val instant: WakeInstant,
-)
+) {
+    override fun toString() = "WakeAlarmToken(redacted)"
+}
 
 @Serializable
 private data class ArmedWake(val id: String, val token: WakeAlarmToken)

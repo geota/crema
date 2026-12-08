@@ -1,6 +1,7 @@
 package coffee.crema.headless
 
 import coffee.crema.core.HeadlessOutcome
+import java.util.UUID
 
 /** Why a headless window starts (session-holder deep dive §7.3). */
 sealed interface WindowReason {
@@ -13,7 +14,9 @@ sealed interface WindowReason {
      * check, Q3). [occurrenceLocalMs] is the occurrence it fired for, local
      * wall-clock ms, for the core once PR 4 hands it over.
      */
-    data class ScheduledWake(val occurrenceLocalMs: Long, val receipt: WakeAlarmToken? = null) : WindowReason
+    data class ScheduledWake(val occurrenceLocalMs: Long, val receipt: WakeAlarmToken? = null) : WindowReason {
+        override fun toString() = "Scheduled wake"
+    }
 
     /** The widget's Wake. */
     data object WidgetWake : WindowReason
@@ -52,6 +55,20 @@ sealed interface Preflight {
     data class Fail(val why: String) : Preflight
 }
 
+/** Window actions bind to a unique lifetime and its original schedule revision.
+ * The small diagnostic sequence is not itself authority across processes. */
+data class WindowActionBinding(val windowId: Int, val identity: String, val scheduleRevision: String?) {
+    override fun toString() = "WindowActionBinding(redacted)"
+}
+
+/** Only fixed labels go to diagnostics, never receipt contents. */
+private fun WindowReason.logLabel(): String = when (this) {
+    is WindowReason.ScheduledWake -> "Scheduled wake"
+    WindowReason.WidgetWake -> "Widget wake"
+    WindowReason.WidgetSleep -> "Widget sleep"
+    is WindowReason.NotificationAction -> "Notification sleep"
+}
+
 /** The ongoing notification's content while a window runs. */
 data class WindowView(
     val windowId: Int,
@@ -60,6 +77,7 @@ data class WindowView(
     /** Sleep now, Keep awake and Open: while waking or awake. */
     val actions: Boolean,
     val turnOffSchedule: Boolean = false,
+    val actionBinding: WindowActionBinding? = null,
 )
 
 /** A window notice, posted only when Background wake updates is on (X37). */
@@ -117,10 +135,11 @@ interface WindowPort {
      *  keeps the service. */
     fun show(view: WindowView?, wakeLockUntil: Long?)
 
-    /** The backstop alarm for window [windowId] at monotonic [atMs]. */
-    fun armBackstop(windowId: Int, atMs: Long)
+    /** The backstop alarm for [binding] at monotonic [atMs]. */
+    fun armBackstop(binding: WindowActionBinding, atMs: Long)
 
-    fun cancelBackstop()
+    /** Cancel the ended window's backstop and notification actions. */
+    fun cancelActions(binding: WindowActionBinding)
 
     fun notice(notice: WindowNotice)
 
@@ -162,9 +181,13 @@ class HeadlessWindow(private val port: WindowPort) {
     var phase: Phase? = null
         private set
 
-    /** The running window's id; notification actions and the backstop carry it. */
+    /** A diagnostic sequence, not a cross-process action identity. */
     var windowId: Int = 0
         private set
+
+    private var binding: WindowActionBinding? = null
+
+    internal val actionBinding: WindowActionBinding? get() = binding?.takeIf { live }
 
     private var reason: WindowReason = WindowReason.WidgetWake
     private var builtSession = false
@@ -209,7 +232,10 @@ class HeadlessWindow(private val port: WindowPort) {
     internal val scheduleReady: Boolean
         get() = phase == Phase.Connecting && preflightOk && linkReady && !wakeSent && port.now() < deadline
 
-    internal fun canTurnOffSchedule(id: Int): Boolean = live && id == windowId && reason is WindowReason.ScheduledWake
+    internal fun matchesAction(action: WindowActionBinding): Boolean = live && action == binding
+
+    internal fun canTurnOffSchedule(action: WindowActionBinding): Boolean =
+        matchesAction(action) && preflightOk && scheduledReceipt?.generation?.let { it == action.scheduleRevision } == true
 
     val notificationReceipt: coffee.crema.ShotSleepReceipt?
         get() = (reason as? WindowReason.NotificationAction)?.receipt?.takeIf { live }
@@ -230,7 +256,7 @@ class HeadlessWindow(private val port: WindowPort) {
             if (reason.sleep && !this.reason.sleep) {
                 sleepNow(windowId, (reason as? WindowReason.NotificationAction)?.receipt)
             } else {
-                port.log("Headless window: already running (${this.reason})")
+                port.log("Headless window: already running (${this.reason.logLabel()})")
             }
             return
         }
@@ -255,6 +281,7 @@ class HeadlessWindow(private val port: WindowPort) {
         shownUntil = Long.MIN_VALUE / 2
         startedWallMs = port.wallNow()
         val receipt = (reason as? WindowReason.ScheduledWake)?.receipt
+        binding = WindowActionBinding(windowId, UUID.randomUUID().toString(), receipt?.generation)
         scheduledExpiryMs = if (receipt == null) Long.MAX_VALUE else {
             // A late alarm doesn't get a fresh connection timeout. On this
             // monotonic clock a rollback can't extend the received grace.
@@ -263,7 +290,7 @@ class HeadlessWindow(private val port: WindowPort) {
         }
         phase = Phase.Starting
         deadline = minOf(port.now() + FOREGROUND_TIMEOUT_MS, scheduledExpiryMs)
-        port.log("Headless window $windowId started: $reason")
+        port.log("Headless window $windowId started: ${reason.logLabel()}")
         when (val pre = port.preflight()) {
             is Preflight.Fail -> {
                 fail(pre.why)
@@ -523,7 +550,7 @@ class HeadlessWindow(private val port: WindowPort) {
         // The lock outlasts the deadline by the slack, so a deadline that
         // moved on by less than it is still covered.
         port.show(view, shownUntil + REARM_SLACK_MS)
-        if (moved) port.armBackstop(windowId, shownUntil)
+        if (moved) binding?.let { port.armBackstop(it, shownUntil) }
     }
 
     private fun view(current: Phase): WindowView {
@@ -543,7 +570,7 @@ class HeadlessWindow(private val port: WindowPort) {
             }
         }
         return WindowView(windowId, title, text, actions = current == Phase.Waking || current == Phase.Awake,
-            turnOffSchedule = preflightOk && reason is WindowReason.ScheduledWake)
+            turnOffSchedule = preflightOk && scheduledReceipt != null, actionBinding = binding)
     }
 
     private fun refusal(outcome: HeadlessOutcome): String = when (outcome) {
@@ -565,17 +592,27 @@ class HeadlessWindow(private val port: WindowPort) {
         end()
     }
 
-    /** The one end: backstop off, then the session (if ours and unopened)
+    /** The one end: revoke actions, then the session (if ours and unopened)
      *  or just the leg. */
     private fun end() {
-        if (phase == null) return
+        if (!live) return
         val ownSession = builtSession && !detached
-        phase = null
-        port.log("Headless window $windowId ended")
-        port.cancelBackstop()
-        // The session's end closes the service; the leg's drop clears the
-        // window's text and timed wake lock.
+        sessionCleared()
         if (ownSession) port.endSession() else port.stopLeg()
+    }
+
+    /** Also used when the owning VM is cleared: revoke first, without
+     * recursively ending the session or stopping its service. */
+    internal fun sessionCleared() {
+        if (!live) return
+        phase = null
+        val ended = binding
+        binding = null
+        port.log("Headless window $windowId ended")
+        // Drop the view before cancelling, so a service update cannot
+        // recreate this ended window's action intents.
+        port.show(null, null)
+        ended?.let(port::cancelActions)
     }
 
     companion object {
@@ -605,7 +642,7 @@ class HeadlessWindow(private val port: WindowPort) {
          *  lock are re-armed. */
         const val REARM_SLACK_MS = 60_000L
 
-        /** Process-wide, so a stale action from an earlier window never matches. */
+        /** Diagnostic sequence; random action binding is the lifetime fence. */
         private var nextWindowId = 1
     }
 }

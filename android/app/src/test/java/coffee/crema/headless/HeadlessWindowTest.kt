@@ -25,6 +25,8 @@ class HeadlessWindowTest {
         var keepAwakes = 0
         val notices = mutableListOf<WindowNotice>()
         val calls = mutableListOf<String>()
+        val logs = mutableListOf<String>()
+        val cancelled = mutableListOf<WindowActionBinding>()
         var view: WindowView? = null
         var wakeLockUntil: Long? = null
         var backstop: Pair<Int, Long>? = null
@@ -62,11 +64,12 @@ class HeadlessWindowTest {
             this.view = view
             this.wakeLockUntil = wakeLockUntil
         }
-        override fun armBackstop(windowId: Int, atMs: Long) {
-            backstop = windowId to atMs
+        override fun armBackstop(binding: WindowActionBinding, atMs: Long) {
+            backstop = binding.windowId to atMs
         }
-        override fun cancelBackstop() {
-            calls += "cancelBackstop"
+        override fun cancelActions(binding: WindowActionBinding) {
+            cancelled += binding
+            calls += "cancelActions"
             backstop = null
         }
         override fun notice(notice: WindowNotice) {
@@ -76,7 +79,7 @@ class HeadlessWindowTest {
             calls += "endSession"
             legOn = false
         }
-        override fun log(line: String) = Unit
+        override fun log(line: String) { logs += line }
     }
 
     private val port = FakePort()
@@ -137,7 +140,7 @@ class HeadlessWindowTest {
         assertTrue(port.view!!.actions, "Sleep now, Keep awake, Open")
         window.onMachineState(asleep = true)
         assertNull(window.phase)
-        assertEquals(listOf("startLeg", "cancelBackstop", "endSession"), port.calls)
+        assertEquals(listOf("startLeg", "cancelActions", "endSession"), port.calls)
         assertTrue(port.notices.isEmpty())
     }
 
@@ -428,7 +431,7 @@ class HeadlessWindowTest {
         assertFalse(window.unattended)
         assertTrue(window.live, "the leg stays until the DE1 sleeps")
         window.onMachineState(asleep = true)
-        assertEquals(listOf("startLeg", "cancelBackstop", "stopLeg"), port.calls)
+        assertEquals(listOf("startLeg", "cancelActions", "stopLeg"), port.calls)
     }
 
     @Test
@@ -486,14 +489,52 @@ class HeadlessWindowTest {
         window.check()
         assertTrue(window.scheduleReady)
         assertTrue(port.view!!.turnOffSchedule)
-        assertTrue(window.canTurnOffSchedule(window.windowId))
-        assertFalse(window.canTurnOffSchedule(window.windowId + 1))
+        val binding = requireNotNull(window.actionBinding)
+        assertTrue(window.canTurnOffSchedule(binding))
+        assertEquals(receipt.generation, binding.scheduleRevision)
+        assertFalse(window.canTurnOffSchedule(binding.copy(identity = "other-window")))
+        assertFalse(window.canTurnOffSchedule(binding.copy(scheduleRevision = "later")))
         startWake(WindowReason.ScheduledWake(0, receipt.copy(generation = "later")))
         assertEquals(receipt, window.scheduledReceipt)
         window.onScheduleWoke()
         assertFalse(window.scheduleReady)
         assertTrue(port.wakes.isEmpty())
         assertEquals(0, port.sleeps)
+    }
+
+    @Test
+    fun scheduled_window_actions_are_revoked_at_end_and_bound_to_each_window_lifetime() {
+        val receipt = WakeAlarmToken("revision", "02:00:00:00:00:01", 1u, WakeInstant(0, port.wallNow()))
+        startWake(WindowReason.ScheduledWake(0, receipt))
+        val first = requireNotNull(window.actionBinding)
+        assertEquals(first, port.view?.actionBinding)
+        window.onLink(true)
+        window.onScheduleWoke()
+        window.onMachineState(asleep = false)
+        window.onMachineState(asleep = true)
+        assertEquals(first, port.cancelled.single())
+        assertNull(port.view)
+        assertNull(window.actionBinding)
+        assertFalse(window.canTurnOffSchedule(first))
+        startWake(WindowReason.ScheduledWake(0, receipt), built = false)
+        val second = requireNotNull(window.actionBinding)
+        assertTrue(first.identity != second.identity)
+        assertTrue(window.canTurnOffSchedule(second))
+    }
+
+    @Test
+    fun scheduled_reason_diagnostics_use_only_the_fixed_label() {
+        val receipt = WakeAlarmToken("private-revision", "02:00:00:00:00:01", 1u, WakeInstant(123456789, port.wallNow()))
+        val reason = WindowReason.ScheduledWake(123456789, receipt)
+        startWake(reason)
+        startWake(reason)
+        assertTrue(port.logs.any { it.endsWith("started: Scheduled wake") })
+        assertTrue(port.logs.any { it == "Headless window: already running (Scheduled wake)" })
+        val diagnostics = port.logs.joinToString("\n") + reason + receipt + window.actionBinding
+        assertFalse(diagnostics.contains(receipt.address))
+        assertFalse(diagnostics.contains(receipt.generation))
+        assertFalse(diagnostics.contains("123456789"))
+        assertFalse(diagnostics.contains(requireNotNull(window.actionBinding).identity))
     }
 
     @Test
@@ -542,7 +583,7 @@ class HeadlessWindowTest {
         window.onMachineState(asleep = true)
         window.check()
         assertEquals(1, port.calls.count { it == "endSession" })
-        assertEquals(1, port.calls.count { it == "cancelBackstop" })
+        assertEquals(1, port.calls.count { it == "cancelActions" })
     }
 
     private companion object {

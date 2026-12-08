@@ -23,7 +23,6 @@ import java.time.Instant
 import java.time.ZoneId
 import org.robolectric.shadows.ShadowAlarmManager
 import kotlinx.coroutines.runBlocking
-import android.content.Intent
 import kotlinx.coroutines.isActive
 import org.junit.After
 import org.junit.Before
@@ -228,16 +227,16 @@ class HeadlessWindowSessionTest {
 
     @Test
     fun aStaleActionWithNoSessionNeverBuildsOne() {
+        val binding = coffee.crema.headless.WindowActionBinding(1, "closed-window", null)
         for (action in listOf(
             WindowActionReceiver.ACTION_BACKSTOP,
             WindowActionReceiver.ACTION_SLEEP_NOW,
             WindowActionReceiver.ACTION_KEEP_AWAKE,
         )) {
-            WindowActionReceiver().onReceive(
-                app,
-                Intent(action).putExtra(WindowActionReceiver.EXTRA_WINDOW_ID, 1),
-            )
+            val pi = WindowActionReceiver.pending(app, action, binding)
+            WindowActionReceiver().onReceive(app, shadowOf(pi).savedIntent)
         }
+        WindowActionReceiver.cancelActions(app, binding)
         VmHarness.idle()
         assertNull(app.liveSession())
     }
@@ -276,9 +275,14 @@ class HeadlessWindowSessionTest {
         val armed = assertNotNull(alarms.nextScheduledAlarm, "armed while the window runs")
         assertEquals(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, armed.type)
         assertEquals(vm.windowForTest.windowId, shadowOf(armed.operation).savedIntent.getIntExtra(WindowActionReceiver.EXTRA_WINDOW_ID, 0))
+        val binding = assertNotNull(vm.windowForTest.actionBinding)
+        val actions = listOf(WindowActionReceiver.ACTION_SLEEP_NOW, WindowActionReceiver.ACTION_KEEP_AWAKE)
+            .map { WindowActionReceiver.pending(app, it, binding) }
         runService() // no paired DE1: the window ends
         awaitWindowEnded(vm)
         assertNull(alarms.nextScheduledAlarm, "cancelled at the end")
+        assertTrue(shadowOf(armed.operation).isCanceled)
+        assertTrue(actions.all { shadowOf(it).isCanceled }, "all outstanding window actions revoked")
     }
 
     @Test
@@ -322,12 +326,23 @@ class HeadlessWindowSessionTest {
         VmHarness.awaitStartupLoaded(vm)
         assertTrue(vm.windowForTest.live)
         assertFalse(vm.windowForTest.scheduleReady, "no READY link")
-        assertTrue(vm.windowForTest.canTurnOffSchedule(vm.windowForTest.windowId))
-        WindowActionReceiver().onReceive(app, Intent(WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE)
-            .putExtra(WindowActionReceiver.EXTRA_WINDOW_ID, vm.windowForTest.windowId))
+        val binding = assertNotNull(vm.windowForTest.actionBinding)
+        val receipt = assertNotNull(vm.windowForTest.scheduledReceipt)
+        assertTrue(vm.windowForTest.canTurnOffSchedule(binding))
+        assertTrue(WakeAlarms.sameRevision(app, settings.committedWakeConfig(), receipt))
+        val notification = De1ConnectionService.buildNotification(app, De1ConnectionService.mode)
+        val turnOff = notification.actions.single { it.title == "Turn off schedule" }.actionIntent
+        assertTrue(shadowOf(turnOff).isImmutable)
+        WindowActionReceiver().onReceive(app, shadowOf(turnOff).savedIntent)
         VmHarness.idleUntil("schedule disabled in committed prefs") { settings.committedWakeConfig()?.schedule?.enabled == false }
+        assertFalse(WakeAlarms.sameRevision(app, settings.committedWakeConfig(), receipt))
         assertEquals(HeadlessWindow.Phase.Connecting, vm.windowForTest.phase, "turn off is not Sleep now")
         assertFalse(alarms.scheduledAlarms.any { it.type == AlarmManager.RTC_WAKEUP }, "future wake cancelled")
+        app.endSession(SessionEnd.HeadlessDone)
+        VmHarness.idle()
+        assertTrue(shadowOf(turnOff).isCanceled, "window teardown revokes its notification action")
+        assertFalse(vm.windowForTest.live)
+        assertFalse(vm.windowForTest.matchesAction(binding))
     }
 
     @Test
