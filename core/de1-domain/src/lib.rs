@@ -145,6 +145,7 @@ pub mod recipe_view;
 pub mod replay;
 pub mod retention_fit;
 pub mod run_record;
+pub mod saver;
 pub mod saw_learning;
 pub mod scale_buttons;
 pub mod scale_trust;
@@ -577,6 +578,10 @@ pub use replay::{
 pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,
     PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterBasis, WaterSource,
+};
+pub use saver::{
+    SaverBeanLine, SaverFreshness, SaverLine, SaverSnapshot, SaverTone, saver_bean_line,
+    saver_bean_line_json, saver_status_lines, saver_status_lines_json,
 };
 pub use scale_buttons::{
     BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,

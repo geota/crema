@@ -9371,6 +9371,179 @@ data class SaveLoadPlan (
 	val note: String? = null
 )
 
+/// A freshness role for the shell's existing FreshnessPalette.
+@Serializable
+enum class SaverFreshness(val string: String) {
+	@SerialName("best")
+	Best("best"),
+	@SerialName("ok")
+	Ok("ok"),
+	@SerialName("bad")
+	Bad("bad"),
+	@SerialName("frozen")
+	Frozen("frozen"),
+	@SerialName("unknown")
+	Unknown("unknown"),
+}
+
+/// The text of a bean overlay; the stock line is separate so it can be
+/// omitted or placed in the same row by the renderer.
+@Serializable
+data class SaverBeanLine (
+	val text: String,
+	val freshness: SaverFreshness,
+	val shotsLeft: String? = null
+)
+
+/// Machine overlay colour role, not an actual colour.
+@Serializable
+enum class SaverTone(val string: String) {
+	@SerialName("normal")
+	Normal("normal"),
+	@SerialName("warm")
+	Warm("warm"),
+	@SerialName("warning")
+	Warning("warning"),
+}
+
+/// One fully written line in the machine overlay.
+@Serializable
+data class SaverLine (
+	val text: String,
+	val tone: SaverTone
+)
+
+/// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
+/// `0..=20` are operational substates, `200..=217` are error codes.
+@Serializable
+enum class SubState(val string: String) {
+	@SerialName("Ready")
+	Ready("Ready"),
+	@SerialName("Heating")
+	Heating("Heating"),
+	@SerialName("FinalHeating")
+	FinalHeating("FinalHeating"),
+	@SerialName("Stabilising")
+	Stabilising("Stabilising"),
+	@SerialName("Preinfusion")
+	Preinfusion("Preinfusion"),
+	@SerialName("Pouring")
+	Pouring("Pouring"),
+	@SerialName("Ending")
+	Ending("Ending"),
+	@SerialName("Steaming")
+	Steaming("Steaming"),
+	@SerialName("DescaleInit")
+	DescaleInit("DescaleInit"),
+	@SerialName("DescaleFillGroup")
+	DescaleFillGroup("DescaleFillGroup"),
+	@SerialName("DescaleReturn")
+	DescaleReturn("DescaleReturn"),
+	@SerialName("DescaleGroup")
+	DescaleGroup("DescaleGroup"),
+	@SerialName("DescaleSteam")
+	DescaleSteam("DescaleSteam"),
+	@SerialName("CleanInit")
+	CleanInit("CleanInit"),
+	@SerialName("CleanFillGroup")
+	CleanFillGroup("CleanFillGroup"),
+	@SerialName("CleanSoak")
+	CleanSoak("CleanSoak"),
+	@SerialName("CleanGroup")
+	CleanGroup("CleanGroup"),
+	/// The refill kit gave up on a refill (de1app's "Have we given up on a
+	/// refill?"): the tank still needs water. Not the `Refill` machine
+	/// state, which shares the value `0x11`. Earlier builds called this
+	/// `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
+	@SerialName("RefillStopped")
+	RefillStopped("RefillStopped"),
+	@SerialName("PausedSteam")
+	PausedSteam("PausedSteam"),
+	@SerialName("UserNotPresent")
+	UserNotPresent("UserNotPresent"),
+	@SerialName("Puffing")
+	Puffing("Puffing"),
+	/// Died with a NaN.
+	@SerialName("ErrorNaN")
+	ErrorNaN("ErrorNaN"),
+	/// Died with an infinity.
+	@SerialName("ErrorInf")
+	ErrorInf("ErrorInf"),
+	/// Generic firmware error.
+	@SerialName("ErrorGeneric")
+	ErrorGeneric("ErrorGeneric"),
+	/// Accelerometer not responding or unlocked.
+	@SerialName("ErrorAcc")
+	ErrorAcc("ErrorAcc"),
+	/// Temperature sensor error.
+	@SerialName("ErrorTSensor")
+	ErrorTSensor("ErrorTSensor"),
+	/// Pressure sensor error.
+	@SerialName("ErrorPSensor")
+	ErrorPSensor("ErrorPSensor"),
+	/// Water-level sensor error.
+	@SerialName("ErrorWLevel")
+	ErrorWLevel("ErrorWLevel"),
+	/// DIP switches forced an error state.
+	@SerialName("ErrorDip")
+	ErrorDip("ErrorDip"),
+	/// An assertion failed.
+	@SerialName("ErrorAssertion")
+	ErrorAssertion("ErrorAssertion"),
+	/// An unsafe value was assigned.
+	@SerialName("ErrorUnsafe")
+	ErrorUnsafe("ErrorUnsafe"),
+	/// An invalid parameter was supplied.
+	@SerialName("ErrorInvalidParm")
+	ErrorInvalidParm("ErrorInvalidParm"),
+	/// External flash access error.
+	@SerialName("ErrorFlash")
+	ErrorFlash("ErrorFlash"),
+	/// Out of memory.
+	@SerialName("ErrorOom")
+	ErrorOom("ErrorOom"),
+	/// A realtime deadline was missed.
+	@SerialName("ErrorDeadline")
+	ErrorDeadline("ErrorDeadline"),
+	/// Current out of bounds (too high).
+	@SerialName("ErrorHiCurrent")
+	ErrorHiCurrent("ErrorHiCurrent"),
+	/// Not enough current.
+	@SerialName("ErrorLoCurrent")
+	ErrorLoCurrent("ErrorLoCurrent"),
+	/// Boot pressure test failed (no water?).
+	@SerialName("ErrorBootFill")
+	ErrorBootFill("ErrorBootFill"),
+	/// Front power switch is off.
+	@SerialName("ErrorNoAc")
+	ErrorNoAc("ErrorNoAc"),
+	/// A byte this build doesn't know, from [`StateInfo::parse`]. The
+	/// discriminant is outside the firmware's ranges and is never a decoded
+	/// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
+	/// sits below `200` so it never reads as an error.
+	@SerialName("Unknown")
+	Unknown("Unknown"),
+}
+
+/// Inputs that the saver needs from the shell's machine snapshot. No reading
+/// means no claim about the machine's state.
+@Serializable
+data class SaverSnapshot (
+	/// The shell has a link (or is connecting); no link suppresses stale machine data.
+	val connected: Boolean,
+	val state: MachineState? = null,
+	val substate: SubState? = null,
+	/// The core's surfaced fault, even if its state report is incomplete.
+	val machineError: String? = null,
+	val wakeWithSaver: Boolean,
+	/// A localised wall-clock label for the TTR receipt, e.g. "7:42".
+	val readyTime: String? = null,
+	/// True tank depth and raw firmware refill threshold, as reported together.
+	val tankDepthMm: Float? = null,
+	val refillThresholdMm: Float? = null,
+	val maintenance: MaintenanceReadout? = null
+)
+
 /// What a connected scale can do, beyond reporting a bare weight.
 /// 
 /// Crema is **capability-driven, never device-driven**: the app reads this
@@ -13502,118 +13675,6 @@ enum class StopReason(val string: String) {
 	/// `stop_by_scale_button`; the shells show it on the live Last shot card.
 	@SerialName("ScaleButton")
 	ScaleButton("ScaleButton"),
-}
-
-/// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
-/// `0..=20` are operational substates, `200..=217` are error codes.
-@Serializable
-enum class SubState(val string: String) {
-	@SerialName("Ready")
-	Ready("Ready"),
-	@SerialName("Heating")
-	Heating("Heating"),
-	@SerialName("FinalHeating")
-	FinalHeating("FinalHeating"),
-	@SerialName("Stabilising")
-	Stabilising("Stabilising"),
-	@SerialName("Preinfusion")
-	Preinfusion("Preinfusion"),
-	@SerialName("Pouring")
-	Pouring("Pouring"),
-	@SerialName("Ending")
-	Ending("Ending"),
-	@SerialName("Steaming")
-	Steaming("Steaming"),
-	@SerialName("DescaleInit")
-	DescaleInit("DescaleInit"),
-	@SerialName("DescaleFillGroup")
-	DescaleFillGroup("DescaleFillGroup"),
-	@SerialName("DescaleReturn")
-	DescaleReturn("DescaleReturn"),
-	@SerialName("DescaleGroup")
-	DescaleGroup("DescaleGroup"),
-	@SerialName("DescaleSteam")
-	DescaleSteam("DescaleSteam"),
-	@SerialName("CleanInit")
-	CleanInit("CleanInit"),
-	@SerialName("CleanFillGroup")
-	CleanFillGroup("CleanFillGroup"),
-	@SerialName("CleanSoak")
-	CleanSoak("CleanSoak"),
-	@SerialName("CleanGroup")
-	CleanGroup("CleanGroup"),
-	/// The refill kit gave up on a refill (de1app's "Have we given up on a
-	/// refill?"): the tank still needs water. Not the `Refill` machine
-	/// state, which shares the value `0x11`. Earlier builds called this
-	/// `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
-	@SerialName("RefillStopped")
-	RefillStopped("RefillStopped"),
-	@SerialName("PausedSteam")
-	PausedSteam("PausedSteam"),
-	@SerialName("UserNotPresent")
-	UserNotPresent("UserNotPresent"),
-	@SerialName("Puffing")
-	Puffing("Puffing"),
-	/// Died with a NaN.
-	@SerialName("ErrorNaN")
-	ErrorNaN("ErrorNaN"),
-	/// Died with an infinity.
-	@SerialName("ErrorInf")
-	ErrorInf("ErrorInf"),
-	/// Generic firmware error.
-	@SerialName("ErrorGeneric")
-	ErrorGeneric("ErrorGeneric"),
-	/// Accelerometer not responding or unlocked.
-	@SerialName("ErrorAcc")
-	ErrorAcc("ErrorAcc"),
-	/// Temperature sensor error.
-	@SerialName("ErrorTSensor")
-	ErrorTSensor("ErrorTSensor"),
-	/// Pressure sensor error.
-	@SerialName("ErrorPSensor")
-	ErrorPSensor("ErrorPSensor"),
-	/// Water-level sensor error.
-	@SerialName("ErrorWLevel")
-	ErrorWLevel("ErrorWLevel"),
-	/// DIP switches forced an error state.
-	@SerialName("ErrorDip")
-	ErrorDip("ErrorDip"),
-	/// An assertion failed.
-	@SerialName("ErrorAssertion")
-	ErrorAssertion("ErrorAssertion"),
-	/// An unsafe value was assigned.
-	@SerialName("ErrorUnsafe")
-	ErrorUnsafe("ErrorUnsafe"),
-	/// An invalid parameter was supplied.
-	@SerialName("ErrorInvalidParm")
-	ErrorInvalidParm("ErrorInvalidParm"),
-	/// External flash access error.
-	@SerialName("ErrorFlash")
-	ErrorFlash("ErrorFlash"),
-	/// Out of memory.
-	@SerialName("ErrorOom")
-	ErrorOom("ErrorOom"),
-	/// A realtime deadline was missed.
-	@SerialName("ErrorDeadline")
-	ErrorDeadline("ErrorDeadline"),
-	/// Current out of bounds (too high).
-	@SerialName("ErrorHiCurrent")
-	ErrorHiCurrent("ErrorHiCurrent"),
-	/// Not enough current.
-	@SerialName("ErrorLoCurrent")
-	ErrorLoCurrent("ErrorLoCurrent"),
-	/// Boot pressure test failed (no water?).
-	@SerialName("ErrorBootFill")
-	ErrorBootFill("ErrorBootFill"),
-	/// Front power switch is off.
-	@SerialName("ErrorNoAc")
-	ErrorNoAc("ErrorNoAc"),
-	/// A byte this build doesn't know, from [`StateInfo::parse`]. The
-	/// discriminant is outside the firmware's ranges and is never a decoded
-	/// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
-	/// sits below `200` so it never reads as an error.
-	@SerialName("Unknown")
-	Unknown("Unknown"),
 }
 
 /// Generated type representing the anonymous struct variant `RateLimited` of the `SyncFailure` Rust enum
