@@ -1,5 +1,6 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.liveGrinders
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -1275,6 +1276,7 @@ private fun PhoneShotDetail(
             title = "Delete shot?",
             body = coffee.crema.ui.screens.deleteBody(shot),
             what = "shot",
+            action = ConfirmAction.DeleteShot,
             remoteAvailable = vm.canDeleteShotOnVisualizer(shot),
             onConfirm = { remote -> vm.deleteShot(shot.id, alsoOnVisualizer = remote); confirmDelete = false; onDeleted() },
             onDismiss = { confirmDelete = false },

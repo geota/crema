@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.core.ConfirmAction
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -598,7 +599,7 @@ class MainActivity : ComponentActivity() {
                         title = "Disconnect?",
                         body = DISCONNECT_WHILE_POURING,
                         confirmLabel = "Disconnect",
-                        danger = true,
+                        action = ConfirmAction.DisconnectWhilePouring,
                         onConfirm = { viewModel.answerDisconnect(true) },
                         onDismiss = { viewModel.answerDisconnect(false) },
                     )
@@ -610,7 +611,7 @@ class MainActivity : ComponentActivity() {
                         title = text.title,
                         body = text.body,
                         confirmLabel = text.confirmLabel,
-                        level = text.level,
+                        action = ConfirmAction.ForgetDevice,
                         onConfirm = { viewModel.answerForget(true) },
                         onDismiss = { viewModel.answerForget(false) },
                     )
@@ -829,7 +830,12 @@ class MainActivity : ComponentActivity() {
                     if (name == null) restoreSaveAsked = null
                     else if (restoreSaveAsked != name) {
                         restoreSaveAsked = name
-                        restoreSaveLauncher.launch(name)
+                        // No app to save with: say so, rather than wait for an answer that never comes (#680).
+                        try {
+                            restoreSaveLauncher.launch(name)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            viewModel.restoreSavePickerFailed()
+                        }
                     }
                 }
                 Box(

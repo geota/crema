@@ -2545,6 +2545,40 @@ data class CommonSettings (
 	val webhookEvents: WebhookEvents? = null
 )
 
+/// The gate an action needs before it runs.
+@Serializable
+sealed class ConfirmLevel {
+	/// Runs at once.
+	@Serializable
+	@SerialName("none")
+	object None: ConfirmLevel()
+	/// Runs at once, and the shell offers an Undo.
+	@Serializable
+	@SerialName("undo")
+	object Undo: ConfirmLevel()
+	/// A yes in a dialog.
+	@Serializable
+	@SerialName("ask")
+	object Ask: ConfirmLevel()
+	/// A danger dialog whose confirm stays disabled until the user types this
+	/// word.
+	@Serializable
+	@SerialName("typed")
+	data class Typed(val content: String): ConfirmLevel()
+}
+
+/// What an action's confirm needs: the gate, whether it shows as
+/// destructive, and how a typed word matches.
+@Serializable
+data class ConfirmGate (
+	val level: ConfirmLevel,
+	/// The confirm button shows as destructive.
+	val danger: Boolean,
+	/// A [`ConfirmLevel::Typed`] word matches in any case. Always false for
+	/// the other levels.
+	val ignoreCase: Boolean
+)
+
 /// What the user set: the mode plus every mode's value, so switching modes
 /// brings each value back.
 @Serializable
@@ -6236,24 +6270,6 @@ enum class ForgetKind(val string: String) {
 data class ForgetDeviceInput (
 	val kind: ForgetKind
 )
-
-/// The gate an action needs before it runs.
-@Serializable
-sealed class ConfirmLevel {
-	/// Runs at once.
-	@Serializable
-	@SerialName("none")
-	object None: ConfirmLevel()
-	/// A yes in a dialog.
-	@Serializable
-	@SerialName("ask")
-	object Ask: ConfirmLevel()
-	/// A danger dialog whose confirm stays disabled until the user types this
-	/// word.
-	@Serializable
-	@SerialName("typed")
-	data class Typed(val content: String): ConfirmLevel()
-}
 
 /// The Forget dialog both shells show (#618): one source for its words.
 /// Each shell does its own platform step (web revokes the site's Bluetooth
@@ -10991,6 +11007,16 @@ sealed class AttentionReason {
 	data class Blocked(val details: AttentionReasonBlockedInner): AttentionReason()
 }
 
+/// Where a Replace restore's "Back up first" sends the backup: Google Drive
+/// when it's connected, else a file.
+@Serializable
+enum class BackupDestination(val string: String) {
+	@SerialName("drive")
+	Drive("drive"),
+	@SerialName("file")
+	File("file"),
+}
+
 /// Generated type representing the anonymous struct variant `Low` of the `BagStock` Rust enum
 @Serializable
 data class BagStockLowInner (
@@ -11307,6 +11333,126 @@ enum class Compare(val string: String) {
 	/// Exit when the metric falls below the threshold.
 	@SerialName("under")
 	Under("under"),
+}
+
+/// An action with a gate of its own: destructive, typed or undoable. A plain
+/// question (rate this bag, apply these settings) isn't one; the shells ask
+/// it without a gate.
+@Serializable
+sealed class ConfirmAction {
+	/// Settings › Erase all data (web: Reset app).
+	@Serializable
+	@SerialName("eraseAll")
+	object EraseAll: ConfirmAction()
+	/// A restore that replaces this device's library and history.
+	@Serializable
+	@SerialName("restoreReplace")
+	object RestoreReplace: ConfirmAction()
+	/// A restore that merges into this device, when its plan asks.
+	@Serializable
+	@SerialName("restoreMerge")
+	object RestoreMerge: ConfirmAction()
+	/// Reset the DE1's machine settings to factory defaults.
+	@Serializable
+	@SerialName("resetMachineSettings")
+	object ResetMachineSettings: ConfirmAction()
+	/// Start with an empty history after the stored one couldn't open.
+	@Serializable
+	@SerialName("startEmptyHistory")
+	object StartEmptyHistory: ConfirmAction()
+	@Serializable
+	@SerialName("deleteBag")
+	object DeleteBag: ConfirmAction()
+	@Serializable
+	@SerialName("deleteRoaster")
+	object DeleteRoaster: ConfirmAction()
+	@Serializable
+	@SerialName("deleteShot")
+	object DeleteShot: ConfirmAction()
+	@Serializable
+	@SerialName("deleteProfile")
+	object DeleteProfile: ConfirmAction()
+	/// Hide a built-in profile: nothing is lost, and Undo brings it back.
+	@Serializable
+	@SerialName("hideBuiltinProfile")
+	object HideBuiltinProfile: ConfirmAction()
+	@Serializable
+	@SerialName("deleteRecipe")
+	object DeleteRecipe: ConfirmAction()
+	@Serializable
+	@SerialName("deleteBrewMethod")
+	object DeleteBrewMethod: ConfirmAction()
+	@Serializable
+	@SerialName("removeGrinder")
+	object RemoveGrinder: ConfirmAction()
+	/// Delete the shots older than a day.
+	@Serializable
+	@SerialName("freeUpSpace")
+	object FreeUpSpace: ConfirmAction()
+	/// Delete raw Bluetooth captures past the kept limit.
+	@Serializable
+	@SerialName("deleteCaptures")
+	object DeleteCaptures: ConfirmAction()
+	/// Keep fewer automatic Google Drive copies, deleting the older ones.
+	@Serializable
+	@SerialName("deleteDriveCopies")
+	object DeleteDriveCopies: ConfirmAction()
+	/// Leave an editor with unsaved changes.
+	@Serializable
+	@SerialName("discardChanges")
+	object DiscardChanges: ConfirmAction()
+	/// Disconnect the DE1 while it pours, so Crema's stops won't run.
+	@Serializable
+	@SerialName("disconnectWhilePouring")
+	object DisconnectWhilePouring: ConfirmAction()
+	/// Forget a remembered DE1 or scale.
+	@Serializable
+	@SerialName("forgetDevice")
+	object ForgetDevice: ConfirmAction()
+	/// Forget a paired remote, on the hub.
+	@Serializable
+	@SerialName("forgetRelayRemote")
+	object ForgetRelayRemote: ConfirmAction()
+	/// Forget the hub, on a remote.
+	@Serializable
+	@SerialName("forgetRelayHub")
+	object ForgetRelayHub: ConfirmAction()
+	/// Make a new relay key, unpairing every device.
+	@Serializable
+	@SerialName("resetRelayKey")
+	object ResetRelayKey: ConfirmAction()
+	/// Start a descale, clean or steam-rinse cycle.
+	@Serializable
+	@SerialName("startMaintenance")
+	object StartMaintenance: ConfirmAction()
+	/// Flash new DE1 firmware.
+	@Serializable
+	@SerialName("firmwareUpdate")
+	object FirmwareUpdate: ConfirmAction()
+	/// Set the heater's mains voltage to this many volts: typed back.
+	@Serializable
+	@SerialName("setMainsVoltage")
+	data class SetMainsVoltage(val content: UShort): ConfirmAction()
+	/// Set the AC mains frequency to this many Hz: typed back.
+	@Serializable
+	@SerialName("setMainsFrequency")
+	data class SetMainsFrequency(val content: UShort): ConfirmAction()
+	/// Write a sensor calibration.
+	@Serializable
+	@SerialName("calibrateSensor")
+	data class CalibrateSensor(val content: CalTarget): ConfirmAction()
+	/// Put a sensor's calibration back to its factory value.
+	@Serializable
+	@SerialName("resetSensorCalibration")
+	data class ResetSensorCalibration(val content: CalTarget): ConfirmAction()
+	/// Set the machine-wide flow multiplier.
+	@Serializable
+	@SerialName("setFlowDefault")
+	object SetFlowDefault: ConfirmAction()
+	/// Put the machine-wide flow multiplier back to its default.
+	@Serializable
+	@SerialName("resetFlowDefault")
+	object ResetFlowDefault: ConfirmAction()
 }
 
 /// What an add or an edit gives the shell: the container, or the reason.

@@ -38,7 +38,7 @@ START_TS=$(date +%s)
 
 # Typed confirm words only in the confirm adapters (#602 G5; ci.yml web job).
 step "check-confirm-gates"
-scripts/check-confirm-gates.sh || fail "a typed confirm word outside the confirm adapters"
+scripts/check-confirm-gates.sh || fail "a typed confirm word written outside the core's confirm table"
 
 # No file content in an Android share intent; one Android zip writer (#613; ci.yml web job).
 step "check-android-exports"

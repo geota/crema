@@ -2689,6 +2689,35 @@ export interface CommonSettings {
 	webhookEvents?: WebhookEvents;
 }
 
+/** The gate an action needs before it runs. */
+export type ConfirmLevel = 
+	/** Runs at once. */
+	| { type: "none", content?: undefined }
+	/** Runs at once, and the shell offers an Undo. */
+	| { type: "undo", content?: undefined }
+	/** A yes in a dialog. */
+	| { type: "ask", content?: undefined }
+	/**
+	 * A danger dialog whose confirm stays disabled until the user types this
+	 * word.
+	 */
+	| { type: "typed", content: string };
+
+/**
+ * What an action's confirm needs: the gate, whether it shows as
+ * destructive, and how a typed word matches.
+ */
+export interface ConfirmGate {
+	level: ConfirmLevel;
+	/** The confirm button shows as destructive. */
+	danger: boolean;
+	/**
+	 * A [`ConfirmLevel::Typed`] word matches in any case. Always false for
+	 * the other levels.
+	 */
+	ignoreCase: boolean;
+}
+
 /**
  * What the user set: the mode plus every mode's value, so switching modes
  * brings each value back.
@@ -5936,18 +5965,6 @@ export enum ForgetKind {
 export interface ForgetDeviceInput {
 	kind: ForgetKind;
 }
-
-/** The gate an action needs before it runs. */
-export type ConfirmLevel = 
-	/** Runs at once. */
-	| { type: "none", content?: undefined }
-	/** A yes in a dialog. */
-	| { type: "ask", content?: undefined }
-	/**
-	 * A danger dialog whose confirm stays disabled until the user types this
-	 * word.
-	 */
-	| { type: "typed", content: string };
 
 /**
  * The Forget dialog both shells show (#618): one source for its words.
@@ -10752,6 +10769,15 @@ export type AttentionReason =
 	why: BlockReason;
 }};
 
+/**
+ * Where a Replace restore's "Back up first" sends the backup: Google Drive
+ * when it's connected, else a file.
+ */
+export enum BackupDestination {
+	Drive = "drive",
+	File = "file",
+}
+
 /** How much is left in a bag, for the shells to warn on. */
 export type BagStock = 
 	/** No weight to track: no declared size and nothing remaining. */
@@ -10956,6 +10982,66 @@ export enum Compare {
 	/** Exit when the metric falls below the threshold. */
 	Under = "under",
 }
+
+/**
+ * An action with a gate of its own: destructive, typed or undoable. A plain
+ * question (rate this bag, apply these settings) isn't one; the shells ask
+ * it without a gate.
+ */
+export type ConfirmAction = 
+	/** Settings › Erase all data (web: Reset app). */
+	| { type: "eraseAll", content?: undefined }
+	/** A restore that replaces this device's library and history. */
+	| { type: "restoreReplace", content?: undefined }
+	/** A restore that merges into this device, when its plan asks. */
+	| { type: "restoreMerge", content?: undefined }
+	/** Reset the DE1's machine settings to factory defaults. */
+	| { type: "resetMachineSettings", content?: undefined }
+	/** Start with an empty history after the stored one couldn't open. */
+	| { type: "startEmptyHistory", content?: undefined }
+	| { type: "deleteBag", content?: undefined }
+	| { type: "deleteRoaster", content?: undefined }
+	| { type: "deleteShot", content?: undefined }
+	| { type: "deleteProfile", content?: undefined }
+	/** Hide a built-in profile: nothing is lost, and Undo brings it back. */
+	| { type: "hideBuiltinProfile", content?: undefined }
+	| { type: "deleteRecipe", content?: undefined }
+	| { type: "deleteBrewMethod", content?: undefined }
+	| { type: "removeGrinder", content?: undefined }
+	/** Delete the shots older than a day. */
+	| { type: "freeUpSpace", content?: undefined }
+	/** Delete raw Bluetooth captures past the kept limit. */
+	| { type: "deleteCaptures", content?: undefined }
+	/** Keep fewer automatic Google Drive copies, deleting the older ones. */
+	| { type: "deleteDriveCopies", content?: undefined }
+	/** Leave an editor with unsaved changes. */
+	| { type: "discardChanges", content?: undefined }
+	/** Disconnect the DE1 while it pours, so Crema's stops won't run. */
+	| { type: "disconnectWhilePouring", content?: undefined }
+	/** Forget a remembered DE1 or scale. */
+	| { type: "forgetDevice", content?: undefined }
+	/** Forget a paired remote, on the hub. */
+	| { type: "forgetRelayRemote", content?: undefined }
+	/** Forget the hub, on a remote. */
+	| { type: "forgetRelayHub", content?: undefined }
+	/** Make a new relay key, unpairing every device. */
+	| { type: "resetRelayKey", content?: undefined }
+	/** Start a descale, clean or steam-rinse cycle. */
+	| { type: "startMaintenance", content?: undefined }
+	/** Flash new DE1 firmware. */
+	| { type: "firmwareUpdate", content?: undefined }
+	/** Set the heater's mains voltage to this many volts: typed back. */
+	| { type: "setMainsVoltage", content: number }
+	/** Set the AC mains frequency to this many Hz: typed back. */
+	| { type: "setMainsFrequency", content: number }
+	/** Write a sensor calibration. */
+	| { type: "calibrateSensor", content: CalTarget }
+	/** Put a sensor's calibration back to its factory value. */
+	| { type: "resetSensorCalibration", content: CalTarget }
+	/** Set the machine-wide flow multiplier. */
+	| { type: "setFlowDefault", content?: undefined }
+	/** Put the machine-wide flow multiplier back to its default. */
+	| { type: "resetFlowDefault", content?: undefined };
 
 /** What an add or an edit gives the shell: the container, or the reason. */
 export type ContainerEdit = 

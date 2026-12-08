@@ -15,7 +15,7 @@
 	import StButton from '../StButton.svelte';
 	import { storagePersisted } from '#lib/history/storage-persist.svelte.js';
 	import { retryMigrationSoon } from '#lib/history/store-marker.js';
-	import { choiceDialog, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { choiceDialog, confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { freeUpPlan, rowBytes } from '#lib/history/free-up.js';
 	import { HISTORY_DESIGN_SIZE } from '#lib/history/storage-watch.svelte.js';
 	import { getHistoryStore } from '#lib/history/index.js';
@@ -192,13 +192,12 @@
 			const kept =
 				(plan.pinnedKept > 0 ? ` ${plan.pinnedKept} pinned shot${plan.pinnedKept === 1 ? '' : 's'} older than that stay.` : '') +
 				notInBackup;
-			const ok = await confirmDialog({
+			const ok = await confirmAction({ type: 'freeUpSpace' }, {
 				title: 'Free up space',
 				message:
 					`Delete ${n.toLocaleString()} shot${n === 1 ? '' : 's'} older than ${day} from this device, about ${formatBytes(n === plan.ids.length ? plan.bytes : ids.reduce((b, id) => b + rowBytesOf(id), 0))}?${kept} ` +
 					'Copies on Visualizer stay there and won’t come back with a sync. Bag weights don’t change. This can’t be undone.',
 				confirmLabel: `Delete ${n.toLocaleString()} shot${n === 1 ? '' : 's'}`,
-				danger: true
 			});
 			if (!ok) return;
 			const { removed, skipped } = await history.freeUpSpace(ids);
@@ -279,12 +278,11 @@
 		const doomed = await capturesOverLimit(history, choice);
 		if (doomed.length > 0) {
 			const n = doomed.length;
-			const ok = await confirmDialog({
+			const ok = await confirmAction({ type: 'deleteCaptures' }, {
 				message:
 					`This deletes the raw captures of ${n} older shot${n === 1 ? '' : 's'} now. ` +
 					"Raw captures can't be rebuilt; the shots and their curves stay. Pinned shots keep theirs.",
 				confirmLabel: 'Delete captures',
-				danger: true
 			});
 			if (!ok) return;
 		}
