@@ -218,10 +218,11 @@ pub use backup_retention::{
     parse_auto_backup_name,
 };
 pub use bag_grind::{
-    AutoSaveInput, BagGrind, BagSelectInput, BagSelection, GrindSave, GrinderPickInput,
-    GrinderPickRow, GrinderSwitchInput, LastGrind, LastGrindRow, NO_GRINDER_ID, SelectionChange,
-    SelectionState, SetTo, StagedGrinderPick, StagedGrindersInput, StagedGrindersSave,
-    auto_save_shot_grind, auto_save_shot_grind_json, bag_editor_grinders, bag_editor_grinders_json,
+    AutoSaveInput, BagGrind, BagGrindSlot, BagSelectInput, BagSelection, GrindSave,
+    GrinderPickInput, GrinderPickRow, GrinderSwitchInput, LastGrind, LastGrindRow, NO_GRINDER_ID,
+    SelectionChange, SelectionState, SetTo, StagedGrinderPick, StagedGrindersInput,
+    StagedGrindersSave, auto_save_shot_grind, auto_save_shot_grind_json, bag_editor_grinders,
+    bag_editor_grinders_json, bag_grind_slot, bag_grind_slots, bag_grind_slots_json,
     bag_grinds_to_fix, bag_grinds_to_fix_json, bag_selection_undo, bag_selection_undo_json,
     grind_family, grinder_pick_rows, grinder_pick_rows_json, last_grinds_from_rows,
     last_grinds_from_rows_json, migrate_bag_grinds, new_bag_grind_row, new_bag_grind_row_json,
@@ -344,8 +345,10 @@ pub use cold_maintenance::{
     maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
 };
 pub use confirm::{
-    ConfirmLevel, ForgetDeviceInput, ForgetDeviceText, ForgetKind, REPLACE_TYPED_WORD,
-    forget_device_text, forget_device_text_json,
+    BackupDestination, ConfirmAction, ConfirmGate, ConfirmLevel, ERASE_ALL_TYPED_WORD,
+    FIRMWARE_UPDATE_TYPED_WORD, ForgetDeviceInput, ForgetDeviceText, ForgetKind,
+    REPLACE_TYPED_WORD, back_up_first_label, back_up_first_label_json, confirm_gate,
+    confirm_gate_json, forget_device_text, forget_device_text_json,
 };
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,
@@ -568,7 +571,10 @@ pub use recipe_view::{
     recipe_armed_view, recipe_armed_view_json, recipe_chain, recipe_doc_summary,
     recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, step_views,
 };
-pub use replay::{ReplayMeta, ReplayMetaBean, fold_meta_jsonl, fold_meta_jsonl_json};
+pub use replay::{
+    ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,
+    shot_capture_context, shot_capture_context_json,
+};
 pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,
     PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterBasis, WaterSource,

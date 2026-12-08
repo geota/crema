@@ -49,7 +49,7 @@ describe('import de1app settings', () => {
 		]);
 		expect(review.message).toContain('Steam temperature: 148 °C → 160 °C');
 		expect(review.message).toContain(
-			'Not imported, no Crema setting takes them: Yield, Grinder model, Grinder setting, Flush flow, Keep scale on, Bluetooth addresses.'
+			'Not imported, no Crema setting takes them: Awake window on a classic DE1 (it sleeps by Sleep after), Yield, Grinder model, Grinder setting, Flush flow, Keep scale on, Bluetooth addresses.'
 		);
 		expect(review.confirmLabel).toBe('Import 10 settings');
 		expect(store.current).toEqual(before);
@@ -62,7 +62,7 @@ describe('import de1app settings', () => {
 		expect(s.machineSchedule?.enabled).toBe(true);
 		expect(s.machineSchedule?.sleeps).toEqual([]);
 		expect(s.machineSchedule?.wakes).toEqual([
-			{ hour: 7, minute: 5, days: [], enabled: true, keepAwakeMin: 720, sleepAfterUseMin: 720, sleepCapMin: 720 }
+			{ hour: 7, minute: 5, days: [], enabled: true, keepAwakeMin: 720 }
 		]);
 		expect(s.idleSleepMin).toBe(60);
 		expect(s.usbChargingMode).toBe('smartHigh');

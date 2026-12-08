@@ -49,6 +49,15 @@
 //! down (the Decenza `fed2ed0b` / `5c3efc90` lesson: one Sleep per idle
 //! episode). A Sleep the machine never confirms gets one retry after
 //! [`IDLE_SLEEP_CONFIRM_MS`]; after that the countdown re-arms in full.
+//!
+//! ## A wake nobody is watching
+//!
+//! A wake Crema sends from a headless window with no screen in front
+//! ([`IdleSleepPolicy::note_unattended_wake`]) is put back to sleep by this
+//! same timer, never by a shell timer (X36): the user's "Sleep after", or
+//! [`UNATTENDED_SLEEP_CAP_MIN`] when that is Never, counted like any other
+//! episode (use moves it on, work pins it). The cap ends when the machine
+//! next sleeps. [`IdleSleepPolicy::sleep_due_ms`] is when it will.
 
 use de1_protocol::{MachineState, SubState, sleep_request_latches_in_refill};
 use serde::{Deserialize, Serialize};
@@ -89,6 +98,11 @@ pub const PRESENCE_THROTTLE_MS: u64 = 30_000;
 /// `InactivitySleepTimeout`), minutes — de1app `set_sleep_timeout_minutes`
 /// and decaid `kFirmwareMaxSleepTimeoutMinutes` both clamp to 240.
 pub const BENGLE_MAX_SLEEP_TIMEOUT_MIN: u32 = 240;
+
+/// "Sleep after" for a wake nobody is watching while the user's choice is
+/// Never, minutes (X36): Crema woke the DE1 with no screen, so Crema sleeps
+/// it.
+pub const UNATTENDED_SLEEP_CAP_MIN: u32 = 120;
 
 /// What the shell saw the user do. Every kind restarts the countdown the
 /// same way; the kind is for diagnostics.
@@ -221,6 +235,18 @@ enum Phase {
     Asleep,
 }
 
+/// Where an unattended wake ([`IdleSleepPolicy::note_unattended_wake`])
+/// stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unattended {
+    /// No unattended wake in this episode.
+    No,
+    /// The wake went out; the machine hasn't reported it woke yet.
+    Sent,
+    /// The machine woke from it: the cap holds until it sleeps.
+    Awake,
+}
+
 /// States the machine is put to sleep from. Refill is one of them unless the
 /// firmware would latch the request (checked separately).
 fn sleepable(state: MachineState) -> bool {
@@ -263,6 +289,7 @@ pub struct IdleSleepPolicy {
     phase: Phase,
     reported_block: Option<IdleSleepBlock>,
     last_presence_ms: Option<u64>,
+    unattended: Unattended,
 }
 
 impl Default for IdleSleepPolicy {
@@ -287,6 +314,7 @@ impl IdleSleepPolicy {
             phase: Phase::Counting,
             reported_block: None,
             last_presence_ms: None,
+            unattended: Unattended::No,
         }
     }
 
@@ -353,6 +381,42 @@ impl IdleSleepPolicy {
         self.app_sleep_pending = true;
     }
 
+    /// Crema sent a wake nobody is watching (a headless window or a
+    /// scheduled wake), or a Bengle woke itself for its scheduled window:
+    /// this wake sleeps after [`UNATTENDED_SLEEP_CAP_MIN`] when the user's
+    /// choice is Never (X36), until the machine next sleeps. A wake that
+    /// never takes (the link drops first) leaves no cap behind; a machine
+    /// already awake has the cap at once, until it sleeps.
+    pub fn note_unattended_wake(&mut self) {
+        self.unattended = match self.state {
+            Some((state, _)) if !asleep(state) => Unattended::Awake,
+            _ => Unattended::Sent,
+        };
+    }
+
+    /// The timeout this episode runs on: the user's, or the unattended cap
+    /// in place of Never.
+    fn effective_minutes(&self) -> Option<u32> {
+        match (self.minutes, self.unattended) {
+            (Some(0), Unattended::Sent | Unattended::Awake) => Some(UNATTENDED_SLEEP_CAP_MIN),
+            (minutes, _) => minutes,
+        }
+    }
+
+    /// When the countdown runs out, on the shell's idle-sleep clock, as of
+    /// the last tick or activity: `None` with the timer off or unconfigured,
+    /// or once a Sleep went out or the machine is asleep. Work that pins the
+    /// countdown moves it on at every tick.
+    #[must_use]
+    pub fn sleep_due_ms(&self) -> Option<u64> {
+        let minutes = self.effective_minutes().filter(|&m| m > 0)?;
+        if self.phase != Phase::Counting {
+            return None;
+        }
+        self.last_activity_ms
+            .map(|last| last + u64::from(minutes) * 60_000)
+    }
+
     /// The firmware build and machine model, once read — they decide the
     /// Refill latch.
     pub fn set_machine_info(&mut self, firmware_build: Option<u32>, machine_model: Option<u32>) {
@@ -365,9 +429,15 @@ impl IdleSleepPolicy {
         let prev = self.state.map(|(s, _)| s);
         self.state = Some((state, substate));
         if asleep(state) {
+            if self.unattended == Unattended::Awake {
+                self.unattended = Unattended::No;
+            }
             self.phase = Phase::Asleep;
             self.reported_block = None;
             return;
+        }
+        if self.unattended == Unattended::Sent {
+            self.unattended = Unattended::Awake;
         }
         if self.phase == Phase::Asleep {
             // Woken — by Crema, the GHC, or anything else: a new episode.
@@ -395,6 +465,9 @@ impl IdleSleepPolicy {
         }
         self.link_ready = false;
         self.state = None;
+        if self.unattended == Unattended::Sent {
+            self.unattended = Unattended::No;
+        }
         if matches!(self.phase, Phase::Requested { .. }) {
             self.phase = Phase::Counting;
         }
@@ -404,7 +477,7 @@ impl IdleSleepPolicy {
     /// be cut off" — a shot, a profile upload, a guided brew, a maintenance
     /// cycle — which pins the countdown like an active machine state.
     pub fn tick(&mut self, now_ms: u64, busy: bool) -> IdleSleepAction {
-        let Some(minutes) = self.minutes else {
+        let Some(minutes) = self.effective_minutes() else {
             return IdleSleepAction::None;
         };
         if self.app_sleep_pending {
@@ -542,6 +615,115 @@ mod tests {
         p.machine_state(MachineState::GoingToSleep, SubState::Ready);
         p.machine_state(MachineState::Sleep, SubState::Ready);
         assert!(run(&mut p, T0 + 60 * MIN + 30_000, T0 + 600 * MIN).is_empty());
+    }
+
+    /// `ready()` set to Never and asleep at `T0`, then woken by Crema with
+    /// nobody watching: the wake goes out at `T0`, the machine reports Idle,
+    /// and the next tick stamps it.
+    fn unattended_wake() -> IdleSleepPolicy {
+        let mut p = ready();
+        p.configure(0);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.note_unattended_wake();
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        p
+    }
+
+    #[test]
+    fn never_sleeps_an_unattended_wake_after_the_cap() {
+        let mut p = unattended_wake();
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
+        assert_eq!(
+            run(&mut p, T0, T0 + cap),
+            vec![(T0 + cap, IdleSleepAction::Sleep { attempt: 1 })]
+        );
+    }
+
+    /// A Bengle that woke itself for its window (X36): noted while awake,
+    /// the cap holds at once and ends when it next sleeps, so a later
+    /// button wake is Never again.
+    #[test]
+    fn a_wake_noted_while_awake_caps_until_the_machine_sleeps() {
+        let mut p = ready();
+        p.configure(0);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        p.note_unattended_wake();
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        assert_eq!(p.sleep_due_ms(), Some(T0 + cap));
+        p.machine_state(MachineState::GoingToSleep, SubState::Ready);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.sleep_due_ms(), None);
+        assert!(run(&mut p, T0, T0 + 600 * MIN).is_empty());
+    }
+
+    #[test]
+    fn never_still_means_never_for_an_attended_wake() {
+        let mut p = ready();
+        p.configure(0);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.sleep_due_ms(), None);
+        assert!(run(&mut p, T0, T0 + 600 * MIN).is_empty());
+    }
+
+    #[test]
+    fn use_moves_the_unattended_sleep_on() {
+        // "Keep awake" counts as use (X36).
+        let mut p = unattended_wake();
+        p.activity(T0 + 100 * MIN);
+        let cap = u64::from(UNATTENDED_SLEEP_CAP_MIN) * MIN;
+        assert_eq!(p.sleep_due_ms(), Some(T0 + 100 * MIN + cap));
+        assert!(run(&mut p, T0 + 100 * MIN, T0 + 100 * MIN + cap - 1).is_empty());
+    }
+
+    #[test]
+    fn the_cap_ends_when_the_machine_sleeps() {
+        let mut p = unattended_wake();
+        p.machine_state(MachineState::GoingToSleep, SubState::Ready);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        assert_eq!(p.sleep_due_ms(), None);
+        // Woken next by the group head: Never again.
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert!(run(&mut p, T0, T0 + 600 * MIN).is_empty());
+    }
+
+    #[test]
+    fn a_wake_that_never_took_leaves_no_cap() {
+        let mut p = ready();
+        p.configure(0);
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.note_unattended_wake();
+        // Still asleep (a repeat report), then the link drops.
+        p.machine_state(MachineState::Sleep, SubState::Ready);
+        p.link(false);
+        p.link(true);
+        p.machine_state(MachineState::Idle, SubState::Ready);
+        assert_eq!(p.sleep_due_ms(), None);
+        assert!(run(&mut p, T0, T0 + 600 * MIN).is_empty());
+    }
+
+    #[test]
+    fn the_users_own_timeout_wins_over_the_cap() {
+        let mut p = unattended_wake();
+        p.configure(60);
+        assert_eq!(p.tick(T0, false), IdleSleepAction::None);
+        assert_eq!(p.sleep_due_ms(), Some(T0 + 60 * MIN));
+    }
+
+    #[test]
+    fn nothing_is_due_once_a_sleep_went_out() {
+        let mut p = ready();
+        assert_eq!(p.sleep_due_ms(), Some(T0 + 60 * MIN));
+        assert_eq!(
+            p.tick(T0 + 60 * MIN, false),
+            IdleSleepAction::Sleep { attempt: 1 }
+        );
+        assert_eq!(p.sleep_due_ms(), None);
     }
 
     #[test]

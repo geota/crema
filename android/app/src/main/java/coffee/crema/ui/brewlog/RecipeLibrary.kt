@@ -1,5 +1,6 @@
 package coffee.crema.ui.brewlog
 
+import coffee.crema.core.ConfirmAction
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -323,7 +324,7 @@ fun BrewRecipeCard(
             body = "“${recipe.name}” will be removed. This can’t be undone.",
             confirmLabel = "Delete",
             icon = "trash",
-            danger = true,
+            action = ConfirmAction.DeleteRecipe,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },
         )

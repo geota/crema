@@ -1312,7 +1312,7 @@ pub fn save_bag_grind_json(
     de1_domain::save_bag_grind_json(bean_json, grinder_json, grind, f64_to_ms(now_ms))
 }
 
-/// The grind rows the bag editor's Save refuses (#488). See
+/// The grind rows the bag editor's Save refuses, by slot key (#488, #936). See
 /// `de1_domain::bag_grinds_to_fix`.
 ///
 /// # Errors
@@ -1320,6 +1320,16 @@ pub fn save_bag_grind_json(
 #[wasm_bindgen(js_name = bagGrindsToFixJson)]
 pub fn bag_grinds_to_fix_json(bean_json: &str) -> Result<String, String> {
     de1_domain::bag_grinds_to_fix_json(bean_json)
+}
+
+/// The bag editor's row keys, one per (grinder, family) (#936). See
+/// `de1_domain::bag_grind_slots`.
+///
+/// # Errors
+/// Throws on malformed rows.
+#[wasm_bindgen(js_name = bagGrindSlotsJson)]
+pub fn bag_grind_slots_json(rows_json: &str) -> Result<String, String> {
+    de1_domain::bag_grind_slots_json(rows_json)
 }
 
 /// Selecting a bag as one change and its Undo (#488, review F6). See
@@ -2753,6 +2763,15 @@ pub fn filter_pills_json(input_json: &str) -> Result<String, String> {
     de1_domain::filter_pills_json(input_json)
 }
 
+/// A Replace restore's "Back up first" label (#680). See `de1_domain::back_up_first_label`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = backUpFirstLabelJson)]
+pub fn back_up_first_label_json(input_json: &str) -> Result<String, String> {
+    de1_domain::back_up_first_label_json(input_json)
+}
+
 /// The Forget dialog's words (#618). See `de1_domain::forget_device_text`.
 ///
 /// # Errors
@@ -3315,6 +3334,17 @@ pub fn guess_scale_from_first_weight_packet(bytes: &[u8]) -> Option<String> {
 #[wasm_bindgen(js_name = foldReplayMetaJsonl)]
 pub fn fold_replay_meta_jsonl(payloads_json: &str) -> Result<String, String> {
     de1_domain::fold_meta_jsonl_json(payloads_json)
+}
+
+/// The shot-context `META` capture entry (#872): `{ shot, atStart, tMs }`
+/// in, the entry or `null` out. See `de1_domain::shot_capture_context_json`.
+///
+/// # Errors
+///
+/// The parse error when the input isn't that shape.
+#[wasm_bindgen(js_name = shotCaptureContextJson)]
+pub fn shot_capture_context_json(input_json: &str) -> Result<String, String> {
+    de1_domain::shot_capture_context_json(input_json)
 }
 
 /// Build a Beanconqueror main JSON from a Crema envelope. The shell
@@ -4647,6 +4677,13 @@ impl CremaBridge {
     /// `CremaCore::followed_grinder_id`.
     pub fn followed_grinder_id(&self) -> Option<String> {
         self.state().core.followed_grinder_id()
+    }
+
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`: a request's
+    /// reply deadline runs from its last frame written. See
+    /// `CremaCore::grinder_frame_written`.
+    pub fn grinder_frame_written(&self, now_ms: f64) {
+        self.state().core.grinder_frame_written(now_ms as u64);
     }
 
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):
@@ -7349,4 +7386,13 @@ mod history_oracle;
 #[wasm_bindgen(js_name = stepHoldsScreenJson)]
 pub fn step_holds_screen_json(input_json: &str) -> Result<String, String> {
     de1_domain::step_holds_screen_json(input_json)
+}
+
+/// An action's confirm gate, the core's table (#602). See `de1_domain::confirm_gate`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = confirmGateJson)]
+pub fn confirm_gate_json(input_json: &str) -> Result<String, String> {
+    de1_domain::confirm_gate_json(input_json)
 }

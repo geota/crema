@@ -28,14 +28,17 @@ fun shareText(context: Context, text: String, subject: String, chooserTitle: Str
 
 /**
  * Share [bytes] as a file named [name] ([mime]) through the system share
- * sheet: written to `cacheDir/share/` and handed over by a read-only content
- * Uri. Returns false when the file couldn't be written or nothing could take it.
+ * sheet: written to its own folder under `cacheDir/share/` and handed over by
+ * a read-only content Uri. Returns false when the file couldn't be written or
+ * nothing could take it.
  */
 fun shareFile(context: Context, name: String, mime: String, bytes: ByteArray, chooserTitle: String): Boolean {
     return runCatching {
-        val dir = File(context.cacheDir, "share").apply { mkdirs() }
-        // One shared file at a time: the last one is no longer needed.
-        dir.listFiles()?.forEach { it.delete() }
+        val share = File(context.cacheDir, "share").apply { mkdirs() }
+        pruneShared(share, System.currentTimeMillis())
+        // Its own folder, so a later share of the same name never writes over
+        // a file a receiving app may still be reading (#704).
+        val dir = File(share, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
         val file = File(dir, name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
         file.writeBytes(bytes)
         val uri = FileProvider.getUriForFile(context, "${coffee.crema.BuildConfig.APPLICATION_ID}.fileprovider", file)
@@ -57,3 +60,17 @@ fun shareFile(context: Context, name: String, mime: String, bytes: ByteArray, ch
 /** An app (not activity) context can only start an activity in a new task. */
 private fun Intent.newTaskIfNeeded(context: Context): Intent =
     if (context is android.app.Activity) this else addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+/** How long a shared file stays for the app that took it: long enough to read it. */
+internal const val SHARED_FILE_KEEP_MS = 60L * 60 * 1000
+
+/**
+ * Remove what earlier shares left in [share] once it's older than
+ * [SHARED_FILE_KEEP_MS] (#704): never the file a receiving app may still be
+ * reading, as removing every earlier share did.
+ */
+internal fun pruneShared(share: File, nowMs: Long) {
+    share.listFiles()?.forEach { f ->
+        if (nowMs - f.lastModified() > SHARED_FILE_KEEP_MS) f.deleteRecursively()
+    }
+}

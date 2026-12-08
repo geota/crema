@@ -42,7 +42,9 @@ class DoseScaleRemoteTest {
         )
         val vm = VmHarness.build(store)
         VmHarness.idle()
-        VmHarness.awaitPrefsLoaded(vm)
+        // The whole startup load: the launch's connect sweep runs after the
+        // prefs mark themselves loaded, behind the cup seed (#938).
+        VmHarness.awaitStartupLoaded(vm)
         return vm
     }
 

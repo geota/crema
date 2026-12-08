@@ -140,6 +140,11 @@ export interface ArchiveLayout {
 	 * `/`: a photo is `<imagesDir><bean id>`.
 	 */
 	imagesDir: string;
+	/**
+	 * How many of a photo's first bytes a Beanconqueror export's
+	 * `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+	 */
+	photoHeadBytes: number;
 }
 
 /**
@@ -170,6 +175,11 @@ export interface ArchiveReadPlan {
 	imageEntries: ArchiveEntry[];
 	/** Beanconqueror photo files beside the main file, bound by name later. */
 	photoEntries: string[];
+	/**
+	 * Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+	 * sit beside the main file. They aren't imported; the summary says so (#704).
+	 */
+	baristaModeSkipped?: boolean;
 }
 
 /**
@@ -616,6 +626,22 @@ export interface BagCounts {
 	overwrite: number;
 	keep: number;
 	remove: number;
+}
+
+/**
+ * A bag grind row as the bag editors key it (#936): one per (grinder id,
+ * family), so two families' rows for one grinder are edited, starred and
+ * removed apart.
+ */
+export interface BagGrindSlot {
+	/**
+	 * The row's key: equal for two rows exactly when they are for the same
+	 * (grinder, family) ([`BagGrind::same_slot`]). Opaque: compare it, don't
+	 * read it.
+	 */
+	key: string;
+	/** The row's family, normalised ([`grind_family`]): `None` is espresso. */
+	family?: string;
 }
 
 /**
@@ -2359,18 +2385,6 @@ export interface WakeTime {
 	 * [`FIRMWARE_DEFAULT_WINDOW_MIN`].
 	 */
 	keepAwakeMin?: number;
-	/**
-	 * After this wake woke a classic DE1, it sleeps this many minutes
-	 * after its last use (or after the wake, if it isn't used). A Bengle
-	 * keeps its firmware window instead. `None` =
-	 * [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
-	 */
-	sleepAfterUseMin?: number;
-	/**
-	 * ... and no later than this many minutes after the wake. `None` =
-	 * [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
-	 */
-	sleepCapMin?: number;
 }
 
 /** One sleep time. */
@@ -2393,8 +2407,6 @@ export interface MachineSchedule {
 	wakes?: WakeTime[];
 	/** Sleep times. */
 	sleeps?: SleepTime[];
-	/** Sleep this many minutes after the last shot ends; `None` = off. */
-	sleepAfterShotMin?: number;
 }
 
 /** How the hot-water amount is set. */
@@ -2675,6 +2687,35 @@ export interface CommonSettings {
 	 * [`crate::webhook::WebhookEvents::default`].
 	 */
 	webhookEvents?: WebhookEvents;
+}
+
+/** The gate an action needs before it runs. */
+export type ConfirmLevel = 
+	/** Runs at once. */
+	| { type: "none", content?: undefined }
+	/** Runs at once, and the shell offers an Undo. */
+	| { type: "undo", content?: undefined }
+	/** A yes in a dialog. */
+	| { type: "ask", content?: undefined }
+	/**
+	 * A danger dialog whose confirm stays disabled until the user types this
+	 * word.
+	 */
+	| { type: "typed", content: string };
+
+/**
+ * What an action's confirm needs: the gate, whether it shows as
+ * destructive, and how a typed word matches.
+ */
+export interface ConfirmGate {
+	level: ConfirmLevel;
+	/** The confirm button shows as destructive. */
+	danger: boolean;
+	/**
+	 * A [`ConfirmLevel::Typed`] word matches in any case. Always false for
+	 * the other levels.
+	 */
+	ignoreCase: boolean;
 }
 
 /**
@@ -3501,6 +3542,21 @@ export type Event =
 	write: GrinderWrite;
 	/** Why the grinder said no. */
 	error: GrinderWriteError;
+	/**
+	 * Both as a person reads them, for a log line or a notice:
+	 * "The grinder refused the grinding speed (900 rpm): it can't take
+	 * a change right now".
+	 */
+	message: string;
+}}
+	/**
+	 * What the connected grinder accepts changed: its firmware was
+	 * confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
+	 * `commands`. Replaces what `grinder_capabilities` said at identify.
+	 */
+	| { type: "GrinderCapabilitiesChanged", content: {
+	/** What it reports and accepts now. */
+	capabilities: GrinderCapabilities;
 }}
 	/** The grinder's stored presets, read once per connection. */
 	| { type: "GrinderPresets", content: {
@@ -4699,7 +4755,7 @@ export interface DecentMachine {
 
 /**
  * One deleted shot, as the ledger keeps it. Its first two fields are a shot
- * key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+ * key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
  */
 export interface DeletedShot {
 	/** When the shot completed, Unix ms, down to the whole second. */
@@ -4708,6 +4764,14 @@ export interface DeletedShot {
 	beanName: string;
 	/** When it was deleted, Unix ms. */
 	deletedAt: number;
+}
+
+/**
+ * The deleted-shots line (#944, `kind` removed): the ledger's entries, as
+ * [`crate::deleted_shots::record_deleted_shots`] keeps them.
+ */
+export interface DeletedShotsLine {
+	entries: DeletedShot[];
 }
 
 /** A shot being deleted, as the shell has it. */
@@ -5914,18 +5978,6 @@ export interface ForgetDeviceInput {
 	kind: ForgetKind;
 }
 
-/** The gate an action needs before it runs. */
-export type ConfirmLevel = 
-	/** Runs at once. */
-	| { type: "none", content?: undefined }
-	/** A yes in a dialog. */
-	| { type: "ask", content?: undefined }
-	/**
-	 * A danger dialog whose confirm stays disabled until the user types this
-	 * word.
-	 */
-	| { type: "typed", content: string };
-
 /**
  * The Forget dialog both shells show (#618): one source for its words.
  * Each shell does its own platform step (web revokes the site's Bluetooth
@@ -6706,6 +6758,11 @@ export interface ImportedShotPlan {
 	keep: number[];
 	/** Shots left out: already here, or twice in the file. */
 	duplicates: number;
+	/**
+	 * Shots left out because they were deleted here (on the ledger, and
+	 * not already here), so the import can say so (#729).
+	 */
+	deleted?: number;
 }
 
 /** An unbound local row, or unbound tombstone, a remote row may be the upload of. */
@@ -8369,7 +8426,7 @@ export interface RecipeTemplateInfo {
 	checked: boolean;
 }
 
-/** [`record_deleted_shots`]' input. Every field is required. */
+/** [`record_deleted_shots`]' input. Every field but `restored` is required. */
 export interface RecordDeletedInput {
 	/** The ledger as it stands. */
 	ledger: DeletedShot[];
@@ -8377,6 +8434,13 @@ export interface RecordDeletedInput {
 	deleted: DeletingShot[];
 	/** Now, Unix ms: the entries' `deletedAt`. */
 	nowMs: number;
+	/**
+	 * A backup's entries, added on a restore (#944). Each `deletedAt` is
+	 * held to `nowMs` at most: a file from a device whose clock ran ahead
+	 * would otherwise pin every later delete's time to its future one, and
+	 * at the cap its entries would outlast this device's own.
+	 */
+	restored?: DeletedShot[];
 }
 
 /** What [`edited_remaining`] reads: the bag editor's size and remaining. */
@@ -8673,6 +8737,14 @@ export interface RestorePlan {
 	 * on Replace, or on a merge into an empty one.
 	 */
 	flowCalibration: PlanAction;
+	/**
+	 * The deleted-shots ledger (#944, X28): Apply whenever the backup carries
+	 * one, in either mode. Applying adds its entries to the device's
+	 * ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
+	 * replaces them: an entry dropped would let a re-import bring a deleted
+	 * shot back.
+	 */
+	deletedShots: PlanAction;
 	profileMeta: ProfileMetaPlan;
 	recipeMeta: RecipeMetaPlan;
 	/** Replace clears an active bean the backup doesn't have. */
@@ -9995,6 +10067,26 @@ export interface ShotSelections {
 }
 
 /**
+ * What a shell froze when the shot started that the stored shot doesn't
+ * carry: the profile's name and the brew params (#872). Every field
+ * optional; an absent one is left out of the line.
+ */
+export interface ShotStartContext {
+	/** The active profile's display name at shot start. */
+	profileName?: string;
+	/** The yield target at shot start, grams. */
+	yieldTarget?: number;
+	/** The brew temperature at shot start, °C. */
+	brewTemp?: number;
+	/** The pre-infusion target at shot start, seconds. */
+	preinfuseTarget?: number;
+	/** Stop-on-weight at shot start. */
+	stopOnWeight?: boolean;
+	/** Auto-tare at shot start. */
+	autoTare?: boolean;
+}
+
+/**
  * One shot's inputs to the History summary strip — a light projection
  * so the FFI ships five numbers per row, not whole telemetry records.
  * The shells build it from what they hold: web derives the weights via
@@ -10706,6 +10798,15 @@ export type AttentionReason =
 	why: BlockReason;
 }};
 
+/**
+ * Where a Replace restore's "Back up first" sends the backup: Google Drive
+ * when it's connected, else a file.
+ */
+export enum BackupDestination {
+	Drive = "drive",
+	File = "file",
+}
+
 /** How much is left in a bag, for the shells to warn on. */
 export type BagStock = 
 	/** No weight to track: no declared size and nothing remaining. */
@@ -10910,6 +11011,66 @@ export enum Compare {
 	/** Exit when the metric falls below the threshold. */
 	Under = "under",
 }
+
+/**
+ * An action with a gate of its own: destructive, typed or undoable. A plain
+ * question (rate this bag, apply these settings) isn't one; the shells ask
+ * it without a gate.
+ */
+export type ConfirmAction = 
+	/** Settings › Erase all data (web: Reset app). */
+	| { type: "eraseAll", content?: undefined }
+	/** A restore that replaces this device's library and history. */
+	| { type: "restoreReplace", content?: undefined }
+	/** A restore that merges into this device, when its plan asks. */
+	| { type: "restoreMerge", content?: undefined }
+	/** Reset the DE1's machine settings to factory defaults. */
+	| { type: "resetMachineSettings", content?: undefined }
+	/** Start with an empty history after the stored one couldn't open. */
+	| { type: "startEmptyHistory", content?: undefined }
+	| { type: "deleteBag", content?: undefined }
+	| { type: "deleteRoaster", content?: undefined }
+	| { type: "deleteShot", content?: undefined }
+	| { type: "deleteProfile", content?: undefined }
+	/** Hide a built-in profile: nothing is lost, and Undo brings it back. */
+	| { type: "hideBuiltinProfile", content?: undefined }
+	| { type: "deleteRecipe", content?: undefined }
+	| { type: "deleteBrewMethod", content?: undefined }
+	| { type: "removeGrinder", content?: undefined }
+	/** Delete the shots older than a day. */
+	| { type: "freeUpSpace", content?: undefined }
+	/** Delete raw Bluetooth captures past the kept limit. */
+	| { type: "deleteCaptures", content?: undefined }
+	/** Keep fewer automatic Google Drive copies, deleting the older ones. */
+	| { type: "deleteDriveCopies", content?: undefined }
+	/** Leave an editor with unsaved changes. */
+	| { type: "discardChanges", content?: undefined }
+	/** Disconnect the DE1 while it pours, so Crema's stops won't run. */
+	| { type: "disconnectWhilePouring", content?: undefined }
+	/** Forget a remembered DE1 or scale. */
+	| { type: "forgetDevice", content?: undefined }
+	/** Forget a paired remote, on the hub. */
+	| { type: "forgetRelayRemote", content?: undefined }
+	/** Forget the hub, on a remote. */
+	| { type: "forgetRelayHub", content?: undefined }
+	/** Make a new relay key, unpairing every device. */
+	| { type: "resetRelayKey", content?: undefined }
+	/** Start a descale, clean or steam-rinse cycle. */
+	| { type: "startMaintenance", content?: undefined }
+	/** Flash new DE1 firmware. */
+	| { type: "firmwareUpdate", content?: undefined }
+	/** Set the heater's mains voltage to this many volts: typed back. */
+	| { type: "setMainsVoltage", content: number }
+	/** Set the AC mains frequency to this many Hz: typed back. */
+	| { type: "setMainsFrequency", content: number }
+	/** Write a sensor calibration. */
+	| { type: "calibrateSensor", content: CalTarget }
+	/** Put a sensor's calibration back to its factory value. */
+	| { type: "resetSensorCalibration", content: CalTarget }
+	/** Set the machine-wide flow multiplier. */
+	| { type: "setFlowDefault", content?: undefined }
+	/** Put the machine-wide flow multiplier back to its default. */
+	| { type: "resetFlowDefault", content?: undefined };
 
 /** What an add or an edit gives the shell: the container, or the reason. */
 export type ContainerEdit = 
@@ -11204,7 +11365,9 @@ export type GrinderWriteError =
 	| { type: "InvalidState", content?: undefined }
 	/** The grinder doesn't know the setting (`GENE_SETTING_KEY_UNSUPPORTED`). */
 	| { type: "KeyUnsupported", content?: undefined }
-	/** Any other code, as sent (at most 80 bytes; empty when none came). */
+	/** A `fail` reply with no code. */
+	| { type: "Unspecified", content?: undefined }
+	/** Any other code, as sent (at most 80 bytes). */
 	| { type: "Other", content: string };
 
 /**
@@ -12058,10 +12221,7 @@ export enum ScaleTimerStage {
 export enum ScheduleAction {
 	/** Wake the machine (a wake time came). */
 	Wake = "Wake",
-	/**
-	 * Put the machine to sleep (a sleep time came, or the last shot was
-	 * long enough ago).
-	 */
+	/** Put the machine to sleep (a sleep time came). */
 	Sleep = "Sleep",
 }
 

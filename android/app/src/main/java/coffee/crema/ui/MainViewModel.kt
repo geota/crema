@@ -262,7 +262,7 @@ class MainViewModel @JvmOverloads constructor(
         captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG ->
             library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG)
         },
-        saveShotCapture = { id, jsonl -> library.saveShotCapture(id, jsonl) },
+        saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
         pushConfig = { proxy.pushConfig() },
         armWake = { wake.arm(it) },
@@ -593,6 +593,7 @@ class MainViewModel @JvmOverloads constructor(
         uiState = { _ui.value },
         effectiveState = { effectiveState() },
         driveBusy = { drive.state.value.busy },
+        restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
         updateUi = { transform -> _ui.update(transform) },
         editRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
@@ -2560,7 +2561,7 @@ class MainViewModel @JvmOverloads constructor(
         _ui.update { it.copy(restoreReport = it.restoreReport?.copy(backingUp = true)) }
         viewModelScope.launch {
             val line = try {
-                backUpBeforeRestore(toDrive)
+                backUpBeforeRestore(toDrive) { pendingRestore === pending && _ui.value.restoreReport != null }
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -2580,13 +2581,30 @@ class MainViewModel @JvmOverloads constructor(
         restoreSaveReply?.complete(uri)
     }
 
-    /** [restoreBackUpFirst]'s backup: the line the report leads with. */
-    private suspend fun backUpBeforeRestore(toDrive: Boolean): String {
+    /** The save picker couldn't open (no app handles it): the backup ends with a line, and Replace is armed again (#680). */
+    fun restoreSavePickerFailed() {
+        restoreSavePickerFailed = true
+        restoreSaveReply?.complete(null)
+    }
+
+    @Volatile private var restoreSavePickerFailed = false
+
+    /**
+     * [restoreBackUpFirst]'s backup: the line the report leads with. A report
+     * dismissed while the file backup builds ([reportOpen] false) opens no
+     * save picker afterwards: nothing is waiting for it (#680).
+     */
+    private suspend fun backUpBeforeRestore(toDrive: Boolean, reportOpen: () -> Boolean): String {
         if (toDrive) {
             return if (drive.backupNowAwait() != null) "Backed up to Google Drive."
             else "The Drive backup didn't finish, so nothing was saved there."
         }
         val zip = library.buildBackupZip(BackupKind.FILE) ?: return "No backup was made, so nothing was saved."
+        if (!reportOpen()) {
+            coffee.crema.ui.releaseBackupFile(zip.file)
+            return "No backup was made, so nothing was saved."
+        }
+        restoreSavePickerFailed = false
         val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { restoreSaveReply = it }
         _ui.update { it.copy(restoreSave = library.backupFileName()) }
         val uri = try {
@@ -2596,6 +2614,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         if (uri == null) {
             coffee.crema.ui.releaseBackupFile(zip.file)
+            if (restoreSavePickerFailed) return "The save picker couldn't open, so nothing was saved."
             return "The backup wasn't saved: the save picker was closed."
         }
         if (!library.saveBackupFile(uri, zip.file)) return "The backup couldn't be written, so nothing was saved."
@@ -2668,6 +2687,12 @@ class MainViewModel @JvmOverloads constructor(
         }
         beforeRestoreRun?.invoke()
         val outcome = restoreEngine.run(pending.prepared, pending.kind, pending.records, pending.revive, expected = pending.plan)
+        if (outcome is coffee.crema.restore.RestoreOutcome.BackupRunning) {
+            // A backup started between the report's check and the run (#680):
+            // the report stays, as when Replace is pressed during one.
+            showReport(pending, lead = coffee.crema.restore.outcomeMessage(outcome))
+            return
+        }
         if (outcome is coffee.crema.restore.RestoreOutcome.Changed) {
             // The newest pick wins (#413): a re-report for an older pick never
             // replaces a newer one. Its report goes, and its stage with it.

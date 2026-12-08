@@ -58,7 +58,7 @@
 	import StButton from '../StButton.svelte';
 	import StStatusDot from '../StStatusDot.svelte';
 	import { firmwareBuildReport, firmwareCardCopy } from '#lib/firmware/build-copy.js';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { devicesHref } from '#lib/components/grinders/devices-link.js';
 	import ScheduleEditor from '../ScheduleEditor.svelte';
 
@@ -152,7 +152,7 @@
 	 */
 	async function forget(kind: 'de1' | 'scale'): Promise<void> {
 		const text = forgetDeviceText(kind === 'de1' ? ForgetKind.De1 : ForgetKind.Scale);
-		const ok = await confirmDialog({
+		const ok = await confirmAction({ type: 'forgetDevice' }, {
 			title: text.title,
 			message: `${text.body} Where the browser allows, this site's Bluetooth permission for it is removed too.`,
 			confirmLabel: text.confirmLabel
@@ -501,7 +501,7 @@
 <StGroup title="Machine sleep">
 	<StRow
 		title="Sleep after"
-		sub="Put the DE1 to sleep after this long unused — no touches in Crema, no brewing, steaming or rinsing. Scale readings don't count."
+		sub="Put the DE1 to sleep after this long unused, however it woke: from Crema, its own button or a scheduled wake. Touches in Crema, brewing, steaming and rinsing count as use; scale readings don't."
 	>
 		{#snippet control()}
 			<StSelect

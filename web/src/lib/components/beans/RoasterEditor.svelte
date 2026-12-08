@@ -43,7 +43,7 @@
 	import { resolve } from '$app/paths';
 	import { getBeanStore, mergeRoasterEdit, roasterMarkTone, type Roaster } from '#lib/bean/index.js';
 	import RoasterDeleteSplit from './RoasterDeleteSplit.svelte';
-	import { confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { DISCARD_CHANGES, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
 	import CatalogueSearch from './CatalogueSearch.svelte';
@@ -211,7 +211,7 @@
 
 	/** Cancel: drop the draft (asking first when there is one) and leave. */
 	async function discard(): Promise<void> {
-		if (dirty && !(await confirmDialog(DISCARD_CHANGES))) return;
+		if (dirty && !(await confirmAction({ type: 'discardChanges' }, DISCARD_CHANGES))) return;
 		guard.release();
 		back();
 	}

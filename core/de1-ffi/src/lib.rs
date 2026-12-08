@@ -265,6 +265,49 @@ pub struct GrinderNotified {
     pub capture: Vec<Vec<u8>>,
 }
 
+/// What a headless wake or sleep did — mirrors [`de1_app::HeadlessOutcome`]
+/// across the FFI boundary.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlessOutcome {
+    /// The write went out.
+    Sent,
+    /// Already awake (a wake) or asleep (a sleep): no write.
+    AlreadyThere,
+    /// No ready link or no state reported on it yet: ask again on the next
+    /// state report.
+    NotReady,
+    /// A firmware flash holds the DE1.
+    FirmwareUpdate,
+    /// A sleep would interrupt something, or a shot session is open.
+    Busy,
+    /// A read-only mirror never writes to the machine.
+    ReadOnly,
+}
+
+impl From<de1_app::HeadlessOutcome> for HeadlessOutcome {
+    fn from(outcome: de1_app::HeadlessOutcome) -> Self {
+        match outcome {
+            de1_app::HeadlessOutcome::Sent => Self::Sent,
+            de1_app::HeadlessOutcome::AlreadyThere => Self::AlreadyThere,
+            de1_app::HeadlessOutcome::NotReady => Self::NotReady,
+            de1_app::HeadlessOutcome::FirmwareUpdate => Self::FirmwareUpdate,
+            de1_app::HeadlessOutcome::Busy => Self::Busy,
+            de1_app::HeadlessOutcome::ReadOnly => Self::ReadOnly,
+        }
+    }
+}
+
+/// A headless wake's or sleep's result ([`CremaBridge::headless_wake`],
+/// [`CremaBridge::headless_sleep`]).
+#[derive(uniffi::Record)]
+pub struct HeadlessResult {
+    /// What it did.
+    pub outcome: HeadlessOutcome,
+    /// The JSON-encoded [`CoreOutput`]: the one state write when `outcome`
+    /// is `Sent`, else nothing.
+    pub output: String,
+}
+
 /// A DE1 sensor the shell can ask the core to read calibration for — mirrors
 /// [`de1_protocol::CalTarget`] across the FFI boundary.
 #[derive(uniffi::Enum)]
@@ -1611,14 +1654,24 @@ pub fn save_bag_grind_json(
         .map_err(crema_err)
 }
 
-/// The grind rows the bag editor's Save refuses (blank grind), by grinder id
-/// (#488). See [`de1_domain::bag_grinds_to_fix`].
+/// The grind rows the bag editor's Save refuses (blank grind), by slot key
+/// (#488, #936). See [`de1_domain::bag_grinds_to_fix`].
 ///
 /// # Errors
 /// On a malformed bag.
 #[uniffi::export]
 pub fn bag_grinds_to_fix_json(bean_json: String) -> Result<String, CremaError> {
     de1_domain::bag_grinds_to_fix_json(&bean_json).map_err(crema_err)
+}
+
+/// The bag editor's row keys, one per (grinder, family): a `BagGrind[]` JSON
+/// in, a `BagGrindSlot[]` JSON out (#936). See [`de1_domain::bag_grind_slots`].
+///
+/// # Errors
+/// On malformed rows.
+#[uniffi::export]
+pub fn bag_grind_slots_json(rows_json: String) -> Result<String, CremaError> {
+    de1_domain::bag_grind_slots_json(&rows_json).map_err(crema_err)
 }
 
 /// Selecting a bag, resolved into one change and its Undo (#488, review
@@ -2320,6 +2373,17 @@ pub fn calibration_refusal_message_json(input_json: String) -> Result<String, Cr
 #[uniffi::export]
 pub fn calibration_row_text_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::calibration_row_text_json(&input_json).map_err(crema_err)
+}
+
+/// A Replace restore's "Back up first" label (#680): a `BackupDestination`
+/// JSON in (`"drive"` or `"file"`), the label as a JSON string out. See
+/// [`de1_domain::back_up_first_label`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn back_up_first_label_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::back_up_first_label_json(&input_json).map_err(crema_err)
 }
 
 /// The Forget dialog's words (#618): a `ForgetDeviceInput` JSON in, a
@@ -3576,6 +3640,17 @@ pub fn identify_device(advertised_name: String, service_uuids: Vec<String>) -> O
 #[uniffi::export]
 pub fn fold_replay_meta_jsonl(payloads_json: String) -> Result<String, CremaError> {
     de1_domain::fold_meta_jsonl_json(&payloads_json).map_err(crema_err)
+}
+
+/// The shot-context `META` capture entry (#872): `{ shot, atStart, tMs }`
+/// in, the entry or `null` out. See [`de1_domain::shot_capture_context_json`].
+///
+/// # Errors
+///
+/// The parse error when the input isn't that shape.
+#[uniffi::export]
+pub fn shot_capture_context_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::shot_capture_context_json(&input_json).map_err(crema_err)
 }
 
 /// Build a Beanconqueror main JSON from a Crema envelope. See
@@ -4920,6 +4995,13 @@ impl CremaBridge {
         self.core().followed_grinder_id()
     }
 
+    /// The shell wrote one `WriteGrinder` frame at `now_ms`: a request's
+    /// reply deadline runs from its last frame written. See
+    /// [`de1_app::CremaCore::grinder_frame_written`].
+    pub fn grinder_frame_written(&self, now_ms: u64) {
+        self.core().grinder_frame_written(now_ms);
+    }
+
     /// The shell discarded shot `shot_id` (an aborted pull, a cleaning run):
     /// the grind it claimed goes back for the next shot. See
     /// [`de1_app::CremaCore::release_shot_grind`].
@@ -5570,6 +5652,41 @@ impl CremaBridge {
     pub fn idle_sleep(&self, input_json: String, now_ms: u64) -> String {
         let out = self.core().idle_sleep_json(&input_json, now_ms);
         self.emit(out)
+    }
+
+    /// The headless window's one-way wake at the shell's monotonic `now_ms`:
+    /// a write only to a DE1 that last reported Sleep or GoingToSleep on a
+    /// ready link. `unattended`: no Crema screen in front, so with "Sleep
+    /// after" set to Never this wake sleeps after the 2 h cap (X36). See
+    /// `CremaCore::headless_wake`.
+    pub fn headless_wake(&self, now_ms: u64, unattended: bool) -> HeadlessResult {
+        let (outcome, out) = self
+            .core()
+            .headless_wake(std::time::Duration::from_millis(now_ms), unattended);
+        HeadlessResult {
+            outcome: outcome.into(),
+            output: self.emit(out),
+        }
+    }
+
+    /// When the idle-sleep timer will next sleep the DE1, on the idle-sleep
+    /// clock (`elapsedRealtime`), or `None` with nothing due. See
+    /// `CremaCore::idle_sleep_due_ms`.
+    pub fn idle_sleep_due_ms(&self) -> Option<u64> {
+        self.core().idle_sleep_due_ms()
+    }
+
+    /// The widget's one-way sleep at the shell's monotonic `now_ms`: a write
+    /// only to an idle DE1 with nothing in progress. See
+    /// `CremaCore::headless_sleep`.
+    pub fn headless_sleep(&self, now_ms: u64) -> HeadlessResult {
+        let (outcome, out) = self
+            .core()
+            .headless_sleep(std::time::Duration::from_millis(now_ms));
+        HeadlessResult {
+            outcome: outcome.into(),
+            output: self.emit(out),
+        }
     }
 
     /// Set the wake / sleep schedule (a `MachineSchedule` JSON) at local
@@ -7416,4 +7533,13 @@ mod history;
 #[uniffi::export]
 pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::step_holds_screen_json(&input_json).map_err(crema_err)
+}
+
+/// [`de1_domain::confirm_gate`], the confirm table (#602).
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn confirm_gate_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::confirm_gate_json(&input_json).map_err(crema_err)
 }

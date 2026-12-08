@@ -161,7 +161,10 @@ data class ArchiveLayout (
 	val backupJsonlMember: String,
 	/// The bag photos' directory, [`ARCHIVE_IMAGES_DIR`], with its trailing
 	/// `/`: a photo is `<imagesDir><bean id>`.
-	val imagesDir: String
+	val imagesDir: String,
+	/// How many of a photo's first bytes a Beanconqueror export's
+	/// `photoHeads` carries, [`PHOTO_HEAD_BYTES`] (#704).
+	val photoHeadBytes: UInt
 )
 
 /// A photo from the archive (an entry, or a dropped file's name) and the
@@ -192,7 +195,10 @@ data class ArchiveReadPlan (
 	/// The library's `images/<bean id>`, with the bag each names.
 	val imageEntries: List<ArchiveEntry>,
 	/// Beanconqueror photo files beside the main file, bound by name later.
-	val photoEntries: List<String>
+	val photoEntries: List<String>,
+	/// Beanconqueror's barista-mode brews (`Beanconqueror_Baristamode_N.json`)
+	/// sit beside the main file. They aren't imported; the summary says so (#704).
+	val baristaModeSkipped: Boolean? = null
 )
 
 /// A picked zip to open: list its entries and ask [`archive_zip_read_plan`]
@@ -596,6 +602,19 @@ data class BagCounts (
 	val overwrite: UInt,
 	val keep: UInt,
 	val remove: UInt
+)
+
+/// A bag grind row as the bag editors key it (#936): one per (grinder id,
+/// family), so two families' rows for one grinder are edited, starred and
+/// removed apart.
+@Serializable
+data class BagGrindSlot (
+	/// The row's key: equal for two rows exactly when they are for the same
+	/// (grinder, family) ([`BagGrind::same_slot`]). Opaque: compare it, don't
+	/// read it.
+	val key: String,
+	/// The row's family, normalised ([`grind_family`]): `None` is espresso.
+	val family: String? = null
 )
 
 /// DE1 top-level machine state. Discriminants match the firmware `MachineState`
@@ -2273,15 +2292,7 @@ data class WakeTime (
 	/// A Bengle's firmware window length, minutes, ending earlier at the
 	/// next scheduled sleep. `None` = the firmware default,
 	/// [`FIRMWARE_DEFAULT_WINDOW_MIN`].
-	val keepAwakeMin: UInt? = null,
-	/// After this wake woke a classic DE1, it sleeps this many minutes
-	/// after its last use (or after the wake, if it isn't used). A Bengle
-	/// keeps its firmware window instead. `None` =
-	/// [`DEFAULT_WAKE_SLEEP_AFTER_USE_MIN`].
-	val sleepAfterUseMin: UInt? = null,
-	/// ... and no later than this many minutes after the wake. `None` =
-	/// [`DEFAULT_WAKE_SLEEP_CAP_MIN`].
-	val sleepCapMin: UInt? = null
+	val keepAwakeMin: UInt? = null
 )
 
 /// One sleep time.
@@ -2305,9 +2316,7 @@ data class MachineSchedule (
 	/// Wake times.
 	val wakes: List<WakeTime>? = null,
 	/// Sleep times.
-	val sleeps: List<SleepTime>? = null,
-	/// Sleep this many minutes after the last shot ends; `None` = off.
-	val sleepAfterShotMin: UInt? = null
+	val sleeps: List<SleepTime>? = null
 )
 
 /// How the hot-water amount is set.
@@ -2534,6 +2543,40 @@ data class CommonSettings (
 	/// Which events send a webhook. `None` = never set, read as
 	/// [`crate::webhook::WebhookEvents::default`].
 	val webhookEvents: WebhookEvents? = null
+)
+
+/// The gate an action needs before it runs.
+@Serializable
+sealed class ConfirmLevel {
+	/// Runs at once.
+	@Serializable
+	@SerialName("none")
+	object None: ConfirmLevel()
+	/// Runs at once, and the shell offers an Undo.
+	@Serializable
+	@SerialName("undo")
+	object Undo: ConfirmLevel()
+	/// A yes in a dialog.
+	@Serializable
+	@SerialName("ask")
+	object Ask: ConfirmLevel()
+	/// A danger dialog whose confirm stays disabled until the user types this
+	/// word.
+	@Serializable
+	@SerialName("typed")
+	data class Typed(val content: String): ConfirmLevel()
+}
+
+/// What an action's confirm needs: the gate, whether it shows as
+/// destructive, and how a typed word matches.
+@Serializable
+data class ConfirmGate (
+	val level: ConfirmLevel,
+	/// The confirm button shows as destructive.
+	val danger: Boolean,
+	/// A [`ConfirmLevel::Typed`] word matches in any case. Always false for
+	/// the other levels.
+	val ignoreCase: Boolean
 )
 
 /// What the user set: the mode plus every mode's value, so switching modes
@@ -3192,7 +3235,18 @@ data class EventGrinderWriteFailedInner (
 	/// What was sent.
 	val write: GrinderWrite,
 	/// Why the grinder said no.
-	val error: GrinderWriteError
+	val error: GrinderWriteError,
+	/// Both as a person reads them, for a log line or a notice:
+	/// "The grinder refused the grinding speed (900 rpm): it can't take
+	/// a change right now".
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `GrinderCapabilitiesChanged` of the `Event` Rust enum
+@Serializable
+data class EventGrinderCapabilitiesChangedInner (
+	/// What it reports and accepts now.
+	val capabilities: GrinderCapabilities
 )
 
 /// Generated type representing the anonymous struct variant `GrinderPresets` of the `Event` Rust enum
@@ -3894,6 +3948,12 @@ sealed class Event {
 	@Serializable
 	@SerialName("GrinderWriteFailed")
 	data class GrinderWriteFailed(val content: EventGrinderWriteFailedInner): Event()
+	/// What the connected grinder accepts changed: its firmware was
+	/// confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
+	/// `commands`. Replaces what `grinder_capabilities` said at identify.
+	@Serializable
+	@SerialName("GrinderCapabilitiesChanged")
+	data class GrinderCapabilitiesChanged(val content: EventGrinderCapabilitiesChangedInner): Event()
 	/// The grinder's stored presets, read once per connection.
 	@Serializable
 	@SerialName("GrinderPresets")
@@ -4851,7 +4911,7 @@ data class DecentMachine (
 )
 
 /// One deleted shot, as the ledger keeps it. Its first two fields are a shot
-/// key's, so an entry passes to [`crate::imported_shot_plan`] as `existing`.
+/// key's, so an entry passes to [`crate::imported_shot_plan`] as `deleted`.
 @Serializable
 data class DeletedShot (
 	/// When the shot completed, Unix ms, down to the whole second.
@@ -4860,6 +4920,13 @@ data class DeletedShot (
 	val beanName: String,
 	/// When it was deleted, Unix ms.
 	val deletedAt: Long
+)
+
+/// The deleted-shots line (#944, `kind` removed): the ledger's entries, as
+/// [`crate::deleted_shots::record_deleted_shots`] keeps them.
+@Serializable
+data class DeletedShotsLine (
+	val entries: List<DeletedShot>
 )
 
 /// A shot being deleted, as the shell has it.
@@ -6215,24 +6282,6 @@ data class ForgetDeviceInput (
 	val kind: ForgetKind
 )
 
-/// The gate an action needs before it runs.
-@Serializable
-sealed class ConfirmLevel {
-	/// Runs at once.
-	@Serializable
-	@SerialName("none")
-	object None: ConfirmLevel()
-	/// A yes in a dialog.
-	@Serializable
-	@SerialName("ask")
-	object Ask: ConfirmLevel()
-	/// A danger dialog whose confirm stays disabled until the user types this
-	/// word.
-	@Serializable
-	@SerialName("typed")
-	data class Typed(val content: String): ConfirmLevel()
-}
-
 /// The Forget dialog both shells show (#618): one source for its words.
 /// Each shell does its own platform step (web revokes the site's Bluetooth
 /// permission, Android drops the "nearby" association) and may add a
@@ -7031,7 +7080,10 @@ data class ImportedShotPlan (
 	/// Indexes into `incoming`, in order.
 	val keep: List<UInt>,
 	/// Shots left out: already here, or twice in the file.
-	val duplicates: UInt
+	val duplicates: UInt,
+	/// Shots left out because they were deleted here (on the ledger, and
+	/// not already here), so the import can say so (#729).
+	val deleted: UInt? = null
 )
 
 /// An unbound local row, or unbound tombstone, a remote row may be the upload of.
@@ -8759,7 +8811,7 @@ data class RecipeTemplateInfo (
 	val checked: Boolean
 )
 
-/// [`record_deleted_shots`]' input. Every field is required.
+/// [`record_deleted_shots`]' input. Every field but `restored` is required.
 @Serializable
 data class RecordDeletedInput (
 	/// The ledger as it stands.
@@ -8767,7 +8819,12 @@ data class RecordDeletedInput (
 	/// The shots just deleted.
 	val deleted: List<DeletingShot>,
 	/// Now, Unix ms: the entries' `deletedAt`.
-	val nowMs: Long
+	val nowMs: Long,
+	/// A backup's entries, added on a restore (#944). Each `deletedAt` is
+	/// held to `nowMs` at most: a file from a device whose clock ran ahead
+	/// would otherwise pin every later delete's time to its future one, and
+	/// at the cap its entries would outlast this device's own.
+	val restored: List<DeletedShot>? = null
 )
 
 /// What [`edited_remaining`] reads: the bag editor's size and remaining.
@@ -9060,6 +9117,12 @@ data class RestorePlan (
 	/// The flow-calibration ledger (#673): the backup's replaces the device's
 	/// on Replace, or on a merge into an empty one.
 	val flowCalibration: PlanAction,
+	/// The deleted-shots ledger (#944, X28): Apply whenever the backup carries
+	/// one, in either mode. Applying adds its entries to the device's
+	/// ([`crate::deleted_shots::record_deleted_shots`] over both ledgers), never
+	/// replaces them: an entry dropped would let a re-import bring a deleted
+	/// shot back.
+	val deletedShots: PlanAction,
 	val profileMeta: ProfileMetaPlan,
 	val recipeMeta: RecipeMetaPlan,
 	/// Replace clears an active bean the backup doesn't have.
@@ -10230,6 +10293,25 @@ data class ShotSelections (
 	val grind: String? = null
 )
 
+/// What a shell froze when the shot started that the stored shot doesn't
+/// carry: the profile's name and the brew params (#872). Every field
+/// optional; an absent one is left out of the line.
+@Serializable
+data class ShotStartContext (
+	/// The active profile's display name at shot start.
+	val profileName: String? = null,
+	/// The yield target at shot start, grams.
+	val yieldTarget: Double? = null,
+	/// The brew temperature at shot start, °C.
+	val brewTemp: Double? = null,
+	/// The pre-infusion target at shot start, seconds.
+	val preinfuseTarget: Double? = null,
+	/// Stop-on-weight at shot start.
+	val stopOnWeight: Boolean? = null,
+	/// Auto-tare at shot start.
+	val autoTare: Boolean? = null
+)
+
 /// One shot's inputs to the History summary strip — a light projection
 /// so the FFI ships five numbers per row, not whole telemetry records.
 /// The shells build it from what they hold: web derives the weights via
@@ -10953,6 +11035,16 @@ sealed class AttentionReason {
 	data class Blocked(val details: AttentionReasonBlockedInner): AttentionReason()
 }
 
+/// Where a Replace restore's "Back up first" sends the backup: Google Drive
+/// when it's connected, else a file.
+@Serializable
+enum class BackupDestination(val string: String) {
+	@SerialName("drive")
+	Drive("drive"),
+	@SerialName("file")
+	File("file"),
+}
+
 /// Generated type representing the anonymous struct variant `Low` of the `BagStock` Rust enum
 @Serializable
 data class BagStockLowInner (
@@ -11269,6 +11361,126 @@ enum class Compare(val string: String) {
 	/// Exit when the metric falls below the threshold.
 	@SerialName("under")
 	Under("under"),
+}
+
+/// An action with a gate of its own: destructive, typed or undoable. A plain
+/// question (rate this bag, apply these settings) isn't one; the shells ask
+/// it without a gate.
+@Serializable
+sealed class ConfirmAction {
+	/// Settings › Erase all data (web: Reset app).
+	@Serializable
+	@SerialName("eraseAll")
+	object EraseAll: ConfirmAction()
+	/// A restore that replaces this device's library and history.
+	@Serializable
+	@SerialName("restoreReplace")
+	object RestoreReplace: ConfirmAction()
+	/// A restore that merges into this device, when its plan asks.
+	@Serializable
+	@SerialName("restoreMerge")
+	object RestoreMerge: ConfirmAction()
+	/// Reset the DE1's machine settings to factory defaults.
+	@Serializable
+	@SerialName("resetMachineSettings")
+	object ResetMachineSettings: ConfirmAction()
+	/// Start with an empty history after the stored one couldn't open.
+	@Serializable
+	@SerialName("startEmptyHistory")
+	object StartEmptyHistory: ConfirmAction()
+	@Serializable
+	@SerialName("deleteBag")
+	object DeleteBag: ConfirmAction()
+	@Serializable
+	@SerialName("deleteRoaster")
+	object DeleteRoaster: ConfirmAction()
+	@Serializable
+	@SerialName("deleteShot")
+	object DeleteShot: ConfirmAction()
+	@Serializable
+	@SerialName("deleteProfile")
+	object DeleteProfile: ConfirmAction()
+	/// Hide a built-in profile: nothing is lost, and Undo brings it back.
+	@Serializable
+	@SerialName("hideBuiltinProfile")
+	object HideBuiltinProfile: ConfirmAction()
+	@Serializable
+	@SerialName("deleteRecipe")
+	object DeleteRecipe: ConfirmAction()
+	@Serializable
+	@SerialName("deleteBrewMethod")
+	object DeleteBrewMethod: ConfirmAction()
+	@Serializable
+	@SerialName("removeGrinder")
+	object RemoveGrinder: ConfirmAction()
+	/// Delete the shots older than a day.
+	@Serializable
+	@SerialName("freeUpSpace")
+	object FreeUpSpace: ConfirmAction()
+	/// Delete raw Bluetooth captures past the kept limit.
+	@Serializable
+	@SerialName("deleteCaptures")
+	object DeleteCaptures: ConfirmAction()
+	/// Keep fewer automatic Google Drive copies, deleting the older ones.
+	@Serializable
+	@SerialName("deleteDriveCopies")
+	object DeleteDriveCopies: ConfirmAction()
+	/// Leave an editor with unsaved changes.
+	@Serializable
+	@SerialName("discardChanges")
+	object DiscardChanges: ConfirmAction()
+	/// Disconnect the DE1 while it pours, so Crema's stops won't run.
+	@Serializable
+	@SerialName("disconnectWhilePouring")
+	object DisconnectWhilePouring: ConfirmAction()
+	/// Forget a remembered DE1 or scale.
+	@Serializable
+	@SerialName("forgetDevice")
+	object ForgetDevice: ConfirmAction()
+	/// Forget a paired remote, on the hub.
+	@Serializable
+	@SerialName("forgetRelayRemote")
+	object ForgetRelayRemote: ConfirmAction()
+	/// Forget the hub, on a remote.
+	@Serializable
+	@SerialName("forgetRelayHub")
+	object ForgetRelayHub: ConfirmAction()
+	/// Make a new relay key, unpairing every device.
+	@Serializable
+	@SerialName("resetRelayKey")
+	object ResetRelayKey: ConfirmAction()
+	/// Start a descale, clean or steam-rinse cycle.
+	@Serializable
+	@SerialName("startMaintenance")
+	object StartMaintenance: ConfirmAction()
+	/// Flash new DE1 firmware.
+	@Serializable
+	@SerialName("firmwareUpdate")
+	object FirmwareUpdate: ConfirmAction()
+	/// Set the heater's mains voltage to this many volts: typed back.
+	@Serializable
+	@SerialName("setMainsVoltage")
+	data class SetMainsVoltage(val content: UShort): ConfirmAction()
+	/// Set the AC mains frequency to this many Hz: typed back.
+	@Serializable
+	@SerialName("setMainsFrequency")
+	data class SetMainsFrequency(val content: UShort): ConfirmAction()
+	/// Write a sensor calibration.
+	@Serializable
+	@SerialName("calibrateSensor")
+	data class CalibrateSensor(val content: CalTarget): ConfirmAction()
+	/// Put a sensor's calibration back to its factory value.
+	@Serializable
+	@SerialName("resetSensorCalibration")
+	data class ResetSensorCalibration(val content: CalTarget): ConfirmAction()
+	/// Set the machine-wide flow multiplier.
+	@Serializable
+	@SerialName("setFlowDefault")
+	object SetFlowDefault: ConfirmAction()
+	/// Put the machine-wide flow multiplier back to its default.
+	@Serializable
+	@SerialName("resetFlowDefault")
+	object ResetFlowDefault: ConfirmAction()
 }
 
 /// What an add or an edit gives the shell: the container, or the reason.
@@ -11717,7 +11929,11 @@ sealed class GrinderWriteError {
 	@Serializable
 	@SerialName("KeyUnsupported")
 	object KeyUnsupported: GrinderWriteError()
-	/// Any other code, as sent (at most 80 bytes; empty when none came).
+	/// A `fail` reply with no code.
+	@Serializable
+	@SerialName("Unspecified")
+	object Unspecified: GrinderWriteError()
+	/// Any other code, as sent (at most 80 bytes).
 	@Serializable
 	@SerialName("Other")
 	data class Other(val content: String): GrinderWriteError()
@@ -12940,8 +13156,7 @@ enum class ScheduleAction(val string: String) {
 	/// Wake the machine (a wake time came).
 	@SerialName("Wake")
 	Wake("Wake"),
-	/// Put the machine to sleep (a sleep time came, or the last shot was
-	/// long enough ago).
+	/// Put the machine to sleep (a sleep time came).
 	@SerialName("Sleep")
 	Sleep("Sleep"),
 }

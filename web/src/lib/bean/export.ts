@@ -34,6 +34,7 @@ import type { StoredShot } from '#lib/history/index.js';
 import { getBeanImageStore } from './image-storage';
 import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
 import { addZipEntry, writeZip, type ZipEntries } from '#lib/utils/zip.js';
+import { archiveLayout } from '#lib/backup/layout.js';
 
 /** The two export formats, label and file name, as the core names them. */
 export function archiveFormats(): ArchiveFormatInfo[] {
@@ -72,20 +73,24 @@ async function heldPhotos(beans: readonly Bean[], read: PhotoReader): Promise<Ma
 	return out;
 }
 
-/** The main entry first, then each photo entry with its bytes. */
-function entriesOf(
+/** The archive: the main entry first, then each photo entry with its bytes, stored (#704). */
+function archiveOf(
 	main: [string, string],
 	photos: readonly ArchiveEntry[],
 	bytes: Map<string, Uint8Array>
-): ZipEntries {
+): Promise<Uint8Array> {
 	const entries: ZipEntries = {};
+	const stored = new Set<string>();
 	addZipEntry(entries, main[0], strToU8(main[1]));
 	for (const p of photos) {
 		const b = bytes.get(p.beanId);
 		// Never over the main document or another photo (#704).
-		if (b) addZipEntry(entries, p.entry, b);
+		if (b) {
+			addZipEntry(entries, p.entry, b);
+			stored.add(p.entry);
+		}
 	}
-	return entries;
+	return writeZip(entries, stored);
 }
 
 /** The Crema library archive's bytes. */
@@ -111,7 +116,7 @@ export async function buildCremaLibraryArchive(
 			})
 		)
 	) as LibraryArchivePlan;
-	return writeZip(entriesOf([plan.jsonlEntry, plan.jsonl], plan.imageEntries, photos));
+	return archiveOf([plan.jsonlEntry, plan.jsonl], plan.imageEntries, photos);
 }
 
 /** The Beanconqueror archive's bytes. `shots` is every row; the core drops deleted ones. */
@@ -125,10 +130,18 @@ export async function buildBeanconquerorArchive(
 	const photos = await heldPhotos(beans, read);
 	const plan = JSON.parse(
 		bcArchivePlanJson(
-			JSON.stringify({ beans, roasters, shots, photoBeanIds: [...photos.keys()], nowMs })
+			JSON.stringify({
+				beans,
+				roasters,
+				shots,
+				photoBeanIds: [...photos.keys()],
+				// Each photo's first bytes: the core names a minted photo by what it is (#704).
+				photoHeads: Object.fromEntries([...photos].map(([id, bytes]) => [id, Array.from(bytes.subarray(0, archiveLayout().photoHeadBytes))])),
+				nowMs
+			})
 		)
 	) as BcArchivePlan;
-	return writeZip(entriesOf([plan.mainEntry, plan.mainJson], plan.photoEntries, photos));
+	return archiveOf([plan.mainEntry, plan.mainJson], plan.photoEntries, photos);
 }
 
 function download(format: ArchiveFormat, bytes: Uint8Array): void {
