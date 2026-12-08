@@ -44,9 +44,11 @@ class RemoteSettingsTest {
 
     @After
     fun tearDown() {
-        store.clear()
-        VmHarness.idle()
-        fixture.kill()
+        try {
+            VmHarness.end(store)
+        } finally {
+            fixture.kill()
+        }
     }
 
     /** Stop, answering the T6 confirmation (if any) with "Keep mine", and
@@ -247,8 +249,7 @@ class RemoteSettingsTest {
         VmHarness.idle()
         assertNull(VmHarness.ownState(vm).activeProfileId)
         VmHarness.idleUntil("the cleared selection saved") { savedPrefs().let { it.profileCleared && it.activeProfileId == null } }
-        store.clear()
-        VmHarness.idle()
+        VmHarness.end(store)
         fixture.kill()
 
         val nextStore = ViewModelStore()
@@ -257,9 +258,11 @@ class RemoteSettingsTest {
             val next = again.start(own = P.copy(activeProfileId = null, profileCleared = true))
             assertNull(VmHarness.ownState(next).activeProfileId, "no profile picked at launch")
         } finally {
-            nextStore.clear()
-            VmHarness.idle()
-            again.kill()
+            try {
+                VmHarness.end(nextStore)
+            } finally {
+                again.kill()
+            }
         }
     }
 
@@ -381,9 +384,27 @@ class RemoteSettingsTest {
         VmHarness.idle()
         assertEquals(shown, abOfUi(vm.ui.value), "after a reset")
         assertEquals(coffee.crema.settings.AppPrefs().stopOnWeight, VmHarness.ownState(vm).stopOnWeight, "the own value was reset")
-        vm.eraseAll()
-        VmHarness.idle()
-        assertEquals(shown, abOfUi(vm.ui.value), "after erase")
+        // The memory change is immediate, but the disk half holds StoreLock
+        // even if the ViewModel is cleared. Exercise that intermediate state
+        // explicitly and let the entire erase finish before leaving this test.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vm.eraseHeldForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        val erased = vm.eraseAll()
+        try {
+            VmHarness.idleUntil("the erase held") { held.isCompleted }
+            assertFalse(erased.isCompleted)
+            assertTrue(coffee.crema.persist.StoreLock.mutex.isLocked)
+            assertEquals(shown, abOfUi(vm.ui.value), "after erase")
+        } finally {
+            release.complete(Unit)
+            VmHarness.awaitJob("the erase finished", erased)
+            vm.eraseHeldForTest = {}
+        }
+        assertFalse(coffee.crema.persist.StoreLock.mutex.isLocked, "the next startup must not wait on this erase")
     }
 
     /** Advance the main looper's clock in steps, letting socket threads
