@@ -55,6 +55,7 @@ mod packet_sync;
 #[cfg(test)]
 mod packet_sync_tests;
 mod profile_sync;
+mod recipe_session;
 #[cfg(test)]
 mod request_gate_tests;
 mod retention;
@@ -148,12 +149,11 @@ use de1_domain::session::SessionChange;
 use de1_domain::session::{ActiveMode, Baseline, Blocked, Observed, Session, is_pre_flow};
 use de1_domain::stop::{LegContext, ResolvedLegs, StopIntent, resolve_legs};
 use de1_domain::{
-    AUTO_TARE_HOLDOFF_MS, AsRunShot, AutoStop, BeverageType, BrewRecipe, BrewSessionEvent,
-    BrewSessionMonitor, BrewSessionPhase, CompletedShot, CremaProfile, CupChanges, Estimate,
-    FlowAlgorithm, FlowEstimator, HotWaterDose, LineFreqDetector, LowWaterMonitor,
-    MAX_COUNTED_GAP_S, Profile, STOP_WEIGHT_BEFORE, SampleOverlays, ScaleRole, ShotCaptureContext,
-    ShotEvent, ShotMonitor, ShotPhase, ShotRecord, ShotSelections, SteamEvent, SteamMonitor,
-    StepWeightExit, StopCapture, StopConfig, StopReason, StopTargets, StoredShot,
+    AUTO_TARE_HOLDOFF_MS, AsRunShot, AutoStop, BeverageType, CompletedShot, CremaProfile,
+    CupChanges, Estimate, FlowAlgorithm, FlowEstimator, HotWaterDose, LineFreqDetector,
+    LowWaterMonitor, MAX_COUNTED_GAP_S, Profile, STOP_WEIGHT_BEFORE, SampleOverlays, ScaleRole,
+    ShotCaptureContext, ShotEvent, ShotMonitor, ShotPhase, ShotRecord, ShotSelections, SteamEvent,
+    SteamMonitor, StepWeightExit, StopCapture, StopConfig, StopReason, StopTargets, StoredShot,
     TankLevelSmoother, TareSettleWindow, VolumeIntegrator, WaterEvent, WaterMonitor,
     WeightSpikeGate, WeightUnit, WeightVerdict, clamp_refill_point_mm, counts_toward_water,
     pre_shot_zero_offset, sav_counts_volume, shot_disposition, water_tank_depth_mm,
@@ -604,7 +604,7 @@ struct UserSession {
     /// [`brew_session_arm`](CremaCore::brew_session_arm) and it is dropped on
     /// completion / cancel. Deliberately NOT reset with DE1 session
     /// state: a pourover survives a DE1 reconnect.
-    brew_session: Option<BrewSessionMonitor>,
+    recipe_run: Option<de1_domain::RecipeRun>,
     /// The steam / hot-water targets and the hot-water dose the user set —
     /// the source of every packet write and of the hot-water weight stop.
     /// Kept apart from `steam_hotwater_settings`, which the machine echo
@@ -677,7 +677,7 @@ struct UserSession {
 impl Default for UserSession {
     fn default() -> Self {
         Self {
-            brew_session: None,
+            recipe_run: None,
             steam_hotwater_targets: None,
             auto_tare: true,
             stop_on_weight: true,
@@ -3243,168 +3243,6 @@ impl CremaCore {
         out
     }
 
-    // ── Guided brew sessions (issue #10) ─────────────────────────────
-    //
-    // The scale-only sibling of the espresso shot lane. No method in
-    // this block ever writes to the DE1 — cues terminate in shell-side
-    // sound/haptics, and the session survives a DE1 reset entirely.
-
-    /// Arm a guided brew session for `recipe_json` (a [`BrewRecipe`]).
-    /// `start_on_pour` starts the clock at the first sustained weight
-    /// rise instead of a Start tap. Replaces a previous armed-or-done
-    /// session; a running/paused one is refused (finish or cancel it
-    /// first) so a stray double-tap can't discard a live recording.
-    pub fn brew_session_arm(&mut self, recipe_json: &str, start_on_pour: bool) -> CoreOutput {
-        let mut out = CoreOutput::default();
-        if let Some(session) = &self.user_session.brew_session
-            && matches!(
-                session.phase(),
-                BrewSessionPhase::Running | BrewSessionPhase::Paused
-            )
-        {
-            out.events.push(Event::DecodeError {
-                message: "brew_session_arm refused: a session is already running".to_owned(),
-            });
-            return out;
-        }
-        match serde_json::from_str::<BrewRecipe>(recipe_json) {
-            Ok(recipe) => {
-                let lag = self
-                    .scale
-                    .codec
-                    .as_ref()
-                    .map_or(Duration::ZERO, |s| s.sensor_lag());
-                self.user_session.brew_session =
-                    Some(BrewSessionMonitor::new(recipe, start_on_pour, lag));
-            }
-            Err(e) => out.events.push(Event::DecodeError {
-                message: format!("brew_session_arm: bad recipe JSON: {e}"),
-            }),
-        }
-        out
-    }
-
-    /// Start an armed session's clock now (the Start tap).
-    pub fn brew_session_begin(&mut self, now_ms: u64) -> CoreOutput {
-        self.drive_brew_session(now_ms, |session, now| session.start(now))
-    }
-
-    /// Freeze a running session's clock.
-    pub fn brew_session_pause(&mut self, now_ms: u64) -> CoreOutput {
-        self.drive_brew_session(now_ms, |session, now| {
-            session.pause(now);
-            Vec::new()
-        })
-    }
-
-    /// Resume a paused session.
-    pub fn brew_session_resume(&mut self, now_ms: u64) -> CoreOutput {
-        self.drive_brew_session(now_ms, |session, now| {
-            session.resume(now);
-            Vec::new()
-        })
-    }
-
-    /// Advance to the next recipe step (the Skip tap, or the tap that
-    /// ends an open / manual-hold step).
-    pub fn brew_session_skip(&mut self, now_ms: u64) -> CoreOutput {
-        self.drive_brew_session(now_ms, |session, now| session.skip(now))
-    }
-
-    /// End the session now and emit its summary.
-    pub fn brew_session_finish(&mut self, now_ms: u64) -> CoreOutput {
-        self.drive_brew_session(now_ms, |session, now| session.finish(now))
-    }
-
-    /// Drop the session without a summary (backing out of setup, or
-    /// discarding a run).
-    pub fn brew_session_cancel(&mut self) -> CoreOutput {
-        self.user_session.brew_session = None;
-        CoreOutput::default()
-    }
-
-    /// Run `f` against the live session, if any, and map its events.
-    fn drive_brew_session(
-        &mut self,
-        now_ms: u64,
-        f: impl FnOnce(&mut BrewSessionMonitor, Duration) -> Vec<BrewSessionEvent>,
-    ) -> CoreOutput {
-        let now = ms_to_duration(now_ms);
-        let mut out = CoreOutput::default();
-        let Some(session) = self.user_session.brew_session.as_mut() else {
-            return out;
-        };
-        let events = f(session, now);
-        for event in events {
-            self.map_brew_session_event(event, now, &mut out);
-        }
-        out
-    }
-
-    /// Translate a domain [`BrewSessionEvent`] into the shell-facing
-    /// [`Event`] stream. Completion drops the monitor.
-    fn map_brew_session_event(
-        &mut self,
-        event: BrewSessionEvent,
-        now: Duration,
-        out: &mut CoreOutput,
-    ) {
-        match event {
-            BrewSessionEvent::Started => {
-                if let Some(session) = &self.user_session.brew_session {
-                    out.events.push(Event::BrewSessionStarted {
-                        method: session.recipe().method.clone(),
-                        recipe_name: session.recipe().name.clone(),
-                    });
-                }
-            }
-            BrewSessionEvent::StepChanged { step_index } => {
-                let at_ms = self.user_session.brew_session.as_ref().map_or(0, |s| {
-                    u32::try_from(s.elapsed(now).as_millis()).unwrap_or(u32::MAX)
-                });
-                out.events.push(Event::BrewStepChanged {
-                    step_index: u32::try_from(step_index).unwrap_or(u32::MAX),
-                    at_ms,
-                });
-            }
-            BrewSessionEvent::Cue { cue, step_index } => {
-                out.events.push(Event::BrewCueDue {
-                    cue,
-                    step_index: u32::try_from(step_index).unwrap_or(u32::MAX),
-                });
-            }
-            BrewSessionEvent::Completed(summary) => {
-                self.user_session.brew_session = None;
-                out.events.push(Event::BrewSessionCompleted { summary });
-            }
-        }
-    }
-
-    /// Feed a smoothed scale reading to the live session, if any.
-    /// Called from the scale-weight handler with the same estimate the
-    /// `ScaleReading` event carries.
-    fn feed_brew_session_weight(
-        &mut self,
-        weight: f32,
-        flow: f32,
-        now: Duration,
-        out: &mut CoreOutput,
-    ) {
-        if self.user_session.brew_session.is_none() {
-            return;
-        }
-        let events = self
-            .user_session
-            .brew_session
-            .as_mut()
-            .map_or_else(Vec::new, |session| {
-                session.on_weight(now, weight, Some(flow))
-            });
-        for event in events {
-            self.map_brew_session_event(event, now, out);
-        }
-    }
-
     /// Append a tare-scale [`Command`] to `out`, if a scale is connected and
     /// supports tare. Shared by [`tare_scale`](Self::tare_scale) and the
     /// automatic tare at shot start.
@@ -4373,19 +4211,7 @@ impl CremaCore {
         // completion finalizes on the [`POST_SHOT_SETTLE_MAX`] deadline even if
         // the scale stream stalls (the tick is the shells' periodic watchdog).
         self.maybe_finalize_post_shot_settle(now, &mut out);
-        // Guided brew countdowns (issue #10). The shells run the tick at
-        // ~250 ms only while a session is active; boundaries compute from
-        // timestamps, so a coarser cadence stays correct.
-        if self.user_session.brew_session.is_some() {
-            let events = self
-                .user_session
-                .brew_session
-                .as_mut()
-                .map_or_else(Vec::new, |session| session.on_tick(now));
-            for event in events {
-                self.map_brew_session_event(event, now, &mut out);
-            }
-        }
+        self.tick_recipe_run(now, &mut out);
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
         self.gate_read_only(out)
@@ -6147,7 +5973,7 @@ impl CremaCore {
         if self.flow_started.is_some() && !blockers.contains(&FlashBlocker::ShotInProgress) {
             blockers.push(FlashBlocker::ShotInProgress);
         }
-        if self.user_session.brew_session.is_some() || shell.guided_brew_active {
+        if self.user_session.recipe_run.is_some() || shell.guided_brew_active {
             blockers.push(FlashBlocker::GuidedBrewActive);
         }
         if self.profile_upload_in_progress() {
