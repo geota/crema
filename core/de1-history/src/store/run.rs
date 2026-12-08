@@ -118,6 +118,7 @@ pub(super) fn merge_runs_in(
     let mut count = 0_u32;
     for row in records {
         let c = cols(row).map_err(StoreError::Refused)?;
+        super::recipe_capture::guard_active_run(tx, &c.id)?;
         if put_run_in(tx, st, f, &c, row)? {
             winners.insert(c.id);
             count = count.saturating_add(1);
@@ -288,6 +289,7 @@ impl Store {
     pub fn put_run(&mut self, row_json: &str) -> Result<bool> {
         let c = cols(row_json).map_err(StoreError::Refused)?;
         self.write("run.commit", "run.committed", |tx, st, f| {
+            super::recipe_capture::guard_active_run(tx, &c.id)?;
             put_run_in(tx, st, f, &c, row_json)
         })
         .map(|(written, _)| written)

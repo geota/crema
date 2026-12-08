@@ -17,6 +17,16 @@ use super::write::{Outcome, RowIn, upsert_in};
 use super::{Store, TxState};
 
 const CHECKPOINT_KEY: &str = "recipe_capture_checkpoint";
+const AUTHORITY_KEY: &str = "recipe_capture_authority";
+
+/// Identity of the actual local history authority. The epoch is renewed
+/// after rebuild or erase even if the numeric generation is reused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureAuthority {
+    pub generation: u32,
+    pub epoch: String,
+}
 
 /// Local session identity and the revision of its last durable capture.
 /// Ordinary preferences may contain newer discrete edits; they must match
@@ -24,6 +34,7 @@ const CHECKPOINT_KEY: &str = "recipe_capture_checkpoint";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureRevision {
+    pub authority: CaptureAuthority,
     pub lineage: String,
     pub revision: u64,
 }
@@ -79,13 +90,124 @@ fn refused(why: impl Into<String>) -> Fail {
     StoreError::Refused(why.into()).into()
 }
 
-fn read_receipt(conn: &rusqlite::Connection) -> std::result::Result<Option<Receipt>, Fail> {
+/// A copied recovery file is a different authority even if a generation
+/// number happens to be reused. No local checkpoint or receipt survives.
+pub(super) fn invalidate_authority(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM meta WHERE key IN (?1, ?2)",
+        (AUTHORITY_KEY, CHECKPOINT_KEY),
+    )?;
+    Ok(())
+}
+
+fn generation(conn: &rusqlite::Connection) -> std::result::Result<u32, Fail> {
+    let raw: String =
+        conn.query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+            r.get(0)
+        })?;
+    raw.parse()
+        .map_err(|_| refused("Unreadable authority generation"))
+}
+
+fn read_authority(
+    conn: &rusqlite::Connection,
+) -> std::result::Result<Option<CaptureAuthority>, Fail> {
     let raw: Option<String> = conn
-        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
-        .query_row([CHECKPOINT_KEY], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [AUTHORITY_KEY],
+            |r| r.get(0),
+        )
         .optional()?;
-    raw.map(|s| serde_json::from_str(&s).map_err(|_| refused("Unreadable capture checkpoint")))
-        .transpose()
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let authority: CaptureAuthority =
+        serde_json::from_str(&raw).map_err(|_| refused("Unreadable capture authority"))?;
+    if authority.epoch.trim().is_empty() {
+        return Err(refused("Missing authority epoch"));
+    }
+    Ok((authority.generation == generation(conn)?).then_some(authority))
+}
+
+fn read_receipt(conn: &rusqlite::Connection) -> std::result::Result<Option<Receipt>, Fail> {
+    let Some(authority) = read_authority(conn)? else {
+        return Ok(None);
+    };
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [CHECKPOINT_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let receipt: Receipt =
+        serde_json::from_str(&raw).map_err(|_| refused("Unreadable capture checkpoint"))?;
+    if receipt.checkpoint.stamp.authority != authority {
+        return Err(refused("Capture receipt belongs to another authority"));
+    }
+    Ok(Some(receipt))
+}
+
+fn current_open(
+    conn: &rusqlite::Connection,
+) -> std::result::Result<Option<OpenRunProjection>, Fail> {
+    Ok(read_receipt(conn)?.and_then(|r| r.checkpoint.open_run))
+}
+
+/// The ordinary row writer may edit a shot's metadata, but never sever
+/// active ownership or delete/tombstone it outside a recipe transaction.
+pub(super) fn guard_active_row(
+    open: Option<&OpenRunProjection>,
+    row: &Value,
+) -> std::result::Result<(), Fail> {
+    let Some(owner) = open.and_then(|open| {
+        open.shots
+            .iter()
+            .find(|o| crate::derive::row_id(row) == Some(o.id.as_str()))
+    }) else {
+        return Ok(());
+    };
+    if row.get("run").and_then(RunRef::from_value).as_ref() != Some(&owner.link)
+        || row.get("deletedAt").is_some_and(|v| !v.is_null())
+    {
+        return Err(refused("Active shot ownership needs a recipe transaction"));
+    }
+    Ok(())
+}
+
+pub(super) fn active_projection(
+    conn: &rusqlite::Connection,
+) -> std::result::Result<Option<OpenRunProjection>, Fail> {
+    current_open(conn)
+}
+
+pub(super) fn guard_active_delete(
+    conn: &rusqlite::Connection,
+    ids: &[String],
+) -> std::result::Result<(), Fail> {
+    if current_open(conn)?.is_some_and(|open| open.shots.iter().any(|o| ids.contains(&o.id))) {
+        return Err(refused("Cannot delete an actively owned shot"));
+    }
+    Ok(())
+}
+
+pub(super) fn guard_active_run(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> std::result::Result<(), Fail> {
+    if current_open(conn)?.is_some_and(|open| open.run_id == id && !open.shots.is_empty()) {
+        return Err(refused("An active run cannot be replaced by history"));
+    }
+    Ok(())
+}
+
+fn fingerprint(c: &RecipeCaptureCommit) -> std::result::Result<[u8; 32], Fail> {
+    let bytes = serde_json::to_vec(c).map_err(|_| refused("Invalid capture payload"))?;
+    Ok(Sha256::digest(bytes).into())
 }
 
 fn validate_stamp(
@@ -96,6 +218,19 @@ fn validate_stamp(
     let actual = previous.map(|r| &r.checkpoint.stamp);
     if c.expected.as_ref() != actual || stamp.lineage.trim().is_empty() {
         return Err(refused("Capture checkpoint changed"));
+    }
+    if let Some(previous) = previous
+        && let Some(open) = previous
+            .checkpoint
+            .open_run
+            .as_ref()
+            .filter(|open| !open.shots.is_empty())
+        && (c.run_id != open.run_id
+            || (c.closed_run_json.is_none() && previous.checkpoint.stamp.lineage != stamp.lineage))
+    {
+        return Err(refused(
+            "Close the previous active run before replacing its ownership",
+        ));
     }
     let next = actual
         .filter(|old| old.lineage == stamp.lineage)
@@ -197,6 +332,41 @@ fn check_owner(
     Err(refused("Positive shot ownership changed"))
 }
 
+fn preserve_previous_owners(
+    previous: Option<&Receipt>,
+    c: &RecipeCaptureCommit,
+    closed: Option<&Value>,
+) -> std::result::Result<(), Fail> {
+    let Some(old) = previous.and_then(|r| r.checkpoint.open_run.as_ref()) else {
+        return Ok(());
+    };
+    for owner in &old.shots {
+        let kept = if let Some(closed) = closed {
+            closed
+                .get("parts")
+                .and_then(Value::as_array)
+                .and_then(|parts| {
+                    parts.get(usize::try_from(owner.link.step_no.checked_sub(1)?).ok()?)
+                })
+                .is_some_and(|p| {
+                    p.get("stepId").and_then(Value::as_str) == Some(owner.link.step_id.as_str())
+                        && p.get("shotId").and_then(Value::as_str) == Some(owner.id.as_str())
+                })
+        } else {
+            c.checkpoint
+                .open_run
+                .as_ref()
+                .is_some_and(|open| open.run_id == old.run_id && open.shots.contains(owner))
+        };
+        if !kept {
+            return Err(refused(
+                "Active detach, redo or abandon needs an ownership transaction",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_owners(
     tx: &Transaction<'_>,
     c: &RecipeCaptureCommit,
@@ -281,8 +451,10 @@ pub(super) fn capture_in(
     // A bounded receipt for the most recent immutable payload. Existing RPC
     // sequence tracking handles older same-client retries; a stale checkpoint
     // under a different client cannot overwrite newer state.
-    let bytes = serde_json::to_vec(c).map_err(|_| refused("Invalid capture payload"))?;
-    let fingerprint: [u8; 32] = Sha256::digest(bytes).into();
+    if read_authority(tx)?.as_ref() != Some(&c.checkpoint.stamp.authority) {
+        return Err(refused("Capture authority changed"));
+    }
+    let fingerprint = fingerprint(c)?;
     let previous = read_receipt(tx)?;
     if let Some(r) = &previous
         && r.checkpoint.stamp == c.checkpoint.stamp
@@ -329,12 +501,30 @@ pub(super) fn capture_in(
             Ok(v)
         })
         .transpose()?;
+    preserve_previous_owners(previous.as_ref(), c, closed.as_ref())?;
+    if closed.is_some()
+        && c.checkpoint
+            .open_run
+            .as_ref()
+            .is_some_and(|open| !open.shots.is_empty())
+    {
+        return Err(refused("A rearmed run cannot already own shots"));
+    }
     let incoming = new_links(tx, c)?;
     validate_owners(tx, c, closed.as_ref(), &incoming)?;
     if let Some(raw) = &c.closed_run_json {
         super::run::insert_capture_run_in(tx, st, faults, raw)?;
     }
     let out = upsert_in(tx, st, faults, &c.rows)?;
+    // Confirm actual durable links after the ordinary row normalizer, not
+    // merely the input. A skipped or rewritten row cannot authorize receipt.
+    for (id, link) in &incoming {
+        check_owner(tx, &BTreeMap::new(), id, link)?;
+    }
+    validate_owners(tx, c, closed.as_ref(), &BTreeMap::new())?;
+    if !out.duplicates.is_empty() {
+        return Err(refused("Capture row was not inserted"));
+    }
     faults.hit("recipe_capture.checkpoint")?;
     let receipt = serde_json::to_string(&Receipt {
         checkpoint: c.checkpoint.clone(),
@@ -347,6 +537,43 @@ pub(super) fn capture_in(
 }
 
 impl Store {
+    /// Obtain the authority epoch before constructing a pending commit.
+    /// Lazily initialized, and renewed when the authority is rebuilt. An
+    /// erased/recreated file has no epoch, even if its generation is reused.
+    /// Never call to rebind an already prepared journal payload.
+    ///
+    /// # Errors
+    /// Not an authority, unreadable metadata, or any store write error.
+    pub fn prepare_recipe_capture_authority(&mut self) -> Result<CaptureAuthority> {
+        self.write("recipe_authority.commit", "recipe_authority.committed", |tx, st, _| {
+            let role: String = tx.query_row("SELECT value FROM meta WHERE key = 'role'", [], |r| r.get(0))?;
+            if role != "authority" { return Err(refused("Recipe capture requires the history authority")); }
+            if let Some(authority) = read_authority(tx)? { return Ok(authority); }
+            let authority = CaptureAuthority { generation: generation(tx)?, epoch: uuid::Uuid::now_v7().to_string() };
+            let raw = serde_json::to_string(&authority).map_err(|_| refused("Invalid authority epoch"))?;
+            tx.execute("INSERT INTO meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (AUTHORITY_KEY, raw))?;
+            tx.execute("DELETE FROM meta WHERE key = ?1", [CHECKPOINT_KEY])?;
+            st.next();
+            Ok(authority)
+        }).map(|(authority, _)| authority)
+    }
+
+    /// Confirm the *exact* latest committed payload before retiring a
+    /// pending journal item or advancing session prefs. RPC AlreadyApplied
+    /// also covers rejected writes whose seq was consumed, so is not proof.
+    /// Commit delivery must be serialized through this acknowledgement.
+    ///
+    /// # Errors
+    /// A store or unreadable receipt error.
+    pub fn recipe_capture_committed(&mut self, c: &RecipeCaptureCommit) -> Result<bool> {
+        self.read(|conn, _, _| {
+            let fingerprint = fingerprint(c)?;
+            Ok(read_receipt(conn)?.is_some_and(|r| {
+                r.checkpoint.stamp == c.checkpoint.stamp && r.fingerprint == fingerprint
+            }))
+        })
+    }
+
     /// Latest local capture checkpoint. Recovery must match the device's
     /// own lineage/revision after the pending journal drains. Not a run
     /// import API; imported portable history cannot set this key.

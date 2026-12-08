@@ -46,7 +46,8 @@ pub use index::{ABSENT_BATCH_ROWS, AbsentError, AbsentStep, IndexState, IndexWri
 pub use late::{HeavyOut, LateImport, LateImported, LateRows};
 pub use read::{CoffeeFacet, Destination, Facets, Page, RidRow, RowOut, SyncPage, SyncRow};
 pub use recipe_capture::{
-    CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot, RecipeCaptureCommit,
+    CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
+    RecipeCaptureCommit,
 };
 pub use write::{Applied, Duplicate, Heavy, RowIn, Write, Written};
 

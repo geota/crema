@@ -90,7 +90,7 @@ pub enum Write {
     /// Backup run records merge before their shot rows.
     MergeRuns(Vec<String>),
     /// An indivisible local recipe capture, close and session checkpoint.
-    RecipeCapture(super::RecipeCaptureCommit),
+    RecipeCapture(Box<super::RecipeCaptureCommit>),
     /// [`Store::delete`].
     Delete(Vec<String>),
     /// [`Store::set_live`].
@@ -339,6 +339,7 @@ pub(crate) fn upsert_in(
     rows: &[RowIn],
 ) -> std::result::Result<Outcome, Fail> {
     let mut out = Outcome::default();
+    let active = super::recipe_capture::active_projection(tx)?;
     for (i, row) in rows.iter().enumerate() {
         let mut value: Value = serde_json::from_str(&row.row_json)
             .map_err(|e| StoreError::Refused(format!("row {i}: not JSON: {e}")))?;
@@ -347,6 +348,7 @@ pub(crate) fn upsert_in(
         } else {
             std::borrow::Cow::Borrowed(row.row_json.as_str())
         };
+        super::recipe_capture::guard_active_row(active.as_ref(), &value)?;
         let id = row_id(&value)
             .ok_or_else(|| StoreError::Refused(format!("row {i}: no id")))?
             .to_owned();
@@ -465,6 +467,7 @@ pub(crate) fn delete_in(
     ids: &[String],
     walking: bool,
 ) -> std::result::Result<Outcome, Fail> {
+    super::recipe_capture::guard_active_delete(tx, ids)?;
     let mut out = Outcome::default();
     for id in ids {
         let found: Option<(i64, String, bool)> = tx
