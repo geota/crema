@@ -161,7 +161,12 @@ pub(super) fn guard_shot_ref(
 }
 
 impl Store {
-    /// Merges a bounded batch of raw backup run records by updatedAt in one transaction.
+    /// Restore in both Merge and Replace (§7.2): union by run id, with only
+    /// strictly newer `updatedAt` replacing an existing record. Equal and
+    /// older records keep the local bytes; a run omitted by the backup is
+    /// not deleted, even in Replace. In particular, an older backup without
+    /// a run table cannot discard unknown run records or detach evidence.
+    /// Exact linked-shot reconciliation shares the same transaction.
     /// Unknown records with an id are accepted without a typed decode.
     ///
     /// # Errors
@@ -258,8 +263,8 @@ impl Store {
     ///
     /// A stored record with a later `updatedAt` stays (§4.4: a restore
     /// merges by `updated_at`, so an older backup never replaces a newer
-    /// record); an equal one also stays (idempotent retry). Answers whether the record was
-    /// written. A record kept back writes nothing and leaves the write
+    /// record); an equal one also stays (idempotent retry). Answers whether
+    /// the record was written. A record kept back writes nothing and leaves the write
     /// sequence where it was.
     ///
     /// # Errors

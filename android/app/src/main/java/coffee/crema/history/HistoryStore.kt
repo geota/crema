@@ -31,6 +31,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayOutputStream
@@ -1336,30 +1337,45 @@ class HistoryStore(
             val changed = a.source.lock.withThreadLock {
                 a.db.now { it.mergeRuns(records) }
             }.change
+            // The merge committed even if a post-commit read or checkpoint
+            // fails. A run-only restore is a history write, too.
+            checkpointed { a.db.now { it.checkpoint() } }
             refreshRunOwnership(a, changed.upserted)
             a.send(changed)
+            maybeSnapshot()
         }
     }
 
     /** A run merge or stale shot write can remove ownership in the core.
      * Mirror only the two ownership fields in memory; keep pending unrelated
-     * edits and staged details. The authoritative row remains the source. */
+     * edits and staged details. Do not decode opaque rows or turn a committed
+     * write into a failed restore because a cache refresh failed. */
     private fun refreshRunOwnership(a: HistoryAuthority, ids: List<String>) {
-        if (ids.isEmpty()) return
-        val rows = a.db.now { it.get(ids) }.map { tables.decodeRow(it.rowJson).shot }
+        val cached = ids.filter { stored[it]?.run != null }
+        if (cached.isEmpty()) return
+        val rows = try {
+            a.db.now { it.get(cached) }
+        } catch (e: Exception) {
+            persistLine("run ownership refresh: ${e.message}; the write landed")
+            return
+        }
         synchronized(edits) {
+            var changed = false
             for (actual in rows) {
                 val old = stored[actual.id] ?: continue
-                if (old.run == null || actual.run != null) continue
-                val next = old.copy(run = null, recipeName = actual.recipeName)
+                val raw = runCatching { json.parseToJsonElement(actual.rowJson).jsonObject }.getOrNull() ?: continue
+                if (old.run == null || raw["run"]?.let { it != JsonNull } == true) continue
+                val name = (raw["recipeName"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val next = old.copy(run = null, recipeName = name)
                 stored[actual.id] = next
                 val pending = latest[actual.id]
                 if (pending != null && pending.run == old.run) {
-                    latest.replace(actual.id, pending, pending.copy(run = null, recipeName = if (pending.recipeName == old.recipeName) actual.recipeName else pending.recipeName))
+                    latest.replace(actual.id, pending, pending.copy(run = null, recipeName = if (pending.recipeName == old.recipeName) name else pending.recipeName))
                 }
                 seen[actual.id] = next
+                changed = true
             }
-            bumpVersion()
+            if (changed) bumpVersion()
         }
     }
 
