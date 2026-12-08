@@ -12,6 +12,8 @@ import { DoseSource } from '#lib/core/crema-core.js';
 import { editShotDoseJson } from '#lib/wasm/de1_wasm.js';
 import { convertWeight, type WeightUnit } from '#lib/settings/index.js';
 import { isManualLog, type AnyShot, type ShotMetadata } from './model';
+import { brewDateError } from './brew-date';
+import type { ManualBrewPatch } from './store.svelte';
 
 /** What the dose edit reads of a shot (a full shot or its list row). */
 export interface DoseShot {
@@ -94,12 +96,13 @@ export function editedShotDose(shot: DoseShot, doseG: number): ShotDoseEdit {
 	};
 }
 
-/** What {@link saveShotDose} needs from the history and bean stores. */
+/** What the dose edits need from the history and bean stores. */
 export interface ShotDoseStores {
 	readonly history: {
 		get(id: string): (AnyShot & DoseShot) | undefined;
 		setShotDose(id: string, edit: ShotDoseEdit): void;
 		setBagDebit(id: string, grams: number | null): void;
+		updateManualBrew(id: string, patch: ManualBrewPatch): void;
 	};
 	readonly beans: {
 		resettleBean(
@@ -134,4 +137,35 @@ export function saveShotDose(id: string, doseG: number, stores: ShotDoseStores):
 		stores.history.setBagDebit(id, taken);
 	}
 	stores.history.setShotDose(id, edit);
+}
+
+/**
+ * A manual row's facts stay editable. Validate the whole patch before
+ * marking a remote edit or moving inventory: a refused row write must not
+ * change the bag. The bag and history still use their separate saves.
+ */
+export function saveManualBrewEdit(
+	id: string,
+	patch: ManualBrewPatch,
+	stores: ShotDoseStores,
+	markDoseEdit: () => void
+): boolean {
+	const shot = stores.history.get(id);
+	if (!shot || shot.deletedAt != null || !isManualLog(shot)) return false;
+	if (patch.completedAt !== undefined && brewDateError(patch.completedAt, Date.now())) return false;
+	if (patch.dose !== undefined) {
+		markDoseEdit();
+		const beanId = shot.bean?.beanId ?? null;
+		if (beanId) {
+			const taken = stores.beans.resettleBean(
+				beanId,
+				shot.bagDebit ?? null,
+				shot.metadata.dose ?? null,
+				patch.dose
+			);
+			stores.history.setBagDebit(id, taken);
+		}
+	}
+	stores.history.updateManualBrew(id, patch);
+	return true;
 }

@@ -962,6 +962,11 @@ pub struct ShotPatchInputs {
     /// whose barista was set elsewhere, wipes — the remote barista (final
     /// review 06 #1).
     pub barista: Option<String>,
+    /// The shot's dose, grams → `bean_weight` (#899), so a dose edit reaches
+    /// the uploaded copy as a grind edit does. A free-account field. `None`,
+    /// zero or not finite leaves the remote value alone.
+    #[serde(default)]
+    pub bean_weight: Option<f64>,
 }
 
 /// Assemble the `PATCH /shots/{id}` body (the inner object — the shell
@@ -1001,6 +1006,14 @@ pub fn visualizer_shot_patch(inputs: &ShotPatchInputs) -> Value {
             "barista".to_owned(),
             Value::String(barista.trim().to_owned()),
         );
+    }
+    if let Some(dose) = inputs.bean_weight.filter(|g| g.is_finite() && *g > 0.0) {
+        // A dose kept as f32 crosses as 18.200000762939453: to the hundredth,
+        // as the upload's `bean_weight` reads.
+        let rounded = (dose * 100.0).round() / 100.0;
+        if let Some(n) = serde_json::Number::from_f64(rounded) {
+            body.insert("bean_weight".to_owned(), Value::Number(n));
+        }
     }
     if let Some(level) = roast_level_to_wire(inputs.roast_level) {
         body.insert("roast_level".to_owned(), Value::String(level));
@@ -1983,6 +1996,25 @@ mod tests {
     }
 
     #[test]
+    fn the_dose_goes_as_bean_weight_to_the_hundredth() {
+        let body = visualizer_shot_patch(&ShotPatchInputs {
+            bean_weight: Some(f64::from(18.2_f32)),
+            ..ShotPatchInputs::default()
+        });
+        assert_eq!(body["bean_weight"], serde_json::json!(18.2));
+        // A free-account field: a free account keeps it.
+        let free = visualizer_shot_patch_for_account(body, Some(false)).unwrap();
+        assert_eq!(free["bean_weight"], serde_json::json!(18.2));
+        for none in [None, Some(0.0), Some(-1.0), Some(f64::NAN)] {
+            let body = visualizer_shot_patch(&ShotPatchInputs {
+                bean_weight: none,
+                ..ShotPatchInputs::default()
+            });
+            assert!(body.get("bean_weight").is_none(), "{none:?}");
+        }
+    }
+
+    #[test]
     fn the_grind_speed_rides_on_the_grind_text() {
         let body = visualizer_shot_patch(&ShotPatchInputs {
             grinder_setting: Some("480".to_owned()),
@@ -2014,7 +2046,9 @@ mod tests {
             grinder_setting: Some("14".to_owned()),
             grind_rpm: None,
             barista: Some(" Ana ".to_owned()),
+            bean_weight: Some(18.0),
         });
+        assert_eq!(body["bean_weight"], serde_json::json!(18.0));
         assert_eq!(body["flavor"], 12);
         assert_eq!(body["private_notes"], "<p>syrupy</p>");
         assert_eq!(body["privacy"], "unlisted");
@@ -2150,6 +2184,7 @@ mod tests {
             grinder_setting: Some("14".to_owned()),
             grind_rpm: None,
             barista: Some("Ana".to_owned()),
+            bean_weight: Some(18.0),
         })
     }
 
@@ -2178,6 +2213,7 @@ mod tests {
                     "roast_level": "Medium-Light",
                     "bean_notes": "<p>washed</p>",
                     "grinder_setting": "14",
+                    "bean_weight": 18.0,
                     "grinder_model": "Niche Zero",
                     "barista": "Ana",
                     "privacy": "unlisted"

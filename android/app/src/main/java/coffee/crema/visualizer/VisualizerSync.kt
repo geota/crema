@@ -2682,6 +2682,8 @@ internal fun shotPatchInputs(
     // Only after a barista edit ([sendBarista]); null = the core leaves the
     // remote value alone. Empty once cleared, so a clear reaches Visualizer.
     barista = if (sendBarista) baristaOf(shot) else null,
+    // Include the dose in an annotation edit PATCH (#899); manual logs stay local-only.
+    beanWeight = shot.doseG?.toDouble()?.takeIf { sendJournal },
 )
 
 /**
