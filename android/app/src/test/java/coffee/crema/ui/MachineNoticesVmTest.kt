@@ -15,7 +15,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -91,6 +93,24 @@ class MachineNoticesVmTest {
         // Past the capture's tail on the core lane.
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
+        assertNull(shadowOf(manager).getNotification(MachineNotices.SHOT_DONE_ID))
+    }
+
+    @Test
+    fun `forgetting the remembered DE1 revokes its notice at the actual settings boundary`() {
+        val app = VmHarness.app()
+        runBlocking {
+            val prefs = coffee.crema.settings.SettingsStore(app, coreJson)
+            prefs.load()
+            assertTrue(prefs.save(coffee.crema.settings.AppPrefs(de1Address = "02:00:00:00:00:01")))
+        }
+        val vm = vm()
+        val machine = assertNotNull(vm.noticeMachine())
+        MachineNotices.shotDone(app, coffee.crema.core.newShotId(), "Recorded shot", machine)
+        assertNotNull(shadowOf(manager).getNotification(MachineNotices.SHOT_DONE_ID))
+        vm.forgetDe1()
+        vm.answerForget(true)
+        assertNull(vm.noticeMachine())
         assertNull(shadowOf(manager).getNotification(MachineNotices.SHOT_DONE_ID))
     }
 

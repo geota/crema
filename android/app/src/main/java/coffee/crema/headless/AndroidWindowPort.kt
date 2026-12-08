@@ -12,8 +12,9 @@ import java.util.Date
 internal class AndroidWindowPort(
     private val app: Application,
     private val bridge: CremaBridge,
-    /** Apply a core output (the lane). */
-    private val deliver: (String) -> Unit,
+    /** Apply a core output (the lane), optionally bound to a notification. */
+    private val deliver: (String, (() -> Boolean)?) -> Unit,
+    private val notificationAuthorized: (coffee.crema.ShotSleepReceipt) -> Boolean,
     private val leg: BackgroundConnectionController,
     /** "Keep awake" as use, for the core's idle timer. */
     private val keepAwake: () -> Unit,
@@ -35,11 +36,17 @@ internal class AndroidWindowPort(
     override fun stopLeg() = leg.stopHeadlessLeg()
 
     override fun wake(unattended: Boolean): HeadlessOutcome = call("Headless wake") {
-        bridge.headlessWake(now().toULong(), unattended).also { deliver(it.output) }.outcome
+        bridge.headlessWake(now().toULong(), unattended).also { deliver(it.output, null) }.outcome
     }
 
-    override fun sleep(): HeadlessOutcome = call("Headless sleep") {
-        bridge.headlessSleep(now().toULong()).also { deliver(it.output) }.outcome
+    override fun sleep(receipt: coffee.crema.ShotSleepReceipt?): HeadlessOutcome = call("Headless sleep") {
+        val guard = receipt?.let { { notificationAuthorized(it) } }
+        if (guard != null && !guard()) {
+            appendLog("Sleep now: the notice is no longer authorized")
+            HeadlessOutcome.READ_ONLY
+        } else {
+            bridge.headlessSleep(now().toULong()).also { deliver(it.output, guard) }.outcome
+        }
     }
 
     override fun sleepDueMs(): Long? = runCatching { bridge.idleSleepDueMs()?.toLong() }.getOrNull()

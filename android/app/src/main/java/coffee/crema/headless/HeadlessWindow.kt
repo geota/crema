@@ -23,8 +23,10 @@ sealed interface WindowReason {
         override val sleep: Boolean get() = true
     }
 
-    /** A notification's Wake or Sleep action. */
-    data class NotificationAction(override val sleep: Boolean) : WindowReason
+    /** An authenticated, current Shot done notification's sleep action. */
+    data class NotificationAction(val receipt: coffee.crema.ShotSleepReceipt) : WindowReason {
+        override val sleep: Boolean get() = true
+    }
 }
 
 /** Whether the keep-alive service is up for a window's leg. */
@@ -99,8 +101,9 @@ interface WindowPort {
     /** The core's one-way wake (`headless_wake`). */
     fun wake(unattended: Boolean): HeadlessOutcome
 
-    /** The core's one-way sleep (`headless_sleep`). */
-    fun sleep(): HeadlessOutcome
+    /** The core's one-way sleep (`headless_sleep`); bound notification
+     * actions must still match the live authority before that call. */
+    fun sleep(receipt: coffee.crema.ShotSleepReceipt? = null): HeadlessOutcome
 
     /** When the core's idle timer will sleep the DE1, on [now]'s clock. */
     fun sleepDueMs(): Long?
@@ -195,6 +198,9 @@ class HeadlessWindow(private val port: WindowPort) {
     /** A window is running. */
     val live: Boolean get() = phase != null
 
+    val notificationReceipt: coffee.crema.ShotSleepReceipt?
+        get() = (reason as? WindowReason.NotificationAction)?.receipt?.takeIf { live }
+
     /** A window is running and nobody has opened Crema during it: a swipe
      *  from recents is ignored (X38). */
     val unattended: Boolean get() = live && !detached
@@ -209,7 +215,7 @@ class HeadlessWindow(private val port: WindowPort) {
     fun start(reason: WindowReason, builtSession: Boolean, appInFront: Boolean) {
         if (live) {
             if (reason.sleep && !this.reason.sleep) {
-                sleepNow(windowId)
+                sleepNow(windowId, (reason as? WindowReason.NotificationAction)?.receipt)
             } else {
                 port.log("Headless window: already running (${this.reason})")
             }
@@ -218,7 +224,7 @@ class HeadlessWindow(private val port: WindowPort) {
         if (appInFront) {
             when {
                 reason is WindowReason.ScheduledWake -> Unit // the core schedule wakes in process
-                reason.sleep -> port.log("Headless sleep, Crema open: ${port.sleep()}")
+                reason.sleep -> port.log("Headless sleep, Crema open: ${port.sleep((reason as? WindowReason.NotificationAction)?.receipt)}")
                 else -> port.log("Headless wake, Crema open: ${port.wake(unattended = false)}")
             }
             return
@@ -311,10 +317,10 @@ class HeadlessWindow(private val port: WindowPort) {
     }
 
     /** "Sleep now" from window [id]'s notification. */
-    fun sleepNow(id: Int) {
+    fun sleepNow(id: Int, receipt: coffee.crema.ShotSleepReceipt? = null) {
         if (!live || id != windowId) return
         if (phase != Phase.Waking && phase != Phase.Awake) return
-        when (val outcome = port.sleep()) {
+        when (val outcome = port.sleep(receipt)) {
             HeadlessOutcome.SENT -> enter(Phase.Sleeping, SLEEP_CONFIRM_MS)
             HeadlessOutcome.ALREADY_THERE -> {
                 end()
@@ -365,7 +371,7 @@ class HeadlessWindow(private val port: WindowPort) {
     /** Act on what is known now, then check the deadlines. */
     private fun drive() {
         val current = phase ?: return
-        if (!preflightOk && current != Phase.Starting) {
+        if ((!preflightOk || (notificationReceipt != null && current == Phase.Connecting)) && current != Phase.Starting) {
             when (val pre = port.preflight()) {
                 is Preflight.Fail -> {
                     fail(pre.why)
@@ -389,7 +395,7 @@ class HeadlessWindow(private val port: WindowPort) {
     private fun act(): Boolean {
         val scheduled = reason is WindowReason.ScheduledWake
         when {
-            reason.sleep -> when (val outcome = port.sleep()) {
+            reason.sleep -> when (val outcome = port.sleep(notificationReceipt)) {
                 HeadlessOutcome.SENT -> {
                     port.log("Headless window $windowId: sleep written")
                     phase = Phase.Sleeping

@@ -1057,15 +1057,16 @@ class MainActivity : ComponentActivity() {
     /** A Shot done or Descale due tap (#825): the shot in History, or a Settings section. */
     private fun handleNoticeOpen(intent: Intent?) {
         intent ?: return
-        intent.getStringExtra(coffee.crema.MachineNotices.EXTRA_OPEN_SHOT)?.let { id ->
-            intent.removeExtra(coffee.crema.MachineNotices.EXTRA_OPEN_SHOT)
-            viewModel.openShotInHistory(id)
-            viewModel.requestNav("history")
-        }
-        intent.getStringExtra(coffee.crema.MachineNotices.EXTRA_OPEN_SETTINGS)?.let { section ->
-            intent.removeExtra(coffee.crema.MachineNotices.EXTRA_OPEN_SETTINGS)
-            settingsSection = section
-            viewModel.requestNav("settings")
+        when (val destination = coffee.crema.MachineNotices.takeDestination(intent)) {
+            is coffee.crema.MachineNotices.Destination.History -> {
+                viewModel.openShotInHistory(destination.shotId)
+                viewModel.requestNav("history")
+            }
+            coffee.crema.MachineNotices.Destination.Maintenance -> {
+                settingsSection = coffee.crema.MachineNotices.MAINTENANCE_SECTION
+                viewModel.requestNav("settings")
+            }
+            null -> Unit
         }
     }
 

@@ -46,14 +46,20 @@ object NotificationSwitches {
     /** Background wake updates (its own switch, whatever the master says). */
     fun backgroundWake(context: Context): Boolean = prefs(context).getBoolean(KEY_BACKGROUND_WAKE, true)
 
-    fun setMaster(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_MASTER, on) }
+    fun setMaster(context: Context, on: Boolean) {
+        prefs(context).edit { putBoolean(KEY_MASTER, on) }
+        if (!on) MachineNotices.clearShotDone(context)
+    }
 
     fun setBackgroundWake(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_BACKGROUND_WAKE, on) }
 
     /** Shot done (#825). */
     fun shotDone(context: Context): Boolean = prefs(context).getBoolean(KEY_SHOT_DONE, true)
 
-    fun setShotDone(context: Context, on: Boolean) = prefs(context).edit { putBoolean(KEY_SHOT_DONE, on) }
+    fun setShotDone(context: Context, on: Boolean) {
+        prefs(context).edit { putBoolean(KEY_SHOT_DONE, on) }
+        if (!on) MachineNotices.clearShotDone(context)
+    }
 
     /** Descale due (#825). */
     fun descaleDue(context: Context): Boolean = prefs(context).getBoolean(KEY_DESCALE_DUE, true)

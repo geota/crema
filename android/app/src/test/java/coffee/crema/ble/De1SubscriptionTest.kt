@@ -2,6 +2,9 @@ package coffee.crema.ble
 
 import android.content.ContextWrapper
 import coffee.crema.core.CremaBridge
+import coffee.crema.core.WriteTarget
+import kotlinx.coroutines.runBlocking
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +37,8 @@ class De1SubscriptionTest {
     private class FakeTransport(private val failing: Set<UUID>) : BleTransport {
         val enabled: MutableList<UUID> = Collections.synchronizedList(mutableListOf())
         val tornDown = CountDownLatch(1)
+        val requestedWrites = Collections.synchronizedList(mutableListOf<List<Byte>>())
+        var failRequested = false
         private val state = MutableStateFlow(BleTransport.ConnState.CONNECTED)
         override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> = emptyFlow()
         override suspend fun connect(device: BleTransport.DeviceHandle) {
@@ -49,7 +54,12 @@ class De1SubscriptionTest {
             enabled += characteristic
             if (characteristic in failing) error("CCCD write failed")
         }
-        override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) {}
+        override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) {
+            if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1RequestedState)) {
+                requestedWrites += data.toList()
+                if (failRequested) error("state write failed")
+            }
+        }
         // StateInfo: Idle, Ready — the required seed read answers.
         override suspend fun read(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): ByteArray =
             byteArrayOf(2, 0)
@@ -81,6 +91,25 @@ class De1SubscriptionTest {
         assertEquals(De1Uuids.SUBSCRIPTIONS.map { UUID.fromString(it.characteristic) }, t.enabled.toList())
         assertEquals(5, De1Uuids.SUBSCRIPTIONS.count { it.required })
         m.close()
+    }
+
+    @Test
+    fun `scheduled wake guard is checked at transport entry and a failure never retries`() {
+        val t = FakeTransport(failing = emptySet())
+        val m = manager(t, Collections.synchronizedList(mutableListOf()))
+        m.connect(Handle())
+        try {
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            runBlocking {
+                assertFalse(m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(0x13), beforeWrite = { false }))
+                assertTrue(t.requestedWrites.isEmpty())
+                t.failRequested = true
+                assertFailsWith<IllegalStateException> {
+                    m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(0x13), beforeWrite = { true })
+                }
+                assertEquals(listOf(listOf<Byte>(0x13)), t.requestedWrites.toList())
+            }
+        } finally { m.close() }
     }
 
     @Test
